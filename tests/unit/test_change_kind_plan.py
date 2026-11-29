@@ -77,20 +77,19 @@ def ledger(
     twilight: str | None = "lighting_or_time",
     watercolor: str | None = "style",
 ) -> RequirementLedger:
-    def item(
-        kind: str, excerpt: str, change_kind: str | None, **edges: list[int]
-    ) -> dict[str, Any]:
+    def item(kind: str, excerpt: str, change_kind: str | None, **edges: Any) -> dict[str, Any]:
         return model_item(PROMPT, excerpt, kind, change_kind=change_kind, **edges)
 
-    # Edges: the attribute and the negative both name the fox entity (reply position 0).
+    # The fox is retained. The separate hat entity is the excluded target.
     result = model_ledger(
         PROMPT,
         [
             item("entity", "fox", "object_add"),
             item("attribute", "a red fox", fox, depends_on=[0]),
-            item("negative", "no hat", hat, depends_on=[0]),
+            item("negative", "no hat", hat, depends_on=[5], negative_target=5),
             item("global", "twilight", twilight),
             item("global", "watercolor", watercolor),
+            item("entity", "hat", None),
         ],
     )
     assert result.status is LedgerStatus.COMPLETE
@@ -236,13 +235,24 @@ def verdicts(*pairs: tuple[RequirementStatus, ObservationType]) -> tuple[Observa
 SAT = (RequirementStatus.SATISFIED, ObservationType.VISIBLE)
 WRONG = (RequirementStatus.VIOLATED, ObservationType.VISIBLE)
 ABSENT = (RequirementStatus.SATISFIED, ObservationType.NOT_OBSERVED)
-# Ledger order after binding: "a red fox", "fox", "no hat", "twilight", "watercolor".
+CARRIER = (RequirementStatus.NOT_APPLICABLE, ObservationType.NOT_APPLICABLE)
 
 
 def make_plan(
     trusted: RequirementLedger, proposals: dict[int, EditProposal], states: tuple[Any, ...]
 ) -> dict[str, Any]:
-    return assemble_audit_plan(ledger=trusted, verdicts=verdicts(*states), proposals=proposals)
+    carriers = trusted.negative_carrier_ids()
+    judged_indexes = [
+        index for index, item in enumerate(trusted.requirements) if item.id not in carriers
+    ]
+    observations = dict(zip(judged_indexes, states, strict=True))
+    return assemble_audit_plan(
+        ledger=trusted,
+        verdicts=verdicts(
+            *(observations.get(i, CARRIER) for i in range(len(trusted.requirements)))
+        ),
+        proposals={judged_indexes[index]: proposal for index, proposal in proposals.items()},
+    )
 
 
 def gate_for(

@@ -44,6 +44,7 @@ from image_correction.requirement_ledger import (
     planner_segments,
 )
 from tests.support.generation_polarity import carry, with_fields
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_generation_retrieval import PLANNER, retrieval_settings
 
 # (kind, verbatim excerpt, polarity override or None).
@@ -52,10 +53,16 @@ ATOMIC_LIMIT = 64
 
 
 def _ledger(
-    text: str, entries: Sequence[Entry], *, negation_quotes: dict[int, str] | None = None
+    text: str,
+    entries: Sequence[Entry],
+    *,
+    negation_quotes: dict[int, str] | None = None,
+    scopes: dict[int, tuple[int | str, list[int]]] | None = None,
 ) -> tuple[PromptEnvelope, RequirementLedger]:
-    """A labelled planner double: an explicit v3 payload with model-stated polarity, bound by the
-    real ledger code; a typed ENTITY may be stated negative (the model's reading, not a word)."""
+    """A labelled planner double: an explicit payload with model-stated polarity, bound by the
+    real ledger code; a typed ENTITY may be stated negative (the model's reading, not a word).
+    ``scopes`` maps a NEGATIVE item index to its declared (negative_target, participant item
+    indexes) and projects the payload to v4; without it the payload is the legacy v3 shape."""
 
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
@@ -71,12 +78,15 @@ def _ledger(
         if polarity is not None:
             entry["polarity"] = polarity
         requirements.append(entry)
+    for index, (target, participants) in (scopes or {}).items():
+        requirements[index].update(negative_target=target, depends_on=participants)
+    body = {
+        "contract_version": "3",
+        "coverage_complete": True,
+        "requirements": with_fields(requirements, negation_quotes=negation_quotes),
+    }
     payload = RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "coverage_complete": True,
-            "requirements": with_fields(requirements, negation_quotes=negation_quotes),
-        }
+        current_planner_reply(body) if scopes is not None else body
     )
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
@@ -187,6 +197,7 @@ def test_a_typed_negative_beside_an_affirmative_entity_in_one_segment_keeps_the_
         text,
         [("entity", "A girl in ao dai", None), ("negative", "no hat", None)],
         negation_quotes={1: "no hat"},
+        scopes={1: ("predicate", [0])},
     )
     decided = _decided(envelope, ledger)
     assert decided["A girl in ao dai"][0] and not decided["no hat"][0]
@@ -259,6 +270,7 @@ def test_overlapping_item_does_not_change_model_affirmative_entity() -> None:
         "A cat on a mat, no hat",
         [("entity", "A cat on a mat", None), ("negative", "no hat", None)],
         negation_quotes={1: "no hat"},
+        scopes={1: ("predicate", [0])},
     )
     # Forged overlap cannot replace that entity's own model reading.
     record = ledger.language_fields
@@ -269,9 +281,11 @@ def test_overlapping_item_does_not_change_model_affirmative_entity() -> None:
     )
     decided = _decided(envelope, stretched)
     assert decided["A cat on a mat"][0]
-    # C11 e2: the negative's own binding is now missing, so only it is unproven; the entity's
-    # own exact item still decides it (an unproven requirement never withholds another).
-    assert _requested(envelope, stretched) == ["A cat on a mat"]
+    # Planner v4 (decision 789, contracts/REQUIREMENT_PLANNER.md lines 46-48): a predicate target
+    # still needed by an affirmative obligation requires review, so once the forged overlap breaks
+    # the negative's own binding nothing is requested from the entity it scopes. Withholding is the
+    # contract's fail-closed result; the pre-789 "an unproven item never withholds another" is gone.
+    assert _requested(envelope, stretched) == []
 
 
 def test_mode_off_or_no_record_admits_nothing_and_is_reported() -> None:
@@ -279,6 +293,7 @@ def test_mode_off_or_no_record_admits_nothing_and_is_reported() -> None:
         "A cat, no hat",
         [("entity", "A cat", None), ("negative", "no hat", None)],
         negation_quotes={1: "no hat"},
+        scopes={1: ("predicate", [0])},
     )
     off = PLANNER.model_copy(
         update={"language_fields": PLANNER.language_fields.model_copy(update={"mode": "off"})}

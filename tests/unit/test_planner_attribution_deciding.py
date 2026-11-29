@@ -44,13 +44,13 @@ from tests.unit.test_claude_escalation import (
     planner_service,
 )
 from tests.unit.test_haiku_escalation import (
-    RETYPED_NEGATIVE,
     plan,
     repair_controller,
     reserve,
 )
 from tests.unit.test_planner_attribution_precedence import _short_service, _SlowRepairEscalation
 from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
+from tests.unit.test_typed_negative_scope import bind, dependent, entity, reply
 
 # Explicit synthetic model declarations isolate two different refusal causes.
 _non_atomic = json.loads(valid_payload(complete=False))
@@ -60,13 +60,10 @@ CATCH_ALL = json.dumps(_non_atomic)
 _uncovered = json.loads(valid_payload())
 _uncovered["coverage_complete"] = False
 UNCOVERED = json.dumps(_uncovered)
-_retyped = json.loads(RETYPED_NEGATIVE)
-_retyped["contract_version"] = "3"
+_retyped = json.loads(valid_payload())
 _retyped["coverage_complete"] = True
-_retyped["requirements"][0]["atomic"] = True
-_retyped["requirements"][1].update(atomic=True, depends_on=[0])
-_retyped["requirements"][2].update(atomic=True, depends_on=[])
-_retyped["requirements"][3].update(atomic=True, depends_on=[])
+# Retype the count and preserve the first reply's typed exclusion. The requirement hold decides.
+_retyped["requirements"][2]["kind"] = "attribute"
 REPAIRED_RETYPE = json.dumps(_retyped)
 
 RECORD_KEYS = {
@@ -242,6 +239,29 @@ def test_a_primary_arm_attempt_is_the_first_one_and_has_no_standing_ledger() -> 
 @pytest.mark.parametrize("code", sorted(BLOCKING_PLANNER_ISSUES))
 def test_every_blocking_issue_code_has_a_model_cause_in_the_table(code: str) -> None:
     assert LEDGER_CAUSE_TABLE[f"planner_{code}"] == "model"
+
+
+@pytest.mark.parametrize(
+    ("prompt", "rows", "code"),
+    [
+        (
+            "no cats or dogs",
+            [entity("cats"), entity("dogs"), dependent("no cats or dogs", "negative", 0, 0)],
+            "planner_binding_negative_scope",
+        ),
+        (
+            "cat no hat",
+            [entity("cat"), dependent("no hat", "negative", 0, 0)],
+            "planner_binding_negative_target_span",
+        ),
+    ],
+)
+def test_a_typed_negative_binding_failure_is_attributed_to_the_model(prompt, rows, code):
+    ledger = bind(prompt, reply(*rows))
+    assert code in {item.code for item in ledger.diagnostics}
+    attribution = attribute_ledger(ledger, trusted=False)
+    assert attribution.reason_code == code
+    assert attribution.cause == "model"
 
 
 def test_the_new_keys_do_not_disturb_the_summary() -> None:

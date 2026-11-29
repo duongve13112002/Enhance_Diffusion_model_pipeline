@@ -23,7 +23,7 @@ from image_correction.language_fields import (
 from image_correction.observation_audit import PlacementRelation
 from image_correction.planner_wire_schema import (
     EXCERPT_CHARACTER_PATTERN,
-    PLANNER_WIRE_SCHEMA_REVISION_V13,
+    PLANNER_WIRE_SCHEMA_REVISION,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
 )
@@ -86,14 +86,14 @@ def test_the_enum_is_the_geometry_vocabulary_plus_other_in_every_copy() -> None:
 
 
 def test_the_wire_revisions_and_the_fields_on_the_dependent_branch_only() -> None:
-    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V13
-    assert planner_wire_schema_revision(True, count_noun=True) == PLANNER_WIRE_SCHEMA_REVISION_V13
+    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION
+    assert planner_wire_schema_revision(True, count_noun=True) == PLANNER_WIRE_SCHEMA_REVISION
     assert (
         planner_wire_schema_revision(True, count_noun=True, relation=True)
-        == PLANNER_WIRE_SCHEMA_REVISION_V13
+        == PLANNER_WIRE_SCHEMA_REVISION
     )
     assert planner_wire_schema_revision(False, count_noun=True, relation=True) == (
-        PLANNER_WIRE_SCHEMA_REVISION_V13
+        PLANNER_WIRE_SCHEMA_REVISION
     )
     assert planner_prompt_revision(True, count_noun=True) == PLANNER_PROMPT_REVISION
     assert planner_prompt_revision(True, count_noun=True, relation=True) == (

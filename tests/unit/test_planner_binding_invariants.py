@@ -157,9 +157,7 @@ def flag_negative(body: dict[str, Any], *, on: bool) -> dict[str, Any]:
     return body
 
 
-def plan_with_raw_repair(
-    first: str, second: dict[str, Any], provider: str, *, repair_expected: bool = True
-) -> Any:
+def plan_with_raw_repair(first: str, second: dict[str, Any], provider: str) -> Any:
     try:
         first_body = json.loads(first)
     except ValueError:
@@ -172,10 +170,7 @@ def plan_with_raw_repair(
     work = invocation(raw=VASE, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
     repair = 1 if provider == "claude" else 0
     result = asyncio.run(planner_service(scripted, repair=repair).plan(work))
-    expected = [PlannerAttemptKind.NORMAL]
-    if repair_expected:
-        expected.append(PlannerAttemptKind.REPAIR)
-    assert scripted.calls == expected
+    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     return result
 
 
@@ -197,14 +192,13 @@ def test_a_repair_cannot_turn_the_requested_edit_flag_on(provider: str) -> None:
 
 @pytest.mark.parametrize("provider", sorted(PROVIDERS))
 def test_a_repair_cannot_turn_the_flag_on_after_an_unreadable_first_reply(provider: str) -> None:
-    # The first reply binds nothing, so no flag can be kept: the cost is a review, never a grant.
+    # Recovery can run, but the first reply established no edit authority.
     result = plan_with_raw_repair(
-        "{not json", flag_negative(typed_wire(VASE_FAN), on=True), provider, repair_expected=False
+        "{not json", flag_negative(typed_wire(VASE_FAN), on=True), provider
     )
     assert not _trusted(result.ledger)
-    assert result.ledger.planner_attempts[-1].repair_skip_reason == (
-        "planner_repair_skipped_undeclared_negative"
-    )
+    assert "planner_repair_changed_negative_scope" in {d.code for d in result.ledger.diagnostics}
+    assert result.ledger.planner_attempts[-1].negative_repair_baseline == "absent"
 
 
 @pytest.mark.parametrize("provider", sorted(PROVIDERS))
@@ -318,9 +312,14 @@ def test_model_declared_dependencies_are_not_inferred_from_prose(
     kind: str, targets: set[int]
 ) -> None:
     items: list[Item] = [*CUP_ENTITIES, ("red cup", kind, sorted(targets))]
+    if kind == "negative" and 0 not in targets:
+        # Predicate scope requires the contained cup to be an explicit participant.
+        assert blocking(CUPS, items) == ["binding_negative_scope"]
+        assert not is_trusted(build(CUPS, items))
+        return
     assert blocking(CUPS, items) == []
     ledger = build(CUPS, items)
-    assert is_trusted(ledger) is (kind != "negative")
+    assert is_trusted(ledger)
     subject = next(
         item for item in ledger.requirements if item.kind.value == kind and item.text == "red cup"
     )

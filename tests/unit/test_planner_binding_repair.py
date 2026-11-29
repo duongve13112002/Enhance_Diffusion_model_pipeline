@@ -31,6 +31,7 @@ from image_correction.planner_schema_diagnostics import (
     planner_refusal_repairable,
 )
 from image_correction.requirement_ledger import (
+    NEGATIVE_TARGET_ERRORS,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
     PlannerRequirementItem,
@@ -40,7 +41,6 @@ from image_correction.requirement_ledger import (
     planner_binding_failures,
 )
 from image_correction.requirement_planner import (
-    REPAIR_DROPPED_REQUIREMENT_CODE,
     PlannerProviderError,
     PlannerServiceDecision,
 )
@@ -52,12 +52,14 @@ DEPENDENT = ("attribute", "count", "identity", "relation", "event", "negative")
 
 
 def _item(kind: str, excerpt: str, *, segment: int = 0, **extra: Any) -> dict[str, Any]:
-    return {"segment": segment, "kind": kind, "excerpt": excerpt, **extra}
+    # Planner v4: every dependent item declares its negative scope; a non-negative states "none".
+    declared = {"negative_target": "none"} if kind in DEPENDENT and kind != "negative" else {}
+    return {"segment": segment, "kind": kind, "excerpt": excerpt, **declared, **extra}
 
 
 def _reply(items: list[dict[str, Any]]) -> dict[str, Any]:
     return {
-        "contract_version": "3",
+        "contract_version": "4",
         "stage": "requirement_planning",
         "requirements": items,
         "non_visual": [],
@@ -72,7 +74,9 @@ def _refusal(reply: dict[str, Any]) -> ValidationError:
 
 def test_every_schema_label_is_repairable_or_final_exactly_once() -> None:
     labels = set(get_args(PlannerSchemaCode))
-    assert len(labels) == 32
+    # v4 adds the one ``negative_target_binding`` label for all negative-target refusals.
+    assert len(labels) == 33
+    assert "negative_target_binding" in labels
     assert REPAIRABLE_SCHEMA_CODES.isdisjoint(FINAL_SCHEMA_CODES)
     assert labels == REPAIRABLE_SCHEMA_CODES | FINAL_SCHEMA_CODES
 
@@ -155,7 +159,7 @@ def test_an_explicit_cross_segment_participant_is_valid_without_a_repair():
         )
     )
     assert payload.requirements[1].depends_on == (0,)
-    assert planner_binding_failures(payload.requirements) == ()
+    assert planner_binding_failures(payload.requirements, typed_negatives=True) == ()
 
 
 def test_the_problem_text_never_carries_a_value_of_the_reply() -> None:
@@ -217,18 +221,20 @@ def test_the_validator_and_the_repair_prompt_share_one_rule_source(
 
     reply = _reply(items)
     parsed = tuple(PlannerRequirementItem.model_validate(item) for item in items)
-    failures = planner_binding_failures(parsed)
+    # The reply is v4, so the shared rules run with typed negatives (a negative must declare scope).
+    failures = planner_binding_failures(parsed, typed_negatives=True)
     if not failures:
         RequirementPlannerPayload.model_validate(reply)
-        assert planner_binding_problems(parsed) == ()
+        assert planner_binding_problems(parsed, typed_negatives=True) == ()
         return
     error = _refusal(reply)
+    first = failures[0][0]
     assert [str(entry["type"]) for entry in error.errors()] == [
-        planner_binding_error(failures[0][0])[0]
+        first if first in NEGATIVE_TARGET_ERRORS else planner_binding_error(first)[0]
     ]
     classified = classify_planner_validation_error(error)
     assert planner_refusal_repairable(classified.category, classified.codes)
-    problems = planner_binding_problems(parsed)
+    problems = planner_binding_problems(parsed, typed_negatives=True)
     assert 1 <= len(problems) <= MAX_REFUSAL_PROBLEMS
     assert len(set(problems)) == len(problems)
     # Every listed position is a real position of the reply, never a text.
@@ -265,9 +271,12 @@ def _plan(*, depends: int, flag: bool) -> str:
             "negative",
             "no hat",
             atomic=True,
-            depends_on=[],
+            # Planner v4: the negative excludes the hat entity contained in its own span.
+            depends_on=[4],
+            negative_target=4,
             **({"requested_edit": True, "change_kind": "object_remove"} if flag else {}),
         ),
+        _item("entity", "hat", atomic=True),
     ]
     payload = _reply(items)
     payload["coverage_complete"] = True
@@ -306,19 +315,27 @@ async def test_a_binding_refusal_is_repaired_once_with_the_position_in_the_promp
 async def test_a_repair_cannot_raise_an_edit_flag_the_refused_reply_could_not_bind() -> None:
     """The refused first reply bound nothing, so the repair may carry no ``requested_edit``."""
 
-    for first_flagged in (False, True):
-        provider = RecordingProvider(
-            [_refused(_binding_refused(flag=first_flagged)), _repaired(flag=True)]
-        )
-        result = await service(provider).plan(invocation(allow_cloud=True, raw=PROMPT))
-        assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-        assert not is_trusted_generation_ledger(result.ledger)
-        assert REPAIR_DROPPED_REQUIREMENT_CODE in {item.code for item in result.ledger.diagnostics}
+    # Contract (REQUIREMENT_PLANNER.md): a repair must preserve the first reply's declared edit
+    # authority. Raising the flag changes the negative scope and is held for review; repeating the
+    # flag the readable first reply already declared preserves it and stays trusted.
+    provider = RecordingProvider([_refused(_binding_refused()), _repaired(flag=True)])
+    result = await service(provider).plan(invocation(allow_cloud=True, raw=PROMPT))
+    assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert not is_trusted_generation_ledger(result.ledger)
+    codes = {item.code for item in result.ledger.diagnostics}
+    assert "planner_repair_changed_negative_scope" in codes
+    provider = RecordingProvider([_refused(_binding_refused(flag=True)), _repaired(flag=True)])
+    result = await service(provider).plan(invocation(allow_cloud=True, raw=PROMPT))
+    assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert is_trusted_generation_ledger(result.ledger)
 
-    # The same repair without the flag is trusted: the hold refuses only the raised flag.
+    # Dropping the declared flag changes the edit authority the same way, so it is held too.
     provider = RecordingProvider([_refused(_binding_refused(flag=True)), _repaired()])
     result = await service(provider).plan(invocation(allow_cloud=True, raw=PROMPT))
-    assert is_trusted_generation_ledger(result.ledger)
+    assert not is_trusted_generation_ledger(result.ledger)
+    assert "planner_repair_changed_negative_scope" in {
+        item.code for item in result.ledger.diagnostics
+    }
 
 
 @pytest.mark.asyncio

@@ -115,11 +115,14 @@ def wire(items: list[Item], *, segment: int = 0, version: str = "3") -> dict[str
             entry["atomic"] = True
             if kind in {"attribute", "count", "identity", "relation", "event", "negative"}:
                 entry["depends_on"] = [] if deps is None else deps
+                # The current wire is v4: a dependent item declares its negative scope. The
+                # fixture negatives keep their participant outside the span (predicate).
+                entry["negative_target"] = "predicate" if kind == "negative" else "none"
         if deps is not None:
             entry["depends_on"] = deps
         requirements.append(entry)
     return {
-        "contract_version": version,
+        "contract_version": "4" if version == "3" else version,
         "requirements": requirements,
         **({"coverage_complete": True} if version == "3" else {}),
     }
@@ -170,7 +173,7 @@ def is_trusted(value: RequirementLedger) -> bool:
 
 
 def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V28"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V30"
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,
@@ -191,11 +194,11 @@ def test_v27_asks_the_model_to_declare_named_and_cultural_identity() -> None:
         previous_content=None,
         include_source_image=False,
     )
+    # The current prompt (V30) words the same two declarations more tersely.
     assert (
-        "identity = named person/character/brand/design/place/cultural identity"
-        in prompt.system_text
-    )
-    assert "a bare name is also an entity, same excerpt" in prompt.system_text
+        "identity (named person, character, brand, design, place, cultural identity; "
+        "bare names also need an entity with the same excerpt)"
+    ) in prompt.system_text
 
 
 @pytest.mark.parametrize(
@@ -847,7 +850,11 @@ def test_rep_one_repair_cannot_replace_prior_obligations_without_a_model_mapping
     )
     assert len(fake.calls) == 2 and ledger.counts()["successful"] == 2
     assert not _trusted(result.ledger)
-    assert "planner_repair_dropped_requirement" in {item.code for item in result.ledger.diagnostics}
+    # The first reply declared no negative and the repair adds one with a scope; the v4 contract
+    # holds that as a changed negative scope (the dropped global item is its own prior code).
+    assert "planner_repair_changed_negative_scope" in {
+        item.code for item in result.ledger.diagnostics
+    }
     assert [a.attempt for a in result.ledger.planner_attempts] == [
         PlannerAttemptKind.NORMAL,
         PlannerAttemptKind.REPAIR,
@@ -920,7 +927,12 @@ def test_rep_unparsable_reply_has_nothing_to_repair(tmp_path: Path) -> None:
 
 
 def test_rep_domain_failure_is_repaired_once(tmp_path: Path) -> None:
-    unbound: list[Item] = [("unicorn", "entity", None)]
+    # The first reply already declares the negative the repair keeps (v4 preserves its scope).
+    unbound: list[Item] = [
+        VASE_ITEMS[0],
+        ("unicorn", "entity", None),
+        VASE_ITEMS[-1],
+    ]
     result, fake, _ = run_claude(
         tmp_path, [reply(VASE, unbound), reply(VASE, VASE_ITEMS)], repair=1
     )

@@ -420,14 +420,12 @@ def answer_for(schema: dict[str, Any]) -> str:
     properties = schema["properties"]
     if "requirements" in properties:
         reply = json.loads(valid_payload())
-        reply["contract_version"] = "3"
         # Wire v5 (R-259) requires a change kind on every item.
         change_kinds = {"entity": "object_add", "count": "count"}
         for item in reply["requirements"]:
             item["change_kind"] = change_kinds.get(item["kind"], "attribute")
         # Explicit target IDs of this authored fox fixture, not inferred from its prose.
         reply["requirements"][2]["depends_on"] = [0]
-        reply["requirements"][3]["depends_on"] = [0]
         reply["non_visual"] = []  # The abbreviated diagnostic fixture has no separate glue spans.
         return json.dumps(reply)
     reply: dict[str, Any] = {}

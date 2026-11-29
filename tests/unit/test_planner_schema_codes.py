@@ -34,6 +34,9 @@ from image_correction.requirement_ledger import (
 
 PRIVATE = "ZZ_PRIVATE_SENTINEL"
 ITEM = {"segment": 0, "kind": "entity", "excerpt": "cat"}
+# Planner v4 rows: an atomic entity and a negative that depends on item 0 (scope set per row).
+ATOMIC = {**ITEM, "atomic": True}
+NEGATIVE = {**ITEM, "kind": "negative", "excerpt": "no hat", "depends_on": [0]}
 
 
 def _reply(**changes: Any) -> dict[str, Any]:
@@ -156,6 +159,49 @@ ROWS: list[tuple[str, Any, str, str, str]] = [
         "root",
         "binding_target_kind",
     ),
+    *[
+        (
+            f"negative_target_{kind}",
+            _reply(contract_version="4", requirements=requirements),
+            f"planner_negative_target_{kind}",
+            "root",
+            "negative_target_binding",
+        )
+        for kind, requirements in (
+            ("missing", [ATOMIC, {**ITEM, "kind": "count", "depends_on": [0]}]),
+            (
+                "kind",
+                [
+                    ATOMIC,
+                    {**ITEM, "kind": "count", "depends_on": [0], "negative_target": 0},
+                ],
+            ),
+            ("self", [ATOMIC, {**NEGATIVE, "negative_target": 1}]),
+            ("range", [ATOMIC, {**NEGATIVE, "negative_target": 5}]),
+            ("dependency", [ATOMIC, ATOMIC, {**NEGATIVE, "negative_target": 1}]),
+            (
+                "entity",
+                [
+                    ATOMIC,
+                    {**ITEM, "kind": "count", "depends_on": [0], "negative_target": "none"},
+                    {**NEGATIVE, "negative_target": 1},
+                ],
+            ),
+            ("participants", [ITEM, {**NEGATIVE, "negative_target": "predicate"}]),
+            (
+                "edit",
+                [
+                    ATOMIC,
+                    {
+                        **NEGATIVE,
+                        "negative_target": "predicate",
+                        "requested_edit": True,
+                        "change_kind": "object_remove",
+                    },
+                ],
+            ),
+        )
+    ],
     (
         "field_missing",
         _reply(requirements=[{"segment": 0, "kind": "entity"}]),
@@ -271,8 +317,15 @@ def test_every_new_code_is_declared_and_distinct() -> None:
     row_codes = {row[4] for row in ROWS}
     assert row_codes <= declared
     assert set(PLANNER_PAYLOAD_ERROR_CODES.values()) <= declared
-    # The custom validator types map one-to-one onto codes.
-    values = list(PLANNER_PAYLOAD_ERROR_CODES.values())
+    # The custom validator types map one-to-one onto codes, except the eight negative-target
+    # refusals, which share the single ``negative_target_binding`` label by design (v4).
+    prefix = "planner_negative_target_"
+    scoped = {
+        name: code for name, code in PLANNER_PAYLOAD_ERROR_CODES.items() if name.startswith(prefix)
+    }
+    assert len(scoped) == 8
+    assert set(scoped.values()) == {"negative_target_binding"}
+    values = [code for name, code in PLANNER_PAYLOAD_ERROR_CODES.items() if name not in scoped]
     assert len(values) == len(set(values))
 
 
@@ -294,6 +347,14 @@ _VALIDATORS: dict[str, frozenset[str]] = {
             "planner_binding_cycle",
             "planner_binding_kind",
             "planner_binding_target_kind",
+            "planner_negative_target_missing",
+            "planner_negative_target_kind",
+            "planner_negative_target_self",
+            "planner_negative_target_range",
+            "planner_negative_target_dependency",
+            "planner_negative_target_entity",
+            "planner_negative_target_participants",
+            "planner_negative_target_edit",
         }
     ),
     "PlannerRequirementItem.excerpt_is_not_blank": frozenset({"planner_excerpt_blank"}),

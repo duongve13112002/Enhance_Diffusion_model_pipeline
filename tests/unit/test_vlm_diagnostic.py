@@ -86,6 +86,7 @@ from image_correction.vlm_diagnostic import (
 from tests.config_factories import TestQwenClientConfig as QwenConfig
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.module_view import ModuleView
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_requirement_planner import invocation
 from tests.unit.test_requirement_planner import valid_payload as incomplete_coverage_payload
 from tests.unit.test_sqlite_driver import policy
@@ -194,20 +195,17 @@ def reply(body: dict[str, Any], status: int = 200) -> Callable[[httpx.Request], 
 def valid_payload(*, complete: bool = True, bad_source: bool = False) -> str:
     """Explicit model coverage and atomicity for the downstream audit fixture."""
     raw = json.loads(incomplete_coverage_payload(complete=complete, bad_source=bad_source))
-    raw["contract_version"] = "3"
     raw["coverage_complete"] = complete
     # Wire v5 (R-259) requires a change kind on every item.
     change_kinds = {"entity": "object_add", "count": "count"}
-    for index, item in enumerate(raw["requirements"]):
+    for item in raw["requirements"]:
         item["atomic"] = complete
-        if index:
-            item["depends_on"] = [0]
         item["change_kind"] = change_kinds.get(item["kind"], "attribute")
     if complete and not bad_source:
         raw["requirements"][1]["excerpt"] = "A red fox"
         raw["requirements"][2]["excerpt"] = "with exactly two tails"
         raw["requirements"][3]["excerpt"] = "and no hat"
-    return json.dumps(raw)
+    return json.dumps(current_planner_reply(raw))
 
 
 def planner_request() -> tuple[VlmStageRequest, Callable[[str], Any]]:
@@ -1250,10 +1248,11 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     # Bound by id to an ENTITY item "tails", the same reply passes; the claim must be the
     # whole text, so "with" moves to non_visual.
     bound = json.loads(valid_payload())
+    tails_index = len(bound["requirements"])
     bound["requirements"].append(
         {"segment": 0, "kind": "entity", "excerpt": "tails", "atomic": True}
     )
-    bound["requirements"][2].update(excerpt="exactly two tails", depends_on=[4])
+    bound["requirements"][2].update(excerpt="exactly two tails", depends_on=[tails_index])
     bound_verify, bound_validator = verification_stage(
         with_model_count(
             validator_for("qwen_thinking_off")(bound).ledger,
@@ -1273,7 +1272,9 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     # The ledger has a COUNT item, so the diagnostic call reads counts (decision 295 F1).
     assert verify.prompt_revision == "OBSERVATION_VERIFY_V04"
     assert verify.system_text.endswith(COUNT_SYSTEM_TEXT)
-    assert any(text.startswith("must NOT appear") for text in json.dumps(schema).split('"'))
+    assert any(
+        "Excluded entity:" in text and "(hat)" in text for text in json.dumps(schema).split('"')
+    )
     with pytest.raises(ValueError, match="SOURCE and CANDIDATE"):
         verification_stage(
             value.ledger,
@@ -1292,7 +1293,6 @@ def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(counted:
         include_source_image=True,
     )
     plan = {
-        "contract_version": "3",
         "stage": "requirement_planning",
         "coverage_complete": True,
         "requirements": [
@@ -1309,7 +1309,7 @@ def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(counted:
     }
     verify, validator = verification_stage(
         with_model_count(
-            validator_for("qwen_thinking_off")(plan).ledger,
+            validator_for("qwen_thinking_off")(current_planner_reply(plan)).ledger,
             item_index=1,
             basis="added",
             value=2,

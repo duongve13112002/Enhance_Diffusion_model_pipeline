@@ -25,7 +25,7 @@ from image_correction.correction_jobs import (
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.reference_pipeline import bind_schema_05_request
 from image_correction.references import BindingDecision
-from image_correction.requirement_ledger import ExtractionMethod
+from image_correction.requirement_ledger import ExtractionMethod, RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
@@ -405,12 +405,9 @@ def test_stored_review_nested_models_and_bundle_are_strict(field) -> None:
         registry.resolve_authority(authorization)
 
 
-@pytest.mark.parametrize("change", ["same_kinds", "negative_kind"])
-def test_stored_review_changed_plan_with_matching_declarations_is_refused(change) -> None:
+def test_stored_review_changed_plan_with_matching_declarations_is_refused() -> None:
     store, registry, authorization, raw = _stored_review_probe()
     raw["audit_plan"]["coverage_notes"] = "A different valid plan with the same requirement kinds."
-    if change == "negative_kind":
-        raw["audit_plan"]["requirements"][0]["kind"] = "negative"
     plan = AuditPlan.validate_payload(raw["audit_plan"], context=authorization.audit_context)
     replay = authorization.support_request.reviewed_plan.model_copy(
         update={
@@ -426,10 +423,20 @@ def test_stored_review_changed_plan_with_matching_declarations_is_refused(change
         registry.resolve_authority(authorization)
 
 
+def test_matching_stored_plan_and_ledger_with_untyped_negative_are_refused() -> None:
+    store, registry, authorization, raw = _stored_review_probe()
+    raw["audit_plan"]["requirements"][0]["kind"] = "negative"
+    raw["ledger"]["requirements"][0]["kind"] = "negative"
+    plan = AuditPlan.validate_payload(raw["audit_plan"], context=authorization.audit_context)
+    raw["audit_plan_sha256"] = canonical_plan_sha256(plan)
+    raw["ledger_sha256"] = RequirementLedger.model_validate(raw["ledger"]).sha256
+    authorization = store.bind(authorization, json.dumps(raw).encode())
+    with pytest.raises(ReviewedAuthorizationError, match="stored review coverage verdict requires"):
+        registry.resolve_authority(authorization)
+
+
 @pytest.mark.parametrize("change", ["ledger_hash", "ledger_kind", "reconciliation"])
 def test_stored_review_gate_integrity_is_revalidated(change) -> None:
-    from image_correction.requirement_ledger import RequirementLedger
-
     store, registry, authorization, raw = _stored_review_probe()
     if change == "ledger_hash":
         raw["ledger_sha256"] = "0" * 64
@@ -439,7 +446,12 @@ def test_stored_review_gate_integrity_is_revalidated(change) -> None:
     else:
         raw["reconciliation"]["reason_codes"] = ["forged_but_well_typed"]
     authorization = store.bind(authorization, json.dumps(raw).encode())
-    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+    refusal = (
+        "stored review coverage verdict requires needs_review"
+        if change == "ledger_kind"
+        else "planning review evidence is invalid"
+    )
+    with pytest.raises(ReviewedAuthorizationError, match=refusal):
         registry.resolve_authority(authorization)
 
 

@@ -56,6 +56,7 @@ from tests.support.count_model_context import (  # noqa: F401
     explicit_count_models,
     remember_model_ledger,
 )
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
 from tests.unit.test_count_removal import COUNTED, PLATES, SIDE
 from tests.unit.test_count_removal_pairs import COUNT_REGION, PLATES_REGION, UniqueSam
@@ -83,8 +84,7 @@ def planner_reply(
     envelope: Any, items: tuple[tuple[str, str], ...], declarations: dict[int, dict[str, Any]]
 ) -> dict[str, Any]:
     segments = planner_segments(envelope)
-    return {
-        "contract_version": "3",
+    body = {
         "coverage_complete": True,
         "language": ["en"],
         "stage": "requirement_planning",
@@ -100,6 +100,7 @@ def planner_reply(
             for index, (kind, excerpt) in enumerate(items)
         ],
     }
+    return current_planner_reply(body)
 
 
 def scripted_planner(

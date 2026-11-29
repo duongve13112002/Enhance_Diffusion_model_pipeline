@@ -12,6 +12,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
 )
 from image_correction.requirement_reconciliation import (
+    NEGATIVE_CARRIER_EVIDENCE,
     ReconciliationOutcome,
     reconcile_qwen_observations,
 )
@@ -37,6 +38,16 @@ def payload(
     requirement_ledger: RequirementLedger | None = None,
 ):  # type: ignore[no-untyped-def]
     bound = ledger() if requirement_ledger is None else requirement_ledger
+    carriers = bound.negative_carrier_ids(include_edit_targets=False)
+    observed = {
+        requirement.id: pair
+        for requirement, pair in zip(
+            (item for item in bound.requirements if item.id not in carriers),
+            statuses,
+            strict=True,
+        )
+    }
+    observed.update(dict.fromkeys(carriers, ("not_applicable", "not_applicable")))
     return {
         "contract_version": "1",
         "stage": "requirement_observation",
@@ -44,16 +55,14 @@ def payload(
         "observations": [
             {
                 "requirement_id": requirement.id,
-                "status": status,
-                "observation_type": observation,
-                "evidence": f"Evidence for {requirement.id}",
+                "status": observed[requirement.id][0],
+                "observation_type": observed[requirement.id][1],
+                "evidence": NEGATIVE_CARRIER_EVIDENCE
+                if requirement.id in carriers
+                else f"Evidence for {requirement.id}",
                 "boxes_xyxy_norm": [],
             }
-            for requirement, (status, observation) in zip(
-                bound.requirements,
-                statuses,
-                strict=True,
-            )
+            for requirement in bound.requirements
         ],
         "recommendation": "unchanged",
         "edit_requirement_ids": [],
@@ -62,11 +71,13 @@ def payload(
 
 
 def test_complete_satisfied_bindings_produce_no_op_without_edit_authorization() -> None:
-    result = reconcile_qwen_observations(ledger(), payload())
+    trusted = ledger()
+    result = reconcile_qwen_observations(trusted, payload())
 
     assert result.outcome is ReconciliationOutcome.NO_OP
     assert result.edit_authorized is False
-    assert len(result.covered_requirement_ids) == 2
+    assert result.covered_requirement_ids == tuple(item.id for item in trusted.requirements)
+    assert len(result.covered_requirement_ids) == 3
 
 
 def test_upgraded_ledger_stays_at_review_even_with_new_hash_observations() -> None:

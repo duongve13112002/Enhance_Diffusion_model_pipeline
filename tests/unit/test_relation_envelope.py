@@ -1450,6 +1450,7 @@ def test_negative_scope_gate() -> None:
             "polarity": "negative",
             "negation_quote": "not blue",
             "depends_on": [1],
+            "negative_target": "predicate",
         },
     ]
     original, ledger, planner = _ledger("man not holding cup not blue", negated)

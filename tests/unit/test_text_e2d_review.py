@@ -47,16 +47,17 @@ from image_correction.requirement_planner import _reply_text_carriers
 from image_correction.text_carriers import occurs_on_unit_boundary
 from image_correction.text_check import ReaderReading, TextExpectation, judge_text
 from image_correction.text_expectations import plan_text_expectations
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_merged_vlm_repair_edit_flag import (
     RUNNERS,
     Runner,
     arm,
     item,
     per_request,
-    reply,
     route_for,
     run,
 )
+from tests.unit.test_merged_vlm_repair_edit_flag import reply as raw_merged_reply
 from tests.unit.test_text_binding import (
     DOOR,
     HEAD,
@@ -116,6 +117,11 @@ BAD_TEXT = stray(
     "ĐANG MỞ", "identity", TEXT, depends_on=NO_ENTITY
 )  # a translated text: not in the prompt
 SIGN_ENTITY = entry("OPEN NOW", "entity")
+
+
+def reply(*items: dict[str, Any], authored: bool = True):
+    rows = current_planner_reply({"requirements": items})["requirements"]
+    return raw_merged_reply(*rows, authored=authored)
 
 
 @PROVIDER_IDS
@@ -297,10 +303,19 @@ def test_fix1_a_malformed_text_declaration_survives_strict_parse_and_repair(
 
         route = route_for(runner, first_reply, reply(item("hat", "entity")))
         outcome = run(runner(route, MERGED_PROMPT))
-        assert outcome.failure is None and len(route.calls) == 2
+        if key == "kind":
+            assert outcome.failure == "planner_repair_skipped_undeclared_negative"
+            assert len(route.calls) == 1
+        else:
+            assert outcome.failure is None and len(route.calls) == 2
         repaired = outcome.ledger
         attempts = outcome.attempts
         prompt = MERGED_PROMPT
+    if key == "kind":
+        assert not trusted(repaired)
+        assert [item.attempt.value for item in attempts].count("repair") == 0
+        assert attempts[-1].repair_skip_reason == "planner_repair_skipped_undeclared_negative"
+        return
     assert attempts[-2].outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
     assert trusted(repaired) and repaired.unbound_text_items == 1
     assert plan(prompt, repaired).problems == ("text_planner_unbound",)
@@ -543,7 +558,14 @@ def test_r1_3_an_absent_text_still_ambiguous_leaves_the_ledger_untrusted() -> No
     prompt = "Remove open from the door and keep open on the window."
     items = [
         entry("Remove", "event", depends_on=NO_ENTITY),
-        entry("open", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+        entry(
+            "open",
+            "negative",
+            TEXT,
+            requested_edit=True,
+            depends_on=NO_ENTITY,
+            negative_target="text",
+        ),
         entry("from the door", "relation", depends_on=NO_ENTITY),
         entry("keep", "event", depends_on=NO_ENTITY),
         entry("on the window", "relation", depends_on=NO_ENTITY),
@@ -565,7 +587,14 @@ def test_r1_3_an_absent_text_with_one_exact_case_occurrence_is_placed_there() ->
     items = [
         entry("Remove", "event", depends_on=NO_ENTITY),
         entry("the word", "entity"),
-        entry("OPEN", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+        entry(
+            "OPEN",
+            "negative",
+            TEXT,
+            requested_edit=True,
+            depends_on=NO_ENTITY,
+            negative_target="text",
+        ),
         entry("from the sign", "relation", depends_on=NO_ENTITY),
         entry("the open shop", "entity"),
         entry("stays", "event", depends_on=NO_ENTITY),
@@ -573,7 +602,9 @@ def test_r1_3_an_absent_text_with_one_exact_case_occurrence_is_placed_there() ->
     value = ledger(prompt, items)
     assert trusted(value)
     flagged = next(found for found in value.requirements if found.requested_edit)
-    assert prompt[flagged.source.start - 1] == '"' and flagged.text == "OPEN"
+    assert flagged.source.start == prompt.index('"OPEN"')
+    assert flagged.source.excerpt == '"OPEN"'
+    assert plan(prompt, value).texts == (TextExpectation("absent", "OPEN"),)
 
 
 def test_r1_3_two_exact_case_unquoted_occurrences_stay_ambiguous_and_never_pick_the_first() -> None:
@@ -904,7 +935,14 @@ def test_r1_8_an_absent_text_longer_than_the_present_one_is_no_plan_conflict() -
         prompt,
         [
             entry("Remove", "event", depends_on=NO_ENTITY),
-            entry("OPEN NOW", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+            entry(
+                "OPEN NOW",
+                "negative",
+                TEXT,
+                requested_edit=True,
+                depends_on=NO_ENTITY,
+                negative_target="text",
+            ),
             entry("from the door", "relation", depends_on=NO_ENTITY),
             entry("The window must read", "event", segment=1, depends_on=NO_ENTITY),
         ],
@@ -956,7 +994,14 @@ def test_gemini_f02_different_nfc_literals_with_opposite_polarities_are_not_a_co
     value = ledger(
         prompt,
         [
-            entry("open", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+            entry(
+                "open",
+                "negative",
+                TEXT,
+                requested_edit=True,
+                depends_on=NO_ENTITY,
+                negative_target="text",
+            ),
             entry("OPEN", "identity", TEXT, segment=1, depends_on=NO_ENTITY),
         ],
     )

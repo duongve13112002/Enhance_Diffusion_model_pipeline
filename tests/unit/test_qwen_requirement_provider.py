@@ -190,7 +190,7 @@ async def test_qwen_provider_forwards_same_projected_schema_as_prompt() -> None:
     )
 
     assert client.calls[0]["response_schema"] == prompt.response_schema
-    assert client.calls[0]["response_schema"]["properties"]["contract_version"]["const"] == "3"
+    assert client.calls[0]["response_schema"]["properties"]["contract_version"]["const"] == "4"
 
 
 @pytest.mark.asyncio

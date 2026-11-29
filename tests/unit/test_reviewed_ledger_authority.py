@@ -88,6 +88,7 @@ def _items(first: str, subject: str, denial: str, quote: str) -> list[dict[str, 
             "polarity": "negative",
             "negation_quote": quote,
             "depends_on": [1],
+            "negative_target": "predicate",
         },
     ]
 

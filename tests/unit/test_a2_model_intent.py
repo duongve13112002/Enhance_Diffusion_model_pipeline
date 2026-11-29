@@ -342,6 +342,7 @@ def test_overlapping_exclusion_does_not_override_model_affirmative_identity(
     ledger = SimpleNamespace(
         original_prompt_sha256="same",
         requirements=(outer, entity),
+        negative_carrier_ids=frozenset,
         language_fields=SimpleNamespace(
             items=(
                 SimpleNamespace(start=0, end=len(text), status="ok", polarity="negative"),
@@ -483,6 +484,8 @@ def test_placement_still_refuses_actual_transport_controls(label: str) -> None:
 
 def command_fixture(covered_by):
     """Hand-declared model reply; no intent is read from these fixture words."""
+    from tests.support.planner_payload import current_planner_reply
+
     entries = [
         {
             "segment": 0,
@@ -506,6 +509,7 @@ def command_fixture(covered_by):
             "atomic": True,
             "requested_edit": True,
             "depends_on": [0],
+            "negative_target": 0,
         },
         {
             "segment": 0,
@@ -519,12 +523,13 @@ def command_fixture(covered_by):
     ]
     if covered_by is not None:
         entries[3]["covered_by"] = covered_by
-    return {
-        "contract_version": "3",
-        "coverage_complete": True,
-        "requirements": entries,
-        "non_visual": [{"segment": 0, "excerpt": "for"}],
-    }
+    return current_planner_reply(
+        {
+            "coverage_complete": True,
+            "requirements": entries,
+            "non_visual": [{"segment": 0, "excerpt": "for"}],
+        }
+    )
 
 
 def command_ledger(reply):
@@ -585,7 +590,8 @@ def test_command_carrier_indexes_cannot_escape_the_model_reply(indexes):
             command_ledger(command_fixture(indexes))
     else:
         ledger = command_ledger(command_fixture(indexes))
-        assert (ledger.coverage_verdict.value == "trusted") is bool(indexes)
+        # Only an explicitly covered, flagged negative discharges the order's car dependency.
+        assert (ledger.coverage_verdict.value == "trusted") is (2 in indexes)
         known = {item.id for item in ledger.requirements}
         assert all(
             set(fragment.model_carriers or ()) <= known for fragment in ledger.folded_fragments

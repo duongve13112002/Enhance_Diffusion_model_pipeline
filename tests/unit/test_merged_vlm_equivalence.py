@@ -35,6 +35,7 @@ from image_correction.merged_vlm_equivalence import (
     structure_refusal,
 )
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
+from tests.support.planner_payload import model_item, model_ledger
 from tests.unit.edit_model_check_support import Item, ScriptedJudge, ledger_for
 from tests.unit.merged_vlm_service_doubles import TextCall
 
@@ -686,20 +687,32 @@ def test_a_negation_flip_a_count_change_and_a_dropped_entity_are_each_refused() 
     """The three must-refuse examples of the design, by their kinds and by the judge's 'no'."""
 
     # A negation flip: 'without a hat' became 'with a hat' (same kind, the judge says no).
-    original = ledger_for(
-        "Dress the boy, without a hat", [("Dress the boy", "event"), ("without a hat", "negative")]
-    )
-    flipped = ledger_for(
-        "Dress the boy, with a hat", [("Dress the boy", "event"), ("with a hat", "negative")]
-    )
+    original_text = "Dress the boy, without a hat"
+    flipped_text = "Dress the boy, with a hat"
+    ledgers = []
+    for prompt, clause in [(original_text, "without a hat"), (flipped_text, "with a hat")]:
+        # Both scripted readings claim the same typed scope so the semantic judge must reject
+        # the flip. The candidate's negative claim is intentionally wrong.
+        ledgers.append(
+            model_ledger(
+                prompt,
+                [
+                    model_item(prompt, "Dress the boy", "event", depends_on=[]),
+                    model_item(prompt, "a hat", "entity"),
+                    model_item(prompt, clause, "negative", depends_on=[1], negative_target=1),
+                ],
+            )
+        )
+    original, flipped = ledgers
     flip = build_equivalence_request(
-        "Dress the boy, without a hat",
-        "Dress the boy, with a hat",
+        original_text,
+        flipped_text,
         original,
         flipped,
         max_reason_characters=REASON,
     )
-    assert judged(flip, forward={2: "no"})[0] == "equivalence_not_proven:negative"
+    position = next(i for i, item in enumerate(flip.original, 1) if item.kind.value == "negative")
+    assert judged(flip, forward={position: "no"})[0] == "equivalence_not_proven:negative"
     # A count change: 'two cats' became 'three cats' (same kind, the judge says no).
     two = ledger_for("two cats here", [("two cats", "count"), ("here", "entity")])
     three = ledger_for("three cats here", [("three cats", "count"), ("here", "entity")])

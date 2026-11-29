@@ -101,6 +101,7 @@ def _items(case: Case) -> list[dict[str, Any]]:
             "polarity": "negative",
             "negation_quote": quote,
             "depends_on": [3],
+            "negative_target": "predicate",
         },
     ]
 

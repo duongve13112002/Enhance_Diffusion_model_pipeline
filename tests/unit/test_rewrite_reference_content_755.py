@@ -40,6 +40,7 @@ from tests.unit.test_prompt_enhancement_modes import (
     enhancement_settings,
     reply,
     rewrite,
+    trusted_ledger,
 )
 
 # Scenario 17: text a kept reference shows (a stock-photo watermark), copied into the rewrite.
@@ -52,12 +53,12 @@ LEAK_ITEMS = (
 )
 LEAK_BINDINGS = {1: (0,), 4: (3,)}
 # Scenario 18: ORIGINAL says "no hat"; the kept reference shows a fox wearing one.
-HAT_ENTITY_TEXT = "a red fox, no hat, twilight, a straw hat on its head"
-HAT_ENTITY_ITEMS = (*FOX_ITEMS, ("entity", "a straw hat"), ("relation", "on its head"))
-HAT_ENTITY_BINDINGS = None
-HAT_ATTRIBUTE_TEXT = "a red fox, no hat, twilight, wearing a straw hat"
-HAT_ATTRIBUTE_ITEMS = (*FOX_ITEMS, ("attribute", "wearing a straw hat"))
-HAT_ATTRIBUTE_BINDINGS = {1: (0,), 2: (), 4: (0,)}
+HAT_ENTITY_TEXT = "a red fox, no hat, twilight, a straw cap on its head"
+HAT_ENTITY_ITEMS = (*FOX_ITEMS, ("entity", "a straw cap"), ("relation", "on its head"))
+HAT_ENTITY_BINDINGS = {1: (0,), 6: (5,)}
+HAT_ATTRIBUTE_TEXT = "a red fox, no hat, twilight, wearing a straw cap"
+HAT_ATTRIBUTE_ITEMS = (*FOX_ITEMS, ("attribute", "wearing a straw cap"))
+HAT_ATTRIBUTE_BINDINGS = {1: (0,), 5: (2,)}
 
 
 def script(
@@ -128,10 +129,14 @@ async def test_rewrite_negated_reference_item_refused() -> None:
 # entity (no new entity).
 @pytest.mark.asyncio
 async def test_rewrite_negated_reference_item_as_attribute_refused() -> None:
+    candidate = trusted_ledger(
+        HAT_ATTRIBUTE_TEXT, HAT_ATTRIBUTE_ITEMS, bindings=HAT_ATTRIBUTE_BINDINGS
+    )
+    assert {item.code for item in candidate.diagnostics} == {"planner_binding_negative_scope"}
     harness = GenHarness(script(HAT_ATTRIBUTE_TEXT, HAT_ATTRIBUTE_ITEMS, HAT_ATTRIBUTE_BINDINGS))
     result = await harness.run(ORIGINAL, references=(attachment(1),))
     assert result.enhanced_prompt is None
-    assert result.lineage["reason"] == "addition_bound_to_negated_entity"
+    assert result.lineage["reason"] == "candidate_ledger_untrusted"
     assert [call["stage"] for call in harness.calls] == [REWRITE_STAGE, LEDGER_STAGE]
 
 
@@ -346,7 +351,13 @@ def test_new_overlay_changes_exactly_the_approved_keys() -> None:
         merge_overlay(document, copy.deepcopy(_yaml(f"configs/overlays/{name}")))
     after = copy.deepcopy(document)
     merge_overlay(after, _yaml("configs/overlays/c11-haiku-laptop-2-gen.example.yaml"))
-    assert _diff(document, after) == (R6E_APPROVED_DIFF - NOT_FROM_THE_OVERLAY) | OVERLAY_ONLY
+    same_intent = {
+        "/vlm/enhancement/same_intent/enabled",
+        "/vlm/enhancement/same_intent/max_output_tokens",
+    }
+    assert _diff(document, after) == (
+        (R6E_APPROVED_DIFF - NOT_FROM_THE_OVERLAY) | OVERLAY_ONLY | same_intent
+    )
 
 
 # Artifact-bound sha256 of the r6d evidence profiles, measured before decision 755's build

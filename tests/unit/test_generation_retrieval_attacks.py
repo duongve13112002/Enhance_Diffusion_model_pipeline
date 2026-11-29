@@ -165,6 +165,7 @@ def test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced() -> None
         ],
         negation_quotes={1: _nfd("không người lái")},
         negative_items={2: _nfd("người lái")},
+        negative_targets={1: 2},
     )
     keyword_set = _set(original, ledger)
     # One clause (G5e, per planner item): the motorbike the removal does not cover stays
@@ -222,8 +223,9 @@ def test_attack_uni_06_private_use_in_a_bound_model_subject_is_preserved() -> No
 def test_attack_neg_01_double_negation_fails_closed() -> None:
     original, ledger = _prose(
         "An office not without computers.",
-        [("entity", "An office", []), ("negative", "not without computers", [])],
+        [("entity", "An office", []), ("negative", "not without computers", [0])],
         negation_quotes={1: "not without computers"},
+        negative_targets={1: "predicate"},
     )
     keyword_set = _set(original, ledger)
     # G5e: polarity is read per planner item. The model typed the double negation as its own
@@ -240,9 +242,10 @@ def test_attack_neg_02_prepositional_exclusion_except_bananas_excluded() -> None
         [
             ("entity", "A fruit basket", []),
             ("entity", "with all fruits", []),
-            ("negative", "except bananas", []),
+            ("negative", "except bananas", [0, 1]),
         ],
         negation_quotes={2: "except bananas"},
+        negative_targets={2: "predicate"},
     )
     keyword_set = _set(original, ledger)
     assert _queries(keyword_set) == ["A fruit basket", "with all fruits"]
@@ -254,11 +257,12 @@ def test_attack_neg_03_temporal_negation_no_longer_excluded() -> None:
         "A vintage car that no longer has headlights.",
         [
             ("entity", "A vintage car", []),
-            ("negative", "that no longer has", [2]),
+            ("negative", "that no longer has headlights", [2]),
             ("entity", "headlights", []),
         ],
         negation_quotes={1: "that no longer has"},
         negative_items={2: "headlights"},
+        negative_targets={1: 2},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:headlights, entity:road", "c"))
     assert "headlights" not in _queries(keyword_set)
@@ -269,8 +273,9 @@ def test_attack_neg_03_temporal_negation_no_longer_excluded() -> None:
 def test_attack_neg_04_unaccented_vietnamese_negators_caught() -> None:
     original, ledger = _prose(
         "phong khach khong co ti vi",
-        [("entity", "phong khach", []), ("negative", "khong co ti vi", [])],
+        [("entity", "phong khach", []), ("negative", "khong co ti vi", [0])],
         negation_quotes={1: "khong co ti vi"},
+        negative_targets={1: "predicate"},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:ti vi, entity:sofa", "c"))
     # The wanted room of the same clause stays requested (G5e); the denied tv never is.
@@ -284,8 +289,9 @@ def test_attack_neg_05_vietnamese_exclusion_tru_excludes_reference() -> None:
     # withheld: the feast of the same clause stays requested.
     original, ledger = _prose(
         "Bữa tiệc thịnh soạn, trừ rượu.",
-        [("entity", "Bữa tiệc thịnh soạn", []), ("negative", "trừ rượu", [])],
+        [("entity", "Bữa tiệc thịnh soạn", []), ("negative", "trừ rượu", [0])],
         negation_quotes={1: "trừ rượu"},
+        negative_targets={1: "predicate"},
     )
     keyword_set = _set(original, ledger)
     assert _queries(keyword_set) == ["Bữa tiệc thịnh soạn"]
@@ -314,8 +320,9 @@ def test_attack_qty_01_zero_cardinal_excludes_entity() -> None:
     # zero word inside a typed entity is the second reader's (judge migration file).
     original, ledger = _prose(
         "A park with zero dogs.",
-        [("entity", "A park", []), ("negative", "with zero dogs", [])],
+        [("entity", "A park", []), ("negative", "with zero dogs", [0])],
         negation_quotes={1: "with zero dogs"},
+        negative_targets={1: "predicate"},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:dogs, entity:fountain", "c"))
     assert all("dog" not in query for query in _queries(keyword_set))
@@ -348,6 +355,7 @@ def test_attack_qty_03_pronoun_none_excludes_entity() -> None:
         ],
         negation_quotes={1: "None of the glasses"},
         negative_items={2: "glasses"},
+        negative_targets={1: 2},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:glasses, entity:plates", "c"))
     assert "glasses" not in _queries(keyword_set)
@@ -363,6 +371,7 @@ def test_attack_qty_04_vietnamese_khong_co_excludes_cloud() -> None:
         [("entity", "Bầu trời", []), ("negative", "Không có mây", [2]), ("entity", "mây", [])],
         negation_quotes={1: "Không có mây"},
         negative_items={2: "mây"},
+        negative_targets={1: 2},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:mây, entity:bầu trời", "c"))
     assert "mây" not in _queries(keyword_set)
@@ -377,13 +386,30 @@ def test_attack_qty_05_vietnamese_indefinite_vs_zero_count() -> None:
         [("entity", "Một con mèo", []), ("relation", "trên ghế", [])],
     )
     assert [item.query for item in _set(original, ledger).requested] == ["Một con mèo"]
+    # Planner v4: the zero count excludes the person as an ENTITY contained in the negative's own
+    # span (index target); no participant-free typed negative exists.
+    original, ledger = _prose(
+        "Không một bóng người.",
+        [("entity", "người", []), ("negative", "Không một bóng người", [0])],
+        negation_quotes={1: "Không một bóng người"},
+        negative_items={0: "người"},
+        negative_targets={1: 0},
+    )
+    keyword_set = _set(original, ledger, caller=_tags("entity:người", "c"))
+    assert keyword_set.requested == ()
+
+
+def test_a_negative_with_no_participant_is_the_legacy_shape_and_goes_to_review() -> None:
+    # The legacy untyped, participant-free negative (planner v3) is never trusted: v4 has no
+    # unflagged form for it, so the ledger needs review and nothing is requested.
     original, ledger = _prose(
         "Không một bóng người.",
         [("negative", "Không một bóng người", [])],
         negation_quotes={0: "Không một bóng người"},
+        require_trusted=False,
     )
-    keyword_set = _set(original, ledger, caller=_tags("entity:người", "c"))
-    assert keyword_set.requested == ()
+    assert ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+    assert _set(original, ledger, caller=_tags("entity:người", "c")).requested == ()
 
 
 # Class 4: identity, deixis and binding.
@@ -511,6 +537,7 @@ def test_attack_clr_01_caller_enhanced_negated_in_original_excluded() -> None:
         ],
         negation_quotes={1: "Without a dog"},
         negative_items={2: "dog"},
+        negative_targets={1: 2},
     )
     caller = _prose(
         "A sunny living room, golden table, small brown dog.",
@@ -657,6 +684,7 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
         ],
         negation_quotes={1: "with no microwave"},
         negative_items={2: "microwave"},
+        negative_targets={1: 2},
     )
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     # G5e: polarity is read per planner item, so the kitchen of the same clause is a bystander
@@ -673,8 +701,9 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
 def test_n1_a_function_word_never_makes_texts_overlap() -> None:
     original, ledger = _prose(
         "A teapot with no cup of tea.",
-        [("entity", "A teapot", []), ("negative", "with no cup of tea", [])],
+        [("entity", "A teapot", []), ("negative", "with no cup of tea", [0])],
         negation_quotes={1: "with no cup of tea"},
+        negative_targets={1: "predicate"},
     )
     caller = _tags("entity:glass of water, entity:cup", "c")
     keyword_set = _set(original, ledger, caller=caller)
@@ -695,13 +724,15 @@ def test_n1_a_denial_the_planner_mislabelled_as_an_entity_is_left_to_the_second_
 
 
 @pytest.mark.parametrize(
-    ("text", "items", "negation_quotes"),
+    ("text", "items", "negation_quotes", "targets"),
     [
-        # A NEGATIVE that binds no entity does not say what it denies.
+        # A NEGATIVE whose excluded state is its own span: the participant is the affirmative
+        # kitchen outside the span (planner v4 "predicate").
         (
             "A kitchen with no microwave.",
-            [("entity", "A kitchen", []), ("negative", "with no microwave", None)],
+            [("entity", "A kitchen", []), ("negative", "with no microwave", [0])],
             {1: "with no microwave"},
+            {1: "predicate"},
         ),
         # A NEGATIVE that stops short of the sentence end may leave the cue's scope open.
         (
@@ -713,14 +744,17 @@ def test_n1_a_denial_the_planner_mislabelled_as_an_entity_is_left_to_the_second_
                 ("relation", "near the pond", None),
             ],
             {1: "with no gnome"},
+            {1: 2},
         ),
     ],
 )
 def test_n1_a_negative_without_a_dependency_or_short_of_the_end_denies_only_its_own_item(
-    text: str, items: list[Item], negation_quotes: dict[int, str]
+    text: str, items: list[Item], negation_quotes: dict[int, str], targets: dict[int, int | str]
 ) -> None:
     # G5e: the denial is the model's item, not its sentence; the wanted entity stays a bystander.
-    original, ledger = _prose(text, items, negation_quotes=negation_quotes)
+    original, ledger = _prose(
+        text, items, negation_quotes=negation_quotes, negative_targets=targets
+    )
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None and items[1][1] in denied and items[0][1] not in denied
 
@@ -743,45 +777,66 @@ _WORDS = ("Cat", "Dog", "Hat", "Lake", "Kettle", "Rocket", "Lamp", "Bench")
 
 
 @st.composite
-def _graphs(draw: st.DrawFn) -> tuple[list[str], list[Item], dict[int, str], dict[int, str]]:
-    # One sentence (one segment), one word per requirement; dependent kinds bind entities
-    # of the same segment, as the v3 planner contract requires.
-    size = draw(st.integers(min_value=2, max_value=6))
-    quote_values = draw(
-        st.lists(st.sampled_from(_WORDS), min_size=size, max_size=size, unique=True)
-    )
-    words = list(quote_values)
-    kinds = draw(
-        st.lists(
-            st.sampled_from(["entity", "entity", "negative", "attribute", "relation"]),
-            min_size=size,
-            max_size=size,
-        )
-    )
-    entities = [index for index, kind in enumerate(kinds) if kind == "entity"]
-    items: list[Item] = []
+def _graphs(
+    draw: st.DrawFn,
+) -> tuple[str, list[Item], dict[int, str], dict[int, str], dict[int, int | str]]:
+    """One sentence (one segment) of typed v4 declarations.
+
+    Item 0 is always an affirmative entity. Each further unique word becomes one of: an
+    affirmative entity, an attribute or relation on an affirmative entity, a negative that excludes
+    the entity contained in its own span (index target, entity stated negative), or a negative
+    whose excluded state is the word itself and whose participant is an affirmative entity outside
+    the span (``"predicate"``). The ``"text"`` target is only valid on a flagged edit negative, so
+    it is not drawn here.
+    """
+
+    words = draw(st.lists(st.sampled_from(_WORDS), min_size=2, max_size=7, unique=True))
+    items: list[Item] = [("entity", words[0], [])]
+    parts = [words[0]]
+    affirmative = [0]
     quotes: dict[int, str] = {}
-    for index, kind in enumerate(kinds):
-        depends: list[int] = []
-        if kind != "entity" and entities:
-            # An attribute binds one entity (fan-out is refused); a relation or negative may
-            # list several participants.
-            limit = 1 if kind == "attribute" else 2
-            depends = draw(st.lists(st.sampled_from(entities), unique=True, max_size=limit))
-        items.append((kind, words[index], depends))
-        if kind == "negative":
-            quotes[index] = quote_values[index]
-    negative_entities = {index: words[index] for index in entities if draw(st.booleans())}
-    return words, items, quotes, negative_entities
+    negative_entities: dict[int, int | str] = {}
+    targets: dict[int, int | str] = {}
+    for word in words[1:]:
+        variant = draw(st.sampled_from(["entity", "attribute", "relation", "index", "predicate"]))
+        if variant == "entity":
+            affirmative.append(len(items))
+            items.append(("entity", word, []))
+            parts.append(word)
+        elif variant in {"attribute", "relation"}:
+            parent = draw(st.sampled_from(affirmative))
+            items.append((variant, word, [parent]))
+            parts.append(word)
+        elif variant == "index":
+            denied_at = len(items)
+            items.append(("entity", word, []))
+            negative_entities[denied_at] = word
+            phrase = f"no {word}"
+            targets[len(items)] = denied_at
+            quotes[len(items)] = phrase
+            items.append(("negative", phrase, [denied_at]))
+            parts.append(phrase)
+        else:
+            parent = draw(st.sampled_from(affirmative))
+            targets[len(items)] = "predicate"
+            quotes[len(items)] = word
+            items.append(("negative", word, [parent]))
+            parts.append(word)
+    return " ".join(parts) + ".", items, quotes, negative_entities, targets
+
+
+_Graph = tuple[str, list[Item], dict[int, str], dict[int, str], dict[int, int | str]]
 
 
 @given(_graphs())
-def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
-    graph: tuple[list[str], list[Item], dict[int, str], dict[int, str]],
-) -> None:
-    words, items, quotes, negative_entities = graph
+def test_no_entity_in_the_negative_scope_is_ever_admitted_property(graph: _Graph) -> None:
+    text, items, quotes, negative_entities, targets = graph
     original, ledger = _prose(
-        " ".join(words) + ".", items, negation_quotes=quotes, negative_items=negative_entities
+        text,
+        items,
+        negation_quotes=quotes,
+        negative_items=negative_entities,
+        negative_targets=targets,
     )
     scope = generation_negative_scope(ledger, original=original, planner_settings=PLANNER)
     extraction = extract_generation_keywords(
@@ -796,6 +851,30 @@ def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None
     assert set(denied) == set(quotes.values()) | set(negative_entities.values())
+
+
+@given(_graphs())
+def test_an_untyped_negative_never_admits_a_denied_entity_property(graph: _Graph) -> None:
+    # The same graphs without any v4 declaration: the legacy untyped negative goes to review (the
+    # ledger is not trusted) and none of the entities it denies is ever admitted.
+    text, items, quotes, negative_entities, targets = graph
+    assume(targets)
+    original, ledger = _prose(
+        text,
+        items,
+        negation_quotes=quotes,
+        negative_items=negative_entities,
+        require_trusted=False,
+    )
+    assert ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+    extraction = extract_generation_keywords(
+        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+    )
+    admitted = {item.requirement_id for item in extraction.candidates}
+    denied_ids = {
+        row.id for row in ledger.requirements if row.text in set(negative_entities.values())
+    }
+    assert not admitted & denied_ids
 
 
 def _plain(text: str) -> str:
@@ -893,6 +972,7 @@ def test_v1_a_prose_denial_blocks_the_unaccented_caller_spelling() -> None:
             ("entity", "piñata", []),
         ],
         negation_quotes={1: "with no piñata"},
+        negative_targets={1: 2},
     )
     caller = _tags("entity:colorful pinata, entity:balloons", "c")
     keyword_set = _set(original, ledger, caller=caller)
@@ -912,6 +992,7 @@ def test_overlapping_quotes_do_not_override_an_affirmative_model_field() -> None
         ],
         negation_quotes={1: "with no dog"},
         negative_items={2: "dog"},
+        negative_targets={1: 2},
     )
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None and set(denied) == {"with no dog", "dog"}

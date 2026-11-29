@@ -45,9 +45,13 @@ excerpt. OCR checks only the quoted string.
 Only a uniquely owned, contained indexed target seeds a fold. Contained rows
 whose dependencies are exclusively folded can follow it. Orphan entities,
 multiple contained entities, duplicate target owners and targets still needed by
-affirmative obligations require review. Both repair paths preserve scope recovered
-from the first reply, even if another field failed validation. An unreadable or
-unbound negative baseline skips the repair call and requires review. Decision 795
+affirmative obligations require review. A discharged edit command does not count as
+still needing its covering negative's exact target. Both repair paths preserve
+scope recovered from the first reply, even if another field failed validation.
+A non-JSON reply or an object without a usable requirements list establishes no
+first-reply scope. Normal bounded repair and eligible escalation can continue, with
+all typed, text, coverage and edit-flag checks applied to the new reply. An unreadable
+or unbound negative in a declared list skips strict repair and requires review. Decision 795
 allows one repair to supply an omitted target on an otherwise bound negative.
 The repaired plan must pass the typed checks and preserve the first reply's
 declared targets, source spans, participants and edit authority. The redacted

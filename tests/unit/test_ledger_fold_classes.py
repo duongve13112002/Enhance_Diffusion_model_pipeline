@@ -204,10 +204,10 @@ def test_a_negative_is_never_pending() -> None:
 
 
 def test_a_satisfied_negative_over_a_violated_slated_dependency_is_still_a_conflict() -> None:
-    # The unfolded ledger keeps the negative bound to its entity: the negative reads "satisfied"
+    # The ledger keeps the negative bound to its entity: the negative reads "satisfied"
     # (absent) while that entity is violated and slated, which a negative must not turn into a
     # pending re-check.
-    ledger = edit10(fold=False)
+    ledger = edit10(fold=True)
     entity = ("entity", "bát mì")
     negative = ledger.requirements[index_of(ledger, "negative", "Đổi bát mì")]
     entity_id = ledger.requirements[index_of(ledger, *entity)].id

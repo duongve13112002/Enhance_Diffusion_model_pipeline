@@ -47,7 +47,7 @@ BINDING_SIBLINGS = (
 
 def _reply(failure: str) -> dict[str, Any]:
     reply: dict[str, Any] = {
-        "contract_version": "3",
+        "contract_version": "4",
         "stage": "requirement_planning",
         "requirements": [
             {"segment": 0, "excerpt": "cup", "kind": "entity", "change_kind": "object_add"},
@@ -87,6 +87,7 @@ def _reply(failure: str) -> dict[str, Any]:
         if item["kind"] not in {"entity", "global"}:
             item["requested_edit"] = False
             item.setdefault("depends_on", [])
+            item["negative_target"] = "none"
     return reply
 
 
@@ -207,6 +208,8 @@ def test_new_schema_requires_non_dependent_field_omission_but_keeps_legacy_parsi
     reply["requirements"][1]["depends_on"] = [2]
     schema = _schema(provider)
     assert not _accepts(schema, reply, schema.get("$defs", {}))
+    reply["contract_version"] = "3"
+    reply["requirements"][1].pop("negative_target")
     if not binding:
         # Existing v3 empty/null replies remain backward-compatible locally.
         RequirementPlannerPayload.model_validate(reply)
@@ -250,9 +253,15 @@ def test_every_generated_schema_shaped_payload_excludes_kind_and_version_failure
             item["depends_on"] = data.draw(
                 st.lists(st.integers(min_value=0, max_value=511), max_size=12)
             )
+            item["negative_target"] = data.draw(
+                st.one_of(
+                    st.integers(min_value=0, max_value=511),
+                    st.sampled_from(["none", "predicate", "text"]),
+                )
+            )
         requirements.append(item)
     reply = {
-        "contract_version": "3",
+        "contract_version": "4",
         "coverage_complete": True,
         "stage": "requirement_planning",
         "requirements": requirements,
@@ -307,8 +316,13 @@ async def test_each_binding_failure_reaches_bounded_repair_without_rewriting(
 
 
 @pytest.mark.asyncio
-async def test_precise_schema_repair_can_return_a_complete_legacy_payload() -> None:
-    qwen = CapturingProvider([json.dumps(_reply("kind")), valid_payload()])
+async def test_precise_schema_repair_preserves_a_declared_negative() -> None:
+    complete = valid_payload()
+    invalid = json.loads(complete)
+    invalid["requirements"].append(
+        {"segment": 0, "kind": "global", "excerpt": "A", "atomic": True, "depends_on": [0]}
+    )
+    qwen = CapturingProvider([json.dumps(invalid), complete])
     result = await make_requirement_planner_service(
         qwen=qwen,
         fallback=None,
@@ -324,7 +338,7 @@ async def test_precise_schema_repair_can_return_a_complete_legacy_payload() -> N
 
 
 @pytest.mark.asyncio
-async def test_precise_schema_repair_can_return_a_complete_v3_payload() -> None:
+async def test_precise_schema_repair_can_return_a_complete_v4_payload() -> None:
     invalid = _reply("kind")
     corrected = copy.deepcopy(invalid)
     corrected["requirements"][0].pop("depends_on")
@@ -338,7 +352,7 @@ async def test_precise_schema_repair_can_return_a_complete_v3_payload() -> None:
         max_attempts=4,
     ).plan(invocation(raw="red cup table"))
     assert result.decision is PlannerServiceDecision.COMPLETE
-    assert result.ledger.planner_payload_version == "3"
+    assert result.ledger.planner_payload_version == "4"
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     entity = next(item for item in result.ledger.requirements if item.text == "cup")
     attribute = next(item for item in result.ledger.requirements if item.text == "red")
@@ -375,14 +389,10 @@ def test_schema_feedback_is_only_admissible_on_repair_and_prompt_states_omission
         previous_content=None,
         include_source_image=False,
     )
-    assert "Entity/global items omit depends_on" in rendered.system_text
-    assert (
-        "distinct zero-based entity indexes from this reply across source segments"
-        in rendered.system_text
-    )
-    # V28 (712 fix round 3 class A, commit 69e4d839) folded the cycle rule into the index rule.
-    assert "never its own index, never an index outside this reply" in rendered.system_text
-    assert "no cycles" in rendered.system_text
+    assert "Entity/global omit depends_on, negative_target and covered_by" in rendered.system_text
+    assert "distinct zero-based depends_on entity indexes from this reply" in rendered.system_text
+    assert "(any segment)" in rendered.system_text
+    assert "No self, non-entity, out-of-range or cyclic binding" in rendered.system_text
 
 
 @pytest.mark.parametrize("provider", ["qwen", "gemini"])
@@ -390,7 +400,7 @@ def test_advertised_version_is_required_for_binding_payloads(provider: str) -> N
     reply = _reply("duplicate")
     reply["requirements"][1]["depends_on"] = [0]
     schema = _schema(provider)
-    for version in (None, "2", "4"):
+    for version in (None, "2", "3"):
         changed = copy.deepcopy(reply)
         if version is None:
             changed.pop("contract_version")

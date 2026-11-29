@@ -139,7 +139,8 @@ def test_a_required_reply_leaves_its_structure_verdict_on_the_ledger() -> None:
     ledger, _ = plan(reply())
     record = ledger.language_fields
     assert record is not None and record.max_quote_characters == 64
-    assert [item.status for item in record.items] == ["ok", "ok", "ok", "ok"]
+    # Five rows: the v4 reply also states the excluded ``hat`` entity its negative targets.
+    assert [item.status for item in record.items] == ["ok"] * 5
     assert [(item.segment, item.shape) for item in record.shapes] == [(0, "removal_only")]
     # The record is part of the ledger digest once present and absent from an ``off`` dump.
     assert ledger.sha256 != ledger.model_copy(update={"language_fields": None}).sha256
@@ -149,11 +150,12 @@ def test_a_required_reply_leaves_its_structure_verdict_on_the_ledger() -> None:
 def test_the_profile_bound_decides_a_quote_and_the_record_names_it() -> None:
     wide, _ = plan(reply(), bound=5)
     assert wide.language_fields is not None
-    assert [item.status for item in wide.language_fields.items] == ["ok", "ok", "ok", "ok"]
+    assert [item.status for item in wide.language_fields.items] == ["ok"] * 5
     narrow, _ = plan(reply(), bound=2)
     assert narrow.language_fields is not None and narrow.language_fields.max_quote_characters == 2
     refused = [item for item in narrow.language_fields.items if item.status == "refused"]
-    assert [item.item for item in refused] == [2] and refused[0].reasons
+    assert [item.item for item in refused] == [2, 4]
+    assert all(item.reasons for item in refused)
     assert [item.shape for item in narrow.language_fields.shapes] == ["refused"]
 
 

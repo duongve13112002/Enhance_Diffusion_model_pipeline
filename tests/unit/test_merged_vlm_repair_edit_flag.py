@@ -1,8 +1,8 @@
 """F-REMOVAL QA round 1, F1/F2: a Claude strict repair of a merged reply cannot raise the edit flag.
 
 The Claude route is the labelled ``RouteDouble``. A repair must keep the exact typed negative
-scope, including the edit flag and its span. An unreadable first reply skips repair. Both rules
-apply to ``per_request`` and the ``primary_vlm_route`` arm.
+scope, including the edit flag and its span. An unreadable first reply supplies no edit authority.
+Both rules apply to ``per_request`` and the ``primary_vlm_route`` arm.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import pytest
 
 from image_correction.merged_vlm_service import MergedStepOutcome
 from image_correction.requirement_ledger import (
-    NEGATIVE_REPAIR_SKIPPED,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
 )
@@ -132,22 +131,23 @@ def test_f1_a_repair_cannot_turn_the_flag_on(runner: Runner) -> None:
 
 @RUNNERS
 @pytest.mark.parametrize(
-    ("first", "failure", "calls"),
+    ("first", "baseline"),
     [
-        ("not json at all", NEGATIVE_REPAIR_SKIPPED, 1),
-        (reply(item("hat", "entity"), schema_invalid=True), SCOPE_CHANGED, 2),
+        ("not json at all", "absent"),
+        (reply(item("hat", "entity"), schema_invalid=True), "recoverable"),
     ],
     ids=["junk", "no_negative"],
 )
 def test_f1_a_first_reply_without_a_negative_cannot_authorize_a_flag(
-    runner: Runner, first: Any, failure: str, calls: int
+    runner: Runner, first: Any, baseline: str
 ) -> None:
     route = route_for(runner, first, reply(*hat_scope(flag=True)))
 
     outcome = run(runner(route, "no hat"))
 
-    assert outcome.failure == failure and outcome.reply is None
-    assert len(route.calls) == calls
+    assert outcome.failure == SCOPE_CHANGED and outcome.reply is None
+    assert len(route.calls) == 2
+    assert outcome.attempts[-1].negative_repair_baseline == baseline
 
 
 @RUNNERS

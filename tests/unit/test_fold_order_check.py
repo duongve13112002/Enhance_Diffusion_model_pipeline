@@ -36,22 +36,28 @@ from image_correction.fold_order_types import (
 )
 from image_correction.prompt_segments import segment_prompt
 from image_correction.requirement_ledger import (
+    CarrierRow,
+    CoverageVerdict,
     ExtractionMethod,
     OrderCandidate,
     PlannerAttemptOutcome,
     RequirementLedger,
     RequirementPlannerPayload,
+    analyse_planner_reply,
     ledger_from_planner_payload,
     planner_order_candidates,
+    repair_raises_edit_command,
 )
 from image_correction.requirement_planner import (
     PlannerAttemptKind,
     PlannerProviderCompletion,
     PlannerProviderError,
     PlannerProviderKind,
+    bind_merged_plan,
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.support.model_ledger_fixtures import declare_all_visual_carriers
+from tests.support.planner_payload import current_planner_reply
 from tests.unit import ledger_fold_shapes as shapes
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 
@@ -66,7 +72,11 @@ V03_TEXT_SHA256 = "ebbe765cd59f617ba42b310093ab8be3cdd97adbae13131137e97c4cf1ae8
 
 
 def payload_for(
-    prompt: str, specs: tuple[Spec, ...], carriers: dict[int, tuple[int, ...]] | None = None
+    prompt: str,
+    specs: tuple[Spec, ...],
+    carriers: dict[int, tuple[int, ...]] | None = None,
+    *,
+    negative_targets: dict[int, int | str] | None = None,
 ) -> RequirementPlannerPayload:
     envelope = shapes.envelope(prompt)
     segments = segment_prompt(envelope)
@@ -93,14 +103,17 @@ def payload_for(
             item["depends_on"] = list(deps)
         elif kind not in {"entity", "global"}:
             item["depends_on"] = []
+        if negative_targets is not None and index in negative_targets:
+            item["negative_target"] = negative_targets[index]
         items.append(item)
+    body = {
+        "contract_version": "3",
+        "stage": "requirement_planning",
+        "coverage_complete": True,
+        "requirements": declare_all_visual_carriers(items),
+    }
     return RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "stage": "requirement_planning",
-            "coverage_complete": True,
-            "requirements": declare_all_visual_carriers(items),
-        }
+        body if negative_targets is None else current_planner_reply(body)
     )
 
 
@@ -489,8 +502,11 @@ def test_the_replaced_entity_exemption_needs_the_edit_job_marker() -> None:
     from image_correction.requirement_reconciliation import replaced_entity_ids
 
     rows = [
-        ("e1", RequirementKind.ENTITY, RequirementStatus.SATISFIED, ()),
-        ("n1", RequirementKind.NEGATIVE, RequirementStatus.VIOLATED, ("e1",)),
+        (CarrierRow("e1", RequirementKind.ENTITY, 7, 14, (), False), RequirementStatus.SATISFIED),
+        (
+            CarrierRow("n1", RequirementKind.NEGATIVE, 7, 14, ("e1",), True, "e1"),
+            RequirementStatus.VIOLATED,
+        ),
     ]
     assert replaced_entity_ids(rows, {"n1"}, edit_job=True) == frozenset({"e1"})
     assert replaced_entity_ids(rows, {"n1"}, edit_job=False) == frozenset()
@@ -919,7 +935,7 @@ def test_merged_order_check_refuses_a_bad_timeout_or_a_provider_without_the_meth
 
 # --- The planner service: switch, job kind, evidence, deadlines. ---------------------------------
 
-HAT_REPLY = payload_for(HAT, HAT_SPECS).model_dump_json(exclude_none=True)
+HAT_REPLY = payload_for(HAT, HAT_SPECS, negative_targets={3: 0}).model_dump_json(exclude_none=True)
 
 
 class CheckingPlanner(ScriptedProvider):
@@ -1069,3 +1085,319 @@ async def test_a_fallback_without_the_method_records_provider_unsupported() -> N
     last = result.ledger.planner_attempts[-1]
     assert last.order_check is not None and last.order_check.outcome == "provider_unsupported"
     assert has_event(result) and result.ledger.folded_fragments == ()
+
+
+# v4 regression graphs. The fixture states the target and its carrier by row index.
+def scope_row(kind: str, excerpt: str, **fields: Any) -> dict[str, Any]:
+    return {"segment": 0, "kind": kind, "excerpt": excerpt, "atomic": True, **fields}
+
+
+def scope_negative(excerpt: str, target: int, change: str = "object_remove") -> dict[str, Any]:
+    return scope_row(
+        "negative",
+        excerpt,
+        depends_on=[target],
+        negative_target=target,
+        requested_edit=True,
+        change_kind=change,
+    )
+
+
+def scope_command(
+    excerpt: str, participants: list[int], carriers: list[int], change: str = "object_remove"
+) -> dict[str, Any]:
+    return scope_row(
+        "event",
+        excerpt,
+        depends_on=participants,
+        covered_by=carriers,
+        requested_edit=True,
+        change_kind=change,
+    )
+
+
+def scope_payload(rows: list[dict[str, Any]]) -> RequirementPlannerPayload:
+    return RequirementPlannerPayload.model_validate(
+        current_planner_reply(
+            {
+                "stage": "requirement_planning",
+                "coverage_complete": True,
+                "non_visual": [],
+                "requirements": rows,
+            }
+        )
+    )
+
+
+def scope_ledger(
+    text: str,
+    rows: list[dict[str, Any]],
+    *,
+    edit: bool = True,
+    checked: OrderCheckVerdicts | None = None,
+) -> RequirementLedger:
+    return ledger_from_planner_payload(
+        original=shapes.envelope(text),
+        enhanced=None,
+        payload=scope_payload(rows),
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="qwen-requirement-planner",
+        attempts=shapes.attempts_for(checked),
+        edit_instruction=edit,
+        order_verdicts=checked,
+    )
+
+
+def removal_rows(command: str = "Remove", entity: str = "hat") -> list[dict[str, Any]]:
+    return [
+        scope_row("entity", entity),
+        scope_negative(entity, 0),
+        scope_command(command, [0], [1, 0]),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["standalone", "merged"])
+@pytest.mark.parametrize("checked", ["off", "order", "depiction"])
+async def test_typed_negative_order_verdict_matches_planner_routes(
+    route: str, checked: str
+) -> None:
+    prompt = "Remove the hat."
+    payload = scope_payload(removal_rows(entity="the hat"))
+    provider = CheckingPlanner(
+        [payload.model_dump_json()],
+        Checker([ORDER_TEXT if checked == "order" else DEPICTION_TEXT]),
+    )
+    if route == "standalone":
+        result = await service(provider, check_timeout=None if checked == "off" else 5.0).plan(
+            edit_job(prompt)
+        )
+        ledger = result.ledger
+        evidence = ledger.planner_attempts[0]
+        trusted = ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    else:
+        order = None
+        if checked != "off":
+            deadline = asyncio.get_running_loop().time() + 30.0
+            order = await run_order_check(
+                provider=provider.checker,
+                candidates=planner_order_candidates(shapes.envelope(prompt), payload),
+                request_id="typed-negative-route",
+                attempt=PlannerAttemptKind.NORMAL.value,
+                allow_cloud=False,
+                timeout_seconds=5.0,
+                deadline=deadline,
+                work_deadline=deadline,
+                max_response_bytes=MAX_BYTES,
+            )
+        merged = bind_merged_plan(
+            original=shapes.envelope(prompt),
+            enhanced=None,
+            payload=payload,
+            extraction_method=ExtractionMethod.LOCAL,
+            descriptor=provider.descriptor,
+            attempt=PlannerAttemptKind.NORMAL,
+            response_sha256=SHA,
+            previous_attempts=(),
+            edit_instruction=True,
+            order_check=order,
+        )
+        ledger = merged.ledger
+        assert ledger is not None
+        evidence = merged.attempt
+        trusted = merged.trusted
+    expected = checked != "depiction"
+    assert trusted is expected
+    assert (ledger.coverage_verdict is CoverageVerdict.TRUSTED) is expected
+    assert evidence.outcome is (
+        PlannerAttemptOutcome.SUCCEEDED if expected else PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+    )
+    assert bool(ledger.folded_fragments) is expected
+    assert kept(ledger, "negative", "the hat")
+    assert kept(ledger, "entity", "the hat")
+
+
+@pytest.mark.parametrize(
+    ("text", "command", "entity"),
+    [
+        ("Bỏ chiếc mũ.", "Bỏ", "chiếc mũ"),
+        ("去掉帽子。", "去掉", "帽子"),
+    ],
+)
+def test_typed_negative_order_multilingual(text: str, command: str, entity: str) -> None:
+    ledger = scope_ledger(text, removal_rows(command, entity))
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert fragments(ledger) == [("edit_verb_event", *span_of(text, command))]
+    assert kept(ledger, "negative", entity)
+
+
+def test_typed_negative_order_split_combining_sequence_reviews() -> None:
+    ledger = scope_ledger("Remove a\u0301.", removal_rows(entity="a"))
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert not ledger.folded_fragments
+
+
+def test_typed_negative_order_contained_attribute_removal() -> None:
+    ledger = scope_ledger(
+        "Remove the red stripe from the hat.",
+        [
+            scope_row("entity", "stripe"),
+            scope_row("entity", "hat"),
+            scope_row("attribute", "red", depends_on=[0]),
+            scope_negative("red stripe", 0),
+            scope_command("Remove", [0, 1], [0, 3]),
+        ],
+    )
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert len(ledger.folded_fragments) == 1
+    assert kept(ledger, "entity", "hat")
+
+
+def test_typed_negative_order_predicate_keeps_its_participant() -> None:
+    ledger = scope_ledger(
+        "A cat not jumping.",
+        [
+            scope_row("entity", "cat"),
+            scope_row("negative", "not jumping", negative_target="predicate", depends_on=[0]),
+        ],
+    )
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert not ledger.folded_fragments
+    assert kept(ledger, "entity", "cat")
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_typed_negative_order_replace_then_remove(retained: bool) -> None:
+    text = "Replace cup with vase, remove the plate"
+    rows = [
+        scope_row("entity", "cup"),
+        scope_row("entity", "vase"),
+        scope_row("entity", "the plate"),
+        scope_negative("cup", 0, "object_replace"),
+        scope_negative("the plate", 2),
+        scope_command("Replace", [0, 1], [0, 1, 3], "object_replace"),
+        scope_command("remove", [2], [2, 4]),
+    ]
+    if retained:
+        text += " near plate"
+        rows.append(scope_row("relation", "near plate", depends_on=[2]))
+    ledger = scope_ledger(text, rows)
+    assert (ledger.coverage_verdict is CoverageVerdict.TRUSTED) is not retained
+    if retained:
+        assert "planner_binding_negative_scope" in {item.code for item in ledger.diagnostics}
+    else:
+        assert len(ledger.folded_fragments) == 2
+        assert kept(ledger, "entity", "vase")
+
+
+@pytest.mark.parametrize("both_carriers", [True, False])
+def test_typed_negative_order_coordinated_shared_span(both_carriers: bool) -> None:
+    ledger = scope_ledger(
+        "Remove hat and scarf.",
+        [
+            scope_row("entity", "hat"),
+            scope_row("entity", "scarf"),
+            scope_negative("hat and scarf", 0),
+            scope_negative("hat and scarf", 1),
+            scope_command("Remove", [0, 1], [2, 3] if both_carriers else [0, 2]),
+        ],
+    )
+    assert (ledger.coverage_verdict is CoverageVerdict.TRUSTED) is both_carriers
+    assert len(ledger.folded_fragments) == int(both_carriers)
+    assert len([item for item in ledger.requirements if item.kind.value == "negative"]) == 2
+
+
+@pytest.mark.parametrize("carrier", ["target-only", "unrelated", "missing", "illegal-dependency"])
+def test_typed_negative_order_requires_exact_negative_carrier(carrier: str) -> None:
+    text = "Remove hat and scarf."
+    rows = [
+        scope_row("entity", "hat"),
+        scope_negative("hat", 0),
+        scope_row("entity", "scarf"),
+        scope_negative("scarf", 2),
+        scope_command("Remove", [0], {"target-only": [0], "unrelated": [3]}.get(carrier, [])),
+    ]
+    if carrier == "illegal-dependency":
+        rows[-1].update(depends_on=[1], covered_by=[1])
+        with pytest.raises(ValueError, match="entity"):
+            scope_payload(rows)
+        return
+    ledger = scope_ledger(text, rows)
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert "planner_binding_negative_scope" in {item.code for item in ledger.diagnostics}
+    assert not ledger.folded_fragments
+
+
+def test_typed_negative_order_reviews_an_unflagged_negative_carrier() -> None:
+    rows = removal_rows()
+    rows[1].pop("requested_edit")
+
+    ledger = scope_ledger("Remove hat.", rows)
+
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert "planner_binding_negative_scope" in {item.code for item in ledger.diagnostics}
+    assert not ledger.folded_fragments
+
+
+def test_typed_negative_order_is_never_discharged_in_generation() -> None:
+    text = "Remove hat."
+    rows = removal_rows()
+    ledger = scope_ledger(text, rows, edit=False)
+    analysis = analyse_planner_reply(shapes.envelope(text), scope_payload(rows))
+    assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert not ledger.folded_fragments
+
+
+@given(
+    edit=st.booleans(),
+    confirmed=st.booleans(),
+    carries_negative=st.booleans(),
+    affirmative=st.booleans(),
+    flagged=st.booleans(),
+)
+@settings(max_examples=32, deadline=None)
+def test_property_typed_negative_order_exempts_only_a_discharged_command(
+    edit: bool, confirmed: bool, carries_negative: bool, affirmative: bool, flagged: bool
+) -> None:
+    text = "Remove hat beside cup."
+    rows = removal_rows()
+    rows.append(scope_row("entity", "cup"))
+    if not flagged:
+        rows[2].pop("requested_edit")
+        rows[2].pop("covered_by")
+    elif not carries_negative:
+        rows[2]["covered_by"] = [0]
+    if affirmative:
+        rows.append(scope_row("relation", "beside cup", depends_on=[0, 3]))
+    checked = verdicts(text, ("Remove", "order" if confirmed else "depiction", ()))
+    ledger = scope_ledger(text, rows, edit=edit, checked=checked)
+    assert (ledger.coverage_verdict is CoverageVerdict.TRUSTED) is (
+        edit and confirmed and carries_negative and not affirmative and flagged
+    )
+
+
+def test_typed_negative_order_preserves_repair_hold_and_legacy_refusal() -> None:
+    text = "Remove hat."
+    rows = removal_rows()
+    current = scope_ledger(text, rows)
+    assert current.coverage_verdict is CoverageVerdict.TRUSTED
+    assert repair_raises_edit_command(frozenset(), current.folded_fragments)
+    assert not repair_raises_edit_command(
+        frozenset({span_of(text, "Remove")}), current.folded_fragments
+    )
+    body = scope_payload(rows).model_dump(mode="json", exclude_none=True)
+    body["contract_version"] = "3"
+    for row in body["requirements"]:
+        row.pop("negative_target", None)
+    legacy = ledger_from_planner_payload(
+        original=shapes.envelope(text),
+        enhanced=None,
+        payload=RequirementPlannerPayload.model_validate(body),
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="qwen-requirement-planner",
+        attempts=(),
+        edit_instruction=True,
+        order_verdicts=None,
+    )
+    assert legacy.coverage_verdict is CoverageVerdict.NEEDS_REVIEW

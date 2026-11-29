@@ -217,9 +217,12 @@ def test_the_rule_net_drops_a_concept_the_vlm_wants_and_records_the_disagreement
     assert row.drop_code == "rule_excluded" and row.rule_disagrees and not row.keep
 
 
-def test_the_evidence_contract_version_is_the_wire_contract_version() -> None:
-    assert MERGED_CONCEPT_CONTRACT_VERSION == MERGED_VLM_CONTRACT_VERSION
+def test_the_evidence_contract_records_the_current_wire_schema() -> None:
     record = evidence_for({"c1": "wanted"})
+    requested = render_merged_request(make_request(("c1",)))
+    assert record.contract_version == MERGED_CONCEPT_CONTRACT_VERSION == "merged-vlm-v4"
+    assert MERGED_VLM_CONTRACT_VERSION == "merged-vlm-v5"
+    assert record.response_schema_sha256 == requested.response_schema_sha256
     assert record.template_id == contract.MERGED_VLM_TEMPLATE_ID
     assert record.template_sha256 == contract.MERGED_VLM_TEMPLATE_SHA256
     assert record.max_reason_characters == LIMITS.max_reason_characters

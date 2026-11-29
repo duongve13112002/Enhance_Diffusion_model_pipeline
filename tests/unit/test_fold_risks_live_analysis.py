@@ -462,23 +462,11 @@ def test_nearest_rank_percentile() -> None:
 
 # --- enum and verdict fields: compared with the enum members, every analysed field asserted
 
-# Model-declared complete, atomic fixture; no word-coverage heuristic decides trust.
-COVERED_REPLY = json.dumps(
-    {
-        **json.loads(HAT_REPLY),
-        "requirements": [
-            *json.loads(HAT_REPLY)["requirements"],
-            {
-                "segment": 0,
-                "kind": "relation",
-                "excerpt": "from",
-                "atomic": True,
-                "change_kind": "layout",
-                "depends_on": [0, 1],
-            },
-        ],
-    }
-)
+# The connector is non-visual. The event's only retained context is the cat.
+_covered = json.loads(HAT_REPLY)
+_covered["non_visual"] = [{"segment": 0, "excerpt": "from"}]
+next(row for row in _covered["requirements"] if row["kind"] == "event")["depends_on"] = [1]
+COVERED_REPLY = json.dumps(_covered)
 
 # One requirement over the host entity only: the instruction text stays uncovered.
 INCOMPLETE_REPLY = json.dumps(

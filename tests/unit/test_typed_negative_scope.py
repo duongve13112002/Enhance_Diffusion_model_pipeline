@@ -268,13 +268,14 @@ def test_c12_both_lineage_holds_compare_exact_scope():
     )
 
 
-def test_c13_unreadable_reply_cannot_seed_scope():
+def test_c13_unreadable_reply_permits_fresh_typed_scope():
     text = "no cats or dogs"
     ledger = bind(text, coordinated())
     original = prompt_envelope(text)
-    assert repair_changes_negative_scope(
-        _reply_negative_scopes(original, "{", 1000), ledger.requirements
-    )
+    scope = _reply_negative_scopes(original, "{", 1000)
+    assert scope.state == "absent"
+    assert not repair_changes_negative_scope(scope, ledger.requirements)
+    assert repair_flag_refusal(original, None, ledger, negative_scopes=scope) is None
     assert repair_flag_refusal(original, None, ledger) == "repair_changed_negative_scope"
 
 

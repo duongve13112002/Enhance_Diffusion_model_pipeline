@@ -600,7 +600,7 @@ PRODUCERS: dict[str, Callable[[], dict[str, Any]]] = {
 
 # Revision pins: SHA-256 over canonical sorted-key JSON of each producer's schema.
 PINNED_DIGESTS: dict[str, str] = {
-    "audit-plan-legacy": "5a3f1e3bbd1aa50119e3ba31499f257f87b59ab49905e6eb65b56eac48664196",
+    "audit-plan-legacy": "43440009d6ba4e5dd0006d2d1c5dfac5d6e5c7f25658b9c8057746b1a2afe414",
     "auto-reference-audit": "0a49887abf8d9bc3cac17c21a265e2d0d7a75169326458401ddcb886a0c3b404",
     "auto-reference-negation-judge": (
         "36686218bd291a78335c7f9857fddacbf77636fc83ee0027acf255b91c282833"
@@ -616,21 +616,21 @@ PINNED_DIGESTS: dict[str, str] = {
     "editor-placed-exterior": "dea2413be4fefbf8cbf0b0d663c249a143bc06f56002c65aebd71e83808636b6",
     "fold-order-check": "c517253e5a63d6c579a477e394db5300bc8987069d6c25dafa6058dc5c8a8dfa",
     "merged-equivalence": "4c37f4e042dffc4a086d425fdd7acb80ca8e7777b996a44c5f1726b2d6e8e347",
-    "merged-no-plan": "1f2b5077c5d309c368262c11f1f1df440ad74d51e4a7ba3120f4d77ffb524e7b",
-    "merged-plan": "cec21ba70dcddd634e09b93e6c724db3be04780db37de3c0570ccb3f001b9b39",
+    "merged-no-plan": "ab7b86a01966b7e91e8161500100ce2c16abb8632626d43b5d2d77e17b7dc29b",
+    "merged-plan": "87a54e9b02df4a92bf05f92edf30d2c776a2a1fc17f579dcc801455118421105",
     "model-memory": "7c22f2d71ee747c1b363dc721d7a137b0c3b3406c357f7df78fc17c55e20ecb8",
     "model-text-reading": "6e50f95eb6975bcb9b165679bb00f9b68bd52264ff220357cdc76abb80579e76",
     "observation-verdicts": "8b51ae45c7ab11c352870dfaee03802d0f295acf5f275ae6c4ea3af280683592",
     "placement-batch": "67d7c6131c5aa3e6634a9c08ee3f1d4f6fe955e63ad846fc2d75ddc1a48b0c0f",
-    "planner-all-fields": "f62ce44b7cc52eafbd263ba35b31a929a6f2dc6bba464c004ad018331fb1ad0d",
+    "planner-all-fields": "35e18acb4e1f63ceb837bde1551b16014883fe78127847772bda25a23b8334f0",
     "planner-candidate-language": (
-        "3c073169af538bf3b2047a16411f0a14fc1adc5ffa939b3d9ae2898b187767dd"
+        "069fd2f9165fd2a4e5276d3eee8884dedc18e2f0d01aebf3c298204bc599a108"
     ),
-    "planner-candidate-plain": "f14c6f8cd337f937ec628a7535b360f1a70fab0a9b050bca1331f1c7f18b21dd",
-    "planner-count-noun": "370596a83e9e35f45d3bc40f5b845de9bfd33124147306eddbb639e14e69cf36",
-    "planner-language": "00f4c5d155971fbc2a2efed51b5e7d478f73084061a22217432594b4a9bfa328",
-    "planner-plain": "f69dd3842dbe45104f46b1e796b54f2760c72cf403a0955ee2c29977869dc631",
-    "planner-relation": "4d639f929cd355ef50c359d859aed040007e01cc9a1174a2472c03f4d922da48",
+    "planner-candidate-plain": "6e2953fa90dd34b46ef3e932e37576ef1c7b06a5d6a4526c2fc880a07c4a9b2f",
+    "planner-count-noun": "5c2a7bece1c983c53c1db57800ba1302c36fcdec264125a0ab750918bb501929",
+    "planner-language": "2daf554e11944566caaa700e1d8e297273c9e847947738986836a8e6f2633e8f",
+    "planner-plain": "1b614fdc78d886d0d0145f989e6a81a4674c970c7cd1b504b3fff6f90b8ec047",
+    "planner-relation": "281ac8f2e95a469c67713d1dbd91784b4d032b24ce6dbedd027bd4669f290f3f",
     "placement-no-ordinal": "575da545770a5f322f4a6b465dfa0d3cd147006efb88c69cd62f7bd3d0c976af",
     "placement-ordinal": "30faa556c418eb9d0153000604da3289f2734f24882c330304f1f3fe78734343",
     "prompt-enhancement": "fa566b4f081205e691263d15e3d6d262d68caf95081936d30aea14e5861303e4",
@@ -664,7 +664,7 @@ PINNED_DIGESTS: dict[str, str] = {
 
 # Structure pins: (distinct $refs, nullable anyOf unions, recursive $defs) per producer.
 PINNED_STRUCTURE: dict[str, tuple[int, int, int]] = {
-    "audit-plan-legacy": (17, 7, 0),
+    "audit-plan-legacy": (17, 10, 0),
     "auto-reference-audit": (0, 0, 0),
     "auto-reference-negation-judge": (0, 0, 0),
     "concept-card": (0, 0, 0),
@@ -759,7 +759,7 @@ def test_every_producer_has_exactly_one_pin_of_each_kind() -> None:
 def test_the_planner_wire_revision_is_the_intended_one() -> None:
     from image_correction.planner_wire_schema import PLANNER_WIRE_SCHEMA_REVISION
 
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v13"
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v14"
 
 
 def test_every_local_profile_is_selected_by_a_parametrize_id() -> None:

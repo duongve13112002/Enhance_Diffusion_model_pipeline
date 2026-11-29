@@ -63,6 +63,7 @@ from tests.unit.test_removal_change_kinds import (
     SAT,
     WRONG,
     build,
+    exclusion_items,
     gate,
     plan,
     remove,
@@ -91,16 +92,16 @@ KEEP = [
 ]
 
 
-def flagged_ledger(prompt: str, entity: str, ask: str, change: str = "object_remove") -> Any:
+def flagged_ledger(prompt: str, entity: str, ask: str, target: str = "hat") -> Any:
     return build(
         prompt,
-        [(entity, "entity", "object_add"), (ask, "negative", change, (0,))],
+        exclusion_items(entity, ask, target, "object_remove"),
         flagged=(ask,),
     )
 
 
 def edit_plan(prompt: str, entity: str, ask: str, target: str, **gate_kwargs: Any) -> Any:
-    trusted = flagged_ledger(prompt, entity, ask)
+    trusted = flagged_ledger(prompt, entity, ask, target)
     states = tuple(WRONG if item.kind.value == "negative" else SAT for item in trusted.requirements)
     where = next(i for i, item in enumerate(trusted.requirements) if item.text == ask)
     return plan(trusted, prompt, {where: remove(target, ask)}, states, gate(trusted, **gate_kwargs))
@@ -132,7 +133,10 @@ def test_pre_mortem_1_1_a_plain_or_prohibitive_negative_stays_refused(
     prompt: str, entity: str, ask: str, target: str, change: str
 ) -> None:
     # The planner called these plain absence (flag omitted), whatever kind it also named.
-    trusted = build(prompt, [(entity, "entity", "object_add"), (ask, "negative", change, (0,))])
+    if change == "text":
+        target, ask = "OPEN", f'{ask} reading "OPEN"'
+        prompt = f"{entity}, {ask}"
+    trusted = build(prompt, exclusion_items(entity, ask, target, change))
     negative = next(item for item in trusted.requirements if item.kind is RequirementKind.NEGATIVE)
     assert negative.requested_edit is False and negative.change_kind is None
     where = trusted.requirements.index(negative)
@@ -145,10 +149,14 @@ def test_pre_mortem_1_1_a_plain_or_prohibitive_negative_stays_refused(
 def test_pre_mortem_5_1_a_flagged_negative_keeps_authority_only_for_removal_kinds(
     change: str,
 ) -> None:
-    # Kinds outside the allowlist are demoted at binding to a plain unflagged negative, so an
-    # adversarial prompt cannot ask for identity, background, style ... under the flag (7.2).
+    # Historical v3 binding demotes invalid flags. Its untyped output stays untrusted.
     prompt, entity, ask = "A cat, remove the hat", "A cat", "remove the hat"
-    trusted = flagged_ledger(prompt, entity, ask, change)
+    trusted = build(
+        prompt,
+        [(entity, "entity", "object_add"), (ask, "negative", change, (0,))],
+        flagged=(ask,),
+    )
+    assert trusted.has_untyped_model_negative
     negative = next(item for item in trusted.requirements if item.kind is RequirementKind.NEGATIVE)
     keeps = ChangeKind(change) in ALLOWED_NEGATIVE_CHANGE_KINDS
     assert negative.requested_edit is keeps
@@ -286,13 +294,13 @@ def test_pre_mortem_4_4_conflicting_duplicate_flags_block_the_ledger() -> None:
 def test_pre_mortem_1_5_and_1_6_one_unflagged_negative_bound_to_the_edit_refuses_it(
     prompt: str, entity: str, ask: str, target: str
 ) -> None:
-    constraint = "no new hat"
+    constraint = "no new scarf"
     trusted = build(
         f"{prompt}, {constraint}",
         [
-            (entity, "entity", "object_add"),
-            (ask, "negative", "object_remove", (0,)),
-            (constraint, "negative", "object_remove", (0,)),
+            *exclusion_items(entity, ask, target, "object_remove"),
+            ("scarf", "entity", "object_remove"),
+            (constraint, "negative", "object_remove", (3, 0), 3),
         ],
         flagged=(ask,),
     )
@@ -382,7 +390,7 @@ def test_pre_mortem_5_4_a_flagged_negative_never_offers_the_count_removal() -> N
 
 def test_pre_mortem_gap_8_only_a_flagged_negative_stamps_a_change_kind_on_its_edit() -> None:
     prompt, entity, ask = "A cat, no hat", "A cat", "no hat"
-    items = [(entity, "entity", "object_add"), (ask, "negative", "object_remove", (0,))]
+    items = exclusion_items(entity, ask, "hat", "object_remove")
     unflagged = build(prompt, items)
     flagged = build(prompt, items, flagged=(ask,))
     for trusted, stamped in ((unflagged, None), (flagged, ChangeKind.OBJECT_REMOVE)):
@@ -476,10 +484,7 @@ def test_pre_mortem_3_3_the_equivalence_check_compares_the_flag() -> None:
 
 def test_pre_mortem_3_3_the_structure_check_refuses_a_flag_that_differs() -> None:
     prompt = "A cat, remove the hat"
-    items = [
-        ("A cat", "entity", "object_add"),
-        ("remove the hat", "negative", "object_remove", (0,)),
-    ]
+    items = exclusion_items("A cat", "remove the hat", "hat", "object_remove")
     off = build(prompt, items)
     on = build(prompt, items, flagged=("remove the hat",))
     assert structure_refusal(off, off) is None and structure_refusal(on, on) is None
@@ -492,9 +497,8 @@ def wire_item_properties(schema: dict[str, Any]) -> list[dict[str, Any]]:
     return [branch["properties"] for branch in branches]
 
 
-def test_pre_mortem_4_1_wire_v7_offers_the_optional_flag_on_the_dependent_branch_only() -> None:
-    # cbebd5be (A2) moved the revision from v7 to v13; the pin follows the constant.
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v13"
+def test_pre_mortem_4_1_wire_offers_the_optional_flag_on_the_dependent_branch_only() -> None:
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v14"
     pattern = excerpt_character_pattern(["A cat, no hat"])
     schema = project_requirement_planner_wire_schema([0], pattern)
     plain, dependent = wire_item_properties(schema)

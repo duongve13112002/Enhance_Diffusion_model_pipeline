@@ -56,7 +56,6 @@ from image_correction.merged_vlm_contract import (
 from image_correction.merged_vlm_references import ConceptBinding, MergedCallResult
 from image_correction.merged_vlm_repair import (
     UNREPAIRABLE_CODES,
-    merged_negative_scope_baseline,
     render_merged_repair,
     repair_flag_refusal,
     repair_text_baseline,
@@ -106,6 +105,7 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     PlannerServiceDecision,
     RequirementPlanningResult,
+    _reply_negative_scopes,
     bind_merged_plan,
     merged_review_ledger,
     provider_failure_detail,
@@ -1349,7 +1349,7 @@ class MergedVlmService:
             first_content = None
             negative_scopes = None
             if repair:
-                # Decision 296b: one strict repair of a readable but refused reply, only for the
+                # Decision 296b: one strict repair of a refused reply, only for the
                 # per-request trigger and only when the profile allows it.
                 if (
                     previous is None
@@ -1360,13 +1360,14 @@ class MergedVlmService:
                     return
                 first_content, first = previous
                 if plan_required:
-                    negative_scopes = merged_negative_scope_baseline(
+                    negative_scopes = _reply_negative_scopes(
                         step.original,
-                        first,
                         first_content,
                         max_response_bytes=self._planning.max_response_bytes,
+                        merged=True,
+                        decoded_plan=None if first is None else first.plan,
                     )
-                    if negative_scopes is None:
+                    if negative_scopes.state == "unsafe":
                         record_negative_repair_skip(state.attempts)
                         state.claude_failure = state.failure = NEGATIVE_REPAIR_SKIPPED
                         return
@@ -1560,6 +1561,7 @@ class MergedVlmService:
 
         planning = self._planning
         local = descriptor.provider_kind is PlannerProviderKind.LOCAL
+        repair_baseline = None if negative_scopes is None else negative_scopes.repair_evidence
         if hold and plan_required:
             state.repair_text = repair_text_baseline(
                 step.original, first, first_content, max_response_bytes=planning.max_response_bytes
@@ -1607,6 +1609,7 @@ class MergedVlmService:
                         PlannerQwenFailureCode.RESPONSE_TOO_LARGE if too_large and local else None
                     ),
                     escalation_trigger=trigger,
+                    negative_repair_baseline=repair_baseline,
                     **schema_evidence_fields(error.schema_classification, saved),
                 )
             )
@@ -1659,6 +1662,8 @@ class MergedVlmService:
                 else None
             )
             evidence = with_repaired_negative_targets(binding.attempt, supplied)
+            if repair_baseline is not None:
+                evidence = evidence.model_copy(update={"negative_repair_baseline": repair_baseline})
             if hold and binding.ledger is not None and binding.ledger.unbound_text_items:
                 current_text = text_baseline(step.original, reply.plan)
                 state.repair_text = (

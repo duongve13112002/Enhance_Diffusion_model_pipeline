@@ -110,7 +110,8 @@ PHO = Case(
 TUNIC_PLAN: list[Item] = [
     ("Cho bé mặc", "event"),
     ("áo ngũ thân", "entity"),
-    ("không đội khăn đóng", "negative"),
+    ("không đội khăn đóng", "negative", (3,), 3),
+    ("khăn đóng", "entity"),
 ]
 # Example 2b: the translation keeps the culture-specific names.
 TUNIC_KEPT = Case(
@@ -120,7 +121,8 @@ TUNIC_KEPT = Case(
     [
         ("Dress the boy in", "event"),
         ("a five-panel tunic", "entity"),
-        ("without a khăn đóng", "negative"),
+        ("without a khăn đóng", "negative", (3,), 3),
+        ("khăn đóng", "entity"),
     ],
 )
 # Example 2: the rewrite generalises both cultural items to hypernyms (same structure, so only
@@ -129,7 +131,12 @@ TUNIC_HYPERNYM = Case(
     TUNIC_KEPT.original,
     TUNIC_PLAN,
     "Dress the boy in a traditional robe, no headwear",
-    [("Dress the boy in", "event"), ("a traditional robe", "entity"), ("no headwear", "negative")],
+    [
+        ("Dress the boy in", "event"),
+        ("a traditional robe", "entity"),
+        ("no headwear", "negative", (3,), 3),
+        ("headwear", "entity"),
+    ],
 )
 BUN_PLAN: list[Item] = [("Cho be cam", "event"), ("bun bo", "entity")]
 # Example 8: unaccented text restored correctly; 8b: restored to a different word (mud, not noodle).
@@ -619,7 +626,8 @@ def test_zero_coverage_tolerance_fails_on_dropped_cultural_modifier(tmp_path: Pa
     items: list[Item] = [
         ("Dress the boy in", "event"),
         ("a five-panel tunic", "entity"),
-        ("without a khăn", "negative"),
+        ("without a khăn", "negative", (3,), 3),
+        ("khăn", "entity"),
     ]
     candidate = json.loads(planner_reply(items))
     candidate["coverage_complete"] = False  # The model explicitly reports the dropped modifier.
