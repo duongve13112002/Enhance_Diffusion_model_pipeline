@@ -58,7 +58,7 @@ Fresh agents that did not write a change review it, routed per 377 (CLI-worker s
 
 - **Quota:** before large batches check Gemini (job stderr; on a limit substitute per 136) and on every wake the Claude plan (`get_usage`); pace workers and effort to it.
 - **Reviewer out of quota (243):** one fresh Sonnet reviewer (Haiku for Haiku work) suffices; never hold a task for a reset. When quota returns, run the Gemini review as a supplementary check; a proven finding becomes a follow-up fix.
-- **PM economy:** the supervisor script does mechanical work (results, logs, scratch cleanup); the PM wakes on events (heartbeat 45-60 minutes if all slots are busy); a Gemini job digests long diffs and logs to one page; the PM approves the deduplicated triage list.
+- **PM economy:** the supervisor script does mechanical work (results, logs, scratch cleanup). The PM wakes on events and keeps a 45-minute heartbeat while work is active (S26). A Gemini job digests long diffs and logs to one page. The PM approves the deduplicated triage list.
 
 ## Gemini through `agy` (decisions 133, 134, 708-710)
 
