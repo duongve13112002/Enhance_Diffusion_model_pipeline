@@ -80,6 +80,8 @@ def test_the_file_lives_under_prompt_texts_beside_the_label_ids_and_outside_any_
         "job_id",
         "generator_prompt",
         "enhanced_prompt",
+        "requirements",
+        "requirements_omitted",
         "captured_at",
     }
     assert [item.name for item in tmp_path.iterdir()] == [_DIRECTORY]
@@ -172,6 +174,45 @@ def test_a_malformed_or_foreign_file_reads_as_no_text(tmp_path: Path, content: b
     folder.mkdir(parents=True)
     (folder / f"{CASE}.json").write_bytes(content)
     assert PromptTextStore(tmp_path).read(RUN, CASE) is None
+
+
+def test_the_legacy_sidecar_is_readable_for_its_job_only(tmp_path: Path) -> None:
+    store = PromptTextStore(tmp_path)
+    assert put(store)
+    path = tmp_path / _DIRECTORY / RUN / f"{CASE}.json"
+    document = json.loads(path.read_bytes())
+    document["schema"] = "r3-test-ui-prompt-text/1"
+    for key in ("requirements", "requirements_omitted"):
+        del document[key]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert store.read(RUN, CASE, expected_job_id=document["job_id"]) == {
+        "generator_prompt": "rewritten",
+        "enhanced_prompt": None,
+    }
+    assert store.read(RUN, CASE, expected_job_id="another-job") is None
+
+
+def test_an_oversized_sidecar_plan_leaves_the_prompt_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.generation_http_client import RemoteRequirement
+    from image_correction.test_ui import prompt_texts
+
+    store = PromptTextStore(tmp_path)
+    monkeypatch.setattr(prompt_texts, "_MAX_FILE_BYTES", 512)
+    assert store.write(
+        RUN,
+        CASE,
+        job_id="job-1",
+        generator_prompt="rewritten",
+        enhanced_prompt=None,
+        requirements=(RemoteRequirement("r1", "entity", "🦊" * 80, False),),
+    )
+    assert store.read(RUN, CASE, expected_job_id="job-1") == {
+        "generator_prompt": "rewritten",
+        "enhanced_prompt": None,
+        "requirements_omitted": "sidecar_limit",
+    }
 
 
 def test_an_oversized_file_reads_as_no_text(tmp_path: Path) -> None:

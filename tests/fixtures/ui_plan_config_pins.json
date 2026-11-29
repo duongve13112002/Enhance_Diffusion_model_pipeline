@@ -1,0 +1,100 @@
+{
+  "profiles": {
+    "configs/dev.yaml": [
+      "3cc4c362c359ccf65f9710569e76cb7a2e9c20566b4207838b5800fb5f8bc30c",
+      "5a39b1857ab7b06de003d1f7301f5bd104d41f1c612efd7c213360688e5e3ed3"
+    ],
+    "configs/linux-h200.yaml": [
+      "cf019766569232236d7c6a551d6415c1048c8c6a35e6557d467000a9f89b1d55",
+      "544afc30c8e9c0a76f68e3725e6a6c2fd1dd387283fba2c3619fae0eee6d1bd1"
+    ],
+    "configs/qwen-image-2-1.example.yaml": [
+      "614920342f924f03f683ce67beb29758362b1ae0343aa5416fe6fe93e3dcd087",
+      "a7ab21e0c279b28cb711264ac61a36336124afebf9de23dbbdb7efd2a482c560"
+    ],
+    "configs/external-sglang-qwen-image-2-1.example.yaml": [
+      "c333b943fc1599bf1aa75ea670e917ef86d8c592f58363c94b3bd3bd538a6fdc",
+      "a1a3e0ef7346b52ba5de615088730129f783e0dfe2b19557948ef979efa71cdc"
+    ],
+    "configs/evaluation/r3-gen-8gb.example.yaml": [
+      "18d36fe43cd2c106fdc3f9ae547addde5de428e7ab8dc12935e2ef0ad01409cc",
+      "c4bf015cce2872e48b680354da2283eb10a23cb83b8d985786992fd7f6fdde84"
+    ],
+    "configs/evaluation/r3-gen-8gb-correction.example.yaml": [
+      "e7e894b633bfae872206c40e257c10a4fdf1545eb791be8fdc3ca9aedd593497",
+      "07bec4441dbd782f07470e86d2fa46d3831ee9d84bb6ad4dd98b98b1f07bedd3"
+    ]
+  },
+  "stacks": {
+    "412": [
+      "2a9c9747c40726148077065a151a07ca10500349eaa4c85667b1056d181f4856",
+      "ee7943d73eb5e4f3a68f7d3299b00de24baa6a9c0bcc5bd7408d7107fcfbb16b"
+    ],
+    "429": [
+      "044c114f1144b9e1ce5900ba5ffa1f65c7de1bf1b3cd1838c093b0eab8c9b2a9",
+      "a2c93d0ba7e7825cb9ecfc58cf0e615928cc869ac8d1e87619e46c74f1b7e99b"
+    ],
+    "439": [
+      "bb00a093e6b012db6b543045e434a580633987d37844cc7bf6a540264646343b",
+      "2f2e1e57a881e8c551091183f0f6047dae0b8ac98b2c2f1b5aa1c1fbfdf5aaf9"
+    ],
+    "451": [
+      "f332aa6147a9224a7fe9462310d861f24a142c0d9a5ca295ab391a0883041130",
+      "f2753103e37c9839619d99f23d3ccb8a77918a13d9d902122a94ec8545e2eb6a"
+    ],
+    "claude-escalation": [
+      "1ff157ce0f7e8b3da3556244ea3291408189c95cf22a3cfbafc5da8b7f9b68e8",
+      "0e38b0b7a5122448f7552524570bc12f3baa2ae5830f52617ee29be326f4e988"
+    ],
+    "439-attest": [
+      "051b307a7c38da27ea344525566540657b0f235ded5b4f5b94b7b5f3175f97dc",
+      "64a25a35230739a41fcbcee638265c3cea1240bb6463f985248e64bda8584ccb"
+    ],
+    "451-attest": [
+      "d367e957d5038263cd80bfb1ab67ab86d84550c885fa4c7c2b668b04c19e721d",
+      "9f768f34e7be19c856fd8bb1131477d0379b3767c9edceaaf5b1a8098d083eb7"
+    ],
+    "dev": [
+      "3cc4c362c359ccf65f9710569e76cb7a2e9c20566b4207838b5800fb5f8bc30c",
+      "5a39b1857ab7b06de003d1f7301f5bd104d41f1c612efd7c213360688e5e3ed3"
+    ],
+    "linux-h200": [
+      "cf019766569232236d7c6a551d6415c1048c8c6a35e6557d467000a9f89b1d55",
+      "544afc30c8e9c0a76f68e3725e6a6c2fd1dd387283fba2c3619fae0eee6d1bd1"
+    ]
+  },
+  "compositions": {
+    "dev+bare": [
+      "3cc4c362c359ccf65f9710569e76cb7a2e9c20566b4207838b5800fb5f8bc30c",
+      "5a39b1857ab7b06de003d1f7301f5bd104d41f1c612efd7c213360688e5e3ed3"
+    ],
+    "dev+arm412": [
+      "6375253c0c0ae32d4930b2e109c5f81bb07d7f09ec2480c6a2ddcac4143bf9ec",
+      "e05ba10aaeb3cce4ada5385e17f42d59166933b1571370d0d4739bae5783c977"
+    ],
+    "dev+base439": [
+      "2167b127be7c70a93c3c0111cd433c04e5e11e118abb696d9798d4b1336870d2",
+      "40c22e1355472f6ea5a3c8214f7da87c71d11e4900e3da715ece3d29e42a4134"
+    ],
+    "dev+pc_r1": [
+      "d367e957d5038263cd80bfb1ab67ab86d84550c885fa4c7c2b668b04c19e721d",
+      "9f768f34e7be19c856fd8bb1131477d0379b3767c9edceaaf5b1a8098d083eb7"
+    ],
+    "dev+pc_r2": [
+      "8ab5c28ba2a165de6eba3817d18bc17035f3193537fb96e3642d6a88042bd73e",
+      "9b07cc6b187d5d3df5eb62ccf36f1785573c61c8f79942231cc5bd1b42bb9e51"
+    ],
+    "dev+local": [
+      "3ae1e058220ce1fafcb5e81b7ea8a84be0d60d1e648a20c2b8c67cc3cf1b5fec",
+      "e12ad6f493295e1d1bb42eaf0cf0db97a97b2ea39ee366fe6ea903d690d4b88a"
+    ],
+    "linux-h200+bare": [
+      "cf019766569232236d7c6a551d6415c1048c8c6a35e6557d467000a9f89b1d55",
+      "544afc30c8e9c0a76f68e3725e6a6c2fd1dd387283fba2c3619fae0eee6d1bd1"
+    ],
+    "linux-h200+arm412": [
+      "ad8c262e4e60bb1481e2c90b8a5c1ec168ece3186918aab790904ea5b4d933fc",
+      "51bb36122b764f9098a43be85c75f258249def97c9df26640e8653d55743a7ae"
+    ]
+  }
+}

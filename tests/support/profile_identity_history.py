@@ -12,6 +12,8 @@ from image_correction.config import RuntimeSettings, runtime_settings_identity_p
 POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("requirement_planner", "max_stated_items"),
     ("correction", "service", "max_prompt_characters"),
+    ("generation_pipeline", "admission", "verdict_reason_characters"),
+    ("generation_pipeline", "admission", "verdict_rows_bytes"),
 )
 
 
@@ -181,6 +183,13 @@ def pre_760_base_profile_bytes(data: bytes) -> bytes:
         b"(UTF-8 bytes of letters/digits); null exactly when the check is false\n",
         b"",
     )
+
+
+def pre_575_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the two explicit UI verdict limits from a historical profile byte witness."""
+
+    data = _replace_overlay_bytes(data, b"    verdict_reason_characters: 1024\n", b"")
+    return _replace_overlay_bytes(data, b"    verdict_rows_bytes: 131072\n", b"")
 
 
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:

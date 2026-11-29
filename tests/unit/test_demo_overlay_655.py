@@ -27,6 +27,7 @@ from tests.support.generation_polarity import (
     with_renderer_reuse_stand_in,
 )
 from tests.support.profile_identity_history import (
+    pre_575_base_profile_bytes,
     pre_672_base_profile_bytes,
     pre_683_base_profile_bytes,
     pre_731_base_profile_bytes,
@@ -98,7 +99,11 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
             pre_735_base_profile_bytes(
                 pre_731_base_profile_bytes(
                     pre_744_base_profile_bytes(
-                        pre_755_base_profile_bytes(pre_760_base_profile_bytes(path.read_bytes()))
+                        pre_755_base_profile_bytes(
+                            pre_760_base_profile_bytes(
+                                pre_575_base_profile_bytes(path.read_bytes())
+                            )
+                        )
                     )
                 )
             )

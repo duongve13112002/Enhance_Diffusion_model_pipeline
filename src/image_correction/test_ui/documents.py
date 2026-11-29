@@ -12,7 +12,24 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
+from pathlib import Path
+from typing import Any, Final
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
+# Safety-bound: maximum size of a stored driver or run JSON document the UI reads back.
+MAX_UI_DOCUMENT_BYTES: Final = 4_194_304
+
+
+def read_document(path: Path, *, max_bytes: int = MAX_UI_DOCUMENT_BYTES) -> Any:
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(max_bytes + 1)
+        if len(raw) <= max_bytes:
+            return loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def encode_document(document: Mapping[str, Any]) -> bytes:

@@ -261,7 +261,7 @@ def _valid_record() -> dict[str, Any]:
         "identity_matches": 0,
     }
     return {
-        "schema": "generation_verdict_record_v1",
+        "schema": "generation_verdict_record_v2",
         "job_id": JOB,
         "request_sha256": "c" * 64,
         "config_sha256": "d" * 64,
@@ -313,6 +313,10 @@ def test_the_unmutated_stored_record_is_the_one_pass_the_re_check_reads() -> Non
     verdict = _restored(_valid_record())
     assert verdict is not None and verdict.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
     assert verdict.candidate_sha256 == STORED[1] and verdict.cap_reasons == ()
+
+
+def test_the_v1_verdict_artifact_stays_unavailable() -> None:
+    assert _restored({**_valid_record(), "schema": "generation_verdict_record_v1"}) is None
 
 
 @given(path=st.sampled_from(_PATHS), value=_JSON_VALUES)

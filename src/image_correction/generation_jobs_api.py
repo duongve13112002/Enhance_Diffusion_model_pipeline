@@ -62,7 +62,7 @@ _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 ROUTE_PREFIX = "/v1/generation/jobs"
 SERVICE_INFO_PATH = "/v1/generation/service-info"
 # Protocol-bound: the schema id of the read-only details document (decision 567).
-DETAILS_SCHEMA = "generation-job-details/1"
+DETAILS_SCHEMA = "generation-job-details/2"
 
 
 class _ApiModel(BaseModel):
@@ -342,10 +342,14 @@ def _require_single_frame(data: bytes) -> None:
 def _json_response(
     content: dict[str, Any], status: int, limits: CorrectionJobsApiLimits
 ) -> Response:
-    encoded = json.dumps(content, separators=(",", ":"), default=str).encode()
+    encoded = _encode_document(content)
     if len(encoded) > limits.max_response_bytes:
         return _error(500, "generation_response_too_large", limits)
     return Response(status_code=status, content=encoded, media_type="application/json")
+
+
+def _encode_document(content: dict[str, Any]) -> bytes:
+    return json.dumps(content, separators=(",", ":"), default=str).encode()
 
 
 def _receipt_response(job: GenerationJob, status: int, limits: CorrectionJobsApiLimits) -> Response:
@@ -353,10 +357,15 @@ def _receipt_response(job: GenerationJob, status: int, limits: CorrectionJobsApi
     the state, reason and deadlines of a job stay readable (never a permanent 500)."""
 
     content = _receipt(job).model_dump(mode="json")
-    if len(json.dumps(content, separators=(",", ":"), default=str).encode()) > (
-        limits.max_response_bytes
-    ):
-        content["record"] = {"record_omitted": "response_limit"}
+    if len(_encode_document(content)) > limits.max_response_bytes:
+        record = content.get("record")
+        if isinstance(record, dict) and "requirement_verdicts" in record:
+            # The optional rows do not displace the rest of a readable receipt.
+            content["record"] = {
+                key: value for key, value in record.items() if key != "requirement_verdicts"
+            }
+        if len(_encode_document(content)) > limits.max_response_bytes:
+            content["record"] = {"record_omitted": "response_limit"}
     return _json_response(content, status, limits)
 
 
@@ -376,16 +385,26 @@ def _details_response(
             "enhanced_prompt": texts.enhanced_prompt,
         }
     )
-    response = _json_response(
-        {
-            "schema": DETAILS_SCHEMA,
-            "job_id": job.job_id,
-            "state": job.state.value,
-            "rewritten_prompt": rewritten,
-        },
-        200,
-        limits,
-    )
+    document: dict[str, Any] = {
+        "schema": DETAILS_SCHEMA,
+        "job_id": job.job_id,
+        "state": job.state.value,
+        "rewritten_prompt": rewritten,
+        "requirements": {"available": False},
+    }
+    if texts is not None:
+        document["requirements"] = {
+            "available": True,
+            "items": [
+                {"id": identifier, "kind": kind, "text": text, "folded_carrier": folded}
+                for identifier, kind, text, folded in texts.requirements
+            ],
+        }
+        if len(_encode_document(document)) > limits.max_response_bytes:
+            document["requirements"] = {"available": False, "omitted": "response_limit"}
+            if len(_encode_document(document)) > limits.max_response_bytes:
+                document["requirements"] = {"available": False}
+    response = _json_response(document, 200, limits)
     response.headers["Cache-Control"] = "no-store"
     return response
 

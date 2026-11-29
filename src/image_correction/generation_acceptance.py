@@ -522,6 +522,7 @@ class CandidateVerdict:
     # Decision 537: the profile lists every provider behind the bound report. Fail closed: a
     # verdict without it never passes, and ``judge_candidate`` is its only producer.
     verifier_listed: bool = False
+    count_unattested_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.verifier_listed) is not bool:
@@ -538,6 +539,10 @@ class CandidateVerdict:
             or self.count_unattested < 0
             or (self.count_unattested and self.count_basis != "qualified_route")
             or self.count_unattested > self.unverifiable_count
+            or type(self.count_unattested_ids) is not tuple
+            or not all(type(item) is str for item in self.count_unattested_ids)
+            or len(self.count_unattested_ids) != self.count_unattested
+            or len(set(self.count_unattested_ids)) != self.count_unattested
         ):
             raise GenerationAcceptanceError("verdict_counts_invalid")
         if (
@@ -618,6 +623,10 @@ class CandidateVerdict:
                 self.mandatory_satisfied + self.count_unattested,
                 self.violated_count,
             ):
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+            if not set(self.count_unattested_ids) <= {
+                item.requirement_id for item in checks if item.status is RequirementStatus.SATISFIED
+            }:
                 raise GenerationAcceptanceError("verdict_binding_invalid")
         identity = self.identity
         if self.references_sha256 == references_sha256(()):
@@ -1218,7 +1227,7 @@ def judge_candidate(
         if gate.enforcement == "qualified_route"
         else "verifier_status_unqualified"
     )
-    count_unattested = 0
+    count_unattested_ids: tuple[str, ...] = ()
     # Byte binding first: nothing else is trusted if the bytes are not the verified bytes.
     digest = hashlib.sha256(candidate.image.data).hexdigest()
     if digest != candidate.image.descriptor.sha256 or digest != candidate.expected_sha256:
@@ -1295,8 +1304,8 @@ def judge_candidate(
             soft.append("mandatory_requirement_unverifiable")
         if count_basis == "qualified_route":
             # R-256 (CR1): a satisfied COUNT row stands only with the route's attestation.
-            count_unattested = sum(
-                1
+            count_unattested_ids = tuple(
+                item.requirement_id
                 for item in checks
                 if item.requirement_id in count_ids
                 and item.status is RequirementStatus.SATISFIED
@@ -1304,9 +1313,9 @@ def judge_candidate(
                     gate, ledger, item.requirement_id, item.count, provenance
                 )
             )
-            if count_unattested:
-                satisfied -= count_unattested
-                unverifiable += count_unattested
+            if count_unattested_ids:
+                satisfied -= len(count_unattested_ids)
+                unverifiable += len(count_unattested_ids)
                 absent.extend(gate.unattested_reasons())
         issues = report_used.payload.new_issues
         if any(item.severity is NewIssueSeverity.BLOCKING for item in issues):
@@ -1395,7 +1404,8 @@ def judge_candidate(
         verification=report_used,
         identity=identity,
         count_basis=count_basis,
-        count_unattested=count_unattested,
+        count_unattested=len(count_unattested_ids),
+        count_unattested_ids=count_unattested_ids,
         primary_verifier=primary_verifier,
         verifier_listed=verifier_listed,
     )

@@ -56,7 +56,8 @@ from tests.unit.generation_acceptance_doubles import (
 )
 
 PROMPT, LEDGER = tags_ledger()
-IDS = tuple(item.id for item in LEDGER.requirements)
+FOLDED = LEDGER.negative_carrier_ids()
+IDS = tuple(item.id for item in LEDGER.requirements if item.id not in FOLDED)
 
 
 def _request(
@@ -218,7 +219,11 @@ def test_schema_uses_the_negative_answer_set_for_negative_requirements() -> None
     plain = props["r0"]["properties"]["answer"]["enum"]
     assert "yes - forbidden item absent" in negative and "yes - clearly shown" not in negative
     assert "yes - clearly shown" in plain and "yes - forbidden item absent" not in plain
-    assert props["r2"]["properties"]["requirement"]["const"] == "spoon"
+    (carrier_id,) = FOLDED
+    assert (
+        props["r2"]["properties"]["requirement"]["const"]
+        == f"spoon [Excluded entity: {carrier_id} (spoon)]"
+    )
     assert set(props) == {"r0", "r1", "r2", "r3", "other"}
 
 

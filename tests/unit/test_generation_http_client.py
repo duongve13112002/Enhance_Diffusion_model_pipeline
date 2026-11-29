@@ -1296,7 +1296,7 @@ async def test_a_slow_error_body_is_bounded_by_the_request_deadline() -> None:
 
 def details_body(**changes: Any) -> dict[str, Any]:
     body: dict[str, Any] = {
-        "schema": "generation-job-details/1",
+        "schema": "generation-job-details/2",
         "job_id": JOB,
         "state": "completed",
         "rewritten_prompt": {
@@ -1304,6 +1304,7 @@ def details_body(**changes: Any) -> dict[str, Any]:
             "generator_prompt": "a red fox",
             "enhanced_prompt": "a red fox, sharp",
         },
+        "requirements": {"available": False},
     }
     body.update(changes)
     return body
@@ -1336,10 +1337,49 @@ def test_a_details_reply_without_text_is_not_available_and_carries_none() -> Non
     assert view.generator_prompt is None and view.enhanced_prompt is None
 
 
+@given(text=st.text(min_size=1).filter(lambda text: "\x00" not in text), folded=st.booleans())
+def test_details_retain_exact_plan_text_and_require_strict_carrier_types(
+    text: str, folded: bool
+) -> None:
+    item = {"id": "r1", "kind": "entity", "text": text, "folded_carrier": folded}
+    body = details_body(requirements={"available": True, "items": [item]})
+    view = parse_details(body)
+    assert [row.document() for row in view.requirements] == [item]
+    for changed in (
+        {"available": int(folded), "items": [item]},
+        {"available": True, "items": [item, item]},
+        {"available": True, "items": [{**item, "folded_carrier": int(folded)}]},
+    ):
+        with pytest.raises(GenerationPipelineError, match="generation_reply_malformed"):
+            parse_details(details_body(requirements=changed))
+
+
+def test_a_list_without_a_held_prompt_is_refused() -> None:
+    with pytest.raises(GenerationPipelineError, match="generation_reply_malformed"):
+        parse_details(
+            details_body(
+                rewritten_prompt={"available": False}, requirements={"available": True, "items": []}
+            )
+        )
+
+
+def test_a_response_limited_list_preserves_the_prompt() -> None:
+    view = parse_details(
+        details_body(requirements={"available": False, "omitted": "response_limit"})
+    )
+    assert view.available and view.requirements is None
+    assert view.requirements_omitted == "response_limit"
+
+
 @pytest.mark.parametrize(
     "body",
     [
-        details_body(schema="generation-job-details/2"),
+        details_body(schema="generation-job-details/1"),
+        details_body(state="unrecognized"),
+        details_body(rewritten_prompt={"available": 0}),
+        details_body(requirements={"available": 0}),
+        details_body(requirements={"available": False, "omitted": []}),
+        details_body(requirements={"available": False, "omitted": {"nested": True}}),
         details_body(job_id="gen-" + "b" * 24),
         details_body(state=3),
         details_body(extra=1),
