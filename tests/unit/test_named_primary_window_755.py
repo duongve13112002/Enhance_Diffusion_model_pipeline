@@ -54,7 +54,7 @@ from image_correction.claude_settings import (
     claude_window_identity_sha256,
     escalation_label_admitted,
 )
-from scripts.close_claude_window import main as close_window_main
+from scripts import close_claude_window as close_window_cli
 from tests.support.profile_identity_history import restore_pre_755
 from tests.unit.claude_fixtures import USD_CALL, paths
 from tests.unit.test_claude_window_escalation import DIGEST, NAMED_755_ZERO, expanded_raw
@@ -570,7 +570,7 @@ def test_close_cli_dry_run_reads_configs_profile(
 
     for candidate in (config.relative_to(root.parent), config):
         arguments = ["--config", str(candidate), "--project-root", str(root), "--decision", "755"]
-        assert close_window_main(arguments) == 0
+        assert close_window_cli.main(arguments) == 0
         result = json.loads(capsys.readouterr().out)
         assert (result["outcome"], result["spent"]) == ("would_close", 1)
 
@@ -593,7 +593,7 @@ def test_close_cli_refuses_invalid_profile_path(
         candidate = config.with_name("missing.yaml")
 
     arguments = ["--config", str(candidate), "--project-root", str(root), "--decision", "755"]
-    assert close_window_main(arguments) == 1
+    assert close_window_cli.main(arguments) == 1
     assert json.loads(capsys.readouterr().out) == {"outcome": "refused", "reason": "profile"}
 
 
@@ -811,3 +811,38 @@ def test_old_c11_files_byte_identical() -> None:
     assert hashlib.sha256(data).hexdigest() == (
         "f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821"
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["duplicate", "empty-limit", "non-mapping", "syntax", "encoding", "utf16", "oversize"],
+)
+def test_close_cli_refuses_malformed_profile_before_applying(
+    close_window_project: tuple[Path, str],
+    case: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, profile = close_window_project
+    config = root / "configs" / "rendered.yaml"
+    valid = profile.encode("utf-8")
+    malformed = {
+        "duplicate": profile.replace("claude:\n", "claude:\n  ledger: {}\n", 1).encode("utf-8"),
+        "empty-limit": valid + b"vlm_diagnostic:\n  max_paid_calls:\n",
+        "non-mapping": b"- claude\n",
+        "syntax": b"claude: [unclosed\n",
+        "encoding": b"\xff",
+        "utf16": profile.encode("utf-16"),
+    }
+    if case == "oversize":
+        malformed[case] = valid + b"#" + b" " * (close_window_cli.MAX_PROFILE_BYTES - len(valid))
+    config.write_bytes(malformed[case])
+    args = ["--config", str(config), "--project-root", str(root), "--decision", "755"]
+    assert close_window_cli.main([*args, "--apply"]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"outcome": "refused", "reason": "profile"}
+    assert not captured.err
+
+    config.write_bytes(valid)
+    assert close_window_cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["outcome"], result["spent"]) == ("would_close", 1)
