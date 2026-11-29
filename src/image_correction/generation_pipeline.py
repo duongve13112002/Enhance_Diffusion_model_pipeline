@@ -134,6 +134,10 @@ from image_correction.generation_jobs import (
     legal_transition,
     read_verified_bundle,
 )
+from image_correction.generation_keyword_evidence import (
+    keyword_decision_record,
+    no_request_resolution,
+)
 from image_correction.generation_output_size import (
     OUTPUT_SIZE_REFERENCE_UNREADABLE,
     SOURCE_AUTO,
@@ -4735,6 +4739,29 @@ class GenerationPipelineService:
                 "service_bundle_sha256": bundle.service_bundle_sha256,
                 "above_threshold_counts": list(outcome.above_threshold_counts),
             }
+        if outcome.keyword_decisions:
+            decisions = keyword_decision_record(
+                outcome.keyword_decisions,
+                job_id=bundle.job_id,
+                prompt_sha256=bundle.original_prompt_sha256,
+                bundle_sha256=bundle.sha256,
+            )
+            run.record["retrieval"]["keyword_decisions"] = decisions
+            if (
+                is_trusted_generation_ledger(plan.ledger)
+                and outcome.untrusted_record is None
+                and outcome.above_threshold_counts is None
+                and outcome.service_bundle_bytes is None
+                and bundle.retrieval_failure is None
+                and bundle.request_sha256 is None
+                and bundle.service_bundle_sha256 is None
+                and not bundle.references
+                and not bundle.allocations
+                and not any(item.status == "request" for item in bundle.keywords)
+            ):
+                run.record["retrieval"]["keyword_resolution"] = no_request_resolution(
+                    decisions, len(outcome.keyword_decisions)
+                )
         if bundle.retrieval_failure_detail is not None:
             # Decision 740: the byte integers of a size failure (bound, and the measured size
             # when the service measured it), digest-bound through the frozen bundle.

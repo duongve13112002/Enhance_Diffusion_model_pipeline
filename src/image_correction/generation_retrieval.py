@@ -44,6 +44,7 @@ from image_correction.config import (
     GenerationRetrievalSettings,
     RequirementPlannerSettings,
 )
+from image_correction.generation_keyword_evidence import KeywordDecision
 from image_correction.generation_keyword_gate import KeywordGate
 from image_correction.generation_keywords import (
     NegationScopeUnprovenError,
@@ -173,6 +174,7 @@ class GenerationKeywordSet:
     # C11 e4: closed causes of the original ``negation_scope_unproven`` exclusions with counts
     # (``KeywordExtraction.admission``); diagnostic only, outside the frozen bundle body.
     admission: tuple[tuple[str, int], ...] = ()
+    judge_refusals: tuple[tuple[GenerationKeywordSource, str, str], ...] = ()
 
     @property
     def requested(self) -> tuple[GenerationKeyword, ...]:
@@ -227,6 +229,33 @@ class GenerationRetrievalOutcome:
     mixed_span_record: Mapping[str, Any] | None = None
     # Counts from the accepted service reply, in reply order. None means no validated reply.
     above_threshold_counts: tuple[int, ...] | None = None
+    keyword_decisions: tuple[KeywordDecision, ...] = ()
+
+
+def keyword_decisions(keyword_set: GenerationKeywordSet) -> tuple[KeywordDecision, ...]:
+    """Keep the exact final reason for each candidate without carrying its query text."""
+    refused = {
+        (source, identifier): code for source, identifier, code in keyword_set.judge_refusals
+    }
+    rows: list[KeywordDecision] = []
+    for item in keyword_set.keywords:
+        if item.status == "request":
+            code = (
+                "entity_span_affirmed"
+                if item.query == item.entity_span_query
+                else "query_requested"
+            )
+        elif item.status == "query_unsupported":
+            code = item.refusal_code or "query_binding_unsupported"
+        else:
+            code = item.status
+        rows.append(KeywordDecision(item.source, item.ledger_requirement_id, item.keyword_id, code))
+    for excluded in keyword_set.excluded:
+        code = excluded.reason
+        if code == "negation_scope_unproven":
+            code = refused.get((excluded.source, excluded.ledger_requirement_id), code)
+        rows.append(KeywordDecision(excluded.source, excluded.ledger_requirement_id, None, code))
+    return tuple(dict.fromkeys(rows))
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -322,6 +351,8 @@ def _candidate_keyword(
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
         source_span=_source_span(ledger, candidate.requirement_id),
+        refusal_code=candidate.refusal_code,
+        entity_span_query=candidate.entity_span_query,
     )
 
 
@@ -376,6 +407,7 @@ def build_generation_keyword_set(
         planner_settings=planner_settings,
         gate=gate,
         max_keywords=k,
+        entity_span_rows=settings.entity_span_rows,
     )
     keywords: list[GenerationKeyword] = []
     excluded: list[GenerationExcludedRecord] = [
@@ -417,6 +449,7 @@ def build_generation_keyword_set(
                 planner_settings=planner_settings,
                 gate=gate,
                 max_keywords=k,
+                entity_span_rows=settings.entity_span_rows,
             )
             if extra.failure is not None:
                 used_source = "caller_enhanced_untrusted"

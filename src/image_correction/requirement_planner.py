@@ -120,6 +120,7 @@ from image_correction.vlm_provider_ids import (
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V30"
+PLANNER_REQUIRED_PROMPT_REVISION = "REQUIREMENT_LEDGER_V31"
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
 # language-neutral rule that a reference image named by number or position is not a count, and
@@ -138,7 +139,7 @@ def planner_prompt_revision(
 ) -> str:
     """The prompt revision a request with (or without) the language fields is rendered under."""
 
-    return PLANNER_PROMPT_REVISION
+    return PLANNER_REQUIRED_PROMPT_REVISION if language_fields else PLANNER_PROMPT_REVISION
 
 
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
@@ -2171,8 +2172,9 @@ _PLANNER_FIELDS_TEXT = (
     "text; otherwise omit both. A number or position that only names a reference image, in "
     "any language, is not a count of things in the picture: keep the referring text in the "
     "item that uses the image, and never make it a separate count requirement. Set "
-    "plain_noun_phrase true on an entity that is only a plain "
-    "thing name, not quoted or named text. Put the prompt's BCP 47 languages into language, "
+    "plain_noun_phrase true for an entity naming a thing to depict, common or proper; "
+    "false for writing to show (quote, sign, title), input image pointers or deixis. "
+    "Put BCP 47 tags in language, "
     "most used first, und when unsure. Omit any field that does not apply; never invent a "
     "quote."
 )

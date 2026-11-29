@@ -1,0 +1,425 @@
+"""Generation retrieval replay through the real ledger and reader with labelled provider doubles."""
+
+from __future__ import annotations
+
+import json
+import unicodedata
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from image_correction import generation_keywords
+from image_correction.config import GenerationRetrievalSettings
+from image_correction.generation_retrieval import (
+    GenerationKeywordSet,
+    build_retrieval_request,
+    keyword_decisions,
+)
+from image_correction.generation_untrusted_keywords import JUDGE_TEMPLATE_ID
+from image_correction.language_fields import CountReading
+from image_correction.requirement_ledger import LanguageImageRecord, RequirementLedger
+from tests.support.generation_prose import Item, prose_ledger
+from tests.unit.test_generation_polarity_admission import _judge, _runtime
+from tests.unit.test_generation_retrieval import retrieval_settings
+from tests.unit.test_generation_retrieval_attacks import _set
+from tests.unit.test_generation_untrusted_keywords import PHO, judge_replying
+
+VN_01 = (
+    "Một người phụ nữ lớn tuổi mặc áo tứ thân, đội nón quai thao, ngồi bên chum nước cạnh sân gạch."
+)
+VN_04 = "mot co gai dung tren cau vang o ba na, troi nang dep"
+PHO_ITEMS: list[Item] = [
+    ("entity", "phở bò", []),
+    ("attribute", "Một bát", [0]),
+    ("attribute", "nóng", [0]),
+    ("relation", "có", [0, 4, 5, 7]),
+    ("entity", "hành lá", []),
+    ("entity", "thịt tái", []),
+    ("relation", "và", [5, 7]),
+    ("entity", "chanh", []),
+    ("relation", "đặt trên", [0, 9]),
+    ("entity", "bàn gỗ", []),
+    ("global", "ở quán vỉa hè", []),
+]
+
+
+def _read(
+    prompt: str,
+    keywords: GenerationKeywordSet,
+    verdicts: Any,
+    *,
+    enabled: bool = True,
+    enhanced: str | None = None,
+    mutate: Any = None,
+) -> tuple[GenerationKeywordSet, dict[str, Any], list[dict[str, Any]]]:
+    calls: list[dict[str, Any]] = []
+    reader = _runtime(judge_replying(verdicts, calls=calls, mutate=mutate))
+    reader._settings.retrieval = retrieval_settings(entity_span_rows=enabled)
+    result, record = _judge(reader, prompt, keywords, enhanced)
+    return result, record, calls
+
+
+def test_recorded_vn01_named_garment_and_headwear_reach_queries() -> None:
+    original, ledger = prose_ledger(
+        VN_01,
+        [
+            ("entity", "Một người phụ nữ", []),
+            ("attribute", "lớn tuổi", [0]),
+            ("relation", "mặc", [0, 3]),
+            ("entity", "áo tứ thân", []),
+            ("relation", "đội", [0, 5]),
+            ("entity", "nón quai thao", []),
+            ("event", "ngồi", [0]),
+            ("relation", "bên", [0, 8]),
+            ("entity", "chum nước", []),
+            ("relation", "cạnh", [0, 10]),
+            ("entity", "sân gạch", []),
+        ],
+    )
+    after, _, calls = _read(VN_01, _set(original, ledger), "affirmed")
+    queries = {item.query for item in after.requested}
+    assert {"áo tứ thân", "nón quai thao"} <= queries
+    assert len(calls) == 1
+
+
+def test_recorded_vn02_composed_not_plain_and_exact_entity_affirmed() -> None:
+    original, ledger = prose_ledger(PHO, PHO_ITEMS)
+    after, record, calls = _read(
+        PHO,
+        _set(original, ledger),
+        lambda text: "not_plain" if text == "Một bát phở bò nóng" else "affirmed",
+    )
+    assert record["entity_span_rows"] == ["G1"]
+    assert len(calls) == 1
+    assert [item.query for item in after.requested] == ["phở bò", "hành lá", "thịt tái", "chanh"]
+    assert after.requested[0].stated_attributes == ()
+    assert keyword_decisions(after)[0].code == "entity_span_affirmed"
+    request = build_retrieval_request(
+        after, job_id="gen-vn-02", max_bundle_bytes=100_000, per_keyword_max_references=1
+    )
+    assert [item.query for item in request.keywords] == ["phở bò", "hành lá", "thịt tái", "chanh"]
+
+
+def test_recorded_vn04_keeps_accentless_names_and_no_numeral_fragment() -> None:
+    original, ledger = prose_ledger(
+        VN_04,
+        [
+            ("entity", "mot co gai", []),
+            ("relation", "dung tren", [0, 2]),
+            ("entity", "cau vang", []),
+            ("relation", "o ba na", [2, 4]),
+            ("entity", "ba na", []),
+            ("global", "troi nang dep", []),
+        ],
+    )
+    after, _, _ = _read(
+        VN_04,
+        _set(original, ledger),
+        lambda text: "not_plain" if text == "mot co gai" else "affirmed",
+    )
+    assert [item.query for item in after.requested] == ["cau vang", "ba na"]
+
+
+@pytest.mark.parametrize(
+    ("parent", "entity", "asked"),
+    [
+        ("affirmed", "unknown", "lamp bright"),
+        ("not_plain", "affirmed", "lamp"),
+        ("negated", "affirmed", None),
+        ("unknown", "affirmed", None),
+        ("not_plain", "unknown", None),
+        ("not_plain", "negated", None),
+        ("not_plain", "not_plain", None),
+    ],
+)
+def test_exact_verdict_pair_and_closed_refusals(
+    parent: str, entity: str, asked: str | None
+) -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    after, _, calls = _read(
+        prompt, _set(original, ledger), lambda text: parent if text == prompt else entity
+    )
+    assert len(calls) == 1
+    assert [item.query for item in after.requested] == ([asked] if asked is not None else [])
+    if asked is None:
+        assert keyword_decisions(after)[0].record()["stage"] in {"judge", "entity_span"}
+
+
+@given(st.sampled_from(["éclair", "phở bò", "蓝灯", "лампа"]), st.booleans())
+def test_request_equals_nfc_of_checked_raw_span(entity: str, decomposed: bool) -> None:
+    form = "NFD" if decomposed else "NFC"
+    raw_entity = unicodedata.normalize(form, entity)
+    attribute = unicodedata.normalize(form, "très lumineux")
+    prompt = attribute + " " + raw_entity
+    original, ledger = prose_ledger(
+        prompt, [("entity", raw_entity, []), ("attribute", attribute, [0])]
+    )
+    after, _, _ = _read(
+        prompt, _set(original, ledger), lambda text: "affirmed" if text == entity else "not_plain"
+    )
+    (item,) = after.requested
+    assert item.source_span is not None
+    start, end = item.source_span
+    assert item.query == unicodedata.normalize("NFC", prompt[start:end]) == entity
+
+
+@given(st.sampled_from(["id", "offset", "digest", "verdict", "version"]))
+def test_binding_mutations_never_add_an_entity_request(change: str) -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    keywords = _set(original, ledger)
+    if change == "offset":
+        keywords = replace(keywords, keywords=(replace(keywords.keywords[0], source_span=(1, 4)),))
+
+    def tamper(reply: dict[str, Any]) -> dict[str, Any]:
+        if change == "id":
+            reply["verdicts"][-1]["id"] = "N100"
+        if change == "digest":
+            reply["request_sha256"] = original.sha256
+        if change == "verdict":
+            reply["verdicts"][-1]["verdict"] = "unknown"
+        if change == "version":
+            reply["version"] = "2"
+        return reply
+
+    after, _, _ = _read(
+        prompt, keywords, lambda text: "not_plain" if text == prompt else "affirmed", mutate=tamper
+    )
+    assert not after.requested
+
+
+@pytest.mark.parametrize("whole_query", ["lamp", "lamp tall"])
+def test_entity_row_deduplication_keeps_the_existing_affirmed_composed_keyword(
+    whole_query: str,
+) -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    keywords = _set(original, ledger)
+    broad = keywords.keywords[0]
+    whole = replace(broad, keyword_id="G2", query=whole_query, entity_span_query=None)
+    keywords = replace(keywords, keywords=(broad, whole))
+    after, _, _ = _read(
+        prompt, keywords, lambda text: "not_plain" if text == prompt else "affirmed"
+    )
+    assert [item.keyword_id for item in after.requested] == ["G2"]
+    assert keyword_decisions(after)[0].code == "entity_span_duplicate"
+
+
+def test_profile_override_keeps_the_exact_baseline_reader_payload() -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    settings = retrieval_settings().model_dump()
+    del settings["entity_span_rows"]
+    with pytest.raises(ValidationError, match="declare every setting"):
+        GenerationRetrievalSettings.model_validate(settings)
+    with pytest.raises(ValidationError, match="valid boolean"):
+        retrieval_settings(entity_span_rows="true")
+    off = _set(original, ledger, entity_span_rows=False)
+    on = _set(original, ledger, entity_span_rows=True)
+    disabled, record, actual = _read(prompt, off, "not_plain", enabled=False)
+    assert not disabled.requested and record["judge"]["template_id"] == JUDGE_TEMPLATE_ID
+    assert actual[0]["user_text"] == (
+        '{"request_text": "lamp bright", "request_sha256": "'
+        + original.sha256
+        + '", "segments": [{"id": "N1", "source": "request", "text": "lamp bright", '
+        '"negation_exposed": false}]}'
+    )
+    _, _, suppressed = _read(prompt, on, "not_plain", enabled=False)
+    _, _, expanded = _read(prompt, on, "not_plain")
+    assert {k: v for k, v in actual[0].items() if k != "timeout_seconds"} == {
+        k: v for k, v in suppressed[0].items() if k != "timeout_seconds"
+    }
+    assert expanded[0]["user_text"] != actual[0]["user_text"]
+
+
+@pytest.mark.parametrize(
+    ("name", "adjective", "denial"),
+    [
+        ("lamp", "bright", "without lamp"),
+        ("灯", "明亮", "没有灯"),
+        ("лампа", "яркая", "без лампа"),
+    ],
+)
+def test_negative_overlap_cannot_fall_back_to_an_entity(
+    name: str, adjective: str, denial: str
+) -> None:
+    prompt = f"{denial} {adjective}"
+    original, ledger = prose_ledger(
+        prompt,
+        [("entity", name, []), ("negative", denial, [0]), ("attribute", adjective, [0])],
+        negation_quotes={1: denial},
+        negative_targets={1: "predicate"},
+    )
+    after, _, calls = _read(prompt, _set(original, ledger), "not_plain")
+    assert not after.requested
+    assert all(
+        "raw_span" not in row for call in calls for row in json.loads(call["user_text"])["segments"]
+    )
+
+
+def _tag_span(ledger: RequirementLedger, index: int, **fields: Any) -> RequirementLedger:
+    record = ledger.language_fields
+    assert record is not None
+    items = tuple(
+        item.model_copy(update=fields) if item.item == index else item for item in record.items
+    )
+    return ledger.model_copy(update={"language_fields": record.model_copy(update={"items": items})})
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"polarity": "negative"},
+        {"polarity": "mixed"},
+        {"polarity": None},
+        {"image_index": LanguageImageRecord(index=1, start=5, end=11)},
+    ],
+)
+def test_unsafe_dependant_blocks_the_entity_row(fields: dict[str, Any]) -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    keywords = _set(original, _tag_span(ledger, 1, **fields))
+    after, _, calls = _read(prompt, keywords, "not_plain")
+    assert not after.requested
+    assert all(
+        "raw_span" not in row for call in calls for row in json.loads(call["user_text"])["segments"]
+    )
+
+
+@pytest.mark.parametrize("text", ["sign “Áo tứ thân”", "告示“食堂”", "плакат «Лампа»"])
+def test_words_rendered_as_writing_cannot_earn_a_query(text: str) -> None:
+    original, ledger = prose_ledger(text, [("entity", text, [])])
+    # Labelled planner verdict. No runtime rule examines the wording or the writing system.
+    after, _, calls = _read(
+        text, _set(original, _tag_span(ledger, 0, plain_noun_phrase=False)), "affirmed"
+    )
+    assert not calls and not after.requested
+    assert keyword_decisions(after)[0].code == "not_plain_noun_phrase"
+
+
+def test_caller_entity_offsets_are_checked_in_the_caller_frame() -> None:
+    prompt = "lamp dim"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "dim", [0])])
+    enhanced = "bright lamp"
+    caller = prose_ledger(enhanced, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    after, _, calls = _read(
+        prompt,
+        _set(original, ledger, caller=caller),
+        lambda text: "affirmed" if text == "lamp" else "not_plain",
+        enhanced=enhanced,
+    )
+    assert [item.source for item in after.requested] == ["original"]
+    rows = [row for row in json.loads(calls[0]["user_text"])["segments"] if "raw_span" in row]
+    assert [(row["source"], row["raw_span"]) for row in rows] == [
+        ("request", [0, 4]),
+        ("caller_prompt", [7, 11]),
+    ]
+
+
+@pytest.mark.parametrize("negative_first", [False, True])
+def test_a_second_occurrence_with_a_negated_verdict_blocks_a_repeated_entity(
+    negative_first: bool,
+) -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    keywords = _set(original, ledger)
+    composed = keywords.keywords[0]
+    negative = replace(composed, keyword_id="G2", query="lamp", entity_span_query=None)
+    candidates = (negative, composed) if negative_first else (composed, negative)
+    keywords = replace(keywords, keywords=candidates)
+
+    def opposite_occurrences(reply: dict[str, Any]) -> dict[str, Any]:
+        reply["verdicts"][0 if negative_first else 1]["verdict"] = "negated"
+        return reply
+
+    after, _, _ = _read(
+        prompt,
+        keywords,
+        lambda text: "not_plain" if text == prompt else "affirmed",
+        mutate=opposite_occurrences,
+    )
+    assert not after.requested
+    assert {row.code for row in keyword_decisions(after)} == {
+        "entity_span_negated",
+        "negated_by_judge",
+    }
+
+
+def test_known_zero_count_cannot_be_stripped_from_the_entity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompt = "0 lamp bright"
+    original, ledger = prose_ledger(
+        prompt, [("entity", "lamp", []), ("count", "0", [0]), ("attribute", "bright", [0])]
+    )
+    (count,) = (item for item in ledger.requirements if item.kind.value == "count")
+    monkeypatch.setattr(
+        generation_keywords,
+        "ledger_count_readings",
+        lambda _: {count.id: CountReading("total", 0, None, "single", False)},
+    )
+    after, _, calls = _read(prompt, _set(original, ledger), "affirmed")
+    assert after.requested == () and calls == []
+    assert keyword_decisions(after)[0].code == "count_zero"
+
+
+def test_coordinated_negation_withholds_both_candidates() -> None:
+    prompt = "bright lamp. Neither chairs nor tables."
+    original, ledger = prose_ledger(
+        prompt,
+        [
+            ("entity", "lamp", []),
+            ("attribute", "bright", [0]),
+            ("negative", "Neither chairs", [3]),
+            ("entity", "chairs", []),
+            ("negative", "nor tables", [5]),
+            ("entity", "tables", []),
+        ],
+        negation_quotes={2: "Neither", 4: "nor"},
+        negative_items={3: "chairs", 5: "tables"},
+        negative_targets={2: 3, 4: 5},
+    )
+    after, _, _ = _read(
+        prompt, _set(original, ledger), lambda text: "affirmed" if text == "lamp" else "not_plain"
+    )
+    assert [item.query for item in after.requested] == ["lamp"]
+    assert sum(row.code == "negated" for row in keyword_decisions(after)) == 2
+
+
+def test_a_conditional_composed_request_stays_unproven_beside_an_affirmative_entity_verdict() -> (
+    None
+):
+    prompt = "bright lamp only if it rains"
+    original, ledger = prose_ledger(
+        prompt,
+        [
+            ("entity", "lamp", []),
+            ("attribute", "bright", [0]),
+            ("relation", "only if it rains", [0]),
+        ],
+    )
+    after, _, _ = _read(
+        prompt, _set(original, ledger), lambda text: "affirmed" if text == "lamp" else "unknown"
+    )
+    assert after.requested == ()
+    assert keyword_decisions(after)[0].code == "judge_unknown"
+
+
+def test_a_non_affirmative_relation_dependant_blocks_a_disjoint_entity_row() -> None:
+    prompt = "bright lamp near the window"
+    original, ledger = prose_ledger(
+        prompt,
+        [
+            ("entity", "lamp", []),
+            ("attribute", "bright", [0]),
+            ("relation", "near the window", [0]),
+        ],
+    )
+    keywords = _set(original, _tag_span(ledger, 2, polarity="negative"))
+    assert keywords.requested[0].query == "bright lamp"
+    assert keywords.requested[0].entity_span_query is None

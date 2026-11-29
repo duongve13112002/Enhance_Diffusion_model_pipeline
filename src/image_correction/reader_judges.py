@@ -335,11 +335,16 @@ def reader_as_verifier(
         properties = response_schema.get("properties")
         if not isinstance(properties, Mapping) or "request_sha256" not in properties:
             raise ReferenceVerifierError(READER_REQUEST_UNBOUND)
+        digest_property = properties["request_sha256"]
+        # The occurrence-aware judge pins its full cohort digest. Legacy callers supply a
+        # pattern and keep the original prompt digest here.
+        if not isinstance(digest_property, Mapping) or "enum" not in digest_property:
+            digest_property = {"type": "string", "enum": [request_sha256]}
         pinned = {
             **response_schema,
             "properties": {
                 **properties,
-                "request_sha256": {"type": "string", "enum": [request_sha256]},
+                "request_sha256": digest_property,
             },
         }
         try:

@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v15"
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v16"
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v17"
 MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v14"
 
 

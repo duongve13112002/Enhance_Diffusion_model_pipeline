@@ -268,6 +268,7 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "enhanced_keyword_budget_calls": 0,
             "pre_check": "off",
             "max_keyword_characters": 128,
+            "entity_span_rows": True,
             "knowledge": None,
             "reference_verification": dict(REFERENCE_VERIFICATION),
             "untrusted_ledger": UNTRUSTED_LEDGER,

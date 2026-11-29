@@ -188,6 +188,7 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "enhanced_keyword_budget_calls": 0,
         "pre_check": "off",
         "max_keyword_characters": 128,
+        "entity_span_rows": True,
         "knowledge": KNOWLEDGE,
         # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
         "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},

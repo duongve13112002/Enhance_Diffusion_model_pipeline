@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Generation keyword admission evidence](../generation-pipeline.md#zero-reference-retrieval-evidence-s25-r-261-r-267) documents the trusted entity-span reader and the S25 no-request proof. Use it to distinguish query refusal from an empty knowledge result. Verified with source inspection and labelled CPU doubles. Live recall and latency are unmeasured.
+
 - [R3 UI plan and verdict details](R3-ui-plan-verdicts.md) records decisions 574 and 575, the batch evidence binding and the CPU/live verification scope.
 - [Nested-agent shell admission](R3-nested-agent-admission.md) covers decision 772 profile grammars, including Ruff and mypy inspection, shell parsing references and offline verification (R-267). Use it when configuring or reviewing worker shell guards.
 - [Rewrite intent and reader scope](R3-rewrite-same-intent.md) covers the decision-787 profile migration, named window spend and decision-790 fallback. Verification uses labelled CPU doubles. Live intent quality is unmeasured.

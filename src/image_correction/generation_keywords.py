@@ -29,8 +29,9 @@ merging and COUNT rule without editing it.
 
 from __future__ import annotations
 
+import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 from image_correction.audit_plan import RequirementKind
@@ -43,7 +44,11 @@ from image_correction.auto_reference_keywords import (
     _query,
 )
 from image_correction.config import RequirementPlannerSettings
-from image_correction.generation_keyword_gate import KeywordGate, keyword_refusal
+from image_correction.generation_keyword_gate import (
+    KeywordGate,
+    generation_subject_is_safe,
+    keyword_refusal,
+)
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.generation_references import LEDGER_UNTRUSTED
 from image_correction.language_fields import AuthorityDecision, ledger_count_readings
@@ -113,6 +118,59 @@ def _model_field_refusal(
     return user_span_refusal(ledger, entity)
 
 
+def _entity_span_query(
+    ledger: RequirementLedger,
+    entity: LedgerRequirement,
+    raw: str,
+    composed: str,
+    query_spans: tuple[tuple[int, int], ...],
+    negative: set[str] | frozenset[str],
+    decisions: Mapping[str, AuthorityDecision],
+    gate: KeywordGate,
+) -> str | None:
+    """The checked ENTITY itself can be read alongside its composed keyword."""
+    start, end = entity.source.start, entity.source.end
+    record = ledger.language_fields
+    if record is None or start is None or end is None or (start, end) not in query_spans:
+        return None
+    span = raw[start:end]
+    query = unicodedata.normalize("NFC", span)
+    if (
+        query == composed
+        or query != unicodedata.normalize("NFC", entity.source.excerpt)
+        or keyword_refusal((span,), query, gate) is not None
+        or not generation_subject_is_safe(query)
+    ):
+        return None
+    for requirement in ledger.requirements:
+        if entity.id in requirement.depends_on and not polarity_ok(decisions.get(requirement.id)):
+            return None
+        if requirement.id in negative and unicodedata.normalize("NFC", requirement.text) == query:
+            return None
+        left, right = requirement.source.start, requirement.source.end
+        if (
+            left is not None
+            and right is not None
+            and left < end
+            and start < right
+            and (requirement.kind is RequirementKind.NEGATIVE or requirement.change_kind == "text")
+        ):
+            return None
+    for item in record.items:
+        image = item.image_index
+        if image is not None and any(
+            left < image.end and image.start < right for left, right in query_spans
+        ):
+            return None
+        if item.start is None or item.end is None:
+            continue
+        if any(left < item.end and item.start < right for left, right in query_spans) and (
+            item.image_index is not None or item.polarity == "negative"
+        ):
+            return None
+    return query
+
+
 def extract_generation_keywords(
     ledger: RequirementLedger,
     *,
@@ -120,6 +178,7 @@ def extract_generation_keywords(
     planner_settings: RequirementPlannerSettings,
     gate: KeywordGate,
     max_keywords: int,
+    entity_span_rows: bool = False,
 ) -> KeywordExtraction:
     """Return the admitted ENTITY keywords of a trusted generation ledger in ledger order."""
 
@@ -186,6 +245,13 @@ def extract_generation_keywords(
             max_keywords
         ):
             status = "keyword_limit_exceeded"
+        entity_query = (
+            _entity_span_query(
+                ledger, entity, raw, query.text, query.spans, negative, decisions, gate
+            )
+            if entity_span_rows and status == "request"
+            else None
+        )
         candidates.append(
             KeywordCandidate(
                 keyword_id=f"K{len(candidates) + 1}",
@@ -194,6 +260,10 @@ def extract_generation_keywords(
                 status=status,
                 stated_attributes=query.stated_attributes,
                 facets=query.facets,
+                refusal_code=(refusal or "query_binding_unsupported")
+                if status == "query_unsupported"
+                else None,
+                entity_span_query=entity_query,
             )
         )
     return KeywordExtraction(

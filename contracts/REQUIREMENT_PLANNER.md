@@ -1,8 +1,10 @@
 # Requirement planner payload v4, wire v14 (R-261, R-267)
 
-Current requests use `requirement-planner-wire-v14` and `REQUIREMENT_LEDGER_V30` in
-both language-field modes. The configured model reads the prompt; application code
-does not infer meaning from words, numerals, scripts, quote length or containment.
+Current requests use `requirement-planner-wire-v14` in both language-field modes.
+Required mode renders `REQUIREMENT_LEDGER_V31`. Off mode preserves the V30 bytes.
+The model can mark a common or proper name of a thing to depict as
+`plain_noun_phrase: true`. Writing the image must show, input image pointers and
+deixis receive `false`. The application checks the model's evidence structurally.
 
 The request includes the complete `original_prompt` verbatim alongside structural
 segments and its source hash. Keys, comments, symbols and formatting remain visible

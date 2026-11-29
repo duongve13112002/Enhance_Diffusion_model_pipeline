@@ -217,6 +217,8 @@ class GenerationKeyword:
     # (the original or the caller-enhanced text, per ``source``); route A cuts the keyword's
     # sentence from them. Never part of a bundle record or digest.
     source_span: tuple[int, int] | None = None
+    refusal_code: str | None = None
+    entity_span_query: str | None = None
 
     @property
     def mandatory(self) -> bool:

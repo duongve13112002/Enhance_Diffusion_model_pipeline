@@ -244,6 +244,7 @@ def _runtime(
         }
     )
     return SimpleNamespace(
+        _settings=SimpleNamespace(retrieval=retrieval_settings()),
         _planner_settings=PLANNER.model_copy(update={"language_fields": fields}),
         # No ``_reference_verifier`` attribute: the trusted judge must not read it.
         _second_reader=None if verifier is None else as_reader(verifier),

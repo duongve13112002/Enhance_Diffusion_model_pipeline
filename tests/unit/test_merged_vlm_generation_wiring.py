@@ -294,7 +294,9 @@ def _retrieve(
     plan = dataclasses.replace(
         # Labelled keyword-set double; ``admission`` is the real set's (empty) cause counts.
         plan,
-        keyword_set=SimpleNamespace(ledger_sha256=plan.ledger.sha256, requested=(), admission=()),
+        keyword_set=SimpleNamespace(
+            ledger_sha256=plan.ledger.sha256, requested=(), keywords=(), excluded=(), admission=()
+        ),
     )
     outcome = built.retrieve(
         context(PAIR), plan, now=NOW, horizon=NOW, generator_max_reference_images=4
@@ -335,7 +337,9 @@ def test_a_resumed_plan_without_merged_state_leaves_the_bundle_unchanged(
     )
     plan = PlanOutcome(
         retrieved()[2],
-        SimpleNamespace(ledger_sha256="0" * 64, requested=(), admission=()),
+        SimpleNamespace(
+            ledger_sha256="0" * 64, requested=(), keywords=(), excluded=(), admission=()
+        ),
         "qwen",
         "qwen-planner",
     )

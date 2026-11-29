@@ -14,6 +14,7 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("correction", "service", "max_prompt_characters"),
     ("generation_pipeline", "admission", "verdict_reason_characters"),
     ("generation_pipeline", "admission", "verdict_rows_bytes"),
+    ("generation_pipeline", "retrieval", "entity_span_rows"),
 )
 
 

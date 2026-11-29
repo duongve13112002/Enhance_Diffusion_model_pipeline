@@ -37,6 +37,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
+from image_correction.generation_keyword_evidence import (
+    NO_REQUESTABLE_KEYWORDS,
+    valid_no_request_resolution,
+)
+from image_correction.generation_references import reference_trim_problem
+
 if __package__:
     from .tool_config import ToolError, project_path, read_bounded, strict_json
 else:
@@ -239,7 +245,7 @@ def _planner_no_concept(record: Mapping[str, Any], retrieval: Mapping[str, Any])
     )
 
 
-def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
+def zero_reference_reason(record: Mapping[str, Any], *, job_id: object = None) -> str | None:
     """Why a retrieval that ran sent no reference, from the record alone.
 
     ``None`` for a skipped retrieval (the planner ledger was untrusted or retrieval did not run:
@@ -276,6 +282,35 @@ def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
             else RETRIEVAL_FAILED_PREFIX
         )
         return f"{prefix}{failure if known else REASON_UNKNOWN}"
+    resolution = _mapping(retrieval.get("keyword_resolution"))
+    if "keyword_resolution" in retrieval and (
+        resolution.get("record_version") != "1" or set(resolution) != _KEYWORD_RESOLUTION_KEYS
+    ):
+        trim = _mapping(retrieval.get("reference_trim"))
+        judge = _mapping(retrieval.get("keyword_judge"))
+        if (
+            "untrusted" not in retrieval
+            and "failure" in retrieval
+            and retrieval.get("status") == "text_only"
+            and type(retrieval.get("references")) is int
+            and retrieval["references"] == 0
+            and (
+                "keyword_judge" not in retrieval
+                or (type(judge.get("requested")) is int and judge["requested"] == 0)
+            )
+            and trim.get("sent") == []
+            and trim.get("dropped") == []
+            and reference_trim_problem(retrieval) is None
+            and valid_no_request_resolution(
+                resolution,
+                _mapping(retrieval.get("keyword_decisions")),
+                job_id=job_id,
+                prompt_sha256=record.get("original_prompt_sha256"),
+                bundle_sha256=retrieval.get("bundle_sha256"),
+            )
+        ):
+            return NO_REQUESTABLE_KEYWORDS
+        return REASON_UNRECORDED
     if no_concept:
         return REASON_NO_CONCEPT
     if all_dropped:
@@ -356,7 +391,11 @@ def row_of(document: Mapping[str, Any], path: Path, run_dir: Path) -> dict[str, 
         "retrieval_reason": retrieval.get("reason"),
         "references": references if type(references) is int and references >= 0 else None,
         "cause": cause,
-        "zero_reason": zero_reference_reason(record) if cause == CAUSE_NONE_SENT else None,
+        "zero_reason": (
+            zero_reference_reason(record, job_id=document.get("job_id"))
+            if cause == CAUSE_NONE_SENT
+            else None
+        ),
         "excluded_reasons": excluded_reasons(retrieval),
         "admission_reasons": admission_reasons(retrieval),
         "route_a": _route_a(record.get("concept_selection")),
