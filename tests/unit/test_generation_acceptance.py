@@ -412,7 +412,14 @@ def test_request_holds_exactly_the_original_requirements_as_mandatory() -> None:
         planner_provider_id="qwen",
         planner_model_id="qwen-planner",
     )
-    assert tuple(item.requirement_id for item in request.requirements) == IDS
+    (excluded_target,) = (
+        item.id
+        for item in LEDGER.requirements
+        if item.kind is RequirementKind.ENTITY and item.text == "spoon"
+    )
+    assert tuple(item.requirement_id for item in request.requirements) == tuple(
+        item_id for item_id in IDS if item_id != excluded_target
+    )
     assert all(item.mandatory and item.applicable for item in request.requirements)
     assert request.preservation_goals == ()
     assert request.request_id == candidate_request_id(JOB_ID, 2) == f"{JOB_ID}-c2"
@@ -1821,16 +1828,19 @@ def test_the_subject_connector_is_a_registered_value_bound_into_the_row_digest()
     assert module.SUBJECT_CONNECTOR_REVISION == "GENERATION_REQUIREMENT_SUBJECT_V01"
     readme = (Path(__file__).resolve().parents[2] / "prompts" / "README.md").read_text("utf-8")
     assert module.SUBJECT_CONNECTOR_REVISION in readme
+    _, counted = count_ledger(readings=None, tags=("en",))
     # A new connector text is a new row text and so a new requirements digest.
     before = ledger_requirements_sha256(LEDGER)
+    count_before = ledger_requirements_sha256(counted)
     original = module.SUBJECT_CONNECTOR
     try:
         module.SUBJECT_CONNECTOR = "[regarding: {subjects}]"
         changed = ledger_requirements_sha256(LEDGER)
+        count_changed = ledger_requirements_sha256(counted)
     finally:
         module.SUBJECT_CONNECTOR = original
-    has_dependent = any(item.depends_on for item in LEDGER.requirements)
-    assert (changed != before) == has_dependent
+    assert changed == before  # The excluded spoon is never a displayed subject.
+    assert count_changed != count_before
 
 
 def test_driver_propagates_a_lost_reference_authority_from_the_verifier() -> None:

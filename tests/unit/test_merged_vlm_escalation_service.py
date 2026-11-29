@@ -45,6 +45,7 @@ from image_correction.requirement_planner import (
     PlannerImage,
     PlannerProviderError,
 )
+from tests.support.call_waits import wait_for_call
 from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.merged_vlm_escalation_doubles import (
@@ -662,11 +663,13 @@ def test_cancelling_the_call_during_claude_releases_the_slot_and_the_route() -> 
         task = asyncio.create_task(
             service.run(step_for(allow_cloud=True, escalation_job_id=ESCALATION_JOB))
         )
-        while not route.calls:
-            await asyncio.sleep(0.01)
-        task.cancel()
+        try:
+            await wait_for_call(lambda: bool(route.calls), "Claude escalation never dispatched")
+        finally:
+            task.cancel()
+            await wait_for_call(task.done, "cancelled Claude escalation did not finish")
         with pytest.raises(asyncio.CancelledError):
-            await task
+            task.result()
 
     run(scenario())
     assert route.open_calls == 0 and service.snapshot().active == 0 and service._inflight == 0
@@ -697,12 +700,19 @@ def test_the_claude_call_does_not_hold_the_local_slot() -> None:
         first = asyncio.create_task(
             service.run(step_for(job_id="job-a", allow_cloud=True, escalation_job_id="esc-a"))
         )
-        while not route.calls:
-            await asyncio.sleep(0.01)
-        second = await service.run(
-            step_for(job_id="job-b", allow_cloud=True, escalation_job_id="esc-b")
-        )
-        return await first, second
+        try:
+            await wait_for_call(
+                lambda: bool(route.calls), "first Claude escalation never dispatched"
+            )
+            second = await service.run(
+                step_for(job_id="job-b", allow_cloud=True, escalation_job_id="esc-b")
+            )
+            return await first, second
+        finally:
+            if not first.done():
+                first.cancel()
+                await wait_for_call(first.done, "cancelled first Claude escalation did not finish")
+                await asyncio.gather(first, return_exceptions=True)
 
     first, second = run(scenario())
 

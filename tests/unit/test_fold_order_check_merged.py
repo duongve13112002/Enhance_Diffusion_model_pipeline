@@ -62,7 +62,8 @@ def plan() -> dict[str, Any]:
                     "segment": 0,
                     "kind": "event",
                     "excerpt": "Remove",
-                    "depends_on": [0],
+                    "depends_on": [],
+                    "negative_target": "none",
                     "atomic": True,
                     **flagged,
                 },
@@ -71,6 +72,7 @@ def plan() -> dict[str, Any]:
                     "kind": "negative",
                     "excerpt": "the hat",
                     "depends_on": [0],
+                    "negative_target": 0,
                     "atomic": True,
                     **flagged,
                 },
@@ -162,7 +164,7 @@ async def test_a_cloud_route_reply_is_not_checked_and_keeps_the_event() -> None:
     checker = Checker([ORDER_TEXT])
     built, _ = service(checker)
     payload = RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "stage": "requirement_planning", **plan()}
+        {"contract_version": "4", "stage": "requirement_planning", **plan()}
     )
     # The cloud route needs a whole Claude stack; the private method is the unit under test.
     run = await built._order_check_run(

@@ -42,6 +42,7 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
 )
 from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
 from tests.unit.test_generation_retrieval import _keyword_set, _tags, build_generation_keyword_set
@@ -78,26 +79,24 @@ def _ledger(
     raw: str, items: Sequence[Item], *, negative_positions: Sequence[int] = ()
 ) -> tuple[PromptEnvelope, RequirementLedger]:
     envelope = generation_prompt_envelope("count-refs", PromptRole.ORIGINAL, raw)
-    payload = RequirementPlannerPayload.model_validate(
+    requirements = [
         {
-            "contract_version": "3",
-            "coverage_complete": True,
-            "requirements": [
-                {
-                    "segment": 0,
-                    "kind": kind,
-                    "excerpt": excerpt,
-                    "atomic": True,
-                    "change_kind": change,
-                    **(
-                        {"depends_on": [] if deps is None else deps}
-                        if kind not in {"entity", "global"}
-                        else {}
-                    ),
-                }
-                for kind, excerpt, change, deps in items
-            ],
+            "segment": 0,
+            "kind": kind,
+            "excerpt": excerpt,
+            "atomic": True,
+            "change_kind": change,
+            **({"negative_target": deps[0]} if kind == "negative" and deps else {}),
+            **(
+                {"depends_on": [] if deps is None else deps}
+                if kind not in {"entity", "global"}
+                else {}
+            ),
         }
+        for kind, excerpt, change, deps in items
+    ]
+    payload = RequirementPlannerPayload.model_validate(
+        current_planner_reply({"coverage_complete": True, "requirements": requirements})
     )
     ledger = ledger_from_planner_payload(
         edit_instruction=False,

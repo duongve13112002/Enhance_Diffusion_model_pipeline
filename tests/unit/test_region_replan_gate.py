@@ -23,6 +23,7 @@ from image_correction.audit_service import AuditExecutionError
 from image_correction.correction_gate import PreEditorStatus
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.region_replan import RegionCheckError
+from tests.support.call_waits import wait_for_call
 from tests.unit.region_replan_fixtures import (
     BOX,
     MASK_SHA,
@@ -349,14 +350,16 @@ async def test_cancel_waits_for_the_worker_thread_and_stores_nothing(tmp_path: P
 
     auditor, check = ReplanAuditor((blocked,)), FakeRegionCheck()
     task = asyncio.ensure_future(run_gate(tmp_path, auditor, check, 2))
-    while not started.is_set():
-        await asyncio.sleep(0.01)
-    task.cancel()
-    await asyncio.sleep(0.05)
-    assert not task.done()  # cancellation is delayed until the worker thread exits
-    release.set()
+    try:
+        await wait_for_call(started.is_set, "region replan never entered the auditor")
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()  # cancellation is delayed until the worker thread exits
+    finally:
+        release.set()
+        await wait_for_call(task.done, "region replan did not finish after releasing the auditor")
     with pytest.raises(asyncio.CancelledError):
-        await task
+        task.result()
     assert auditor.replan_calls == 1 and len(check.calls) == 1
 
 

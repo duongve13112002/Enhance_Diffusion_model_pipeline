@@ -28,6 +28,7 @@ from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
 from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication, parse_ready_reading
+from tests.support.call_waits import wait_for_call
 from tests.support.drain_checks import assert_draining_refusal, drain_finished
 from tests.support.fake_ocr_backend import (
     ROOT,
@@ -599,14 +600,19 @@ async def test_a_busy_ocr_service_refuses_with_retry_after_while_signals_answer(
             asyncio.create_task(http.post("/v1/ocr", json=payload(settings, uri())))
             for _ in range(limit)
         ]
-        while service.capacity()["requests_active"] < limit:
-            await asyncio.sleep(0.01)
-        busy = await http.post("/v1/ocr", json=payload(settings, uri()))
-        ready = await http.get("/ready")
-        health = await http.get("/health")
-        backend.gate.set()
-        assert [item.status_code for item in await asyncio.gather(*held)] == [200] * limit
-    await service.close()
+        try:
+            await wait_for_call(
+                lambda: service.capacity()["requests_active"] >= limit,
+                "held OCR requests were never admitted",
+            )
+            busy = await http.post("/v1/ocr", json=payload(settings, uri()))
+            ready = await http.get("/ready")
+            health = await http.get("/health")
+        finally:
+            backend.gate.set()
+            responses = await asyncio.gather(*held)
+            await service.close()
+        assert [item.status_code for item in responses] == [200] * limit
     assert busy.status_code == 503 and busy.headers["retry-after"] == "5"
     assert ready.status_code == 200 and ready.json()["saturated"] is True
     assert health.status_code == 200

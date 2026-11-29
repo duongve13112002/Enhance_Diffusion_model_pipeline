@@ -1,9 +1,8 @@
 """Execute explicitly annotated model fixture data; never interpret natural-language prose.
 
 Each annotation's key is a RequirementKind wire value supplied by the test author.
-Dependent annotations declare no participant. Explicit negative tags stand for
-application-authored standalone exclusions. Natural-language planner scope has
-its own fixtures with explicit targets.
+Affirmative dependent annotations declare no participant. Explicit negative tags
+declare an indexed exclusion of the entity named by the tag.
 """
 
 from collections.abc import Sequence
@@ -50,25 +49,29 @@ def annotated_model_ledger(envelope: PromptEnvelope, enhanced: PromptEnvelope | 
         if not separator:
             raise ValueError("fixture is missing its model-kind annotation")
         kind = RequirementKind(wire_kind.strip())
+        excerpt = quote.strip()
+        binding: dict[str, Any] = {}
+        if kind is RequirementKind.NEGATIVE:
+            target = len(entries)
+            entries.append({"segment": index, "kind": "entity", "excerpt": excerpt, "atomic": True})
+            binding = {"depends_on": [target], "negative_target": target}
+        elif kind not in {RequirementKind.ENTITY, RequirementKind.GLOBAL}:
+            binding = {"depends_on": [], "negative_target": "none"}
         entries.append(
             {
                 "segment": index,
                 "kind": kind.value,
-                "excerpt": quote.strip(),
+                "excerpt": excerpt,
                 "atomic": True,
-                **(
-                    {"depends_on": []}
-                    if kind not in {RequirementKind.ENTITY, RequirementKind.GLOBAL}
-                    else {}
-                ),
+                **binding,
             }
         )
-    ledger = ledger_from_planner_payload(
+    return ledger_from_planner_payload(
         original=envelope,
         enhanced=enhanced,
         payload=RequirementPlannerPayload.model_validate(
             {
-                "contract_version": "3",
+                "contract_version": "4",
                 "coverage_complete": True,
                 "requirements": entries,
             }
@@ -79,9 +82,6 @@ def annotated_model_ledger(envelope: PromptEnvelope, enhanced: PromptEnvelope | 
         edit_instruction=False,
         order_verdicts=None,
     )
-    if ledger.has_untyped_model_negative:
-        return declare_standalone_exclusions(ledger)
-    return ledger
 
 
 def declare_standalone_exclusions(ledger: RequirementLedger) -> RequirementLedger:

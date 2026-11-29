@@ -52,12 +52,16 @@ from tests.unit.test_image_generation import settings as generation_settings
 ROOT = Path(__file__).resolve().parents[2]
 ORIGINAL = "a red fox, no hat, twilight"
 EQUIVALENT = "twilight, a red fox, no hat"
+type FixtureItem = tuple[str, str] | tuple[str, str, int]
+
 FOX_ITEMS = (
     ("entity", "fox"),
     ("attribute", "a red fox"),
-    ("negative", "no hat"),
+    ("entity", "hat"),
+    ("negative", "no hat", 2),
     ("global", "twilight"),
 )
+LEDGER_CALL_WAIT_SECONDS = 30
 GENERATOR_LIMIT = 64
 # Built from code points so the source stays free of ambiguous literal characters.
 KELVIN_SIGN = chr(0x212A)
@@ -82,37 +86,42 @@ class GeneratorTokenizerDouble:
 
 
 def _fixture_payload(
-    items: Sequence[tuple[int, str, str]],
+    items: Sequence[tuple[int, FixtureItem]],
     *,
     bindings: Mapping[int, tuple[int, ...]] | None,
     coverage_complete: bool,
     stage: str | None = None,
 ) -> dict[str, Any]:
-    legacy_entities = tuple(index for index, (_, kind, _) in enumerate(items) if kind == "entity")
+    excluded_entities = {item[2] for _, item in items if len(item) == 3}
+    visible_entities = tuple(
+        index
+        for index, (_, item) in enumerate(items)
+        if item[0] == "entity" and index not in excluded_entities
+    )
+    requirements = []
+    for index, (segment, item) in enumerate(items):
+        kind, excerpt = item[:2]
+        row = {"segment": segment, "kind": kind, "excerpt": excerpt, "atomic": True}
+        if kind == "negative":
+            assert len(item) == 3, "fixture exclusion needs an explicit entity index"
+            row.update(depends_on=[item[2]], negative_target=item[2])
+        elif RequirementKind(kind) in _DEPENDENT_KINDS:
+            row.update(
+                depends_on=visible_entities if bindings is None else bindings[index],
+                negative_target="none",
+            )
+        requirements.append(row)
     return {
-        "contract_version": "3",
+        "contract_version": "4",
         **({"stage": stage} if stage is not None else {}),
         "coverage_complete": coverage_complete,
         "non_visual": [],
-        "requirements": [
-            {
-                "segment": segment,
-                "kind": kind,
-                "excerpt": excerpt,
-                "atomic": True,
-                **(
-                    {"depends_on": legacy_entities if bindings is None else bindings[index]}
-                    if RequirementKind(kind) in _DEPENDENT_KINDS
-                    else {}
-                ),
-            }
-            for index, (segment, kind, excerpt) in enumerate(items)
-        ],
+        "requirements": requirements,
     }
 
 
 def reply(
-    items: tuple[tuple[str, str], ...],
+    items: tuple[FixtureItem, ...],
     *,
     bindings: Mapping[int, tuple[int, ...]] | None = None,
     coverage_complete: bool = True,
@@ -120,7 +129,7 @@ def reply(
     """Labelled planner reply with optional gold bindings by requirement position."""
     return json.dumps(
         _fixture_payload(
-            [(0, kind, excerpt) for kind, excerpt in items],
+            [(0, item) for item in items],
             bindings=bindings,
             coverage_complete=coverage_complete,
             stage="requirement_planning",
@@ -130,7 +139,7 @@ def reply(
 
 def trusted_ledger(
     text: str,
-    items: tuple[tuple[str, str], ...] = FOX_ITEMS,
+    items: tuple[FixtureItem, ...] = FOX_ITEMS,
     *,
     bindings: Mapping[int, tuple[int, ...]] | None = None,
 ) -> RequirementLedger:
@@ -159,6 +168,7 @@ def tags_ledger(
     *,
     kinds: Sequence[str] | None = None,
     bindings: Mapping[int, tuple[int, ...]] | None = None,
+    negative_targets: Mapping[int, str] | None = None,
 ) -> RequirementLedger:
     """Labelled model answers by segment position, with entity-only answers by default."""
     envelope = build_prompt_envelope(
@@ -170,9 +180,16 @@ def tags_ledger(
     segments = segment_prompt(envelope)
     if kinds is None:
         kinds = ("entity",) * len(segments)
+    items: list[tuple[int, FixtureItem]] = [
+        (segment.index, (kind, segment.text)) for segment, kind in zip(segments, kinds, strict=True)
+    ]
+    for index, target in (negative_targets or {}).items():
+        segment, (kind, excerpt) = items[index]
+        items[index] = (segment, (kind, excerpt, len(items)))
+        items.append((segment, ("entity", target)))
     payload = RequirementPlannerPayload.model_validate(
         _fixture_payload(
-            [(item.index, kind, item.text) for item, kind in zip(segments, kinds, strict=True)],
+            items,
             bindings=bindings,
             coverage_complete=True,
         )
@@ -230,13 +247,16 @@ class Harness:
         self.closed = 0
         self.deadlines: list[tuple[float, float]] = []
         self.hold: asyncio.Event | None = None
+        self.ledger_call_started = asyncio.Event()
         harness = self
 
         class ClientDouble:
             async def request_inline_completion(self, **kwargs: Any) -> Any:
                 harness.calls.append(kwargs)
-                if harness.hold is not None and kwargs["stage"] == LEDGER_STAGE:
-                    await harness.hold.wait()
+                if kwargs["stage"] == LEDGER_STAGE:
+                    harness.ledger_call_started.set()
+                    if harness.hold is not None:
+                        await harness.hold.wait()
                 step = harness.script[kwargs["stage"]].pop(0)
                 if isinstance(step, tuple):
                     await asyncio.sleep(step[0])
@@ -481,7 +501,7 @@ async def test_an_identical_rewrite_needs_no_ledger_call() -> None:
     assert [call["stage"] for call in harness.calls] == [REWRITE_STAGE]
 
 
-DRIFT_CASES = {
+DRIFT_CASES: dict[str, tuple[str, tuple[FixtureItem, ...], str]] = {
     "dropped_negation": (
         "a red fox, twilight",
         (("entity", "fox"), ("attribute", "a red fox"), ("global", "twilight")),
@@ -492,7 +512,8 @@ DRIFT_CASES = {
         (
             ("entity", "fox"),
             ("attribute", "a red fox"),
-            ("negative", "no cap"),
+            ("entity", "cap"),
+            ("negative", "no cap", 2),
             ("global", "twilight"),
         ),
         "candidate_count_or_negation_differs",
@@ -502,7 +523,8 @@ DRIFT_CASES = {
         (
             ("entity", "dog"),
             ("attribute", "a red dog"),
-            ("negative", "no hat"),
+            ("entity", "hat"),
+            ("negative", "no hat", 2),
             ("global", "twilight"),
         ),
         "candidate_requirements_differ",
@@ -625,11 +647,26 @@ async def test_cancellation_during_the_ledger_call_closes_the_lease() -> None:
     harness = Harness({REWRITE_STAGE: [rewrite(EQUIVALENT)], LEDGER_STAGE: [reply(FOX_ITEMS)]})
     harness.hold = asyncio.Event()
     task = asyncio.create_task(harness.run())
-    while len(harness.calls) < 2:
-        await asyncio.sleep(0.01)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    started = asyncio.create_task(harness.ledger_call_started.wait())
+    try:
+        done, _ = await asyncio.wait(
+            (started, task), timeout=LEDGER_CALL_WAIT_SECONDS, return_when=asyncio.FIRST_COMPLETED
+        )
+        assert started in done and task not in done, (
+            "enhancement did not enter the held ledger call"
+        )
+        assert [call["stage"] for call in harness.calls] == [REWRITE_STAGE, LEDGER_STAGE]
+
+        task.cancel()
+        done, _ = await asyncio.wait((task,), timeout=LEDGER_CALL_WAIT_SECONDS)
+        assert task in done, "enhancement did not finish after cancellation"
+        with pytest.raises(asyncio.CancelledError):
+            task.result()
+    finally:
+        for pending in (started, task):
+            if not pending.done():
+                pending.cancel()
+        harness.hold.set()
     assert harness.entered == harness.closed == 1
 
 
@@ -637,7 +674,10 @@ async def test_cancellation_during_the_ledger_call_closes_the_lease() -> None:
 async def test_original_ledger_preconditions_fall_back_before_any_call() -> None:
     harness = Harness({REWRITE_STAGE: [rewrite(EQUIVALENT)]})
     assert (await harness.run(ledger=None)).lineage["reason"] == "original_ledger_unavailable"
-    foreign = trusted_ledger("a blue cat, no dog", (("entity", "cat"), ("negative", "no dog")))
+    foreign = trusted_ledger(
+        "a blue cat, no dog",
+        (("entity", "a blue cat"), ("entity", "dog"), ("negative", "no dog", 1)),
+    )
     assert (await harness.run(ledger=foreign)).lineage["reason"] == "ledger_prompt_mismatch"
     needs_review = build_structured_requirement_ledger(
         build_prompt_envelope(
@@ -708,7 +748,7 @@ def test_explicit_negative_model_requirement_differs_from_an_entity() -> None:
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(
             {
-                "contract_version": "3",
+                "contract_version": "4",
                 "coverage_complete": True,
                 "non_visual": [],
                 "requirements": [
@@ -721,6 +761,7 @@ def test_explicit_negative_model_requirement_differs_from_an_entity() -> None:
                         "polarity": "negative",
                         "negation_quote": "no",
                         "depends_on": [0],
+                        "negative_target": 0,
                     },
                 ],
             }

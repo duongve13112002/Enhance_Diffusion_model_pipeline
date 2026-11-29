@@ -51,6 +51,7 @@ from tests.unit.test_prompt_enhancement_modes import (
     GENERATOR_LIMIT,
     LIMITS,
     ORIGINAL,
+    FixtureItem,
     GeneratorTokenizerDouble,
     enhancement_settings,
     reply,
@@ -61,11 +62,11 @@ from tests.unit.test_prompt_enhancement_modes import (
 # The local model leaves "twilight" out and says so: since A2 (cbebd5be) coverage is the model's own
 # ``coverage_complete`` claim, never inferred from uncovered words, so the incomplete reply is the
 # one that makes the candidate ledger untrusted. The same quotes under a complete claim would bind.
-UNCOVERED_ITEMS = (("entity", "fox"), ("attribute", "a red fox"), ("negative", "no hat"))
+UNCOVERED_ITEMS = FOX_ITEMS[:-1]
 JOB = "job-recheck"
 
 
-def incomplete_reply(items: tuple[tuple[str, str], ...]) -> str:
+def incomplete_reply(items: tuple[FixtureItem, ...]) -> str:
     """A model reply that states ``coverage_complete: false`` (atomic items, bound quotes)."""
 
     body = json.loads(reply(items))

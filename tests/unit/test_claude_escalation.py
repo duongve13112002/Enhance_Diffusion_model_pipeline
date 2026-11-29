@@ -107,6 +107,7 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
 )
 from tests.config_factories import make_requirement_planner_service, verification_settings
+from tests.support.call_waits import wait_for_call
 from tests.support.model_text import clear_reader, reading_job
 from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import (
@@ -1194,11 +1195,13 @@ async def test_cancellation_after_dispatch_stays_charged(tmp_path: Path) -> None
     task = asyncio.create_task(
         controller.complete(request(call_id="c"), dict, job_id="job-1", trigger="per_request")
     )
-    while not factory.client.calls:
-        await asyncio.sleep(0.01)
-    task.cancel()
+    try:
+        await wait_for_call(lambda: bool(factory.client.calls), "Claude call never dispatched")
+    finally:
+        task.cancel()
+        await wait_for_call(task.done, "cancelled Claude call did not finish")
     with pytest.raises(asyncio.CancelledError):
-        await task
+        task.result()
     counts = store.escalation_counts("job-1")
     # Conservative: a dispatched call may have been billed, so it is not released.
     assert counts["job_consumed_or_held"] == 1 and counts["in_flight"] == 0
@@ -1673,7 +1676,8 @@ async def test_enhancer_escalation_runs_the_same_checks_and_labels_lineage(
                 ("entity", "foxes"),
                 ("count", "two red foxes"),
                 ("attribute", "red foxes"),
-                ("negative", "no hat"),
+                ("entity", "hat"),
+                ("negative", "no hat", 3),
                 ("global", "twilight"),
             ),
             None,

@@ -65,6 +65,7 @@ from image_correction.vlm_providers import (
     ProviderRequest,
     ProviderSetupError,
 )
+from tests.support.call_waits import wait_for_call
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit import gemini_vlm_fixtures as fx
 from tests.unit.gemini_vlm_fixtures import (
@@ -1593,12 +1594,14 @@ def test_a_cancel_while_the_dispatch_mark_is_written_sends_nothing_and_never_und
 
     async def scenario() -> None:
         task = asyncio.create_task(run_job(rig))
-        while not entered.is_set():
-            await asyncio.sleep(0.01)
-        task.cancel()
-        release.set()
+        try:
+            await wait_for_call(entered.is_set, "Gemini dispatch mark was never entered")
+        finally:
+            task.cancel()
+            release.set()
+            await wait_for_call(task.done, "cancelled Gemini call did not finish")
         with pytest.raises(asyncio.CancelledError):
-            await task
+            task.result()
 
     asyncio.run(scenario())
 
@@ -1626,10 +1629,14 @@ def test_two_concurrent_jobs_keep_their_own_binding_and_rows(project_tmp: Path) 
         holder["gate"] = gate_open()
         first = asyncio.create_task(run_job(rig, job=0))
         second = asyncio.create_task(run_job(rig, job=1))
-        while len(rig.calls) < 2:
-            await asyncio.sleep(0.01)
-        holder["gate"].set()
-        return list(await asyncio.gather(first, second))
+        try:
+            await wait_for_call(
+                lambda: len(rig.calls) >= 2, "both Gemini calls must reach the gate"
+            )
+        finally:
+            holder["gate"].set()
+            replies = await asyncio.gather(first, second)
+        return list(replies)
 
     replies = asyncio.run(scenario())
 

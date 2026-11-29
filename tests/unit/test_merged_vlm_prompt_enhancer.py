@@ -223,7 +223,8 @@ def test_the_vlm_check_still_rejects_a_negation_the_candidate_dropped() -> None:
             (
                 ("entity", "fox"),
                 ("attribute", "a red fox"),
-                ("negative", "no hat"),
+                ("entity", "hat"),
+                ("negative", "no hat", 2),
                 ("global", "twilight"),
             ),
         ),

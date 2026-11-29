@@ -175,7 +175,13 @@ def test_declared_negative_entity_is_excluded_in_any_language(prompt, first, nou
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": first},
-            {"segment": 1, "kind": "negative", "excerpt": denial, "depends_on": [2]},
+            {
+                "segment": 1,
+                "kind": "negative",
+                "excerpt": denial,
+                "depends_on": [2],
+                "negative_target": 2,
+            },
             {"segment": 1, "kind": "entity", "excerpt": noun},
         ],
         negative_indices=(1,),
@@ -186,17 +192,23 @@ def test_declared_negative_entity_is_excluded_in_any_language(prompt, first, nou
 
 
 def test_negative_dependency_never_changes_affirmative_model_entity():
-    original = _envelope("Hat. No dog.")
+    original = _envelope("Hat. Dog, not barking.")
     ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Hat"},
-            {"segment": 1, "kind": "negative", "excerpt": "No dog", "depends_on": [2]},
-            {"segment": 1, "kind": "entity", "excerpt": "dog"},
+            {"segment": 1, "kind": "entity", "excerpt": "Dog"},
+            {
+                "segment": 1,
+                "kind": "negative",
+                "excerpt": "not barking",
+                "depends_on": [1],
+                "negative_target": "predicate",
+            },
         ],
     )
     result = _extract(original, ledger)
-    assert [item.query for item in result.candidates] == ["Hat", "dog"]
+    assert [item.query for item in result.candidates] == ["Hat", "Dog"]
     assert result.excluded == ()
 
 

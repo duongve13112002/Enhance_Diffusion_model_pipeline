@@ -81,7 +81,7 @@ CLEAN_ITEMS = (("entity", "fox"), ("attribute", "a red fox"), ("global", "twilig
 COLLAR_TEXT = "a red fox, twilight, a silver collar"
 COLLAR_ITEMS = (*CLEAN_ITEMS, ("entity", "collar"), ("attribute", "a silver collar"))
 COLLAR_BINDINGS = {1: (0,), 4: (3,)}
-FOX_BINDINGS = {1: (0,), 2: ()}
+FOX_BINDINGS = {1: (0,)}
 ITEMS_BY_ORIGINAL = {CLEAN: CLEAN_ITEMS, ORIGINAL: FOX_ITEMS}
 # Built from code points so the source stays free of ambiguous and invisible characters.
 CYRILLIC_I = chr(0x456)
@@ -397,7 +397,7 @@ async def test_an_identical_rewrite_is_proven_without_a_ledger_call() -> None:
 ADDITIVE_REJECTIONS = {
     "dropped_global": (
         "a red fox, no hat",
-        FOX_ITEMS[:3],
+        FOX_ITEMS[:-1],
         "requirement_dropped",
     ),
     "changed_entity": (
@@ -405,14 +405,15 @@ ADDITIVE_REJECTIONS = {
         (
             ("entity", "dog"),
             ("attribute", "a red dog"),
-            ("negative", "no hat"),
+            ("entity", "hat"),
+            ("negative", "no hat", 2),
             ("global", "twilight"),
         ),
         "requirement_changed",
     ),
     "negation_added": (
         "a red fox, no hat, no collar, twilight",
-        (*FOX_ITEMS, ("negative", "no collar")),
+        (*FOX_ITEMS, ("entity", "collar"), ("negative", "no collar", len(FOX_ITEMS))),
         "negation_added",
     ),
     "negation_inverted": (
@@ -430,7 +431,8 @@ ADDITIVE_REJECTIONS = {
         (
             ("entity", "fox"),
             ("attribute", "a red fox"),
-            ("negative", "no cap"),
+            ("entity", "cap"),
+            ("negative", "no cap", 2),
             ("global", "twilight"),
         ),
         "negation_added",
@@ -603,11 +605,14 @@ def entity_tags(names: list[str]) -> tuple[GoldTag, ...]:
     return tuple(("entity", name, ()) for name in names)
 
 
-def declared_tags(*items: GoldTag) -> RequirementLedger:
+def declared_tags(
+    *items: GoldTag, negative_targets: dict[int, str] | None = None
+) -> RequirementLedger:
     return tags_ledger(
         ",".join(value for _, value, _ in items),
         kinds=[kind for kind, _, _ in items],
         bindings={index: targets for index, (_, _, targets) in enumerate(items)},
+        negative_targets=negative_targets,
     )
 
 
@@ -643,8 +648,12 @@ def test_property_negations_are_never_added_dropped_or_swapped(
     assume(first != second)
     base = entity_tags(names)
     plain = declared_tags(*base)
-    negated = declared_tags(*base, ("negative", f"no {first}", ()))
-    other = declared_tags(*base, ("negative", f"no {second}", ()))
+    negated = declared_tags(
+        *base, ("negative", f"no {first}", ()), negative_targets={len(base): first}
+    )
+    other = declared_tags(
+        *base, ("negative", f"no {second}", ()), negative_targets={len(base): second}
+    )
     assert ledger_additive_mismatch(plain, negated) == "negation_added"
     assert ledger_additive_mismatch(negated, plain) == "requirement_dropped"
     assert ledger_additive_mismatch(negated, other) == "negation_added"
@@ -807,7 +816,7 @@ async def test_a_verified_caller_prompt_uses_one_additive_ledger_call_and_no_rew
     assert (result.lineage["calls"], result.lineage["verification_calls"]) == (0, 1)
     assert [call["stage"] for call in harness.calls] == [LEDGER_STAGE]
     dropped = GenHarness(
-        {LEDGER_STAGE: [reply(FOX_ITEMS[:3])]}, mode="caller_supplied", verify_caller_supplied=True
+        {LEDGER_STAGE: [reply(FOX_ITEMS[:-1])]}, mode="caller_supplied", verify_caller_supplied=True
     )
     refused = await dropped.run(ORIGINAL, supplied="a red fox, no hat")
     assert refused.enhanced_prompt is None and refused.lineage["reason"] == "requirement_dropped"
@@ -926,7 +935,10 @@ async def test_a_ledger_call_that_runs_out_of_window_falls_back_and_closes_the_l
 async def test_original_ledger_preconditions_still_fall_back_before_any_call() -> None:
     harness = GenHarness(collar_script())
     assert (await harness.run(ledger=None)).lineage["reason"] == "original_ledger_unavailable"
-    foreign = trusted_ledger("a blue cat, no dog", (("entity", "cat"), ("negative", "no dog")))
+    foreign = trusted_ledger(
+        "a blue cat, no dog",
+        (("entity", "a blue cat"), ("entity", "dog"), ("negative", "no dog", 1)),
+    )
     assert (await harness.run(ledger=foreign)).lineage["reason"] == "ledger_prompt_mismatch"
     assert (await harness.run(budget=None)).lineage["reason"] == (
         "generator_token_budget_unavailable"
@@ -1094,19 +1106,24 @@ ROOM_ITEMS = (
     ("entity", "room"),
     ("attribute", "a red room"),
     ("entity", "clutter"),
-    ("negative", "no clutter"),
+    ("negative", "no clutter", 2),
 )
-ROOM_BINDINGS = {1: (0,), 3: (2,)}
+ROOM_BINDINGS = {1: (0,)}
 BOTH = "three apples, no pear"
-BOTH_ITEMS = (("count", "three apples"), ("entity", "apples"), ("negative", "no pear"))
+BOTH_ITEMS = (
+    ("count", "three apples"),
+    ("entity", "apples"),
+    ("entity", "pear"),
+    ("negative", "no pear", 2),
+)
 # name -> (original text, original items, candidate text, candidate items, reason)
 SCOPE_REJECTIONS: dict[str, tuple[str, Any, str, Any, str]] = {
     # The two reviewer probes of attempt 1 (the kinds are correct; the rule admitted them).
     "negated_entity_readded": (
         ORIGINAL,
         FOX_ITEMS,
-        "a red fox, no hat, twilight, a straw hat on its head",
-        (*FOX_ITEMS, ("entity", "a straw hat"), ("relation", "on its head")),
+        "a red fox, no hat, twilight, a straw fedora on its head",
+        (*FOX_ITEMS, ("entity", "a straw fedora"), ("relation", "on its head")),
         "entity_added_in_negation_scope",
     ),
     "counted_entity_extra_instance": (
@@ -1149,7 +1166,7 @@ SCOPE_REJECTIONS: dict[str, tuple[str, Any, str, Any, str]] = {
         ROOM,
         ROOM_ITEMS,
         "a red room, no clutter, not lacking a rug",
-        (*ROOM_ITEMS, ("negative", "not lacking a rug")),
+        (*ROOM_ITEMS, ("entity", "rug"), ("negative", "not lacking a rug", len(ROOM_ITEMS))),
         "negation_added",
     ),
     "entity_beside_a_negation": (
@@ -1183,7 +1200,7 @@ SCOPE_ACCEPTANCES = {
         FOX_BINDINGS,
         "a red fox sitting, no hat, twilight",
         (*FOX_ITEMS, ("event", "a red fox sitting")),
-        {**FOX_BINDINGS, 4: (0,)},
+        {**FOX_BINDINGS, len(FOX_ITEMS): (0,)},
     ),
     "relation_bound_to_a_counted_entity": (
         COUNT_ORIGINAL,
@@ -1201,7 +1218,7 @@ SCOPE_ACCEPTANCES = {
         FOX_BINDINGS,
         "a red fox, no hat, twilight, without a tail",
         (*FOX_ITEMS, ("attribute", "without a tail")),
-        {**FOX_BINDINGS, 4: ()},
+        {**FOX_BINDINGS, len(FOX_ITEMS): ()},
     ),
 }
 
@@ -1295,9 +1312,10 @@ def test_property_no_entity_is_ever_added_beside_a_negation_or_a_count(
     marker: GoldTag = (
         ("negative", f"no {subject}", ()) if scope == "negative" else ("count", "3", (0,))
     )
-    original = declared_tags(*base, marker)
+    targets = {len(base): subject} if scope == "negative" else None
+    original = declared_tags(*base, marker, negative_targets=targets)
     added = entity_tags([f"{word}zz" for word in extras])
-    candidate = declared_tags(*base, marker, *added)
+    candidate = declared_tags(*base, marker, *added, negative_targets=targets)
     expected = (
         "entity_added_in_negation_scope" if scope == "negative" else "entity_added_beside_count"
     )
@@ -1315,8 +1333,9 @@ def test_property_an_unbound_non_entity_addition_stays_allowed_beside_either(
     marker: GoldTag = (
         ("negative", f"no {subject}", ()) if scope == "negative" else ("count", "3", (0,))
     )
-    original = declared_tags(*base, marker)
-    candidate = declared_tags(*base, marker, ("global", f"{extra}zz", ()))
+    targets = {len(base): subject} if scope == "negative" else None
+    original = declared_tags(*base, marker, negative_targets=targets)
+    candidate = declared_tags(*base, marker, ("global", f"{extra}zz", ()), negative_targets=targets)
     assert ledger_additive_mismatch(original, candidate) is None
 
 

@@ -10,6 +10,7 @@ being recorded and not hidden, and the plain generator client carrying no embedd
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -51,6 +52,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import (
     PlannerBusyError,
     PlannerProviderError,
+    PlannerProviderKind,
     PlannerSourceImageMissingError,
 )
 from tests.config_factories import gemini_generator_payload
@@ -72,12 +74,13 @@ from tests.unit.generation_pipeline_doubles import (
     resolved_submission,
 )
 from tests.unit.generation_retrieval_doubles import reference_record
-from tests.unit.test_generation_planner import EchoProvider
 from tests.unit.test_generation_planner import make_service as planner_service
 from tests.unit.test_generation_retrieval import PLANNER
 from tests.unit.test_planner_attempt_detail import PROMPT as DETAIL_PROMPT
 from tests.unit.test_planner_attempt_detail import analyse as detail_analyse
 from tests.unit.test_planner_attempt_detail import reply as detail_reply
+from tests.unit.test_prompt_enhancement_modes import reply as planner_reply
+from tests.unit.test_requirement_planner import ScriptedProvider
 
 JOB = "gen-0123456789abcdef01234567"
 NOW = datetime(2026, 10, 10, tzinfo=UTC)
@@ -317,10 +320,24 @@ async def test_es01_every_planner_call_carries_the_job_id_as_the_escalation_id(
 async def test_a_tag_style_prompt_is_planned_by_the_model_and_names_its_planner() -> None:
     """Decision 247 (R-244): the planner-less shortcut would leave no identity and fail the job."""
 
-    provider = EchoProvider(((0, PROMPT_TAGS),))
+    provider = ScriptedProvider(
+        PlannerProviderKind.LOCAL,
+        [
+            planner_reply(
+                (
+                    ("entity", "horse"),
+                    ("attribute", "brown mane"),
+                    ("entity", "spoon"),
+                    ("negative", "spoon", 2),
+                    ("attribute", "black fur"),
+                )
+            )
+        ],
+    )
     built, _, _ = stages(planner=planner_service(provider))
     outcome = await built.plan(context(PROMPT_TAGS))
-    assert provider.calls and provider.original_texts[0] == PROMPT_TAGS
+    assert provider.calls == [PlannerAttemptKind.NORMAL]
+    assert outcome.ledger.original_prompt_sha256 == hashlib.sha256(PROMPT_TAGS.encode()).hexdigest()
     assert (outcome.planner_provider_id, outcome.planner_model_id) == (
         provider.descriptor.provider_id,
         provider.descriptor.model_id,

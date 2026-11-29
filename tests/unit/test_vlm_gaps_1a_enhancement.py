@@ -886,7 +886,7 @@ async def test_gemini_enhancement_failure_records_hold_no_secret_or_prompt(
 @pytest.mark.asyncio
 async def test_a_prompt_carrying_the_key_is_refused_before_any_row(project_tmp: Path) -> None:
     prompt = f"a red fox, no hat, {DUMMY_KEY}"
-    items = (*FOX_ITEMS[:3], ("global", DUMMY_KEY))
+    items = (*FOX_ITEMS[:-1], ("global", DUMMY_KEY))
     rig = make_rig(project_tmp, jobs=[hashlib.sha256(prompt.encode()).hexdigest()])
     enhancer = enhancer_for(rig, [response(rewrite(prompt))])
 
