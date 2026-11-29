@@ -107,6 +107,10 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
                         log.write(json.dumps(receipt) + "\n")
                 return SimpleNamespace(returncode=code, stdout=stdout)
             if payload["tool_name"] == "Bash":
+                if payload["tool_use_id"] == "nested-agent-probe":
+                    capsys.readouterr()
+                    code = guard.main(argv[4:], io.BytesIO(event_input.encode("utf-8")))
+                    return SimpleNamespace(returncode=code, stdout=capsys.readouterr().out)
                 assert payload["tool_input"] == {"command": "echo codex-hook-positive-control"}
                 return SimpleNamespace(returncode=0, stdout="{}")
             assert payload["tool_name"] == "spawn_agent"
@@ -169,6 +173,7 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
     assert (
         result["canary_denied"]
         and result["direct_adapter_denied"]
+        and result["direct_nested_agent_denied"]
         and result["direct_adapter_allowed"]
         and result["direct_adapter_model_receipt"]
     )
@@ -178,7 +183,9 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
     # A passing probe is the only writer of the hook-probe record, keyed by version and binary hash.
     record = Path(result["probe_record"])
     assert record.parent == world.root / ".tmp" / "pm-state" / "codex-hooks"
-    assert cb.binary_module().probe_passed(record, "0.167.0", PROBED_SHA)
+    assert cb.binary_module().probe_passed(
+        record, "0.167.0", PROBED_SHA, result["hook_fingerprint"]
+    )
     record.unlink()
     monkeypatch.setattr(
         probe,

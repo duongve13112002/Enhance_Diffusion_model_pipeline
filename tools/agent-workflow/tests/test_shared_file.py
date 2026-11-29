@@ -424,7 +424,14 @@ def test_bad_receipt_refuses_before_custody(
 
 
 @pytest.mark.parametrize(
-    "dependency", ["shared_file.py", "memory_hooks_config.py", "memory_hooks.json"]
+    "dependency",
+    [
+        "shared_file.py",
+        "memory_hooks_config.py",
+        "memory_hooks.json",
+        "hooks/agent_names.py",
+        "hooks/nested_agent.py",
+    ],
 )
 def test_receipt_dependencies_are_bound_to_codex_trust(tmp_path: Path, dependency: str) -> None:
     import codex_hooks as host
@@ -437,9 +444,14 @@ def test_receipt_dependencies_are_bound_to_codex_trust(tmp_path: Path, dependenc
     extra = "example-policy.json"
     (tmp_path / extra).write_bytes(b"{}")
     opts = {"guard_config": extra}
-    first = host.fingerprint(tmp_path, opts)
+    nested = {
+        "nested_agent_programs": ["test-agent"],
+        "match_scope": "launch_and_mentions",
+        "nested_agent_exemptions": [],
+    }
+    first = host.fingerprint(tmp_path, opts, nested)
     (base / dependency).write_bytes(b"changed synthetic trust input\n")
-    assert host.fingerprint(tmp_path, opts) != first
+    assert host.fingerprint(tmp_path, opts, nested) != first
 
 
 @pytest.mark.parametrize("mailbox", ["worker", "pm"])

@@ -24,6 +24,7 @@ import shell_targets as st
 import tool_guard as tg
 from hypothesis import given
 from hypothesis import strategies as s
+from nested_agent_cases import MARKER, catalogue, fix_catalogue
 
 HOOKS = Path(tg.__file__).resolve().parent
 _SHIPPED = gc.load()
@@ -31,6 +32,75 @@ _SHIPPED = gc.load()
 CFG = {**_SHIPPED, "push_guard": {**_SHIPPED["push_guard"], "mode": "off"}}
 PY = sys.executable
 pytestmark = pytest.mark.usefixtures("native_installation_double")
+
+
+@pytest.mark.parametrize("command,launch,mentions", catalogue() + fix_catalogue())
+def test_d772_claude_catalogue(
+    monkeypatch: pytest.MonkeyPatch, command: str, launch: bool, mentions: bool
+) -> None:
+    runtime = _SHIPPED["worker_runtime"]
+    profile = {**runtime, "nested_agent_programs": [*runtime["nested_agent_programs"], MARKER]}
+    monkeypatch.setattr(gc, "load", lambda _path: {**_SHIPPED, "worker_runtime": profile})
+    monkeypatch.setattr(
+        pg,
+        "read_tool_event",
+        lambda: {"tool_name": "Monitor", "tool_input": {"command": command}},
+    )
+    assert tg.main(["--git-mode", "worker", "--nested-only"]) == (2 if launch else 0)
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell", "Monitor"])
+@pytest.mark.parametrize("mode", ["worker", "worker-merge"])
+def test_d772_claude_profile_and_dispatcher_paths(
+    monkeypatch: pytest.MonkeyPatch, tool: str, mode: str, tmp_path: Path
+) -> None:
+    assert "cli_worker.py" in CFG["worker_runtime"]["nested_agent_programs"]
+    args = ["--git-mode", mode, "--nested-only"]
+    if mode == "worker-merge":
+        args += ["--worktree", str(tmp_path)]
+    event: dict[str, Any] = {
+        "tool_name": tool,
+        "tool_input": {"command": "git diff -- tools/agent-workflow/cli_worker.py"},
+    }
+    monkeypatch.setattr(pg, "read_tool_event", lambda: event)
+    assert tg.main(args) == 0
+    event["tool_input"]["command"] = "python tools/agent-workflow/cli_worker.py --help"
+    assert tg.main(args) == 2
+    cfg = {
+        **CFG,
+        "worker_runtime": {**CFG["worker_runtime"], "nested_agent_programs": ["test-local"]},
+    }
+    monkeypatch.setattr(gc, "load", lambda _path: cfg)
+    assert tg.main(args) == 0
+    event["tool_input"]["command"] = "test-local --version"
+    assert tg.main(args) == 2
+    assert tg.main(["--git-mode", "pm"]) != 2
+
+
+@pytest.mark.parametrize(
+    "tool,tool_input",
+    [
+        ("bash", {"command": "echo safe"}),
+        ("Bash", {"command": ["safe"]}),
+        ("Bash", {"command": 42}),
+        ("Bash", {"command": None}),
+        ("Bash", {"command": "echo safe", "other": "echo safe"}),
+        ("Monitor", {"script": "echo safe"}),
+    ],
+)
+def test_d772_claude_worker_malformed_shell_refused(
+    monkeypatch: pytest.MonkeyPatch, tool: str, tool_input: Any
+) -> None:
+    monkeypatch.setattr(
+        pg, "read_tool_event", lambda: {"tool_name": tool, "tool_input": tool_input}
+    )
+    assert tg.main(["--git-mode", "worker", "--nested-only"]) == 2
+
+
+def test_d772_claude_duplicate_shell_arguments_deny(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = '{"tool_name":"Bash","tool_input":{"command":"first","command":"second"}}'
+    monkeypatch.setattr(pg, "read_event", lambda **_options: raw)
+    assert tg.main(["--git-mode", "worker", "--nested-only"]) == 2
 
 
 def verdict(
@@ -775,8 +845,15 @@ def test_top_level_crash_does_not_lock_the_session(tmp_path: Path) -> None:
     """An import failure exits 1, which Claude Code treats as non-blocking: the tool call goes ahead."""
     hooks = tmp_path / "a" / "b" / "c" / "hooks"
     hooks.mkdir(parents=True)
-    for name in ("tool_guard.py", "guard_config.py", "process_guard.py", "tool_health.py"):
+    for name in (
+        "tool_guard.py",
+        "guard_config.py",
+        "process_guard.py",
+        "tool_health.py",
+        "agent_names.py",
+    ):
         shutil.copy(HOOKS / name, hooks / name)
+    shutil.copy(HOOKS.parent / "shared_file.py", hooks.parent / "shared_file.py")
     (hooks / "shell_targets.py").write_text("raise ImportError('injected')\n", encoding="utf-8")
     proc = subprocess.run(
         [PY, "-B", "-I", str(hooks / "tool_guard.py"), "--git-mode", "pm"],

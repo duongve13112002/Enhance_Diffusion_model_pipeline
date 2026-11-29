@@ -115,7 +115,11 @@ def test_worker_without_tool_guard_keeps_the_prefix_denies(monkeypatch: pytest.M
     monkeypatch.setattr(cw, "venv_python", lambda: "py")
     settings = cw.hook_settings({"process_guard": True, "tool_guard": False})
     assert set(cw.LEGACY_GIT_DENIES) <= set(settings["permissions"]["deny"])
-    assert scripts(settings, "PreToolUse") == ["process_guard.py"]
+    assert scripts(settings, "PreToolUse") == ["process_guard.py", "tool_guard.py"]
+    matcher, argv = commands(settings, "PreToolUse")[1]
+    assert matcher == "Bash|PowerShell|Monitor"
+    args = tg.parse_args(argv[3:])
+    assert args.git_mode == "worker" and args.nested_only
 
 
 def test_build_command_passes_the_worker_cwd(monkeypatch: pytest.MonkeyPatch) -> None:

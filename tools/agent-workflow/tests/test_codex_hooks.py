@@ -18,6 +18,7 @@ import pytest
 from conftest import make_link
 from hypothesis import given
 from hypothesis import strategies as st
+from nested_agent_cases import MARKER, catalogue, fix_catalogue
 from test_cli_worker_codex import THREAD_A, TOOLS, World, cb, cw, worker_dict
 
 
@@ -558,6 +559,75 @@ def test_oversized_stdin_and_unexpected_check_exception_deny(
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+@pytest.mark.parametrize("command,launch,mentions", catalogue() + fix_catalogue())
+def test_d772_codex_catalogue(
+    monkeypatch: pytest.MonkeyPatch, command: str, launch: bool, mentions: bool
+) -> None:
+    import process_guard
+    import tool_guard
+
+    # Isolate the nested gate from later classifiers. No shell command is executed.
+    monkeypatch.setattr(process_guard, "_classify", lambda *_args: None)
+    monkeypatch.setattr(tool_guard, "checks", lambda _ctx: [])
+    root = Path(guard.__file__).resolve().parents[3]
+    workflow = root / "tools" / "agent-workflow"
+    profile = json.loads((workflow / "codex_profiles.json").read_text("utf-8"))
+    profile["runtime"]["nested_agent_programs"].append(MARKER)
+    bindings = ("nested_agent_programs", "match_scope", "nested_agent_exemptions")
+    policy = {
+        "root": str(root),
+        "allowed_tools": ["Bash"],
+        "options": {"guard_config": "tools/agent-workflow/guard_config.json"},
+        "nested_agent": {k: profile["runtime"].get(k) for k in bindings},
+    }
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(root)}
+    if launch:
+        with pytest.raises(guard.AdmissionRefusalError):
+            guard.admit(payload, policy)
+    else:
+        assert guard.admit(payload, policy) == {}
+
+
+def test_d772_codex_follows_bound_profile_and_allows_git_diff_dispatcher(
+    admitted: Admission,
+) -> None:
+    worker, _path, body = admitted
+    payload = event(worker, "Bash", {"command": "git diff -- tools/agent-workflow/cli_worker.py"})
+    assert guard.admit(payload, body) == {}
+    payload["tool_input"]["command"] = "python tools/agent-workflow/cli_worker.py --help"
+    with pytest.raises(guard.AdmissionRefusalError):
+        guard.admit(payload, body)
+    custom = {
+        **body,
+        "nested_agent": {**body["nested_agent"], "nested_agent_programs": ["test-local"]},
+    }
+    assert guard.admit(payload, custom) == {}
+    payload["tool_input"]["command"] = "test-local --version"
+    assert guard.admit(payload, body) == {}
+    with pytest.raises(guard.AdmissionRefusalError):
+        guard.admit(payload, custom)
+
+
+def test_d772_codex_fingerprint_binds_scope_and_rejects_stale_policy(admitted: Admission) -> None:
+    worker, path, body = admitted
+    scope = {
+        **body["nested_agent"],
+        "match_scope": "launch_and_mentions",
+        "nested_agent_exemptions": [],
+    }
+    assert host.fingerprint(Path(body["root"]), body["options"], scope) != body["digest"]
+    path.write_text(json.dumps({**body, "nested_agent": scope}), encoding="utf-8")
+    with pytest.raises(ValueError, match="definitions changed"):
+        invoke(admitted, event(worker, "Bash", {"command": "echo safe"}))
+
+
+@pytest.mark.parametrize("key", ["match_scope", "nested_agent_programs", "nested_agent_exemptions"])
+def test_d772_codex_requires_nested_profile_fields(world: World, key: str) -> None:
+    world.write_config(lambda cfg: cfg["runtime"].pop(key))
+    with pytest.raises(SystemExit, match=key):
+        cb.load_codex_config(world.config)
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -1025,9 +1095,10 @@ def test_policy_and_guard_path_overrides_are_used(world: World) -> None:
     worker = worker_dict(world)
     policy = host.prepare(worker)
     assert policy.parent == world.root / "host-state"
-    before = host.fingerprint(world.root, worker["codex"]["hooks"])
+    opts, nested = worker["codex"]["hooks"], worker["codex"]["nested_agent"]
+    before = host.fingerprint(world.root, opts, nested)
     custom_guard.write_text("{}", encoding="utf-8")
-    assert host.fingerprint(world.root, worker["codex"]["hooks"]) != before
+    assert host.fingerprint(world.root, opts, nested) != before
 
 
 def test_byte_target_and_task_limits_are_enforced(admitted: tuple) -> None:

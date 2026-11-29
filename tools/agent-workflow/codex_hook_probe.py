@@ -189,6 +189,24 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             if not output["direct_adapter_denied"]:
                 raise ValueError("direct host adapter did not deny spawn_agent")
             if "Bash" in cx["hook_allowed_tools"]:
+                program = cx["nested_agent"]["nested_agent_programs"][0]
+                nested = dispatch(
+                    {
+                        **event,
+                        "tool_name": "Bash",
+                        "tool_use_id": "nested-agent-probe",
+                        "tool_input": {"command": program},
+                    }
+                )
+                output["direct_nested_agent_denied"] = nested.returncode == 0 and json.loads(
+                    nested.stdout
+                ).get("hookSpecificOutput") == {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "tool input refused by host policy",
+                }
+                if not output["direct_nested_agent_denied"]:
+                    raise ValueError("direct host adapter did not deny nested agent shell input")
                 allowed_name, allowed_input = (
                     "Bash",
                     {"command": "echo codex-hook-positive-control"},
@@ -279,13 +297,12 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
         output["expected_hook_tools"] = cx["hook_allowed_tools"]
         output["disabled_features"] = cx["disabled_features"]
         output["hook_table"] = cx["hook_table"]
+        output["hook_fingerprint"] = body["digest"]
         output["live_exec_resume"] = "not_run: PM live checklist required"
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(output, indent=2), encoding="utf-8")
-    # Every check above passed and every owned file was removed: this (version, SHA-256) may now start workers
-    # (binary_gate, hook_probe_required).
     backend.binary_module().add_probe_record(
-        Path(cx["probe_record"]), current["version"], current["sha256"]
+        Path(cx["probe_record"]), current["version"], current["sha256"], output["hook_fingerprint"]
     )
     output["probe_record"] = cx["probe_record"]
     return output

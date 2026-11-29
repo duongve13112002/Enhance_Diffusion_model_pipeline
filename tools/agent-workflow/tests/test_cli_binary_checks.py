@@ -561,7 +561,10 @@ def test_claude_identify_refuses_a_binary_outside_install_dirs_in_the_checkout_a
         )  # fmt: skip
 
 
-def test_build_command_runs_the_recorded_executable_never_a_bare_name() -> None:
+def test_build_command_runs_the_recorded_executable_never_a_bare_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cw, "venv_python", lambda: sys.executable)
     worker = {"model": "haiku", "effort": "low", "session_id": "s", "hooks": {}}
     with pytest.raises(SystemExit, match="no recorded claude binary"):
         cw.build_command(worker, "m", resume=False)

@@ -7,21 +7,40 @@ from __future__ import annotations
 
 import base64
 import copy
+from types import SimpleNamespace
+from typing import Any
 
 import agy_guard as guard
 import pytest
+import shell_targets
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from test_cli_worker_agy import TOOLS, agy
-from test_cli_worker_agy import agy_world as agy_world
+from nested_agent_cases import MARKER, catalogue, fix_catalogue
+from test_cli_worker_agy import TOOLS
+from test_cli_worker_agy import agy_world as _agy_world
 
+import agy_backend as agy
 import agy_turn_check as tc
 
 Denial = tc.Denial
+agy_world = _agy_world
 COMMITTED = ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli"]
 
 
-def evt(command):
+@pytest.mark.parametrize("command,launch,mentions", catalogue() + fix_catalogue())
+def test_d772_agy_catalogue(
+    agy_world: SimpleNamespace, command: str, launch: bool, mentions: bool
+) -> None:
+    agy_world.ax["config"]["runtime"]["nested_agent_programs"].append(MARKER)
+    if not mentions:
+        assert guard.decide(evt(command), agy_world.ax) == {"decision": "allow"}
+        return
+    with pytest.raises(Denial) as caught:
+        guard.decide(evt(command), agy_world.ax)
+    assert tc.classify(caught.value)[0] == "protected"
+
+
+def evt(command: str) -> dict[str, Any]:
     return {
         "toolCall": {
             "name": "run_command",
@@ -255,7 +274,9 @@ def test_missing_or_empty_key_is_refused_at_binding(agy_world):
 )
 def test_oversized_command_is_refused_before_the_parser(agy_world, monkeypatch, command):
     monkeypatch.setattr(
-        guard.st, "walk", lambda *a: pytest.fail("walk ran on an oversized command")
+        shell_targets,
+        "walk",
+        lambda *_a, **_kw: pytest.fail("walker ran on oversized input"),
     )
     with pytest.raises(Denial) as caught:
         guard.decide(evt(command), agy_world.ax)
@@ -280,6 +301,7 @@ def test_command_at_the_bound_is_parsed_quickly(agy_world):
         "c*e --version",
         "cl[a]ude.exe --version",
         "cl[!x]ude",
+        "bash -c 'cl[^x]ude'",
         "bash -c '{cl,}aude --version'",  # brace expansion is bash's; agy's own shell is PowerShell
         "C:\\bin\\co?ex.cmd exec",
         "& (gcm cla*) --version",
@@ -364,5 +386,37 @@ def test_guard_digest_pins_the_shared_parser(agy_world, monkeypatch):
         agy.Path, "read_bytes", lambda self: (read.append(self.as_posix()), real(self))[1]
     )
     agy.guard_digest(agy_world.cfg, agy_world.root)
-    for name in ("hooks/shell_targets.py", "hooks/process_guard.py", "shared_file.py"):
+    for name in (
+        "hooks/shell_targets.py",
+        "hooks/process_guard.py",
+        "hooks/agent_names.py",
+        "hooks/nested_agent.py",
+        "shared_file.py",
+    ):
         assert any(p.endswith("/" + name) for p in read), name
+
+
+def test_d772_agy_scope_list_and_launchers_are_bound(agy_world: SimpleNamespace) -> None:
+    initial = agy.guard_digest(agy_world.cfg, agy_world.root)
+    for changes in (
+        {"match_scope": "launch", "nested_agent_exemptions": ["search_pattern"]},
+        {"nested_agent_programs": ["test-local"]},
+        {"nested_agent_launchers": ["alternate_slot.py"]},
+    ):
+        config = copy.deepcopy(agy_world.cfg)
+        config["runtime"].update(changes)
+        assert agy.guard_digest(config, agy_world.root) != initial
+
+
+def test_d772_agy_passes_profile_launchers_to_the_walker(agy_world: SimpleNamespace) -> None:
+    ax = copy.deepcopy(agy_world.ax)
+    runtime = ax["config"]["runtime"]
+    runtime.update(
+        nested_agent_programs=["test-local"], nested_agent_launchers=["alternate_slot.py"]
+    )
+    command = "python alternate_slot.py -- test?local"
+    with pytest.raises(Denial) as caught:
+        guard.decide(evt(command), ax)
+    assert caught.value.code == "nested_agent"
+    runtime["nested_agent_launchers"] = ["test_slot.py"]
+    assert guard.decide(evt(command), ax) == {"decision": "allow"}

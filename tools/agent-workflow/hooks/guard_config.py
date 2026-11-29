@@ -8,10 +8,17 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import agent_names
+finally:
+    sys.path.pop(0)
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PATH = ROOT / "tools" / "agent-workflow" / "guard_config.json"
@@ -406,6 +413,10 @@ SCHEMA = _section(
                 "project_busy_cap": _positive_int,
                 "hook_timeout_seconds": _positive_int,
                 "claude_projects": _text,
+                "nested_agent_programs": _list(_text),
+                "match_scope": _mode((agent_names.LAUNCH, agent_names.MENTIONS)),
+                "nested_agent_exemptions": _list(_text, allow_empty=True),
+                "nested_agent_max_operators": _positive_int,
             }
         ),
     }
@@ -430,6 +441,10 @@ def resolve_path(text: str | None) -> Path:
 def validate(data: Any, where: str = "guard_config") -> dict[str, Any]:
     cfg: dict[str, Any] = SCHEMA(data, where)
     native_principals(cfg)
+    try:
+        cfg["worker_runtime"].update(agent_names.policy(cfg["worker_runtime"]))
+    except ValueError as exc:
+        raise ConfigError(f"{where}.worker_runtime: {exc}") from exc
     return cfg
 
 

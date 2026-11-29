@@ -20,6 +20,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+try:
+    import agent_names
+finally:
+    sys.path.pop(0)
+
+nested_agent_policy = agent_names.policy
+
 
 def shared_file_module() -> ModuleType:
     source = Path(__file__).resolve().with_name("shared_file.py")
@@ -96,6 +104,8 @@ OPTION_KEYS = (
 )
 TRUST_FILES = (
     "codex_backend.py",
+    "cli_binary.py",
+    "codex_hook_probe.py",
     "worktree_acl.py",
     "native_authority.py",
     "owned_process_tree.py",
@@ -109,6 +119,8 @@ TRUST_FILES = (
     "hooks/process_guard.py",
     "hooks/shell_targets.py",
     "hooks/guard_config.py",
+    "hooks/agent_names.py",
+    "hooks/nested_agent.py",
     "hooks/tool_health.py",
 )
 
@@ -216,7 +228,7 @@ def image_destination(cx: Mapping[str, Any], thread: str, filename: str) -> Path
     return inside(root, output / thread / filename)
 
 
-def fingerprint(root: Path, opts: Mapping[str, Any]) -> str:
+def fingerprint(root: Path, opts: Mapping[str, Any], nested_agent: Mapping[str, Any]) -> str:
     base = root / "tools" / "agent-workflow"
     paths = [base / x for x in TRUST_FILES] + [root / opts["guard_config"]]
     digest = hashlib.sha256()
@@ -225,6 +237,8 @@ def fingerprint(root: Path, opts: Mapping[str, Any]) -> str:
         digest.update(str(path.relative_to(root)).encode("utf-8"))
         digest.update(b"\0")
         digest.update(path.read_bytes())
+    digest.update(b"\0nested-agent-policy\0")
+    digest.update(json.dumps(nested_agent_policy(nested_agent), sort_keys=True).encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -322,7 +336,7 @@ def declaration(cx: Mapping[str, Any], cwd: Path, interpreter: Path) -> dict[str
     root, opts = Path(cx["project_root"]), cx["hooks"]
     trusted_paths(root, cwd, cx["write"], opts)
     policy = inside(root, root / opts["policy_dir"] / (cx["hook_id"] + ".json"))
-    digest = fingerprint(root, opts)
+    digest = fingerprint(root, opts, cx["nested_agent"])
     command = command_line(
         [
             str(interpreter),
@@ -365,12 +379,13 @@ def prepare(worker: Mapping[str, Any]) -> Path:
         "root": str(root),
         "cwd": str(cwd),
         "options": opts,
+        "nested_agent": nested_agent_policy(cx["nested_agent"]),
         "allowed_tools": cx["hook_allowed_tools"],
         "launch_id": uuid.uuid4().hex,
         "task_file": worker.get("hooks", {}).get("task_file"),
         "home": cx["home"],
         "thread_id": worker.get("thread_id"),
-        "digest": fingerprint(root, opts),
+        "digest": fingerprint(root, opts, cx["nested_agent"]),
     }
     no_links(policy)
     policy.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")

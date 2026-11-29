@@ -306,29 +306,33 @@ def test_a_wellformed_stored_identity_has_no_problem() -> None:
 
 # ---- hook-probe record -----------------------------------------------------------------------------------------
 
+HOOK_SHA = "d" * 64
+
 
 def test_a_missing_probe_file_has_no_records_and_passes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "probes.json"
     assert cbin.read_probe_records(path) == []
-    assert not cbin.probe_passed(path, "1.0.0", SHA)
+    assert not cbin.probe_passed(path, "1.0.0", SHA, HOOK_SHA)
 
 
-def test_a_recorded_pair_passes_only_for_exactly_that_version_and_hash(tmp_path: Path) -> None:
+def test_a_probe_passes_only_for_the_bound_binary_and_hooks(tmp_path: Path) -> None:
     path = tmp_path / "state" / "probes.json"
-    cbin.add_probe_record(path, "1.0.0", SHA)
-    assert cbin.probe_passed(path, "1.0.0", SHA)
-    assert not cbin.probe_passed(path, "1.0.1", SHA)
-    assert not cbin.probe_passed(path, "1.0.0", "e" * 64)
-    cbin.add_probe_record(path, "1.0.1", "e" * 64)  # a second pair is added, the first stays
-    assert cbin.probe_passed(path, "1.0.0", SHA) and cbin.probe_passed(path, "1.0.1", "e" * 64)
+    cbin.add_probe_record(path, "1.0.0", SHA, HOOK_SHA)
+    assert cbin.probe_passed(path, "1.0.0", SHA, HOOK_SHA)
+    assert not cbin.probe_passed(path, "1.0.1", SHA, HOOK_SHA)
+    assert not cbin.probe_passed(path, "1.0.0", "e" * 64, HOOK_SHA)
+    assert not cbin.probe_passed(path, "1.0.0", SHA, "f" * 64)
+    cbin.add_probe_record(path, "1.0.1", "e" * 64, HOOK_SHA)
+    assert cbin.probe_passed(path, "1.0.0", SHA, HOOK_SHA)
+    assert cbin.probe_passed(path, "1.0.1", "e" * 64, HOOK_SHA)
 
 
 def test_recording_the_same_pair_twice_keeps_one_entry_and_leaves_no_temp_file(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "probes.json"
-    cbin.add_probe_record(path, "1.0.0", SHA)
-    cbin.add_probe_record(path, "1.0.0", SHA)
+    cbin.add_probe_record(path, "1.0.0", SHA, HOOK_SHA)
+    cbin.add_probe_record(path, "1.0.0", SHA, HOOK_SHA)
     assert len(cbin.read_probe_records(path)) == 1
     assert [p.name for p in tmp_path.iterdir()] == ["probes.json"]
 
@@ -336,9 +340,11 @@ def test_recording_the_same_pair_twice_keeps_one_entry_and_leaves_no_temp_file(
 @pytest.mark.parametrize("version", ["", "1.0", "latest", "1.0.0\n"])
 def test_a_malformed_version_or_hash_is_never_recorded(tmp_path: Path, version: str) -> None:
     with pytest.raises(BareError, match="malformed"):
-        cbin.add_probe_record(tmp_path / "probes.json", version, SHA)
+        cbin.add_probe_record(tmp_path / "probes.json", version, SHA, HOOK_SHA)
     with pytest.raises(BareError, match="malformed"):
-        cbin.add_probe_record(tmp_path / "probes.json", "1.0.0", "ABC")
+        cbin.add_probe_record(tmp_path / "probes.json", "1.0.0", "ABC", HOOK_SHA)
+    with pytest.raises(BareError, match="malformed"):
+        cbin.add_probe_record(tmp_path / "probes.json", "1.0.0", SHA, "ABC")
     assert not (tmp_path / "probes.json").exists()
 
 
@@ -359,7 +365,7 @@ def test_a_damaged_probe_file_is_an_error_never_an_empty_list(tmp_path: Path, te
     with pytest.raises(BareError):
         cbin.read_probe_records(path)
     with pytest.raises(BareError):
-        cbin.probe_passed(path, "1.0.0", SHA)
+        cbin.probe_passed(path, "1.0.0", SHA, HOOK_SHA)
     with pytest.raises(BareError):
-        cbin.add_probe_record(path, "1.0.0", SHA)  # a damaged file is never silently replaced
+        cbin.add_probe_record(path, "1.0.0", SHA, HOOK_SHA)
     assert path.read_text(encoding="utf-8") == text

@@ -93,7 +93,7 @@ def _copy_tree(
     """Copy the hook under `tmp` with `cfg` as its guard config, the id files and the answered mirror."""
     tools = tmp / "tools" / "agent-workflow"
     (tools / "hooks").mkdir(parents=True)
-    for name in ("guard_config.py", "question_guard.py"):
+    for name in ("agent_names.py", "guard_config.py", "question_guard.py"):
         (tools / "hooks" / name).write_bytes((HOOK.parent / name).read_bytes())
     (tools / "guard_config.json").write_text(json.dumps(cfg), encoding="utf-8")
     if id_files:

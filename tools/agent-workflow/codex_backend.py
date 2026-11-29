@@ -48,6 +48,9 @@ RUNTIME_KEYS = (
     "codex_version",
     "binary_change",
     "hook_probe_record",
+    "nested_agent_programs",
+    "match_scope",
+    "nested_agent_exemptions",
     "hooks",
     "acl",
     "purge",
@@ -378,6 +381,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
             entry["disabled_features"], hooks.DISABLED_FEATURES, "runtime.disabled_features", "apps"
         )
         hook_options = hooks.options(entry["hooks"])
+        nested = hooks.nested_agent_policy(entry)
         purge = purge_module().validate(entry["purge"])
     except ValueError as exc:
         refuse(str(exc))
@@ -420,6 +424,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     if any(n.upper() == "CODEX_HOME" for n in allowed):
         refuse(f"{owner}, field 'env_allow': CODEX_HOME is set only through runtime.codex_home")
     return {
+        **nested,
         "env_allow": allowed,
         "acl": acl_policy,
         "purge": purge,
@@ -771,6 +776,7 @@ def resolve_worker(
         "probe_record": str(root / runtime["hooks"]["policy_dir"] / runtime["hook_probe_record"]),
         "binary": None,
         "hooks": runtime["hooks"],
+        "nested_agent": hook_module().nested_agent_policy(runtime),
         "hook_allowed_tools": settings["hook_allowed_tools"],
         "hook_id": uuid.uuid4().hex,
         "acl": runtime["acl"],
@@ -815,6 +821,7 @@ def stored_codex_problem(cx: object) -> str | None:
     try:
         hooks = hook_module()
         hooks.options(cx.get("hooks"))
+        hooks.nested_agent_policy(cx.get("nested_agent", {}))
         hooks.names(
             cx.get("disabled_features"), hooks.DISABLED_FEATURES, "disabled_features", "apps"
         )
@@ -1423,7 +1430,12 @@ def binary_gate(
                 "retire and restart the worker (binary_change=refuse)"
             )
         executable = current["executable"]  # taken before the version read (identify_installed)
-        if not module.probe_passed(Path(cx["probe_record"]), current["version"], current["sha256"]):
+        fingerprint = hook_module().fingerprint(
+            Path(cx["project_root"]), cx["hooks"], cx["nested_agent"]
+        )
+        if not module.probe_passed(
+            Path(cx["probe_record"]), current["version"], current["sha256"], fingerprint
+        ):
             raise ValueError(
                 f"hook_probe_required {current['version']}: no passing hook-probe record for this binary "
                 f"(sha256 {current['sha256'][:12]}); run {PROBE_COMMAND} on the host"
