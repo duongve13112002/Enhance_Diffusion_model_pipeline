@@ -36,7 +36,6 @@ from image_correction.requirement_ledger import (
     flagged_event_spans,
     flagged_negative_spans,
     negative_scope_baseline,
-    raw_negative_scope_baseline,
     repair_changes_negative_scope,
     repair_changes_text,
     repair_raises_edit_command,
@@ -194,22 +193,6 @@ def repair_flag_refusal(
     if repair_raises_edit_command(events, repaired.folded_fragments):
         return REPAIR_RAISED_EDIT_FLAG
     return None
-
-
-def merged_negative_scope_baseline(
-    original: PromptEnvelope,
-    first: MergedReply | None,
-    first_content: str,
-    *,
-    max_response_bytes: int,
-) -> NegativeScopeBaseline | None:
-    if first is not None:
-        return negative_scope_baseline(original, first.plan)
-    try:
-        raw = parse_single_json_object(first_content, max_response_bytes)
-    except (JsonStructureError, QwenClientError):
-        return None
-    return raw_negative_scope_baseline(original, raw.get("plan"))
 
 
 def repair_text_baseline(

@@ -2165,7 +2165,7 @@ def repair_supplied_negative_targets(
     baseline: NegativeScopeBaseline | None,
     requirements: Iterable[LedgerRequirement],
 ) -> dict[str, tuple[int, ...]] | None:
-    """Map newly typed ledger rows to their first-reply indices, or refuse changed lineage."""
+    """Match repaired negative rows to first-reply indices. Fresh rows have no prior indices."""
     if baseline is None or baseline.state == "unsafe":
         return None
     negatives = (
@@ -2174,11 +2174,6 @@ def repair_supplied_negative_targets(
         if item.kind is RequirementKind.NEGATIVE
         and item.source.extraction_method is not ExtractionMethod.STRUCTURED
     )
-    if baseline.state == "absent":
-        # A fresh typed exclusion still needs a valid target and cannot acquire edit authority.
-        if any(item.negative_target is None or item.requested_edit for item in negatives):
-            return None
-        return {}
     declared = set(baseline.declared)
     missing: dict[UntypedNegativeScope, list[int]] = {}
     for index, scope in baseline.missing:
@@ -2204,9 +2199,13 @@ def repair_supplied_negative_targets(
             # The resolved quote includes delimiters that the first excerpt may have omitted.
             matching.append((start + 1, end - 1, *metadata))
         matched = [scope for scope in matching if scope in missing]
-        if len(matched) != 1:
+        if len(matched) == 1:
+            supplied[item.id] = tuple(missing.pop(matched[0]))
+        elif matched or item.requested_edit:
             return None
-        supplied[item.id] = tuple(missing.pop(matched[0]))
+        else:
+            # A fresh typed negative may restore its own carrier without gaining edit authority.
+            supplied[item.id] = ()
     return None if declared or missing else supplied
 
 
@@ -2217,6 +2216,8 @@ def with_repaired_negative_targets(
     if not supplied or attempt.detail is None:
         return attempt
     indices = tuple(sorted(index for group in supplied.values() for index in group))
+    if not indices:
+        return attempt
     detail = attempt.detail.model_copy(update={"negative_target_from_repair": indices})
     return attempt.model_copy(update={"detail": detail})
 
@@ -2895,7 +2896,7 @@ def repair_changes_text(
         if item.source.start is not None and item.source.end is not None
     )
     repaired = _carrier_keys(original.raw_content, rows)
-    # A matched, newly typed negative may add its own text carrier. Earlier carriers still bind.
+    # A newly declared or newly typed negative may add its own text carrier.
     supplied = _carrier_keys(
         original.raw_content, (row for row in rows if row[6] in supplied_negative_ids)
     )

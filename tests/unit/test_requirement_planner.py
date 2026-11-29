@@ -1178,10 +1178,8 @@ async def test_repair_cannot_replace_a_declared_obligation_by_containment() -> N
         PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
         PlannerAttemptOutcome.SUCCEEDED,
     ]
-    # The repaired reply passes its own schema; preserving prior obligations still fails.
-    assert "planner_repair_changed_negative_scope" in {
-        item.code for item in result.ledger.diagnostics
-    }
+    # The fresh typed negative is allowed, so the skipped affirmative decides the hold.
+    assert "planner_repair_dropped_requirement" in {item.code for item in result.ledger.diagnostics}
     assert "problems" in json.loads(seen[1].user_text)
     assert not seen[0].include_source_image
 

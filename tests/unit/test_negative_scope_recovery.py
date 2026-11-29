@@ -6,18 +6,34 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
+from image_correction import qwen_client
+from image_correction.change_kinds import ChangeKind
+from image_correction.claude_requirement_provider import ClaudePlannerEscalation
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, require_json_depth
 from image_correction.merged_vlm_service import MergedTransportReply
-from image_correction.requirement_ledger import PlannerAttemptKind
-from image_correction.requirement_planner import PlannerProviderKind
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    NegativeScopeBaseline,
+    PlannerAttemptKind,
+    repair_supplied_negative_targets,
+)
+from image_correction.requirement_planner import PlannerProviderKind, _reply_negative_scopes
+from tests.config_factories import make_requirement_planner_service
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import message
 from tests.unit.merged_vlm_escalation_doubles import oracle_reply
-from tests.unit.merged_vlm_service_doubles import DESCRIPTOR
-from tests.unit.test_claude_escalation import PLAN_JOB, controller_for, planner_service
+from tests.unit.merged_vlm_service_doubles import DESCRIPTOR, fast_planning
+from tests.unit.test_claude_escalation import (
+    PLAN_JOB,
+    controller_for,
+    planner_service,
+)
 from tests.unit.test_merged_vlm_escalation_service import RouteDouble, execute, outage
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
-from tests.unit.test_typed_negative_scope import dependent, entity, reply
+from tests.unit.test_typed_negative_scope import bind, dependent, entity, reply
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -31,6 +47,8 @@ CASES = [
     ("invalid_declared_negative", "unsafe"),
     ("omitted_target", "recoverable"),
 ]
+ROUTES = ("standalone_repair", "standalone_escalation", "merged_repair")
+MAX_REPLY_BYTES = 8192
 
 
 def repaired_payload():
@@ -101,7 +119,7 @@ def test_unbound_merged_qwen_negative_can_still_escalate_to_independent_claude()
 
 
 @pytest.mark.parametrize(("case", "baseline"), CASES)
-@pytest.mark.parametrize("route", ["standalone_repair", "standalone_escalation", "merged_repair"])
+@pytest.mark.parametrize("route", ROUTES)
 def test_first_reply_negative_scope_controls_recovery(tmp_path, case, baseline, route):
     first = first_payload(case)
     repaired = repaired_payload()
@@ -153,3 +171,222 @@ def test_first_reply_negative_scope_controls_recovery(tmp_path, case, baseline, 
         if case == "omitted_target":
             assert repair.detail is not None
             assert repair.detail.negative_target_from_repair == (1,)
+
+
+def run_scope_route(
+    tmp_path, route, prompt, first, candidate, *, trusted=False, blocked=False, oversized=False
+):
+    """Exercise Qwen repair with and without decision 236, and merged Claude repair."""
+    if route == "merged_repair":
+        cloud = RouteDouble(
+            steps=[
+                lambda call: merged_content(call, first),
+                lambda call: merged_content(call, candidate),
+            ],
+            repair_attempts=1,
+        )
+        result = asyncio.run(
+            execute(
+                outage(),
+                cloud,
+                prompt,
+                concepts=(),
+                planning=fast_planning(max_response_bytes=MAX_REPLY_BYTES),
+            )
+        )
+        assert [call.repair for call in cloud.calls] == ([False] if blocked else [False, True])
+        assert all(call.trigger == "per_request" for call in cloud.calls)
+        return result.ledger
+
+    escalated = route == "standalone_escalation"
+    controller, factory = None, None
+    if escalated:
+        # Preserve the local verdict if the independently eligible fallback also fails.
+        controller, _, factory = controller_for(tmp_path, message("{"))
+    provider = ScriptedProvider(
+        PlannerProviderKind.LOCAL, [encode(first), encode(first if oversized else candidate)]
+    )
+    service = make_requirement_planner_service(
+        qwen=provider,
+        include_source_image=False,
+        escalation=ClaudePlannerEscalation(controller) if controller else None,
+        primary_repair_attempts=0,
+        max_attempts=4,
+        max_response_bytes=MAX_REPLY_BYTES,
+    )
+    work = invocation(raw=prompt, allow_cloud=escalated).model_copy(
+        update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
+    )
+    ledger = asyncio.run(service.plan(work)).ledger
+    expected = [PlannerAttemptKind.NORMAL]
+    if oversized:
+        expected.append(PlannerAttemptKind.REEVALUATION)
+    elif not blocked:
+        expected.append(PlannerAttemptKind.REPAIR)
+    assert provider.calls == expected
+    if factory is not None:
+        escalates = not trusted and (not blocked or oversized)
+        assert len(factory.client.calls) == int(escalates)
+        if escalates:
+            assert ledger.planner_attempts[-1].escalation_trigger == "per_request"
+    return ledger
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("first_kind", ["absent", "empty", "omitted"])
+@pytest.mark.parametrize("outcome", ["restore", "unbound", "untyped", "flagged", "still_omitted"])
+def test_repair_admits_only_a_prompt_bound_fresh_negative(tmp_path, route, first_kind, outcome):
+    candidate = repaired_payload()
+    if first_kind == "absent":
+        first = first_payload("null_list")
+    else:
+        first = {**candidate, "coverage_complete": False}
+        first["requirements"] = [] if first_kind == "empty" else candidate["requirements"][:1]
+    negative = candidate["requirements"][-1]
+    if outcome == "unbound":
+        negative["excerpt"] = "no crown"
+    elif outcome == "untyped":
+        del negative["negative_target"]
+    elif outcome == "flagged":
+        negative.update(requested_edit=True, change_kind="object_remove")
+    elif outcome == "still_omitted":
+        candidate["requirements"] = candidate["requirements"][:1]
+    trusted = outcome in {"restore", "still_omitted"}
+    ledger = run_scope_route(tmp_path, route, "no hat", first, candidate, trusted=trusted)
+    (repair,) = [a for a in ledger.planner_attempts if a.attempt is PlannerAttemptKind.REPAIR]
+    assert repair.negative_repair_baseline == (
+        "absent" if first_kind == "absent" else "recoverable"
+    )
+    assert (ledger.coverage_verdict is CoverageVerdict.TRUSTED) == trusted, ledger.diagnostics
+    if outcome == "restore":
+        (bound,) = [item for item in ledger.requirements if item.kind.value == "negative"]
+        assert bound.text == "no hat" and bound.negative_target == bound.depends_on[0]
+        assert repair.detail is not None and not repair.detail.negative_target_from_repair
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("outcome", ["drop", "reflag"])
+def test_repair_must_keep_a_declared_negative(tmp_path, route, outcome):
+    first = {**repaired_payload(), "coverage_complete": False}
+    candidate = repaired_payload()
+    if outcome == "drop":
+        candidate["requirements"].pop()
+    else:
+        candidate["requirements"][-1].update(requested_edit=True, change_kind="object_remove")
+    ledger = run_scope_route(tmp_path, route, "no hat", first, candidate)
+    assert ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+    (repair,) = [a for a in ledger.planner_attempts if a.attempt is PlannerAttemptKind.REPAIR]
+    assert repair.negative_repair_baseline == "recoverable"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_repair_keeps_795_lineage_when_it_also_restores_a_fresh_negative(tmp_path, route):
+    prompt = "no hat and no scarf"
+    candidate = repaired_payload()
+    candidate["requirements"].extend([entity("scarf"), dependent("no scarf", "negative", 2, 2)])
+    candidate["non_visual"] = [{"segment": 0, "excerpt": "and"}]
+    first = repaired_payload()
+    del first["requirements"][-1]["negative_target"]
+    first["coverage_complete"] = False
+    ledger = run_scope_route(tmp_path, route, prompt, first, candidate, trusted=True)
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics
+    assert [row.text for row in ledger.requirements if row.kind.value == "negative"] == [
+        "no hat",
+        "no scarf",
+    ]
+    (repair,) = [a for a in ledger.planner_attempts if a.attempt is PlannerAttemptKind.REPAIR]
+    assert repair.detail is not None and repair.detail.negative_target_from_repair == (1,)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_repair_can_restore_a_bound_negative_display_string(tmp_path, route):
+    prompt = 'without "OPEN"'
+    candidate = repaired_payload()
+    candidate["requirements"] = [dependent(prompt, "negative", "text", change_kind="text")]
+    first = {**candidate, "requirements": [], "coverage_complete": False}
+    ledger = run_scope_route(tmp_path, route, prompt, first, candidate, trusted=True)
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics
+    (negative,) = ledger.requirements
+    assert negative.negative_target == "text"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("guard", ["duplicate", "nan", "depth", "encoding", "oversize"])
+def test_parser_guards_never_authorize_strict_repair(tmp_path, monkeypatch, route, guard):
+    first = {
+        "duplicate": '{"value":0,"value":1}',
+        "nan": '{"value":NaN}',
+        "depth": "[" * (MAX_STORED_JSON_DEPTH + 1) + "]" * (MAX_STORED_JSON_DEPTH + 1),
+        "encoding": '{"encoding_test":true}',
+        "oversize": "x" * (MAX_REPLY_BYTES + 1),
+    }[guard]
+    if guard == "encoding":
+        loads = qwen_client.loads_bounded
+
+        def rejected_encoding_double(payload, **kwargs):
+            # Providers hand over str. Inject a real byte-decoding refusal below the parser seam.
+            if payload == first:
+                require_json_depth(b'"\xff"', max_depth=MAX_STORED_JSON_DEPTH)
+            return loads(payload, **kwargs)
+
+        monkeypatch.setattr(qwen_client, "loads_bounded", rejected_encoding_double)
+
+    ledger = run_scope_route(
+        tmp_path,
+        route,
+        "no hat",
+        first,
+        repaired_payload(),
+        blocked=True,
+        oversized=guard == "oversize",
+    )
+    assert ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+    assert all(a.attempt is not PlannerAttemptKind.REPAIR for a in ledger.planner_attempts)
+    # Oversize replies have a separate route-level no-replay exit before a scope hold is added.
+    work = invocation(raw="no hat")
+    assert (
+        _reply_negative_scopes(
+            work.original_prompt, first, MAX_REPLY_BYTES, merged=route == "merged_repair"
+        ).state
+        == "unsafe"
+    )
+    if guard != "oversize":
+        assert ledger.planner_attempts[-1].repair_skip_reason is not None
+
+
+@given(
+    declared=st.sets(st.integers(0, 1)),
+    kept=st.sets(st.integers(0, 1)),
+    flagged=st.sets(st.integers(0, 1)),
+)
+def test_repair_scope_preserves_declared_rows_and_only_adds_unflagged_rows(declared, kept, flagged):
+    ledger = bind(
+        "no hat no scarf",
+        reply(
+            entity("hat"),
+            dependent("no hat", "negative", 0, 0),
+            entity("scarf"),
+            dependent("no scarf", "negative", 2, 2),
+        ),
+    )
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    rows = [row for row in ledger.requirements if row.kind.value == "negative"]
+    first = NegativeScopeBaseline(
+        frozenset(
+            (row.id, row.negative_target, tuple(sorted(row.depends_on)), False, None)
+            for index, row in enumerate(rows)
+            if index in declared
+        )
+    )
+    candidate = [
+        row.model_copy(update={"requested_edit": True, "change_kind": ChangeKind.OBJECT_REMOVE})
+        if index in flagged
+        else row
+        for index, row in enumerate(rows)
+        if index in kept
+    ]
+    supplied = repair_supplied_negative_targets(first, candidate)
+    if declared <= kept and not flagged & kept:
+        assert supplied == {rows[index].id: () for index in kept - declared}
+    else:
+        assert supplied is None
