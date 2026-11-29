@@ -81,6 +81,8 @@ profiles:
 # overlay); the gate reads that profile's window and admits a run only while the window holds
 # calls_per_run. Cloud is fail-closed: the entry's allow_cloud AND the runtime policy.allow_cloud
 # must both be true, else the entry is refused (cloud_not_allowed).
+# Decisions 798 and 799 use the CLI for named-window edit evaluation. Keep this catalog
+# entry's generation flow grant and use the separate evaluation-local runtime for edit runs.
 - profile_id: haiku-primary-arm
   label: Haiku 5.5 rewrite + reference verification (paid; decision-755 window, generation only)
   flows: [generation]

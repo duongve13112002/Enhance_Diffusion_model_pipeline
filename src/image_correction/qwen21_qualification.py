@@ -673,6 +673,11 @@ HTTP_IMPLEMENTATION_FILES = (
     "route_a_reply_capture.py",
     "vlm_providers.py",
     "window_refusal.py",
+    "codex_edit_verification.py",
+    "edit_source_approval.py",
+    "named_edit_manifest.py",
+    "named_edit_verification.py",
+    "provider_windows.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
 MAX_TEXT_LENGTH = MAX_TEXT

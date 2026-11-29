@@ -257,6 +257,10 @@ class ClaudeVisualVerifierTransport:
         response_schema: Mapping[str, Any],
         deadline_monotonic: float | None = None,
     ) -> tuple[str, str]:
+        from image_correction.claude_runtime import NamedEditStageClient
+
+        if isinstance(self._client, NamedEditStageClient):
+            raise ValueError("named edit does not authorize inline identity judgments")
         if not self._allow_cloud:
             raise ValueError("Request policy forbids cloud verification")
         if self._escalation is not None:

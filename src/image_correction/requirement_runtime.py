@@ -54,7 +54,7 @@ from image_correction.claude_requirement_provider import (
     ClaudePlannerEscalation,
     ClaudeRequirementPlannerProvider,
 )
-from image_correction.claude_runtime import claude_stage_client_from_settings
+from image_correction.claude_runtime import NamedEditStageClient, claude_stage_client_from_settings
 from image_correction.claude_settings import ArmLimits
 from image_correction.config import (
     ImageReaderSettings,
@@ -91,6 +91,7 @@ from image_correction.merged_vlm_service import (
 )
 from image_correction.mixed_span_repair import QwenStageSplitter, SyncSpanSplitter
 from image_correction.model_text_reader import ModelTextReader, ModelTextReadingError
+from image_correction.named_edit_manifest import ReaderSurface
 from image_correction.observation_audit import (
     PlacementLimits,
 )
@@ -150,7 +151,7 @@ class RequirementAuditRuntime:
     coordinator: RequirementAuditCoordinator
     planner: RequirementPlannerService
     auditor: QwenAuditService
-    gemini_call_ledger: GeminiCallLedger
+    gemini_call_ledger: GeminiCallLedger | None
     claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
     # The merged intent service shares the configured planner-stage lease with generation.
     merged_service: MergedVlmService | None = field(repr=False, default=None)
@@ -346,12 +347,15 @@ def requirement_audit_runtime_from_settings(
         request_timeout_seconds=vision.request_timeout_seconds,
         cleanup_reserve_seconds=cleanup_reserve_seconds,
     )
-    ledger = gemini_call_ledger_from_runtime(resolved)
+    named_edit = getattr(settings, "named_edit_verification", None) is not None
+    ledger = None if named_edit else gemini_call_ledger_from_runtime(resolved)
     fallback: PlannerProvider | None = None
     chain = planner_settings.chain_kinds
     gemini_position: GeminiPlannerPosition = "primary" if chain[0] == "gemini" else "fallback"
     gemini_provider: PlannerProvider | None = None
     if "gemini" in chain:
+        if ledger is None:
+            raise ValueError("named edit does not grant a Gemini planner")
         gemini_settings = settings.editor.gemini
         if gemini_settings is None:
             raise ValueError("Gemini fallback requires configured editor credentials")
@@ -378,7 +382,7 @@ def requirement_audit_runtime_from_settings(
         )
     claude_settings = getattr(settings, "claude", None)
     claude_ledger = None
-    claude_client = None
+    claude_client: ClaudeStageClient | None = None
     primary: PlannerProvider = qwen
     planner_escalation: ClaudePlannerEscalation | None = None
     # The chain is the only order source; the profile validator keeps it equal to the
@@ -392,17 +396,25 @@ def requirement_audit_runtime_from_settings(
         primary_repair_attempts = 0
         fallback = gemini_provider
     fallback_enabled = fallback is not None
-    transfer_window_check = store_transfer_window_check(resolved)
+    transfer_window_check = None if named_edit else store_transfer_window_check(resolved)
     if claude_settings is not None and claude_settings.enabled:
         if transfer_window_check is not None:
             transfer_window_check()
-        claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
-        claude_client = claude_stage_client_from_settings(
-            resolved,
-            ledger=claude_ledger,
-            client_factory=claude_client_factory,
-            secret_loader=secret_loader,
-        )
+        if named_edit:
+            claude_client = NamedEditStageClient(
+                resolved,
+                phase="planner",
+                client_factory=claude_client_factory,
+                secret_loader=secret_loader,
+            )
+        else:
+            claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
+            claude_client = claude_stage_client_from_settings(
+                resolved,
+                ledger=claude_ledger,
+                client_factory=claude_client_factory,
+                secret_loader=secret_loader,
+            )
         if claude_settings.roles.planner_primary.enabled:
             primary = ClaudeRequirementPlannerProvider(claude_client)
             primary_repair_attempts = claude_settings.roles.planner_primary.repair_attempts
@@ -411,6 +423,8 @@ def requirement_audit_runtime_from_settings(
             fallback_enabled = True
         if claude_settings.escalation.allows("planner"):
             # Decision 236; the profile validator already refused any other fallback.
+            if claude_ledger is None:
+                raise ValueError("named edit does not grant planner escalation")
             planner_escalation = ClaudePlannerEscalation(
                 ClaudeEscalationController(
                     claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
@@ -596,7 +610,7 @@ def requirement_audit_runtime_from_settings(
         )
         wanted = {reader.provider_id for reader in readers if reader.mode == "judge"}
         cloud_readers: dict[str, ReaderStageClient] = {}
-        if PROVIDER_CLAUDE in wanted:
+        if PROVIDER_CLAUDE in wanted and not named_edit:
             if claude_ledger is None or claude_settings is None:
                 raise ValueError("a Claude reader requires the enabled claude block")
             cloud_readers[PROVIDER_CLAUDE] = ReaderStageClient(
@@ -620,11 +634,35 @@ def requirement_audit_runtime_from_settings(
                     resolved, client_factory=gemini_vlm_client_factory, secret_loader=secret_loader
                 ),
             )
+
+        def reader_clients(surface: ReaderSurface) -> dict[str, ReaderStageClient]:
+            if not named_edit:
+                return cloud_readers
+            reader = getattr(language_fields_block, surface)
+            if reader.mode != "judge" or reader.provider_id != PROVIDER_CLAUDE:
+                return {}
+            if claude_settings is None:
+                raise ValueError("named edit reader has no Claude profile")
+            return {
+                PROVIDER_CLAUDE: ReaderStageClient(
+                    PROVIDER_CLAUDE,
+                    claude_settings.model_id,
+                    claude_audit_context_factory(
+                        resolved,
+                        ledger=None,
+                        client_factory=claude_client_factory,
+                        secret_loader=secret_loader,
+                        role="reader",
+                        named_reader=surface,
+                    ),
+                ),
+            }
+
         second_reader, second_reader_identity = reader_from_settings(
             "reviewed_second_reader",
             language_fields_block.reviewed_second_reader,
             stage_clients=reader_stages,
-            cloud_clients=cloud_readers,
+            cloud_clients=reader_clients("reviewed_second_reader"),
             planners=planners,
             profile_allow_cloud=settings.policy.allow_cloud is True,
         )
@@ -632,14 +670,14 @@ def requirement_audit_runtime_from_settings(
             "image_reader",
             language_fields_block.image_reader,
             stage_clients=reader_stages,
-            cloud_clients=cloud_readers,
+            cloud_clients=reader_clients("image_reader"),
             planners=planners,
             profile_allow_cloud=settings.policy.allow_cloud is True,
         )
         model_text_reader = model_text_reader_from_clients(
             language_fields_block.model_text_reader,
             stage_clients=reader_stages,
-            cloud_clients=cloud_readers,
+            cloud_clients=reader_clients("model_text_reader"),
             profile_allow_cloud=settings.policy.allow_cloud is True,
             max_envelope_bytes=planner_settings.max_response_bytes,
         )
@@ -986,6 +1024,8 @@ def _configured_text_reader(
     )
     cloud: dict[str, ReaderStageClient] = {}
     if settings.provider_id == PROVIDER_CLAUDE:
+        if resolved.settings.named_edit_verification is not None:
+            raise ValueError("named edit cannot authorize a standalone transfer reader")
         block = resolved.settings.claude
         if block is None or not block.enabled:
             raise ValueError("a model text Claude reader requires its enabled block")

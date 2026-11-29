@@ -15,6 +15,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
@@ -26,11 +27,15 @@ MAX_ENTRIES: Final = 1_000
 MAX_TEXT_CHARACTERS: Final = 256
 # Protocol-bound vocabulary of the record: where an approved source image came from.
 ORIGINS: Final = frozenset({"flux2-laptop", "user-photo"})
+NAMED_EDIT_ORIGINS: Final = ORIGINS | {"codex-image-tool"}
 _TOP_KEYS: Final = frozenset({"schema", "approved_by", "approved_at", "entries"})
 _ENTRY_KEYS: Final = frozenset({"case_id", "source_image", "source_sha256", "origin", "approved"})
 _CASE_ID: Final = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
 _MOMENT: Final = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_OFFSET_MOMENT: Final = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-](?:[01]\d|2[0-3]):[0-5]\d$"
+)
 # Safety-bound: an all-zero digest is the template placeholder, never the digest of a real file.
 ZERO_SHA256: Final = "0" * 64
 
@@ -79,7 +84,7 @@ def _text(value: object, code: str) -> str:
     return value
 
 
-def _entry(raw: object) -> ApprovedSource:
+def _entry(raw: object, origins: frozenset[str]) -> ApprovedSource:
     if not isinstance(raw, dict) or set(raw) != _ENTRY_KEYS:
         raise SourceApprovalError("approval_entry_keys_invalid")
     case_id = raw["case_id"]
@@ -94,7 +99,7 @@ def _entry(raw: object) -> ApprovedSource:
         # Not approved is not a state this file can carry: an entry is present only when approved.
         raise SourceApprovalError("approval_entry_not_approved")
     origin = raw["origin"]
-    if not isinstance(origin, str) or origin not in ORIGINS:
+    if not isinstance(origin, str) or origin not in origins:
         raise SourceApprovalError("approval_origin_invalid")
     return ApprovedSource(
         case_id=case_id,
@@ -104,7 +109,7 @@ def _entry(raw: object) -> ApprovedSource:
     )
 
 
-def parse_source_approval(data: bytes) -> SourceApproval:
+def parse_source_approval(data: bytes, *, named_edit: bool = False) -> SourceApproval:
     """Validate approval bytes strictly; the result carries the SHA-256 of those exact bytes."""
 
     if len(data) > MAX_APPROVAL_BYTES:
@@ -127,12 +132,20 @@ def parse_source_approval(data: bytes) -> SourceApproval:
     if decoded["schema"] != APPROVAL_SCHEMA:
         raise SourceApprovalError("approval_schema_unsupported")
     moment = decoded["approved_at"]
-    if not isinstance(moment, str) or _MOMENT.fullmatch(moment) is None:
+    if not isinstance(moment, str) or (
+        _MOMENT.fullmatch(moment) is None and not (named_edit and _OFFSET_MOMENT.fullmatch(moment))
+    ):
         raise SourceApprovalError("approval_time_invalid")
+    if named_edit:
+        try:
+            datetime.fromisoformat(moment)
+        except ValueError:
+            raise SourceApprovalError("approval_time_invalid") from None
     entries_raw = decoded["entries"]
     if not isinstance(entries_raw, list) or not 1 <= len(entries_raw) <= MAX_ENTRIES:
         raise SourceApprovalError("approval_entries_invalid")
-    sources = tuple(_entry(item) for item in entries_raw)
+    origins = NAMED_EDIT_ORIGINS if named_edit else ORIGINS
+    sources = tuple(_entry(item, origins) for item in entries_raw)
     if len({source.case_id for source in sources}) != len(sources):
         raise SourceApprovalError("approval_case_id_duplicate")
     if len({source.source_image for source in sources}) != len(sources):

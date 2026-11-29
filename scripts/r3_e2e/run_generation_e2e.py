@@ -1888,11 +1888,36 @@ def _claude_counter(resolved: ResolvedRuntimeSettings) -> CallCounter | None:
     claude_settings = resolved.settings.claude
     if claude_settings is None or not claude_settings.enabled:
         return None
+    if resolved.settings.named_edit_verification is not None:
+        return NamedEditLedgerCounter(resolved)
     return ClaudeLedgerCounter(
         ClaudeCallLedger(resolved.project_paths, claude_settings.ledger),
         claude_settings.escalation.budget,
         claude_settings.escalation.primary_vlm_arm.authorizing_decision,
     )
+
+
+class NamedEditLedgerCounter:
+    """Observe named edit attempts without initializing a ledger."""
+
+    def __init__(self, resolved: ResolvedRuntimeSettings) -> None:
+        from image_correction.claude_settings import normalized_ledger_path
+
+        claude = resolved.settings.claude
+        assert claude is not None
+        self._settings = claude.ledger
+        self._path = resolved.project_paths.resolve(
+            normalized_ledger_path(claude.ledger.path), approved_directories={"runs"}
+        )
+
+    def snapshot(self) -> Mapping[str, int]:
+        from image_correction.claude_call_ledger import read_named_edit_counts
+
+        return read_named_edit_counts(self._path, self._settings)
+
+    def job(self, job_id: str) -> Mapping[str, int]:
+        # Slot lifetime spans multiple run IDs. Report the arm-wide deltas in the run summary.
+        return {}
 
 
 def edit_cloud_permitted(settings: Any) -> bool:
@@ -1936,7 +1961,38 @@ def _require_edit_profile(
     if correction.review.mode != "automatic":
         # A review pause would end every case unverified; only an automatic pass is measured.
         raise E2EError("edit_review_mode_not_automatic")
-    require_edit_cloud_permission(resolved.settings, plan)
+    block = getattr(resolved.settings, "named_edit_verification", None)
+    if block is None:
+        require_edit_cloud_permission(resolved.settings, plan)
+        return
+    from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.named_edit_manifest import read_edit_artifact
+    from image_correction.named_edit_verification import admit_edit_source
+
+    if plan.edit is None or plan.edit.provider_profile_id != block.editor_route:
+        raise E2EError("named_edit_route_refused")
+    for case in plan.cases:
+        if not isinstance(case, EditCaseSpec):
+            raise E2EError("named_edit_case_refused")
+        try:
+            source = read_edit_artifact(
+                resolved.project_paths,
+                case.source_image,
+                {"data"},
+                correction.service.max_image_bytes,
+            )
+            admit_edit_source(
+                resolved,
+                arm="flux",
+                owner=case.case_id,
+                allow_cloud=plan.edit.policy.allow_cloud,
+                source=source,
+                original_prompt=case.prompt,
+                case_id=case.case_id,
+                source_path=case.source_image,
+            )
+        except (ClaudeSetupError, OSError, ValueError):
+            raise E2EError("named_edit_case_refused") from None
 
 
 async def _run_edit_live(
@@ -2008,6 +2064,9 @@ async def run_live(
         _require_project_environment(paths)
     plan, plan_sha256 = read_plan(paths, plan_path)
     approval_sha256: str | None = None
+    block = getattr(resolved.settings, "named_edit_verification", None)
+    if block is not None and (source_approval is not None or approved_subset):
+        raise E2EError("named_edit_uses_profile_approvals")
     if source_approval is not None:
         approval_sha256 = check_source_approval(
             paths, plan, source_approval, allow_subset=approved_subset
@@ -2052,6 +2111,15 @@ async def run_live(
                     methods=methods,
                 ),
                 "source_approval_sha256": approval_sha256,
+                **(
+                    {
+                        "named_edit_manifest_sha256": block.manifest.sha256,
+                        "named_edit_approval_sha256": [pin.sha256 for pin in block.approvals],
+                        "named_edit_window": block.window.reader_window,
+                    }
+                    if block is not None
+                    else {}
+                ),
             },
         )
     if service_client is not None:
@@ -2156,7 +2224,14 @@ def _preflight_refusal(args: argparse.Namespace, run_id: str) -> None:
 
     paths = ProjectPaths(args.project_root)
     plan, _ = read_plan(paths, args.plan)
-    if plan.edit is not None and args.source_approval is None:
+    resolved = load_runtime_settings(args.config, paths.root) if plan.edit is not None else None
+    named_edit = resolved is not None and resolved.settings.named_edit_verification is not None
+    if named_edit:
+        assert resolved is not None
+        if args.source_approval is not None or args.approved_subset:
+            raise E2EError("named_edit_uses_profile_approvals")
+        _require_edit_profile(resolved, args.service_client, plan)
+    elif plan.edit is not None and args.source_approval is None:
         # Decision 485: an edit plan runs only on sources the user approved.
         raise E2EError("source_approval_required")
     if plan.edit is None and args.source_approval is not None:

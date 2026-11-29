@@ -145,6 +145,7 @@ from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from .model_memory_pass import MODEL_ID as MODEL_MEMORY_MODEL_ID
 from .model_memory_pass import independence_refusal as model_memory_independence_refusal
 from .model_memory_pass import provider_refusal as model_memory_provider_refusal
+from .named_edit_manifest import NamedEditSettings
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -11357,6 +11358,9 @@ class RuntimeSettings(FrozenConfigModel):
     vision: VisionSettings | None = None
     vlm: VlmSelectionSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     verification: VerificationSettings
+    named_edit_verification: NamedEditSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
     # R3 GEN-CONFIG: the generator registry, default generator and product ``n`` replace the
@@ -16052,6 +16056,15 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    if settings.named_edit_verification is not None:
+        from image_correction.named_edit_manifest import validate_edit_capacity
+        from image_correction.named_edit_verification import validate_named_edit_profile
+
+        try:
+            validate_named_edit_profile(settings)
+            validate_edit_capacity(project_paths, settings)
+        except (OSError, ValueError) as error:
+            raise ConfigurationError("named edit registration refused") from error
     refuse_aliased_key_files(settings, project_paths.root)
     _verify_preservation_metrics(settings, project_paths)
     _verify_attestation_listings(settings)
@@ -16691,6 +16704,13 @@ def load_runtime_settings(
             "configuration must declare merged_vlm explicitly (merged_vlm: null disables it)"
         )
     diagnostic_profile = raw.get("vlm_diagnostic")
+    if "named_edit_verification" in raw and (
+        raw["named_edit_verification"] is None
+        or resolved_config.relative_to(project_paths.root).parent.as_posix()
+        != _VLM_DIAGNOSTIC_PROFILE_DIRECTORY
+        or not resolved_config.name.endswith(".local.yaml")
+    ):
+        raise ConfigurationError("named edit requires an explicit evaluation local profile")
     if isinstance(diagnostic_profile, dict) and diagnostic_profile.get("enabled") is True:
         relative_config = resolved_config.relative_to(project_paths.root)
         if (

@@ -615,6 +615,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 authority=self._registry.resolve_authority(authorization),
                 allow_cloud=authorization.support_request.policy.allow_cloud,
                 escalation_job_id=context.job_id,
+                named_edit_route_id=context.service_id,
                 count_source_references=editor_count_source_references(
                     runtime_settings, authorization.support_request
                 ),

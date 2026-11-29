@@ -647,3 +647,9 @@ python scripts/r3_e2e/test_ui_launch.py --project-root . --config configs/evalua
 ```
 
 - **Limits:** the page script is not executed by the CPU tests; no live service, paid call or GPU was used to build it (`not_run`). The generation runtime profile must have `generation_pipeline.enabled: true` (tracked examples keep it false, so use a local copy, step 2). A run record still `running` after a UI crash is marked `interrupted` (`ui_interrupted`) the next time the page starts and holds its port (a second `serve` that fails to bind leaves the live page's records alone); its services' jobs are not cancelled by that. Mask and reference inputs are out of scope of this page.
+## Named-window edit CLI (decisions 798, 799)
+
+Use `register_named_edit_jobs.py --project-root . --draft-profile <profile> --template <edit-template> --bound-plan <new-plan>` to create the manifest at the draft's configured path and a source-bound FLUX plan. Supply the reported manifest SHA-256 in the evaluation-local runtime profile. Start with one approved case and reconcile weighted reservation states before proceeding. The named run uses both profile approval pins and takes no `--source-approval` argument.
+
+The FLUX run can export a frozen plan under the configured diagnostic directory. The PM prepares a reviewed intake index using the Codex renderer receipt, candidate PNG and that frozen plan. Run `verify_codex_edits.py --project-root . --config <profile> register --reviewed-index <draft> --output-index <new-index>`. After a paid-run go, use `verify --index <index> --index-sha256 <reported-pin> --case-id <case> --confirm-live` under the same command and profile. Each diagnostic is create-only. See [the named edit file contracts](../../contracts/named-edit-evaluation.md).
+

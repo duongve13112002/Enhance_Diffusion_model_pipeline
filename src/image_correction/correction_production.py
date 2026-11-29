@@ -512,6 +512,7 @@ def correction_production_from_settings(
         candidates=candidates,
         settings=runtime_settings,
         transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
+        named_edit_runtime=resolved if settings.named_edit_verification is not None else None,
         placement_publisher=lambda job, outcome: _publish_pending_placement(
             resolved, runtime, job, outcome, capability_ids
         ),
