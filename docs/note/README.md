@@ -5,6 +5,7 @@
 - [Rewrite intent and reader scope](R3-rewrite-same-intent.md) covers the decision-787 profile migration, named window spend and decision-790 fallback. Verification uses labelled CPU doubles. Live intent quality is unmeasured.
 - [N056 typed negative scope](N056-semantic-negation-and-count-truth.md#question-and-purpose) covers decisions 789 and 795, repair evidence, quoted OCR exclusions and historical verdict rules. Use its counters to adjudicate model mistypes and quantify types supplied by repair. CPU catalogue, repair and property coverage only.
 - [Named-window generation attestation](R3-haiku-primary-arm.md) covers the decision-788 Haiku generation verifier through a named reader window, its fail-closed admission and per-flow edit selection. Synthetic CPU tests only; live spend and intent quality are unmeasured.
+- [S25 zero-reference retrieval evidence](../generation-pipeline.md#zero-reference-retrieval-evidence-s25-r-261-r-267) covers the knowledge reply's bound pool counts and their use in the e2e gates. Source and sanitized replay evidence.
 - [Predecessor window closure](R3-haiku-primary-arm.md#closing-the-predecessor-window-decision-755-c1) documents the decision-755 dry run with a rendered profile. Path admission and refusal are covered by synthetic CPU tests.
 - [Image-aware primary rewrite](R3-haiku-primary-arm.md#image-aware-primary-rewrite-decision-755-c3) documents the named Claude call and setup refusal. Composition and booking are covered by synthetic CPU tests.
 

@@ -104,6 +104,16 @@ RETRIEVAL_FAILURE_CODES: Final = (
     "cancelled",
 )
 _HTTP_FAILURE: Final = re.compile(r"^knowledge_http_[1-5][0-9]{2}$")
+_SHA256: Final = re.compile(r"[0-9a-f]{64}")
+_KEYWORD_RESOLUTION_KEYS: Final = frozenset(
+    {
+        "record_version",
+        "bundle_sha256",
+        "request_sha256",
+        "service_bundle_sha256",
+        "above_threshold_counts",
+    }
+)
 # Protocol-bound: the closed set of reasons a job record gives for a keyword that was not
 # requested (the ``ExclusionReason`` values plus the two keyword statuses); any other string in
 # a record is reported as ``unknown`` and never echoed.
@@ -185,13 +195,58 @@ def _route_a(block: object) -> dict[str, Any] | None:
     }
 
 
+def _planner_no_concept(record: Mapping[str, Any], retrieval: Mapping[str, Any]) -> bool:
+    """A complete, bound knowledge reply with an empty pool for every judged request."""
+    if (
+        "merged_vlm" in record
+        or "untrusted" in retrieval
+        or retrieval.get("status") != "text_only"
+        or "failure" not in retrieval
+        or type(retrieval.get("references")) is not int
+        or retrieval["references"] != 0
+    ):
+        return False
+    keyword_judge = _mapping(retrieval.get("keyword_judge"))
+    requested = keyword_judge.get("requested")
+    judge = _mapping(keyword_judge.get("judge"))
+    if (
+        keyword_judge.get("ledger_mode") != "trusted_keyword_judge"
+        or judge.get("status") != "judged"
+        or "failure" not in judge
+        or judge["failure"] is not None
+        or type(requested) is not int
+        or requested < 1
+    ):
+        return False
+    evidence = _mapping(retrieval.get("keyword_resolution"))
+    if set(evidence) != _KEYWORD_RESOLUTION_KEYS or evidence["record_version"] != "1":
+        return False
+    bundle_sha256 = evidence["bundle_sha256"]
+    if not all(
+        isinstance(digest, str) and _SHA256.fullmatch(digest) is not None
+        for digest in (bundle_sha256, evidence["request_sha256"], evidence["service_bundle_sha256"])
+    ):
+        return False
+    trim = _mapping(retrieval.get("reference_trim"))
+    counts = evidence["above_threshold_counts"]
+    return (
+        bundle_sha256 == retrieval.get("bundle_sha256") == trim.get("bundle_sha256")
+        and trim.get("sent") == []
+        and trim.get("dropped") == []
+        and isinstance(counts, list)
+        and len(counts) == requested
+        and all(type(count) is int and count == 0 for count in counts)
+    )
+
+
 def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
     """Why a retrieval that ran sent no reference, from the record alone.
 
     ``None`` for a skipped retrieval (the planner ledger was untrusted or retrieval did not run:
     a pipeline defect under S25, never an allowed reason). ``no_concept_matched`` when the merged
-    retrieval answered with zero concepts, ``all_references_dropped`` when the bundle listed drops
-    and sent nothing, else ``reason_unrecorded``; a recorded ``retrieval.failure`` is
+    retrieval answered with zero concepts or the planner's knowledge reply proves empty pools.
+    ``all_references_dropped`` means the bundle listed drops and sent nothing. Otherwise the
+    reason is ``reason_unrecorded``. A recorded ``retrieval.failure`` is
     ``retrieval_failed:<code>`` and wins over both (decision 740; beside no-concept or drop
     evidence it is ``retrieval_failed_contradicted:<code>``, still never allowed). The preflight
     proves a drop is deliberate; this reader only names what the record shows.
@@ -204,9 +259,10 @@ def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
     merged = _mapping(_mapping(record.get("merged_vlm")).get("retrieval"))
     concepts = merged.get("sent")
     dropped = _mapping(retrieval.get("reference_trim")).get("dropped")
-    explained = (merged.get("status") == "ok" and type(concepts) is int and concepts == 0) or (
-        isinstance(dropped, list) and bool(dropped)
+    no_concept = (merged.get("status") == "ok" and type(concepts) is int and concepts == 0) or (
+        _planner_no_concept(record, retrieval)
     )
+    all_dropped = isinstance(dropped, list) and bool(dropped)
     if failure is not None:
         # A retrieval that failed outranks every other zero reason: the failure is the cause,
         # so no-concept or drop evidence beside it can never turn it into an allowed zero.
@@ -214,11 +270,15 @@ def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
         known = isinstance(failure, str) and (
             failure in RETRIEVAL_FAILURE_CODES or _HTTP_FAILURE.fullmatch(failure) is not None
         )
-        prefix = RETRIEVAL_FAILED_CONTRADICTED_PREFIX if explained else RETRIEVAL_FAILED_PREFIX
+        prefix = (
+            RETRIEVAL_FAILED_CONTRADICTED_PREFIX
+            if no_concept or all_dropped
+            else RETRIEVAL_FAILED_PREFIX
+        )
         return f"{prefix}{failure if known else REASON_UNKNOWN}"
-    if merged.get("status") == "ok" and type(concepts) is int and concepts == 0:
+    if no_concept:
         return REASON_NO_CONCEPT
-    if isinstance(dropped, list) and dropped:
+    if all_dropped:
         return REASON_ALL_DROPPED
     return REASON_UNRECORDED
 

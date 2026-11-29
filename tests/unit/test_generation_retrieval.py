@@ -979,6 +979,17 @@ def test_no_match_is_text_only_and_not_capped() -> None:
     assert bundle.retrieval_failure is None and bundle.cap_reasons == ()
     assert {item.resolution for item in bundle.keywords} == {"no_match_above_threshold"}
     assert bundle.service_bundle_id is not None
+    assert outcome.above_threshold_counts == (0, 0)
+
+
+def test_a_service_drop_is_distinguishable_from_an_empty_pool() -> None:
+    keyword_set = _two_keywords()
+    entity = keyword_set.requested[0].requirement_id
+    service = Service({entity: [Ref("withheld", expires_at=NOW - timedelta(seconds=1))]})
+    outcome = _retrieve(keyword_set, lambda: _client(service))
+    assert outcome.bundle.status == "text_only"
+    assert set(outcome.above_threshold_counts or ()) == {0, 1}
+    assert any(keyword.drops for keyword in service.built.bundle.keywords)
 
 
 @pytest.mark.parametrize(
@@ -1001,6 +1012,7 @@ def test_an_unavailable_retrieval_is_text_only_and_capped(service: Service) -> N
     assert bundle.retrieval_failure and bundle.service_bundle_id is None
     assert {item.resolution for item in bundle.keywords} == {"retrieval_unavailable"}
     assert outcome.service_bundle_bytes is None
+    assert outcome.above_threshold_counts is None
 
 
 def test_setup_and_unexpected_failures_are_unavailable_never_a_crash() -> None:
@@ -1041,6 +1053,35 @@ def test_a_service_bundle_that_does_not_match_the_request_is_unavailable() -> No
     assert outcome.bundle.retrieval_failure == BUNDLE_INVALID
     assert outcome.bundle.cap_reasons == ("retrieval_unavailable",)
     assert outcome.bundle.references == ()
+    assert outcome.above_threshold_counts is None
+
+
+def test_a_partial_knowledge_reply_never_supplies_pool_counts() -> None:
+    keyword_set = _two_keywords()
+
+    class PartialReply(Service):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            posted = AutoBundleRequest.model_validate_json(request.content)
+            normalized = normalize_auto_bundle_request(
+                posted,
+                max_keywords=len(posted.keywords),
+                max_query_characters=retrieval_settings().max_keyword_characters,
+            )
+            first = normalized[0]
+            partial = build_bundle(
+                [(first.requirement_id, first.query_text, [])],
+                job_id=posted.job_id,
+                ledger_sha256=posted.ledger_sha256,
+                principal_id=GENERATION,
+                request_digest=auto_bundle_request_sha256(GENERATION, posted, normalized),
+            )
+            return httpx.Response(
+                200, content=partial.bundle_bytes, headers={"content-type": "application/json"}
+            )
+
+    outcome = _retrieve(keyword_set, lambda: _client(PartialReply({})))
+    assert outcome.bundle.retrieval_failure == "bundle_keyword_mismatch"
+    assert outcome.above_threshold_counts is None
 
 
 def test_a_bundle_of_the_other_principal_is_refused_in_both_directions() -> None:
@@ -1098,6 +1139,7 @@ def test_no_requested_keyword_is_text_only_without_a_service_call_and_not_capped
         raise AssertionError("no client may be built without a keyword")
 
     outcome = _retrieve(keyword_set, factory)
+    assert outcome.above_threshold_counts is None
     assert calls == [] and outcome.bundle.status == "text_only"
     assert outcome.bundle.retrieval_failure is None
     # An unsupported ORIGINAL keyword is a verification gap and caps, but never retrieves.

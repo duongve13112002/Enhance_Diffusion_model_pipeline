@@ -1,0 +1,33 @@
+{
+  "job_id": "gen-zr799-replay",
+  "state": "completed_unverified",
+  "record": {
+    "retrieval": {
+      "bundle_sha256": "2232d3eea282e2a9c6f3d8995f38a5711eeff56926ef1c06e3717a286b95bf0c",
+      "cap_reasons": [],
+      "failure": null,
+      "keyword_judge": {
+        "asked": 2,
+        "judge": {
+          "calls": 1,
+          "failure": null,
+          "status": "judged",
+          "unknown_policy": "exclude",
+          "verdicts": {"G1": "affirmed", "G2": "affirmed"}
+        },
+        "ledger_mode": "trusted_keyword_judge",
+        "requested": 2,
+        "segments": 2
+      },
+      "reference_trim": {
+        "bundle_sha256": "2232d3eea282e2a9c6f3d8995f38a5711eeff56926ef1c06e3717a286b95bf0c",
+        "dropped": [],
+        "limit": 4,
+        "sent": [],
+        "sha256": "e6f32b7df4f2855951399410c54c5c124b187c4c8a97f57bf8dc5c03153c2cf9"
+      },
+      "references": 0,
+      "status": "text_only"
+    }
+  }
+}

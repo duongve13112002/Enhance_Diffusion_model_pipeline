@@ -139,10 +139,18 @@ from image_correction.route_a_context import ContextFailure, recompute_context
 from image_correction.vlm_provider_ids import stored_provider_id
 
 if TYPE_CHECKING or __package__:
-    from .list_zero_reference_jobs import KNOWN_ZERO_REASONS, zero_reference_reason
+    from .list_zero_reference_jobs import (
+        KNOWN_ZERO_REASONS,
+        REASON_NO_CONCEPT,
+        zero_reference_reason,
+    )
     from .tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 else:
-    from list_zero_reference_jobs import KNOWN_ZERO_REASONS, zero_reference_reason
+    from list_zero_reference_jobs import (
+        KNOWN_ZERO_REASONS,
+        REASON_NO_CONCEPT,
+        zero_reference_reason,
+    )
     from tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 
 # Protocol-bound: the check names and the verdict labels printed in the JSON verdict.
@@ -672,15 +680,13 @@ _REFERENCE_CODE_ORDER: Final = (
 
 
 def _concept_count_detail(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Prove that no asset exists when the trim lists none; else the asset count is unavailable.
-
-    `merged_vlm.retrieval.sent` counts concepts the retrieval service returned, not assets
-    (`merged_concept_source.py:323`). Zero concepts imply zero assets; any other value, or no
-    merged record, leaves the asset count unknown."""
+    """Prove that no asset exists using the planner reply or the merged concept count."""
 
     merged = record.get("merged_vlm")
     retrieval = merged.get("retrieval") if isinstance(merged, Mapping) else None
     if not isinstance(retrieval, Mapping):
+        if "merged_vlm" not in record and zero_reference_reason(record) == REASON_NO_CONCEPT:
+            return {"note": "no concept matched; nothing dropped", "retrieval_concepts": 0}
         raise _CheckError("asset_count_unavailable", reason="no_merged_retrieval_record")
     concepts = _need_type(retrieval, int, "sent")
     if retrieval.get("status") != "ok":
