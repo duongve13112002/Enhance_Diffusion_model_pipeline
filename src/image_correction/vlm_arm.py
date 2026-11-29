@@ -93,14 +93,15 @@ class VlmArm:
         return record
 
 
-def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
+def vlm_arm_from_settings(settings: RuntimeSettings, *, generation: bool = False) -> VlmArm:
     """The arm a profile runs: the Haiku primary arm exactly when its role switch is on."""
 
     claude = settings.claude
+    verifier = settings.generation_verification if generation else settings.verification
     verification = (
         "verification",
-        settings.verification.provider_id,
-        settings.verification.model_id,
+        verifier.provider_id,
+        verifier.model_id,
     )
     count = settings.count_verification
     merged = settings.merged_vlm

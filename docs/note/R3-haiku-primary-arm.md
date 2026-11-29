@@ -56,6 +56,14 @@ Run `python scripts/close_claude_window.py --project-root . --config configs/eva
 
 The C11 successor overlay selects Claude for generation rewrite. The generation enhancer sends the allocated references within the profile limits and charges the named window's `prompt_enhancement_primary` role. It uses the structured ledger check on the reply. Missing Claude setup reports `enhancer_claude_primary_unavailable`.
 
+## Named-window generation attestation (decision 788)
+
+A profile can set `generation_pipeline.named_claude_verification` to a complete visual verifier selection, with provider `claude`, the model configured in `claude.model_id`, protocol `observation_first_v1`, an explicit attester list containing `claude`, and its own deadline, independence and payload bounds. The top-level `verification` remains the edit selector. A named evaluation role beside a local top-level verifier requires this explicit generation block.
+
+The route requires an enabled, cloud-permitted Claude profile, a partitioned named ledger with a positive finite `role_limits.verification`, and a pinned named-primary manifest granting the original generation prompt. Capacity must hold a default generation job and its configured reseeds at the configured SDK attempt weight. Each candidate uses the direct evaluation reservation and runs through the existing requirement and count qualification checks. Requests that refuse admission leave the result unverified. An exhausted window leaves the entire job unverified even if an earlier candidate was checked.
+
+The generation job's verifier record carries `route: named_claude`, its `reader_window`, call counters and hashed evaluation call IDs for reconciliation with the reservation rows. The existing `primary_cloud` record has an arm ID and its own ledger-call count. The evaluation API-error stop is shared across roles. Guarded automatic reference carriers still require a qualified Claude transport and are refused by the existing visual boundary.
+
 ## Known limits
 
 - The arm is an exploratory sample of at most 60 jobs; its gate statuses are information, not a qualification.

@@ -391,7 +391,7 @@ class DriverBackend:
                 run_id=run_id,
                 environment=environment,
                 plan_sha256=plan_sha256(document),
-                vlm_arm=driver.vlm_arm_from_settings(resolved.settings),
+                vlm_arm=driver.vlm_arm_from_settings(resolved.settings, generation=True),
             )
             await self._store_prompt_text(run_id, case_id, tracked)
         finally:

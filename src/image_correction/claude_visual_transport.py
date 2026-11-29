@@ -82,6 +82,11 @@ class ClaudeVisualEscalationBinding:
     window_refusal_is_unverified: bool = False
 
 
+def claude_evaluation_verification_id(request_id: str) -> str:
+    """Stable, protocol-bound identity of a direct verification reservation."""
+    return f"claude-verify:{hashlib.sha256(request_id.encode()).hexdigest()}"
+
+
 def claude_stage_request(
     call: VisualVerifierCall, escalation: ClaudeVisualEscalationBinding | None
 ) -> ClaudeStageRequest:
@@ -108,7 +113,7 @@ def claude_stage_request(
     return ClaudeStageRequest(
         "verification" if escalation is None else escalation.role,
         (
-            f"claude-verify:{hashlib.sha256(call.request_id.encode()).hexdigest()}"
+            claude_evaluation_verification_id(call.request_id)
             if escalation is None
             else escalation_call_id(
                 _ESCALATION_CALL_PREFIXES[escalation.role], escalation.job_id, call.request_id
@@ -131,6 +136,7 @@ class ClaudeVisualVerifierTransport:
         allow_cloud: bool = False,
         escalation: ClaudeVisualEscalationBinding | None = None,
         transfers: ImageTransferLog | None = None,
+        reserve_before_credentials: bool = False,
     ) -> None:
         from image_correction.visual_composition import VisualEvidenceStore
 
@@ -138,6 +144,7 @@ class ClaudeVisualVerifierTransport:
             raise ValueError("Claude visual escalation must use its controller's client")
         self._client = client
         self._escalation = escalation
+        self._reserve_before_credentials = reserve_before_credentials
         self._allow_cloud = allow_cloud is True
         self._evidence = evidence_store or VisualEvidenceStore()
         # Memory-only per-image transfer entries of the completed calls, for the job record.
@@ -166,11 +173,17 @@ class ClaudeVisualVerifierTransport:
                 raise ValueError("Claude visual transport is closed")
             self._active[task] = asyncio.get_running_loop()
         try:
-            completed = (
-                await self._client.complete(request, dict)
-                if escalation is None
-                else await self._complete_escalated(request, escalation)
-            )
+            if self._reserve_before_credentials:
+                completed = await self._client.complete(
+                    request,
+                    dict,
+                    deadline=call.deadline_monotonic,
+                    reserve_before_credentials=True,
+                )
+            elif escalation is None:
+                completed = await self._client.complete(request, dict)
+            else:
+                completed = await self._complete_escalated(request, escalation)
             if self._transfers is not None:
                 self._transfers.add(
                     call.request_id,

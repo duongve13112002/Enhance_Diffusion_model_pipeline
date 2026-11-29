@@ -36,7 +36,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -76,6 +76,7 @@ from image_correction.generation_acceptance import (
     GenerationEscalation,
     GenerationReferenceItem,
     accept_generation_candidates,
+    build_generation_verification_request,
 )
 from image_correction.generation_concept_selection import (
     ConceptSelection,
@@ -172,10 +173,11 @@ from image_correction.generation_untrusted_keywords import (
     judgement_record,
 )
 from image_correction.generation_verifier_route import (
-    VERIFIER_ROUTE_PRIMARY_CLOUD,
+    CLAUDE_GENERATION_ROUTES,
     GenerationVerifier,
     GenerationVerifierSource,
     LocalGenerationVerifierSource,
+    NamedClaudeGenerationVerifierSource,
     RefusedGenerationVerifier,
     VerifierJobRecord,
     claude_arm_verifier_source_from_settings,
@@ -268,7 +270,7 @@ from image_correction.requirement_planner import (
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
-from image_correction.visual_verifier import VisualVerifier
+from image_correction.visual_verifier import GenerationVerificationRequest, VisualVerifier
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
@@ -2019,18 +2021,41 @@ class ProductionGenerationStages:
         escalating = (
             self._escalation_factory is not None
             and context.may_escalate
-            and not (record is not None and record.route == VERIFIER_ROUTE_PRIMARY_CLOUD)
+            and not (record is not None and record.route in CLAUDE_GENERATION_ROUTES)
         )
-        session = (
-            nullcontext(self._verifier)
-            if source is None or record is None
-            else source.session(
+        requests: dict[str, GenerationVerificationRequest] | None = None
+        session: AbstractAsyncContextManager[GenerationVerifier]
+        if isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
+            requests = {}
+            if is_trusted_generation_ledger(plan.ledger) and plan.ledger.enhanced_prompt_id is None:
+                for candidate in candidates:
+                    request = build_generation_verification_request(
+                        job_id=context.job_id,
+                        candidate=candidate,
+                        ledger=plan.ledger,
+                        original_prompt=context.submission.prompt,
+                        references=references,
+                        planner_provider_id=plan.planner_provider_id,
+                        planner_model_id=plan.planner_model_id,
+                        allow_cloud=context.submission.allow_cloud,
+                    )
+                    requests[request.request_id] = request
+            session = source.session(
+                job_id=context.job_id,
+                allow_cloud=context.submission.allow_cloud,
+                original_prompt_sha256=plan.ledger.original_prompt_sha256,
+                record=record,
+                expected_requests=requests,
+            )
+        elif source is not None and record is not None:
+            session = source.session(
                 job_id=context.job_id,
                 allow_cloud=context.submission.allow_cloud,
                 original_prompt_sha256=plan.ledger.original_prompt_sha256,
                 record=record,
             )
-        )
+        else:
+            session = nullcontext(self._verifier)
         async with session as verifier:
             return await accept_generation_candidates(
                 job_id=context.job_id,
@@ -2050,6 +2075,7 @@ class ProductionGenerationStages:
                 allow_cloud=context.submission.allow_cloud,
                 deadline_monotonic=context.deadline_monotonic,
                 count_gate=self._count_gate,
+                verification_requests=requests,
                 escalation=(
                     self._escalation_factory()
                     if self._escalation_factory is not None and escalating
@@ -2181,7 +2207,8 @@ def build_production_stages(
     # there is no implicit selection and no fallback to the other.
     # Allowlist dispatch (R3-VLM-NEUTRAL R0): a provider the table does not name composes nothing,
     # so it can never fall into the local Qwen branch below by not being Claude.
-    provider_rule = configured_verifier_rule(settings.verification.provider_id)
+    selection = settings.generation_verification
+    provider_rule = configured_verifier_rule(selection.provider_id)
     if provider_rule is None:
         raise StageFailureError("verifier_provider_unsupported")
     cloud_verifier = provider_rule.cloud
@@ -2201,7 +2228,14 @@ def build_production_stages(
     verifier: GenerationVerifier
     verifier_source: GenerationVerifierSource
     transport: QwenVisualVerifierTransport | None = None
-    if cloud_verifier:
+    if settings.named_generation_verification is not None:
+        verifier = RefusedGenerationVerifier(
+            "generation_verifier_not_local", "Named Claude verification has no local fallback."
+        )
+        verifier_source = NamedClaudeGenerationVerifierSource(
+            resolved, ledger=getattr(requirement_runtime, "claude_call_ledger", None)
+        )
+    elif cloud_verifier:
         verifier = RefusedGenerationVerifier(
             "generation_verifier_not_local", "The arm verifier has no local verifier."
         )
@@ -2308,7 +2342,7 @@ def build_production_stages(
         resume_job=_claude_resume_hook(resolved),
         reference_verifier=reference_verifier,
         reference_admission=reference_admission,
-        count_gate=generation_count_gate(resolved),
+        count_gate=generation_count_gate(resolved, source=verifier_source),
         concept_stage=concept_stage,
         second_reader=getattr(requirement_runtime, "second_reader", None),
         image_reader=getattr(requirement_runtime, "image_reader", None),
@@ -2573,7 +2607,9 @@ def concept_pool_client_factory(
     return pool_client
 
 
-def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountGate:
+def generation_count_gate(
+    resolved: ResolvedRuntimeSettings, *, source: GenerationVerifierSource | None = None
+) -> GenerationCountGate:
     """The configured count route of generation acceptance (R-256, decision 317(1)).
 
     ``use: attest`` re-verifies the bound report at composition (it may have changed since
@@ -2591,7 +2627,8 @@ def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountG
             qualification = verified_route(resolved.settings, resolved.project_paths)
         except CountQualificationError as error:
             raise StageFailureError("count_qualification_refused") from error
-    verification = resolved.settings.verification
+    settings = resolved.settings
+    verification = settings.generation_verification
     return GenerationCountGate(
         enforcement=block.enforcement.generation,
         route=block.route,
@@ -2602,7 +2639,11 @@ def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountG
         verifier_may_attest=verifier_may_attest(
             verification.provider_id, verification.attesting_providers
         ),
-        primary_claude_arm=verification.provider_id == PROVIDER_CLAUDE,
+        primary_claude_arm=(
+            isinstance(source, NamedClaudeGenerationVerifierSource)
+            if settings.named_generation_verification is not None
+            else verification.provider_id == PROVIDER_CLAUDE
+        ),
         attesting_providers=verification.attesting_providers,
     )
 

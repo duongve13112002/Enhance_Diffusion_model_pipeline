@@ -839,7 +839,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "claude_settings.ClaudeRoleLimits.audit",
             "claude_settings.ClaudeRoleLimits.planner",
             "claude_settings.ClaudeRoleLimits.reader",
-            "claude_settings.ClaudeRoleLimits.verification",
         ),
     ),
     *_mapping(

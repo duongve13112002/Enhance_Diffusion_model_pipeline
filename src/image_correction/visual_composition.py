@@ -25,7 +25,7 @@ from pydantic import (
 from image_correction.admitted_threads import OperationGroup, run_admitted_thread
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_audit import inline_judgement
-from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings, VerificationSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.count_removal import CountBinding, count_bindings
 from image_correction.editor_contracts import (
@@ -951,6 +951,7 @@ def visual_verifier_settings_from_runtime(
     *,
     protocol: Literal["observation_first_v1", "full_payload_v06"] | None = None,
     arm_window: bool = False,
+    selection: VerificationSettings | None = None,
 ) -> VisualVerifierSettings:
     """Build the verifier settings from ``verification.*`` and the selected provider's budgets.
 
@@ -962,7 +963,7 @@ def visual_verifier_settings_from_runtime(
     transport composition.
     """
 
-    selection = settings.verification
+    selection = settings.verification if selection is None else selection
     selected_protocol = selection.protocol if protocol is None else protocol
     if selection.provider_id == PROVIDER_CLAUDE:
         claude = settings.claude
