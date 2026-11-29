@@ -909,6 +909,14 @@ def resolve_worker(
     return ax
 
 
+def write_grants(ax: Mapping[str, Any]) -> list[Path]:
+    """Sandbox write grants of a resolved, validated worker binding."""
+    grants = [Path(ax["scratch"]), *map(Path, ax["shared"]), *map(Path, ax["reports"])]
+    if ax["settings"]["access"] == "write":
+        grants.append(Path(ax["cwd"]))
+    return grants
+
+
 def validate_binding(value: object) -> dict[str, Any]:
     ax = shape(
         value,
@@ -971,9 +979,7 @@ def validate_binding(value: object) -> dict[str, Any]:
         contained(root, rt["hooks"]["guard_config"]),
         contained(root, rt["acl"]["lease_dir"]),
     ]
-    grants = [scratch, *map(Path, ax["shared"]), *map(Path, ax["reports"])] + (
-        [cwd] if settings["access"] == "write" else []
-    )
+    grants = write_grants(ax)
     for grant in grants:
         module("worktree_acl").no_links(grant)
         if any(

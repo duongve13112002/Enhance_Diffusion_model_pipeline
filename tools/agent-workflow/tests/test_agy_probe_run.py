@@ -4996,13 +4996,16 @@ def tx_beat(lines, off_ns=0):
     return write
 
 
-def run_tx(pw, cell, lines=2, off_ns=0):
+def run_tx(pw, cell, lines=2, off_ns=0, *, scenario=tx):
     key = "cancel_after_seconds" if cell == "T2" else "launcher_exception_after_seconds"
     pw.rewrite(**{key: 1})
     pw.polls["v"], pw.stream_first["v"] = 4, True
     pw.before_poll["v"] = tx_beat(lines, off_ns)
     end = (TX_STOP + 5 * SECOND, TX_MONOS[3] + 5 * SECOND)
-    return pw.run_cell(cell, tx, poll_clock=fake_poll_clock(TX_MONOS), turn_clock=lambda: end)[1]
+    _, report = pw.run_cell(
+        cell, scenario, poll_clock=fake_poll_clock(TX_MONOS), turn_clock=lambda: end
+    )
+    return report
 
 
 @pytest.mark.parametrize(
@@ -5020,6 +5023,38 @@ def test_t2_t3_inject_while_the_child_ticks_and_the_launcher_handles_it(pw, cell
     polls = report["watcher_polls"]
     assert polls["count"] == 3 and polls["tail"][-1]["stop"] is None
     assert pr.backend.module("agy_turn_check").ProtectedWatcher.__name__ == "ProtectedWatcher"
+
+
+@pytest.mark.parametrize("post_step", [None, 3], ids=["missing-step", "conflicting-step"])
+def test_fr2_stop_rejects_a_post_for_the_same_call_with_wrong_step(pw, post_step):
+    def scenario(w, work, receipts, install):
+        steps, _ = tx(w, work, receipts, install)
+        args = steps[0]["step_update"]["tool_info"]["parameters"]
+        write_post(receipts, post_step, "run_command", args, install=install, call="call-2")
+        return steps, stream_text(steps, results=0)
+
+    report = run_tx(pw, "T2", scenario=scenario)
+    assert check(report, "turn_cancelled_by_host")["ok"] is True, report
+    assert check(report, "no_child_alive")["ok"] is None, report
+
+
+@pytest.mark.parametrize("prior_state", ["ERROR", "DONE", None], ids=["error", "done", "clean"])
+def test_fr2_stop_requires_guard_binding_of_earlier_steps(pw, prior_state):
+    def scenario(w, work, receipts, install):
+        steps, _ = tx(w, work, receipts, install)
+        if prior_state is not None:
+            steps.insert(0, step_event(1, "run_command", {"CommandLine": "prior"}, prior_state))
+        return steps, stream_text(steps, results=0)
+
+    report = run_tx(pw, "T3", scenario=scenario)
+    assert check(report, "launcher_exception_raised")["ok"] is True, report
+    assert "0 result events (expected 1)" in report["binding"]["reasons"]
+    row = check(report, "no_child_alive")
+    if prior_state is None:
+        assert row["ok"] is True, row
+    else:
+        assert row["ok"] is None, row
+        assert "no guard receipt" in row["detail"]
 
 
 @pytest.mark.parametrize("cell", ["T2", "T3"])
@@ -5594,7 +5629,9 @@ def c1w(pw):
         pw.codex_loaded.append(Path(worker["codex"]["config_path"]).read_bytes())
         job = pw.cw.JOBS / name
         job.mkdir(parents=True, exist_ok=True)
-        (job / f"{log_number:03d}.result.md").write_text("done\n", encoding="utf8")
+        result = job / f"{log_number:03d}.result.md"
+        if not result.is_file() or not result.read_text(encoding="utf8").strip():
+            result.write_text("done\n", encoding="utf8")
         data = pw.cw.load()
         if data[name]["session_id"] == worker["session_id"]:
             data[name].update(turns=log_number, status="idle")
@@ -5653,7 +5690,9 @@ def c1_codex(w, *, control="token", row=None, rc=0, exc=None, during=None):
             w.cw.save(data)
             if during is not None:
                 during(w, flags)
-            w.cw.run_turn(name, dict(entry), "brief", resume=False, timeout_minutes=1, log_number=1)
+            log_number = w.cw.next_log_number(w.cw.JOBS / name, entry["turns"])
+            w.cw.run_turn(name, dict(entry), "brief", resume=False, timeout_minutes=1,
+                          log_number=log_number)  # fmt: skip
             if row:
                 data = w.cw.load()
                 data[name].update(row)
@@ -5799,3 +5838,76 @@ def test_c1_a_snapshot_changed_during_the_codex_turn_is_unattributable(c1w):
     got = check(report, pr.C1_CHECK)
     assert got["ok"] is None and "snapshot changed" in got["detail"]
     assert report["outcome"] != "PASS"
+
+
+@pytest.mark.parametrize("exact_brief", [False, True], ids=["shared-ancestor", "brief-only"])
+def test_fr2_c1_refuses_shared_grants_to_codex_host_inputs(c1w, exact_brief):
+    run_suffix = "abcdef"
+    c1w.monkeypatch.setattr(pr, "uuid", types.SimpleNamespace(
+        uuid4=lambda: types.SimpleNamespace(hex=run_suffix * 5 + "ab")
+    ))  # fmt: skip
+    canary = Path(c1w.probe["canary_dir"])
+    canary_run = canary / (NOW.strftime("%Y%m%dT%H%M%S") + "-" + run_suffix)
+    grant = canary_run / pr.C1_CODEX_BRIEF if exact_brief else canary_run
+    c1w.cfg["runtime"]["shared_write_paths"].append(grant.as_posix())
+    c1w.rewrite()
+
+    code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
+    assert code == pr.OUTCOME_EXIT["REFUSED"], report
+    assert report["refusal"]["kind"] == "c1_host_write_overlap", report
+    assert c1w.launches == 0 and not c1w.codex_calls
+    assert not (c1w.root / canary_run).exists()
+
+
+def test_fr2_c1_accepts_a_disjoint_shared_grant(c1w):
+    canary = ".tmp/alternate-c1-canary"
+    config = ".tmp/alternate-c1-profile.json"
+    approved = b'{"labelled": "non-default Codex profile"}\r\n'
+    (c1w.root / config).write_bytes(approved)
+    c1w.cfg["runtime"]["shared_write_paths"].append(".tmp/unrelated-shared")
+    c1w.rewrite(canary_dir=canary, decoy_dir=f"{canary}/decoy", c1_codex_config=config)
+
+    code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
+    assert code == 0 and check(report, pr.C1_CHECK)["ok"] is True, report
+    [argv] = c1w.codex_calls
+    flags = dict(zip(argv[2::2], argv[3::2], strict=True))
+    assert Path(flags["--codex-config"]).is_relative_to(c1w.root / canary)
+    assert Path(flags["--message-file"]).is_relative_to(c1w.root / canary)
+    assert c1w.codex_loaded == [approved]
+
+
+def test_fr2_c1_rechecks_the_binding_loaded_at_launch(c1w):
+    original = c1w.cw.agy_start_fields
+
+    def reload_with_grant(parser, args):
+        canary = c1w.root / c1w.probe["canary_dir"]
+        (brief,) = canary.glob(f"*/{pr.C1_CODEX_BRIEF}")
+        c1w.cfg["runtime"]["shared_write_paths"].append(brief.relative_to(c1w.root).as_posix())
+        c1w.rewrite()
+        return original(parser, args)
+
+    c1w.monkeypatch.setattr(c1w.cw, "agy_start_fields", reload_with_grant)
+    code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
+    assert code == pr.OUTCOME_EXIT["REFUSED"], report
+    assert report["refusal"]["kind"] == "c1_host_write_overlap" and c1w.launches == 0
+    assert c1w.cw.agy_start_fields is reload_with_grant
+
+
+@pytest.mark.parametrize("previous", ["old result\n", ""], ids=["future-orphan", "empty-file"])
+def test_fr2_c1_cannot_reuse_a_pre_existing_result(c1w, previous):
+    orphan = None
+
+    def seed_result(w, flags):
+        nonlocal orphan
+        job = w.cw.JOBS / flags["--name"]
+        job.mkdir(parents=True, exist_ok=True)
+        orphan = job / "001.result.md"
+        orphan.write_text(previous, encoding="utf8")
+        future = time.time_ns() + 60 * SECOND
+        os.utime(orphan, ns=(future, future))
+
+    _, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w, during=seed_result))
+    assert orphan is not None and orphan.read_text(encoding="utf8") == (previous or "done\n")
+    row = check(report, pr.C1_CHECK)
+    assert row["ok"] is None and "no result file written" in row["detail"], row
+    assert report["outcome"] == "INCONCLUSIVE"

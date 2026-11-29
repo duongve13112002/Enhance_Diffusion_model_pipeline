@@ -34,11 +34,8 @@ def settings(ax: dict[str, Any]) -> dict[str, Any]:
     rt = ax["config"]["runtime"]
     container = b.contained(root, rt["acl"]["worktrees_dir"])
     siblings = [entry for entry in container.iterdir() if entry.is_dir() and entry.resolve() != cwd]
-    grants = [Path(ax["scratch"]), *map(Path, ax["shared"]), *map(Path, ax["reports"])]
-    if ax["settings"]["access"] == "write":
-        grants.append(cwd)
     allow = [f"read_file({p.as_posix()})" for p in (root, cwd)]
-    allow += [f"write_file({p.as_posix()})" for p in grants]
+    allow += [f"write_file({p.as_posix()})" for p in b.write_grants(ax)]
     deny = [f"write_file({p.as_posix()})" for p in siblings]
     for path in rt["external_deny_paths"]:
         deny += [f"{action}({Path(path).as_posix()})" for action in ("read_file", "write_file")]

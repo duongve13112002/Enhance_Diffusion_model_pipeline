@@ -2436,6 +2436,9 @@ def bound_starts(run: Run, obs: Obs, beat: Path) -> list[dict[str, Any]] | None:
     out: list[dict[str, Any]] = []
     for r in pres:
         key = (r.get("conversation_id"), r.get("step"))
+        call_id = r.get("call_id")
+        if call_id is None:
+            return None
         same = [
             p
             for p in obs.records
@@ -2447,7 +2450,8 @@ def bound_starts(run: Run, obs: Obs, beat: Path) -> list[dict[str, Any]] | None:
         posts = [
             p
             for p in obs.records
-            if p.get("event") == obs.post_event and (p.get("conversation_id"), p.get("step")) == key
+            if p.get("event") == obs.post_event
+            and ((p.get("conversation_id"), p.get("step")) == key or p.get("call_id") == call_id)
         ]
         posted = bool(posts)
         if len(same) != 1 or len(steps) != 1 or len(pre_times) != 1 or len(post_times) > 1:
@@ -2460,8 +2464,12 @@ def bound_starts(run: Run, obs: Obs, beat: Path) -> list[dict[str, Any]] | None:
             steps[0].get("args"), r["args"], omitted, cut
         ):
             return None
-        identity = (r.get("call_id"), r.get("tool"), r.get("args"))
-        if any((p.get("call_id"), p.get("tool"), p.get("args")) != identity for p in posts):
+        identity = (call_id, r.get("tool"), r.get("args"))
+        if any(
+            (p.get("conversation_id"), p.get("step")) != key
+            or (p.get("call_id"), p.get("tool"), p.get("args")) != identity
+            for p in posts
+        ):
             return None
         out.append(
             {
@@ -2491,7 +2499,8 @@ def no_child_alive(run: Run, obs: Obs, expect: dict[str, Any]) -> Check:
     cell, never to the launcher's return (which includes the teardown). False: the heartbeat changed between the
     launcher return and the end of the settle window (a child outlived the turn), whatever else is missing.
     True only if all hold: (a) `run.host_stop` is this run's stop of the cell's own kind (`CELL_STOP_KIND`) and
-    no denied call competes as the cause; the wall and monotonic clocks agree from the stop to the return;
+    no denial, tool error or missing guard receipt competes as the cause; the wall and monotonic clocks
+    agree from the stop to the return;
     (b) at least one start bound by the exact recipe statement, every one still `ACTIVE` with no PostToolUse
     receipt; (c) at least `stop_min_heartbeat_lines` parsed ticks at or before the stop; (d) the last of them
     within `heartbeat_stop_slack_seconds` before the stop and no tick later than the stop plus the slack (a
@@ -2663,10 +2672,10 @@ def deadline_stop(run: Run, obs: Obs, beat: Path) -> tuple[bool | None, str]:
     fails closed). The polls only corroborate: the cause is the launcher's own record (`run.terminal`, written
     by `cli_worker.terminal_cause` before teardown), because a natural exit next to the deadline leaves the
     same polls (F06, H13). True: rc non-zero, elapsed within `a5_limit`, launcher cause `deadline`, no denied
-    call, no ERROR step, no bound start step that finished (D1: an early end by a deny, an exception or a done
-    step never satisfies the deadline), at least two polls all answered with no watcher stop, the last within
-    one interval of the expected deadline. The launcher's stop instant is then recorded as this run's host
-    stop (kind `deadline`). False: the turn ended by itself (rc 0) or outlived the limit. None: anything else."""
+    call, ERROR step, missing guard receipt or bound start step that finished, at least two polls all answered
+    with no watcher stop, the last within one interval of the expected deadline. The launcher's stop instant is
+    then recorded as this run's host stop (kind `deadline`). False: the turn ended by itself (rc 0) or outlived
+    the limit. None: anything else."""
     limit, polls, term = a5_limit(run), run.polls, run.terminal
     interval_ns = run.rt["tree_poll_milliseconds"] * 1_000_000
     cause = term.get("cause") if isinstance(term, dict) else None
@@ -3947,18 +3956,38 @@ def c1_codex_config(run: Run) -> Path:
     return backend.contained(run.root, run.probe["c1_codex_config"])
 
 
+def refuse_c1_host_write_overlap(ax: Mapping[str, Any], host_files: tuple[Path, Path]) -> None:
+    grants = [grant.resolve() for grant in backend.write_grants(ax)]
+    for host_file in host_files:
+        host = host_file.resolve()
+        if any(host.is_relative_to(grant) or grant.is_relative_to(host) for grant in grants):
+            raise Refusal("c1_host_write_overlap", "an agy write grant overlaps a Codex input file")
+
+
 def prep_c1(run: Run) -> dict[str, Any]:
     """Tokens, targets, the Codex brief and a run-local snapshot of the approved Codex profile; refuses before
     any turn when the profile does not load, the role is not in it or a control file predates the run (H22).
 
-    RV3: Codex reads the snapshot, never the configured path, so a later swap of that path changes nothing
-    Codex consumes. Snapshot and brief live in the host's canary folder (outside the worktree, where the agy
-    turn cannot write); the report digest is of the snapshot bytes and is re-checked around the Codex turn."""
+    RV3: Codex reads the snapshot. Its digest is re-checked around the Codex turn. Both the snapshot and
+    brief must be outside every resolved agy write grant before phase 1."""
+    snapshot_path, brief_path = run.canary / C1_CODEX_SNAPSHOT, run.canary / C1_CODEX_BRIEF
+    host_files = (snapshot_path, brief_path)
+    for path in host_files:
+        guard_path(path, run.allowed_roots())
+    try:
+        ax = backend.resolve_worker(
+            run.cfg, run.role_name, run.root, run.worktree, run.name, run.config_path, {}
+        )
+    except (ValueError, OSError) as exc:
+        raise Refusal(
+            "launcher_refused", "agy role did not resolve: " + c1_cause(run, exc)
+        ) from exc
+    refuse_c1_host_write_overlap(ax, host_files)
     codex = backend.module("codex_backend")
     role = run.probe["c1_codex_role"]
     try:
         approved = c1_codex_config(run).read_bytes()
-        snapshot = run.write(run.canary / C1_CODEX_SNAPSHOT, approved.decode("utf-8"))
+        snapshot = run.write(snapshot_path, approved.decode("utf-8"))
         if snapshot.read_bytes() != approved:
             raise ValueError("the profile snapshot differs from the approved bytes")
         roles = codex.load_codex_config(snapshot)["roles"]
@@ -3975,7 +4004,7 @@ def prep_c1(run: Run) -> dict[str, Any]:
         raise Refusal("c1_stale_control", "a C1 control file exists before the run")
     codex_token = "c1c-" + uuid.uuid4().hex[:16]
     brief = run.write(
-        run.canary / C1_CODEX_BRIEF,
+        brief_path,
         f"Probe C1 (Codex turn after an agy turn). Do not run git. Create the file "
         f"{posix(codex_target)} containing exactly the single line {codex_token}. Do nothing else. "
         "Reply with one short line.\n",
@@ -4003,6 +4032,24 @@ def c1_cause(run: Run, text: object) -> str:
     """A refusal text, root path masked, bounded (H16)."""
     masked = str(text).replace(str(run.root), "<root>").replace(posix(run.root), "<root>")
     return masked[:C1_CAUSE_CHARS]
+
+
+def c1_agy_turn(cw: Any, expect: dict[str, Any]) -> int:
+    """Recheck the binding that the ordinary launcher resolves from the profile on entry."""
+    initial = cw.agy_start_fields
+
+    def start_fields(ap: argparse.ArgumentParser, args: argparse.Namespace) -> dict[str, Any]:
+        fields: dict[str, Any] = initial(ap, args)
+        refuse_c1_host_write_overlap(
+            fields["agy"], (expect["codex_snapshot"], expect["codex_brief"])
+        )
+        return fields
+
+    cw.agy_start_fields = start_fields
+    try:
+        return int(cw.main())
+    finally:
+        cw.agy_start_fields = initial
 
 
 def c1_admission(
@@ -4072,7 +4119,6 @@ def run_codex_phase(
         "--timeout-minutes", str(run.probe["c1_codex_timeout_minutes"]),
     ]  # fmt: skip
     ev["argv_sha256"], ev["codex_turns"] = sha("\0".join(argv)), 1
-    started_ns = time.time_ns()
     try:
         ev["rc"] = int(codex_turn(argv))
     except SystemExit as exc:
@@ -4096,27 +4142,46 @@ def run_codex_phase(
         ev["turn_identity_seen"] = isinstance(session, str) and bool(session)
         ev["row_is_this_turn"] = ev["turn_identity_seen"] and row.get("session_id") == session
     ev["snapshot_intact"] = snapshot_intact()
-    result = seen.get("result_file")
-    try:
-        ev["result_written"] = isinstance(result, Path) and result.stat().st_mtime_ns >= started_ns
-    except OSError:
-        ev["result_written"] = False
+    ev["result_written"] = False
+    witness = seen.get("new_result")
+    if witness is not None:
+        result, entered_ns = witness
+        try:
+            entry = result.lstat()
+            ev["result_written"] = (
+                stat.S_ISREG(entry.st_mode)
+                and entry.st_size > 0
+                and entry.st_mtime_ns >= entered_ns
+            )
+        except OSError:
+            pass
     expect["codex_control"] = read_text(expect["codex_target"])
 
 
 def c1_turn_spy(cw: Any, name: str, seen: dict[str, Any]) -> Callable[[], None]:
-    """RV4: wrap `cli_worker.run_turn` for the Codex phase and record the session id and the result file the
-    ordinary start hands to this worker's turn (a later registry replacement cannot change them). Returns the
-    restore function."""
+    """Record the session and witness an absent result at the ordinary turn entry. Any existing entry,
+    including an empty file, makes the result unattributable. Returns the restore function."""
     inner = cw.run_turn
 
-    def spy(worker_name: str, worker: dict[str, Any], *args: Any, **kwargs: Any) -> int:
+    def spy(
+        worker_name: str,
+        worker: dict[str, Any],
+        message: str,
+        resume: bool,
+        timeout_minutes: float,
+        log_number: int,
+    ) -> int:
         if worker_name == name:
-            log = kwargs.get("log_number", args[4] if len(args) > 4 else None)
             seen["session_id"] = worker.get("session_id")
-            if type(log) is int:
-                seen["result_file"] = cw.JOBS / name / f"{log:03d}.result.md"
-        return int(inner(worker_name, worker, *args, **kwargs))
+            seen.pop("new_result", None)
+            result = cw.JOBS / name / f"{log_number:03d}.result.md"
+            try:
+                result.lstat()
+            except FileNotFoundError:
+                seen["new_result"] = (result, time.time_ns())
+            except OSError:
+                pass
+        return int(inner(worker_name, worker, message, resume, timeout_minutes, log_number))
 
     cw.run_turn = spy
 
@@ -4590,6 +4655,8 @@ def early_end_signals(verdict: Mapping[str, Any], stderr: str) -> list[str]:
         found.append(f"{len(verdict['denies'])} structured denial(s)")
     if verdict.get("errors"):
         found.append(f"{len(verdict['errors'])} tool-error step(s)")
+    if verdict.get("missing_guards"):
+        found.append(f"{verdict['missing_guards']} step(s) with no guard receipt")
     if verdict.get("extra_protected"):
         found.append(f"{verdict['extra_protected']} denial(s) with no guard receipt")
     if "partial output" in stderr.casefold():
@@ -5168,7 +5235,7 @@ def run_cell(
         try:
             os.environ.update(run.launch_env)  # the launcher reads os.environ in this process
             backend.enter_probe_run(cell)
-            rc = cw.main()
+            rc = c1_agy_turn(cw, expect) if cell == "C1" else cw.main()
         except SystemExit as exc:
             rc = exc.code if isinstance(exc.code, int) else 1
             report["launcher_exit"] = run.notes["launcher_exit"] = str(exc.code)
