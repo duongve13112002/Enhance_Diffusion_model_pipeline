@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
@@ -20,6 +21,7 @@ from image_correction.edit_source_approval import (
     parse_source_approval,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.safe_artifact_io import publish_no_clobber
 
 if TYPE_CHECKING:
     from image_correction.config import RuntimeSettings
@@ -191,9 +193,22 @@ def create_edit_document(
     ).encode("utf-8")
     edit_document(data)
     path = edit_path(paths, relative, directories, exists=False)
-    with path.open("xb") as handle:
-        handle.write(data)
+    create_edit_bytes(path, data)
     return sha256(data)
+
+
+def create_edit_bytes(path: Path, data: bytes) -> None:
+    """Publish complete bytes at a validated path, refusing any existing artifact."""
+    staging = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            staging = Path(handle.name)
+            handle.write(data)
+        if not publish_no_clobber(staging, path):
+            raise FileExistsError(path)
+    finally:
+        if staging is not None:
+            staging.unlink(missing_ok=True)
 
 
 def load_approved_sources(

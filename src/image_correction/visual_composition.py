@@ -612,7 +612,6 @@ class PipelineVisualVerifier:
                     source,
                     verification_request,
                     plan_sha256=self._context.plan_sha256,
-                    mandatory_ids=tuple(item.id for item in self._reviewed_plan.plan.requirements),
                 )
         try:
             asyncio.get_running_loop()

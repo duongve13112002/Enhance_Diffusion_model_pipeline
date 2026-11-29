@@ -14,6 +14,7 @@ from image_correction.named_edit_manifest import (
     NamedEditJob,
     NamedEditManifest,
     NamedEditSettings,
+    create_edit_bytes,
     create_edit_document,
     edit_document,
     edit_path,
@@ -106,9 +107,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         target = edit_path(paths, args.bound_plan, {"configs"}, exists=False)
         digest = create_edit_document(paths, block.manifest.path, {"configs"}, manifest)
-        with target.open("x", encoding="utf-8", newline="\n") as handle:
-            json.dump(plan, handle, ensure_ascii=False, indent=2, allow_nan=False)
-            handle.write("\n")
+        encoded = json.dumps(plan, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        create_edit_bytes(target, encoded.encode("utf-8"))
     except (OSError, TypeError, ValueError, KeyError):
         print(json.dumps({"status": "refused", "reason": "named_edit_registration_refused"}))
         return 2

@@ -30,6 +30,7 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     ValidationInfo,
+    ValidatorFunctionWrapHandler,
     field_serializer,
     field_validator,
     model_serializer,
@@ -54,6 +55,7 @@ from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
+    CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_PRIMARY_REWRITE_ROLE,
     CLAUDE_PROVIDER_ID,
     CLAUDE_REFERENCE_VERIFY_ROLE,
@@ -12347,6 +12349,19 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation concept_selection.model_id must equal the model of its vlm role"
             )
         return self
+
+    @field_validator("claude", mode="wrap")
+    @classmethod
+    def validate_claude_shared_budget(
+        cls, value: object, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+    ) -> ClaudeSettings | None:
+        # The named edit field is validated before Claude. It opts into carrying the shared
+        # generation ceilings, with the local grant checked separately at runtime resolution.
+        if value is not None and isinstance(
+            info.data.get("named_edit_verification"), NamedEditSettings
+        ):
+            return ClaudeSettings.model_validate(value, context=CLAUDE_NAMED_EDIT_PROFILE_CONTEXT)
+        return cast(ClaudeSettings | None, handler(value))
 
     @model_validator(mode="after")
     def validate_claude_boundary(self) -> RuntimeSettings:

@@ -7,8 +7,10 @@ import copy
 import io
 import json
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 from typing import Any, Final, cast
 
@@ -23,7 +25,12 @@ from image_correction.claude_call_ledger import ClaudeLedgerError, read_named_ed
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeImage
 from image_correction.claude_runtime import NamedEditStageClient
-from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+from image_correction.config import (
+    ConfigurationError,
+    ResolvedRuntimeSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+)
 from image_correction.named_edit_manifest import (
     ArtifactPin,
     NamedEditJob,
@@ -46,8 +53,9 @@ from image_correction.named_edit_verification import (
     named_edit_call_id,
 )
 from image_correction.secrets import SecretLoader
+from image_correction.visual_verifier import VisualVerifierError
 from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory, paths, request
-from tests.unit.test_named_generation_verifier import MANIFEST, raw_profile
+from tests.unit.test_named_generation_verifier import MANIFEST, SELECTOR, raw_profile
 
 CASE = "case-a"
 PROMPT = "Đổi thành màu đỏ."
@@ -664,20 +672,181 @@ async def test_codex_diagnostic_is_create_only_and_never_attests(
     codex_index: tuple[ResolvedRuntimeSettings, ArtifactPin, dict[str, ArtifactPin]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from image_correction.codex_edit_verification import DIAGNOSTIC_LABEL, run_codex_diagnostic
+    from image_correction import codex_edit_verification as codex
 
     resolved, index, _ = codex_index
+    root = resolved.project_paths.root
+    output = root / f"runs/diagnostics/{CASE}.json"
+    missing = write(
+        root,
+        "runs/codex/incomplete.json",
+        json.dumps(json.loads((root / index.path).read_bytes()) | {"rows": []}).encode(),
+    )
 
-    def forbidden(*args: Any, **kwargs: Any) -> Any:
-        pytest.fail("a deferred diagnostic constructed a stage client")
+    calls = []
 
-    monkeypatch.setattr(claude_runtime, "_stage_client", forbidden)
-    result = await run_codex_diagnostic(resolved, index, "missing-case")
-    assert result["attests"] is False and result["label"] == DIAGNOSTIC_LABEL
+    class DiagnosticVerifierDouble:
+        def __init__(self, *args: Any) -> None:
+            calls.append(args)
+
+        async def verify_live(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise VisualVerifierError("fixture_unverified", "Fixture refusal")
+
+    monkeypatch.setattr(codex, "VisualVerifier", DiagnosticVerifierDouble)
+    result = await codex.run_codex_diagnostic(resolved, missing, CASE)
     assert result["status"] == "deferred"
+    assert not output.exists() and not calls
+
+    refused = await codex.run_codex_diagnostic(
+        resolved, index.model_copy(update={"sha256": "0" * 64}), CASE
+    )
+    assert refused["reason"] == "codex_edit_intake_refused"
+    assert not output.exists() and not calls
+
+    result = await codex.run_codex_diagnostic(resolved, index, CASE)
+    assert calls and result["reason"] == "fixture_unverified"
+    assert result["attests"] is False and result["label"] == codex.DIAGNOSTIC_LABEL
     assert {"accepted", "passed", "pipeline_passed"}.isdisjoint(result)
+    assert json.loads(output.read_bytes()) == result
     with pytest.raises(FileExistsError):
-        await run_codex_diagnostic(resolved, index, "missing-case")
+        await codex.run_codex_diagnostic(resolved, index, CASE)
+    assert len(calls) == 1 and json.loads(output.read_bytes()) == result
+
+
+@pytest.mark.asyncio
+async def test_codex_partial_write_leaves_no_diagnostic_or_staging_file(
+    codex_index: tuple[ResolvedRuntimeSettings, ArtifactPin, dict[str, ArtifactPin]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import codex_edit_verification as codex
+    from image_correction import named_edit_manifest as artifacts
+
+    resolved, index, _ = codex_index
+    output_dir = resolved.project_paths.root / "runs/diagnostics"
+    partial_paths: list[Path] = []
+
+    @contextmanager
+    def partial_write(*args: Any, **kwargs: Any) -> Any:
+        with NamedTemporaryFile(*args, **kwargs) as handle:
+            path = Path(handle.name)
+            partial_paths.append(path)
+
+            def write_prefix(data: bytes) -> int:
+                handle.write(data[:1])
+                assert not (output_dir / f"{CASE}.json").exists()
+                raise TypeError("fixture mid-write")
+
+            yield SimpleNamespace(name=handle.name, write=write_prefix)
+
+    async def diagnostic_double(*_args: Any) -> dict[str, object]:
+        return {"attests": False, "status": "observed"}
+
+    monkeypatch.setattr(codex, "_verify_codex_edit", diagnostic_double)
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts, "NamedTemporaryFile", partial_write)
+        with pytest.raises(TypeError, match="fixture mid-write"):
+            await codex.run_codex_diagnostic(resolved, index, CASE)
+    assert partial_paths and not partial_paths[0].exists()
+    assert not (output_dir / f"{CASE}.json").exists()
+    assert await codex.run_codex_diagnostic(resolved, index, CASE) == {
+        "attests": False,
+        "status": "observed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_codex_same_case_excludes_concurrent_verifier(
+    codex_index: tuple[ResolvedRuntimeSettings, ArtifactPin, dict[str, ArtifactPin]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import codex_edit_verification as codex
+
+    resolved, index, _ = codex_index
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def diagnostic_double(*_args: Any) -> dict[str, object]:
+        assert not started.is_set()
+        started.set()
+        await finish.wait()
+        return {"attests": False, "status": "observed"}
+
+    monkeypatch.setattr(codex, "_verify_codex_edit", diagnostic_double)
+    first = asyncio.create_task(codex.run_codex_diagnostic(resolved, index, CASE))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=30)
+        with pytest.raises(FileExistsError):
+            await codex.run_codex_diagnostic(resolved, index, CASE)
+    finally:
+        finish.set()
+        await first
+
+
+def test_flux_freezes_only_mandatory_ids_before_booking(
+    codex_index: tuple[ResolvedRuntimeSettings, ArtifactPin, dict[str, ArtifactPin]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import codex_edit_verification as codex
+    from image_correction import visual_composition as composition
+    from tests.unit.test_visual_composition import _editor_inputs, _review_bundle
+
+    resolved, index, _ = codex_index
+    inputs = codex.bind_codex_intake(resolved, index, CASE)
+    assert inputs is not None
+    source = admit(resolved, inputs.request.source.data)
+    required = inputs.request.requirements[0]
+    optional = required.model_copy(update={"requirement_id": "optional", "mandatory": False})
+    visual_request = inputs.request.model_copy(update={"requirements": (required, optional)})
+    context, request_, result, technical, reviewed_plan = _editor_inputs()
+    monkeypatch.setattr(
+        composition, "build_visual_verification_request", lambda *_a, **_k: visual_request
+    )
+    adapter = composition.PipelineVisualVerifier(
+        context=context,
+        reviewed_plan=reviewed_plan,
+        authority=_review_bundle(reviewed_plan),
+        verifier=cast(Any, None),
+        transport=cast(Any, None),
+        provider_attests=True,
+        named_edit_runtime=resolved,
+    )
+    fake = FakeClient()
+    client = NamedEditStageClient(
+        resolved,
+        phase="verification",
+        client_factory=FakeFactory(fake),
+        secret_loader=cast(SecretLoader, DummySecretLoader()),
+    )
+    claude = resolved.settings.claude
+    assert claude is not None
+    root = resolved.project_paths.root
+    ledger = root / claude.ledger.path
+    frozen = root / f"runs/diagnostics/plans/{source.owner}.{CASE}.json"
+    stage = request(
+        role="verification",
+        images=(
+            checked_image("SOURCE", visual_request.source.data),
+            checked_image("CANDIDATE", visual_request.candidate.data),
+        ),
+    )
+
+    async def verify_double(*_args: Any) -> None:
+        frozen_plan = codex.FrozenEditPlan.model_validate_json(frozen.read_bytes())
+        assert frozen_plan.mandatory_ids == (required.requirement_id,)
+        assert [row.mandatory for row in frozen_plan.requirements] == [True, False]
+        await client.complete(stage, dict, deadline=time.monotonic() + 30)
+
+    def fail_freeze(*_args: Any) -> Any:
+        raise OSError("fixture freeze write failed")
+
+    monkeypatch.setattr(adapter, "_verify", verify_double)
+    with bind_edit_source(source):
+        with monkeypatch.context() as patch:
+            patch.setattr(codex, "create_edit_document", fail_freeze)
+            with pytest.raises(OSError, match="fixture freeze write failed"):
+                adapter(request_, result, technical)
+        assert not ledger.exists() and not fake.calls and not frozen.exists()
+        adapter(request_, result, technical)
+    assert read_named_edit_counts(ledger, claude.ledger) == {"verification_succeeded": 1}
 
 
 def test_named_edit_inline_and_ordinary_constructors_are_refused(
@@ -711,11 +880,87 @@ def test_named_edit_inline_and_ordinary_constructors_are_refused(
         transport.close()
 
 
-def test_edit_only_ui_receives_no_named_generation_grant() -> None:
-    from tests.unit.test_ui_named_window_755 import entry, serve_module
+def test_edit_profile_refuses_generation_grant_and_preserves_shared_budget(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, _, _ = owned_edit
+    block = resolved.settings.named_edit_verification
+    assert block is not None
+    root = resolved.project_paths.root
+    raw = json.loads((root / block.generation_profile.path).read_bytes())
+    raw["verification"] = raw["generation_pipeline"][SELECTOR]
+    raw["generation_pipeline"] = None
+    enhancement = raw["vlm"]["enhancement"]
+    enhancement.update(provider_id="local", mode="off")
+    enhancement["same_intent"]["enabled"] = False
+    raw["named_edit_verification"] = block.model_dump(mode="json")
+    edit_path = write(
+        root, "configs/evaluation/edit-profile.local.yaml", json.dumps(raw).encode()
+    ).path
+    with pytest.raises(ConfigurationError) as error:
+        load_runtime_settings(edit_path, root)
+    refusal = error.value.__cause__
+    assert isinstance(refusal, ConfigurationError)
+    assert str(refusal.__cause__) == "named edit profile cannot grant generation primary roles"
 
-    entry_for_edit = entry("798", ("edit",))
-    assert serve_module()._named_window_reading(entry_for_edit, object(), "798") is None
+    raw["claude"]["escalation"].pop("named_primary_roles")
+    raw["claude"]["escalation"]["enabled"] = False
+    accepted_budget = RuntimeSettings.model_validate(raw)
+    claude = accepted_budget.claude
+    assert claude is not None and claude.escalation.named_primary_roles is None
+    assert window_identity(accepted_budget) == block.window
+
+
+def test_edit_only_ui_receives_no_named_generation_grant(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import correction_http_client, generation_http_client
+    from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
+    from tests.unit.test_ui_named_window_755 import entry, fake_paths, serve_module
+
+    resolved, _, _ = owned_edit
+    claude = resolved.settings.claude
+    assert claude is not None
+    escalation = claude.escalation.model_copy(update={"named_primary_roles": None})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"claude": claude.model_copy(update={"escalation": escalation})}
+        ),
+    )
+    profile = entry("798", ("edit",))
+    profile.profile_id = "named-edit"
+    profile.paid.calls_per_run = 1
+    profile.edit_client_config = "configs/edit-client.yaml"
+    profile.generation_client_config = "configs/generation-client.yaml"
+    profile.edit_runtime_profile = "configs/named-edit.yaml"
+    loads = []
+
+    def load_double(config: str, _root: Path) -> ResolvedRuntimeSettings:
+        loads.append(config)
+        return resolved
+
+    endpoint = "http://127.0.0.1:8000"
+    monkeypatch.setattr("image_correction.config.load_runtime_settings", load_double)
+    monkeypatch.setattr(
+        correction_http_client,
+        "load_correction_http_client_settings",
+        lambda *_args: SimpleNamespace(url=endpoint),
+    )
+    monkeypatch.setattr(
+        generation_http_client,
+        "load_generation_http_client_settings",
+        lambda *_args: SimpleNamespace(base_url=endpoint),
+    )
+    module = serve_module()
+    paths_ = fake_paths(resolved.project_paths.root)
+    assert module._named_window_reading(profile, paths_, "798") is None
+    gate = PaidGate(module.make_window_reader(None, paths_), lifetime_seconds=30)
+    with pytest.raises(PaidGateRefusedError, match="paid_window_not_granted"):
+        gate.issue(profile)
+    assert loads == [profile.edit_runtime_profile]
+    assert gate.reserved_runs == 0
 
 
 def test_round_checks_have_one_slot_per_paid_phase() -> None:

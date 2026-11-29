@@ -25,6 +25,7 @@ from image_correction.named_edit_manifest import (
     CaseId,
     Digest,
     EditDocument,
+    create_edit_bytes,
     create_edit_document,
     edit_document,
     edit_path,
@@ -39,6 +40,7 @@ from image_correction.named_edit_verification import (
     admit_edit_source,
     bind_edit_candidate,
 )
+from image_correction.os_file_locks import lock_file
 from image_correction.visual_verifier import (
     VerificationCountSource,
     VerificationPreservationInput,
@@ -131,13 +133,11 @@ def freeze_flux_plan(
     request: VisualVerificationRequest,
     *,
     plan_sha256: str,
-    mandatory_ids: tuple[str, ...],
 ) -> None:
     block = resolved.settings.named_edit_verification
     assert block is not None
-    if request.references or any(
-        row.mandatory and not row.applicable for row in request.requirements
-    ):
+    mandatory = tuple(row for row in request.requirements if row.mandatory)
+    if request.references or not mandatory or any(not row.applicable for row in mandatory):
         # The paired diagnostic runner has authority to send only the approved source and
         # candidate. A plan that needs another image or cannot judge a required row is deferred.
         return
@@ -152,7 +152,7 @@ def freeze_flux_plan(
             "planner_provider_id": request.planner_provider_id,
             "planner_model_id": request.planner_model_id,
             "requirements": request.requirements,
-            "mandatory_ids": mandatory_ids,
+            "mandatory_ids": tuple(row.requirement_id for row in mandatory),
             "preservation_goals": request.preservation_goals,
             "count_source_references": request.count_source_references,
         }
@@ -295,8 +295,11 @@ def bind_codex_intake(
     return None if row is None else bind_codex_row(resolved, row, intake_sha256=pin.sha256)
 
 
-async def verify_codex_edit(
-    resolved: ResolvedRuntimeSettings, pin: ArtifactPin, case_id: str
+async def _verify_codex_edit(
+    resolved: ResolvedRuntimeSettings,
+    pin: ArtifactPin,
+    case_id: str,
+    inputs: CodexVerificationInput | None,
 ) -> dict[str, object]:
     from image_correction.visual_composition import visual_verifier_settings_from_runtime
 
@@ -312,7 +315,6 @@ async def verify_codex_edit(
         "intake_sha256": pin.sha256,
         "preservation": "not_measured",
     }
-    inputs = bind_codex_intake(resolved, pin, case_id)
     if inputs is None:
         return base | {"status": "deferred", "reason": "intake_row_missing"}
     binding = inputs.binding
@@ -366,6 +368,17 @@ async def verify_codex_edit(
     }
 
 
+def _codex_intake_refusal(case_id: str) -> dict[str, object]:
+    return {
+        "schema": "codex-edit-diagnostic-v1",
+        "label": DIAGNOSTIC_LABEL,
+        "attests": False,
+        "case_id": case_id,
+        "status": "unverified",
+        "reason": "codex_edit_intake_refused",
+    }
+
+
 async def run_codex_diagnostic(
     resolved: ResolvedRuntimeSettings, pin: ArtifactPin, case_id: str
 ) -> dict[str, object]:
@@ -381,19 +394,30 @@ async def run_codex_diagnostic(
         {"runs"},
         exists=False,
     )
+    if path.exists():
+        raise FileExistsError(path)
+    try:
+        inputs = bind_codex_intake(resolved, pin, case_id)
+    except (OSError, RuntimeError, ValueError):
+        return _codex_intake_refusal(case_id)
+    if inputs is None:
+        return await _verify_codex_edit(resolved, pin, case_id, inputs)
+
+    claim = edit_path(
+        resolved.project_paths,
+        f"{block.diagnostic_directory}/{case_id}.lock",
+        {"runs"},
+        exists=False,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as handle:
+    # Keep the lock name stable across attempts. Closing the handle releases the OS lock.
+    with claim.open("ab") as handle:
+        if not lock_file(handle.fileno()) or path.exists():
+            raise FileExistsError(path)
         try:
-            output = await verify_codex_edit(resolved, pin, case_id)
+            output = await _verify_codex_edit(resolved, pin, case_id, inputs)
         except (OSError, RuntimeError, ValueError):
-            output = {
-                "schema": "codex-edit-diagnostic-v1",
-                "label": DIAGNOSTIC_LABEL,
-                "attests": False,
-                "case_id": case_id,
-                "status": "unverified",
-                "reason": "codex_edit_intake_refused",
-            }
-        json.dump(output, handle, sort_keys=True, indent=2, allow_nan=False)
-        handle.write("\n")
+            output = _codex_intake_refusal(case_id)
+        encoded = json.dumps(output, sort_keys=True, indent=2, allow_nan=False) + "\n"
+        create_edit_bytes(path, encoded.encode("utf-8"))
     return output

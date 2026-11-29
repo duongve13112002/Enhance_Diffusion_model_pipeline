@@ -42,6 +42,8 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
     verification = settings.verification
     planner = settings.requirement_planner
     correction = settings.correction
+    if claude is not None and claude.escalation.named_primary_roles is not None:
+        raise ValueError("named edit profile cannot grant generation primary roles")
     if (
         block is None
         or settings.policy.allow_cloud is not True
