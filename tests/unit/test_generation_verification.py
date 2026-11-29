@@ -57,6 +57,11 @@ from tests.unit.generation_acceptance_doubles import (
 
 PROMPT, LEDGER = tags_ledger()
 IDS = tuple(item.id for item in LEDGER.requirements)
+SPOON_ENTITY = next(
+    item
+    for item in LEDGER.requirements
+    if item.kind is RequirementKind.ENTITY and item.text == "spoon"
+)
 
 
 def _request(
@@ -147,7 +152,9 @@ def test_request_has_no_preservation_goals_or_structure() -> None:
     request = _request()
     assert request.preservation_goals == () and request.requires_global_structure is False
     context = request.validation_context()
-    assert tuple(item.requirement_id for item in context.requirements) == IDS
+    assert tuple(item.requirement_id for item in context.requirements) == tuple(
+        item_id for item_id in IDS if item_id != SPOON_ENTITY.id
+    )
 
 
 # --- call builder ------------------------------------------------------------------------
@@ -218,7 +225,9 @@ def test_schema_uses_the_negative_answer_set_for_negative_requirements() -> None
     plain = props["r0"]["properties"]["answer"]["enum"]
     assert "yes - forbidden item absent" in negative and "yes - clearly shown" not in negative
     assert "yes - clearly shown" in plain and "yes - forbidden item absent" not in plain
-    assert props["r2"]["properties"]["requirement"]["const"] == "spoon"
+    assert props["r2"]["properties"]["requirement"]["const"] == (
+        f"spoon [Excluded entity: {SPOON_ENTITY.id} (spoon)]"
+    )
     assert set(props) == {"r0", "r1", "r2", "r3", "other"}
 
 

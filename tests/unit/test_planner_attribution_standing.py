@@ -438,7 +438,7 @@ async def test_diagnostics_decide_when_the_escalation_authored_the_returned_ledg
     """
 
     controller, _, _ = repair_controller(tmp_path, message(CATCH_ALL), repair_attempts=0)
-    result, _ = await plan(controller)
+    result, _ = await plan(controller, ["{", "{"])
     last = result.ledger.planner_attempts[-1]
     assert last.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
     assert last.detail is not None and last.detail.blocking_issue_count > 0

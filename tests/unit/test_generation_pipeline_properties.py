@@ -261,7 +261,7 @@ def _valid_record() -> dict[str, Any]:
         "identity_matches": 0,
     }
     return {
-        "schema": "generation_verdict_record_v1",
+        "schema": "generation_verdict_record_v2",
         "job_id": JOB,
         "request_sha256": "c" * 64,
         "config_sha256": "d" * 64,

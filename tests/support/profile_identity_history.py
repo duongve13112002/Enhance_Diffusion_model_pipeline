@@ -183,6 +183,16 @@ def pre_760_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+def pre_787_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse the single same-intent declaration added by 5acd5e16."""
+    return _replace_overlay_bytes(
+        data,
+        b"    same_intent: {enabled: false, max_calls_per_job: 1, timeout_seconds: 30.0, "
+        b"max_output_tokens: 256}\n",
+        b"",
+    )
+
+
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(
         data,

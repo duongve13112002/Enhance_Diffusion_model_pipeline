@@ -21,6 +21,7 @@ from hypothesis import strategies as st
 from PIL import Image
 
 from tests.unit.test_planner_attempt_detail import PROMPT, run_service
+from tests.unit.test_requirement_planner import valid_payload
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts" / "r3_a0"
 _MAP = Path(__file__).resolve().parents[2] / "evaluation-data" / "r3-a0" / "kb-keyword-map-v1.json"
@@ -414,11 +415,10 @@ def test_planner_only_prints_the_attempt_detail_and_reads_it_against_the_prompt(
 
     import asyncio
 
-    from tests.unit.test_requirement_planner import valid_payload
-
-    ledger = asyncio.run(
-        run_service([valid_payload(bad_source=True), valid_payload(bad_source=True)])
-    ).ledger
+    reply = json.loads(valid_payload(bad_source=True))
+    reply["requirements"] = reply["requirements"][:1]
+    content = json.dumps(reply)
+    ledger = asyncio.run(run_service([content, content])).ledger
     described = planner.describe(ledger)
     evidence = described["evidence"]
     first = evidence["attempts"][0]

@@ -47,7 +47,6 @@ from image_correction.paths import ProjectPaths
 from image_correction.planner_wire_schema import (
     EXCERPT_CHARACTER_PATTERN,
     PLANNER_WIRE_SCHEMA_REVISION,
-    PLANNER_WIRE_SCHEMA_REVISION_V13,
     project_requirement_planner_wire_schema,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
@@ -146,21 +145,21 @@ def block(**overrides: Any) -> dict[str, Any]:
 # ---- prompt and wire ---------------------------------------------------------------------------
 
 
-def test_mode_off_renders_the_shipped_v22_protocol_byte_for_byte() -> None:
+def test_mode_off_matches_the_default_v30_render_byte_for_byte() -> None:
     default, off = render(), render(language_fields=False)
     assert default == off
-    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V28"
+    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V30"
     payload = json.loads(off.user_text)
     assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION
     assert "polarity" not in json.dumps(off.response_schema)
     assert "negation_quote" not in off.system_text
 
 
-def test_mode_required_renders_v23_and_wire_v10() -> None:
+def test_mode_required_renders_v30_and_wire_v14() -> None:
     rendered = render(language_fields=True)
-    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V28"
+    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V30"
     payload = json.loads(rendered.user_text)
-    assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION_V13
+    assert payload["output_schema_revision"] == "requirement-planner-wire-v14"
     assert payload["output_schema_sha256"] != json.loads(render().user_text)["output_schema_sha256"]
     assert "negation_quote" in rendered.system_text
     schema = rendered.response_schema
@@ -219,14 +218,12 @@ def merged(**kwargs: Any) -> Any:
     )
 
 
-def test_merged_template_is_v01_under_off_and_v02_under_required() -> None:
+def test_merged_template_is_v15_under_off_and_v16_under_required() -> None:
     off, on = render_merged_request(merged()), render_merged_request(merged(language_fields=True))
-    # Decision-638 re-pin: eba0ce82 (decisions 628-633) moved v03/v06 to v09/v10 and both modes
-    # to planner wire v13; ae6a52c2 (decision 628) moved them to v11/v12. The mode split stays.
-    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v11"
-    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v12"
-    assert "requirement-planner-wire-v13" in off.system_text
-    assert "requirement-planner-wire-v13" in on.system_text
+    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v15"
+    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v16"
+    assert "requirement-planner-wire-v14" in off.system_text
+    assert "requirement-planner-wire-v14" in on.system_text
     assert "relation_anchor" in on.system_text and "relation_anchor" not in off.system_text
     assert "count_noun_quote" in on.system_text and "count_noun_quote" not in off.system_text
     assert "negation_quote" in on.system_text and "negation_quote" not in off.system_text

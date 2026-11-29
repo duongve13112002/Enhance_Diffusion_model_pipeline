@@ -64,7 +64,7 @@ from tests.config_factories import (
     generator_prompt_budget_payload,
 )
 from tests.support.tracked_configs import tracked_configs
-from tests.support.tracked_profiles import is_partial_overlay
+from tests.support.tracked_profiles import C11_SECOND_WINDOW_OVERLAY, is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
@@ -868,16 +868,19 @@ def test_no_committed_profile_or_example_still_declares_the_root_block() -> None
                 # the pipeline on or off, so it may not carry the key.
                 assert "enabled" not in loaded["generation_pipeline"], path
                 continue
+            if path.relative_to(ROOT).as_posix() == f"configs/overlays/{C11_SECOND_WINDOW_OVERLAY}":
+                assert "enabled" not in loaded["generation_pipeline"], path
             if is_partial_overlay(path.relative_to(ROOT).as_posix()):
                 continue  # the Vast overlays: fragments merged over a full profile
             assert loaded["generation_pipeline"]["enabled"] is False, path
 
 
-def test_only_the_vast_overlays_are_exempt_from_the_root_block_sweep() -> None:
+def test_partial_overlays_are_exempt_from_the_full_pipeline_flag_check() -> None:
     gemini = "configs/overlays/gemini-generator.example.yaml"
     assert not is_partial_overlay(gemini)
     assert is_partial_overlay("configs/overlays/vast-generation.yaml")
     assert is_partial_overlay("D:\\repo\\configs\\overlays\\vast-edit.yaml")
+    assert is_partial_overlay(f"configs/overlays/{C11_SECOND_WINDOW_OVERLAY}")
     for other in (
         "configs/overlays/route-a-generation.example.yaml",
         "configs/overlays/vast-notes.txt",

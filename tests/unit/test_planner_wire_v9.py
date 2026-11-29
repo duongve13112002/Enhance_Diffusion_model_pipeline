@@ -617,7 +617,9 @@ def test_dropping_a_required_field_leaves_the_wire_and_dropping_an_optional_one_
     mutated = copy.deepcopy(reply)
     del mutated["requirements"][index][name]
     required = _ITEM_REQUIRED | (
-        {"requested_edit", "depends_on"} if item["kind"] in _DEPENDENT_KIND_VALUES else set()
+        {"requested_edit", "depends_on", "negative_target"}
+        if item["kind"] in _DEPENDENT_KIND_VALUES
+        else set()
     )
     assert wire_valid(mutated, schema) is (name not in required), name
 
