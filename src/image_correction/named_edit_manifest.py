@@ -21,7 +21,7 @@ from image_correction.edit_source_approval import (
     parse_source_approval,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.safe_artifact_io import publish_no_clobber
+from image_correction.safe_artifact_io import publish_no_clobber, read_at_most
 
 if TYPE_CHECKING:
     from image_correction.config import RuntimeSettings
@@ -170,7 +170,7 @@ def read_edit_artifact(
 ) -> bytes:
     path = edit_path(paths, relative, directories)
     with path.open("rb") as handle:
-        data = handle.read(maximum + 1)
+        data = read_at_most(handle, maximum + 1)
     if len(data) > maximum:
         raise ValueError("named edit artifact exceeds its byte limit")
     return data

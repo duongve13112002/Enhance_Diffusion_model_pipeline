@@ -417,6 +417,7 @@ def pipeline_verifier(raising: Exception) -> PipelineVisualVerifier:
             raise raising
 
     verifier = PipelineVisualVerifier.__new__(PipelineVisualVerifier)
+    verifier._named_edit_runtime = None
     verifier._provider_attests = True
     verifier._escalation = None
     verifier._escalation_job_id = None
@@ -523,6 +524,7 @@ def test_the_composition_has_no_evaluation_fallback_for_a_window_that_does_not_g
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             claude=configured,
+            named_edit_verification=None,
             verification=SimpleNamespace(
                 provider_id="claude",
                 independence_scope="model",
@@ -584,8 +586,10 @@ BASE_LEDGER_STACK: Final = {
     # is the old exclusion set plus ``role_ceiling_raise``). Row preservation: the table-row
     # tests below and ``test_claude_window_ceiling_raise.py``.
     # Decisions 755/760 add named-window reads. Decision 787 adds a read-only capacity preview.
+    # Decision 798 binds named edit receipts to reserved slots and counts resumed attempts.
+    # The ordinary receipt and table-row assertions below still cover the pre-existing ledger.
     "src/image_correction/claude_call_ledger.py": (
-        "f4338fa7dc3d3ea3418d7710b547f664cc0b8ca7f9e2c8fdd6c4a14f5c493086"
+        "e6cf67b42c42a9cec8f5ccf036e220ad43a593e280d39b054118bd84f66cd5fc"
     ),
     "src/image_correction/arm_window_store.py": (
         "c6057a03efe06733131ab9dc22e5ce56276aea8223845b3740c84181c682de65"

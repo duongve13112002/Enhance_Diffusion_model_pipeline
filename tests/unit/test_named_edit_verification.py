@@ -44,6 +44,7 @@ from image_correction.named_edit_manifest import (
     create_edit_document,
     edit_document,
     load_edit_manifest,
+    read_edit_artifact,
     sha256,
     validate_edit_capacity,
     window_identity,
@@ -57,6 +58,7 @@ from image_correction.named_edit_verification import (
     bind_edit_source,
     named_edit_call_id,
 )
+from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
 from image_correction.visual_verifier import VisualVerifierError
 from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory, paths, request
@@ -86,6 +88,17 @@ def write(root: Path, relative: str, data: bytes) -> ArtifactPin:
     return ArtifactPin(path=relative, sha256=sha256(data))
 
 
+def test_named_edit_artifact_read_does_not_allocate_the_configured_limit(tmp_path: Path) -> None:
+    data = png("blue")
+    write(tmp_path, SOURCE_PATH, data)
+    paths = ProjectPaths(tmp_path)
+
+    assert read_edit_artifact(paths, SOURCE_PATH, {"data"}, 2**100) == data
+    assert read_edit_artifact(paths, SOURCE_PATH, {"data"}, len(data)) == data
+    with pytest.raises(ValueError, match="named edit artifact exceeds its byte limit"):
+        read_edit_artifact(paths, SOURCE_PATH, {"data"}, len(data) - 1)
+
+
 def register(
     root: Path,
     block: NamedEditSettings,
@@ -102,8 +115,6 @@ def register(
             "jobs": jobs,
         }
     )
-    from image_correction.paths import ProjectPaths
-
     digest = create_edit_document(ProjectPaths(root), path, {"configs"}, manifest)
     return block.model_copy(update={"manifest": ArtifactPin(path=path, sha256=digest)})
 

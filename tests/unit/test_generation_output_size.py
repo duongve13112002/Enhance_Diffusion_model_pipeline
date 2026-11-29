@@ -49,9 +49,10 @@ from image_correction.generation_output_size import (
     select_first_reference,
 )
 from image_correction.generation_registry import batch_measurement_binding
+from image_correction.vast_flow_profile import merge_overlay
 from tests.support.generation_output_size import BLOCK, CAP, TOLERANCE, block, local
 from tests.support.tracked_configs import tracked_configs
-from tests.support.tracked_profiles import is_partial_overlay
+from tests.support.tracked_profiles import C11_THIRD_WINDOW_OVERLAY, is_partial_overlay
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
 from tests.unit.test_gemini_generator import gemini_settings
 
@@ -603,11 +604,18 @@ OVERLAYS = {
     "configs/overlays/model-memory-pass.example.yaml",
 } | {name for name in _profiles_with_a_pipeline() if is_partial_overlay(name)}
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in OVERLAYS)
+LAPTOP_3_OVERLAY = f"configs/overlays/{C11_THIRD_WINDOW_OVERLAY}"
 
 
-@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("profile", (*PROFILES, LAPTOP_3_OVERLAY))
 def test_every_committed_profile_states_the_same_off_clamp_output_size(profile: str) -> None:
-    section = _profiles_with_a_pipeline()[profile]["generation_pipeline"]["output_size"]
+    raw = _profiles_with_a_pipeline()[profile]
+    if profile == LAPTOP_3_OVERLAY:
+        assert "output_size" not in raw["generation_pipeline"]
+        base = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+        merge_overlay(base, raw)
+        raw = base
+    section = raw["generation_pipeline"]["output_size"]
     assert GenerationOutputSizeSettings.model_validate(section).model_dump() == BLOCK
 
 

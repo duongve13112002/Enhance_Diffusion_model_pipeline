@@ -5,9 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-import shutil
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1107,21 +1106,12 @@ def test_request_asset_reload_tolerates_repeated_candidate_evidence(project_tmp:
     assert assets.source_bytes == source
 
 
-@pytest.fixture
-def configured_run_dir(project_tmp: Path) -> Iterator[str]:
-    """Store paths must sit under the configured ``runs`` root; remove them afterwards."""
-
-    relative = f"runs/test-config-{project_tmp.name}"
-    yield relative
-    shutil.rmtree(Path(__file__).resolve().parents[2] / relative, ignore_errors=True)
-
-
 def test_configuration_factories_consume_non_default_operational_values(
-    configured_run_dir: str,
+    tmp_path: Path,
 ) -> None:
     root = Path(__file__).resolve().parents[2]
     payload = load_runtime_settings("configs/dev.yaml", root).settings.model_dump(mode="python")
-    relative = configured_run_dir
+    relative = "runs/test-config"
     payload["correction"]["store"]["database_path"] = f"./{relative}/configured.sqlite3"
     payload["correction"]["store"]["artifact_root"] = f"./{relative}/configured-artifacts"
     payload["correction"]["store"]["busy_timeout_ms"] = 777
@@ -1141,7 +1131,7 @@ def test_configuration_factories_consume_non_default_operational_values(
     # Decision 282c: a non-default fallback list extends the bound route chain.
     payload["correction"]["candidate_policy"]["fallback_service_ids"] = ("sdxl-images-edit",)
     payload["execution"]["max_edit_rounds"] = 1
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), tmp_path)
 
     job_store = correction_store_from_runtime(resolved)
     runtime = correction_settings_from_runtime(resolved)
@@ -1163,7 +1153,7 @@ def test_configuration_factories_consume_non_default_operational_values(
     }
     routes = candidate_routes_from_runtime(resolved, callbacks)
 
-    assert job_store.database_path.name == "configured.sqlite3"
+    assert job_store.database_path == tmp_path / relative / "configured.sqlite3"
     assert runtime.max_queue_jobs == 3
     assert candidate.max_queue_jobs == 3
     assert candidate.support_timeout_seconds == 320.0

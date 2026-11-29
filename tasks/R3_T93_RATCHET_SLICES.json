@@ -109,7 +109,15 @@
     ["safety-bound","parser, archive or import bound that guards against hostile or corrupt input"],
     ["test-only","Labelled synthetic probe/scenario/fixture identities or response alternatives used by an offline experiment; no result is live evidence."],
     ["protocol-bound","The repair evidence records at most one index per entry of the bounded first planner reply (decision 795)."],
-    ["protocol-bound","Typed planner, observation, and rewrite parser fields and evidence labels; no matching against user language."]
+    ["protocol-bound","Typed planner, observation, and rewrite parser fields and evidence labels; no matching against user language."],
+    ["safety-bound","The registered edit document reuses the source approval parser's 1000-entry intake limit."],
+    ["protocol-bound","Closed arm discriminators in the registered edit artifact schema."],
+    ["protocol-bound","Strict Pydantic object options for named edit documents."],
+    ["protocol-bound","Schema alias for the versioned named edit manifest."],
+    ["protocol-bound","Closed phase discriminators for the registered edit call receipt."],
+    ["protocol-bound","Schema alias for the versioned frozen edit plan."],
+    ["protocol-bound","Schema alias for the versioned diagnostic edit receipt."],
+    ["protocol-bound","Schema alias for the versioned diagnostic intake index."]
   ],
   "slices": [
     {"id": "cifix-protocol-tables", "cluster": "C25", "rows": [
@@ -5361,6 +5369,20 @@
       ["tools/agent-workflow/tests/test_write_guard_nested.py::E2E_VERBS",1,343,4,"ea83dc4d98953d1da6447e6b6789d8fb7b47c764ac98a07da2e5dea688928e35","unregistered",null],
       ["tools/agent-workflow/tests/test_write_guard_nested.py::SEGMENTS",1,287,5,"169f580b68e9ee1b3f8798b26e6519df967f373f417b74d1431303785d718f4c","unregistered",null],
       ["tools/agent-workflow/tests/test_write_guard_nested.py::SEGMENTS_E2E",1,320,8,"e3e70c363b30afa46676d96612c5a0074d4a3d490549958899cd99c9b4325bae","unregistered",null]
+    ]},
+    {"id": "798-named-edit-C13", "cluster": "C13", "rows": [
+      ["image_correction/named_edit_manifest.py::NamedEditSettings::approvals::max_length=MAX_ENTRIES",1,70,null,"c6ae2a37550f12b7b3dc05078bc3c3dea1d13bde7b48b79b330333b434bf3091","unchanged",110],
+      ["image_correction/named_edit_manifest.py::NamedEditManifest::jobs::max_length=MAX_ENTRIES",1,100,null,"04fd23f49bcca046bf5486d4a6afed4fe5d80dd56b96b9c07c3412c358a9ee06","unchanged",110],
+      ["image_correction/codex_edit_verification.py::CodexIntakeIndex::rows::max_length=MAX_ENTRIES",1,110,null,"20fee3bd6ab75e25d08e57205b205f2f1f9aa6f8fe402596b5dfb41a31af5d27","unchanged",110]
+    ]},
+    {"id": "798-named-edit-C25", "cluster": "C25", "rows": [
+      ["src/image_correction/named_edit_manifest.py::EditArm",1,31,2,"137e01a2d4873083114fc1b48a280323faf5c40773ecb0cd1c457ef9030eef93","unchanged",111],
+      ["src/image_correction/named_edit_manifest.py::EditDocument.model_config",1,40,1,"67d64f2b812fe4d757771a8044940b5bd32d7ab75a1771685a3c94b5e69ed8d6","unchanged",112],
+      ["src/image_correction/named_edit_manifest.py::NamedEditManifest.schema_id",1,96,1,"266d3863b2bcda7067eda19b57a0466c6b5f4d921c235f3665c1231256bfea7a","unchanged",113],
+      ["src/image_correction/named_edit_verification.py::Phase",1,35,3,"dc0b3c5f318bb199f4204548f74bc30fbcd960fe5be1a25c612714acf6cd3ea8","unchanged",114],
+      ["src/image_correction/codex_edit_verification.py::FrozenEditPlan.schema_id",1,60,1,"140cda5bad175545b09f2fe6da50e41c00ff2cf859c341e750e46f9800cc2bbf","unchanged",115],
+      ["src/image_correction/codex_edit_verification.py::CodexEditReceipt.schema_id",1,86,1,"3398ac99f3097e862ebb19218e685f5f9038df8d4d2c7c8a395be045c1de9b93","unchanged",116],
+      ["src/image_correction/codex_edit_verification.py::CodexIntakeIndex.schema_id",1,108,1,"7eb3d319341812abd778289c6d87c6f355a587697f2317fb41abd51cbbee5a90","unchanged",117]
     ]}
   ]
 }

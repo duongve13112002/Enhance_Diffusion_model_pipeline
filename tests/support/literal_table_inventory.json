@@ -798,6 +798,38 @@
       "owner": "",
       "reason": "FOREIGN_CREDENTIAL_FAMILIES names the route_a_credential_shape families a rented host refuses in an env value or key file (decision 217: only the Hugging Face token may exist there); a credential-refusal invariant, not a provider choice.",
       "source_sha256": "21e1a24ec6dfa3629c03361a6288de592f140f2e139c723892fcb90b3073e6cd"
+    },
+    {
+      "key": "image_correction/claude_call_ledger.py::ClaudeCallLedger._valid_named_edit_receipt::name-set::flux",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Closed arm discriminators in the named edit receipt format; the receipt is checked against the reservation already authorized by the manifest.",
+      "source_sha256": "e6cf67b42c42a9cec8f5ccf036e220ad43a593e280d39b054118bd84f66cd5fc"
+    },
+    {
+      "key": "image_correction/named_edit_manifest.py::<module>::name-set::flux",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "EditArm is the on-disk manifest discriminator for registered Flux and Codex artifacts. The profile and manifest supply the active arms.",
+      "source_sha256": "f042a457db1782d79d291ee3d19228eaf98232c5fe6c0241e1c71ae9ec219abb"
+    },
+    {
+      "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude",
+      "class": "safety-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The registered Flux arm uses its named Claude planner slots. Profile admission refuses any chain that could bypass the manifest's planner and reader accounting.",
+      "source_sha256": "5f481bd1950d56ba211641e0f985af1d176467ade9664a4ce258c6b2feed477f"
+    },
+    {
+      "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude#2",
+      "class": "safety-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The diagnostic-only arm admits local planning or the same Claude-only chain; a fallback chain could dispatch work outside its registered authority.",
+      "source_sha256": "5f481bd1950d56ba211641e0f985af1d176467ade9664a4ce258c6b2feed477f"
     }
   ]
 }

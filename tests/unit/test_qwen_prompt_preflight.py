@@ -747,6 +747,7 @@ def test_production_composition_wires_qwen_review_guard(
         settings=SimpleNamespace(
             correction=correction,
             editor=editor,
+            named_edit_verification=None,
             generation_pipeline=None,
             count_verification=None,
             merged_vlm=None,

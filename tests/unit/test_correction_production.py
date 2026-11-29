@@ -338,6 +338,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     executors: list[dict[str, object]] = []
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            named_edit_verification=None,
             generation_pipeline=None,
             requirement_planner=None,
             count_verification=None,
@@ -394,6 +395,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
             # Decision 287a: no placement re-plan without ``placement_fallback: replan``.
             assert kwargs.pop("automatic_placement_replanner") is None
             assert kwargs == {
+                "named_edit_runtime": None,
                 "store": store,
                 "requirement_runtime": requirement_runtime,
                 "candidates": candidates,
@@ -1017,6 +1019,7 @@ def _pre_review_budget_check(
 
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            named_edit_verification=None,
             generation_pipeline=None,
             requirement_planner=None,
             count_verification=None,

@@ -865,12 +865,14 @@ def test_check_source_approval_is_not_for_a_generation_plan(tmp_path: Path) -> N
 
 
 def _preflight_arguments(plan: Path, approval: Path | None, root: Path) -> Any:
+    profile = "configs/runtime.yaml"
+    (root / profile).write_bytes((_REPOSITORY / "configs/dev.yaml").read_bytes())
     return drv.build_parser().parse_args(
         [
             "--project-root",
             str(root),
             "--config",
-            "configs/r3-vast-edit-plan.json",
+            profile,
             "--plan",
             str(plan),
             "--gpu-probe-timeout-seconds",

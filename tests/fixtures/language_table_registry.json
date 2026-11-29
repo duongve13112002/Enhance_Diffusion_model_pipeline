@@ -1,6 +1,13 @@
 {
  "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted.",
  "tables": [
+  {"file": "src/image_correction/named_edit_manifest.py", "name": "EditArm", "class": "protocol-bound", "entries": 2, "reason": "Closed arm discriminators in the registered edit artifact schema."},
+  {"file": "src/image_correction/named_edit_manifest.py", "name": "EditDocument.model_config", "class": "protocol-bound", "entries": 1, "reason": "Strict Pydantic object options for named edit documents."},
+  {"file": "src/image_correction/named_edit_manifest.py", "name": "NamedEditManifest.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned named edit manifest."},
+  {"file": "src/image_correction/named_edit_verification.py", "name": "Phase", "class": "protocol-bound", "entries": 3, "reason": "Closed phase discriminators for the registered edit call receipt."},
+  {"file": "src/image_correction/codex_edit_verification.py", "name": "FrozenEditPlan.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned frozen edit plan."},
+  {"file": "src/image_correction/codex_edit_verification.py", "name": "CodexEditReceipt.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned diagnostic edit receipt."},
+  {"file": "src/image_correction/codex_edit_verification.py", "name": "CodexIntakeIndex.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned diagnostic intake index."},
   {"file": "src/image_correction/prompt_enhancement.py", "name": "SameIntentOutput.model_config", "class": "protocol-bound", "entries": 1, "reason": "Decision 787 strict same-intent reply schema option keys."},
   {"file": "src/image_correction/requirement_ledger.py", "name": "NegativeTargetTag", "class": "protocol-bound", "entries": 3, "reason": "Decision 789 closed set of planner wire target tags."},
   {"file": "src/image_correction/requirement_ledger.py", "name": "NEGATIVE_TARGET_ERRORS", "class": "protocol-bound", "entries": 1, "reason": "Decision 789 closed planner error codes and diagnostic labels."},
