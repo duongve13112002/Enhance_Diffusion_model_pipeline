@@ -147,7 +147,11 @@ def test_stop_role_requires_both_probe_identity_and_role(agy_world, monkeypatch)
     stop = w.cfg["runtime"]["probe"]["stop_role"]
     with pytest.raises(ValueError, match="A5"):
         agy.resolve_worker(w.cfg, stop, w.root, w.cwd, "stop", w.config, {})
+    with pytest.raises(ValueError, match="A5"):
+        agy.validate_binding(w.ax, hook_stop_probe=True)
     monkeypatch.setattr(agy, "PROBE_RUN", "A5")
+    with pytest.raises(ValueError, match="A5"):
+        agy.resolve_worker(w.cfg, w.ax["role"], w.root, w.cwd, "ordinary", w.config, {})
     ax = agy.resolve_worker(w.cfg, stop, w.root, w.cwd, "stop", w.config, {})
     assert ax["settings"]["timeout_minutes"] == 4
     assert ax["settings"]["print_timeout_minutes"] == 5

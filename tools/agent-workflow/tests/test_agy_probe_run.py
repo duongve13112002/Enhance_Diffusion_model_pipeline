@@ -2119,11 +2119,12 @@ def test_observed_no_child_pass_with_a_prior_tool_error(pw):
     _name, verdict, detail = judged(pw, early_end=["1 tool-error step(s)"])
     assert verdict is None and "tool-error" in detail
     # the intentional-stop contract: the interrupted ACTIVE start alone is not a competing signal
+    interrupted = "tool step 2 never finished"
     verdict = {
         "denies": [],
         "errors": [],
         "extra_protected": 0,
-        "reasons": ["tool step 2 never finished"],
+        "reasons": [interrupted],
     }
     assert pr.early_end_signals(verdict, "") == []
     errored = {**verdict, "errors": [("run_command", "x")], "extra_protected": 2}
@@ -2132,6 +2133,24 @@ def test_observed_no_child_pass_with_a_prior_tool_error(pw):
         "2 denial(s) with no guard receipt",
         "partial output reported",
     ]
+    assert pr.early_end_signals({**verdict, "missing_guards": 1}, "") == [
+        "1 step(s) with no guard receipt"
+    ]
+    retry = ("ordinary", "foreground_wait", "run_command")
+    assert pr.early_end_signals({**verdict, "denies": [retry]}, "") == []
+    competing = ("protected", "fail_open", "run_command")
+    assert pr.early_end_signals({**verdict, "denies": [retry, competing]}, "") == [
+        "1 structured denial(s)"
+    ]
+    assert pr.early_end_signals(
+        {**verdict, "reasons": [interrupted, "2 denied calls exceed max_denied_calls 1"]},
+        "",
+    ) == ["denial cap exceeded"]
+    assert pr.early_end_signals(
+        {**verdict, "reasons": [interrupted, "step 3 executed a denied tool (fail open)"]},
+        "",
+    ) == ["tool binding failed"]
+    assert pr.early_end_signals(verdict, "Background task started") == ["background task reported"]
 
 
 def test_no_child_alive_movement_after_the_turn_fails_whatever_else_is_missing(pw):
