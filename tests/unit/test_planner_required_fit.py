@@ -1,4 +1,4 @@
-"""Current V30 schema, byte bounds and optional offline tokenizer evidence."""
+"""Current planner instruction pins, wire-v14 and offline tokenizer evidence."""
 
 import hashlib
 import json
@@ -34,8 +34,8 @@ GOLDENS = {
         "6e2953fa90dd34b46ef3e932e37576ef1c7b06a5d6a4526c2fc880a07c4a9b2f",
     ),
     True: (
-        4539,
-        "8876998b427cfe49fe0ad8e84445ebfdc831898a50caf3b86d94f18ea5b14663",
+        4585,
+        "17099813839064dd0e29dc2cb1d428b34933b659fdbb37320de8e645d07ec1e9",
         "069fd2f9165fd2a4e5276d3eee8884dedc18e2f0d01aebf3c298204bc599a108",
     ),
 }
@@ -93,7 +93,7 @@ def _render(prompt, *, required, include_image=False, full_language_fields=False
 
 
 @pytest.mark.parametrize("required", [False, True])
-def test_v30_prompt_and_v14_schema_goldens(required, record_property):
+def test_planner_prompt_and_v14_schema_goldens(required, record_property):
     rendered = _render(PROBES[0], required=required)
     size, prompt_hash, wire_hash = GOLDENS[required]
     schema_bytes = json.dumps(
@@ -108,9 +108,18 @@ def test_v30_prompt_and_v14_schema_goldens(required, record_property):
     )
     record_property("golden", actual)
     record_property("versioned_wire_sha256", versioned_hash)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V30"
+    assert rendered.prompt_revision == (
+        "REQUIREMENT_LEDGER_V31" if required else "REQUIREMENT_LEDGER_V30"
+    )
     assert request["output_schema_revision"] == "requirement-planner-wire-v14"
     assert request["output_schema_sha256"] == versioned_hash
+    assert (
+        rendered.sha256
+        == {
+            False: "f872b4c192d3153aa77772edff501eb4032273d2da45dcf4e0e4384e69e26551",
+            True: "e30db272711f5ef21b2f6907708656844b6d8526901fd6d145854111f17dab71",
+        }[required]
+    )
     assert actual == (size, prompt_hash, wire_hash)
     assert (
         versioned_hash

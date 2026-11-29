@@ -9306,6 +9306,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     query length (at most the knowledge contract cap). The surface gate validates wire
     shape only. Polarity, image references, quantities and identity are model fields;
     numeric names, compatibility characters and mixed scripts receive no semantic veto.
+    With ``entity_span_rows``, a trusted reader can also judge the original ENTITY span in its
+    existing batch. The setting is inert when retrieval is off.
     """
 
     mode: Literal["off", "auto"]
@@ -9316,6 +9318,7 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     enhanced_keyword_budget_calls: StrictInt = Field(ge=0)
     pre_check: Literal["off", "reference_audit_text"]
     max_keyword_characters: StrictInt = Field(ge=1, le=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
+    entity_span_rows: StrictBool
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings

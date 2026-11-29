@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
@@ -18,7 +19,11 @@ from typing import Any, Final, Literal
 from image_correction.concept_mentions import WINDOW_LIMIT_EXCEEDED, normalize_query, word_windows
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationRetrievalSettings
-from image_correction.generation_keyword_gate import generation_subject_is_safe, surface_refusal
+from image_correction.generation_keyword_gate import (
+    generation_subject_is_safe,
+    generation_subject_refusal,
+    surface_refusal,
+)
 from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
@@ -79,10 +84,28 @@ _JUDGE_SYSTEM: Final = (
 JUDGE_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{JUDGE_TEMPLATE_ID}\0{_JUDGE_SYSTEM}".encode()
 ).hexdigest()
+ENTITY_JUDGE_TEMPLATE_ID: Final = "generation_entity_span_judge_v01"
+_ENTITY_JUDGE_SYSTEM: Final = _JUDGE_SYSTEM + (
+    " A segment with parent_id is the exact entity at raw_span (start inclusive, end exclusive) "
+    "in its source. Judge it independently against the whole request. Affirm only the entity "
+    "at that occurrence when the request clearly asks to depict it. The negation flag on this "
+    "row calls for caution even without explicit negation. A request to display its "
+    "name as writing, a reference pointer, or deixis does not authorize the entity."
+)
+ENTITY_JUDGE_TEMPLATE_SHA256: Final = hashlib.sha256(
+    f"{ENTITY_JUDGE_TEMPLATE_ID}\0{_ENTITY_JUDGE_SYSTEM}".encode()
+).hexdigest()
+_ENTITY_ID_PREFIX: Final = "entity:"
 JudgeVerdict = Literal["affirmed", "negated", "not_plain", "unknown"]
 UnknownPolicy = Literal["exclude", "retrieve_unverified"]
 # Protocol-bound: the reply vocabulary of the judge template.
 JUDGE_VERDICTS: Final = ("affirmed", "negated", "not_plain", "unknown")
+_ENTITY_REFUSAL_BY_VERDICT: Final[Mapping[JudgeVerdict | None, str]] = {
+    "negated": "entity_span_negated",
+    "not_plain": "entity_span_not_plain",
+    "unknown": "entity_span_unknown",
+    None: "entity_span_unknown",
+}
 # Protocol-bound status of a segment the judge called not plain: never requested, capped.
 NOT_PLAIN_STATUS: Final[KeywordStatus] = "query_unsupported"
 # Protocol-bound: the marks a roster-subject word may hold besides letters (hyphen, apostrophe,
@@ -115,6 +138,7 @@ class JudgeOutcome:
     calls: int = 0
     model: str | None = None
     reply_sha256: str | None = None
+    entity_rows: tuple[str, ...] = ()
 
 
 def build_untrusted_plan(
@@ -162,7 +186,12 @@ def build_untrusted_plan(
             continue
         subject = _subject(text)
         status: KeywordStatus = "request"
-        if query is None or surface_refusal(query, gate) is not None or subject is None:
+        refusal = (
+            "query_binding_unsupported"
+            if query is None
+            else surface_refusal(query, gate) or generation_subject_refusal(text)
+        )
+        if refusal is not None or query is None:
             status = "query_unsupported"
             query = text
         elif requested >= block.max_keywords:
@@ -183,6 +212,7 @@ def build_untrusted_plan(
                 status=status,
                 subject=subject,
                 source_span=None,
+                refusal_code=refusal,
             )
         )
     keyword_set = GenerationKeywordSet(
@@ -211,7 +241,7 @@ def _payload(
     keywords: tuple[GenerationKeyword, ...],
     exposed: frozenset[str],
     caller_prompt: str | None = None,
-) -> tuple[str, dict[str, str]]:
+) -> tuple[dict[str, Any], dict[str, str]]:
     ids = {f"N{number}": item.keyword_id for number, item in enumerate(keywords, start=1)}
     segments = [
         {
@@ -227,7 +257,7 @@ def _payload(
     if caller_prompt is not None:
         document["caller_prompt_text"] = caller_prompt
     document["segments"] = segments
-    return json.dumps(document, ensure_ascii=False), ids
+    return document, ids
 
 
 def judge_response_schema(wire_ids: list[str]) -> dict[str, Any]:
@@ -257,6 +287,51 @@ def judge_response_schema(wire_ids: list[str]) -> dict[str, Any]:
     }
 
 
+def _bind_entity_rows(
+    document: dict[str, Any],
+    ids: dict[str, str],
+    keywords: tuple[GenerationKeyword, ...],
+    keyword_set: GenerationKeywordSet,
+    owner_run_id: str,
+) -> str | None:
+    """Attach exact raw spans and bind the verdicts to this job's ordered batch."""
+    segments = document["segments"]
+    for segment, item in zip(tuple(segments), keywords, strict=True):
+        if item.entity_span_query is None:
+            continue
+        span = item.source_span
+        raw = document.get(
+            "caller_prompt_text" if item.source == "caller_enhanced" else "request_text"
+        )
+        if (
+            raw is None
+            or span is None
+            or not 0 <= span[0] < span[1] <= len(raw)
+            or unicodedata.normalize("NFC", raw[span[0] : span[1]]) != item.entity_span_query
+            or item.entity_span_query == item.query
+            or not generation_subject_is_safe(item.entity_span_query)
+        ):
+            return None
+        wire = f"N{len(ids) + 1}"
+        ids[wire] = _ENTITY_ID_PREFIX + item.keyword_id
+        segments.append(
+            {
+                "id": wire,
+                "parent_id": segment["id"],
+                "source": segment["source"],
+                "text": item.entity_span_query,
+                "raw_span": span,
+                "negation_exposed": True,
+            }
+        )
+    if len(set(ids.values())) != len(ids):
+        return None
+    binding = [ENTITY_JUDGE_TEMPLATE_SHA256, owner_run_id, keyword_set.ledger_sha256, ids, document]
+    digest = hashlib.sha256(json.dumps(binding, ensure_ascii=False).encode()).hexdigest()
+    document["request_sha256"] = digest
+    return digest
+
+
 def judge_segments(
     keyword_set: GenerationKeywordSet,
     *,
@@ -268,6 +343,7 @@ def judge_segments(
     remaining_seconds: Callable[[], float],
     cancelled: Callable[[], bool],
     caller_prompt: str | None = None,
+    entity_span_rows: bool = False,
 ) -> JudgeOutcome:
     """Ask the VLM once for a verdict per requested segment; any defect is one closed failure.
 
@@ -299,27 +375,42 @@ def judge_segments(
     if remaining <= 0:
         return JudgeOutcome(None, JUDGE_TIMEOUT_EXHAUSTED)
     carried = caller_prompt if any(item.source == "caller_enhanced" for item in requested) else None
-    user_text, ids = _payload(prompt, requested, exposed, carried)
+    document, ids = _payload(prompt, requested, exposed, carried)
+    entity_rows = tuple(
+        item.keyword_id
+        for item in requested
+        if entity_span_rows and item.entity_span_query is not None
+    )
+    system_text = _JUDGE_SYSTEM
+    if entity_rows:
+        bound = _bind_entity_rows(document, ids, requested, keyword_set, owner_run_id)
+        if bound is None:
+            return JudgeOutcome(None, JUDGE_FAILED, entity_rows=entity_rows)
+        digest = bound
+        system_text = _ENTITY_JUDGE_SYSTEM
+    schema = judge_response_schema(list(ids))
+    if entity_rows:
+        schema["properties"]["request_sha256"] = {"type": "string", "enum": [digest]}
     try:
         reply = verifier(
-            system_text=_JUDGE_SYSTEM,
-            user_text=user_text,
+            system_text=system_text,
+            user_text=json.dumps(document, ensure_ascii=False),
             images=(),
             owner_run_id=owner_run_id,
-            response_schema=judge_response_schema(list(ids)),
+            response_schema=schema,
             timeout_seconds=float(min(timeout_seconds, remaining)),
         )
     except ReferenceVerifierError as error:
-        return JudgeOutcome(None, f"vlm_{error.code}"[:64], calls=1)
+        return JudgeOutcome(None, f"vlm_{error.code}"[:64], calls=1, entity_rows=entity_rows)
     except Exception:
-        return JudgeOutcome(None, JUDGE_FAILED, calls=1)
+        return JudgeOutcome(None, JUDGE_FAILED, calls=1, entity_rows=entity_rows)
     if not _bound(reply):
-        return JudgeOutcome(None, JUDGE_REPLY_UNBOUND, calls=1)
+        return JudgeOutcome(None, JUDGE_REPLY_UNBOUND, calls=1, entity_rows=entity_rows)
     assert isinstance(reply, VerifierReply)
     verdicts = _parse(reply.content, digest, ids)
     if verdicts is None:
-        return JudgeOutcome(None, JUDGE_REPLY_INVALID, 1, reply.model, reply.sha256)
-    return JudgeOutcome(verdicts, None, 1, reply.model, reply.sha256)
+        return JudgeOutcome(None, JUDGE_REPLY_INVALID, 1, reply.model, reply.sha256, entity_rows)
+    return JudgeOutcome(verdicts, None, 1, reply.model, reply.sha256, entity_rows)
 
 
 def _bound(reply: object) -> bool:
@@ -367,7 +458,8 @@ def apply_judgement(
 ) -> GenerationKeywordSet:
     """The keyword set the retrieval request is built from (module rule 4).
 
-    ``affirmed`` keeps the segment requested; ``negated`` excludes it (no cap); ``not_plain``
+    ``affirmed`` keeps the segment requested when its entity row, if sent, is also affirmed.
+    ``negated`` excludes it (no cap); ``not_plain``
     keeps it as ``query_unsupported`` (never requested, the job is capped); ``unknown`` and a
     failed call follow ``unknown_policy``: ``exclude`` drops the segment with the reason
     ``negation_scope_unproven`` (capped), ``retrieve_unverified`` keeps it and caps the job. A
@@ -379,7 +471,41 @@ def apply_judgement(
         raise ValueError("unknown_policy must be exclude or retrieve_unverified")
     keywords: list[GenerationKeyword] = []
     excluded = list(keyword_set.excluded)
+    judge_refusals = list(keyword_set.judge_refusals)
     unproven = False
+    verdicts = outcome.verdicts or {}
+    entity_rows = set(outcome.entity_rows)
+    entity_refusals = {
+        keyword_id: _ENTITY_REFUSAL_BY_VERDICT.get(verdicts.get(_ENTITY_ID_PREFIX + keyword_id))
+        for keyword_id in entity_rows
+    }
+    affirmed = {
+        item.keyword_id
+        for item in keyword_set.requested
+        if verdicts.get(item.keyword_id) == "affirmed"
+        and entity_refusals.get(item.keyword_id) is None
+    }
+    occupied_spans = {
+        (item.source, item.source_span)
+        for item in keyword_set.requested
+        if item.keyword_id in affirmed
+    }
+    occupied_texts = {
+        unicodedata.normalize("NFC", item.query)
+        for item in keyword_set.requested
+        if item.keyword_id in affirmed
+    }
+    denied_texts = {
+        unicodedata.normalize("NFC", item.query)
+        for item in keyword_set.requested
+        if verdicts.get(item.keyword_id) == "negated"
+    }
+    denied_texts.update(
+        item.entity_span_query
+        for item in keyword_set.requested
+        if item.entity_span_query is not None
+        and verdicts.get(_ENTITY_ID_PREFIX + item.keyword_id) == "negated"
+    )
     for item in keyword_set.keywords:
         if item.status != "request":
             keywords.append(item)
@@ -389,28 +515,60 @@ def apply_judgement(
             if outcome.verdicts is None
             else outcome.verdicts.get(item.keyword_id, "unknown")
         )
-        if verdict == "affirmed":
+        entity_refusal = entity_refusals.get(item.keyword_id)
+        if item.keyword_id in affirmed:
             keywords.append(item)
+        elif verdict == "affirmed":
+            keywords.append(replace(item, status=NOT_PLAIN_STATUS, refusal_code=entity_refusal))
         elif verdict == "negated":
             excluded.append(_excluded(item, NEGATED_BY_JUDGE))
         elif verdict == "not_plain":
-            keywords.append(replace(item, status=NOT_PLAIN_STATUS))
-        elif unknown_policy == "retrieve_unverified" and item.keyword_id not in exposed:
+            entity = item.entity_span_query if item.keyword_id in entity_rows else None
+            location = (item.source, item.source_span)
+            code = "judge_not_plain"
+            if entity is not None:
+                if entity_refusal is not None:
+                    code = entity_refusal
+                elif entity in denied_texts:
+                    code = _ENTITY_REFUSAL_BY_VERDICT["negated"]
+                elif location in occupied_spans or entity in occupied_texts:
+                    code = "entity_span_duplicate"
+                else:
+                    occupied_spans.add(location)
+                    occupied_texts.add(entity)
+                    keywords.append(
+                        replace(item, query=entity, subject=entity, stated_attributes=(), facets=())
+                    )
+                    continue
+            keywords.append(replace(item, status=NOT_PLAIN_STATUS, refusal_code=code))
+        elif (
+            unknown_policy == "retrieve_unverified"
+            and item.keyword_id not in exposed
+            and item.keyword_id not in entity_rows
+        ):
             unproven = True
             keywords.append(item)
         else:
             excluded.append(_excluded(item, NEGATION_SCOPE_UNPROVEN))
+            judge_refusals.append(
+                (
+                    item.source,
+                    item.ledger_requirement_id,
+                    "judge_failed" if outcome.failure is not None else "judge_unknown",
+                )
+            )
     return replace(
         keyword_set,
         keywords=tuple(keywords),
         excluded=tuple(excluded),
         failure=NEGATION_SCOPE_UNPROVEN if unproven else keyword_set.failure,
+        judge_refusals=tuple(judge_refusals),
     )
 
 
 def _excluded(item: GenerationKeyword, reason: str) -> GenerationExcludedRecord:
     return GenerationExcludedRecord(
-        source="original", ledger_requirement_id=item.ledger_requirement_id, reason=reason
+        source=item.source, ledger_requirement_id=item.ledger_requirement_id, reason=reason
     )
 
 
@@ -426,14 +584,16 @@ def judgement_record(
 
     asked = [item.keyword_id for item in before.requested]
     kept = {item.keyword_id for item in after.requested}
-    return {
+    record = {
         "ledger_mode": ledger_mode,
         "segments": len(before.keywords),
         "asked": len(asked),
         "requested": len(kept),
         "judge": {
-            "template_id": JUDGE_TEMPLATE_ID,
-            "template_sha256": JUDGE_TEMPLATE_SHA256,
+            "template_id": ENTITY_JUDGE_TEMPLATE_ID if outcome.entity_rows else JUDGE_TEMPLATE_ID,
+            "template_sha256": (
+                ENTITY_JUDGE_TEMPLATE_SHA256 if outcome.entity_rows else JUDGE_TEMPLATE_SHA256
+            ),
             "status": "failed" if outcome.failure else "judged",
             "failure": outcome.failure,
             "calls": outcome.calls,
@@ -447,6 +607,9 @@ def judgement_record(
             ),
         },
     }
+    if outcome.entity_rows:
+        record["entity_span_rows"] = list(outcome.entity_rows)
+    return record
 
 
 __all__ = [

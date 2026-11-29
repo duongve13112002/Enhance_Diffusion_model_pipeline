@@ -157,6 +157,7 @@ from image_correction.generation_retrieval import (
     GenerationKeywordSet,
     GenerationRetrievalOutcome,
     build_generation_keyword_set,
+    keyword_decisions,
     keyword_gate,
     original_prompt_envelope,
     plan_caller_enhanced_keywords,
@@ -856,6 +857,7 @@ class ProductionGenerationStages:
             item
             for item in before.requested
             if item.source == "original"
+            and item.entity_span_query is None
             and (first.verdicts is None or first.verdicts.get(item.keyword_id) != "affirmed")
             and (first.verdicts is None or first.verdicts.get(item.keyword_id) != "not_plain")
         ]
@@ -1033,6 +1035,7 @@ class ProductionGenerationStages:
                 remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
                 cancelled=context.cancelled,
                 caller_prompt=context.submission.enhanced_prompt,
+                entity_span_rows=self._settings.retrieval.entity_span_rows,
             )
 
     async def _read_image_numbers(
@@ -1194,6 +1197,8 @@ class ProductionGenerationStages:
             variants=self._variant_request(context, plan),
             transfer_reader_policy=self._transfer_reader_policy,
         )
+        if keyword_set.keywords or keyword_set.excluded:
+            outcome = replace(outcome, keyword_decisions=keyword_decisions(keyword_set))
         if untrusted_record is not None:
             outcome = replace(outcome, untrusted_record=untrusted_record)
         if judge_record is not None:

@@ -56,6 +56,8 @@ class KeywordCandidate:
     # ledger requirement its edits cover, and ``subject`` is the sub-span's exact prompt text.
     ledger_requirement_id: str | None = None
     subject: str | None = None
+    refusal_code: str | None = None
+    entity_span_query: str | None = None
 
     @property
     def ledger_id(self) -> str:

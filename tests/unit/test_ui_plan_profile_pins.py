@@ -35,6 +35,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     else:
         settings = composition(name)
     payload = runtime_settings_identity_payload(settings)
+    # This table pins the profile identities before trusted entity-span rows were deployed.
+    assert payload["generation_pipeline"]["retrieval"].pop("entity_span_rows") is True
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     admission = payload["generation_pipeline"]["admission"]

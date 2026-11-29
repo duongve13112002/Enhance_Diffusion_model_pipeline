@@ -225,7 +225,7 @@ def test_the_prompt_text_asks_for_a_question_only_when_truly_unclear() -> None:
         encoding="utf-8"
     )
     assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V30"
-    assert prompt.startswith("# REQUIREMENT_LEDGER_V30")
+    assert prompt.splitlines()[0] == "# Requirement planner V30 and V31"
     assert "clarification" in prompt and "wire v14" in prompt
 
 
