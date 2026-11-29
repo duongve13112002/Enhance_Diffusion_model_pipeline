@@ -1820,6 +1820,7 @@ class ProductionGenerationStages:
             request_sha256=hashlib.sha256(context.submission.prompt.encode("utf-8")).hexdigest(),
             allow_cloud=context.submission.allow_cloud is True,
             merged_writer=writer,
+            original=context.submission.prompt,
         )
 
     async def generate_call(

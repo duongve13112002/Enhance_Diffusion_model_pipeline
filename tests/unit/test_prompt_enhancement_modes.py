@@ -195,6 +195,12 @@ def enhancement_settings(**updates: Any) -> PromptEnhancementSettings:
         "verify_caller_supplied": False,
         "provider_id": "local",
         "gemini_max_calls_per_job": None,
+        "same_intent": {
+            "enabled": False,
+            "max_calls_per_job": 1,
+            "timeout_seconds": 30.0,
+            "max_output_tokens": 256,
+        },
         "calls_per_request": 1,
         "verification_calls_per_request": 1,
         "call_timeout_seconds": 30.0,
@@ -212,7 +218,10 @@ class Harness:
         script: dict[str, list[Any]] | None = None,
         *,
         enter_error: BaseException | None = None,
+        exit_error: BaseException | None = None,
         cleanup_seconds: float = 1.0,
+        attesting_providers: tuple[str, ...] = (),
+        generation: Any = None,
         **settings: Any,
     ) -> None:
         self.script = {key: list(value) for key, value in (script or {}).items()}
@@ -234,6 +243,8 @@ class Harness:
                     step = step[1]
                 if isinstance(step, BaseException):
                     raise step
+                if callable(step):
+                    return step(kwargs)
                 return SimpleNamespace(
                     content=step,
                     sha256=hashlib.sha256(step.encode()).hexdigest(),
@@ -250,6 +261,8 @@ class Harness:
                 yield ClientDouble()
             finally:
                 harness.closed += 1
+                if exit_error is not None:
+                    raise exit_error
 
         self.enhancer = PromptEnhancer(
             enhancement_settings(**settings),
@@ -265,6 +278,8 @@ class Harness:
             limits=LIMITS,
             cleanup_timeout_seconds=cleanup_seconds,
             model_text_reader=clear_reader(),
+            attesting_providers=attesting_providers,
+            generation=generation,
         )
 
     @fixture_reading_job

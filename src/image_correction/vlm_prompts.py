@@ -136,6 +136,11 @@ class VlmPromptRenderer:
         "audit_plan": ("AUDIT_PLAN_V06", Path("prompts/vlm/audit-plan.md"), 2),
         "schema_repair": ("SCHEMA_REPAIR_V06", Path("prompts/vlm/schema-repair.md"), 1),
         "prompt_enhancer": ("PROMPT_ENHANCER_V07", Path("prompts/vlm/prompt-enhancer.md"), 1),
+        "rewrite_same_intent": (
+            "PROMPT_REWRITE_SAME_INTENT_V01",
+            Path("prompts/vlm/rewrite-same-intent.md"),
+            1,
+        ),
         "prompt_enhancer_flux2": (
             "PROMPT_ENHANCER_GEN_FLUX2_V02",
             Path("prompts/vlm/prompt-enhancer-flux2.md"),
@@ -156,7 +161,11 @@ class VlmPromptRenderer:
     def __init__(self, project_root: str | Path, *, budget: PromptBudget | None = None) -> None:
         self._root = resolve_project_root(project_root)
         self._budget = budget or PromptBudget()
-        self._templates = {name: self._load_approved(name) for name in self._APPROVED_FILES}
+        self._templates = {
+            name: self._load_approved(name)
+            for name in self._APPROVED_FILES
+            if name != "rewrite_same_intent"
+        }
 
     def render_audit(
         self,
@@ -265,6 +274,10 @@ class VlmPromptRenderer:
                 template = self._templates[name]
                 return template.blocks[0], template.provenance
         raise VlmPromptError("generation enhancer prompt ID has no approved template")
+
+    def rewrite_same_intent_system(self) -> tuple[str, PromptTemplateProvenance]:
+        template = self._load_approved("rewrite_same_intent")
+        return template.blocks[0], template.provenance
 
     def _load_approved(self, name: str) -> _LoadedTemplate:
         try:

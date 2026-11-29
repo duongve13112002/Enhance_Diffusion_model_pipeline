@@ -92,6 +92,7 @@ class ModelTextSession:
     _first_failure: tuple[str, str | None] | None = field(default=None, repr=False)
     closed: bool = False
     policy_sha256: str | None = None
+    _parent: ModelTextSession | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @property
@@ -117,6 +118,8 @@ class ModelTextSession:
             raise ModelTextReadingError(first[0], detail=first[1])
         if self.closed or self.cancelled():
             raise ModelTextReadingError("model_text_reader_inactive")
+        if self._parent is not None:
+            return self._parent.require_active()
         remaining = self.remaining_seconds()
         if not math.isfinite(remaining) or remaining <= 0:
             raise ModelTextReadingError("model_text_reader_deadline")
@@ -125,6 +128,8 @@ class ModelTextSession:
     def reserve(self, settings: ImageReaderSettings, policy_sha256: str) -> float:
         with self._lock:
             remaining = self.require_active()
+            if self._parent is not None:
+                return self._parent.reserve(settings, policy_sha256)
             if self.replay:
                 raise ModelTextReadingError("model_text_reader_replay_refused")
             if self.policy_sha256 is not None and self.policy_sha256 != policy_sha256:
@@ -134,6 +139,10 @@ class ModelTextSession:
             self.policy_sha256 = policy_sha256
             self.spent += 1
             return min(settings.timeout_seconds, remaining)
+
+    @property
+    def calls_spent(self) -> int:
+        return self.spent if self._parent is None else self._parent.calls_spent
 
 
 _SESSION: ContextVar[ModelTextSession | None] = ContextVar("model_text_reader_job", default=None)
@@ -181,6 +190,31 @@ def current_model_text_session() -> ModelTextSession:
     return session
 
 
+@contextmanager
+def bound_model_text_candidate() -> Iterator[ModelTextSession]:
+    """Isolate a disposable rewrite's first failure while sharing the job's allowance."""
+    parent = current_model_text_session()
+    session = ModelTextSession(
+        parent.request_id,
+        parent.request_sha256,
+        parent.allow_cloud,
+        parent.cancelled,
+        parent.remaining_seconds,
+        parent.replay,
+        _parent=parent,
+    )
+    token = _SESSION.set(session)
+    try:
+        yield session
+    except ModelTextReadingError:
+        session.require_active()
+        raise
+    finally:
+        with session._lock:
+            session.closed = True
+        _SESSION.reset(token)
+
+
 def model_text_session_bound() -> bool:
     """Composition may reuse a job scope; an inactive bound scope must never be replaced."""
     return _SESSION.get() is not None
@@ -189,7 +223,7 @@ def model_text_session_bound() -> bool:
 def require_model_text_promotions_active() -> None:
     """A later failed batch revokes prior receipts before side effects or acceptance."""
     session = _SESSION.get()
-    if session is not None and (session.spent or session.failure is not None):
+    if session is not None and (session.calls_spent or session.failure is not None):
         session.require_active()
 
 
@@ -451,7 +485,7 @@ class ModelTextReader:
                     # Transport retries spend the same job cap and original batch deadline.
                     # A received malformed/uncertain response is never repaired here.
                     session.require_active()
-                    if session.spent >= self.settings.max_calls:
+                    if session.calls_spent >= self.settings.max_calls:
                         raise
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:

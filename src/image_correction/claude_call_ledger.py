@@ -1261,6 +1261,54 @@ class ClaudeCallLedger:
             ceiling = arm.ceiling if status is None else status[1]
             return admits(self._arm_used(connection, arm.authorizing_decision) + calls, ceiling)
 
+    def require_named_rewrite_capacity(
+        self,
+        budget: ClaudeEscalationBudget,
+        job_id: str,
+        call: ClaudeUsdCall,
+        projected_attempts: int,
+        role_cap: int,
+    ) -> None:
+        """Preview rewrite plus verdict in the named window. Each send still reserves."""
+        if not _IDENTIFIER.fullmatch(job_id) or self._settings.reader_window is None:
+            raise ClaudeLedgerError()
+        role: ClaudeCallRole = CLAUDE_PRIMARY_REWRITE_ROLE
+        now = self._now()
+        since = now - self._settings.escalation_window_seconds
+        zone, worst_case = self._usd_bound(budget.usd, call)
+        spend = ",".join("?" for _ in _SPEND_STATES)
+        held = ",".join("?" for _ in _ERROR_HELD_STATES)
+        with self._transaction() as connection:
+            self._check_rows(connection, self._settings)
+            _refuse_closed(connection)
+            room = _window_capacity(connection, self._settings, "escalation", role)
+            job_spent = connection.execute(
+                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
+                f"AND r.job_id=? AND r.state IN ({spend}) "
+                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                (job_id, *_SPEND_STATES),
+            ).fetchone()[0]
+            day_spent = self._day_spent(connection, since, spend)
+            errors_held = connection.execute(
+                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
+                (since, *_ERROR_HELD_STATES),
+            ).fetchone()[0]
+            if (
+                room is None
+                or projected_attempts > room
+                or not admits(job_spent + projected_attempts, budget.max_calls_per_job)
+                or not admits(day_spent + projected_attempts, budget.max_calls_per_day)
+                or not admits(day_spent + projected_attempts, budget.max_calls_per_key_per_day)
+                or errors_held >= budget.max_api_errors
+                or self._job_role_spent(connection, job_id, role, spend) + projected_attempts
+                > role_cap
+            ):
+                raise ClaudeBudgetExhaustedError()
+            cost = worst_case * projected_attempts / call.attempts
+            if self._admit_usd(connection, budget.usd, zone, now, cost).credit is None:
+                raise ClaudeBudgetExhaustedError()
+
     def named_sam_remaining(self) -> int:
         """Read the combined weighted window and SAM role room without reserving it."""
 

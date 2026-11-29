@@ -1,5 +1,7 @@
 # Application Contracts
 
+The [rewrite same-intent contract](PROMPT_REWRITE_SAME_INTENT.md) defines direct rewrite admission and candidate-reader fallback for decisions 787 and 790.
+
 The [requirement planner contract](REQUIREMENT_PLANNER.md) now advertises payload v3 / wire v4 with verified reply-local entity bindings. V2 replies preserve inference and serialized ledger hashes. Binding conflicts fail closed; Gemini uses the same local validator. Application wire 0.5/0.6 is unchanged. This extension is CPU/source evidence only; historical planner and affected qualification evidence must not be rebound.
 
 Read [the architecture](../docs/architecture.md), [the data model](DATA_MODEL.md), and [AuditPlan](AUDIT_PLAN.md) before implementing adapters.

@@ -44,6 +44,8 @@ from image_correction.prompt_enhancement import (
 from image_correction.prompts import PromptFormat
 from image_correction.requirement_ledger import ExtractionMethod
 from image_correction.secrets import SecretLoader
+from image_correction.vlm_prompts import VlmPromptRenderer
+from image_correction.vlm_selection import identity_digest
 from tests.support.model_text import clear_reader, fixture_reading_job
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
@@ -382,6 +384,7 @@ def enhancer_for(
     behaviours: list[Any],
     *,
     allow_cloud: bool = True,
+    attesting_providers: tuple[str, ...] = (),
     **settings: Any,
 ) -> PromptEnhancer:
     queue = list(behaviours)
@@ -418,6 +421,7 @@ def enhancer_for(
         # Test-only check bound (a profile's verification.max_prompt_bytes; decision 755, C7).
         gemini=GeminiEnhancerRoute(provider, allow_cloud, 65536),
         model_text_reader=clear_reader(),
+        attesting_providers=attesting_providers,
     )
 
 
@@ -440,6 +444,36 @@ async def run(
         request_id="test",
         escalation_job_id=job_id,
     )
+
+
+@pytest.mark.asyncio
+async def test_gemini_same_intent_uses_its_existing_stage_ledger(project_tmp: Path) -> None:
+    rig = make_rig(project_tmp, stage_limit=2)
+    _, template = VlmPromptRenderer(ROOT).rewrite_same_intent_system()
+    binding = identity_digest(
+        {
+            "original_prompt": ORIGINAL,
+            "rewritten_prompt": EQUIVALENT,
+            "template_sha256": template.sha256,
+        }
+    )
+    verdict = response(json.dumps({"request_sha256": binding, "verdict": "same"}))
+    enhancer = enhancer_for(
+        rig,
+        [response(rewrite(EQUIVALENT)), verdict],
+        attesting_providers=("gemini",),
+        same_intent={
+            "enabled": True,
+            "max_calls_per_job": 1,
+            "timeout_seconds": 4.5,
+            "max_output_tokens": 180,
+        },
+    )
+    result = await run(enhancer)
+    assert result.enhanced_prompt == EQUIVALENT
+    assert result.lineage["reason"] == "same_intent_verified"
+    assert rig.rows() == [("job-g", "generate", GEMINI_ENHANCEMENT_STAGE)] * 2
+    assert result.lineage["same_intent"]["provider_id"] == "gemini"
 
 
 @pytest.mark.asyncio

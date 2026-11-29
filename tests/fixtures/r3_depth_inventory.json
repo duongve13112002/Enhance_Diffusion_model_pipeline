@@ -2461,6 +2461,16 @@
   },
   {
     "file": "prompt_enhancement.py",
+    "function": "read",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=reject_duplicate_keys)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Bounded model reply parsing rejects duplicate keys before checking the closed verdict schema and request binding."
+  },
+  {
+    "file": "prompt_enhancement.py",
     "function": "original_ledger_refusal",
     "parser": "validate_json_bounded",
     "ordinal": 1,

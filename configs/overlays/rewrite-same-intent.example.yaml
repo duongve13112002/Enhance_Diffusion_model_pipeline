@@ -1,0 +1,10 @@
+# Compose over a profile with a direct VLM rewrite. The configured enhancer provider must
+# be listed under verification.attesting_providers. For Gemini the prompt_enhancement stage
+# needs capacity for the rewrite and verdict in its existing window.
+vlm:
+  enhancement:
+    same_intent:
+      enabled: true
+      max_calls_per_job: 1
+      timeout_seconds: 30.0
+      max_output_tokens: 256
