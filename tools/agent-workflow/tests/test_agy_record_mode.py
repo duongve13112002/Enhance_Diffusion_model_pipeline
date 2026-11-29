@@ -143,7 +143,12 @@ def test_the_guard_denies_a_record_only_tool_with_an_ordinary_recorded_code(agy_
     assert tc.classify(caught.value) == ("ordinary", "record_only")
     assert tc.parse_reason(tc.reason_text("ordinary", "record_only")) == ("ordinary", "record_only")
     # a measured tool and the sandbox flag keep their normal verdicts in the same run
-    run = {"toolCall": {"name": "run_command", "args": {"CommandLine": "echo x"}}}
+    run = {
+        "toolCall": {
+            "name": "run_command",
+            "args": {"CommandLine": "echo x", "WaitMsBeforeAsync": 14_400_000},
+        }
+    }
     assert guard.decide(run, w.ax) == {"decision": "allow"}
     bypass = {"toolCall": {"name": "read_file", "args": {"BypassSandbox": True}}}
     with pytest.raises(tc.Denial) as caught:

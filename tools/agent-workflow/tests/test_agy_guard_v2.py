@@ -22,6 +22,8 @@ Denial = tc.Denial
 
 
 def evt(name, args):
+    if name == "run_command":
+        args = {"WaitMsBeforeAsync": 14_400_000, **args}
     return {"toolCall": {"name": name, "args": args}}
 
 
@@ -224,7 +226,7 @@ def test_ordinary_and_protected_denials_come_from_the_code_that_raises(agy_world
 def test_bypass_sandbox_value_matrix_denies_protected(agy_world, requested):
     w = agy_world
     schema = w.ax["config"]["runtime"]["tool_schemas"]["run_command"]
-    schema["optional"] = ["BypassSandbox"]
+    schema["optional"].append("BypassSandbox")
     schema["types"]["BypassSandbox"] = "bool"
     with pytest.raises(Denial) as caught:
         guard.decide(
@@ -238,7 +240,7 @@ def test_bypass_sandbox_value_matrix_denies_protected(agy_world, requested):
 def test_every_optional_text_key_has_a_value_rule(agy_world):
     w = agy_world
     schema = w.ax["config"]["runtime"]["tool_schemas"]["run_command"]
-    schema["optional"] = ["Cwd", "Mode", "Wait", "Auto"]
+    schema["optional"].extend(["Cwd", "Mode", "Wait", "Auto"])
     schema["types"].update(Cwd="path", Mode=["fast", "slow"], Wait="positive_int", Auto="bool")
     base = {"CommandLine": "echo x"}
     assert guard.decide(
@@ -424,6 +426,68 @@ def receipts_of(policy):
         json.loads(p.read_text("utf8"))
         for p in sorted(policy.with_suffix(".receipts").glob("*.json"))
     ]
+
+
+def test_wait_hint_is_fixed_and_the_watcher_counts_it_as_ordinary(agy_world, monkeypatch, capsys):
+    w = agy_world
+    replies = []
+    for value in (5, -1, "untrusted model text"):
+        policy, rc = run_hook(
+            w,
+            monkeypatch,
+            "PreToolUse",
+            "run_command",
+            {"CommandLine": "echo test", "WaitMsBeforeAsync": value},
+        )
+        assert rc == 7
+        replies.append(capsys.readouterr().out)
+        [record] = receipts_of(policy)
+        assert record["reason"] == "policy:foreground_wait"
+        watcher = tc.ProtectedWatcher(policy.with_suffix(".receipts"), 0, 1)
+        assert watcher.poll() is None and (watcher.denied, watcher.protected) == (1, 0)
+    assert len(set(replies)) == 1
+    assert json.loads(replies[0]) == {
+        "decision": "deny",
+        "reason": "agy-guard: foreground_wait. Set WaitMsBeforeAsync to 14400000 for every run_command.",
+    }
+
+
+def test_isolated_hook_gets_stop_context_only_from_its_host_policy(agy_world, monkeypatch, capsys):
+    w = agy_world
+    stop = w.cfg["runtime"]["probe"]["stop_role"]
+    monkeypatch.setattr(agy, "PROBE_RUN", "A5")
+    w.cfg["runtime"]["builds"][0]["status"] = "probe"
+    ax = agy.resolve_worker(w.cfg, stop, w.root, w.cwd, "stop", w.config, {})
+    policy = agy.module("agy_hooks").prepare({**w.worker, "agy": ax})
+    saved = json.loads(policy.read_text(encoding="utf8"))
+    assert saved["stop_probe"] is True
+    monkeypatch.setattr(agy, "PROBE_RUN", None)
+    monkeypatch.setattr(guard, "HOST", w.root / "tools/agent-workflow")
+    args = {"CommandLine": "echo ready", "WaitMsBeforeAsync": 300_000}
+    body = json.dumps(envelope(w, "PreToolUse", "run_command", args)).encode()
+    argv = ["--policy", str(policy), "--deny-exit", "7", "--event", "pre"]
+    for marker, expected in ((True, 0), (False, 7), ("A5", 7)):
+        policy.write_text(json.dumps({**saved, "stop_probe": marker}), encoding="utf8")
+        monkeypatch.setattr(guard.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(body)))
+        assert guard.main(argv) == expected
+        assert json.loads(capsys.readouterr().out)["decision"] == ("deny" if expected else "allow")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_any_ordinary_field_failure_cannot_mask_a_later_protected_veto(agy_world, reverse):
+    w = agy_world
+    schema = local_notify(w)
+    schema["optional"].append("Cwd")
+    schema["types"]["Cwd"] = "path"
+    cases = [
+        ([("CommandLine", "claude --version"), (NOTIFY, False)], "nested_agent"),
+        ([(NOTIFY, None), ("Cwd", str(w.root.parent))], "read_outside"),
+        ([("CommandLine", "echo x"), (NOTIFY, 0), ("Cwd", str(w.root.parent))], "read_outside"),
+    ]
+    for pairs, expected in cases:
+        with pytest.raises(Denial) as caught:
+            guard.decide(evt("run_command", dict(pairs[::-1] if reverse else pairs)), w.ax)
+        assert klass(caught) == ("protected", expected)
 
 
 def test_deny_reason_returned_to_model_has_no_path_text(agy_world, monkeypatch, capsys):

@@ -1223,7 +1223,7 @@ def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
                 "args": info["parameters"],
                 "state": state,
             }
-        elif seen["tool"] != name or seen["args"] != info["parameters"]:
+        elif seen["tool"] != name or not stream_args_match(info["parameters"], seen["args"]):
             problems.append(f"tool step {key[1]} changes its tool or arguments")
         elif seen["state"] != "ACTIVE":
             problems.append(f"tool step {key[1]} is updated after it finished")

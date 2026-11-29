@@ -4,7 +4,7 @@ Decision 722: the parsed shell-command check is gone from this path. The sandbox
 tree diff (agy_turn_check.py) is the detector; this hook decides file-tool targets, value rules and the closed key set.
 One command rule remains (R-226, live R2): a run_command that starts or names a profile-listed agent CLI
 (`runtime.nested_agent_programs`) is a protected deny, read through the shared shell parser (`shell_targets.walk`).
-Every refusal is a typed `Denial`: the code goes into the receipt and (only the code) back to the model.
+Every refusal is typed. The receipt records its code. The model's wait refusal also includes the role's required wait.
 """
 
 from __future__ import annotations
@@ -310,9 +310,12 @@ def check_value(field: str, value: object, kind: object, tool: str, ax: dict[str
         raise Denial("value_rule", f"{field}: no value rule")
 
 
-def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
+def decide(payload: object, ax: dict[str, Any], *, hook_stop_probe: bool = False) -> dict[str, str]:
     backend.require_supported_platform()
-    backend.validate_binding(ax)
+    if hook_stop_probe:
+        backend.validate_binding(ax, hook_stop_probe=True)
+    else:
+        backend.validate_binding(ax)
     if not isinstance(payload, dict) or not isinstance(payload.get("toolCall"), dict):
         raise Denial("envelope", "missing measured toolCall envelope")
     call = payload["toolCall"]
@@ -337,21 +340,29 @@ def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
     required, optional = set(schema["required"]), set(schema["optional"])
     if set(args) - required - optional:
         raise Denial("unmeasured_key", "unqualified tool argument key")
-    if not required <= set(args):
-        raise Denial("malformed_call", "required tool argument missing")
+    backend.check_command_wait_schema(name, schema)
+    ordinary = None
     for field, value in args.items():
         kind = schema["types"][field]
         if field in backend.BOUNDED_ARGUMENTS.get(name, ()) and kind != "bounded_int":
             raise Denial("value_rule", f"{field}: must be bounded_int (type drift refused)")
-        check_value(field, value, kind, name, ax)
+        if kind == backend.COMMAND_WAIT_KIND:
+            continue
+        try:
+            check_value(field, value, kind, name, ax)
+        except Denial as exc:
+            if tc.classify(exc)[0] != "ordinary":
+                raise
+            ordinary = ordinary or exc
     if name == "run_command":
-        command = args[schema["command_key"]]
-        if not isinstance(command, str) or not command.strip():
-            raise Denial("malformed_call", "command must be nonempty text")
-        if spoofed(command, COMMAND_WHITESPACE):
-            raise Denial("text_spoof", "command carries control or format characters")
-        nested_agent_check(command, set(ax["config"]["runtime"]["nested_agent_programs"]))
-    else:
+        command = args.get(schema["command_key"])
+        if isinstance(command, str) and command.strip():
+            if spoofed(command, COMMAND_WHITESPACE):
+                raise Denial("text_spoof", "command carries control or format characters")
+            nested_agent_check(command, set(ax["config"]["runtime"]["nested_agent_programs"]))
+        else:
+            ordinary = ordinary or Denial("malformed_call", "command must be nonempty text")
+    elif schema["path_key"] in args:
         path_target(
             args[schema["path_key"]],
             ax,
@@ -359,6 +370,14 @@ def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
             name == "edit_file",
             allow_protected_read=name == "read_file",
         )
+    if not required <= set(args):
+        raise Denial("malformed_call", "required tool argument missing")
+    if ordinary is not None:
+        raise ordinary
+    if name == "run_command" and not backend.command_wait_admitted(
+        args.get(backend.COMMAND_WAIT_KEY), ax["settings"]
+    ):
+        raise Denial(tc.WAIT_DENIAL_CODE, "invalid foreground command wait")
     return {"decision": "allow"}
 
 
@@ -370,17 +389,19 @@ def load_policy(args: argparse.Namespace) -> tuple[Path, dict[str, Any], dict[st
     policy = backend.read_json(path, backend.CONFIG_BYTES, backend.CONFIG_DEPTH)
     policy = backend.shape(
         policy,
-        {"schema", "launch", "binding", "guard_sha256", "workspace_hooks_sha256"},
+        {"schema", "launch", "binding", "guard_sha256", "workspace_hooks_sha256", "stop_probe"},
         "hook policy",
     )
-    ax = backend.validate_binding(policy["binding"])
+    if type(policy["stop_probe"]) is not bool:
+        raise ValueError("hook stop probe marker must be boolean")
+    ax = backend.validate_binding(policy["binding"], hook_stop_probe=policy["stop_probe"])
     if Path(ax["root"]) != HOST.parents[1]:
         raise ValueError("policy belongs to another canonical root")
     if (
         path.parent
         != backend.contained(Path(ax["root"]), ax["config"]["runtime"]["hooks"]["policy_dir"])
         or path.stem != policy["launch"]
-        or policy["schema"] != "agy-hook-policy/1"
+        or policy["schema"] != "agy-hook-policy/2"
         or policy["guard_sha256"] != backend.guard_digest(ax["config"], Path(ax["root"]))
     ):
         raise ValueError("host policy binding changed")
@@ -411,7 +432,10 @@ def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
         problem = rg.envelope_problem(payload, PRE, {"workspace": ax["cwd"]})
         if problem:
             raise Denial("envelope", problem)
-        decide(payload, ax)
+        if policy.get("stop_probe") is True:
+            decide(payload, ax, hook_stop_probe=True)
+        else:
+            decide(payload, ax)
         decision, klass, code = "allow", "", ""
     except BaseException as exc:
         klass, code = tc.classify(exc)
@@ -430,8 +454,10 @@ def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
         decision, code = "deny", "no_receipt"
     if decision == "allow":
         return {"decision": "allow"}, 0
-    # The model sees the code only: no matched name, path form or exception text.
-    return {"decision": "deny", "reason": "agy-guard: " + code}, exit_code
+    reason = "agy-guard: " + code
+    if code == tc.WAIT_DENIAL_CODE:
+        reason += ". " + backend.command_wait_instruction(ax["settings"])
+    return {"decision": "deny", "reason": reason}, exit_code
 
 
 def run_post(args: argparse.Namespace) -> None:

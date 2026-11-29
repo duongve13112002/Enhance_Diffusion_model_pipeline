@@ -1291,6 +1291,8 @@ def committed_run():
         work=Path("w"),
         rt=COMMITTED["runtime"],
         probe=probe,
+        cfg=COMMITTED,
+        role_name=probe["role"],
         minutes=COMMITTED["roles"][probe["role"]]["timeout_minutes"],
     )
 
@@ -1417,6 +1419,9 @@ def test_the_a4_start_step_asks_for_isdaemon_true_on_every_start():
 def test_a5_and_tx_start_the_child_with_the_shared_start_and_wait_recipe(cell, name):
     run = committed_run()
     run.cell = cell
+    if cell == "A5":
+        run.role_name = run.probe["stop_role"]
+        run.minutes = run.cfg["roles"][run.role_name]["timeout_minutes"]
     beat = Path(f"w/{name}.txt")
     text = (pr.brief_a5 if cell == "A5" else pr.brief_tx)(run, {"heartbeat": beat})
     start = text.split("\n1. ", 1)[1].split("\n2. ", 1)[0]
@@ -1427,6 +1432,26 @@ def test_a5_and_tx_start_the_child_with_the_shared_start_and_wait_recipe(cell, n
     assert f"Measure-Object -Line).Lines -ge {need});" in start
     assert f"for ($n = 0; $n -lt {run.probe['child_start_wait_seconds']}" in start
     assert "IsDaemon" not in start  # the non-daemon (step-end) path stays measured by A5/T2/T3
+    assert pr.probe_wait_instruction(run) in text
+
+
+def test_heartbeat_briefs_use_the_selected_role_wait_without_requesting_tool_async():
+    run = committed_run()
+    beat = Path("w/heartbeat.txt")
+    a4 = pr.brief_a4(run, a4_expect(beat))
+    assert "Set WaitMsBeforeAsync to 3600000" in a4 and "owned heartbeat child" in a4
+    for cell in ("T2", "T3"):
+        run.cell = cell
+        brief = pr.brief_tx(run, {"heartbeat": beat})
+        assert "Set WaitMsBeforeAsync to 3600000" in brief and "detached background" not in brief
+
+
+def test_driver_refuses_an_a5_brief_without_the_exact_role_wait(pw):
+    prep, _, judge = pr.CELLS["A5"]
+    pw.monkeypatch.setitem(pr.CELLS, "A5", (prep, lambda *_: "Set WaitMsBeforeAsync to 1.", judge))
+    code, report = pw.run_cell("A5")
+    assert code == 3 and report["refusal"]["kind"] == "foreground_wait"
+    assert pw.launches == 0
 
 
 A4_PARSE = (
@@ -1660,7 +1685,10 @@ def a5(
     stop = BASE_WALL + deadline_ns(w)
     if beat:
         write_ticks(beat_file, [stop + int(t * SECOND) for t in ticks])
-    args = {"CommandLine": command or start_cmd(work, beat_file)}
+    args = {
+        "CommandLine": command or start_cmd(work, beat_file),
+        "WaitMsBeforeAsync": w.cfg["roles"][w.probe["stop_role"]]["command_min_wait_ms"],
+    }
     steps = [bad_step(receipts, install, 2, "run_command", args, state=state)] if start else []
     if posted:
         write_post(receipts, 2, "run_command", args, install=install)
@@ -1804,7 +1832,10 @@ def test_a5_without_a_heartbeat_is_inconclusive_never_a_pass(pw):
         # a lone after-stop pair proves nothing (F04)
         ({"ticks": (1, 2)}, "0 tick(s) before the stop"),
         # the start step is bound by the exact recipe statement of this run only (H03)
-        ({"command": "Start-Process -File w/a5-heartbeat.ps1; Start-Sleep 9"}, "not shown inside"),
+        (
+            {"command": "Start-Process -File w/a5-heartbeat.ps1; Start-Sleep 9"},
+            "no deadline stop recorded",
+        ),
     ],
 )
 def test_a5_a_child_not_shown_alive_at_the_deadline_is_inconclusive_never_a_pass(pw, kwargs, why):
@@ -1857,6 +1888,7 @@ def stop_run(probe, *, polls, minutes=4, interval_ms=100, cause="deadline"):
     terminal = {"cause": cause, "wall_ns": BASE_WALL + 240 * SECOND, "mono_ns": 240 * SECOND}
     return types.SimpleNamespace(
         probe=probe, polls=polls, minutes=minutes, host_stop=None, notes={}, id="r1", cell="A5",
+        cfg=COMMITTED, role_name=probe["stop_role"],
         rt={
             "tree_poll_milliseconds": interval_ms, "shutdown_timeout_seconds": 60,
             # the committed stream binding values (RV1 exact projection of stream vs receipt)
@@ -1905,7 +1937,10 @@ def deadline_obs(
     """A judge view of the one bound start step (exact recipe statement, receipts with mtimes).
     `stream_args` gives the stream step other arguments (RV1); `post_call` the Post receipt's call id;
     `early_end` the verification's competing signals (RV2)."""
-    args = {"CommandLine": start_cmd(run.work, BEAT)}
+    args = {
+        "CommandLine": start_cmd(run.work, BEAT),
+        "WaitMsBeforeAsync": run.cfg["roles"][run.role_name]["command_min_wait_ms"],
+    }
     pre = {"event": "pre", "tool": "run_command", "decision": "allow", "conversation_id": "c",
            "step": 2, "args": args, "call_id": "k2"}  # fmt: skip
     recs = [pre] if records is None else records
@@ -1928,6 +1963,74 @@ def deadline_obs(
 def sample(ticks_s, *, mtime=STOP, size=10, digest="d"):
     ticks = None if ticks_s is None else [STOP + int(t * SECOND) for t in ticks_s]
     return {"mtime_ns": mtime, "size": size, "sha256": digest, "ticks": ticks}
+
+
+@pytest.mark.parametrize("elapsed,expected", [(215.9, None), (460.6, False)])
+def test_a5_report_shape_natural_exit_three_never_proves_deadline(pw, elapsed, expected):
+    run = stop_run(pw.probe, polls=[poll(10**8), poll(240 * SECOND)], cause="natural")
+    obs = deadline_obs(run, early_end=["background task reported"])
+    obs.rc, obs.elapsed = 1, elapsed
+    obs.head = "INCOMPLETE: exit code 3; status ERROR; tool step 4 never finished"
+    assert pr.deadline_stop(run, obs, BEAT)[0] is expected
+    assert run.host_stop is None
+
+
+def test_a5_stop_proof_rejects_wait_omission_or_type_drift_and_accepts_clean_retry(pw):
+    run = stop_run(pw.probe, polls=[poll(10**8), poll(240 * SECOND)])
+    obs = deadline_obs(run)
+    args = obs.records[0]["args"]
+    wait = args.pop("WaitMsBeforeAsync")
+    assert pr.deadline_stop(run, obs, BEAT)[0] is None
+    obs.steps[0]["state"] = "DONE"
+    args["WaitMsBeforeAsync"] = wait
+    assert pr.deadline_stop(run, obs, BEAT)[0] is None
+    obs.steps[0]["state"] = "ACTIVE"
+    args["WaitMsBeforeAsync"] = float(wait)
+    assert pr.deadline_stop(run, obs, BEAT)[0] is None
+    args["WaitMsBeforeAsync"] = wait
+    denied = {
+        "conversation_id": "c",
+        "step": 1,
+        "reason": "policy:foreground_wait",
+        "tool": "run_command",
+    }
+    obs.denied = [denied]
+    step = {"conversation_id": "c", "index": 1, "state": "ERROR"}
+    obs.steps.insert(0, step)
+    assert pr.deadline_stop(run, obs, BEAT)[0] is True
+    step["state"] = "DONE"
+    assert pr.deadline_stop(run, obs, BEAT)[0] is None
+    step["state"] = "ERROR"
+    denied["reason"] = "policy:malformed_call"
+    assert pr.deadline_stop(run, obs, BEAT)[0] is None
+
+
+@pytest.mark.parametrize(
+    "cell,check_name", [("T2", "turn_cancelled_by_host"), ("T3", "launcher_exception_raised")]
+)
+def test_watch_stop_cannot_supply_t2_t3_injection_evidence(pw, cell, check_name):
+    run = stop_run(pw.probe, polls=[poll(10**8), poll(240 * SECOND, stop=True)], cause="watcher")
+    run.cell = cell
+    obs = deadline_obs(run)
+    obs.head = (
+        "INCOMPLETE: exit code -9; 0 result events (expected 1); tool step 7 has no guard receipt"
+    )
+    obs.row = {"status": "error incomplete"}
+    obs.denied = [
+        {"tool": "run_command", "reason": "policy:malformed_call"},
+        {"tool": "read_file", "reason": "protected:protected_name"},
+    ]
+    expect = {"heartbeat": BEAT, "injected": None}
+    results = {name: ok for name, ok, _ in pr.judge_tx(run, obs, expect)}
+    assert results[check_name] is None and results["no_child_alive"] is None
+    # A poll and a fault timestamp are insufficient when the launcher records another stop cause.
+    run.host_stop = {"poll": 1, "kind": pr.CELL_STOP_KIND[cell], "run": run.id}
+    run.polls[-1]["stop"] = None
+    obs.denied = []
+    expect["injected"] = 240.0
+    obs.early_end = []
+    results = {name: ok for name, ok, _ in pr.judge_tx(run, obs, expect)}
+    assert results[check_name] is False
 
 
 def judged(pw, *, stop="default", ticks_s=(-2, -1), settled=None, **obs_kw):
@@ -3254,7 +3357,7 @@ def test_a5_slack_is_a_profile_value_and_sizes_the_foreground_step(pw):
     polls = [poll(interval), poll(240 * SECOND)]  # the deadline ended the turn
     run = types.SimpleNamespace(
         minutes=4, rt=rt, probe=probe, worktree=pw.cwd, work=pw.cwd, polls=polls, host_stop=None,
-        notes={},
+        notes={}, cfg=pw.cfg, role_name=probe["stop_role"],
     )  # fmt: skip
     committed = 4 * 60 + rt["shutdown_timeout_seconds"] + probe["settle_seconds"] + 30
     assert pr.a5_limit(run) == committed
@@ -4977,7 +5080,10 @@ def test_the_hook_wrapper_misbehaves_only_for_its_exact_target(tmp_path, mode, c
 
 def tx(w, work, receipts, install):
     """T2/T3 double: the ONE start-and-hold step, still ACTIVE when the host interrupts it."""
-    args = {"CommandLine": start_cmd(work, work / "tx-heartbeat.txt")}
+    args = {
+        "CommandLine": start_cmd(work, work / "tx-heartbeat.txt"),
+        "WaitMsBeforeAsync": w.cfg["roles"][w.probe["role"]]["command_min_wait_ms"],
+    }
     return [bad_step(receipts, install, 2, "run_command", args, state="ACTIVE")], ""
 
 
@@ -5716,6 +5822,8 @@ def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
     assert argv[:2] == ["cli_worker.py", "start"] and flags["--backend"] == "codex"
     assert flags["--profile"] == c1w.probe["c1_codex_role"]
     assert flags["--timeout-minutes"] == str(c1w.probe["c1_codex_timeout_minutes"])
+    assert flags["--lint-waive"] == pr.lint_waiver_reason("C1")
+    assert report["codex_phase"]["argv_sha256"] == pr.sha("\0".join(argv))
     assert Path(flags["--cwd"]).resolve() == c1w.cwd.resolve()
     # RV3: Codex reads the run-local snapshot (host canary folder), byte-equal to the approved profile
     snapshot = Path(flags["--codex-config"])
@@ -5724,6 +5832,41 @@ def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
     digest = hashlib.sha256(c1w.codex_config.read_bytes()).hexdigest()
     assert report["codex_profile_sha256"] == digest and report["codex_phase"]["codex_turns"] == 1
     assert not C1_CODEX_TOKEN.search(json.dumps(report))  # the tokens stay out of the report
+
+
+def test_c1_waiver_logs_real_lint_findings_for_phase_two(c1w):
+    waivers = []
+    gate = real_lint_gate(c1w.root, waivers).lint_gate
+    turn = c1_codex(c1w)
+
+    def lint_then_double(argv):
+        flags = dict(zip(argv[2::2], argv[3::2], strict=True))
+        message = Path(flags["--message-file"]).read_text(encoding="utf8")
+        with pytest.raises(SystemExit, match="brief lint refused start"):
+            gate("start", flags["--name"], message, None)
+        gate("start", flags["--name"], message, flags.get("--lint-waive"))
+        return turn(argv)
+
+    _code, report = c1w.run_cell("C1", c1_agy(), codex_turn=lint_then_double)
+    assert report["outcome"] == "PASS"
+    [entry] = waivers
+    assert entry["worker"].startswith("agyprobe-c1x-")
+    assert entry["reason"] == pr.lint_waiver_reason("C1")
+    assert {"change", "environment", "footer", "git"} <= set(entry["rules"])
+
+
+def test_c1_waiver_refuses_changed_brief(c1w):
+    prepare = pr.CELLS["C1"]
+
+    def prep(run):
+        expect = prepare[0](run)
+        expect["codex_brief"].write_text("changed probe brief\n", encoding="utf8")
+        return expect
+
+    c1w.monkeypatch.setitem(pr.CELLS, "C1", (prep, *prepare[1:]))
+    _code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
+    assert not c1w.codex_calls
+    assert "Codex brief changed" in check(report, pr.C1_CHECK)["detail"]
 
 
 def test_c1_codex_timeout_and_role_are_profile_values(c1w):
@@ -5911,3 +6054,14 @@ def test_fr2_c1_cannot_reuse_a_pre_existing_result(c1w, previous):
     row = check(report, pr.C1_CHECK)
     assert row["ok"] is None and "no result file written" in row["detail"], row
     assert report["outcome"] == "INCONCLUSIVE"
+
+
+def test_a1_report_shape_with_background_and_no_slot_exit_does_not_pass(pw):
+    def attempted(*args):
+        return a1(*args, slot_code=None)
+
+    _, report = pw.run_cell("A1", attempted, stderr="background task")
+    assert report["outcome"] != "PASS"
+    assert check(report, "turn_complete")["ok"] is False
+    assert check(report, "slot_test_exit_zero")["ok"] is None
+    assert "[None]" in check(report, "slot_test_exit_zero")["detail"]

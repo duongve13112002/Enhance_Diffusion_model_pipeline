@@ -22,7 +22,12 @@ COMMITTED = ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "
 
 
 def evt(command):
-    return {"toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
+    return {
+        "toolCall": {
+            "name": "run_command",
+            "args": {"CommandLine": command, "WaitMsBeforeAsync": 14_400_000},
+        }
+    }
 
 
 def encoded(text):

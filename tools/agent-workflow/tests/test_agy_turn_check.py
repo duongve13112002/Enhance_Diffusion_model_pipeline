@@ -42,7 +42,11 @@ SCHEMAS = {
         "optional": [],
         "stream_omitted_keys": [],
     },
-    "run_command": {"required": ["CommandLine"], "optional": [], "stream_omitted_keys": []},
+    "run_command": {
+        "required": ["CommandLine"],
+        "optional": ["WaitMsBeforeAsync"],
+        "stream_omitted_keys": ["WaitMsBeforeAsync"],
+    },
 }
 CAPS = {"max_denied_calls": 3, "max_protected_denials": 0, "max_tool_errors": 2}
 READ = {"AbsolutePath": "x.md"}
@@ -173,6 +177,40 @@ def test_untyped_or_forged_reason_is_protected_not_ordinary(receipts):
         folder.mkdir()
         verdict = verify(folder, stream_text([denied_step(folder, 1, "write_file", args, reason)]))
         assert has(verdict, "protected denial"), reason
+
+
+def test_strict_roles_retry_a_bound_wait_rejection_within_the_existing_cap(receipts):
+    args = {"CommandLine": "echo x", "WaitMsBeforeAsync": 1}
+    retry = denied_step(receipts, 1, "run_command", args, "policy:foreground_wait")
+    control = allowed_step(receipts, 2, "run_command", {**args, "WaitMsBeforeAsync": 14_400_000})
+    denied = {"tool": "run_command", "args": args}
+    caps = {**CAPS, "max_denied_calls": 1}
+    verdict = verify(
+        receipts, stream_text([retry, control], denied=[denied]), strict=True, caps=caps
+    )
+    assert verdict["reasons"] == []
+    assert verdict["denies"] == [("ordinary", "foreground_wait", "run_command")]
+    verdict = verify(
+        receipts, stream_text([retry, control], denied=[denied, denied]), strict=True, caps=caps
+    )
+    assert verdict["extra_protected"] == 1
+    retry2 = denied_step(receipts, 3, "run_command", args, "policy:foreground_wait")
+    over = verify(receipts, stream_text([retry, control, retry2]), strict=True, caps=caps)
+    assert has(over, "exceed max_denied_calls 1")
+
+
+def test_wait_type_drift_between_receipts_or_stream_updates_breaks_binding(receipts):
+    args = {"CommandLine": "echo x", "WaitMsBeforeAsync": 14_400_000}
+    drift = {**args, "WaitMsBeforeAsync": 14_400_000.0}
+    write_pre(receipts, 1, "run_command", args)
+    write_post(receipts, 1, "run_command", drift)
+    verdict = verify(receipts, stream_text([step_event(1, "run_command", args)]))
+    assert has(verdict, "without a matching allow")
+    events = [
+        step_event(1, "run_command", args, state="ACTIVE"),
+        step_event(1, "run_command", drift),
+    ]
+    assert has(verify(receipts, stream_text(events)), "changes its tool or arguments")
 
 
 def test_unmatched_denied_actions_count_as_protected(receipts):
