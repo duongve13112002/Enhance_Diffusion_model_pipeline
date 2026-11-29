@@ -18,7 +18,7 @@ import pytest
 from conftest import make_link
 from hypothesis import given
 from hypothesis import strategies as st
-from nested_agent_cases import catalogue
+from nested_agent_cases import MARKER, catalogue, fix_catalogue
 from test_cli_worker_codex import THREAD_A, TOOLS, World, cb, cw, worker_dict
 
 
@@ -559,7 +559,7 @@ def test_oversized_stdin_and_unexpected_check_exception_deny(
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-@pytest.mark.parametrize("command,launch,mentions", catalogue())
+@pytest.mark.parametrize("command,launch,mentions", catalogue() + fix_catalogue())
 def test_d772_codex_catalogue(
     monkeypatch: pytest.MonkeyPatch, command: str, launch: bool, mentions: bool
 ) -> None:
@@ -572,6 +572,7 @@ def test_d772_codex_catalogue(
     root = Path(guard.__file__).resolve().parents[3]
     workflow = root / "tools" / "agent-workflow"
     profile = json.loads((workflow / "codex_profiles.json").read_text("utf-8"))
+    profile["runtime"]["nested_agent_programs"].append(MARKER)
     bindings = ("nested_agent_programs", "match_scope", "nested_agent_exemptions")
     policy = {
         "root": str(root),

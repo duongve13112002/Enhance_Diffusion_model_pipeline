@@ -11,17 +11,66 @@ POLICY_FIELDS = ("nested_agent_programs", "match_scope", "nested_agent_exemption
 LAUNCH = "launch"
 MENTIONS = "launch_and_mentions"
 # Protocol-bound grammar identifiers. Profiles choose which grammars to enable.
-EXEMPTIONS = frozenset({"search_pattern", "pytest_selection", "git_read", "git_message", "output"})
+SEARCH_PATH_GRAMMARS = {
+    "rg": "rg_paths",
+    "grep": "grep_paths",
+    "select-string": "select_string_paths",
+}
+EXEMPTIONS = frozenset(
+    {
+        "search_pattern",
+        "pytest_selection",
+        "git_read",
+        "git_message",
+        "output",
+        "get_content_paths",
+        "ruff_check_paths",
+        "mypy_paths",
+        "sed_print_paths",
+        *SEARCH_PATH_GRAMMARS.values(),
+    }
+)
+
+# PowerShell CharTraits quote and dash families. The executable also accepts '/'
+# on Windows. Cmdlet parameters use the dash family only.
+PS_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+PS_DOUBLE_QUOTES = '"\u201c\u201d\u201e'
+PS_SMART_QUOTES = PS_SINGLE_QUOTES[1:] + PS_DOUBLE_QUOTES[1:]
+PS_DASHES = "-\u2013\u2014\u2015"
+PS_EXE_PREFIXES = PS_DASHES + "/"
+PS_QUOTE_TRANSLATION = str.maketrans(
+    {**dict.fromkeys(PS_SINGLE_QUOTES[1:], "'"), **dict.fromkeys(PS_DOUBLE_QUOTES[1:], '"')}
+)
 
 # Shell token boundaries, quote joins and executable suffixes.
-NAME_SPLIT = re.compile(r"[\s\\/'\"`=,;:|&<>(){}\[\]^$%+*?!#~@]+")
-NAME_ESCAPES = re.compile(r"[`^\\'\"]")
-PROGRAM_SUFFIX = re.compile(r"(?:\.(?:exe|com|bat|cmd|ps1|psm1|vbs|js|mjs|cjs|sh))+$")
+_SHELL_QUOTES = re.escape(PS_SINGLE_QUOTES + PS_DOUBLE_QUOTES)
+NAME_SPLIT = re.compile(rf"[\s\\/{_SHELL_QUOTES}`=,;:|&<>(){{}}\[\]^$%+*?!#~@]+")
+NAME_ESCAPES = re.compile(rf"[`^\\{_SHELL_QUOTES}]")
+_PROGRAM_SUFFIXES = {
+    ".exe",
+    ".com",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".psm1",
+    ".vbs",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".sh",
+}
 
 
 def normal_part(part: str) -> str:
     """Canonical Unicode comparison form shared by profile and hook."""
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", part).casefold())
+
+
+def strip_program_suffixes(text: str) -> str:
+    end = len(text)
+    while (dot := text.rfind(".", 0, end)) >= 0 and text[dot:end] in _PROGRAM_SUFFIXES:
+        end = dot
+    return text[:end]
 
 
 def program_names(text: str) -> set[str]:
@@ -30,7 +79,7 @@ def program_names(text: str) -> set[str]:
     found: set[str] = set()
     for reading in (folded, NAME_ESCAPES.sub("", folded)):
         for piece in NAME_SPLIT.split(reading):
-            name = PROGRAM_SUFFIX.sub("", piece.rstrip(". ")).rstrip(". ")
+            name = strip_program_suffixes(piece.rstrip(". ")).rstrip(". ")
             if name:
                 found.add(name)
     return found

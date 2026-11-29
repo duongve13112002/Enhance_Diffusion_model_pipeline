@@ -26,6 +26,13 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_names import (  # noqa: E402, RUF100
+    PS_DASHES,
+    PS_DOUBLE_QUOTES,
+    PS_EXE_PREFIXES,
+    PS_QUOTE_TRANSLATION,
+    PS_SINGLE_QUOTES,
+)
 from guard_config import parse_json
 
 import shared_file as shared
@@ -440,6 +447,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         bool
     ] = []  # open parentheses; True inside bash `((`, where `<<` is a shift, not a heredoc
     escape = {"bash": "\\", "ps": "`"}.get(shell)
+    single, double = (PS_SINGLE_QUOTES, PS_DOUBLE_QUOTES) if shell == "ps" else ("'", '"')
     after = ""  # separator before the segment being built
 
     def end_word() -> None:
@@ -487,17 +495,24 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             cur_plain = in_word = True
             i = end + 1
             continue
-        if c in "\"'":
+        if c in single or c in double:
+            quotes = single if c in single else double
+            expanding = quotes == double
             j = i + 1
-            while j < n and text[j] != c:
-                if c == '"' and escape and text[j] == escape and j + 1 < n:
+            while j < n:
+                if text[j] in quotes:
+                    if shell != "ps" or j + 1 == n or text[j + 1] not in quotes:
+                        break
+                    j += 2  # doubled quotes within a PowerShell string
+                    continue
+                if expanding and escape and text[j] == escape and j + 1 < n:
                     j += 1
                 j += 1
             piece = text[i + 1 : j]
             cur.append(piece)
             cur_quoted = in_word = True
             seg_regions.append((i, j + 1))
-            if c == '"' and shell in ("bash", "ps"):
+            if expanding and shell in ("bash", "ps"):
                 seg_subs += _substitutions(piece, shell)
             i = j + 1
             continue
@@ -518,15 +533,16 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             and shell == "ps"
             and c == "@"
             and i + 1 < n
-            and text[i + 1] in "\"'"
+            and (text[i + 1] in single or text[i + 1] in double)
         ):
-            quote, eol = text[i + 1], text.find("\n", i + 2)
+            quotes = single if text[i + 1] in single else double
+            eol = text.find("\n", i + 2)
             if (
                 eol >= 0 and not text[i + 2 : eol].strip()
             ):  # here-string header: nothing after the opening quote
                 body_start, pos, end = eol + 1, eol + 1, n
                 while pos < n:
-                    if text.startswith(quote + "@", pos):  # the terminator must start its line
+                    if text[pos] in quotes and text.startswith("@", pos + 1):
                         end = pos
                         break
                     nl = text.find("\n", pos)
@@ -536,7 +552,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                 cur.append(body)
                 cur_quoted = in_word = True
                 seg_regions.append((i, close))
-                if quote == '"':
+                if quotes == double:
                     seg_subs += _substitutions(body, "ps")
                 i = close
                 continue
@@ -804,7 +820,7 @@ def _check_ps_stop(args: list[str], piped: bool) -> str | None:
     i = 0
     while i < len(args):
         a = args[i]
-        low = a.lower()
+        low = ps_option(a).lower()
         if low.startswith("-"):
             name, sep, val = low.partition(":")
             if name in ("-id", "-pid"):
@@ -880,14 +896,29 @@ def _check_numeric_only(args: list[str], piped: bool) -> str | None:
     return None
 
 
-def _ps_opt(arg: str, names: tuple[str, ...], aliases: set[str]) -> tuple[bool, str]:
-    """Match a PowerShell parameter by alias or unique-prefix spelling; return (match, `-opt:value` value)."""
-    name, _, _value = arg.lower().partition(":")
+def ps_option(arg: str, prefixes: str = PS_DASHES) -> str:
+    """Canonicalize a PowerShell option prefix, retaining its original value."""
+    if len(arg) < 2 or arg[0] not in prefixes:
+        return arg
+    return "-" + arg[1:]
+
+
+def _ps_exe_arg(arg: str) -> tuple[str, str | None]:
+    option = ps_option(arg, PS_EXE_PREFIXES)
+    if option.startswith(("--", "-/")):
+        option = "-" + option[2:]
+    parts = re.split("[:=]", option, maxsplit=1)
+    return parts[0].lower(), parts[1] if len(parts) == 2 else None
+
+
+def _ps_opt(arg: str, names: tuple[str, ...], aliases: set[str]) -> tuple[bool, str | None]:
+    """Match a PowerShell executable option by alias or prefix and retain attached values."""
+    name, value = _ps_exe_arg(arg)
     if name in aliases or (
         len(name) >= 2 and name.startswith("-") and any(n.startswith(name) for n in names)
     ):
-        return True, arg.partition(":")[2]
-    return False, ""
+        return True, value
+    return False, None
 
 
 def _decode_encoded(args: list[str], ps: bool, *, strict: bool = False) -> str | None:
@@ -897,9 +928,9 @@ def _decode_encoded(args: list[str], ps: bool, *, strict: bool = False) -> str |
         matched, glued = (
             _ps_opt(a, PS_ENCODED_NAMES, PS_ENCODED_ALIASES)
             if ps
-            else (a.lower() in ENCODED_OPTS, "")
+            else (a.lower() in ENCODED_OPTS, None)
         )
-        value = glued or (args[k + 1] if k + 1 < len(args) else "")
+        value = glued if glued is not None else (args[k + 1] if k + 1 < len(args) else "")
         if matched and (value or strict):
             try:
                 decoded = base64.b64decode(value, validate=strict).decode("utf-16-le")
@@ -924,20 +955,20 @@ def _inner_command(args: list[str], shell_kind: str) -> str | None:
         if shell_kind == "cmd":
             opt = CMD_COMMAND_OPT.match(a)
             if opt:
-                glued = a[opt.end() :]
-                return " ".join(([glued] if glued else []) + rest)
+                attached_cmd = a[opt.end() :]
+                return " ".join(([attached_cmd] if attached_cmd else []) + rest)
         elif shell_kind == "ps":
             matched, glued = _ps_opt(a, PS_COMMAND_NAMES, PS_COMMAND_ALIASES)
             if matched and (glued or rest):
                 return " ".join(([glued] if glued else []) + rest)
-            name = a.lower().partition(":")[0]
+            name, attached = _ps_exe_arg(a)
             if (
                 _ps_opt(a, PS_FILE_NAMES, set())[0]
                 or _ps_opt(a, PS_ENCODED_NAMES, PS_ENCODED_ALIASES)[0]
             ):
                 return None  # a script file (launcher checks) or an encoded command (decoded separately)
             if name.startswith("-") and len(name) > 1:
-                if any(v.startswith(name) for v in PS_EXE_VALUE_OPTS) and ":" not in a:
+                if any(v.startswith(name) for v in PS_EXE_VALUE_OPTS) and attached is None:
                     k += 1  # its value
             elif a:
                 return " ".join(args[k:])  # the first positional argument is the command text
@@ -1043,7 +1074,12 @@ EMBEDDED_SCRIPT = re.compile(
 
 def _embedded_scripts(text: str) -> list[str]:
     """PowerShell text handed to a script-block factory: `[scriptblock]::Create('...')`, `.InvokeScript('...')`."""
-    return [next(g for g in m.groups() if g is not None) for m in EMBEDDED_SCRIPT.finditer(text)]
+    scripts: list[str] = []
+    for match in EMBEDDED_SCRIPT.finditer(text.translate(PS_QUOTE_TRANSLATION)):
+        assert match.lastindex is not None
+        start, end = match.span(match.lastindex)
+        scripts.append(text[start:end])
+    return scripts
 
 
 # Pure; cached so the launcher scan (every argument suffix, at every nesting level) stays polynomial.

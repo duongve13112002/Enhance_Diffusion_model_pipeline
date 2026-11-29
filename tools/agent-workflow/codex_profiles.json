@@ -3,7 +3,11 @@
   "runtime": {
     "nested_agent_programs": ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli", "cli_worker.py", "claude_backend.py", "codex_backend.py", "agy_backend.py", "agy_probe_run.py", "agy_hook_probe.py"],
     "match_scope": "launch",
-    "nested_agent_exemptions": ["search_pattern", "pytest_selection", "git_read", "git_message", "output"],
+    "nested_agent_exemptions": [
+      "search_pattern", "rg_paths", "grep_paths", "select_string_paths", "get_content_paths",
+      "ruff_check_paths", "mypy_paths", "sed_print_paths", "pytest_selection", "git_read",
+      "git_message", "output"
+    ],
     "codex_command": "codex",
     "install_dirs": ["~/AppData/Roaming/npm"],
     "codex_home": "default",

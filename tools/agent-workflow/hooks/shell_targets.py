@@ -301,7 +301,7 @@ def _start_process(words: list[Word]) -> tuple[list[Word], int | None, tuple[Wor
     k = at + 1
     while k < len(words):
         w = words[k]
-        text = str(w)
+        text = pg.ps_option(str(w))
         if text.startswith("-") and len(text) > 1 and not w.literal:
             raw_name, _, glued = text[1:].partition(":")
             name, _ = _ps_param("-" + START_PROCESS_ALIASES.get(raw_name.lower(), raw_name), names)
@@ -749,7 +749,7 @@ def _ps_bind(
     k = 0
     while k < len(args):
         a = args[k]
-        text = str(a)
+        text = pg.ps_option(str(a))
         if (
             text.startswith("-")
             and len(text) > 1

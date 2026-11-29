@@ -9,11 +9,21 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import shell_targets as st
-from agent_names import LAUNCH, PROGRAM_SUFFIX, normal_part, program_names
+from agent_names import (
+    LAUNCH,
+    PS_DASHES,
+    PS_SMART_QUOTES,
+    SEARCH_PATH_GRAMMARS,
+    normal_part,
+    program_names,
+    strip_program_suffixes,
+)
+from process_guard import ps_option
 
 # Safety-bound shell grammar. This lexer certifies only an unexpanded, single
 # command, so only those words can ever be replaced with inert data.
-_SIMPLE_WORD = re.compile(r'''[^ \t\r\n'"$`^\\|;&<>(){}\[\]*?!#~%]+|'[^'\r\n]*'|"[^"$`\\\r\n]*"''')
+_SIMPLE_WORD = re.compile(r'''[^\s'"$`^\\|;&<>(){}\[\]*?!#%]+|'[^'\r\n]*'|"[^"$`\\\r\n]*"''')
+_LITERAL_TILDE = re.compile(r"[\w./-]+(?:~[0-9]*)+")
 _SHELL_OPERATORS = re.compile(r"[|;&\n(){}`]")
 _ANSI_QUOTE = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 _ANSI_NUMERIC = re.compile(
@@ -50,7 +60,32 @@ _SEARCH_FLAGS = {
     "--fixed-strings",
 }
 _SELECT_SWITCHES = {"-simplematch", "-casesensitive", "-quiet", "-list", "-allmatches", "-notmatch"}
-_SELECT_VALUES = {"-path", "-literalpath", "-encoding", "-context", "-include", "-exclude"}
+_PS_PATH_OPTIONS = {"-path", "-literalpath"}
+_SELECT_VALUES = {"-encoding", "-context", "-include", "-exclude"}
+_GET_CONTENT_SWITCHES = {"-raw", "-asbytestream", "-wait", "-force"}
+_GET_CONTENT_VALUES = {
+    "-encoding",
+    "-tail",
+    "-totalcount",
+    "-head",
+    "-first",
+    "-readcount",
+    "-delimiter",
+    "-filter",
+    "-include",
+    "-exclude",
+}
+_RUFF_CHECK_SWITCHES = {"-q", "-v", "--quiet", "--verbose", "--no-cache", "--statistics"}
+_RUFF_CHECK_VALUES = {"--output-format", "--select", "--ignore", "--target-version"}
+_MYPY_SWITCHES = {
+    "--strict",
+    "--show-error-codes",
+    "--no-incremental",
+    "--pretty",
+    "--no-color-output",
+}
+_MYPY_VALUES = {"--python-version", "--platform", "--follow-imports"}
+_SED_PRINT = re.compile(r"(?:(?:[0-9]+|\$)(?:,(?:[0-9]+|\$))?)?p")
 _PYTEST_SWITCHES = {
     "-q",
     "-v",
@@ -97,6 +132,8 @@ _GIT_MESSAGE_FLAGS = {
     "--quiet",
     "-q",
 }
+_COUNT = re.compile(r"[0-9]+")
+_GIT_COMPACT_COUNT = re.compile(r"-(?:[Un])?[0-9]+")
 
 
 class DenialError(ValueError):
@@ -107,52 +144,99 @@ class DenialError(ValueError):
         self.code = code
 
 
-def pattern_regex(text: str) -> re.Pattern[str] | None:
-    """Translate a wildcard or brace pattern over comparison-form names.
+PatternAtom = str | re.Pattern[str]
 
-    Unbalanced delimiters read literally.
-    """
-    if "{" not in text:
-        pattern = text.replace("[^", "[!")
-        return re.compile(fnmatch.translate(pattern)) if any(c in pattern for c in "*?[") else None
-    out, depth, k = [], 0, 0
-    while k < len(text):
-        c = text[k]
-        end = text.find("]", k + 2) if c == "[" else -1
-        if c == "*":
-            out.append(".*")
-        elif c == "?":
-            out.append(".")
-        elif end > 0:
-            body = text[k + 1 : end]
-            negate = body[:1] in ("!", "^")
-            out.append("[" + ("^" if negate else "") + re.escape(body[negate:]) + "]")
-            k = end
-        elif c == "{" and "}" in text[k:]:
-            depth += 1
-            out.append("(?:")
-        elif c == "," and depth:
-            out.append("|")
-        elif c == "}" and depth:
-            depth -= 1
-            out.append(")")
+
+def pattern_atoms(text: str) -> tuple[list[PatternAtom], dict[int, list[int]]]:
+    """Build a forward-only glob and brace graph; unmatched delimiters are literal."""
+    atoms: list[PatternAtom] = []
+    jumps: dict[int, list[int]] = {}
+    groups: list[list[int]] = []
+    last_bracket = text.rfind("]")
+    index = 0
+    while index < len(text):
+        char = text[index]
+        position = len(atoms)
+        if char == "[" and index < last_bracket:
+            # fnmatch's bracket syntax permits a leading ] after the optional negator.
+            start = index + 1
+            if text[start] in "!^":
+                start += 1
+            if text[start] == "]":
+                start += 1
+            end = text.find("]", start) if start <= last_bracket else -1
+            if end >= 0:
+                atom = text[index : end + 1]
+                if atom.startswith("[^"):
+                    atom = "[!" + atom[2:]
+                atoms.append(re.compile(fnmatch.translate(atom)))
+                index = end + 1
+                continue
+        if char == "{":
+            groups.append([position])
+        elif char == "," and groups:
+            groups[-1].append(position)
+        elif char == "}" and groups:
+            group = groups.pop()
+            jumps[group[0]] = [branch + 1 for branch in group]
+            jumps[position] = [position + 1]
+            for comma in group[1:]:
+                jumps[comma] = [position + 1]
+        if char != "*" or not atoms or atoms[-1] != "*":
+            atoms.append(char)
+        index += 1
+    return atoms, jumps
+
+
+def matches_pattern(name: str, atoms: list[PatternAtom], jumps: dict[int, list[int]]) -> bool:
+    # Each atom advances at most len(name) offsets. Brace arms merge their
+    # reachable offsets, and a star's union is the suffix from the first one.
+    reachable = {0: {0}}
+    for position, atom in enumerate(atoms):
+        offsets = reachable.pop(position, None)
+        if offsets is None:
+            if not reachable:
+                return False
+            continue
+        if position in jumps:
+            for target in jumps[position]:
+                reachable.setdefault(target, set()).update(offsets)
+            continue
+        if atom == "*":
+            following = set(range(min(offsets), len(name) + 1))
+        elif isinstance(atom, str):
+            following = {
+                offset + 1
+                for offset in offsets
+                if offset < len(name) and (atom == "?" or name[offset] == atom)
+            }
         else:
-            out.append(re.escape(c))
-        k += 1
-    if out == [re.escape(c) for c in text] or depth:
-        return None
-    return re.compile("".join(out))
+            following = {
+                offset + 1
+                for offset in offsets
+                if offset < len(name) and atom.fullmatch(name[offset])
+            }
+        if following:
+            reachable.setdefault(position + 1, set()).update(following)
+    return len(name) in reachable.get(len(atoms), set())
 
 
 def pattern_hit(word: str, names: set[str]) -> bool:
     """Check a command or lookup pattern against the configured names."""
     last = re.split(r"[\\/]", normal_part(word))[-1]
-    regex = pattern_regex(PROGRAM_SUFFIX.sub("", last))
-    return regex is not None and any(regex.fullmatch(n) for n in names)
+    pattern = strip_program_suffixes(last)
+    if not any(char in pattern for char in "*?[{"):
+        return False
+    atoms, jumps = pattern_atoms(pattern)
+    return any(matches_pattern(name, atoms, jumps) for name in names)
 
 
 def simple_words(command: str) -> list[tuple[str, int, int]]:
     """Return literal tokens and their source spans, or no exemptions."""
+    # These delimiters differ between PowerShell and Bash. They are visible to
+    # both inspection passes, and neither pass may mask arguments around them.
+    if any(quote in command for quote in PS_SMART_QUOTES):
+        return []
     tokens: list[tuple[str, int, int]] = []
     end = 0
     for match in _SIMPLE_WORD.finditer(command):
@@ -160,33 +244,85 @@ def simple_words(command: str) -> list[tuple[str, int, int]]:
         if gap.strip(" \t") or (tokens and not gap):
             return []
         raw = match[0]
+        if raw[0] not in "'\"" and "~" in raw and not _LITERAL_TILDE.fullmatch(raw):
+            return []
         tokens.append((raw[1:-1] if raw[:1] in {"'", '"'} else raw, match.start(), match.end()))
         end = match.end()
     return tokens if not command[end:].strip(" \t") else []
 
 
 def arguments(
-    words: list[str], start: int, flags: set[str], values: set[str], data_values: set[str]
-) -> tuple[list[int], list[int]] | None:
+    words: list[str],
+    start: int,
+    flags: set[str],
+    values: set[str],
+    data_values: set[str],
+    *,
+    powershell: bool = False,
+    clusters: bool = False,
+    git_counts: bool = False,
+) -> tuple[list[int], dict[int, int]] | None:
     """Classify literal argv operands only when every option is understood."""
     operands: list[int] = []
-    data: list[int] = []
+    # Named data values retain their flag spelling when it shares the word.
+    data: dict[int, int] = {}
     i = start
     while i < len(words):
         word = words[i]
         if word == "--":
             return operands + list(range(i + 1, len(words))), data
-        flag, equals, _value = word.partition("=")
-        if word in flags:
+        if powershell:
+            word = ps_option(word)
+        elif word.startswith(tuple(PS_DASHES[1:])):
+            return None
+        flag, attached, value = word.partition(":" if powershell else "=")
+        if powershell and flag.startswith("-"):
+            if not flag.isascii():
+                return None
+            flag = flag.lower()
+        prefix_length = len(flag) + 1 if attached else 0
+        short_value = False
+        if clusters and len(word) > 2 and word.startswith("-") and not word.startswith("--"):
+            for index, letter in enumerate(word[1:], start=1):
+                short = "-" + letter
+                if short in flags:
+                    continue
+                if short not in values and short not in data_values:
+                    return None
+                flag = short
+                value = word[index + 1 :]
+                prefix_length = index + 1 if value else 0
+                short_value = True
+                break
+            else:
+                i += 1
+                continue
+        if (
+            word in flags
+            or (not attached and flag in flags)
+            or (git_counts and _GIT_COMPACT_COUNT.fullmatch(word))
+        ):
             i += 1
+        elif git_counts and flag in {"-n", "--max-count", "--unified"}:
+            index = i if attached else i + 1
+            if index >= len(words) or not _COUNT.fullmatch(value if attached else words[index]):
+                return None
+            i = index + 1
         elif flag in values or flag in data_values:
-            if equals and not flag.startswith("--"):
+            if (
+                attached
+                and not short_value
+                and (not value or (not powershell and not flag.startswith("--")))
+            ):
                 return None
-            if i + 1 >= len(words) and not equals:
+            if not prefix_length and (
+                i + 1 >= len(words) or words[i + 1].startswith(tuple(PS_DASHES))
+            ):
                 return None
+            index = i if prefix_length else i + 1
             if flag in data_values:
-                data.append(i if equals else i + 1)
-            i += 1 if equals else 2
+                data[index] = prefix_length
+            i = index + 1
         elif word.startswith("-"):
             return None
         else:
@@ -195,47 +331,95 @@ def arguments(
     return operands, data
 
 
-def search_positions(words: list[str]) -> list[int]:
-    if words[0].casefold() == "select-string":
-        # Named PowerShell syntax, with paths and options left visible to the scan.
-        # Do not interpret commas, casts or unusual option binding as literal data.
-        if any("," in word for word in words):
-            return []
-        lower = [word.casefold() if word.startswith("-") else word for word in words]
-        found = arguments(lower, 1, _SELECT_SWITCHES, _SELECT_VALUES, {"-pattern"})
-        if found is None:
-            return []
-        operands, data = found
-        return data or operands[:1]
-    found = arguments(words, 1, _SEARCH_FLAGS, set(), {"-e", "--regexp"})
+def data_positions(
+    found: tuple[list[int], dict[int, int]] | None, *, all_operands: bool
+) -> dict[int, int]:
     if found is None:
-        return []
+        return {}
     operands, data = found
-    return data or operands[:1]
+    if all_operands:
+        data.update(dict.fromkeys(operands, 0))
+    return data
 
 
-def exempt_positions(words: list[str], enabled: Sequence[str]) -> list[int]:
+def search_positions(words: list[str], head: str, *, all_operands: bool) -> dict[int, int]:
+    if head == "select-string":
+        if any("," in word for word in words):
+            return {}
+        paths = _PS_PATH_OPTIONS if all_operands else set()
+        found = arguments(
+            words,
+            1,
+            _SELECT_SWITCHES,
+            _SELECT_VALUES | (_PS_PATH_OPTIONS - paths),
+            {"-pattern"} | paths,
+            powershell=True,
+        )
+    else:
+        rg = head == "rg"
+        flags = _SEARCH_FLAGS - {"-r"} if rg else _SEARCH_FLAGS
+        values = {"-r", "--replace"} if rg else set()
+        found = arguments(words, 1, flags, values, {"-e", "--regexp"}, clusters=True)
+    if not all_operands and found is not None:
+        operands, data = found
+        return data or dict.fromkeys(operands[:1], 0)
+    return data_positions(found, all_operands=all_operands)
+
+
+def exempt_positions(words: list[str], enabled: Sequence[str]) -> dict[int, int]:
     head = words[0]
-    if "output" in enabled and (head == "echo" or head.casefold() == "write-output"):
-        return list(range(1, len(words)))
-    if "search_pattern" in enabled and (
-        head in {"rg", "grep"} or head.casefold() == "select-string"
+    ps_head = head.lower() if head.isascii() else ""
+    if "output" in enabled and (head == "echo" or ps_head == "write-output"):
+        return dict.fromkeys(range(1, len(words)), 0)
+    search = "select-string" if ps_head == "select-string" else head
+    if search in SEARCH_PATH_GRAMMARS:
+        all_operands = SEARCH_PATH_GRAMMARS[search] in enabled
+        if all_operands or "search_pattern" in enabled:
+            return search_positions(words, search, all_operands=all_operands)
+    if "get_content_paths" in enabled and ps_head == "get-content":
+        return data_positions(
+            arguments(
+                words,
+                1,
+                _GET_CONTENT_SWITCHES,
+                _GET_CONTENT_VALUES,
+                _PS_PATH_OPTIONS,
+                powershell=True,
+            ),
+            all_operands=True,
+        )
+    if "ruff_check_paths" in enabled and words[:2] == ["ruff", "check"]:
+        return data_positions(
+            arguments(words, 2, _RUFF_CHECK_SWITCHES, _RUFF_CHECK_VALUES, set()),
+            all_operands=True,
+        )
+    if "mypy_paths" in enabled and head == "mypy":
+        return data_positions(
+            arguments(words, 1, _MYPY_SWITCHES, _MYPY_VALUES, set()), all_operands=True
+        )
+    if (
+        "sed_print_paths" in enabled
+        and words[:2] == ["sed", "-n"]
+        and len(words) >= 3
+        and _SED_PRINT.fullmatch(words[2])
     ):
-        return search_positions(words)
+        return data_positions(arguments(words, 3, set(), set(), set()), all_operands=True)
     if "pytest_selection" in enabled:
         start = 1 if head == "pytest" else 3 if words[:3] == ["python", "-m", "pytest"] else 0
         if start:
             found = arguments(words, start, _PYTEST_SWITCHES, _PYTEST_VALUES, {"-k", "-m"})
-            return [] if found is None else found[0] + found[1]
+            return data_positions(found, all_operands=True)
     if head != "git" or len(words) < 2:
-        return []
+        return {}
     if "git_read" in enabled and words[1] in _GIT_READ:
-        found = arguments(words, 2, _GIT_READ_FLAGS, set(), set())
-        return [] if found is None else found[0]
+        return data_positions(
+            arguments(words, 2, _GIT_READ_FLAGS, set(), set(), git_counts=True),
+            all_operands=True,
+        )
     if "git_message" in enabled and words[1] in {"commit", "merge"}:
         found = arguments(words, 2, _GIT_MESSAGE_FLAGS, set(), {"-m", "--message"})
-        return [] if found is None else found[1]
-    return []
+        return data_positions(found, all_operands=False)
+    return {}
 
 
 def mask_data(command: str, exemptions: Sequence[str]) -> str:
@@ -249,10 +433,11 @@ def mask_data(command: str, exemptions: Sequence[str]) -> str:
     cursor = 0
     for index in sorted(positions):
         _value, start, end = tokens[index]
-        if command[start:end].startswith("--regexp="):
-            start += len("--regexp=")
-        elif command[start:end].startswith("--message="):
-            start += len("--message=")
+        prefix = positions[index]
+        if prefix and command[start] in "'\"":
+            start += 1
+            end -= 1
+        start += prefix
         parts.extend((command[cursor:start], " " * (end - start)))
         cursor = end
     parts.append(command[cursor:])

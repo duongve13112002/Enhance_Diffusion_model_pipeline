@@ -2,24 +2,37 @@
 
 from __future__ import annotations
 
+import faulthandler
 import json
+import multiprocessing
 import shutil
 import subprocess
 import sys
+import time
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
 import agent_names
 import guard_config as gc
 import nested_agent as nested
+import process_guard
 import pytest
 import shell_targets
 from hypothesis import given
 from hypothesis import strategies as st
-from nested_agent_cases import PROGRAMS
+from nested_agent_cases import (
+    MARKER,
+    PROGRAMS,
+    PS_PREFIXES,
+    QUOTE_FAMILIES,
+    encoded,
+    read_only_cases,
+)
 
 TOOLS = Path(__file__).resolve().parents[1]
 NATIVE_SHELLS = ("PowerShell", "Bash")
+PATTERN_PROBE_TIMEOUT_SECONDS = 30
 PROFILE: dict[str, Any] = {
     "nested_agent_programs": list(PROGRAMS),
     "match_scope": agent_names.LAUNCH,
@@ -144,6 +157,101 @@ def test_worker_bounds_apply_to_original_payload() -> None:
     assert denied(command, PROFILE, max_operators=1)
     assert not denied(command, PROFILE, max_chars=len(command))
     assert denied(command, PROFILE, max_chars=len(command) - 1)
+
+
+@given(st.sampled_from(QUOTE_FAMILIES), st.data())
+def test_powershell_quote_members_are_interchangeable(family: str, data: st.DataObject) -> None:
+    left = data.draw(st.sampled_from(family))
+    right = data.draw(st.sampled_from(family))
+    source = f"& {left}{MARKER}{right}"
+    parsed = process_guard._parse(source, "ps")
+    assert parsed.segments[0].words == [MARKER]
+    assert MARKER in agent_names.program_names(source)
+    if left != family[0] or right != family[0]:
+        output = f"echo {left}{MARKER}{right}"
+        assert nested.mask_data(output, ["output"]) == output
+
+
+@given(
+    st.sampled_from(PS_PREFIXES),
+    st.sampled_from(["EncodedCommand"[:i] for i in range(1, len("EncodedCommand") + 1)]),
+)
+def test_powershell_option_prefixes_agree_across_launch_options(prefix: str, spelling: str) -> None:
+    marker = "Write-Output SAFE_MARKER"
+    args = [f"{prefix}{spelling}:{encoded(marker)}"]
+    assert process_guard._decode_encoded(args, True, strict=True) == marker
+    assert process_guard._inner_command([f"{prefix}Co:Write-Output", "SAFE_MARKER"], "ps") == marker
+    assert process_guard._inner_command([f"{prefix}F", "fixture.ps1"], "ps") is None
+
+
+@given(
+    st.text(alphabet="abc", max_size=10),
+    st.lists(st.sampled_from(("a", "ab", "?", "*", "**", "[ab]", "[!c]")), max_size=6),
+    st.lists(st.sampled_from(("a", "?", "*", "[a-c]")), max_size=4),
+    st.lists(st.sampled_from(("b", "?", "*", "[b-c]")), max_size=4),
+)
+def test_pattern_alternatives_agree_with_independent_globs(
+    name: str, tail: list[str], left: list[str], right: list[str]
+) -> None:
+    arms = ("".join(left), "".join(right))
+    suffix = "".join(tail)
+    pattern = "{" + ",".join(arms) + "}" + suffix
+    atoms, jumps = nested.pattern_atoms(pattern)
+    assert nested.matches_pattern(name, atoms, jumps) == any(
+        fnmatchcase(name, arm + suffix) for arm in arms
+    )
+
+
+def test_nested_brace_arms_and_executable_suffixes() -> None:
+    assert nested.pattern_hit("{x,{work,w}flow}-m[a-z]rker.py.exe", {MARKER})
+    assert not nested.pattern_hit("{x,{wor,w}flow}-m[a-z]rker.py.exe", {MARKER})
+    assert not nested.pattern_hit("{x,work*flow-marker.py", {MARKER})
+
+
+def check_pattern_budget(shell: str, lookup: str) -> None:
+    faulthandler.enable()
+    profile = {**MENTIONS, "nested_agent_programs": [MARKER]}
+    bound = gc.load()["max_command_chars"]
+    prefix = f"{lookup}'{{work,mark}}"
+    suffix = "z'"
+    former_backtracking_shape = prefix + "*" * (bound - len(prefix) - len(suffix)) + suffix
+    branched_shape = f"{lookup}'" + "{*,*}" * 40 + "z'"
+    # Pin the whole boundary path, including the shell walk and name scan.
+    start = time.perf_counter()
+    for command in (former_backtracking_shape, branched_shape):
+        assert not denied(command, profile, max_chars=bound, shells=[shell])
+    assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize("shell", NATIVE_SHELLS)
+@pytest.mark.parametrize("lookup", ["", "Get-Command "])
+def test_pattern_budget_at_worker_command_bound(shell: str, lookup: str) -> None:
+    context = multiprocessing.get_context("spawn")
+    probe = context.Process(target=check_pattern_budget, args=(shell, lookup))
+    probe.start()
+    try:
+        probe.join(PATTERN_PROBE_TIMEOUT_SECONDS)
+        assert probe.exitcode == 0, "pattern probe failed or reached its wall-clock deadline"
+    finally:
+        if probe.is_alive():
+            probe.kill()
+            probe.join(PATTERN_PROBE_TIMEOUT_SECONDS)
+        probe.close()
+
+
+@pytest.mark.parametrize("grammar,command", read_only_cases())
+def test_read_only_grammar_profile_override(grammar: str, command: str) -> None:
+    baseline = {
+        **PROFILE,
+        "nested_agent_programs": [MARKER],
+        "nested_agent_exemptions": ["output"],
+    }
+    assert denied(command, agent_names.policy(baseline))
+    profile = {**baseline, "nested_agent_exemptions": [grammar]}
+    assert not denied(command, agent_names.policy(profile))
+    profile["nested_agent_exemptions"] = [f"{grammar}_typo"]
+    with pytest.raises(ValueError, match="nested_agent_exemptions"):
+        agent_names.policy(profile)
 
 
 @pytest.mark.parametrize("key", agent_names.POLICY_FIELDS)

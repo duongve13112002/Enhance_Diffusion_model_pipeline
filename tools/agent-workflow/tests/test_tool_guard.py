@@ -24,7 +24,7 @@ import shell_targets as st
 import tool_guard as tg
 from hypothesis import given
 from hypothesis import strategies as s
-from nested_agent_cases import catalogue
+from nested_agent_cases import MARKER, catalogue, fix_catalogue
 
 HOOKS = Path(tg.__file__).resolve().parent
 _SHIPPED = gc.load()
@@ -34,10 +34,13 @@ PY = sys.executable
 pytestmark = pytest.mark.usefixtures("native_installation_double")
 
 
-@pytest.mark.parametrize("command,launch,mentions", catalogue())
+@pytest.mark.parametrize("command,launch,mentions", catalogue() + fix_catalogue())
 def test_d772_claude_catalogue(
     monkeypatch: pytest.MonkeyPatch, command: str, launch: bool, mentions: bool
 ) -> None:
+    runtime = _SHIPPED["worker_runtime"]
+    profile = {**runtime, "nested_agent_programs": [*runtime["nested_agent_programs"], MARKER]}
+    monkeypatch.setattr(gc, "load", lambda _path: {**_SHIPPED, "worker_runtime": profile})
     monkeypatch.setattr(
         pg,
         "read_tool_event",

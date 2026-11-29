@@ -15,7 +15,7 @@ import pytest
 import shell_targets
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from nested_agent_cases import catalogue
+from nested_agent_cases import MARKER, catalogue, fix_catalogue
 from test_cli_worker_agy import TOOLS
 from test_cli_worker_agy import agy_world as _agy_world
 
@@ -27,10 +27,11 @@ agy_world = _agy_world
 COMMITTED = ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli"]
 
 
-@pytest.mark.parametrize("command,launch,mentions", catalogue())
+@pytest.mark.parametrize("command,launch,mentions", catalogue() + fix_catalogue())
 def test_d772_agy_catalogue(
     agy_world: SimpleNamespace, command: str, launch: bool, mentions: bool
 ) -> None:
+    agy_world.ax["config"]["runtime"]["nested_agent_programs"].append(MARKER)
     if not mentions:
         assert guard.decide(evt(command), agy_world.ax) == {"decision": "allow"}
         return

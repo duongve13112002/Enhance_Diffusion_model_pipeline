@@ -8,10 +8,101 @@ import pytest
 from _pytest.mark.structures import ParameterSet
 
 PROGRAMS = ("claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli")
+MARKER = "workflow-marker.py"
+QUOTE_FAMILIES = ("'\u2018\u2019\u201a\u201b", '"\u201c\u201d\u201e')
+PS_PREFIXES = "-/\u2013\u2014\u2015"
 
 
 def encoded(text: str) -> str:
     return base64.b64encode(text.encode("utf-16-le")).decode("ascii")
+
+
+def read_only_cases() -> list[tuple[str, str]]:
+    return [
+        ("rg_paths", f"rg -in needle {MARKER} another.txt"),
+        ("rg_paths", f"rg --line-number --regexp=needle {MARKER}"),
+        ("rg_paths", f"rg --regexp needle -- {MARKER}"),
+        ("rg_paths", f"rg -nieNeedle {MARKER}"),
+        ("grep_paths", f"grep -Fn needle another.txt {MARKER}"),
+        ("select_string_paths", f"Select-String -PaTtErN:needle -LiteralPath {MARKER}"),
+        ("select_string_paths", f"Select-String needle {MARKER}"),
+        ("get_content_paths", f"Get-Content -Tail 5 -LiteralPath:{MARKER}"),
+        ("get_content_paths", f"Get-Content \u2013LiteralPath {MARKER}"),
+        ("ruff_check_paths", f"ruff check --output-format=concise {MARKER}"),
+        ("mypy_paths", f"mypy --strict --python-version 3.12 {MARKER}"),
+        ("sed_print_paths", f"sed -n '1,20p' {MARKER}"),
+        ("git_read", f"git diff -U5 HEAD~1 -- {MARKER}"),
+        ("git_read", f"git diff --unified=5 HEAD~1 -- {MARKER}"),
+        ("git_read", f"git log -n 5 --oneline -- {MARKER}"),
+        ("git_read", f"git log -n5 -- {MARKER}"),
+        ("git_read", f"git log --max-count=5 -- {MARKER}"),
+        ("git_read", f"git log -5 -- {MARKER}"),
+    ]
+
+
+def fix_catalogue() -> list[ParameterSet]:
+    """Harmless marker cases shared by the three hook adapters."""
+    cases: list[ParameterSet] = []
+    for family in QUOTE_FAMILIES:
+        for quote in family[1:]:
+            for other in (family[0], quote):
+                label = f"{ord(quote):x}-{ord(other):x}"
+                cases.extend(
+                    (
+                        pytest.param(
+                            f"& {quote}{MARKER}{other}", True, True, id=f"M1-call-{label}"
+                        ),
+                        pytest.param(
+                            f"Write-Output {quote}a {other}; {MARKER}; {other} z{quote}",
+                            True,
+                            True,
+                            id=f"M1-output-{label}",
+                        ),
+                    )
+                )
+    for prefix in PS_PREFIXES:
+        for spelling in ("e", "en", "enc", "ec", "EncodedCommand"):
+            payload = encoded(MARKER)
+            cases.append(
+                pytest.param(
+                    f"powershell {prefix}{spelling} {payload}",
+                    True,
+                    True,
+                    id=f"M2-encoded-{ord(prefix):x}-{spelling}",
+                )
+            )
+        for label, command in (
+            ("glued", f"pwsh {prefix}EncodedCommand:{encoded(MARKER)}"),
+            ("bad", f"pwsh {prefix}enc !"),
+            ("empty", f"pwsh {prefix}enc: {encoded('Write-Output safe')}"),
+            ("start", f"Start-Process pwsh -ArgumentList '{prefix}enc {encoded(MARKER)}'"),
+        ):
+            cases.append(pytest.param(command, True, True, id=f"M2-{label}-{ord(prefix):x}"))
+    cases.extend(
+        pytest.param(command, False, True, id=f"M4-{grammar}-{index}")
+        for index, (grammar, command) in enumerate(read_only_cases())
+    )
+    unsafe = (
+        f"runner -- {MARKER}",
+        f"rg --pre {MARKER} needle path.txt",
+        f"rg -e --pre {MARKER} needle path.txt",
+        f"rg --pcre2-version --pre={MARKER} needle path.txt",
+        f"git --paginate -c core.pager={MARKER} log",
+        f"git diff -U5 --ext-diff {MARKER}",
+        f"git -c alias.check=!{MARKER} check",
+        f"mypy --config-file {MARKER}",
+        f"ruff check --config {MARKER}",
+        f"sed 'e' {MARKER}",
+        f"Get-Content -LiteralPath {MARKER}; Write-Output safe",
+        f"Get-Content {MARKER} | Write-Output",
+        f"rg \u2013-pre={MARKER} needle path.txt",
+        f"Select-\u017ftring -Pattern needle -Path {MARKER}",
+    )
+    cases.extend(
+        pytest.param(command, True, True, id=f"M4-unclassified-{i}")
+        for i, command in enumerate(unsafe)
+    )
+    return cases
 
 
 def catalogue() -> list[ParameterSet]:
