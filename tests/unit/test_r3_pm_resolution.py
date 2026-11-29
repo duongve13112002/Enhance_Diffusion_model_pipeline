@@ -67,7 +67,8 @@ class FakeFix:
         error: Exception | None = None,
         tracked: bool = False,
     ) -> None:
-        self.facts, self.error, self.calls, self.tracked = facts, error, [], tracked
+        self.facts, self.error, self.tracked = facts, error, tracked
+        self.calls: list[tuple[str, tuple[str, ...]]] = []
         self.tracked_asked: list[str] = []
 
     def is_tracked(self, path: str) -> bool:
@@ -693,7 +694,8 @@ def test_a_fifo_evidence_is_refused_without_blocking(tmp_path: Path) -> None:
     job, config = scenario(tmp_path)
     document = resolve(tmp_path, job, config)
     fifo = tmp_path / ".tmp" / "pm-state" / "pipe"
-    os.mkfifo(fifo)
+    if sys.platform != "win32":
+        os.mkfifo(fifo)
     document["evidence"] = {"path": ".tmp/pm-state/pipe", "sha256": "c" * 64}
     (job / "pm-resolution.json").write_text(json.dumps(document), encoding="utf-8")
     assert resolution_codes(run(tmp_path, config, fix=FakeFix())) == ["resolution_evidence_invalid"]
@@ -1670,7 +1672,7 @@ def test_a_terminal_record_naming_another_job_is_refused_even_when_its_hash_is_b
     (job / "pm-resolution.json").write_text(json.dumps(bound), encoding="utf-8")
     fix = FakeFix()
     mismatch = [
-        f for f in run(tmp_path, config, fix=fix)["failures"] if f["code"] == res.CODE_MISMATCH
+        f for f in run(tmp_path, config, fix=fix)["failures"] if f["code"] == gate.CODE_MISMATCH
     ]
     assert [f["detail"]["fields"] for f in mismatch] == [["terminal.job_id"]]
     assert fix.calls == []

@@ -26,6 +26,7 @@ import yaml
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from image_correction.e2e_job_evidence import EDIT_PLAN_SCHEMA, PLAN_SCHEMA, edit_request_id
 from image_correction.paths import ProjectPaths
 from scripts.r3_e2e import pm_verdict as writer
 from scripts.r3_e2e import previous_job_gate as gate
@@ -59,20 +60,16 @@ def gate_config(**overrides: Any) -> gate.VerdictGateConfig:
 SOURCE_SHA256 = "d" * 64
 
 
-def write_plan(run_dir: Path, case: str, source_sha256: str) -> None:
-    """The run folder's ``plan.json`` as the driver writes it, with one more edit case."""
+def write_plan(run_dir: Path, item: dict[str, Any], *, generation: bool) -> None:
+    """Add one case to the run's typed evidence plan."""
 
     path = run_dir / "plan.json"
     document = json.loads(path.read_text("utf-8")) if path.exists() else None
-    document = document or {"plan_sha256": "e" * 64, "plan": {"cases": []}}
-    document["plan"]["cases"].append(
-        {
-            "case_id": case,
-            "prompt": "p",
-            "source_image": "data/s.png",
-            "source_sha256": source_sha256,
-        }
-    )
+    schema = PLAN_SCHEMA if generation else EDIT_PLAN_SCHEMA
+    document = document or {"plan_sha256": "e" * 64, "plan": {"schema": schema, "cases": []}}
+    assert document["plan"]["schema"] == schema
+    if item not in document["plan"]["cases"]:
+        document["plan"]["cases"].append(item)
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
@@ -86,26 +83,35 @@ def make_job(
     retrieval: dict[str, Any] | None = None,
     created: str = "2026-10-30T10:00:00Z",
     job_id: str | None = None,
-    prompt: str = "a" * 64,
+    prompt: str = "p",
     source_sha256: str = SOURCE_SHA256,
 ) -> Path:
     directory = root / run / case
     directory.mkdir(parents=True, exist_ok=True)
-    record: dict[str, Any] = {"original_prompt_sha256": prompt}
+    record: dict[str, Any] = {"original_prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
+    plan_case: dict[str, Any] = {"case_id": case, "prompt": prompt}
     if generation:
         record["retrieval"] = retrieval or {"status": "references", "references": 2}
         record["prompt"] = {"lineage": {}}
+        plan_case.update(
+            n=None, generator_id=None, seed=None, allow_cloud=False, aspect_ratio=None, size=None
+        )
+        receipt: dict[str, Any] = {}
+        job_id = job_id or f"job-{case}"
     else:
-        record["original_input_sha256"] = "b" * 64
-        write_plan(directory.parent, case, source_sha256)
-    job_id = job_id or f"job-{case}"
+        job_id = job_id or edit_request_id(directory.parent.name, case)
+        receipt = {"candidate_review_mode": "automatic"}
+        record.update(source_sha256=source_sha256, request_id=job_id)
+        plan_case.update(source_image="data/s.png", source_sha256=source_sha256)
+    write_plan(directory.parent, plan_case, generation=generation)
+    state = "completed" if deliverable is not None else "completed_unverified"
     (directory / "job.json").write_text(
         json.dumps(
-            {"job_id": job_id, "state": "succeeded", "created_at": created, "record": record}
+            {**receipt, "job_id": job_id, "state": state, "created_at": created, "record": record}
         ),
         encoding="utf-8",
     )
-    terminal: dict[str, Any] = {"job_id": job_id, "status": "completed"}
+    terminal: dict[str, Any] = {"job_id": job_id, "case_id": case, "status": state, "state": state}
     if deliverable is None:
         terminal.update(deliverable_file=None, deliverable_sha256=None)
     else:
@@ -134,7 +140,7 @@ def judge(
     document = writer.build_verdict(
         facts,
         config,
-        verdict=config.allowed_verdicts[0],
+        verdict=config.allowed_verdicts[0] if facts.deliverable_sha256 else "unverifiable",
         reason="opened the original and compared",
         original_input_sha256=original,
         decided_at=NOW,
@@ -410,11 +416,13 @@ def test_an_edit_job_whose_run_plan_cannot_bind_its_source_is_refused(tmp_path: 
     assert check(tmp_path, config)["failures"][0]["code"] == "job_record_unreadable"
 
 
-def test_a_generation_job_needs_no_plan(tmp_path: Path) -> None:
+def test_a_generation_job_requires_the_plan_for_kind_and_prompt(tmp_path: Path) -> None:
     config = gate_config()
     job = make_job(tmp_path, SMOKE_ROOT + "/run-0", "gen-1")
-    assert not _plan_of(job).exists()
     assert gate.job_facts(job, config).source_sha256 is None
+    _plan_of(job).unlink()
+    refusal = gate.check_verdict(job, config)
+    assert refusal is not None and refusal.code == gate.CODE_RECORD
 
 
 def test_required_false_starts_the_run_and_says_so(tmp_path: Path) -> None:
@@ -672,7 +680,9 @@ def test_an_edit_job_is_not_an_s25_matter(tmp_path: Path) -> None:
 
 
 def example_document() -> dict[str, Any]:
-    return yaml.safe_load(EXAMPLE.read_text("utf-8"))
+    document = yaml.safe_load(EXAMPLE.read_text("utf-8"))
+    assert isinstance(document, dict)
+    return document
 
 
 def test_the_committed_example_config_loads_and_is_complete() -> None:
@@ -826,7 +836,7 @@ def test_the_tool_hashes_the_original_input_of_an_edit_and_refuses_one_outside_d
     root, config_path, _ = project(tmp_path)
     job = make_job(
         root,
-        SMOKE_ROOT + "/run-0",
+        SMOKE_ROOT + "/run-edit",
         "edit-a",
         generation=False,
         source_sha256=hashlib.sha256(PNG).hexdigest(),

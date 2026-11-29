@@ -129,7 +129,13 @@ def prepare(
 ) -> dict[str, Any]:
     """The checked record, or a refusal; the evidence digest is computed from the file here."""
 
-    job = read_job(job_dir, record_limit, job_file=JOB_FILE, terminal_file=TERMINAL_FILE)
+    job = read_job(
+        job_dir,
+        record_limit,
+        job_file=JOB_FILE,
+        terminal_file=TERMINAL_FILE,
+        project_root=root.resolve(),
+    )
     located = project_path(root, evidence)
     try:
         digest = hashlib.sha256(read_bounded(located, config.max_evidence_bytes)).hexdigest()

@@ -59,7 +59,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Final, Protocol, TypedDict, runtime_checkable
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypedDict, runtime_checkable
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -70,6 +70,29 @@ from image_correction.config import (
 )
 from image_correction.contracts import CorrectionPolicy, RegistryId
 from image_correction.deliverable_label import NO_VERDICT_JOB_STATES
+from image_correction.e2e_job_evidence import (
+    CASE_ID as _CASE_ID,
+)
+from image_correction.e2e_job_evidence import (
+    EDIT_CASE_KEYS as _EDIT_CASE_KEYS,
+)
+from image_correction.e2e_job_evidence import (
+    EDIT_PLAN_SCHEMA as EDIT_PLAN_SCHEMA,
+)
+from image_correction.e2e_job_evidence import (
+    GENERATION_CASE_KEYS as _CASE_KEYS,
+)
+from image_correction.e2e_job_evidence import (
+    PLAN_SCHEMA as PLAN_SCHEMA,
+)
+from image_correction.e2e_job_evidence import (
+    RUN_ID as _RUN_ID,
+)
+from image_correction.e2e_job_evidence import (
+    edit_record,
+    edit_request_id,
+    prompt_sha256,
+)
 from image_correction.edit_e2e_service import (
     EditJob,
     EditOutputs,
@@ -116,10 +139,6 @@ from image_correction.vlm_arm import (
     vlm_arm_from_settings,
 )
 
-# /2 adds each case's output geometry (``generation-jobs/2``); a /1 plan is refused by name.
-PLAN_SCHEMA: Final = "r3-e2e-generation-plan/2"
-# Decision 305 F4: the edit flow (an edit prompt on a source image per case), same evidence.
-EDIT_PLAN_SCHEMA: Final = "r3-e2e-edit-plan/1"
 # Single local operator, as in ``generation-run``: the job store scopes by actor.
 ACTOR_ID: Final = "r3-e2e-driver"
 # Protocol-bound parser limits: a plan, a prompt or a case count outside these is not a plan.
@@ -130,8 +149,6 @@ MAX_IDEMPOTENCY_KEY_CHARACTERS: Final = 128
 # Protocol-bound marker (decision 483 batch C): a job set the user has not approved carries it in
 # its file name and at the start of ``registered_set``; no plan reader accepts such a set.
 UNFROZEN_PROPOSAL_MARKER: Final = "proposal-unfrozen"
-_CASE_ID: Final = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-_RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _PLAN_KEYS: Final = frozenset(
     {
         "schema",
@@ -146,9 +163,6 @@ _PLAN_KEYS: Final = frozenset(
         "cases",
     }
 )
-_CASE_KEYS: Final = frozenset(
-    {"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud", "aspect_ratio", "size"}
-)
 # Protocol-bound: the request grammar; the generator's profile table and bounds decide at
 # submit whether a value is served.
 _ASPECT_RATIO: Final = re.compile(ASPECT_RATIO_PATTERN, re.ASCII)
@@ -159,7 +173,6 @@ _EDIT_PLAN_KEYS: Final = (_PLAN_KEYS - {"gemini_success_budget"}) | {
     "provider_profile_id",
     "policy",
 }
-_EDIT_CASE_KEYS: Final = frozenset({"case_id", "prompt", "source_image", "source_sha256"})
 # Every request permission of ``CorrectionPolicy``, stated in full (so none falls back to a
 # deployment default); its three safety invariants are always false and never plan input.
 _EDIT_POLICY_KEYS: Final = frozenset(
@@ -651,8 +664,10 @@ def read_source(paths: ProjectPaths, source_image: str) -> bytes:
 # --- evidence files --------------------------------------------------------------------
 
 
-def _json_bytes(document: object) -> bytes:
-    text = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+def _json_bytes(document: object, *, ensure_ascii: bool = False) -> bytes:
+    text = json.dumps(
+        document, ensure_ascii=ensure_ascii, indent=2, sort_keys=True, allow_nan=False
+    )
     return (text + "\n").encode("utf-8")
 
 
@@ -888,7 +903,12 @@ async def _write_candidates(
     http = isinstance(service, DeliverableService)
     if http and "record_omitted" in job.record:
         # The reply replaced an oversized record by a marker: no digest can be checked.
-        return {"candidate_files": [], "deliverable_file": None, "error": "record_omitted"}
+        return {
+            "candidate_files": [],
+            "deliverable_file": None,
+            "deliverable_sha256": None,
+            "error": "record_omitted",
+        }
     produced = job.record.get("generation", {}).get("produced", 0)
     count = produced if type(produced) is int else 0
     result = job.record.get("result")
@@ -900,6 +920,7 @@ async def _write_candidates(
         count = 0
     written: list[str] = []
     deliverable: str | None = None
+    deliverable_digest: str | None = None
     error_code: str | None = None
     directory = case_dir / "candidates"
     stated = _record_digests(job)
@@ -927,9 +948,11 @@ async def _write_candidates(
             name = f"deliverable.{extension}"
             _write_new(case_dir / name, data)
             deliverable = name
+            deliverable_digest = digest
     files: dict[str, Any] = {
         "candidate_files": written,
         "deliverable_file": deliverable,
+        "deliverable_sha256": deliverable_digest,
         "error": error_code,
     }
     if isinstance(service, DeliverableService) and error_code is None:
@@ -1193,7 +1216,7 @@ async def _run_case(
     return row
 
 
-def edit_job_document(job: EditJob) -> dict[str, Any]:
+def edit_job_document(job: EditJob, record: Mapping[str, str]) -> dict[str, Any]:
     return {
         "job_id": job.job_id,
         "actor_id": job.actor_id,
@@ -1207,6 +1230,7 @@ def edit_job_document(job: EditJob) -> dict[str, Any]:
         "cancel_requested": job.cancel_requested,
         "request_sha256": job.request_sha256,
         "candidate_review_mode": job.candidate_review_mode,
+        "record": dict(record),
     }
 
 
@@ -1250,6 +1274,31 @@ def _service_error(
     return row
 
 
+def edit_submission(
+    case: EditCaseSpec,
+    settings: EditRequestSettings,
+    source: bytes,
+    *,
+    request_id: str,
+    output_dir: str,
+    registered_set: str,
+) -> EditSubmission:
+    return EditSubmission(
+        request_id=request_id,
+        prompt=case.prompt,
+        source_image_id=request_id,
+        source_bytes=source,
+        source_sha256=case.source_sha256,
+        output_dir=output_dir,
+        upstream_metadata={
+            "registered_set": registered_set,
+            "case_id": case.case_id,
+            "source_image": case.source_image,
+        },
+        settings=settings,
+    )
+
+
 async def _run_edit_case(
     case: EditCaseSpec,
     *,
@@ -1271,31 +1320,28 @@ async def _run_edit_case(
     case_dir = run_dir / case.case_id
     case_dir.mkdir()
     started = clock()
-    request_id = f"{run_id}-{case.case_id}"
+    request_id = edit_request_id(run_id, case.case_id)
     # The correction job writes its own files (e.g. VLM records) below this case's folder.
     output_dir = f"{run_dir.relative_to(paths.root).as_posix()}/{case.case_id}/correction"
     try:
+        try:
+            digest = prompt_sha256(case.prompt)
+        except UnicodeEncodeError:
+            raise E2EError("edit_prompt_utf8_invalid") from None
         source = read_source(paths, case.source_image)
         if hashlib.sha256(source).hexdigest() != case.source_sha256:
             # The file changed after the plan was read: only the planned bytes are edited.
             raise E2EError("source_digest_mismatch")
-        job = await service.submit_edit(
-            actor_id=ACTOR_ID,
-            submission=EditSubmission(
-                request_id=request_id,
-                prompt=case.prompt,
-                source_image_id=request_id,
-                source_bytes=source,
-                source_sha256=case.source_sha256,
-                output_dir=output_dir,
-                upstream_metadata={
-                    "registered_set": plan.registered_set,
-                    "case_id": case.case_id,
-                    "source_image": case.source_image,
-                },
-                settings=settings,
-            ),
+        submission = edit_submission(
+            case,
+            settings,
+            source,
+            request_id=request_id,
+            output_dir=output_dir,
+            registered_set=plan.registered_set,
         )
+        record = edit_record(submission.request_id, digest, submission.source_sha256)
+        job = await service.submit_edit(actor_id=ACTOR_ID, submission=submission)
     except (E2EError, EditRefusedError) as error:
         row = _skipped(case, "submit_refused")
         row["reason_code"] = error.code
@@ -1303,11 +1349,19 @@ async def _run_edit_case(
         return row
     except EditServiceError as error:
         return _service_error(case, case_dir, totals, error.code, idempotency_key=request_id)
+    if job.job_id != request_id:
+        return _service_error(
+            case, case_dir, totals, "edit_receipt_id_mismatch", idempotency_key=request_id
+        )
     try:
         job, how = await _await_job(
             service, job, limit_seconds=limit_seconds, plan=plan, clock=clock, sleep=sleep
         )
         wall = clock() - started
+        if job.job_id != request_id:
+            return _service_error(
+                case, case_dir, totals, "edit_receipt_id_mismatch", idempotency_key=request_id
+            )
         outputs = await service.outputs(ACTOR_ID, job.job_id)
     except EditServiceError as error:
         return _service_error(case, case_dir, totals, error.code, job_id=job.job_id)
@@ -1335,7 +1389,7 @@ async def _run_edit_case(
         "claude_job_escalation": claude_job,
         **files,
     }
-    _write_json(case_dir / "job.json", edit_job_document(job))
+    _write_json(case_dir / "job.json", edit_job_document(job, record))
     _write_json(case_dir / "terminal.json", row)
     _write_json(
         case_dir / "timing.json",
@@ -1408,10 +1462,13 @@ async def run_plan(
     _write_json(run_dir / "environment.json", {**environment, "started_at": _iso(started_at)})
     if vlm_arm is not None:
         _write_json(run_dir / "vlm-arm.json", vlm_arm.as_record())
-    _write_json(
-        run_dir / "plan.json",
-        {"plan_sha256": plan_sha256, "plan": _plan_document(plan)},
-    )
+    plan_document = {"plan_sha256": plan_sha256, "plan": _plan_document(plan)}
+    try:
+        plan_bytes = _json_bytes(plan_document)
+    except UnicodeEncodeError:
+        # Keep the invalid input visible as JSON so the case can refuse it before dispatch.
+        plan_bytes = _json_bytes(plan_document, ensure_ascii=True)
+    _write_new(run_dir / "plan.json", plan_bytes)
     claude_before = await _claude_snapshot(claude)
     totals = _Totals()
     rows: list[dict[str, Any]] = []
@@ -2181,7 +2238,7 @@ async def run_live(
 def _previous_job_gate() -> Any:
     """The sibling gate module (scripts are self-contained: import by package or sibling path)."""
 
-    if __package__:
+    if TYPE_CHECKING or __package__:
         from . import previous_job_gate as module
     else:
         here = str(Path(__file__).resolve().parent)

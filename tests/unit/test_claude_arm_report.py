@@ -290,7 +290,7 @@ def labelled_environment(
 
 
 def page(env: dict[str, Any], name: str = "page") -> tuple[Path, Path]:
-    return generate_label_page(
+    paths: tuple[Path, Path] = generate_label_page(
         manifest_path=env["manifest_file"],
         seed=SEED,
         output_dir=env["root_dir"] / name,
@@ -298,6 +298,7 @@ def page(env: dict[str, Any], name: str = "page") -> tuple[Path, Path]:
         page_version="1.0.0",
         root_dir=env["root_dir"],
     )
+    return paths
 
 
 def unblind(
@@ -357,7 +358,7 @@ def unblind(
         ),
         encoding="utf-8",
     )
-    return unblind_and_evaluate(
+    result: tuple[dict[str, Any], str] = unblind_and_evaluate(
         ratings_path=export,
         blinding_key_path=key_path,
         prompts_path=env["prompts_file"],
@@ -367,6 +368,7 @@ def unblind(
         confidence_alpha=0.05,
         metric_targets=metric_targets(),
     )
+    return result
 
 
 def test_two_arms_are_evaluated_apart_and_never_pooled(tmp_path: Path) -> None:
@@ -450,7 +452,7 @@ def test_the_arm_label_is_never_shown_to_the_rater(tmp_path: Path) -> None:
     assert "haiku" not in html and "vlm_arm" not in html and "decision 412" not in html
 
 
-ROLES = [
+ROLES: list[dict[str, str | None]] = [
     {"role": "merged_vlm", "provider": "claude-api", "model": "claude-haiku-5-5"},
     {"role": "verification", "provider": "local_vlm", "model": None},
 ]
@@ -500,7 +502,7 @@ def test_the_cases_of_one_arm_must_record_the_same_table(tmp_path: Path) -> None
     env = labelled_environment(
         tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY), roles=ROLES
     )
-    other = [{**ROLES[0], "model": "claude-other-9"}, ROLES[1]]
+    other: list[dict[str, str | None]] = [{**ROLES[0], "model": "claude-other-9"}, ROLES[1]]
     first = env["manifest_cases"][0]
     # Case 1 ran in another Haiku run that recorded another table: each run is consistent, but
     # the cases of one arm must not mix tables.
@@ -954,7 +956,12 @@ def test_the_http_run_carries_the_arm_of_the_profile_the_server_was_checked_agai
 
     monkeypatch.setattr(drv, "_start_http_service", fake_start)
     monkeypatch.setattr(drv, "run_plan", fake_run_plan)
-    monkeypatch.setattr(drv, "vlm_arm_from_settings", lambda settings: HAIKU)
+
+    def arm_for(_settings: Any, *, generation: bool) -> VlmArm:
+        assert generation
+        return HAIKU
+
+    monkeypatch.setattr(drv, "vlm_arm_from_settings", arm_for)
     monkeypatch.setattr(drv, "probe_gpu", lambda: None)
     monkeypatch.setattr(drv, "loopback_endpoint", lambda url: False)
     monkeypatch.setattr(drv, "environment_document", lambda *a, **k: {})

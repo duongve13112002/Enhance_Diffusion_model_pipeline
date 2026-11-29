@@ -35,15 +35,16 @@ import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
+from image_correction.e2e_job_evidence import KIND_EDIT, PLAN_FILE, kind_markers
 from image_correction.generation_keyword_evidence import (
     NO_REQUESTABLE_KEYWORDS,
     valid_no_request_resolution,
 )
 from image_correction.generation_references import reference_trim_problem
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from .tool_config import ToolError, project_path, read_bounded, strict_json
 else:
     from tool_config import ToolError, project_path, read_bounded, strict_json
@@ -164,14 +165,17 @@ def _is_link(path: Path) -> bool:
 is_link = _is_link
 
 
-def job_files(run_dir: Path) -> list[Path]:
+def job_files(run_dir: Path, *, include_unreadable: bool = False) -> list[Path]:
     """Every ``job.json`` below ``run_dir``, in a stable order, never through a link."""
 
     found: list[Path] = []
     for directory, names, files in os.walk(run_dir, followlinks=False):
         here = Path(directory)
+        saw_job = JOB_FILE in files or (include_unreadable and JOB_FILE in names)
         names[:] = sorted(name for name in names if not _is_link(here / name))
-        if JOB_FILE in files and not _is_link(here / JOB_FILE):
+        if include_unreadable and JOB_FILE in names:
+            names.remove(JOB_FILE)
+        if saw_job and (include_unreadable or not _is_link(here / JOB_FILE)):
             found.append(here / JOB_FILE)
             if len(found) > MAX_JOBS:
                 raise ToolError("too_many_jobs")
@@ -402,8 +406,41 @@ def row_of(document: Mapping[str, Any], path: Path, run_dir: Path) -> dict[str, 
     }
 
 
-def summarize(run_dir: Path) -> dict[str, Any]:
-    jobs = [describe(path, run_dir) for path in job_files(run_dir)]
+def summarize(run_dir: Path, *, project_root: Path | None = None) -> dict[str, Any]:
+    # Import here because resolution uses the same row classifier for generation failures.
+    if TYPE_CHECKING or __package__:
+        from .resolution_check import ResolutionRefusal, read_bound_receipt
+    else:
+        from resolution_check import ResolutionRefusal, read_bound_receipt  # type: ignore[no-redef]
+
+    jobs = []
+    for path in job_files(run_dir):
+        if os.path.lexists(path.parent.parent / PLAN_FILE):
+            try:
+                receipt = read_bound_receipt(
+                    path.parent, MAX_RECORD_BYTES, project_root=project_root
+                )
+            except ResolutionRefusal as error:
+                raise ToolError(error.code) from error
+            if receipt.planned.kind == KIND_EDIT:
+                continue
+            if receipt.job.get("created_at") is None:
+                raise ToolError("job_created_at_missing")
+            jobs.append(
+                {
+                    **row_of(receipt.job, path, run_dir),
+                    "original_prompt_sha256": receipt.planned.prompt_sha256,
+                }
+            )
+        else:
+            # Pre-driver diagnostic receipts lack the plan. Keep them visible without granting
+            # S08 authority or treating an edit without a plan as a generation attempt.
+            document = strict_json(read_bounded(path, MAX_RECORD_BYTES))
+            if not isinstance(document, Mapping):
+                raise ToolError("job_record_not_an_object")
+            if kind_markers(document, {})[0] == KIND_EDIT or document.get("created_at") is None:
+                raise ToolError("job_plan_or_created_at_missing")
+            jobs.append(row_of(document, path, run_dir))
     latest: dict[str, dict[str, Any]] = {}
     for job in jobs:
         held = latest.get(job["case_id"])
@@ -446,7 +483,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ToolError("run_dir_missing")
         if run_dir == (root / EVIDENCE_ROOT).resolve():
             raise ToolError("run_dir_is_the_evidence_root")
-        report = summarize(run_dir)
+        report = summarize(run_dir, project_root=root.resolve())
     except (ToolError, OSError, UnicodeDecodeError, ValueError) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2

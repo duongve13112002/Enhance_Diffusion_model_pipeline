@@ -39,7 +39,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -57,21 +56,26 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.e2e_job_evidence import INTENT_MET, KIND_GENERATION, MIGRATION_FILE, RUN_ID
+from image_correction.e2e_job_evidence import JOB_FILE as JOB_FILE
+from image_correction.e2e_job_evidence import TERMINAL_FILE as TERMINAL_FILE
+from image_correction.e2e_job_evidence import is_hash as _is_hash
+
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
         CAUSE_NONE_SENT,
         CAUSE_REFERENCES,
         KNOWN_ZERO_REASONS,
-        is_link,
         job_files,
         row_of,
     )
     from .resolution_check import (
         CODE_INTERNAL,
+        DELIVERABLE_PREFIX,
         FILE_NAME,
-        HASH,
         RESERVED_FILE_NAMES,
         AppliedResolution,
+        BoundReceipt,
         FixFacts,
         FixSource,
         Git,
@@ -80,32 +84,36 @@ if TYPE_CHECKING or __package__:
         check_resolution,
         instant_seconds,
         is_plain_file_name,
+        read_bound_receipt,
         read_job,
         read_resolution,
+        regular_object,
+        require_regular_file,
+    )
+    from .resolution_check import (
+        CODE_MISMATCH as RESOLUTION_MISMATCH,
     )
     from .tool_config import (
         StrictModel,
         ToolError,
         load_strict_yaml_mapping,
         project_path,
-        read_bounded,
-        strict_json,
     )
 else:
     from list_zero_reference_jobs import (
         CAUSE_NONE_SENT,
         CAUSE_REFERENCES,
         KNOWN_ZERO_REASONS,
-        is_link,
         job_files,
         row_of,
     )
     from resolution_check import (
         CODE_INTERNAL,
+        DELIVERABLE_PREFIX,
         FILE_NAME,
-        HASH,
         RESERVED_FILE_NAMES,
         AppliedResolution,
+        BoundReceipt,
         FixFacts,
         FixSource,
         Git,
@@ -114,16 +122,20 @@ else:
         check_resolution,
         instant_seconds,
         is_plain_file_name,
+        read_bound_receipt,
         read_job,
         read_resolution,
+        regular_object,
+        require_regular_file,
+    )
+    from resolution_check import (
+        CODE_MISMATCH as RESOLUTION_MISMATCH,
     )
     from tool_config import (
         StrictModel,
         ToolError,
         load_strict_yaml_mapping,
         project_path,
-        read_bounded,
-        strict_json,
     )
 
 # Protocol-bound: the verdict record schema id and its exact key set (this module defines it).
@@ -145,18 +157,7 @@ VERDICT_KEYS: Final = frozenset(
 )
 # Protocol-bound: the only writer the record admits; the tool is the PM's.
 WRITER: Final = "pm"
-# Protocol-bound: file and key names the window runner writes (`run_generation_e2e.py`).
-JOB_FILE: Final = "job.json"
-TERMINAL_FILE: Final = "terminal.json"
-# Protocol-bound: the run folder's plan (`{"plan_sha256", "plan": {"cases": [...]}}`), where an edit
-# case names its source image and the digest the driver verified before the first model started.
-PLAN_FILE: Final = "plan.json"
 EVIDENCE_AREA: Final = Path("runs")
-# Protocol-bound: a run id is a folder name (the same grammar as the drivers).
-RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-# Protocol-bound: the keys of a generation job record (`preflight_check.detect_kind`); a job
-# without either is an edit job.
-GENERATION_MARKERS: Final = ("retrieval", "prompt")
 # Protocol-bound: the YAML config is read at most this large.
 CONFIG_READ_LIMIT: Final = 1 << 20
 EXIT_PASS: Final = 0
@@ -265,77 +266,54 @@ def load_config(path: Path) -> VerdictGateConfig:
         raise ToolError("verdict_gate_config_invalid") from error
 
 
-def _is_hash(value: object) -> bool:
-    return isinstance(value, str) and HASH.fullmatch(value) is not None
-
-
 def _json_file(path: Path, limit: int, code: str) -> dict[str, Any]:
     try:
-        document = strict_json(read_bounded(path, limit))
-    except (OSError, ValueError) as error:  # ToolError is a ValueError
-        raise RefusalError(code, file=path.name, error=type(error).__name__) from error
-    if not isinstance(document, dict):
-        raise RefusalError(code, file=path.name, error="not_an_object")
-    return document
+        return regular_object(path, limit, code)
+    except ResolutionRefusal as error:
+        raise RefusalError(code, **error.detail) from error
 
 
 def file_sha256(path: Path, limit: int) -> str:
     """SHA-256 of a regular, non-linked file read in full; larger than ``limit`` is refused."""
 
-    if is_link(path):
-        raise RefusalError(CODE_INVALID, file=path.name, error="linked_file")
     digest = hashlib.sha256()
     size = 0
     try:
+        require_regular_file(path, CODE_INVALID)
         with path.open("rb") as handle:
             while chunk := handle.read(READ_CHUNK):
                 size += len(chunk)
                 if size > limit:
                     raise RefusalError(CODE_INVALID, file=path.name, error="file_too_large")
                 digest.update(chunk)
+    except ResolutionRefusal as error:
+        raise RefusalError(CODE_INVALID, **error.detail) from error
     except OSError as error:
         raise RefusalError(CODE_INVALID, file=path.name, error=type(error).__name__) from error
     return digest.hexdigest()
 
 
-def _planned_source_sha256(run_dir: Path, case_id: str, config: VerdictGateConfig) -> str:
-    """The source digest the run's plan recorded for one edit case; absent or odd is refused."""
-
-    path = run_dir / PLAN_FILE
+def _read_receipt(
+    job_dir: Path, config: VerdictGateConfig, project_root: Path | None
+) -> BoundReceipt:
     try:
-        linked = is_link(path)
-    except OSError as error:  # the plan is absent or unreadable
-        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error=type(error).__name__) from error
-    if linked:
-        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error="linked_file")
-    plan = _json_file(path, config.max_record_bytes, CODE_RECORD).get("plan")
-    cases = plan.get("cases") if isinstance(plan, Mapping) else None
-    if not isinstance(cases, list):
-        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error="cases_missing")
-    digests = [
-        case.get("source_sha256")
-        for case in cases
-        if isinstance(case, Mapping) and case.get("case_id") == case_id
-    ]
-    if len(digests) != 1 or not _is_hash(digests[0]):
-        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error="source_sha256_not_found_once")
-    return str(digests[0])
+        return read_bound_receipt(job_dir, config.max_record_bytes, project_root=project_root)
+    except ResolutionRefusal as error:
+        code = CODE_MISMATCH if error.code == RESOLUTION_MISMATCH else CODE_RECORD
+        raise RefusalError(code, **error.detail) from error
 
 
-def job_facts(job_dir: Path, config: VerdictGateConfig) -> JobFacts:
-    """The job's id, prompt digest, deliverable digest and (edit) source digest, from its files."""
+def job_facts(
+    job_dir: Path, config: VerdictGateConfig, *, project_root: Path | None = None
+) -> JobFacts:
+    """Read and bind the job, terminal, plan and deliverable."""
+    return _receipt_facts(job_dir, config, _read_receipt(job_dir, config, project_root))
 
-    job = _json_file(job_dir / JOB_FILE, config.max_record_bytes, CODE_RECORD)
-    terminal = _json_file(job_dir / TERMINAL_FILE, config.max_record_bytes, CODE_RECORD)
-    record = job.get("record")
-    job_id = job.get("job_id")
-    if not isinstance(record, Mapping) or not isinstance(job_id, str) or not job_id:
-        raise RefusalError(CODE_RECORD, file=JOB_FILE, error="record_or_job_id_missing")
-    if terminal.get("job_id") != job_id:
-        raise RefusalError(CODE_MISMATCH, field="terminal.job_id")
-    prompt = record.get("original_prompt_sha256")
-    if not _is_hash(prompt):
-        raise RefusalError(CODE_RECORD, file=JOB_FILE, error="original_prompt_sha256_missing")
+
+def _receipt_facts(job_dir: Path, config: VerdictGateConfig, receipt: BoundReceipt) -> JobFacts:
+    terminal = receipt.terminal
+    if not {"deliverable_file", "deliverable_sha256"} <= terminal.keys():
+        raise RefusalError(CODE_RECORD, file=TERMINAL_FILE, error="deliverable_fields_missing")
     name = terminal.get("deliverable_file")
     stated = terminal.get("deliverable_sha256")
     digest: str | None = None
@@ -343,21 +321,24 @@ def job_facts(job_dir: Path, config: VerdictGateConfig) -> JobFacts:
         if stated is not None or any(job_dir.glob("deliverable.*")):
             raise RefusalError(CODE_MISMATCH, field="terminal.deliverable_file")
     else:
-        if not isinstance(name, str) or FILE_NAME.fullmatch(name) is None:
+        if (
+            not isinstance(name, str)
+            or not name.startswith(DELIVERABLE_PREFIX)
+            or FILE_NAME.fullmatch(name) is None
+        ):
             raise RefusalError(CODE_MISMATCH, field="terminal.deliverable_file")
-        digest = file_sha256(job_dir / name, config.max_deliverable_bytes)
-        if stated is not None and stated != digest:
+        if not _is_hash(stated):
             raise RefusalError(CODE_MISMATCH, field="terminal.deliverable_sha256")
-    is_generation = any(marker in record for marker in GENERATION_MARKERS)
+        digest = file_sha256(job_dir / name, config.max_deliverable_bytes)
+        if stated != digest:
+            raise RefusalError(CODE_MISMATCH, field="terminal.deliverable_sha256")
     return JobFacts(
-        job_id=job_id,
+        job_id=receipt.job_id,
         case_id=job_dir.name,
-        original_prompt_sha256=str(prompt),
+        original_prompt_sha256=receipt.planned.prompt_sha256,
         deliverable_sha256=digest,
-        is_generation=is_generation,
-        source_sha256=None
-        if is_generation
-        else _planned_source_sha256(job_dir.parent, job_dir.name, config),
+        is_generation=receipt.planned.kind == KIND_GENERATION,
+        source_sha256=receipt.planned.source_sha256,
     )
 
 
@@ -397,6 +378,8 @@ def verdict_problem(
     bad = sorted(name for name, ok in shape.items() if not ok)
     if bad:
         return RefusalError(CODE_INVALID, error="fields", fields=bad)
+    if document["verdict"] == INTENT_MET and facts.deliverable_sha256 is None:
+        return RefusalError(CODE_INVALID, error="intent_met_requires_deliverable")
     if not facts.is_generation and document["original_input_sha256"] is None:
         # An edit is judged against its source image; the generation prompt is in the record.
         return RefusalError(CODE_INVALID, error="fields", fields=["original_input_sha256"])
@@ -416,20 +399,27 @@ def verdict_problem(
     return None
 
 
-def check_verdict(job_dir: Path, config: VerdictGateConfig) -> RefusalError | None:
+def check_verdict(
+    job_dir: Path, config: VerdictGateConfig, *, project_root: Path | None = None
+) -> RefusalError | None:
     """The refusal for one job directory, or ``None`` when a bound verdict exists."""
 
     try:
-        facts = job_facts(job_dir, config)
-        path = job_dir / config.verdict_file_name
-        if not path.exists() and not path.is_symlink():
-            return RefusalError(CODE_MISSING)
-        if is_link(path):
-            return RefusalError(CODE_INVALID, error="linked_file")
-        document = _json_file(path, config.max_record_bytes, CODE_INVALID)
-        return verdict_problem(document, facts, config)
+        return _check_bound_verdict(
+            job_dir, config, job_facts(job_dir, config, project_root=project_root)
+        )
     except RefusalError as refusal:
         return refusal
+
+
+def _check_bound_verdict(
+    job_dir: Path, config: VerdictGateConfig, facts: JobFacts
+) -> RefusalError | None:
+    path = job_dir / config.verdict_file_name
+    if not os.path.lexists(path):
+        return RefusalError(CODE_MISSING)
+    document = _json_file(path, config.max_record_bytes, CODE_INVALID)
+    return verdict_problem(document, facts, config)
 
 
 def _relative(root: Path, path: Path) -> str:
@@ -487,6 +477,7 @@ class _Attempt:
     row: Mapping[str, Any]
     record: Mapping[str, Any]
     job_dir: Path
+    receipt: BoundReceipt
 
 
 class _LazyGit:
@@ -540,6 +531,7 @@ def _resolution_findings(
             config.max_record_bytes,
             job_file=JOB_FILE,
             terminal_file=TERMINAL_FILE,
+            receipt=attempt.receipt,
         )
         applied.append(
             check_resolution(
@@ -582,20 +574,38 @@ def check_previous_jobs(
     latest: dict[str, tuple[float, list[_Attempt]]] = {}
     superseded: list[_Attempt] = []
     checked: set[Path] = set()
+    migrations: list[str] = []
+    driver_submitted_prompts: list[str] = []
     for _, directory in dirs:
-        for job_path in job_files(directory):
-            resolved = job_path.resolve()
+        for job_path in job_files(directory, include_unreadable=True):
+            resolved = job_path.parent.resolve() / job_path.name
             if resolved.parent.is_relative_to(current) or resolved in checked:
                 continue
             checked.add(resolved)
             if len(checked) > config.max_jobs:
                 raise ToolError(CODE_TOO_MANY)
             name = _relative(root, resolved.parent)
-            refusal = check_verdict(job_path.parent, config)
+            if os.path.lexists(job_path.parent / MIGRATION_FILE):
+                migrations.append(f"{name}/{MIGRATION_FILE}")
+            try:
+                receipt = _read_receipt(job_path.parent, config, root.resolve())
+            except RefusalError as error:
+                findings.append(Finding(error.code, name, error.detail))
+                continue
+            try:
+                facts = _receipt_facts(job_path.parent, config, receipt)
+                refusal = _check_bound_verdict(job_path.parent, config, facts)
+            except RefusalError as error:
+                refusal = error
             if refusal is not None:
                 findings.append(Finding(refusal.code, name, refusal.detail))
-            if references_enabled:
-                _note_latest(latest, job_path, directory, name, config, findings, superseded)
+            if receipt.planned.kind != KIND_GENERATION or (
+                receipt.job.get("request_sha256") is None
+                and "original_prompt_sha256" not in receipt.job["record"]
+            ):
+                driver_submitted_prompts.append(name)
+            if references_enabled and receipt.planned.kind == KIND_GENERATION:
+                _note_latest(latest, job_path, directory, name, receipt, findings, superseded)
     applied: list[AppliedResolution] = []
     ignored: list[dict[str, str]] = []
     # A resolution beside a superseded attempt is never read or applied; it is only listed, so a
@@ -618,6 +628,8 @@ def check_previous_jobs(
         "jobs_checked": len(checked),
         "roots_scanned": [text for text, _ in dirs],
         "roots_absent": absent,
+        "migrations": migrations,
+        "driver_submitted_prompts": driver_submitted_prompts,
         "resolutions_applied": [item.as_json() for item in applied],
         "resolutions_ignored": ignored,
         "failures": [item.as_json() for item in findings],
@@ -629,23 +641,12 @@ def _note_latest(
     job_path: Path,
     directory: Path,
     name: str,
-    config: VerdictGateConfig,
+    receipt: BoundReceipt,
     findings: list[Finding],
     superseded: list[_Attempt],
 ) -> None:
-    """Keep, per case, the newest generation attempt(s) by parsed UTC instant, never by text."""
-
-    try:
-        document = strict_json(read_bounded(job_path, config.max_record_bytes))
-        if not isinstance(document, Mapping):
-            raise ToolError("job_record_not_an_object")
-        record = document.get("record")
-        if not isinstance(record, Mapping) or not any(m in record for m in GENERATION_MARKERS):
-            return
-        row = {**row_of(document, job_path, directory), "path": name}
-    except (OSError, ValueError) as error:
-        findings.append(Finding(CODE_RECORD, name, {"error": type(error).__name__}))
-        return
+    """Keep the newest generation attempt(s) by parsed UTC instant."""
+    row = {**row_of(receipt.job, job_path, directory), "path": name}
     stamp = row["created_at"]
     # A stamp that is missing or not a timezone-aware instant cannot be ordered: fail closed with a
     # finding for this job instead of guessing where it sorts (residual R10).
@@ -654,7 +655,9 @@ def _note_latest(
         problem = "created_at_missing" if stamp is None else "created_at_invalid"
         findings.append(Finding(CODE_RECORD, name, {"error": problem}))
         return
-    attempt = _Attempt(name=name, row=row, record=record, job_dir=job_path.parent)
+    attempt = _Attempt(
+        name=name, row=row, record=receipt.job["record"], job_dir=job_path.parent, receipt=receipt
+    )
     held = latest.get(str(row["case_id"]))
     if held is None or moment > held[0]:
         if held is not None:

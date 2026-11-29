@@ -456,6 +456,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "(owner R3-FEATURES-E2E), so no served module imports it yet",
     ),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
+    ("e2e_job_evidence", "R3 file binding shared by the offline tools and evaluation driver"),
     (
         "ocr_worker_core",
         "frame loop of the OCR reader child process; the worker scripts load it by path inside "

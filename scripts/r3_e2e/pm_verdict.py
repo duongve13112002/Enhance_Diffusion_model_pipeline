@@ -26,6 +26,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from image_correction.e2e_job_evidence import INTENT_MET
+
 if TYPE_CHECKING or __package__:
     from .previous_job_gate import (
         EVIDENCE_AREA,
@@ -74,6 +76,8 @@ def build_verdict(
         raise ToolError("verdict_not_allowed")
     if not reason.strip():
         raise ToolError("reason_empty")
+    if verdict == INTENT_MET and facts.deliverable_sha256 is None:
+        raise ToolError("intent_met_requires_deliverable")
     if not facts.is_generation and original_input_sha256 is None:
         raise ToolError("original_input_required_for_an_edit")
     if not facts.is_generation and original_input_sha256 != facts.source_sha256:
@@ -144,7 +148,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ToolError("original_input_outside_data_and_runs")
             digest = file_sha256(source, config.max_deliverable_bytes)
         document = build_verdict(
-            job_facts(job_dir, config),
+            job_facts(job_dir, config, project_root=root.resolve()),
             config,
             verdict=args.verdict,
             reason=args.reason,

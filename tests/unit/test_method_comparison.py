@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_block, with_block
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -48,6 +47,8 @@ from image_correction.method_comparison import (
 )
 from image_correction.paths import ProjectPaths
 from scripts.r3_e2e import method_comparison_report as cli
+from scripts.r3_e2e import run_generation_e2e as driver
+from tests.unit.count_qualification_doubles import bound_block, with_block
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "scripts" / "r3_e2e" / "run_generation_e2e.py"
@@ -56,7 +57,7 @@ RUNTIME_B = "b" * 64
 PLAN_SHA = "c" * 64
 H200 = ["NVIDIA H200, 143771 MiB, 570.86"]
 OUTPUT_ROOT = "runs/e2e"
-CASES = [
+CASES: list[dict[str, Any]] = [
     {
         "case_id": f"case-{index}",
         "prompt": f"labelled fixture prompt {index}",
@@ -291,7 +292,7 @@ def test_the_status_allowlist_is_exactly_the_driver_vocabulary() -> None:
     assert {
         STATUS_CLASSES[state.value] for state in CorrectionJobState if state.is_review_pause
     } == {"unverified"}
-    assert {E2E_PLAN_SCHEMA, E2E_EDIT_PLAN_SCHEMA} <= strings
+    assert (driver.PLAN_SCHEMA, driver.EDIT_PLAN_SCHEMA) == (E2E_PLAN_SCHEMA, E2E_EDIT_PLAN_SCHEMA)
     # Only the pipeline's own pass state is a pass.
     assert [key for key, value in STATUS_CLASSES.items() if value == "passed"] == ["completed"]
 
