@@ -11,3 +11,7 @@ Decisions 798 and 799. R-267, R-261. All files are UTF-8 JSON objects. Readers r
 | `codex-edit-diagnostic-v1` | Case and artifact digests, timing, judge provenance when available, and a diagnostic status. `attests` is always false. The record has no correction acceptance or technical preservation verdict. |
 
 Each job binds the same case in exactly one of the pinned source approvals. The original prompt digest uses verbatim UTF-8. The named reader accepts the decision-794 offset timestamp and `codex-image-tool` origin. The decision-546 approval uses the UTC form. An edit row grants only its explicit arm. The wire accepts only source and candidate attachments for verification. A diagnostic with missing or incompatible frozen inputs defers.
+
+The observation-first audit carries trusted requirement IDs, typed change kinds and dependency IDs. The edit proposal uses a single `action` enum that decodes into one scope and operation. A uniquely typed target must echo the bound `target_requirement_id`. The parser refuses contradictions without interpreting natural-language content.
+
+The owned correction job details endpoint accepts `?version=2` and adds a `planning` object with status, job-ledger attribution and redacted audit reason codes. Omitted version returns the v1 document. Edit terminal and run rows copy the projected attribution and audit reasons alongside the terminal reason.

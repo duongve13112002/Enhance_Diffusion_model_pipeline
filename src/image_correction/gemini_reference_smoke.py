@@ -409,6 +409,7 @@ IMPLEMENTATION_FILES = (
     "paths.py",
     "placement_authority.py",
     "placement_verification.py",
+    "planner_attribution.py",
     "planner_failure_capture.py",
     "planner_schema_diagnostics.py",
     "planner_wire_schema.py",

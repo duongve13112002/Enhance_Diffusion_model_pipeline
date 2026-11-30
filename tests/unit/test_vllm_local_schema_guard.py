@@ -369,6 +369,25 @@ def _placement(*, ordinal: bool) -> Callable[[], dict[str, Any]]:
     return build
 
 
+def _replacement_edit(*, unsupported_count: bool = False) -> dict[str, Any]:
+    from image_correction.observation_audit import edit_schema
+    from tests.unit import ledger_fold_shapes as shapes
+    from tests.unit.test_observation_audit import policy
+
+    prompt = "dog with two cat" if unsupported_count else "dog with red cat"
+    rows = shapes.spans(
+        prompt,
+        ("dog", "entity", "object_replace", None),
+        ("cat", "entity", "object_add", None),
+        ("with", "relation", "object_replace", (0, 1)),
+        ("two", "count", "count", (1,))
+        if unsupported_count
+        else ("red", "attribute", "attribute", (1,)),
+    )
+    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    return edit_schema(ledger, tuple(range(len(ledger.requirements))), policy())
+
+
 def _placement_batch() -> dict[str, Any]:
     from image_correction.observation_audit import PlacementSession, render_placement_call
 
@@ -569,6 +588,8 @@ PRODUCERS: dict[str, Callable[[], dict[str, Any]]] = {
     "observation-verdicts": _observation,
     "edit-proposals": _edit(False),
     "edit-proposals-count-removal": _edit(True),
+    "edit-proposals-replacement": _replacement_edit,
+    "edit-proposals-replacement-review": lambda: _replacement_edit(unsupported_count=True),
     "count-removal-selection": _count_removal_selection,
     "placement-ordinal": _placement(ordinal=True),
     "placement-no-ordinal": _placement(ordinal=False),
@@ -609,9 +630,15 @@ PINNED_DIGESTS: dict[str, str] = {
     "concept-relations": "ccd0e2169f3a5e2d3d9c09f6e08b63fffc0efd6f9fe0aa6832d1d84ddc95b1b2",
     "concept-selection": "bb3c64569058ff9a9b4e21852c679f99488dc6cbb399d99bfe12078d909c9a09",
     "count-removal-selection": "5ac9e10fb81b7c068b373974b3d6125b9c0464f0907c3f97aa94bf3f2227e9d6",
-    "edit-proposals": "6e36519b331277690e311281d31d7bf2030c1aaa78a540533c8c15e47826f078",
+    "edit-proposals": "4a91a5994089b796b81128ee9c0045df68154e6d9b8662e1c7e5dad4e3136752",
     "edit-proposals-count-removal": (
-        "2d9521d4b8f11eaffd4daecd105351e3a60b735ccf981ea2b42c37e2dc66be9f"
+        "1a9fedea6421a71c58609521e7e46ac6a084fea6922274c9086caf0af717fbe0"
+    ),
+    "edit-proposals-replacement": (
+        "34e3088e9262eca9258552c059a89829358600a54c0aca31772278ecb08e39f3"
+    ),
+    "edit-proposals-replacement-review": (
+        "b0926c6df6e037f655fc9912b51df5ecc28ce743a38633b84422080a681ee90d"
     ),
     "editor-placed-exterior": "dea2413be4fefbf8cbf0b0d663c249a143bc06f56002c65aebd71e83808636b6",
     "fold-order-check": "c517253e5a63d6c579a477e394db5300bc8987069d6c25dafa6058dc5c8a8dfa",
@@ -673,6 +700,8 @@ PINNED_STRUCTURE: dict[str, tuple[int, int, int]] = {
     "count-removal-selection": (0, 0, 0),
     "edit-proposals": (0, 0, 0),
     "edit-proposals-count-removal": (0, 0, 0),
+    "edit-proposals-replacement": (0, 0, 0),
+    "edit-proposals-replacement-review": (0, 0, 0),
     "editor-placed-exterior": (0, 0, 0),
     "fold-order-check": (0, 0, 0),
     "merged-equivalence": (0, 0, 0),

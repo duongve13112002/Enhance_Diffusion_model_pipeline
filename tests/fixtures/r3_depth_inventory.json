@@ -765,6 +765,16 @@
   },
   {
     "file": "correction_jobs_api.py",
+    "function": "planning_details",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Rehash the single job-owned planning artifact before parsing and projecting the ledger."
+  },
+  {
+    "file": "correction_jobs_api.py",
     "function": "_job_details",
     "parser": "loads_bounded",
     "ordinal": 1,

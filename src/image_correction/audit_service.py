@@ -100,7 +100,12 @@ from image_correction.qwen_client import (
     QwenClientError,
 )
 from image_correction.region_replan import RegionHint
-from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    LedgerStatus,
+    RequirementLedger,
+    replacement_sources,
+)
 from image_correction.requirement_reconciliation import (
     ObservationReconciliation,
     reconcile_audit_plan,
@@ -270,6 +275,15 @@ class AuditInvocation:
             requested_edit_requirement_ids=frozenset(
                 item.id for item in items if item.requested_edit
             ),
+            replacement_source_ids=(
+                {}
+                if ledger is None
+                else {
+                    member: source
+                    for member, source in replacement_sources(ledger).items()
+                    if source is not None
+                }
+            ),
         )
 
     def validation_context(self) -> AuditPlanValidationContext:
@@ -308,6 +322,8 @@ class AuditExecution:
     # Decision 502: the model identity that answered each call of this audit (audit, placement
     # and repair calls), in first-seen order without repeats. The receipt names only the last.
     answerers: tuple[str, ...] = ()
+    # Normalized proposals remain available to audit-only evidence consumers on review exits.
+    proposals: Mapping[int, EditProposal] | None = None
 
 
 def execution_audit_receipt(
@@ -551,6 +567,7 @@ class QwenAuditService:
             context = context.model_copy(update={"editor_placed_permitted": True})
         source = invocation.source_image.manifest
         responses: list[OwnedRawResponse] = []
+        proposals: dict[int, EditProposal] | None = None
         # Q4: placement calls are refused by name once their worst case would end past the
         # planning budget, counted from here (time before the audit is the stage timeout's).
         started = time.monotonic()
@@ -578,7 +595,6 @@ class QwenAuditService:
                     responses.extend(observed.raw_responses)
                     verdicts = observed.value
                     violated = violated_indices(verdicts)
-                    proposals = None
                     count_removal = self._count_removal is not None
                     if violated:
                         prompt, schema = render_edit_prompt(
@@ -655,6 +671,7 @@ class QwenAuditService:
             review_reason_codes=(() if placements is None else placements.review_reason_codes()),
             placement_proposal=placement_proposal,
             observation=verdicts,
+            proposals=proposals,
         )
 
     def replan_region(
@@ -748,6 +765,7 @@ class QwenAuditService:
             repaired=False,
             region_attempt=attempt,
             observation=verdicts,
+            proposals=planned.value,
         )
 
     def replan_placement(
@@ -1134,6 +1152,7 @@ class QwenAuditService:
         route_index: int | None = None,
         region_attempt: int | None = None,
         observation: tuple[ObservationVerdict, ...] | None = None,
+        proposals: Mapping[int, EditProposal] | None = None,
     ) -> AuditExecution:
         artifacts = self._persist_raw_responses_redacted(
             invocation.request,
@@ -1195,6 +1214,7 @@ class QwenAuditService:
             review_reason_codes=review_reason_codes,
             placement_proposal=placement_proposal,
             observation=observation,
+            proposals=None if proposals is None else MappingProxyType(dict(proposals)),
             answerers=tuple(
                 dict.fromkeys(item.model_identity or item.model for item in raw_responses)
             ),

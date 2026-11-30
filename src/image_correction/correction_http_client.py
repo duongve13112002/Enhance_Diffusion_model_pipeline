@@ -113,6 +113,65 @@ _DETAILS_KEYS: Final = frozenset(
     }
 )
 DETAILS_SCHEMA: Final = "correction-job-details/1"
+_PLANNING_DETAILS_SCHEMA: Final = "correction-job-details/2"
+
+
+def _planning_shape(value: object) -> bool:
+    """Check the bounded v2 projection before forwarding it into an edit run row."""
+    if not isinstance(value, dict) or set(value) != {
+        "status",
+        "planner_attribution",
+        "audit_codes",
+    }:
+        return False
+    status, attribution, codes = value["status"], value["planner_attribution"], value["audit_codes"]
+    if status not in ("available", "missing", "unreadable") or not isinstance(codes, list):
+        return False
+    if not all(
+        isinstance(code, str)
+        and len(code) <= 128
+        and re.fullmatch(r"audit_(?:execution_failed|(?:error|reply):[A-Za-z0-9._:-]+)", code)
+        for code in codes
+    ):
+        return False
+    if status != "available":
+        return attribution is None and not codes
+    if attribution is None:
+        return True
+    text_fields = {"untrusted_reason", "untrusted_cause", "deciding_scope", "deciding_provider"}
+    if not isinstance(attribution, dict) or set(attribution) != text_fields | {
+        "planner_provider",
+        "attempt_sequence",
+        "deciding_attempt",
+        "standing_ledger",
+    }:
+        return False
+    attempts = attribution["attempt_sequence"]
+    index = attribution["deciding_attempt"]
+    standing = attribution["standing_ledger"]
+    return (
+        isinstance(attribution["planner_provider"], str)
+        and isinstance(attempts, list)
+        and all(isinstance(attempt, str) for attempt in attempts)
+        and (index is None or (type(index) is int and 0 <= index < len(attempts)))
+        and all(
+            attribution[key] is None or isinstance(attribution[key], str) for key in text_fields
+        )
+        and (
+            standing is None
+            or (
+                isinstance(standing, dict)
+                and set(standing) == {"provider", "reason", "cause"}
+                and isinstance(standing["provider"], str)
+                and all(
+                    standing[key] is None or isinstance(standing[key], str)
+                    for key in ("reason", "cause")
+                )
+            )
+        )
+    )
+
+
 Sleep = Callable[[float], Awaitable[None]]
 Monotonic = Callable[[], float]
 
@@ -502,25 +561,36 @@ class HttpEditService:
                     reason = document["label"]
         elif state == "completed":
             error = "final_image_unreadable"
-        reports = await self._stage_report(job_id)
+        details = await self.details(job_id, planning=True)
+        timings = None if details is None else details["stage_timings"]
+        report: dict[str, Any] = {
+            "report_sha256": None,
+            "stage_timings": None,
+            "error": "details_unavailable",
+        }
+        if isinstance(timings, list):
+            report = {"report_sha256": None, "stage_timings": timings, "error": None}
+        planning = None if details is None else details.get("planning")
         return EditOutputs(
             passed=passed,
             unverified_reason=None if passed else reason,
             cap_reasons=caps,
             delivered_sha256=delivered_sha,
             images=tuple(images),
-            final_reports=reports,
+            final_reports=(report,),
             error=error,
+            planning=planning if isinstance(planning, dict) else None,
         )
 
-    async def details(self, job_id: str) -> dict[str, Any] | None:
+    async def details(self, job_id: str, *, planning: bool = False) -> dict[str, Any] | None:
         """The read-only details document of the job, or ``None`` when the service has none
         (an older server, a refusal) or it is not exactly the documented shape."""
 
         try:
+            suffix = "?version=2" if planning else ""
             reply = await self._exchange(
                 "GET",
-                f"{_JOBS_PREFIX}/{_checked(job_id)}/details",
+                f"{_JOBS_PREFIX}/{_checked(job_id)}/details{suffix}",
                 expected=(200,),
                 limit=self._settings.max_receipt_bytes,
                 refusable=True,
@@ -531,22 +601,19 @@ class HttpEditService:
             document = _json_object(reply.body)
         except GenerationPipelineError:
             return None
-        if (
-            set(document) != _DETAILS_KEYS
-            or document["schema"] != DETAILS_SCHEMA
-            or document["job_id"] != job_id
-        ):
+        if document.get("job_id") != job_id:
             return None
-        return document
+        keys = set(document)
+        schema = document.get("schema")
+        if schema == DETAILS_SCHEMA and keys == _DETAILS_KEYS:
+            return document
+        if planning and schema == _PLANNING_DETAILS_SCHEMA and keys == _DETAILS_KEYS | {"planning"}:
+            if not _planning_shape(document["planning"]):
+                return {key: value for key, value in document.items() if key != "planning"}
+            return document
+        return None
 
     # --- internals --------------------------------------------------------------------
-
-    async def _stage_report(self, job_id: str) -> tuple[Mapping[str, Any], ...]:
-        document = await self.details(job_id)
-        timings = None if document is None else document["stage_timings"]
-        if not isinstance(timings, list):
-            return ({"report_sha256": None, "stage_timings": None, "error": "details_unavailable"},)
-        return ({"report_sha256": None, "stage_timings": timings, "error": None},)
 
     def _job(self, body: bytes, *, expected_job_id: str) -> EditJob:
         document = _receipt_document(body, expected_job_id)

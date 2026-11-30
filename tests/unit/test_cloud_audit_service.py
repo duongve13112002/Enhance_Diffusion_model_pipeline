@@ -58,9 +58,8 @@ EDIT_REPLY = {
     "r3": {
         "requirement": "twilight",
         "instruction": "Change the lighting to twilight.",
-        "scope": "whole_image",
+        "action": "whole_image",
         "target": "scene",
-        "operation": "none",
     }
 }
 CAPTURE_DIRECTORY = "runs/audit-failure-capture"

@@ -30,9 +30,8 @@ FIRST_EDIT = {
     "r0": {
         "requirement": "a red fox",
         "instruction": "Make the fox red.",
-        "scope": "existing_object",
+        "action": "existing_object:attribute",
         "target": "fox",
-        "operation": "attribute",
     }
 }
 
@@ -176,7 +175,7 @@ def test_a_malformed_replan_reply_raises_and_keeps_the_raw_reply(project_tmp: Pa
         json.dumps({"r0": {**FIRST_EDIT["r0"], "mask": "iVBORw0KGgo="}}),
         json.dumps({**FIRST_EDIT, "r9": FIRST_EDIT["r0"]}),
         json.dumps({"r0": {**FIRST_EDIT["r0"], "requirement": "something else"}}),
-        json.dumps({"r0": {**FIRST_EDIT["r0"], "scope": "needs_human"}}),
+        json.dumps({"r0": {**FIRST_EDIT["r0"], "action": "needs_human"}}),
         "[]",
         "overlong",
     ],

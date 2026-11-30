@@ -299,22 +299,21 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
     trusted = ledger()
     allowed = edit_schema(trusted, (3,), policy())
     denied = edit_schema(trusted, (3,), policy(allow_global_edit=False))
-    assert "whole_image" in allowed["properties"]["r3"]["properties"]["scope"]["enum"]
-    assert "whole_image" not in denied["properties"]["r3"]["properties"]["scope"]["enum"]
+    assert "whole_image" in allowed["properties"]["r3"]["properties"]["action"]["enum"]
+    assert "whole_image" not in denied["properties"]["r3"]["properties"]["action"]["enum"]
     assert allowed["properties"]["r3"]["properties"]["requirement"]["const"] == "twilight"
     reply = {
         "r3": {
             "requirement": "twilight",
             "instruction": "Change the lighting to twilight.",
-            "scope": "whole_image",
+            "action": "whole_image",
             "target": "scene",
-            "operation": "none",
         }
     }
     assert parse_edit_proposals(trusted, reply, (3,), policy())[3].operation.value == "global"
-    with pytest.raises(ObservationAuditError, match="policy"):
+    with pytest.raises(ObservationAuditError, match="global_edit_not_permitted"):
         parse_edit_proposals(trusted, reply, (3,), policy(allow_global_edit=False))
-    reply["r3"]["scope"] = "existing_object"
+    reply["r3"]["action"] = "existing_object:none"
     with pytest.raises(ObservationAuditError, match="operation"):
         parse_edit_proposals(trusted, reply, (3,), policy())
     with pytest.raises(ObservationAuditError):
@@ -383,9 +382,8 @@ def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path
         "r3": {
             "requirement": "twilight",
             "instruction": "Change the lighting to twilight.",
-            "scope": "whole_image",
+            "action": "whole_image",
             "target": "scene",
-            "operation": "none",
         }
     }
     transport = ScriptedTransport(

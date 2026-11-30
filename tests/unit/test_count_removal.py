@@ -997,9 +997,8 @@ def _audit_calls(remove_count: object = 1) -> list[str]:
         "r0": {
             "requirement": "two cups",
             "instruction": "Remove one of the cups.",
-            "scope": "existing_object",
+            "action": "existing_object:remove",
             "target": "cups",
-            "operation": "remove",
             "remove_count": remove_count,
             # A fielded ledger asks the target's source words with the number (G2h).
             "target_quote": "cups",

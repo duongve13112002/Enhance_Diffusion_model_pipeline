@@ -683,6 +683,11 @@ def test_the_client_drives_the_real_edit_and_details_routes(project_tmp: Path) -
             assert job.terminal
             details = await svc.details(JOB)
             assert details is not None and details["job_id"] == JOB
+            assert details["schema"] == "correction-job-details/1" and "planning" not in details
+            extended = await svc.details(JOB, planning=True)
+            assert extended is not None and extended["schema"] == "correction-job-details/2"
+            outputs = await svc.outputs("a", JOB)
+            assert outputs.planning == extended["planning"]
             with pytest.raises(EditRefusedError):
                 await svc.submit_edit(actor_id="ignored", submission=submission())
 

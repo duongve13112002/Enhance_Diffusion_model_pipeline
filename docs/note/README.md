@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Typed audit intent and edit provenance](R3-typed-audit-handoff.md) explains the trusted ledger handoff and the recorded audit harness. Verification uses CPU contracts and redacted replay. Live quality and latency are unmeasured.
+
 - [Generation keyword admission evidence](../generation-pipeline.md#zero-reference-retrieval-evidence-s25-r-261-r-267) documents the trusted entity-span reader and the S25 no-request proof. Use it to distinguish query refusal from an empty knowledge result. Verified with source inspection and labelled CPU doubles. Live recall and latency are unmeasured.
 
 - [R3 UI plan and verdict details](R3-ui-plan-verdicts.md) records decisions 574 and 575, the batch evidence binding and the CPU/live verification scope.

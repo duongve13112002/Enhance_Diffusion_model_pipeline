@@ -105,14 +105,13 @@ def test_planner_whole_image_offered_only_for_untargeted_gl(
     trusted = trusted.model_copy(update={"requirements": (*trusted.requirements[:3], changed)})
     schema = edit_schema(trusted, (3,), policy())
     allowed = kind is RequirementKind.GLOBAL and not targeted
-    assert ("whole_image" in schema["properties"]["r3"]["properties"]["scope"]["enum"]) == allowed
+    assert ("whole_image" in schema["properties"]["r3"]["properties"]["action"]["enum"]) == allowed
     reply = {
         "r3": {
             "requirement": changed.text,
             "instruction": "Transform the scene.",
-            "scope": "whole_image",
+            "action": "whole_image",
             "target": "scene",
-            "operation": "none",
         }
     }
     if allowed:
@@ -727,4 +726,4 @@ def test_global_dependency_chain_property(
     )
     assert allowed is (dependency_kind is RequirementKind.GLOBAL and not unknown and not cyclic)
     schema = edit_schema(trusted.model_copy(update={"requirements": requirements}), (0,), policy())
-    assert ("whole_image" in schema["properties"]["r0"]["properties"]["scope"]["enum"]) is allowed
+    assert ("whole_image" in schema["properties"]["r0"]["properties"]["action"]["enum"]) is allowed

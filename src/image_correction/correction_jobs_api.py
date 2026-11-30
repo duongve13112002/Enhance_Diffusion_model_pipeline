@@ -72,11 +72,15 @@ from image_correction.json_depth import (
     require_json_depth,
 )
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
+from image_correction.planner_attribution import attribute_ledger
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.requirement_ledger import (
     CLARIFICATION_NONE,
     CLARIFICATION_USABLE,
     MAX_LEDGER_TEXT,
+    CoverageVerdict,
+    LedgerStatus,
+    RequirementLedger,
 )
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_demand import PROCESS_DEMAND
@@ -1324,7 +1328,12 @@ def create_correction_jobs_app(
             if job is None:
                 return _error(404, "correction_job_not_found", limits)
             document = await operations.run(
-                run_non_abandonable_thread(_job_details, runtime.store, job),
+                run_non_abandonable_thread(
+                    _job_details,
+                    runtime.store,
+                    job,
+                    planning=request.query_params.get("version") == "2",
+                ),
                 deadline_monotonic=deadline,
             )
             encoded = json.dumps(document, separators=(",", ":"), allow_nan=False).encode()
@@ -2133,6 +2142,9 @@ def _deliverable_document(
 
 # Protocol-bound: the schema id of the read-only details document (R-267).
 JOB_DETAILS_SCHEMA = "correction-job-details/1"
+JOB_PLANNING_DETAILS_SCHEMA = "correction-job-details/2"
+# Protocol-bound: preserve the gate's closed audit diagnostic tokens only.
+_AUDIT_DETAIL_CODE = re.compile(r"audit_(?:execution_failed|(?:error|reply):[A-Za-z0-9._:-]+)")
 
 
 def _text_list(value: object) -> list[str] | None:
@@ -2230,13 +2242,68 @@ def _details_timings(value: object) -> list[Any] | None:
     return list(value)
 
 
-def _job_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> dict[str, Any]:
+def planning_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> dict[str, Any]:
+    """Project one owned planning artifact without forwarding its prompt or replies."""
+    unavailable: dict[str, Any] = {
+        "status": "missing",
+        "planner_attribution": None,
+        "audit_codes": [],
+    }
+    try:
+        records = [
+            record
+            for record in store.artifacts_for_job(job.job_id)
+            if record.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        ]
+        if not records:
+            return unavailable
+        unavailable["status"] = "unreadable"
+        if len(records) != 1 or records[0].job_id != job.job_id:
+            return unavailable
+        record = records[0]
+        data = store.read_artifact(record.artifact_id)
+        if hashlib.sha256(data).hexdigest() != record.sha256:
+            return unavailable
+        document = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+        if not isinstance(document, dict) or document.get("request_id") != job.job_id:
+            return unavailable
+        reasons = _text_list(document.get("reason_codes"))
+        if reasons is None:
+            return unavailable
+        raw_ledger = document.get("ledger")
+        attribution = None
+        if raw_ledger is not None:
+            ledger = RequirementLedger.model_validate(raw_ledger)
+            if ledger.sha256 != document.get("ledger_sha256"):
+                return unavailable
+            trusted = (
+                ledger.status is LedgerStatus.COMPLETE
+                and ledger.coverage_verdict is CoverageVerdict.TRUSTED
+                and ledger.upgraded_from_version is None
+            )
+            attribution = attribute_ledger(ledger, trusted=trusted).as_record()
+        elif document.get("ledger_sha256") is not None:
+            return unavailable
+        return {
+            "status": "available",
+            "planner_attribution": attribution,
+            "audit_codes": [
+                code for code in reasons if len(code) <= 128 and _AUDIT_DETAIL_CODE.fullmatch(code)
+            ],
+        }
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return {**unavailable, "status": "unreadable"}
+
+
+def _job_details(
+    store: CorrectionJobStore, job: DurableCorrectionJob, *, planning: bool = False
+) -> dict[str, Any]:
     """The read-only details document of one job (R-267): everything is read from what the
     job already stored, hash-checked against its candidate record; a part that cannot be read
     is ``null`` (the reader says so), never filled in."""
 
     document: dict[str, Any] = {
-        "schema": JOB_DETAILS_SCHEMA,
+        "schema": JOB_PLANNING_DETAILS_SCHEMA if planning else JOB_DETAILS_SCHEMA,
         "job_id": job.job_id,
         "state": job.state.value,
         "verdict": _details_verdict(store, job),
@@ -2244,6 +2311,8 @@ def _job_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> dict[s
         "preservation": None,
         "stage_timings": None,
     }
+    if planning:
+        document["planning"] = planning_details(store, job)
     try:
         deliverable = store.current_deliverable(job.job_id)
         if deliverable is None:

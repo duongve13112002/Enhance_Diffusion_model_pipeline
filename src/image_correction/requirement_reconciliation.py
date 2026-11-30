@@ -24,6 +24,7 @@ from image_correction.requirement_ledger import (
     LedgerStatus,
     RequirementLedger,
     negative_carrier_rows,
+    replacement_bindings,
 )
 
 # Application-owned evidence for an inapplicable carrier row in a frozen edit plan.
@@ -172,11 +173,14 @@ def plan_carrier_row(item: Any) -> CarrierRow:
 def plan_replaced_entity_ids(plan: Any) -> frozenset[str]:
     """``replaced_entity_ids`` over a plan: its edits' bound requirements are the edit ids."""
 
-    return replaced_entity_ids(
+    legacy = replaced_entity_ids(
         ((plan_carrier_row(item), item.status) for item in plan.requirements),
         {identifier for edit in plan.edits for identifier in edit.requirement_ids},
         edit_job=getattr(plan, "edit_job", None) == "edit-v1",
     )
+    return legacy | {
+        edit.replacement_source_id for edit in plan.edits if edit.replacement_source_id is not None
+    }
 
 
 def pending_recheck_ids(
@@ -419,6 +423,17 @@ def reconcile_audit_plan(
     """Project an AuditPlan into the restricted observation contract and reconcile it."""
 
     ledger_by_id = {item.id: item for item in ledger.requirements}
+    replacement = replacement_bindings(ledger)
+    if replacement.unresolved and plan.recommendation is not Recommendation.REVIEW:
+        return _review(("audit_replacement_binding_changed",))
+    replacements = replacement.sources
+    for edit in plan.edits:
+        for identifier in edit.requirement_ids:
+            source = replacements.get(identifier)
+            if (
+                edit.replacement_source_id is not None and source != edit.replacement_source_id
+            ) or (identifier in replacements and source != edit.replacement_source_id):
+                return _review(("audit_replacement_binding_changed",))
     declared_carriers = {
         item.id
         for item in plan.requirements

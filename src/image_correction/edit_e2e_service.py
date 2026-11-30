@@ -169,6 +169,7 @@ class EditOutputs:
     # One entry per FINAL_REPORT: its digest and its ``stage_timings`` (decision 305.1).
     final_reports: tuple[Mapping[str, Any], ...]
     error: str | None
+    planning: Mapping[str, Any] | None = None
 
 
 class CorrectionEditService:
@@ -325,6 +326,7 @@ class CorrectionEditService:
         return job
 
     def _read_outputs(self, actor_id: str, job_id: str) -> EditOutputs:
+        from image_correction.correction_jobs_api import planning_details
         from image_correction.generation_correction import (
             automatic_cap_reasons,
             verified_automatic_pass,
@@ -382,6 +384,7 @@ class CorrectionEditService:
             images=tuple(images),
             final_reports=tuple(reports),
             error=error,
+            planning=planning_details(self._store, job),
         )
 
 
