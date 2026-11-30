@@ -38,6 +38,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Protocol
 
+from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.call_limits import admits
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationReferenceVerificationSettings
@@ -992,8 +993,18 @@ class _Verification:
         used: dict[str, int] = {}
         last_wire = len(bundle.references)
         for _ in range(limit):
+            if (
+                cancelled()
+                or remaining_seconds() <= 0
+                or not admits(self.calls + 1, self.settings.max_calls_per_job)
+            ):
+                return
             batch: list[_Tried] = []
             for keyword_id in keywords:
+                if not admits(
+                    self.calls + len(batch) // per_call + 1, self.settings.max_calls_per_job
+                ):
+                    break
                 drops = pending.get(keyword_id)
                 if not drops or used.get(keyword_id, 0) >= limit:
                     continue
@@ -1072,7 +1083,11 @@ class _Verification:
                 dropped.pool is not None and reference.reference_asset_id not in dropped.pool
             ):
                 continue
-            attachment = _attachment(reference, candidate.data, index, settings=self.settings)
+            try:
+                data = candidate.read()
+            except AutoReferenceClientError:
+                continue
+            attachment = _attachment(reference, data, index, settings=self.settings)
             if isinstance(attachment, str):
                 continue
             taken.add(reference.reference_asset_id)

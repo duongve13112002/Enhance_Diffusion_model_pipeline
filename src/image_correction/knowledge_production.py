@@ -98,6 +98,7 @@ from image_correction.knowledge_contracts import (
 from image_correction.knowledge_import import (
     KnowledgeImagePixelBoundError,
     KnowledgeImportError,
+    RasterMediaType,
     validate_raster_image,
 )
 from image_correction.knowledge_index import (
@@ -1667,6 +1668,7 @@ class ConcreteKnowledgeProductionService:
         policy = AutoSelectionPolicy(
             min_dense_cosine=settings.min_dense_cosine,
             per_keyword_max_references=request.per_keyword_max_references,
+            reserve_per_keyword=request.reserve_per_keyword,
             candidate_window=retrieval.candidate_limit,
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             destination=request.destination,
@@ -1687,6 +1689,7 @@ class ConcreteKnowledgeProductionService:
                     policy=policy,
                     evaluated_at=evaluated_at,
                     verifier=verifier,
+                    reserve_verifier=self._auto_reserve_metadata,
                     deadline=deadline,
                     bound_assets=bound_assets,
                     image_thresholds=image_thresholds,
@@ -1719,6 +1722,7 @@ class ConcreteKnowledgeProductionService:
             version=AUTO_THRESHOLD_SET_VERSION,
             min_dense_cosine=settings.min_dense_cosine,
             per_keyword_max_references=request.per_keyword_max_references,
+            reserve_per_keyword=request.reserve_per_keyword,
             candidate_window=retrieval.candidate_limit,
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             max_blob_bytes=settings.blobs.max_blob_bytes,
@@ -1805,6 +1809,7 @@ class ConcreteKnowledgeProductionService:
         policy: AutoSelectionPolicy,
         evaluated_at: datetime,
         verifier: BlobVerifier,
+        reserve_verifier: BlobVerifier,
         deadline: float,
         bound_assets: Mapping[str, frozenset[str]],
         image_thresholds: ImageChannelThresholds | None = None,
@@ -1849,6 +1854,7 @@ class ConcreteKnowledgeProductionService:
                     evaluated_at=evaluated_at,
                     blob_verdict=verifier,
                     allowed_assets=bound_assets.get(keyword.requirement_id),
+                    reserve_verdict=reserve_verifier,
                 )
             except AutoBundleError as error:
                 raise _auto_api_error(error) from None
@@ -1920,6 +1926,26 @@ class ConcreteKnowledgeProductionService:
                 )
             bound[keyword.requirement_id] = frozenset(assets)
         return bound
+
+    def _auto_reserve_metadata(self, record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        sha256 = record.candidate.reference_sha256
+        metadata = self._store.blob_raster_metadata(sha256)
+        if metadata is None:
+            return "blob_metadata_unavailable"
+        media_type, width, height, byte_size = metadata
+        if media_type != asset.content_type:
+            return "blob_metadata_unavailable"
+        if byte_size > self._runtime.auto_bundle.blobs.max_blob_bytes:
+            return "blob_exceeds_byte_bound"
+        if width * height > self._runtime.import_limits.max_image_pixels:
+            return "blob_exceeds_pixel_bound"
+        return AutoBundleBlob(
+            blob_id=sha256,
+            media_type=cast(RasterMediaType, media_type),
+            width=width,
+            height=height,
+            byte_size=byte_size,
+        )
 
     def _auto_blob_verifier(self, deadline: float) -> BlobVerifier:
         """Read, hash-check and decode-check each fetched blob once per request.

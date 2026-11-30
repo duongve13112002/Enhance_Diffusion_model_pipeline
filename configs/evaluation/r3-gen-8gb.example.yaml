@@ -2219,6 +2219,33 @@ generation_pipeline:
     max_keyword_characters: 128
     entity_span_rows: true
     knowledge: null
+    # Activating retrieval requires a qualified planner/reader and the knowledge concept-pool
+    # scope. The selector itself runs on the profile's Qwen 2B planner connection.
+    catalogue_required: true
+    concept_selection: &laptop_concept_selection
+      label: experimental_local_route_a
+      provider_id: local
+      model_id: qwen35-2b
+      arm_role: null
+      window_key: null
+      vlm_stage: planner
+      prompt_id: concept_select_guard_pc_r2
+      prompt_sha256: 8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2
+      pick_relations: [same]
+      max_calls_per_job: 3
+      repair_attempts: 0
+      max_reason_characters: 200
+      max_pool_candidates: 8
+      call_timeout_seconds: 50.0
+      pool_timeout_seconds: 65.0
+      stage_seconds: 300
+      max_pool_response_bytes: 1048576
+      order_policy: score_desc
+      context_mode: keyword_sentence
+      context_max_characters: 400
+      missing_context: keyword_only
+      pool_concurrency: 4
+      reply_excerpt_bytes: 16384
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
     # cannot complete sends no reference and caps the job. Applies while retrieval is auto.
@@ -2640,7 +2667,7 @@ correction:
     mode: "off"
     trigger: on_vlm_mismatch
     total_reference_limit: 2
-    per_keyword_max_references: 2
+    per_keyword_max_references: 1
     max_keywords: 8
     max_audit_reference_images: 2
     max_identity_reference_images: 2
@@ -2672,6 +2699,9 @@ correction:
       mode: ledger
       timeout_seconds: null
     knowledge: null
+    catalogue:
+      selection: *laptop_concept_selection
+      reserve_per_keyword: 1
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.
 claude:

@@ -30,9 +30,10 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from types import MappingProxyType
 from typing import Final, Literal, Self, get_args
 
@@ -46,6 +47,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.auto_reference_client import BundleBlobReads
 from image_correction.auto_references import editor_entries
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.generation_keyword_gate import generation_subject_is_safe
@@ -219,6 +221,12 @@ class GenerationKeyword:
     source_span: tuple[int, int] | None = None
     refusal_code: str | None = None
     entity_span_query: str | None = None
+
+    @property
+    def can_judge(self) -> bool:
+        return self.status == "request" or (
+            self.status == "query_unsupported" and self.entity_span_query is not None
+        )
 
     @property
     def mandatory(self) -> bool:
@@ -567,6 +575,8 @@ class GenerationReferenceBundleBody(_Model):
     # govern. Empty (and outside the digest) unless route A picked a concept that left a sent
     # reference, so a bundle without route A keeps its bytes and digest.
     route_a: tuple[RouteAConceptRow, ...] = Field(default=(), exclude_if=lambda value: not value)
+    # The catalogue and image verifier can bind a freeze without the merged planner.
+    catalogue_binding: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     # Decision 740: the byte integers of a size failure. Absent (and outside the digest) when
     # None, so every record without it keeps its bytes and digest.
     retrieval_failure_detail: RetrievalFailureDetail | None = Field(
@@ -691,7 +701,7 @@ class GenerationReferenceBundleBody(_Model):
         if record is None:
             if (
                 dropped
-                or self.route_a
+                or (self.route_a and not self.catalogue_binding)
                 or {
                     MERGED_VLM_UNAVAILABLE,
                     CONCEPT_UNBOUND,
@@ -700,7 +710,17 @@ class GenerationReferenceBundleBody(_Model):
                 & set(self.cap_reasons)
             ):
                 raise ValueError("a concept drop or a route-A binding needs the merged record")
+            if self.catalogue_binding:
+                self._validate_route_a()
+                governed = {record_id for row in self.route_a for record_id in row.bound}
+                if not governed or any(
+                    item.outcome == "sent" and item.record_id not in governed
+                    for item in self.allocations
+                ):
+                    raise ValueError("a catalogue reference requires its own bound record")
             return
+        if self.catalogue_binding:
+            raise ValueError("a standalone catalogue binding cannot replace a merged verdict")
         self._validate_route_a()
         if (
             record.request_sha256 != self.original_prompt_sha256
@@ -904,6 +924,9 @@ class GenerationBundleMaterial:
         members = blob_ids_of(bundle)
         if set(self.blobs) != members:
             raise GenerationReferenceError("stored blobs differ from the bundle members")
+        if isinstance(self.blobs, BundleBlobReads):
+            # The scoped client validates each member while reading it.
+            return
         sizes = {
             entry.blob.blob_id: entry.blob.byte_size
             for keyword in bundle.keywords
@@ -920,7 +943,7 @@ class GenerationBundleMaterial:
 
 def frozen_bundle_withheld(
     bundle: GenerationReferenceBundle,
-    member_blob_ids: frozenset[str],
+    members: frozenset[tuple[str, str, str, str]],
     *,
     verification_on: bool,
 ) -> str | None:
@@ -942,11 +965,29 @@ def frozen_bundle_withheld(
     if record is not None and record.status != "verified":
         return REFERENCE_VERIFICATION_UNAVAILABLE
     kept = (
-        {item.blob_id for item in bundle.references}
+        {
+            (requirement_id, item.record_id, item.reference_asset_id, item.blob_id)
+            for item in bundle.references
+            for requirement_id in item.requirement_ids
+        }
         if record is not None or merged is not None
         else set()
     )
-    return None if member_blob_ids <= kept else FROZEN_MEMBER_UNVERIFIED
+    return None if members <= kept else FROZEN_MEMBER_UNVERIFIED
+
+
+def frozen_member_bindings(service: AutoReferenceBundle) -> frozenset[tuple[str, str, str, str]]:
+    """Use the same binding identity wherever a frozen service response crosses stages."""
+    return frozenset(
+        (
+            keyword.requirement_id,
+            entry.record_id,
+            entry.binding.reference_asset_id,
+            entry.blob.blob_id,
+        )
+        for keyword in service.keywords
+        for entry in keyword.entries
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -962,7 +1003,10 @@ class GenerationRefillCandidate:
     keyword_id: str
     requirement_id: str
     reference: GenerationReferenceRecord
-    data: bytes = field(repr=False)
+    data: bytes | Callable[[], bytes] = field(repr=False)
+
+    def read(self) -> bytes:
+        return self.data() if callable(self.data) else self.data
 
     @property
     def record_id(self) -> str:
@@ -1012,6 +1056,7 @@ def allocate_generation_references(
     horizon: datetime,
     variants: VariantRequest | None = None,
     transfer_reader_policy: StoreReaderPolicy | None = None,
+    refill_reserve_per_keyword: int = 0,
 ) -> GenerationAllocation:
     """Allocate the frozen bundle to one generator (design 3.2 change 4).
 
@@ -1027,6 +1072,8 @@ def allocate_generation_references(
             raise ValueError(f"{name} must be an integer of at least {minimum}")
     if type(cloud_route) is not bool:
         raise TypeError("cloud_route must be a boolean")
+    if type(refill_reserve_per_keyword) is not int or refill_reserve_per_keyword < 0:
+        raise ValueError("refill reserve limit must be a nonnegative integer")
     if horizon.tzinfo is None or horizon.utcoffset() is None:
         raise ValueError("horizon must be timezone-aware")
     bundle = material.bundle
@@ -1104,7 +1151,7 @@ def allocate_generation_references(
         if whole_set_drop is not None:
             return whole_set_drop, (), "", ""
         rights_expiry = entry.rights.expires_at
-        # A validated service bundle never outlives an entry's rights; kept fail-closed.
+        # Check the member's own rights at the generator's send horizon.
         if rights_expiry is not None and rights_expiry <= horizon:
             return "dropped_rights_expiring", (), "", ""
         binding = entry.binding
@@ -1180,7 +1227,7 @@ def allocate_generation_references(
 
     for keyword in matched:
         resolution = by_requirement[keyword.requirement_id]
-        usable = editor_entries(bundle, keyword.requirement_id)
+        usable = editor_entries(bundle, keyword.requirement_id, include_reserve=True)
         keyword_usable[keyword.keyword_id] = usable
         projected = {entry.record_id for entry, _ in usable}
         for entry in resolution.entries:
@@ -1210,24 +1257,35 @@ def allocate_generation_references(
                 if not usable:
                     top_outcome[keyword.keyword_id] = "dropped_variant_ambiguous"
 
-    with_entries = [keyword for keyword in matched if keyword_usable[keyword.keyword_id]]
+    primary_entries = {
+        keyword_id: tuple(item for item in usable if not item[0].reserve)
+        for keyword_id, usable in keyword_usable.items()
+    }
+    with_entries = [keyword for keyword in matched if primary_entries[keyword.keyword_id]]
+    for keyword in matched:
+        if primary_entries[keyword.keyword_id]:
+            continue
+        for entry, _ in keyword_usable[keyword.keyword_id]:
+            record(keyword, entry, "dropped_not_editor_input")
+            top_outcome[keyword.keyword_id] = "dropped_not_editor_input"
     tops = sorted(
-        ((keyword, keyword_usable[keyword.keyword_id][0][0]) for keyword in with_entries),
+        ((keyword, primary_entries[keyword.keyword_id][0][0]) for keyword in with_entries),
         key=order,
     )
     for keyword, entry in tops:
-        projection = keyword_usable[keyword.keyword_id][0][1]
+        projection = primary_entries[keyword.keyword_id][0][1]
         result = try_send(keyword, entry, projection)
         top_outcome[keyword.keyword_id] = result
         record(keyword, entry, result)
     top_entries = {
-        keyword.keyword_id: keyword_usable[keyword.keyword_id][0][0] for keyword in with_entries
+        keyword.keyword_id: primary_entries[keyword.keyword_id][0][0] for keyword in with_entries
     }
     extras = sorted(
         (
             (keyword, entry)
             for keyword in with_entries
-            for entry, _ in keyword_usable[keyword.keyword_id][1:]
+            for entry, _ in keyword_usable[keyword.keyword_id]
+            if entry.record_id != top_entries[keyword.keyword_id].record_id
         ),
         key=order,
     )
@@ -1244,9 +1302,10 @@ def allocate_generation_references(
             # An extra is never sent without its keyword's top; it carries the top's reason.
             record(keyword, entry, top_outcome[keyword_id])
             continue
-        if extra_counts.get(keyword_id, 0) + 1 >= per_keyword_max_references:
+        if entry.reserve or extra_counts.get(keyword_id, 0) + 1 >= per_keyword_max_references:
             record(keyword, entry, "dropped_by_keyword_limit")
-            limited.append((keyword, entry))
+            if entry.reserve is not False:
+                limited.append((keyword, entry))
             continue
         if entry.identity_key != top_entries[keyword_id].identity_key:
             # ATK-NEG-04: more than one image per keyword only for the same identity.
@@ -1274,8 +1333,11 @@ def allocate_generation_references(
     # identity of the keyword's top (the check the keyword-limit drop skipped) and are not an
     # image that is already sent.
     reserve: list[GenerationRefillCandidate] = []
+    reserve_counts: dict[str, int] = {}
     tried: set[tuple[str, str]] = set()
     for keyword, entry in limited:
+        if reserve_counts.get(keyword.keyword_id, 0) >= refill_reserve_per_keyword:
+            continue
         asset_id = entry.binding.reference_asset_id
         refused, identity, subject, display = screen(keyword, entry)
         if (
@@ -1286,6 +1348,7 @@ def allocate_generation_references(
         ):
             continue
         tried.add((keyword.keyword_id, asset_id))
+        reserve_counts[keyword.keyword_id] = reserve_counts.get(keyword.keyword_id, 0) + 1
         item = _Sent(
             entry=certified_entries[entry.record_id],
             projection=projections[(keyword.keyword_id, entry.record_id)],
@@ -1300,7 +1363,7 @@ def allocate_generation_references(
                 keyword_id=keyword.keyword_id,
                 requirement_id=keyword.requirement_id,
                 reference=_reference_record(1, asset_id, item),
-                data=material.blobs[entry.blob.blob_id],
+                data=partial(material.blobs.__getitem__, entry.blob.blob_id),
             )
         )
     return GenerationAllocation(

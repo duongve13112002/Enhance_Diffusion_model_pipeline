@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.concept_mentions import WINDOW_LIMIT_EXCEEDED, normalize_query, word_windows
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationRetrievalSettings
@@ -84,9 +85,9 @@ _JUDGE_SYSTEM: Final = (
 JUDGE_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{JUDGE_TEMPLATE_ID}\0{_JUDGE_SYSTEM}".encode()
 ).hexdigest()
-ENTITY_JUDGE_TEMPLATE_ID: Final = "generation_entity_span_judge_v01"
+ENTITY_JUDGE_TEMPLATE_ID: Final = "generation_entity_span_judge_v02"
 _ENTITY_JUDGE_SYSTEM: Final = _JUDGE_SYSTEM + (
-    " A segment with parent_id is the exact entity at raw_span (start inclusive, end exclusive) "
+    " A segment with raw_span is the exact entity at that span (start inclusive, end exclusive) "
     "in its source. Judge it independently against the whole request. Affirm only the entity "
     "at that occurrence when the request clearly asks to depict it. The negation flag on this "
     "row calls for caution even without explicit negation. A request to display its "
@@ -165,6 +166,21 @@ def build_untrusted_plan(
     exposed: set[str] = set()
     seen: set[str] = set()
     requested = 0
+    raw = original.raw_content
+    quotes: dict[str, set[tuple[int, int]]] = {}
+    for item in ledger.requirements:
+        source = item.source
+        start, end = source.start, source.end
+        if (
+            item.kind is RequirementKind.ENTITY
+            and source.prompt_sha256 == original.sha256
+            and start is not None
+            and end is not None
+            and 0 <= start < end <= len(raw)
+        ):
+            excerpt = unicodedata.normalize("NFC", raw[start:end])
+            if unicodedata.normalize("NFC", source.excerpt) == excerpt:
+                quotes.setdefault(excerpt, set()).add((start, end))
     for number, (start, end) in enumerate(plan.segments, start=1):
         text = plan.query.text[start:end]
         identifier = f"segment-{number}"
@@ -202,6 +218,7 @@ def build_untrusted_plan(
         # No word list reads a negation (decisions 576, 577): every segment is exposed to the
         # judge, which must affirm it under every unknown policy.
         exposed.add(f"G{len(keywords) + 1}")
+        spans = quotes.get(text, set())
         keywords.append(
             GenerationKeyword(
                 keyword_id=f"G{len(keywords) + 1}",
@@ -211,7 +228,7 @@ def build_untrusted_plan(
                 query=query,
                 status=status,
                 subject=subject,
-                source_span=None,
+                source_span=next(iter(spans)) if len(spans) == 1 else None,
                 refusal_code=refusal,
             )
         )
@@ -308,10 +325,14 @@ def _bind_entity_rows(
             or span is None
             or not 0 <= span[0] < span[1] <= len(raw)
             or unicodedata.normalize("NFC", raw[span[0] : span[1]]) != item.entity_span_query
-            or item.entity_span_query == item.query
+            or (item.status == "request" and item.entity_span_query == item.query)
             or not generation_subject_is_safe(item.entity_span_query)
         ):
             return None
+        if item.status == "query_unsupported":
+            ids[segment["id"]] = _ENTITY_ID_PREFIX + item.keyword_id
+            segment.update(text=item.entity_span_query, raw_span=span, negation_exposed=True)
+            continue
         wire = f"N{len(ids) + 1}"
         ids[wire] = _ENTITY_ID_PREFIX + item.keyword_id
         segments.append(
@@ -355,7 +376,7 @@ def judge_segments(
     listed id exactly once with a listed verdict.
     """
 
-    requested = keyword_set.requested
+    requested = keyword_set.judge_candidates if entity_span_rows else keyword_set.requested
     if not requested:
         return JudgeOutcome({}, None)
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
@@ -502,11 +523,38 @@ def apply_judgement(
     }
     denied_texts.update(
         item.entity_span_query
-        for item in keyword_set.requested
+        for item in keyword_set.judge_candidates
         if item.entity_span_query is not None
         and verdicts.get(_ENTITY_ID_PREFIX + item.keyword_id) == "negated"
     )
     for item in keyword_set.keywords:
+        if item.status == "query_unsupported" and item.keyword_id in entity_rows:
+            entity = item.entity_span_query
+            location = (item.source, item.source_span)
+            cause = entity_refusals[item.keyword_id]
+            if entity is None or item.source_span is None:
+                cause = "entity_span_unknown"
+            elif entity in denied_texts:
+                cause = "entity_span_negated"
+            elif location in occupied_spans or entity in occupied_texts:
+                cause = "entity_span_duplicate"
+            if cause is None and entity is not None:
+                occupied_spans.add(location)
+                occupied_texts.add(entity)
+                keywords.append(
+                    replace(
+                        item,
+                        status="request",
+                        refusal_code=None,
+                        query=entity,
+                        subject=entity,
+                        stated_attributes=(),
+                        facets=(),
+                    )
+                )
+            else:
+                keywords.append(replace(item, refusal_code=cause, entity_span_query=None))
+            continue
         if item.status != "request":
             keywords.append(item)
             continue
@@ -582,7 +630,11 @@ def judgement_record(
 ) -> dict[str, Any]:
     """Payload-free job-record evidence of a judged path: ids, counts, closed codes."""
 
-    asked = [item.keyword_id for item in before.requested]
+    asked = {
+        item.keyword_id
+        for item in before.judge_candidates
+        if item.status == "request" or item.keyword_id in outcome.entity_rows
+    }
     kept = {item.keyword_id for item in after.requested}
     record = {
         "ledger_mode": ledger_mode,

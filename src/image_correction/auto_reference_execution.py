@@ -115,6 +115,12 @@ def prepare_auto_reference_support(
         ) from error
     if material is None:
         return support, None
+    if (
+        references.catalogue is not None
+        and material.bundle is not None
+        and material.evidence.catalogue_references is None
+    ):
+        raise AutoReferenceRevokedError("automatic references lack a catalogue audit")
     if support.job_id != authorization.job_id:
         raise AutoReferenceRevokedError("automatic reference support job differs")
     if (

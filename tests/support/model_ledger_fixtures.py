@@ -6,6 +6,7 @@ declare an indexed exclusion of the entity named by the tag.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from image_correction.audit_plan import RequirementKind
@@ -18,6 +19,26 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
     ledger_from_planner_payload,
 )
+
+
+@dataclass(frozen=True)
+class PlanEditDouble:
+    """Edit bindings consumed by plan reconciliation tests."""
+
+    requirement_ids: Sequence[str]
+    replacement_source_id: str | None = None
+
+
+def audit_proposal_row(
+    *, requirement: str, instruction: str, action: str, target: str
+) -> dict[str, str]:
+    """Build an observation-first proposal row with no typed target binding."""
+    return {
+        "requirement": requirement,
+        "instruction": instruction,
+        "action": action,
+        "target": target,
+    }
 
 
 def declare_all_visual_carriers(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:

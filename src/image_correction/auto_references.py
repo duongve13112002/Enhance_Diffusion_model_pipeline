@@ -20,7 +20,8 @@ stated attributes (ATK-FAIL-01/04, ATK-ID-09, T2).
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -138,6 +139,42 @@ class AutoReferenceMaterial:
         ):
             raise AutoReferenceIntegrityError("bundle identity differs from its evidence")
         members = bundle_blob_ids(bundle)
+        if self.evidence.frozen_candidate_count is not None and (
+            self.evidence.frozen_candidate_count != sum(len(row.entries) for row in bundle.keywords)
+        ):
+            raise AutoReferenceIntegrityError("frozen candidate count differs from the bundle")
+        catalogue = self.evidence.catalogue_references
+        if catalogue is not None:
+            editors = {
+                (keyword.requirement_id, entry.record_id): entry
+                for keyword in bundle.keywords
+                for entry, _ in editor_entries(bundle, keyword.requirement_id, include_reserve=True)
+            }
+            found = {(item.requirement_id, item.record_id) for item in catalogue}
+            if found != editors.keys() or any(
+                item.concept_id is None or item.concept_pool_sha256 is None
+                for item in bundle.keywords
+            ):
+                raise AutoReferenceIntegrityError(
+                    "catalogue audit differs from the bound candidates"
+                )
+            compatible = {
+                (keyword.requirement_id, entry.record_id)
+                for keyword in bundle.keywords
+                for entry, allowed in catalogue_editor_entries(bundle, keyword.requirement_id)
+                if allowed
+            }
+            if any(
+                (item.requirement_id, item.record_id) not in compatible
+                for item in catalogue
+                if item.verified
+            ):
+                raise AutoReferenceIntegrityError("catalogue audit kept an incompatible record")
+            members = frozenset(
+                editors[(item.requirement_id, item.record_id)].blob.blob_id
+                for item in catalogue
+                if item.verified
+            )
         if set(self.blobs) != members:
             raise AutoReferenceIntegrityError("stored blobs differ from the bundle members")
         for blob_id, data in self.blobs.items():
@@ -187,7 +224,11 @@ def _keyword_entries(
 
 
 def editor_entries(
-    bundle: AutoReferenceBundle, requirement_id: str
+    bundle: AutoReferenceBundle,
+    requirement_id: str,
+    *,
+    kept: frozenset[str] | None = None,
+    include_reserve: bool = False,
 ) -> tuple[tuple[AutoBundleEntry, AutoProjectionEntry], ...]:
     """Editor-projection entries of one keyword in rank order."""
 
@@ -200,11 +241,16 @@ def editor_entries(
         (entry, projected[entry.record_id])
         for entry in _keyword_entries(bundle, requirement_id)
         if entry.record_id in projected
+        and (kept is None or entry.record_id in kept)
+        and (include_reserve or not entry.reserve or kept is not None)
     )
 
 
 def positive_verifier_entry(
-    bundle: AutoReferenceBundle, requirement_id: str
+    bundle: AutoReferenceBundle,
+    requirement_id: str,
+    *,
+    kept: frozenset[str] | None = None,
 ) -> tuple[AutoBundleEntry, AutoProjectionEntry] | None:
     """The best-ranked verifier-projection entry that shows the wanted identity."""
 
@@ -216,9 +262,49 @@ def positive_verifier_entry(
         and item.binding_strength in _POSITIVE_STRENGTHS
     }
     for entry in _keyword_entries(bundle, requirement_id):
-        if entry.record_id in projected:
+        if (
+            entry.record_id in projected
+            and (kept is None or entry.record_id in kept)
+            and (not entry.reserve or kept is not None)
+        ):
             return entry, projected[entry.record_id]
     return None
+
+
+def catalogue_editor_entries(
+    bundle: AutoReferenceBundle, requirement_id: str
+) -> tuple[tuple[AutoBundleEntry, bool], ...]:
+    """Ranked editor candidates with the identity of the first positive reference."""
+
+    positive = {
+        item.record_id
+        for item in bundle.verifier_projection
+        if item.requirement_id == requirement_id
+        and item.reference_role not in _NON_POSITIVE_ROLES
+        and item.binding_strength in _POSITIVE_STRENGTHS
+    }
+    entries = editor_entries(bundle, requirement_id, include_reserve=True)
+    first = next(
+        (entry for entry, _ in entries if not entry.reserve and entry.record_id in positive), None
+    )
+    seen_assets: set[str] = set()
+    seen_blobs: set[str] = set()
+    results = []
+    for entry, _ in entries:
+        asset = entry.binding.reference_asset_id
+        blob = entry.blob.blob_id
+        eligible = (
+            first is not None
+            and entry.record_id in positive
+            and entry.identity_key == first.identity_key
+            and asset not in seen_assets
+            and blob not in seen_blobs
+        )
+        results.append((entry, eligible))
+        if eligible:
+            seen_assets.add(asset)
+            seen_blobs.add(blob)
+    return tuple(results)
 
 
 def inline_reference(
@@ -265,7 +351,7 @@ def audit_items(
         entries = [
             entry
             for entry in _keyword_entries(bundle, requirement_id)
-            if entry.record_id in projected
+            if entry.record_id in projected and not entry.reserve
         ]
         if not entries or any(
             entry.record_id not in projected for entry, _ in editor_entries(bundle, requirement_id)
@@ -458,7 +544,8 @@ def allocate_references(
     entries_by_keyword: dict[str, tuple[tuple[AutoBundleEntry, AutoProjectionEntry], ...]] = {}
     for outcome in edited:
         assert bundle is not None
-        entries = editor_entries(bundle, outcome.requirement_id)
+        kept = material.evidence.catalogue_kept(outcome.requirement_id)
+        entries = editor_entries(bundle, outcome.requirement_id, kept=kept)
         if selected_reference_ids is not None:
             entries = tuple(
                 (entry, projection)
@@ -468,7 +555,7 @@ def allocate_references(
         if not entries:
             raise AutoReferenceIntegrityError("a reference edit lost its editor entries")
         entries_by_keyword[outcome.keyword_id] = entries
-        target = positive_verifier_entry(bundle, outcome.requirement_id)
+        target = positive_verifier_entry(bundle, outcome.requirement_id, kept=kept)
         if target is not None:
             entry, projection = target
             identity_targets.append(
@@ -519,9 +606,7 @@ def allocate_references(
         if whole_set_drop is not None:
             return whole_set_drop
         rights_expiry = entry.rights.expires_at
-        # Fail-closed guard: a validated A2 bundle never outlives an entry's rights
-        # (knowledge_auto_bundles bundle validator), so the whole-set check
-        # above already covers this; it stays in case that invariant ever changes.
+        # Check the member's own rights at the editor's send horizon.
         if rights_expiry is not None and rights_expiry <= horizon:
             return "dropped_rights_expiring"
         binding = entry.binding
@@ -702,6 +787,81 @@ def _sent_licence(sent: Mapping[str, _Sent]) -> tuple[LicenceEntry, ...]:
         for asset_id, item in sent.items()
     )
     return tuple(LicenceEntry.model_validate(item) for item in entries if item is not None)
+
+
+def edit_reference_payload(
+    record: AutoReferenceRecord | None,
+    dispatched: Collection[str],
+    dispatched_users: Collection[str] = (),
+    dispatches: int = 0,
+) -> dict[str, object]:
+    """Reconcile the edit roster with calls that crossed the editor dispatch boundary."""
+
+    counts = {
+        "user_sent": len(dispatched_users),
+        "wire_sent": len(dispatched) + len(dispatched_users),
+        "dispatches": dispatches,
+    }
+    if record is None:
+        return {
+            **counts,
+            "found": 0,
+            "dropped": {},
+            "abstained": {},
+            "reserve_used": 0,
+            "sent": len(dispatched),
+            "genuine_no_match": 0,
+        }
+    evidence = record.evidence
+    allocations = record.overlay.allocations
+    sent_ids = set(dispatched)
+    sent = {
+        (item.requirement_id, item.record_id): item
+        for item in allocations
+        if item.outcome == "sent" and editor_reference_image_id(item.reference_asset_id) in sent_ids
+    }
+    catalogue = evidence.catalogue_references
+    drops: Counter[str] = Counter(row.disposition for row in catalogue or () if not row.verified)
+    for item in allocations:
+        if item.outcome != "sent":
+            drops[item.outcome] += 1
+        elif (item.requirement_id, item.record_id) not in sent:
+            drops["editor_not_dispatched"] += 1
+    allocated = {(item.requirement_id, item.record_id) for item in allocations}
+    if catalogue is not None:
+        drops["not_assigned_to_edit"] += sum(
+            row.verified and (row.requirement_id, row.record_id) not in allocated
+            for row in catalogue
+        )
+        if evidence.frozen_candidate_count is not None:
+            drops["not_editor_input"] += evidence.frozen_candidate_count - len(catalogue)
+    selection = evidence.catalogue_selection or {}
+    abstained = Counter(
+        reason
+        for reason in selection.values()
+        if reason not in {"picked", "frozen_catalogue_bound"}
+    )
+    abstained.update(item.reason for item in evidence.excluded)
+    if evidence.retrieval_failure:
+        abstained[evidence.retrieval_failure] += 1
+    no_match = {key for key, reason in selection.items() if reason == "pool_empty"}
+    no_match.update(evidence.empty_pool_requirement_ids)
+    return {
+        **counts,
+        "found": (
+            len(allocations)
+            if evidence.frozen_candidate_count is None
+            else evidence.frozen_candidate_count
+        ),
+        "dropped": {reason: count for reason, count in sorted(drops.items()) if count},
+        "abstained": dict(sorted(abstained.items())),
+        "reserve_used": sum(
+            row.disposition == "verified_reserve" and (row.requirement_id, row.record_id) in sent
+            for row in catalogue or ()
+        ),
+        "sent": len(dispatched),
+        "genuine_no_match": len(no_match),
+    }
 
 
 def finalize_result(

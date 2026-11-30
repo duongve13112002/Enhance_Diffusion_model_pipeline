@@ -849,6 +849,7 @@ def _implementation_sha256() -> str:
         "edit_compiler.py",
         "editor_contracts.py",
         "gemini_editor.py",
+        "reference_dispatch.py",
         "gemini_smoke.py",
         "sqlite_driver.py",
         "config.py",

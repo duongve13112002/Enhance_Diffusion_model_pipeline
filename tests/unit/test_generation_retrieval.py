@@ -189,6 +189,7 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "pre_check": "off",
         "max_keyword_characters": 128,
         "entity_span_rows": True,
+        "catalogue_required": False,
         "knowledge": KNOWLEDGE,
         # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
         "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},
@@ -827,7 +828,8 @@ class Service:
                 ledger_sha256=parsed.ledger_sha256,
                 principal_id=self.signer,
                 min_cosine=self.min_cosine,
-                per_keyword=3,
+                per_keyword=parsed.per_keyword_max_references if parsed.reserve_per_keyword else 3,
+                reserve_per_keyword=parsed.reserve_per_keyword,
                 facets={item.requirement_id: item.facets for item in normalized},
                 destination=parsed.destination,
                 request_digest=auto_bundle_request_sha256(self.signer, parsed, normalized),

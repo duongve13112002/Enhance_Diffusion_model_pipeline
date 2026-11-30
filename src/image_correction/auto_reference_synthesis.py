@@ -660,8 +660,8 @@ def _refuse_changed(intents: Sequence[_Intent], rewritten: set[str], detail: str
 def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
     """Satisfied non-NEGATIVE requirement texts, as ``preservation_goals`` derives them.
 
-    The same rule as plan assembly: a requirement pending re-check after the edit and the
-    entity a violated negative takes away are left out (decision 562).
+    The same rule as plan assembly: omit pending rows, edit-bound negative targets and the
+    source entities explicitly bound to admitted replacements.
     """
 
     rows = payload["requirements"]
@@ -689,7 +689,11 @@ def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
         ),
         {key for edit in payload["edits"] for key in edit["requirement_ids"]},
         edit_job=payload.get("edit_job") == "edit-v1",
-    )
+    ) | {
+        source
+        for edit in payload["edits"]
+        if (source := edit.get("replacement_source_id")) is not None
+    }
     texts = [
         item["text"]
         for item in rows

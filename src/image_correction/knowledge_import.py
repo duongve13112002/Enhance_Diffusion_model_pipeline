@@ -91,6 +91,7 @@ class ValidatedAsset:
     sha256: str
     content_type: str
     data: bytes
+    raster: ValidatedRaster | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,9 +270,17 @@ class KnowledgeImportValidator:
                         raise KnowledgeImportError(
                             "assets exceed the configured aggregate byte bound"
                         )
-                    content_type = _detect_content_type(
-                        data,
-                        max_image_pixels=self._limits.max_image_pixels,
+                    raster = (
+                        validate_raster_image(data, max_image_pixels=self._limits.max_image_pixels)
+                        if _raster_format(data) is not None
+                        else None
+                    )
+                    content_type = (
+                        raster.media_type
+                        if raster is not None
+                        else _detect_content_type(
+                            data, max_image_pixels=self._limits.max_image_pixels
+                        )
                     )
                     if content_type not in self._limits.allowed_media_types:
                         raise KnowledgeImportError("asset media type is not allowed")
@@ -285,6 +294,7 @@ class KnowledgeImportValidator:
                         sha256=digest,
                         content_type=content_type,
                         data=data,
+                        raster=raster,
                     )
         except (OSError, zipfile.BadZipFile, RuntimeError) as error:
             if isinstance(error, KnowledgeImportError):
@@ -324,15 +334,8 @@ def _zip_member_is_symlink(info: zipfile.ZipInfo) -> bool:
 
 
 def _detect_content_type(data: bytes, *, max_image_pixels: int) -> str:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        _validate_image(data, expected_format="PNG", max_image_pixels=max_image_pixels)
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        _validate_image(data, expected_format="JPEG", max_image_pixels=max_image_pixels)
-        return "image/jpeg"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        _validate_image(data, expected_format="WEBP", max_image_pixels=max_image_pixels)
-        return "image/webp"
+    if _raster_format(data) is not None:
+        return validate_raster_image(data, max_image_pixels=max_image_pixels).media_type
     if data.startswith(b"%PDF-"):
         return "application/pdf"
     if b"\x00" in data:

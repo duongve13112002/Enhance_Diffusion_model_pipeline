@@ -73,6 +73,7 @@ from image_correction.knowledge_import import (
     KnowledgeImportLimits,
     KnowledgeImportValidator,
     ValidatedKnowledgeImport,
+    ValidatedRaster,
     validate_raster_image,
 )
 from image_correction.knowledge_store import (
@@ -575,6 +576,7 @@ class AssetSource:
     content_type: str
     size: int
     read: Callable[[], bytes]
+    raster: ValidatedRaster | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -754,6 +756,7 @@ class ImageInfo:
     sha256: str
     content_type: str
     size: int
+    raster: ValidatedRaster | None = None
 
 
 def _inspect_images(
@@ -829,6 +832,7 @@ def inspect_image_bytes(
             sha256=hashlib.sha256(data).hexdigest(),
             content_type=raster.media_type,
             size=len(data),
+            raster=raster,
         ),
         None,
     )
@@ -1062,6 +1066,7 @@ def _build_folder_records(
             content_type=info.content_type,
             size=info.size,
             read=file_reader(info),
+            raster=info.raster,
         )
     if issues:
         return [], {}, issues
@@ -1275,6 +1280,7 @@ def plan_reimport(
             content_type=asset.content_type,
             size=len(asset.data),
             read=_bytes_reader(asset.data),
+            raster=asset.raster,
         )
         for path, asset in batch.assets.items()
     }

@@ -227,8 +227,8 @@ class ProtectedWatcher:
                 record = rg.strict_json(
                     rg.read_bounded(self.receipts / name, rg.MAX_STATE_BYTES), rg.MAX_STATE_BYTES
                 )
-                if not isinstance(record, dict):
-                    raise ValueError("receipt is not an object")
+                if not isinstance(record, dict) or rg.receipt_problem(record, match[1]):
+                    raise ValueError("invalid current receipt")
                 if match[1] == rg.POST:
                     if record.get("check") != "ok":
                         return "post-call check failed"
@@ -239,7 +239,7 @@ class ProtectedWatcher:
                     else parse_reason(record.get("reason"))
                 )
             except (OSError, ValueError):
-                klass, code = "protected", "unreadable_receipt"
+                return "protected denial unreadable_receipt"
             if klass == "allow":
                 continue
             self.denied += 1

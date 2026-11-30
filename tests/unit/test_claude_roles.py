@@ -239,6 +239,7 @@ def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: P
         OBSERVATION_AUDIT_OBSERVE_REVISION,
         OBSERVATION_AUDIT_REVISION,
     )
+    from tests.support.model_ledger_fixtures import audit_proposal_row
     from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
     from tests.unit.test_observation_audit import observations
 
@@ -249,20 +250,18 @@ def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: P
         "no - shown but different",
     )
     edit = {
-        "r3": {
-            "requirement": "twilight",
-            "instruction": "Change the lighting to twilight.",
-            "scope": "whole_image",
-            "target": "scene",
-            "operation": "none",
-        }
+        "r3": audit_proposal_row(
+            requirement="twilight",
+            instruction="Change the lighting to twilight.",
+            action="whole_image",
+            target="scene",
+        )
     }
     audit = claude_audit(tmp_path, [json.dumps(wrong), json.dumps(edit)])
     receipt = audit.service.audit(cloud_invocation(tmp_path)).audit_receipt
     assert receipt is not None
     verdict, proposal = (call.prompt_revision for call in receipt.calls)
-    # The verdict stage is V02 (the fragment-row sentence); the edit stage keeps V01. A revert of
-    # either label changes the request identity and must fail here.
+    # The two stage labels both bind their own request identities.
     assert OBSERVATION_AUDIT_OBSERVE_REVISION in verdict
     assert OBSERVATION_AUDIT_REVISION not in verdict
     assert OBSERVATION_AUDIT_REVISION in proposal

@@ -2160,6 +2160,11 @@ def launch_agy_process(
     tree: Any = None
     rc, natural_exit = -1, False
     worker["_owned_process_exit"] = True  # No process has been spawned yet.
+    observe_stderr = worker.get("_observe_stderr")
+
+    def sample_stderr() -> None:
+        if observe_stderr is not None and stderr_file is not None:
+            observe_stderr(stderr_file)
 
     def on_spawn(proc: Any, owner: Path) -> float | None:
         created = own_start(proc.pid)
@@ -2217,6 +2222,7 @@ def launch_agy_process(
                 log.open("w", encoding="utf8") as out,
                 stderr_file.open("w", encoding="utf8") as errors,
             ):
+                sample_stderr()
                 tree.start(
                     cmd,
                     {"cwd": worker["cwd"], "env": env, "stdout": out, "stderr": errors},
@@ -2240,6 +2246,7 @@ def launch_agy_process(
                         terminal_cause(worker, "natural")
                         break
                     except subprocess.TimeoutExpired:
+                        sample_stderr()
                         reason = watch() if watch is not None else None
                         if reason:
                             worker["_early_stop"] = reason
@@ -2250,12 +2257,16 @@ def launch_agy_process(
             rc = -9
         finally:
             if tree is not None:
-                leaked = tree.finish(
-                    runtime["shutdown_timeout_seconds"],
-                    runtime["tree_poll_milliseconds"],
-                    natural_exit,
-                    runtime["owned_exit_settle_milliseconds"],
-                )
+                try:
+                    sample_stderr()
+                finally:
+                    leaked = tree.finish(
+                        runtime["shutdown_timeout_seconds"],
+                        runtime["tree_poll_milliseconds"],
+                        natural_exit,
+                        runtime["owned_exit_settle_milliseconds"],
+                    )
+                    sample_stderr()
                 if leaked:
                     raise ValueError("owned descendants outlived the worker; turn is incomplete")
     except BaseException as exc:

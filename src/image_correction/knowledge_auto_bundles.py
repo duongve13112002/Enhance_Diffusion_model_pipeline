@@ -194,6 +194,7 @@ DropReason = Literal[
     "dropped_gate_failed",
     "dropped_gate_unknown",
     "dropped_blob_too_large",
+    "dropped_blob_metadata_unavailable",
 ]
 # A blob over a configured size bound drops only its candidate (decision D7); the
 # verdict names the bound, and the drop records it as its reason code.
@@ -262,7 +263,8 @@ class AutoBundleRequest(_AutoModel):
 
     It states two consumer limits, both required strict positive integers (no default, no
     coercion): the byte budget the client enforces on the response body and the number of
-    references per keyword it will use. Both are covered by ``request_sha256``.
+    references per keyword it will use. The optional reserve count is included in that
+    total. All three values are covered by ``request_sha256``.
     """
 
     request_version: AutoBundleRequestVersion
@@ -271,10 +273,13 @@ class AutoBundleRequest(_AutoModel):
     destination: AutoDestination
     max_bundle_bytes: StrictInt = Field(ge=1)
     per_keyword_max_references: StrictInt = Field(ge=1)
+    reserve_per_keyword: StrictInt = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     keywords: tuple[AutoBundleKeyword, ...] = Field(min_length=1, max_length=_MAX_REQUEST_KEYWORDS)
 
     @model_validator(mode="after")
     def validate_version(self) -> AutoBundleRequest:
+        if self.reserve_per_keyword >= self.per_keyword_max_references:
+            raise ValueError("a reserve must leave primary reference capacity")
         if self.request_version != AUTO_BUNDLE_REQUEST_VERSION_CONCEPT and any(
             keyword.concept_id is not None for keyword in self.keywords
         ):
@@ -307,12 +312,15 @@ class AutoSelectionPolicy:
     allowed_media_types: frozenset[str]
     # The profile's ``knowledge.index.rights_class_uses`` (validated there).
     rights_class_uses: RightsClassUses
+    reserve_per_keyword: int = 0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.min_dense_cosine) or not -1.0 <= self.min_dense_cosine <= 1.0:
             raise ValueError("min_dense_cosine must be a finite raw cosine")
         if self.per_keyword_max_references < 1 or self.candidate_window < 1:
             raise ValueError("selection limits must be positive")
+        if not 0 <= self.reserve_per_keyword < self.per_keyword_max_references:
+            raise ValueError("a reserve must leave primary reference capacity")
         if self.min_rights_validity_seconds < 0:
             raise ValueError("rights validity horizon cannot be negative")
         if not self.allowed_media_types or not self.allowed_media_types.issubset(
@@ -327,6 +335,7 @@ class AutoThresholdSet(_AutoModel):
     version: Literal["auto-threshold-set-v4"]
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     per_keyword_max_references: StrictInt = Field(ge=1)
+    reserve_per_keyword: StrictInt = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     candidate_window: StrictInt = Field(ge=1)
     min_rights_validity_seconds: StrictInt = Field(ge=0)
     max_blob_bytes: StrictInt = Field(ge=1)
@@ -492,6 +501,8 @@ class AutoBundleEntry(_AutoModel):
     rights: AutoBundleRights
     transfer: AutoBundleTransfer
     blob: AutoBundleBlob
+    # Reserve-enabled freezes record the slot before any raster inspection can drop a primary.
+    reserve: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     # Decision 357: the asset's curator-confirmed variant tag. Absent (and outside the digest)
     # when the asset has none, so a bundle of untagged assets keeps its digest.
     variant_tag: str | None = Field(
@@ -798,6 +809,11 @@ def auto_bundle_request_sha256(
                 "destination": request.destination,
                 "max_bundle_bytes": request.max_bundle_bytes,
                 "per_keyword_max_references": request.per_keyword_max_references,
+                **(
+                    {"reserve_per_keyword": request.reserve_per_keyword}
+                    if request.reserve_per_keyword
+                    else {}
+                ),
                 "keywords": items,
             }
         )
@@ -815,7 +831,7 @@ def canonical_bundle_response_bytes(bundle: AutoReferenceBundle) -> bytes:
     return canonical_json_bytes(bundle.model_dump(mode="python"))
 
 
-BlobVerdict = AutoBundleBlob | BlobSizeVerdict
+BlobVerdict = AutoBundleBlob | BlobSizeVerdict | Literal["blob_metadata_unavailable"]
 BlobVerifier = Callable[[RetrievalRecord, ReferenceAsset], BlobVerdict]
 _BLOB_SIZE_VERDICTS: frozenset[str] = frozenset(get_args(BlobSizeVerdict))
 
@@ -871,6 +887,7 @@ def resolve_keyword(
     evaluated_at: datetime,
     blob_verdict: BlobVerifier,
     allowed_assets: frozenset[str] | None = None,
+    reserve_verdict: BlobVerifier | None = None,
 ) -> AutoKeywordResolution:
     """Select at most k gated, above-threshold candidates for one keyword.
 
@@ -882,7 +899,7 @@ def resolve_keyword(
     ``no_match_above_threshold`` with each drop recorded, never a cosine fallback. The top entry
     is the first gate-accepted candidate whose blob is within the configured size bounds. The
     next k-1 gate-accepted candidates are its extras: if any has another identity, every
-    extra is clamped (recorded, never fetched); otherwise each extra's blob is fetched,
+    extra is clamped (recorded, never fetched); otherwise primary bytes are checked,
     and an extra over a size bound is dropped and not replaced (decision D7). Every
     evaluated candidate ends kept, dropped or clamped, and is recorded as such.
     """
@@ -919,9 +936,13 @@ def resolve_keyword(
     drops: list[tuple[int, AutoBundleDrop]] = []
     top: tuple[_Accepted, AutoBundleBlob] | None = None
     extras: list[_Accepted] = []
+    primary_count = policy.per_keyword_max_references - policy.reserve_per_keyword
+    primary_slots = 0
     evaluated = 0
     for pool_rank, item in enumerate(window, start=1):
-        if top is not None and len(extras) >= policy.per_keyword_max_references - 1:
+        if top is not None and primary_slots + len(extras) >= policy.per_keyword_max_references:
+            break
+        if top is None and policy.reserve_per_keyword and primary_slots >= primary_count:
             break
         evaluated += 1
         accepted = _gate_candidate(
@@ -938,25 +959,39 @@ def resolve_keyword(
         if accepted is None:
             continue
         if top is None:
+            if policy.reserve_per_keyword:
+                primary_slots += 1
             blob = _fetch_blob(accepted, blob_verdict, drops)
             if blob is not None:
                 top = (accepted, blob)
+                if not policy.reserve_per_keyword:
+                    primary_slots = 1
             continue
         extras.append(accepted)
 
-    kept: list[tuple[_Accepted, AutoBundleBlob]] = []
+    kept: list[tuple[_Accepted, AutoBundleBlob, bool]] = []
     clamped: tuple[str, ...] = ()
     if top is not None:
-        kept.append(top)
+        kept.append((*top, False))
         if any(extra.identity_key != top[0].identity_key for extra in extras):
             clamped = tuple(extra.record.record_id for extra in extras)
         else:
-            for extra in extras:
-                blob = _fetch_blob(extra, blob_verdict, drops)
+            for slot, extra in enumerate(extras, start=primary_slots):
+                is_reserve = slot >= primary_count
+                if not is_reserve:
+                    verifier = blob_verdict
+                elif reserve_verdict is not None:
+                    verifier = reserve_verdict
+                else:
+                    raise AutoBundleError(
+                        500, "auto_bundle_blob_verdict_invalid", "Missing reserve metadata reader."
+                    )
+                blob = _fetch_blob(extra, verifier, drops)
                 if blob is not None:
-                    kept.append((extra, blob))
+                    kept.append((extra, blob, is_reserve))
     entries = tuple(
-        _entry(accepted, blob, rank) for rank, (accepted, blob) in enumerate(kept, start=1)
+        _entry(accepted, blob, rank, reserve=is_reserve if policy.reserve_per_keyword else None)
+        for rank, (accepted, blob, is_reserve) in enumerate(kept, start=1)
     )
     return AutoKeywordResolution(
         requirement_id=keyword.requirement_id,
@@ -1056,6 +1091,14 @@ def _fetch_blob(
     record, asset = accepted.record, accepted.asset
     verdict = blob_verdict(record, asset)
     if not isinstance(verdict, AutoBundleBlob):
+        if verdict == "blob_metadata_unavailable":
+            drops.append(
+                (
+                    accepted.pool_rank,
+                    _drop(accepted.scored, "dropped_blob_metadata_unavailable", (verdict,)),
+                )
+            )
+            return None
         if verdict not in _BLOB_SIZE_VERDICTS:
             raise AutoBundleError(
                 500, "auto_bundle_blob_verdict_invalid", "A blob verdict is not recognized."
@@ -1491,7 +1534,9 @@ def _drop(
     )
 
 
-def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEntry:
+def _entry(
+    accepted: _Accepted, blob: AutoBundleBlob, rank: int, *, reserve: bool | None
+) -> AutoBundleEntry:
     policy = accepted.record.rights_policy
     authorization = snapshot_authorization(accepted.record)
     return AutoBundleEntry(
@@ -1535,6 +1580,7 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
             proof=accepted.record.candidate.store_transfer_proof,
         ),
         blob=blob,
+        reserve=reserve,
         variant_tag=accepted.asset.variant_tag,
         concept_kind=accepted.asset.concept_kind,
     )
@@ -1550,6 +1596,19 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
         raise ValueError("a concept keyword records its concept and its pool digest together")
     if len(keyword.entries) > threshold.per_keyword_max_references:
         raise ValueError("keyword keeps more references than its configured k")
+    slots = tuple(entry.reserve for entry in keyword.entries)
+    if any(slot is not None for slot in slots):
+        primary = slots.count(False)
+        reserve = slots.count(True)
+        if (
+            not threshold.reserve_per_keyword
+            or not 1
+            <= primary
+            <= threshold.per_keyword_max_references - threshold.reserve_per_keyword
+            or reserve > threshold.reserve_per_keyword
+            or slots != (False,) * primary + (True,) * reserve
+        ):
+            raise ValueError("keyword entries disagree with the frozen primary and reserve bounds")
     if tuple(entry.rank for entry in keyword.entries) != tuple(range(1, len(keyword.entries) + 1)):
         raise ValueError("keyword entry ranks are not consecutive")
     if len(keyword.entries) > 1 and len({entry.identity_key for entry in keyword.entries}) != 1:

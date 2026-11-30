@@ -202,6 +202,9 @@ def generation_details(
         "sent": _mapping(record.get("reference_send")),
         "trim": None if row is None else row.get("reference_trim"),
     }
+    retrieval = _mapping(record.get("retrieval"))
+    if retrieval is not None and (stages := _mapping(retrieval.get("stages"))) is not None:
+        references["stages"] = stages
     return {
         "source": "job_record",
         "status": _bounded(

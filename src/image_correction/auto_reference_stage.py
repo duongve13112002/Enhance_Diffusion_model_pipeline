@@ -30,7 +30,9 @@ and retrieves nothing.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -58,6 +60,7 @@ from image_correction.auto_reference_artifacts import (
 )
 from image_correction.auto_reference_audit import (
     JudgeCallable,
+    JudgedItem,
     run_reference_audit,
 )
 from image_correction.auto_reference_client import (
@@ -73,6 +76,7 @@ from image_correction.auto_reference_evidence import (
     FROZEN_BUNDLE_EXPIRED,
     FROZEN_BUNDLE_KEYWORD_MISMATCH,
     AuditVerdict,
+    AutoCatalogueReference,
     AutoExcludedRequirement,
     AutoMixedSpanOutcome,
     AutoMixedSpanRepair,
@@ -121,7 +125,9 @@ from image_correction.auto_reference_synthesis import (
 from image_correction.auto_references import (
     aggregate_reference_audit,
     audit_items,
+    catalogue_editor_entries,
     editor_entries,
+    inline_reference,
 )
 from image_correction.config import CorrectionReferenceSettings, RequirementPlannerSettings
 from image_correction.contracts import (
@@ -131,12 +137,18 @@ from image_correction.contracts import (
 )
 from image_correction.correction_jobs import AUTO_REFERENCE_RECORDS_CURRENT
 from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.generation_concept_selection import (
+    ConceptSelectionStage,
+    PromptSources,
+)
+from image_correction.generation_references import GenerationKeyword, GenerationReferenceError
+from image_correction.generation_retrieval import check_catalogue_members, freeze_reference_request
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import (
-    AUTO_BUNDLE_REQUEST_VERSION,
-    AutoBundleFacet,
-    AutoBundleKeyword,
-    AutoBundleRequest,
+    SERVICE_PRINCIPAL_ID,
+    AutoBundleEntry,
+    AutoBundleError,
+    normalize_ingress_text,
 )
 from image_correction.language_fields import (
     AuthorityDecision,
@@ -246,6 +258,7 @@ class FrozenBundleInput:
     owner_principal: str
     job_id: str
     request_sha256: str
+    catalogue_bound: bool = False
 
 
 class AutoReferenceStage:
@@ -269,6 +282,7 @@ class AutoReferenceStage:
         placement_writer_provider_id: str | None = None,
         span_splitter: SyncSpanSplitter | None = None,
         reader_identity: Mapping[str, Any] | None = None,
+        concept_selector_factory: Callable[[], ConceptSelectionStage] | None = None,
     ) -> None:
         # C11 e3 (sweep row 13): the planner-stage split route of a disputed keyword; ``None``
         # where the composition has no local planner client (``split_route_unsupported``).
@@ -337,6 +351,9 @@ class AutoReferenceStage:
         # S8: an absent semantic guard deliberately leaves both values unset. The
         # keyword records placement_not_configured without spending a placement call.
         self._settings = settings
+        if (settings.catalogue is None) != (concept_selector_factory is None):
+            raise ValueError("correction catalogue mode requires its configured concept selector")
+        self._concept_selector_factory = concept_selector_factory
         self._synthesis = SynthesisSettings(
             trigger=settings.trigger,
             synthesize_mismatch_edits=settings.synthesize_mismatch_edits,
@@ -868,6 +885,7 @@ class AutoReferenceStage:
             )
         negation_replies = (*negation_replies, *repair.replies)
         repair_spent = repair.spent
+        catalogue_outcomes: dict[str, str] | None = None
         retrieved: RetrievedBundle | None = None
         failure: str | None = None
         failure_detail: AutoRetrievalFailureDetail | None = None
@@ -877,6 +895,7 @@ class AutoReferenceStage:
         sub_spans = any(item.ledger_requirement_id is not None for item in extraction.candidates)
         if (
             frozen is not None
+            and settings.catalogue is None
             and not sub_spans
             and settings.frozen_reuse_unproven_negation == "allow"
             and (
@@ -943,11 +962,25 @@ class AutoReferenceStage:
             if frozen is not None and sub_spans:
                 failure = FROZEN_BUNDLE_KEYWORD_MISMATCH
             elif frozen is not None:
-                retrieved, failure = self._use_frozen(frozen, ledger, requested)
+                if settings.catalogue is not None and not frozen.catalogue_bound:
+                    failure = "frozen_catalogue_authority_unavailable"
+                else:
+                    retrieved, failure = self._use_frozen(frozen, ledger, requested)
+                    if settings.catalogue is not None and retrieved is not None:
+                        frozen_ids = {item.requirement_id for item in retrieved.bundle.keywords}
+                        catalogue_outcomes = {
+                            item.requirement_id: (
+                                "frozen_catalogue_bound"
+                                if item.requirement_id in frozen_ids
+                                else "frozen_catalogue_unselected"
+                            )
+                            for item in requested
+                        }
             else:
-                retrieved, failure, failure_detail = self._retrieve(
-                    request, ledger, requested, cancelled
+                retrieved, failure, failure_detail, catalogue_outcomes, selection_calls = (
+                    self._retrieve(request, ledger, requested, cancelled, repair_spent)
                 )
+                repair_spent += selection_calls
         bundle = None if retrieved is None else retrieved.bundle
         statuses = (
             {} if bundle is None else {item.requirement_id: item.status for item in bundle.keywords}
@@ -979,6 +1012,8 @@ class AutoReferenceStage:
         audit_template: str | None = None
         replies: list[StoredReply] = []
         audit_extra_spent = 0
+        catalogue_references: tuple[AutoCatalogueReference, ...] | None = None
+        material_blobs: Mapping[str, bytes] = {} if retrieved is None else retrieved.blobs
         if retrieved is not None:
             # T2: every matched keyword is audited in both triggers; the audit is also
             # the consistency check of its reference against the stated attributes.
@@ -988,7 +1023,22 @@ class AutoReferenceStage:
                 if resolutions[candidate.keyword_id] == "matched"
                 and candidate.keyword_id not in concept_drops
             ]
-            if to_audit:
+            if settings.catalogue is not None:
+                (catalogue_references, material_blobs, audit_template, audit_extra_spent) = (
+                    self._audit_catalogue(
+                        retrieved,
+                        extraction.candidates,
+                        to_audit,
+                        source=source,
+                        request=request,
+                        spent=repair_spent,
+                        cancelled=cancelled,
+                        verdicts=verdicts,
+                        consistency=consistency,
+                        replies=replies,
+                    )
+                )
+            elif to_audit:
                 for candidate in to_audit:
                     verdicts[candidate.keyword_id] = "unsupported"
                     consistency[candidate.keyword_id] = "unknown"
@@ -1034,19 +1084,34 @@ class AutoReferenceStage:
             )
             for candidate in extraction.candidates
         )
-        placement = (
-            None
-            if self._placement_limits is None or self._placement_transport is None
-            else PlacementSupport(
+        placement = None
+        placement_extra_spent = 0
+        transport = self._placement_transport
+        if self._placement_limits is not None and transport is not None:
+
+            def debit_placement(**kwargs: Any) -> Any:
+                nonlocal placement_extra_spent
+                try:
+                    result = transport(**kwargs)
+                except QwenClientError as error:
+                    placement_extra_spent = max(
+                        error.extra_calls_attempted, len(error.raw_responses) - 1
+                    )
+                    raise
+                placement_extra_spent = max(int(result.repaired), len(result.raw_responses) - 1)
+                return result
+
+            placement = PlacementSupport(
                 limits=self._placement_limits,
-                transport=self._placement_transport,
+                transport=debit_placement,
                 source=source,
                 original_prompt=request.original_prompt,
                 owner_run_id=f"{request.request_id}.auto-reference-placement"[:256],
-                max_extra_calls=request.policy.extra_vlm_calls_left(audit_extra_spent),
+                max_extra_calls=request.policy.extra_vlm_calls_left(
+                    repair_spent + audit_extra_spent
+                ),
                 writer_provider_id=self._placement_writer_provider_id,
             )
-        )
         # Decision 555: a cloud placement transport names the job by this digest and is told the
         # request policy's cloud permission itself (it refuses without it, whatever ran before).
         digest_token = PLACEMENT_ORIGINAL_PROMPT_SHA256.set(
@@ -1066,7 +1131,15 @@ class AutoReferenceStage:
                 context=context,
                 policy=request.policy,
                 has_editor_entries=lambda requirement_id: (
-                    bundle is not None and bool(editor_entries(bundle, requirement_id))
+                    bundle is not None
+                    and (
+                        bool(editor_entries(bundle, requirement_id))
+                        if catalogue_references is None
+                        else any(
+                            row.requirement_id == requirement_id and row.verified
+                            for row in catalogue_references
+                        )
+                    )
                 ),
                 placement=placement,
                 cancelled=cancelled,
@@ -1075,10 +1148,7 @@ class AutoReferenceStage:
                 model_contributors=contributors or (),
                 reference_roster=(
                     source.manifest.sha256,
-                    *(
-                        hashlib.sha256(value).hexdigest()
-                        for value in (() if retrieved is None else retrieved.blobs.values())
-                    ),
+                    *(hashlib.sha256(value).hexdigest() for value in material_blobs.values()),
                 ),
             )
         finally:
@@ -1089,7 +1159,7 @@ class AutoReferenceStage:
             for item in decided.placement_replies
         )
         extra_left = request.policy.extra_vlm_calls_left(
-            repair_spent + audit_extra_spent + max(0, len(placement_replies) - 1)
+            repair_spent + audit_extra_spent + placement_extra_spent
         )
         evidence = AutoReferenceEvidence(
             schema_version=evidence_version(repair.evidence),
@@ -1125,6 +1195,18 @@ class AutoReferenceStage:
             frozen_unproven_requirement_ids=extraction.frozen_unproven_ids,
             merged_concepts=None if merged is None else merged.evidence,
             mixed_span_repair=repair.evidence,
+            catalogue_selection=catalogue_outcomes,
+            catalogue_references=catalogue_references,
+            frozen_candidate_count=(
+                None if bundle is None else sum(len(row.entries) for row in bundle.keywords)
+            ),
+            empty_pool_requirement_ids=(
+                ()
+                if bundle is None
+                else tuple(
+                    row.requirement_id for row in bundle.keywords if row.above_threshold_count == 0
+                )
+            ),
         )
         stored = (
             *negation_replies,
@@ -1201,7 +1283,7 @@ class AutoReferenceStage:
             language_decisions=language_decisions,
             bundle_bytes=retrieved.bundle_bytes,
             blobs=MappingProxyType(
-                {blob_id: (media[blob_id], data) for blob_id, data in retrieved.blobs.items()}
+                {blob_id: (media[blob_id], data) for blob_id, data in material_blobs.items()}
             ),
             replies=stored,
             calls=repair.calls,
@@ -1209,6 +1291,169 @@ class AutoReferenceStage:
             placement_receipt=receipt,
             placement_prompt_sha256=prompt_digest,
         )
+
+    def _audit_catalogue(
+        self,
+        retrieved: RetrievedBundle,
+        candidates: Sequence[KeywordCandidate],
+        to_audit: Sequence[KeywordCandidate],
+        *,
+        source: LocalImageAttachment,
+        request: CorrectionRequest,
+        spent: int,
+        cancelled: Callable[[], bool],
+        verdicts: dict[str, AuditVerdict],
+        consistency: dict[str, ReferenceConsistency],
+        replies: list[StoredReply],
+    ) -> tuple[tuple[AutoCatalogueReference, ...], dict[str, bytes], str | None, int]:
+        catalogue = self._settings.catalogue
+        assert catalogue is not None
+        per_keyword = self._settings.per_keyword_max_references
+        per_call = self._settings.max_audit_reference_images
+        extra = request.policy.extra_vlm_calls_left(spent)
+        call_limit = None if extra is None else 1 + extra
+        eligible = {item.requirement_id for item in to_audit}
+        dispositions: dict[tuple[str, str], AutoCatalogueReference] = {}
+        primary: list[tuple[KeywordCandidate, AutoBundleEntry]] = []
+        reserve: dict[str, deque[AutoBundleEntry]] = {}
+        kept: dict[str, list[tuple[AutoBundleEntry, str, bytes]]] = {}
+        template: str | None = None
+        calls = 0
+        vacancies: dict[str, int] = {}
+        snippets: dict[str, KeywordCandidate] = {}
+
+        def mark(item: KeywordCandidate, entry: AutoBundleEntry, outcome: Any) -> None:
+            dispositions[(item.requirement_id, entry.record_id)] = AutoCatalogueReference(
+                requirement_id=item.requirement_id,
+                record_id=entry.record_id,
+                disposition=outcome,
+            )
+
+        for item in candidates:
+            snippets[item.requirement_id] = item
+            entries = catalogue_editor_entries(retrieved.bundle, item.requirement_id)
+            for entry, compatible in entries:
+                mark(item, entry, "not_audited" if compatible else "identity_conflict")
+            if item.requirement_id not in eligible:
+                continue
+            verdicts[item.keyword_id] = "unsupported"
+            consistency[item.keyword_id] = "unknown"
+            usable = [entry for entry, compatible in entries if compatible]
+            if any(entry.reserve is not None for entry, _ in entries):
+                primaries = [entry for entry in usable if not entry.reserve]
+                extras = [entry for entry in usable if entry.reserve]
+            else:
+                primaries = usable[:per_keyword]
+                extras = usable[per_keyword:]
+            primary.extend((item, entry) for entry in primaries[:per_keyword])
+            extras = extras[: catalogue.reserve_per_keyword]
+            reserve[item.requirement_id] = deque(extras)
+            for entry in extras:
+                mark(item, entry, "reserve_unused")
+
+        anchor = self._source_attachment(source) if primary else None
+
+        def audit(
+            rows: Sequence[tuple[KeywordCandidate, AutoBundleEntry]], *, refill: bool
+        ) -> None:
+            nonlocal calls, template
+            if anchor is None:
+                return
+            for start in range(0, len(rows), per_call):
+                if cancelled() or (call_limit is not None and calls >= call_limit):
+                    return
+                items: list[JudgedItem] = []
+                bound: list[tuple[KeywordCandidate, AutoBundleEntry, bytes]] = []
+                for item, entry in rows[start : start + per_call]:
+                    expiry = entry.rights.expires_at
+                    if refill and expiry is not None and expiry <= self._clock():
+                        mark(item, entry, "blob_unavailable")
+                        continue
+                    try:
+                        data = retrieved.blobs[entry.blob.blob_id]
+                    except (AutoReferenceClientError, KeyError):
+                        mark(item, entry, "blob_unavailable")
+                        continue
+                    item_id = f"{item.keyword_id}_reference_{entry.rank}"
+                    items.append(
+                        JudgedItem(
+                            keyword_id=item_id,
+                            description=item.query,
+                            reference=inline_reference(entry, data, keyword_id=item_id),
+                            stated_attributes=item.stated_attributes,
+                        )
+                    )
+                    bound.append((item, entry, data))
+                if not items:
+                    continue
+                run = run_reference_audit(
+                    self._judge,
+                    source=anchor,
+                    items=items,
+                    max_references_per_call=per_call,
+                    max_extra_calls=0,
+                    owner_run_id=f"{request.request_id}.auto-reference-audit"[:256],
+                    remaining_seconds=lambda: 0.0 if cancelled() else 1.0,
+                )
+                calls += run.attempted_calls
+                if run.replies:
+                    template = run.template_sha256
+                    replies.extend(
+                        StoredReply(
+                            stage="reference_audit", sha256=reply.sha256, content=reply.content
+                        )
+                        for reply in run.replies
+                    )
+                for judged, (item, entry, data) in zip(items, bound, strict=True):
+                    verdict = run.verdicts.get(judged.keyword_id)
+                    agreement = run.consistency.get(judged.keyword_id)
+                    if verdict in {"matches", "mismatch", "absent"} and agreement == "consistent":
+                        kept.setdefault(item.requirement_id, []).append((entry, verdict, data))
+                        mark(item, entry, "verified_reserve" if refill else "verified_primary")
+                        if refill:
+                            vacancies[item.requirement_id] -= 1
+                    elif agreement == "contradicts":
+                        mark(item, entry, "audit_conflict")
+                        if not refill:
+                            vacancies[item.requirement_id] = (
+                                vacancies.get(item.requirement_id, 0) + 1
+                            )
+                    else:
+                        mark(item, entry, "audit_unavailable")
+                        if refill:
+                            vacancies[item.requirement_id] -= 1
+
+        audit(primary, refill=False)
+        while not cancelled() and (call_limit is None or calls < call_limit):
+            alternates = [
+                (snippets[key], reserve[key].popleft())
+                for key, count in vacancies.items()
+                if count and reserve[key]
+            ]
+            if not alternates:
+                break
+            audit(alternates, refill=True)
+            if anchor is None:
+                break
+
+        blobs: dict[str, bytes] = {}
+        for key, selected in kept.items():
+            item = snippets[key]
+            readings = {verdict for _, verdict, _ in selected}
+            if "absent" in readings and len(readings) > 1:
+                for entry, _, _ in selected:
+                    mark(item, entry, "audit_unavailable")
+                continue
+            consistency[item.keyword_id] = "consistent"
+            verdicts[item.keyword_id] = (
+                "absent"
+                if readings == {"absent"}
+                else "mismatch"
+                if "mismatch" in readings
+                else "matches"
+            )
+            blobs.update((entry.blob.blob_id, data) for entry, _, data in selected)
+        return tuple(dispositions.values()), blobs, template, max(0, calls - 1)
 
     def _negation_record(
         self, ledger: RequirementLedger, run: NegationRun | None, *, rejected: bool = False
@@ -1249,45 +1494,145 @@ class AutoReferenceStage:
         ledger: RequirementLedger,
         requested: tuple[KeywordCandidate, ...],
         cancelled: Callable[[], bool],
-    ) -> tuple[RetrievedBundle | None, str | None, AutoRetrievalFailureDetail | None]:
+        spent: int,
+    ) -> tuple[
+        RetrievedBundle | None,
+        str | None,
+        AutoRetrievalFailureDetail | None,
+        dict[str, str] | None,
+        int,
+    ]:
         knowledge = self._settings.knowledge
         if knowledge is None:
-            return None, _CLIENT_SETUP_FAILED, None
-        bundle_request = AutoBundleRequest(
-            request_version=AUTO_BUNDLE_REQUEST_VERSION,
+            return None, _CLIENT_SETUP_FAILED, None, None, 0
+        catalogue = self._settings.catalogue
+        selector_factory = self._concept_selector_factory
+        outcomes, calls, picks = None, 0, {}
+        if catalogue is not None and selector_factory is not None:
+            try:
+                selector = selector_factory()
+            except Exception:
+                return None, "catalogue_selection_unavailable", None, None, 0
+            record = selector.new_record()
+            left = request.policy.extra_vlm_calls_left(spent)
+            if left is not None:
+                record.max_calls_per_job = (
+                    left
+                    if record.max_calls_per_job is None
+                    else min(left, record.max_calls_per_job)
+                )
+            spans = {item.id: (item.source.start, item.source.end) for item in ledger.requirements}
+            keywords = []
+            for item in requested:
+                start, end = spans[item.ledger_id]
+                keywords.append(
+                    GenerationKeyword(
+                        keyword_id=item.keyword_id,
+                        requirement_id=item.requirement_id,
+                        ledger_requirement_id=item.ledger_id,
+                        source="original",
+                        query=item.query,
+                        status="request",
+                        subject=item.subject,
+                        stated_attributes=item.stated_attributes,
+                        facets=item.facets,
+                        source_span=None if start is None or end is None else (start, end),
+                    )
+                )
+
+            async def select() -> None:
+                nonlocal picks
+
+                async def watch_cancel() -> None:
+                    while not cancelled():
+                        await asyncio.sleep(knowledge.cancel_poll_interval_seconds)
+
+                try:
+                    async with asyncio.TaskGroup() as group:
+                        pending_selection = group.create_task(
+                            selector.select(
+                                job_id=request.request_id,
+                                allow_cloud=request.policy.allow_cloud is True,
+                                original_prompt_sha256=ledger.original_prompt_sha256,
+                                keywords=keywords,
+                                record=record,
+                                sources=PromptSources(
+                                    {"original": request.original_prompt},
+                                    {"original": ledger.original_prompt_sha256},
+                                ),
+                            )
+                        )
+                        watch = group.create_task(watch_cancel())
+                        done, _ = await asyncio.wait(
+                            (pending_selection, watch),
+                            timeout=catalogue.selection.stage_seconds,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        watch.cancel()
+                        if pending_selection not in done or cancelled():
+                            pending_selection.cancel()
+                            if not cancelled():
+                                raise TimeoutError("catalogue selection deadline")
+                        else:
+                            picks = {
+                                pick.requirement_id: pick
+                                for pick in pending_selection.result().route_a_picks()
+                            }
+                finally:
+                    await selector.close()
+
+            try:
+                if not cancelled() and record.max_calls_per_job != 0:
+                    asyncio.run(select())
+            except (Exception, asyncio.CancelledError):
+                return (
+                    None,
+                    "catalogue_selection_unavailable",
+                    None,
+                    {item.requirement_id: "catalogue_selection_unavailable" for item in requested},
+                    record.calls_dispatched,
+                )
+            calls = record.calls_dispatched
+            reasons = {row.requirement_id: row.outcome for row in record.keywords}
+            outcomes = {
+                item.requirement_id: reasons.get(item.requirement_id, "catalogue_selection_skipped")
+                for item in requested
+            }
+            if not picks or cancelled():
+                return None, None, None, outcomes, calls
+        bundle_request = freeze_reference_request(
+            requested,
             job_id=request.request_id,
             ledger_sha256=ledger.sha256,
             destination=self._destination,
-            # Decision 740: the profile's client byte budget and per-keyword count ride the
-            # request, so the service measures against what this client enforces.
             max_bundle_bytes=knowledge.max_bundle_bytes,
-            per_keyword_max_references=self._settings.per_keyword_max_references,
-            keywords=tuple(
-                AutoBundleKeyword(
-                    requirement_id=item.requirement_id,
-                    requirement_kind="entity",
-                    polarity="positive",
-                    query=item.query,
-                    # T2: only the A2 facets trusted ATTRIBUTE dependents state; every
-                    # other facet name stays unconstrained (decision 157 Q1).
-                    facets=tuple(
-                        AutoBundleFacet(name=name, value=value) for name, value in item.facets
-                    ),
-                )
-                for item in requested
-            ),
+            per_keyword_max_references=self._settings.per_keyword_max_references
+            + (0 if catalogue is None else catalogue.reserve_per_keyword),
+            picks=picks,
+            catalogue_only=catalogue is not None,
+            reserve_per_keyword=0 if catalogue is None else catalogue.reserve_per_keyword,
         )
         try:
             client = self._client_factory()
         except Exception:
-            return None, _CLIENT_SETUP_FAILED, None
+            return None, _CLIENT_SETUP_FAILED, None, outcomes, calls
         try:
-            retrieved = client.retrieve(bundle_request, now=self._clock(), cancelled=cancelled)
-            return retrieved, None, None
+            if catalogue is not None:
+                if client.principal_id != SERVICE_PRINCIPAL_ID:
+                    return None, "client_principal_invalid", None, outcomes, calls
+                retrieved = client.retrieve(
+                    bundle_request, now=self._clock(), cancelled=cancelled, defer_blobs=True
+                )
+                check_catalogue_members(retrieved.bundle, picks)
+            else:
+                retrieved = client.retrieve(bundle_request, now=self._clock(), cancelled=cancelled)
+            return retrieved, None, None, outcomes, calls
+        except GenerationReferenceError:
+            return None, "bundle_concept_binding_mismatch", None, outcomes, calls
         except AutoReferenceClientError as error:
-            return None, error.code, _failure_detail(error)
+            return None, error.code, _failure_detail(error), outcomes, calls
         except Exception:
-            return None, _RETRIEVAL_FAILED, None
+            return None, _RETRIEVAL_FAILED, None, outcomes, calls
 
     def _use_frozen(
         self,
@@ -1308,14 +1653,23 @@ class AutoReferenceStage:
             or bundle.request_sha256 != frozen.request_sha256
         ):
             return None, FROZEN_BUNDLE_BINDING_MISMATCH
-        asked = {item.requirement_id: (item.query, tuple(item.facets)) for item in requested}
+        try:
+            asked = {
+                item.requirement_id: (
+                    normalize_ingress_text(item.query, field="keyword"),
+                    item.facets,
+                )
+                for item in requested
+            }
+        except AutoBundleError:
+            return None, FROZEN_BUNDLE_KEYWORD_MISMATCH
         for keyword in bundle.keywords:
             wanted = asked.get(keyword.requirement_id)
             have = (
                 keyword.query_text,
                 tuple((str(name), str(value)) for name, value in keyword.stated_facets),
             )
-            if wanted is not None and have != wanted:
+            if (self._settings.catalogue is not None or wanted is not None) and have != wanted:
                 return None, FROZEN_BUNDLE_KEYWORD_MISMATCH
         now = self._clock()
         if now.tzinfo is None or now.utcoffset() is None:

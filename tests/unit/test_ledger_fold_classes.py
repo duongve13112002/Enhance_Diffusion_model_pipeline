@@ -19,6 +19,7 @@ from image_correction.audit_plan import (
     RequirementKind,
     RequirementStatus,
 )
+from image_correction.auto_reference_synthesis import _preserve_list
 from image_correction.observation_audit import (
     EditProposal,
     ObservationVerdict,
@@ -38,7 +39,6 @@ from image_correction.requirement_reconciliation import (
 )
 from tests.unit import ledger_fold_shapes as shapes
 from tests.unit.test_ledger_fold import (
-    COUNT,
     PHO,
     UNCLEAR,
     WRONG,
@@ -250,14 +250,29 @@ def test_a_missing_status_is_unresolved_never_a_key_error() -> None:
 # --- D2/B6: assembly and reconciliation agree, and a pending item is never preserved. ----------
 
 
+COUNTED_ENTITY = ("entity", "dogs")
+KEPT_ENTITY = ("entity", "table")
+INDEPENDENT_EDIT = ("entity", "bench")
+
+
 def assembled(
     answers: dict[tuple[str, str], tuple[V, ObservationType]],
 ) -> tuple[Any, dict[str, Any]]:
-    ledger = edit10(fold=True)
+    prompt = "Two dogs with collars, a bench and a table."
+    rows = shapes.spans(
+        prompt,
+        ("dogs", "entity", "attribute", None),
+        ("Two", "count", "count", (0,)),
+        ("bench", "entity", "attribute", None),
+        ("table", "entity", "layout", None),
+    )
+    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
     states = [answers.get((i.kind.value, i.text), default_state(i)) for i in ledger.requirements]
     verdicts = tuple(ObservationVerdict(s, o, "Seen.") for s, o in states)
     proposals = {
-        n: EditProposal("existing_object", "noodle bowl", EditOperationKind.REPLACE, "Swap it.")
+        n: EditProposal(
+            "existing_object", ledger.requirements[n].text, EditOperationKind.ATTRIBUTE, "Edit it."
+        )
         for n, (s, _) in enumerate(states)
         if s is V.VIOLATED
     }
@@ -265,20 +280,33 @@ def assembled(
 
 
 @pytest.mark.parametrize(
-    "answers",
-    [{PHO: WRONG}, {PHO: WRONG, ("negative", "bát mì"): WRONG}, {PHO: UNCLEAR}, {}],
+    ("answers", "route", "count_pending"),
+    [
+        ({COUNTED_ENTITY: WRONG}, "edit", True),
+        ({INDEPENDENT_EDIT: WRONG}, "edit", False),
+        ({COUNTED_ENTITY: UNCLEAR}, "review", False),
+        ({}, "unchanged", False),
+    ],
 )
 def test_assembly_preserves_exactly_the_satisfied_rows_that_are_not_pending(
     answers: dict[tuple[str, str], tuple[V, ObservationType]],
+    route: str,
+    count_pending: bool,
 ) -> None:
     ledger, payload = assembled(answers)
+    assert payload["recommendation"] == route
     statuses = {row["id"]: V(row["status"]) for row in payload["requirements"]}
     edited = {i for edit in payload["edits"] for i in edit["requirement_ids"]}
     pending = pending_recheck_ids(ledger, statuses, edited)
-    count = ledger.requirements[index_of(ledger, *COUNT)]
-    for edit in payload["edits"]:
+    count = ledger.requirements[index_of(ledger, "count", "Two")]
+    assert (count.id in pending) == count_pending
+    if route == "edit":
+        (edit,) = payload["edits"]
+        assert _preserve_list(payload) == edit["preserve_content"]
+        assert KEPT_ENTITY[1] in edit["preserve_content"]
         assert (count.text in edit["preserve_content"]) == (count.id not in pending)
-    assert (count.id in pending) == (PHO in answers and answers[PHO] == WRONG and bool(edited))
+    else:
+        assert not payload["edits"]
 
 
 def test_violated_with_no_edit_is_review_on_both_sides() -> None:

@@ -15,19 +15,14 @@ from typing import Any
 import pytest
 
 from image_correction.audit_plan import (
-    EditOperationKind,
+    AuditPlan,
     ObservationType,
     RequirementKind,
     RequirementStatus,
 )
 from image_correction.change_kinds import ChangeKind
 from image_correction.correction_jobs_api import DurableCorrectionDispatcher
-from image_correction.observation_audit import (
-    EditProposal,
-    ObservationVerdict,
-    assemble_audit_plan,
-    preservation_goals,
-)
+from image_correction.observation_audit import ObservationVerdict, preservation_goals
 from image_correction.prompt_segments import segment_prompt
 from image_correction.requirement_ledger import (
     CarrierRow,
@@ -61,15 +56,17 @@ from image_correction.verification_contracts import (
     VerificationReport,
     VerificationValidationContext,
 )
-from tests.support.model_ledger_fixtures import declare_all_visual_carriers
+from tests.support.model_ledger_fixtures import PlanEditDouble, declare_all_visual_carriers
 from tests.support.planner_payload import current_planner_reply
 from tests.unit import ledger_fold_shapes as shapes
 from tests.unit.test_ledger_fold import (
     BOWL,
-    PHO,
+    NEW_BOWL,
     WRONG,
     edit10,
+    folded_payload,
     folded_plan,
+    index_of,
     texts,
 )
 from tests.unit.test_result_gate import technical_report
@@ -503,7 +500,7 @@ def _plan(
             )
             for item, status in rows
         ],
-        edits=[SimpleNamespace(requirement_ids=ids) for ids in edits],
+        edits=[PlanEditDouble(ids) for ids in edits],
     )
 
 
@@ -662,12 +659,13 @@ def test_the_auto_reference_preserve_list_exempts_only_an_edit_bound_negatives_e
     assert bound == ["sofa"]
 
 
-def folded_edit10_plan() -> tuple[RequirementLedger, Any]:
-    return folded_plan({PHO: WRONG, BOWL: WRONG})
+def folded_replacement_plan() -> tuple[RequirementLedger, AuditPlan]:
+    ledger = shapes.folded_replacement()
+    return ledger, folded_plan(ledger, shapes.REPLACEMENT_PROMPT, {NEW_BOWL: WRONG, BOWL: WRONG})
 
 
 def test_the_replaced_bowl_is_not_preserved_and_the_unchanged_rest_is() -> None:
-    ledger, plan = folded_edit10_plan()
+    ledger, plan = folded_replacement_plan()
     assert plan.edits
     for edit in plan.edits:
         assert "bát mì" not in edit.preserve_content
@@ -681,7 +679,7 @@ def test_the_replaced_bowl_is_not_preserved_and_the_unchanged_rest_is() -> None:
                 state = (V.VIOLATED, ObservationType.VISIBLE)
                 if bowl_gone:
                     state = (V.SATISFIED, ObservationType.NOT_OBSERVED)
-            elif key == PHO:
+            elif key == NEW_BOWL:
                 state = (V.VIOLATED, ObservationType.VISIBLE)
             else:
                 state = (V.SATISFIED, ObservationType.VISIBLE)
@@ -696,28 +694,29 @@ def test_the_replaced_bowl_is_not_preserved_and_the_unchanged_rest_is() -> None:
 def test_the_auto_reference_preserve_list_follows_the_shared_rule() -> None:
     from image_correction.auto_reference_synthesis import _preserve_list
 
-    ledger = edit10(fold=True)
-    states = [
-        (V.VIOLATED, ObservationType.VISIBLE)
-        if (i.kind.value, i.text) in (PHO, BOWL)
-        else (V.SATISFIED, ObservationType.VISIBLE)
-        for i in ledger.requirements
-    ]
-    proposals = {
-        index: EditProposal("existing_object", "noodle bowl", EditOperationKind.REPLACE, "Swap.")
-        for index, (status, _) in enumerate(states)
-        if status is V.VIOLATED
-    }
-    payload = assemble_audit_plan(
-        ledger=ledger,
-        verdicts=tuple(ObservationVerdict(s, o, "Seen.") for s, o in states),
-        proposals=proposals,
+    payload = folded_payload(shapes.folded_replacement(), {NEW_BOWL: WRONG, BOWL: WRONG})
+    (edit,) = payload["edits"]
+    assert _preserve_list(payload) == edit["preserve_content"] == ["bàn"]
+
+
+def test_auto_reference_preserves_only_the_kept_rows_of_an_explicit_replacement() -> None:
+    from image_correction.auto_reference_synthesis import _preserve_list
+
+    prompt = "Replace the dog with a cat, keep the table."
+    rows = shapes.spans(
+        prompt,
+        ("dog", "entity", "object_replace", None),
+        ("cat", "entity", "object_add", None),
+        ("with", "relation", "object_replace", (0, 1)),
+        ("table", "entity", "layout", None),
     )
-    assert payload["edits"]
-    for edit in payload["edits"]:
-        assert _preserve_list(payload) == edit["preserve_content"]
-    assert "bát mì" not in _preserve_list(payload)
-    assert "một" not in _preserve_list(payload)  # pending count: no fact to preserve
+    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    answers = {("entity", "cat"): WRONG, ("relation", "with"): WRONG}
+    payload = folded_payload(ledger, answers, target="dog")
+    plan = folded_plan(ledger, prompt, answers, target="dog")
+    (edit,) = plan.edits
+    assert edit.replacement_source_id == ledger.requirements[index_of(ledger, "entity", "dog")].id
+    assert _preserve_list(payload) == list(edit.preserve_content) == ["table"]
 
 
 def checks(frozen: tuple[FrozenRequirement, ...], answers: dict[str, str]) -> VerificationReport:
@@ -777,7 +776,7 @@ def post_edit_status(frozen: tuple[FrozenRequirement, ...], answers: dict[str, s
 
 
 def test_a_faithful_replacement_meets_the_intent_and_an_unchanged_bowl_does_not() -> None:
-    ledger, plan = folded_edit10_plan()
+    ledger, plan = folded_replacement_plan()
     frozen = frozen_requirements(plan, automatic_boxes=False)
     by_text = {(item.kind.value, item.text): item.id for item in ledger.requirements}
     bowl_entity, bowl_negative = by_text[("entity", "bát mì")], by_text[BOWL]
@@ -787,7 +786,7 @@ def test_a_faithful_replacement_meets_the_intent_and_an_unchanged_bowl_does_not(
     assert sum(not item.applicable for item in frozen) == 1
     faithful = {item.requirement_id: "satisfied" for item in frozen}
     assert post_edit_status(frozen, faithful) is FinalResultStatus.PASSED_AUTOMATED_CHECKS
-    unchanged = {**faithful, bowl_negative: "violated", by_text[PHO]: "violated"}
+    unchanged = {**faithful, bowl_negative: "violated", by_text[NEW_BOWL]: "violated"}
     assert post_edit_status(frozen, unchanged) is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
     bowl_only = {**faithful, bowl_negative: "violated"}
     assert post_edit_status(frozen, bowl_only) is FinalResultStatus.NOT_COMPLETED
@@ -801,7 +800,9 @@ def test_a_faithful_replacement_meets_the_intent_and_an_unchanged_bowl_does_not(
 
 
 def test_a_plan_with_a_satisfied_negative_still_exempts_only_its_target() -> None:
-    ledger, plan = folded_plan({PHO: WRONG})
+    ledger = shapes.folded_replacement()
+    plan = folded_plan(ledger, shapes.REPLACEMENT_PROMPT, {NEW_BOWL: WRONG})
+    assert plan.edits
     frozen = frozen_requirements(plan, automatic_boxes=False)
     assert {item.requirement_id for item in frozen if not item.applicable} == {
         next(item.id for item in ledger.requirements if item.text == "bát mì")

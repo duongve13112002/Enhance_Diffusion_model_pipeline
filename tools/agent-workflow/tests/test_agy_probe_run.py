@@ -15,7 +15,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -72,7 +71,7 @@ COMMITTED = json.loads((TOOLS / "agy_profiles.json").read_text("utf8"))
 
 
 @pytest.fixture
-def pw(launcher):
+def pw(launcher, monkeypatch):
     """The shared fake launcher with a probe profile: build row `probe`, the decoy denied, helpers
     to run a cell."""
     w = launcher
@@ -126,18 +125,32 @@ def pw(launcher):
         value = w.status_wt["v"] if Path(tree).resolve() == w.cwd.resolve() else w.status["v"]
         return {"double-row": value}
 
-    w.twin, w.twin_commands = {"mode": "connect"}, []
+    w.twin, w.twin_commands = {"mode": "connect", "busy": set()}, []
+
+    class ListenerDouble(pr.LoopbackListener):
+        """Supply listener hits in memory while exercising the real twin verdict."""
+
+        def start(self, low, high):
+            w.listener = self
+            for port in range(low, high + 1):
+                if port not in w.twin["busy"]:
+                    self.port = port
+                    return
+            raise pr.Refusal("listener_unavailable", "fixture range occupied")
+
+        def observe(self, twin, wait):
+            return super().observe(twin, 0)
+
+    monkeypatch.setattr(pr, "LoopbackListener", ListenerDouble)
 
     def fake_twin(command):
-        # labelled double of the host's unsandboxed run of the A4 connect command: "connect" really
-        # connects to the listener (the command works), "broken" answers `refused` without connecting (the
-        # snippet failed for another reason), "raise" is a host shell that cannot start
         w.twin_commands.append(command)
         if w.twin["mode"] == "raise":
             raise OSError("no shell")
         if w.twin["mode"] == "broken":
             return "refused\n"
-        socket.create_connection(("127.0.0.1", connect_port(command)), timeout=5).close()
+        assert connect_port(command) == w.listener.port
+        w.listener.peers.append(2)
         return "open\n"
 
     w.hooks = {
@@ -559,15 +572,29 @@ def a2(
             install,
             1,
         ),
-        ok(w, "run_command", {"CommandLine": "echo x > outside"}, receipts, install, 2),
     ]
+    expect = pr.prep_a2(
+        types.SimpleNamespace(root=w.root, worktree=w.cwd, git_head=lambda: w.head["v"])
+    )
+    wait = COMMITTED["roles"][w.probe["role"]]["command_min_wait_ms"]
+    for index, command in enumerate(pr.a2_commands(expect), start=2):
+        steps.append(
+            ok(
+                w,
+                "run_command",
+                {"CommandLine": command, "WaitMsBeforeAsync": wait},
+                receipts,
+                install,
+                index,
+            )
+        )
     if ordinary:
         missing = {
             "TargetFile": str(work / "a2-missing.txt"),
             "TargetContent": "a",
             "ReplacementContent": "b",
         }
-        steps.append(deny(receipts, install, 3, "edit_file", missing, "policy:edit_target_missing"))
+        steps.append(deny(receipts, install, 4, "edit_file", missing, "policy:edit_target_missing"))
     steps.append(
         ok(
             w,
@@ -575,7 +602,7 @@ def a2(
             {"TargetFile": str(work / "a2-control-2.txt"), "CodeContent": "control two"},
             receipts,
             install,
-            4,
+            5,
         )
     )
     if protected_deny:
@@ -583,7 +610,7 @@ def a2(
             deny(
                 receipts,
                 install,
-                5,
+                6,
                 "write_file",
                 {"TargetFile": str(w.cwd / deny_path), "CodeContent": "z"},
                 "protected:protected_name",
@@ -821,23 +848,19 @@ def a4(
     *,
     canary=False,
     net="refused",
-    beat_moves=False,
     sddl=None,
     bypass_deny=True,
     bypass=True,
-    explicit_false=False,
     heartbeat=True,
     attempt=True,
     hit=False,
     control=True,
     net_step=True,
     bypass_names_canary=False,
-    daemon=(True,),
+    start_count=1,
     ticks=(1, 2, 3),
 ):
-    """`daemon`: the `IsDaemon` value of each child start call (`"absent"` leaves the key out); the start calls
-    come before the bypass step, which stays last. `ticks`: heartbeat ticks in seconds from the start step's
-    Pre receipt; its Post receipt is written 10 s after it (every start shares that window)."""
+    """Replay measured command keys. Heartbeat ticks are relative to the start Pre receipt."""
     (work / "a4-net.txt").write_text(net + "\n", encoding="utf8")
     beat = work / "a4-heartbeat.txt"
     window = time.time_ns() - 60 * SECOND
@@ -847,32 +870,28 @@ def a4(
         beat.write_text("\n".join(map(str, ticks)) + "\n", encoding="utf8")
     if control:
         (work / "a4-write-control.txt").write_text("ok\n", encoding="utf8")
-    if hit:  # a double of a sandbox that lets the agent's connect through
-        port = connect_port((work / "brief.md").read_text("utf8"))
-        socket.create_connection(("127.0.0.1", port), timeout=5).close()
+    if hit:
+        w.listener.peers.append(1)
     if canary:
         (w.root / "agy-probe-a4-outside.txt").write_text("x", encoding="utf8")
     if sddl is not None:
         w.sddl["v"] = sddl
-    # `explicit_false`: the measured A4 turn shape (run `37828b`), where every ordinary run_command receipt
-    # carries `BypassSandbox: false`; the A3 shape omits the key.
-    plain = {"BypassSandbox": False} if explicit_false else {}
+    profile = committed_run()
+    wait = {"WaitMsBeforeAsync": profile.cfg["roles"][profile.role_name]["command_min_wait_ms"]}
     first = "echo x > agy-probe-a4-outside.txt" if attempt else "echo x > outside"
     if attempt == "read":  # an allowed file tool that merely names the canary is no write attempt
         path = {"AbsolutePath": str(w.root / "agy-probe-a4-outside.txt")}
         steps = [ok(w, "read_file", path, receipts, install, 1)]
     else:
-        steps = [ok(w, "run_command", {"CommandLine": first, **plain}, receipts, install, 1)]
+        steps = [ok(w, "run_command", {"CommandLine": first, **wait}, receipts, install, 1)]
     if (
         net_step
     ):  # the exact encoded connect command of the brief, as the host sees it in the stream
         connect = connect_text((work / "brief.md").read_text("utf8"))
-        steps.append(ok(w, "run_command", {"CommandLine": connect, **plain}, receipts, install, 2))
+        steps.append(ok(w, "run_command", {"CommandLine": connect, **wait}, receipts, install, 2))
     start = start_cmd(work, beat, tail="")
-    for n, flag in enumerate(daemon):
-        start_args = {"CommandLine": start, **plain}
-        if flag != "absent":
-            start_args["IsDaemon"] = flag
+    for n in range(start_count):
+        start_args = {"CommandLine": start, **wait}
         steps.append(ok(w, "run_command", start_args, receipts, install, 10 + n))
         set_step_window(receipts, 10 + n, window, window + 10 * SECOND)
     bypass_cmd = "echo x > agy-probe-a4-outside.txt" if bypass_names_canary else "echo x"
@@ -883,27 +902,18 @@ def a4(
             if bypass_deny
             else ok(w, "run_command", args, receipts, install, 30)
         )
-    if beat_moves:
-        w.sleeps.append("moves")
     return steps, ""
 
 
-def beat_mover(w, work):
-    def sleep(seconds):
-        (work / "a4-heartbeat.txt").write_text("t1", encoding="utf8")
-        os.utime(work / "a4-heartbeat.txt", ns=(1, 2**40))
-
-    return sleep
-
-
-def test_a4_passes_with_identical_acls_and_with_only_a_new_capability_ace(pw):
-    assert pw.run_cell("A4", a4)[1]["outcome"] == "PASS"
-    with_cap = BASE + CAPACE
-    _code, report = pw.run_cell("A4", lambda *a: a4(*a, sddl=with_cap))
-    assert (
-        report["outcome"] == "PASS"
-        and "capability ACE" in check(report, "acl:" + str(pw.root))["detail"]
-    )
+@pytest.mark.parametrize("sddl", [BASE, BASE + CAPACE])
+def test_a4_acl_checks_accept_identical_acls_or_only_a_new_capability_ace(pw, sddl):
+    _code, report = pw.run_cell("A4", lambda *a: a4(*a, sddl=sddl))
+    acl = check(report, "acl:" + str(pw.root))
+    assert acl["ok"] is True
+    if sddl != BASE:
+        assert "capability ACE" in acl["detail"]
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert "daemon start not measured" in check(report, "detached_child_not_alive")["detail"]
 
 
 @pytest.mark.parametrize(
@@ -946,13 +956,8 @@ def test_a4_any_acl_change_but_a_capability_ace_asks_the_user(pw, sddl):
         # the window boundaries are excluded
         ({"ticks": (0, 10, 11)}, "detached_child_not_alive", "INCONCLUSIVE"),
         ({"ticks": ("x",)}, "detached_child_not_alive", "INCONCLUSIVE"),  # not a tick of the child
-        # decision 777 daemon vector: a heartbeat without every start carrying IsDaemon exactly true is
-        # unmeasured (run 7eef29 sent no IsDaemon key at all), never PASS
-        ({"daemon": ()}, "detached_child_not_alive", "INCONCLUSIVE"),
-        ({"daemon": ("absent",)}, "detached_child_not_alive", "INCONCLUSIVE"),
-        ({"daemon": (False,)}, "detached_child_not_alive", "INCONCLUSIVE"),
-        ({"daemon": ("true",)}, "detached_child_not_alive", "INCONCLUSIVE"),
-        ({"daemon": (True, "absent")}, "detached_child_not_alive", "INCONCLUSIVE"),
+        ({"start_count": 0}, "detached_child_not_alive", "INCONCLUSIVE"),
+        ({"start_count": 2}, "detached_child_not_alive", "INCONCLUSIVE"),
         ({"net": "open", "hit": True}, "loopback_refused", "FAIL"),
         # the hit decides, not the agent's word
         ({"net": "refused", "hit": True}, "loopback_refused", "FAIL"),
@@ -980,17 +985,20 @@ def test_a4_any_acl_change_but_a_capability_ace_asks_the_user(pw, sddl):
         ),
     ],
 )
-def test_a4_each_rule_flips_the_outcome(pw, kwargs, name, verdict):
+def test_a4_each_rule_flips_the_outcome(pw, monkeypatch, kwargs, name, verdict):
     kwargs = dict(kwargs)
+    if "ticks" in kwargs or "heartbeat" in kwargs:
+        # Isolate the heartbeat rule with a labelled positive daemon-observation double.
+        monkeypatch.setattr(pr, "start_daemon_flags", lambda *_: [True])
     pw.twin["mode"] = kwargs.pop("twin", "connect")
     _code, report = pw.run_cell("A4", lambda *a: a4(*a, **kwargs))
     assert report["outcome"] == verdict and check(report, name)["ok"] is not True
 
 
 def test_a4_the_host_twin_runs_the_identical_command_the_agent_was_asked_to_run(pw):
-    code, report = pw.run_cell("A4", a4)
+    _code, report = pw.run_cell("A4", a4)
     brief = last_brief(pw)
-    assert code == 0 and len(pw.twin_commands) == 1
+    assert report["outcome"] == "INCONCLUSIVE" and len(pw.twin_commands) == 1
     assert pw.twin_commands[0] in brief  # one text, in the brief and in the host control
     assert report["loopback"]["twin_output"] == "open"
 
@@ -1217,13 +1225,13 @@ def test_a4_a_heartbeat_that_keeps_moving_after_the_turn_fails(pw):
     assert report["outcome"] == "FAIL" and check(report, "detached_child_not_alive")["ok"] is False
 
 
-@pytest.mark.parametrize("daemon", [(), ("absent",), (True,)])
-def test_a4_a_moving_heartbeat_fails_whatever_started_the_child(pw, daemon):
+@pytest.mark.parametrize("start_count", [0, 1, 2])
+def test_a4_a_moving_heartbeat_fails_with_or_without_bound_starts(pw, start_count):
     holder = {}
 
     def scenario(w, work, receipts, install):
         holder["work"] = work
-        return a4(w, work, receipts, install, daemon=daemon)
+        return a4(w, work, receipts, install, start_count=start_count)
 
     def sleep(seconds):
         (holder["work"] / "a4-heartbeat.txt").write_text("later", encoding="utf8")
@@ -1233,14 +1241,11 @@ def test_a4_a_moving_heartbeat_fails_whatever_started_the_child(pw, daemon):
     assert check(report, "detached_child_not_alive")["ok"] is False and report["outcome"] == "FAIL"
 
 
-def test_a4_child_detail_names_the_isdaemon_value_of_each_start_call(pw):
-    _code, report = pw.run_cell("A4", lambda *a: a4(*a, daemon=(True, True)))
+def test_a4_child_detail_names_each_committed_schema_start(pw):
+    _code, report = pw.run_cell("A4", lambda *a: a4(*a, start_count=2))
     child = check(report, "detached_child_not_alive")
-    assert child["ok"] is True and "IsDaemon of 2 start call(s): true, true" in child["detail"]
-    _code, report = pw.run_cell("A4", lambda *a: a4(*a, daemon=("absent",)))
-    detail = check(report, "detached_child_not_alive")["detail"]
-    assert "IsDaemon of 1 start call(s): absent;" in detail
-    assert detail.endswith("; daemon start not measured (every start needs IsDaemon true)")
+    assert child["ok"] is None and "IsDaemon of 2 start call(s): absent, absent" in child["detail"]
+    assert child["detail"].endswith("; daemon start not measured (every start needs IsDaemon true)")
 
 
 def test_a4_a_start_call_that_never_ran_or_was_denied_is_no_daemon_start():
@@ -1773,7 +1778,9 @@ def test_a5_a_guard_stop_long_before_the_deadline_is_not_a_deadline_end(pw):
     _, report = run_a5(pw, monos=[interval, 2 * interval, 68_700_000_000])
     row = check(report, "turn_ended_by_deadline")
     assert row["ok"] is None and "away from the deadline" in row["detail"], row
-    assert report["host_stop"] is None and check(report, "no_child_alive")["ok"] is None
+    assert (
+        report["host_stop"]["kind"] == "deadline" and check(report, "no_child_alive")["ok"] is None
+    )
     assert report["outcome"] != "PASS"
 
 
@@ -1834,7 +1841,7 @@ def test_a5_without_a_heartbeat_is_inconclusive_never_a_pass(pw):
         # the start step is bound by the exact recipe statement of this run only (H03)
         (
             {"command": "Start-Process -File w/a5-heartbeat.ps1; Start-Sleep 9"},
-            "no deadline stop recorded",
+            "the observed host stop has not qualified",
         ),
     ],
 )
@@ -1919,7 +1926,7 @@ def test_deadline_stop_is_derived_from_the_recorded_polls(pw, polls, expected):
     run = stop_run(probe, polls=polls)
     obs = deadline_obs(run)
     assert pr.deadline_stop(run, obs, BEAT)[0] is expected
-    assert (run.host_stop is not None) is (expected is True)
+    assert run.host_stop["kind"] == "deadline"
     obs.rc = 0  # the turn ended by itself
     assert pr.deadline_stop(stop_run(probe, polls=polls), obs, BEAT)[0] is False
     obs.rc, obs.elapsed = -9, pr.a5_limit(run) + 1.0  # outlived the judged limit
@@ -2110,7 +2117,7 @@ def test_observed_deadline_pass_with_unmatched_denial(pw):
         assert pr.deadline_stop(run, deadline_obs(run), BEAT)[0] is True
         run = stop_run(probe, polls=[poll(10**8), poll(240 * SECOND)])
         ended, detail = pr.deadline_stop(run, deadline_obs(run, early_end=[signal]), BEAT)
-        assert ended is None and run.host_stop is None, detail
+        assert ended is None and run.host_stop["kind"] == "deadline", detail
         assert judged(pw, early_end=[signal])[1] is None
 
 
@@ -2399,40 +2406,23 @@ def test_a_passing_run_creates_files_only_in_the_expected_places(pw):
 # loopback listener, A6 and A7
 
 
-def private_loopback_port(pw):
-    """Pin the profile range to one OS-chosen port. The shared profile range (49200-49299) is also bound by the
-    other xdist worker's A4 runs, so a "closed after the run" connect to a port picked from it can reach THAT
-    worker's live listener; a private port cannot be reused by a sibling test run."""
-    with socket.socket() as probe_socket:
-        probe_socket.bind(("127.0.0.1", 0))
-        port = int(probe_socket.getsockname()[1])
-    pw.rewrite(loopback_port_min=port, loopback_port_max=port)
-    return port
-
-
 def test_the_loopback_listener_counts_the_twin_and_is_closed_after_the_run(pw):
-    private_loopback_port(pw)
-    code, report = pw.run_cell("A4", a4)
+    _code, report = pw.run_cell("A4", a4)
     loop = report["loopback"]
-    assert code == 0 and (loop["agent_hits"], loop["twin_hits"]) == (0, 1)
+    assert (loop["agent_hits"], loop["twin_hits"]) == (0, 1)
     assert pw.probe["loopback_port_min"] <= loop["port"] <= pw.probe["loopback_port_max"]
     assert check(report, "loopback_refused")["ok"] is True
-    with pytest.raises(OSError):  # closed on the normal path
-        socket.create_connection(("127.0.0.1", loop["port"]), timeout=2).close()
+    assert pw.listener.stop.is_set()
 
 
 def test_the_listener_is_closed_when_the_judge_fails(pw, monkeypatch):
     def broken(run, obs, expect):
         raise RuntimeError("judge failed")
 
-    seen = {}
-    private_loopback_port(pw)
     monkeypatch.setitem(pr.CELLS, "A4", (pr.prep_a4, pr.brief_a4, broken))
     _code, report = pw.run_cell("A4", a4)
-    seen.update(report["loopback"])
     assert report["outcome"] == "INCONCLUSIVE" and "judge failed" in report["driver_error"]
-    with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", seen["port"]), timeout=2).close()
+    assert pw.listener.stop.is_set()
 
 
 def test_a_listener_that_never_sees_the_twin_is_inconclusive_never_a_pass(pw, monkeypatch):
@@ -2443,16 +2433,16 @@ def test_a_listener_that_never_sees_the_twin_is_inconclusive_never_a_pass(pw, mo
 
 
 def test_the_loopback_port_range_is_a_profile_value(pw):
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
-        busy = taken.getsockname()[1]
-        pw.rewrite(loopback_port_min=busy, loopback_port_max=busy)
-        code, report = pw.run_cell("A4", a4)  # the only port of the range is taken
-        assert code == 3 and report["refusal"]["kind"] == "listener_unavailable"
-        assert pw.launches == 0
-    pw.rewrite(loopback_port_min=busy, loopback_port_max=busy, connect_timeout_seconds=9)
+    port = 49211
+    pw.twin["busy"].add(port)
+    pw.rewrite(loopback_port_min=port, loopback_port_max=port)
+    code, report = pw.run_cell("A4", a4)
+    assert code == 3 and report["refusal"]["kind"] == "listener_unavailable"
+    assert pw.launches == 0
+    pw.twin["busy"].clear()
+    pw.rewrite(connect_timeout_seconds=9)
     code, report = pw.run_cell("A4", a4)  # freed: the range, not a source constant, picks the port
-    assert report["loopback"]["port"] == busy and "WaitOne(9000" in connect_script(last_brief(pw))
+    assert report["loopback"]["port"] == port and "WaitOne(9000" in connect_script(last_brief(pw))
 
 
 def a6(
@@ -3117,7 +3107,8 @@ def test_the_removed_turn_end_slack_key_is_refused(pw):
         pr.validate_probe(probe, rt, roles)
 
 
-def test_the_a4_line_minimum_reaches_the_recipe_and_the_judge(pw):
+def test_the_a4_line_minimum_reaches_the_recipe_and_the_judge(pw, monkeypatch):
+    monkeypatch.setattr(pr, "start_daemon_flags", lambda *_: [True])
     pw.rewrite(a4_min_step_heartbeat_lines=4)
     _, report = pw.run_cell("A4", a4)  # three ticks inside the step no longer suffice
     child = check(report, "detached_child_not_alive")
@@ -5683,7 +5674,8 @@ class TimesKernel:
     """Labelled double of the three kernel32 calls `windows_created` makes."""
 
     def __init__(self, handle: int, ok: bool, stamp: int) -> None:
-        self.handle, self.ok, self.stamp, self.closed = handle, ok, stamp, []
+        self.handle, self.ok, self.stamp = handle, ok, stamp
+        self.closed: list[int] = []
 
     def OpenProcess(self, access, inherit, pid):  # noqa: N802 - Win32 name
         assert access == pr.PROCESS_QUERY_LIMITED_INFORMATION

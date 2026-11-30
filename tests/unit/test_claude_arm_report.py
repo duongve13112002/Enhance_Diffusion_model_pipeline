@@ -898,13 +898,12 @@ RUNTIME_ENTRY_POINTS = (
 )
 
 
-# A planner-only experiment whose arm taxonomy is not the VLM arm record: ``vlm_arm_from_settings``
-# would read its Claude planner profile as the default route, a wrong label. Its report names the
-# provider and model it measured instead (value: the report key that carries the label).
+# Single-stage runs label the provider and model of the stage they actually exercise.
 OWN_LABEL = {
     "lmf1_experiment.py": '"provider_id": profile.provider_id',
     # Decision 691 harness: the same planner-only shape, labelled by the measured provider.
     "lmf691_negation.py": '"provider_id": profile.provider_id',
+    "r3_e2e/run_recorded_audit.py": '"configured_audit_identity":',
 }
 
 
@@ -927,16 +926,14 @@ def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() ->
         "fold_risks_probe.py",  # same, both routes (claude and local)
         "planner_only.py",
         "run_generation_e2e.py",
+        "run_recorded_audit.py",
         "wp10_vlm_live_requalification.py",
         "wp13_qwen_live.py",
     ]
     for path in runners:
-        if path.name in OWN_LABEL:
-            continue
-        assert "vlm_arm_from_settings" in path.read_text(encoding="utf-8"), path.name
-    # The exemption is reviewed: the script must still carry the label the reason names.
-    for name, label in OWN_LABEL.items():
-        assert label in (SCRIPTS / name).read_text(encoding="utf-8"), name
+        relative = path.relative_to(SCRIPTS).as_posix()
+        label = OWN_LABEL.get(relative, "vlm_arm_from_settings")
+        assert label in path.read_text(encoding="utf-8"), relative
 
 
 def test_the_http_run_carries_the_arm_of_the_profile_the_server_was_checked_against(

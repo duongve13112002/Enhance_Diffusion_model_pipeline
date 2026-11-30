@@ -58,7 +58,7 @@ from image_correction.generation_pipeline import (
     CorrectionOutcome,
     StageFailureError,
 )
-from image_correction.generation_references import frozen_bundle_withheld
+from image_correction.generation_references import frozen_bundle_withheld, frozen_member_bindings
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.licence_provenance import LicenceProvenanceError
@@ -299,18 +299,37 @@ class InProcessGenerationCorrector:
             or service.ledger_sha256 != handoff.ledger.sha256
         ):
             raise GenerationCorrectionError("frozen_bundle_binding_mismatch")
-        member_ids = frozenset(
-            entry.blob.blob_id for keyword in service.keywords for entry in keyword.entries
-        )
-        if bundle.reference_verification is not None and (
-            frozen_bundle_withheld(bundle, member_ids, verification_on=True) is not None
+        members = frozen_member_bindings(service)
+        if (
+            frozen_bundle_withheld(bundle, members, verification_on=bundle.catalogue_binding)
+            is not None
         ):
             raise GenerationCorrectionError("frozen_bundle_unverified")
+        member_ids = {item[3] for item in members}
         blobs = {
             blob_id: data
             for blob_id, data in handoff.reference_blobs.items()
             if blob_id in member_ids
         }
+        route_bindings = {row.requirement_id: row for row in bundle.route_a}
+        catalogue_bound = (
+            bundle.reference_verification is not None
+            and bundle.reference_verification.status == "verified"
+            and all(
+                not row.entries
+                or (
+                    (binding := route_bindings.get(row.requirement_id)) is not None
+                    and row.concept_id == binding.concept_id
+                    and row.concept_pool_sha256 == binding.pool_sha256
+                    and all(
+                        entry.record_id in binding.bound
+                        and entry.binding.reference_asset_id in binding.asset_ids
+                        for entry in row.entries
+                    )
+                )
+                for row in service.keywords
+            )
+        )
         return FrozenBundleInput(
             retrieved=RetrievedBundle(
                 bundle=service, bundle_bytes=handoff.service_bundle_bytes, blobs=blobs
@@ -318,6 +337,7 @@ class InProcessGenerationCorrector:
             owner_principal=GENERATION_PRINCIPAL_ID,
             job_id=handoff.job_id,
             request_sha256=bundle.request_sha256,
+            catalogue_bound=catalogue_bound,
         )
 
     # --- waiting and reading back ----------------------------------------------------
@@ -406,6 +426,7 @@ class InProcessGenerationCorrector:
             result_sha256=delivered or (finals[-1].sha256 if finals else None),
             cap_reasons=caps,
             frozen_reused_under_unproven_negation=frozen_reuse,
+            reference_payload=_stored_reference_payload(self._store, artifacts),
             # A pass is only what the correction job itself recorded as an automatic pass
             # (never a bare ``completed`` state, which a human review could also reach).
             passed=delivered is not None and not caps,
@@ -542,6 +563,25 @@ def _automatic_reference_status(
         except Exception:
             return (_CAP_RECORD_UNREADABLE,), False
     return (), False
+
+
+def _stored_reference_payload(
+    store: CorrectionJobStore,
+    artifacts: Any,
+) -> Mapping[str, object] | None:
+    for item in reversed(list(artifacts)):
+        if item.kind is not CorrectionArtifactKind.FINAL_REPORT:
+            continue
+        try:
+            document = loads_bounded(
+                store.read_artifact(item.artifact_id),
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            payload = document.get("reference_payload")
+        except (ValueError, AttributeError, CorrectionJobStoreError):
+            return None
+        return payload if isinstance(payload, dict) else None
+    return None
 
 
 def _find_automatic_reference_evidence(document: object) -> Mapping[str, Any] | None:

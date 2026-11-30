@@ -658,6 +658,7 @@ def _source(bundle_path: str, image: ImageInfo) -> AssetSource:
         content_type=image.content_type,
         size=image.size,
         read=file_reader(image),
+        raster=image.raster,
     )
 
 

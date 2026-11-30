@@ -49,6 +49,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     fold_edit_fragments,
     ledger_from_planner_payload,
+    replacement_sources,
     resolve_planner_credit,
 )
 from image_correction.requirement_reconciliation import (
@@ -245,55 +246,77 @@ def gate(ledger: RequirementLedger) -> ChangeKindGate:
         requested_edit_requirement_ids=frozenset(
             item.id for item in ledger.requirements if item.requested_edit
         ),
+        replacement_source_ids={
+            row: source for row, source in replacement_sources(ledger).items() if source is not None
+        },
     )
 
 
-def folded_plan(
+def folded_payload(
+    ledger: RequirementLedger,
     answers: dict[tuple[str, str], tuple[RequirementStatus, ObservationType]],
-) -> tuple[RequirementLedger, AuditPlan]:
-    """The folded EDIT10 ledger through assembly and full AuditPlan validation (the real gate)."""
-
-    ledger = edit10(fold=True)
+    *,
+    target: str = "noodle bowl",
+) -> dict[str, Any]:
     states = [
         answers.get((item.kind.value, item.text), default_state(item))
         for item in ledger.requirements
     ]
     verdicts = tuple(ObservationVerdict(status, seen, "Seen.") for status, seen in states)
     proposals = {
-        index: EditProposal("existing_object", "noodle bowl", EditOperationKind.REPLACE, "Swap it.")
+        index: EditProposal("existing_object", target, EditOperationKind.REPLACE, "Swap it.")
         for index, (status, _) in enumerate(states)
         if status is RequirementStatus.VIOLATED
     }
-    payload = assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=proposals)
-    plan = AuditPlan.validate_payload(
-        payload,
+    return assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=proposals)
+
+
+def folded_plan(
+    ledger: RequirementLedger,
+    prompt: str,
+    answers: dict[tuple[str, str], tuple[RequirementStatus, ObservationType]],
+    *,
+    target: str = "noodle bowl",
+) -> AuditPlan:
+    return AuditPlan.validate_payload(
+        folded_payload(ledger, answers, target=target),
         context=AuditPlanValidationContext(
-            original_prompt=shapes.EDIT_PROMPT,
+            original_prompt=prompt,
             policy=CorrectionPolicy(),
             change_kind_gate=gate(ledger),
         ),
     )
-    return ledger, plan
 
 
 PHO = ("entity", "một bát phở bò")
+NEW_BOWL = ("entity", "bát phở bò")
 BOWL = ("negative", "Đổi bát mì")
 
 
-def test_the_folded_edit10_reaches_an_edit_with_the_count_pending_recheck() -> None:
-    # SIMULATED: the negative answers "present" (the noodle bowl is there); the pho entity is
-    # absent, as stored; the count keeps its stored satisfied answer.
-    ledger, plan = folded_plan({PHO: WRONG, BOWL: WRONG})
-    assert plan.recommendation.value == "edit"
-    assert reconcile_audit_plan(ledger, plan).outcome is ReconciliationOutcome.EDIT
-    assert sorted(str(edit.change_kind) for edit in plan.edits) == ["object_add", "object_replace"]
-    assert len({region for edit in plan.edits for region in edit.region_ids}) == 1
-    count = ledger.requirements[index_of(ledger, "count", "một")]
-    assert all(count.text not in edit.preserve_content for edit in plan.edits)
+@pytest.mark.parametrize("incoming_violated", [True, False])
+def test_the_folded_edit10_with_unsupported_attachments_requires_review(
+    incoming_violated: bool,
+) -> None:
+    ledger = edit10(fold=True)
+    answers = {PHO: WRONG, BOWL: WRONG} if incoming_violated else {BOWL: WRONG}
+    plan = folded_plan(ledger, shapes.EDIT_PROMPT, answers)
+    assert plan.recommendation.value == "review"
+    assert plan.open_questions == (
+        "Replacement bindings or dependent requirements require review.",
+    )
+    assert not plan.edits and not plan.regions
+    result = reconcile_audit_plan(ledger, plan)
+    assert result.outcome is ReconciliationOutcome.NEEDS_REVIEW
+    assert result.reason_codes == (
+        "observation_dependency_conflict"
+        if incoming_violated
+        else "observation_recommendation_conflict",
+    )
 
 
 def test_the_folded_negative_alone_violated_also_reaches_an_edit() -> None:
-    ledger, plan = folded_plan({BOWL: WRONG})
+    ledger = shapes.folded_replacement()
+    plan = folded_plan(ledger, shapes.REPLACEMENT_PROMPT, {BOWL: WRONG})
     assert reconcile_audit_plan(ledger, plan).outcome is ReconciliationOutcome.EDIT
     assert [str(edit.change_kind) for edit in plan.edits] == ["object_replace"]
 

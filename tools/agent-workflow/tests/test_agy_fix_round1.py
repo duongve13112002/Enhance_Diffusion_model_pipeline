@@ -53,7 +53,7 @@ def fresh(receipts: Path) -> Path:
 
 
 def result_of(w) -> str:
-    return (w.root / ".tmp/cli-jobs/worker/001.result.md").read_text("utf8")
+    return (Path(w.root) / ".tmp/cli-jobs/worker/001.result.md").read_text("utf8")
 
 
 def lease_files(w) -> list[Path]:
@@ -453,7 +453,22 @@ def test_watcher_stops_on_denied_overflow_post_failure_unreadable_folder_and_hoo
 
 
 def test_watcher_counts_guard_error_as_protected(receipts):
-    write_pre(receipts, 1, "write_file", WRITE_ARGS, decision="deny", reason="guard_error:untyped")
+    rg = tc.review_guard()
+    rg.write_receipt(
+        receipts,
+        {
+            "event": rg.PRE,
+            "install_id": INSTALL,
+            "conversation_id": CONV,
+            "step": 1,
+            "call_id": "call-1",
+            "tool": "write_file",
+            "args": WRITE_ARGS,
+            "decision": "deny",
+            "reason": "guard_error:untyped",
+            "diagnostic": {"stage": "arguments", "exception_class": "RuntimeError"},
+        },
+    )
     assert tc.ProtectedWatcher(receipts, 0, 9).poll() == "protected denial untyped"
 
 

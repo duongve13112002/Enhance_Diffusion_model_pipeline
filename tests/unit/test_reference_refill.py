@@ -60,6 +60,7 @@ from tests.unit.test_generation_reference_verification import (
     with_settings,
 )
 from tests.unit.test_generation_retrieval import (
+    REFERENCE_VERIFICATION,
     Service,
     _client,
     _keyword_set,
@@ -140,12 +141,15 @@ def scenario(
         keyword_set,
         lambda: _client(Service(chosen)),
         config=retrieval_settings(
-            per_keyword_max_references=per_keyword, total_reference_limit=total
+            per_keyword_max_references=per_keyword,
+            total_reference_limit=total,
+            reference_verification={
+                **REFERENCE_VERIFICATION,
+                "max_refills_per_concept": 2,
+            },
         ),
     )
     images = dict(outcome.images)
-    for item in outcome.reserve:
-        images[item.reference.blob_id] = item.data
     _, ledger = _tags(PAIR)
     return Scenario(outcome.bundle, images, ledger, tuple(outcome.reserve))
 
@@ -214,7 +218,7 @@ def test_the_refill_call_shows_only_the_candidate_under_its_own_wire_id_and_byte
     assert [item.label for item in first["images"]] == ["R1", "R2"]
     assert [item.label for item in second["images"]] == ["R3"]
     (candidate,) = [item for item in case.reserve if item.record_id == "cat-2"]
-    assert second["images"][0].sha256 == hashlib.sha256(candidate.data).hexdigest()
+    assert second["images"][0].sha256 == hashlib.sha256(candidate.read()).hexdigest()
     assert second["payload"]["images"][0]["keywords"] == ["cat"]
 
 
@@ -535,9 +539,7 @@ def test_a_deadline_during_the_refill_makes_no_call() -> None:
     record = result.bundle.reference_verification
     assert len(verifier.calls) == 1
     assert record is not None and "cat-2" not in sent(result.bundle)
-    assert [row.status for row in record.refills] == ["unavailable"]
-    assert record.refills[0].failure is not None
-    assert "deadline" in record.refills[0].failure
+    assert not record.refills
 
 
 def test_a_refused_job_reserves_and_sends_nothing() -> None:

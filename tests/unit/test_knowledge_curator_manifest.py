@@ -29,7 +29,11 @@ from image_correction.knowledge_contracts import (
     ReviewState,
     knowledge_payload_sha256,
 )
-from image_correction.knowledge_curator_import import CuratorImportError, CuratorImportProfile
+from image_correction.knowledge_curator_import import (
+    CuratorImportError,
+    CuratorImportProfile,
+    CuratorPreviewError,
+)
 from image_correction.knowledge_curator_manifest import (
     canonical_folder_manifest,
     execute_folder_manifest,
@@ -39,6 +43,7 @@ from image_correction.knowledge_curator_manifest import (
 from image_correction.knowledge_curator_pin import CuratorPinError
 from image_correction.knowledge_curator_prescreen import parse_screen_reply
 from image_correction.knowledge_curator_review import CuratorIdentityError, decide_records_batched
+from image_correction.knowledge_import import ValidatedKnowledgeImport
 from image_correction.knowledge_infor_import import plan_infor_import
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
@@ -416,24 +421,52 @@ def test_one_human_event_then_exact_resume(
     approval = read_folder_approval(store, manifest_id, profile)
     original_write = store.import_validated
     attempted = 0
+    legacy_digests: list[str] = []
 
-    def interrupted(*args: Any, **kwargs: Any) -> Any:
+    def interrupted(batch: ValidatedKnowledgeImport, **kwargs: Any) -> Any:
         nonlocal attempted
         attempted += 1
         if attempted == 2:
             raise KnowledgeStoreError("injected second chunk failure")
-        return original_write(*args, **kwargs)
+        legacy_digests.extend(asset.sha256 for asset in batch.assets.values())
+        legacy = replace(
+            batch,
+            assets={path: replace(asset, raster=None) for path, asset in batch.assets.items()},
+        )
+        return original_write(legacy, **kwargs)
 
     monkeypatch.setattr(store, "import_validated", interrupted)
     consume = ("import-approved-folder", *args, "--manifest-id", manifest_id)
     assert cli_run(project_root, profile, console, *consume) == cli.EXIT_PARTIAL
     first = json.loads(capsys.readouterr().out)
     assert first["chunks_committed"] == 1
+    assert legacy_digests and all(store.blob_raster_metadata(key) is None for key in legacy_digests)
+    before = store.list_audit_events(100)
+
+    def changed_after_preflight() -> None:
+        raise CuratorPreviewError("injected replay input drift")
+
+    def refuse_replay(batch: ValidatedKnowledgeImport, **kwargs: Any) -> Any:
+        kwargs["_verify_input"] = changed_after_preflight
+        return original_write(batch, **kwargs)
+
+    monkeypatch.setattr(store, "import_validated", refuse_replay)
+    assert cli_run(project_root, profile, console, *consume) == cli.EXIT_FAILED
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["results"] == [] and refused["chunks_replayed"] == 0
+    assert refused["refusal"]["chunk_index"] == 0
+    assert refused["refusal"]["type"] == "CuratorPreviewError"
+    assert store.list_audit_events(100) == before
+    assert all(store.blob_raster_metadata(key) is None for key in legacy_digests)
+
     monkeypatch.setattr(store, "import_validated", original_write)
     assert cli_run(project_root, profile, console, *consume) == 0
     resumed = json.loads(capsys.readouterr().out)
     assert resumed["chunks_replayed"] == 1
     assert resumed["records_created"] + first["records_created"] == 16
+    for item in manifest["manifest"]["files"]:
+        if item["path"].endswith(".png"):
+            assert store.blob_raster_metadata(item["sha256"]) == ("image/png", 8, 8, item["bytes"])
     assert cli_run(project_root, profile, console, *consume) == 0
     assert json.loads(capsys.readouterr().out)["records_created"] == 0
     assert len(console.prompts) == 1

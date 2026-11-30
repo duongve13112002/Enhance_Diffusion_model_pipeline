@@ -42,11 +42,17 @@ COMMAND_WHITESPACE = "\t\n\r"
 # protocol-bound: agy runs CommandLine in PowerShell (measured, A67-MEAS H2; agy_probe_run.a1_env_command). Nested
 # `bash -c`, `cmd /c` and `pwsh -c` texts are read in their own shell by the walker.
 COMMAND_SHELL = "PowerShell"
-# safety-bound: the parser's cost grows quadratically with pipe segments (review F1: 5000 segments took 125 s against
-# a 20 s hook timeout), so size is refused BEFORE `walk` runs. 8191 is the Windows command-line limit
-# (agy_probe_run.COMMAND_LINE_LIMIT); at 8191 characters and 256 operators the measured worst shape took 0.162 s.
-MAX_COMMAND_CHARS = 8191
+# safety-bound: cap quadratic shell-parser work before walking the command.
+MAX_COMMAND_CHARS: int = tc.review_guard().MAX_INSPECTED_COMMAND_CHARS
 MAX_COMMAND_OPERATORS = 256
+
+
+class InspectionDenial(Denial):
+    """Keep the inspector's classification through the Agy denial adapter."""
+
+    def __init__(self, exc: nested_agent.InspectionError) -> None:
+        super().__init__(exc.code, str(exc))
+        self.stage = exc.stage
 
 
 def nested_agent_check(command: str, runtime: dict[str, Any]) -> None:
@@ -59,6 +65,8 @@ def nested_agent_check(command: str, runtime: dict[str, Any]) -> None:
             max_chars=MAX_COMMAND_CHARS,
             max_operators=MAX_COMMAND_OPERATORS,
         )
+    except nested_agent.InspectionError as exc:
+        raise InspectionDenial(exc) from (exc.__cause__ or exc)
     except nested_agent.DenialError as exc:
         raise Denial(exc.code, str(exc)) from exc
 
@@ -361,6 +369,40 @@ def receipts_dir(path: Path) -> Path:
     return path.with_suffix(".receipts")
 
 
+# Protocol vocabulary is shared with the receipt validator. Exact types prevent custom exception names
+# and messages from entering evidence.
+EXCEPTION_CLASSES = {
+    ValueError: "ValueError",
+    UnicodeDecodeError: "UnicodeDecodeError",
+    OSError: "OSError",
+    PermissionError: "PermissionError",
+    FileNotFoundError: "FileNotFoundError",
+    TypeError: "TypeError",
+    LookupError: "LookupError",
+    KeyError: "KeyError",
+    IndexError: "IndexError",
+    RuntimeError: "RuntimeError",
+    RecursionError: "RecursionError",
+}
+
+
+def inspection_diagnostic(exc: BaseException, stage: str, fields: dict[str, Any]) -> dict[str, str]:
+    source = exc
+    if isinstance(exc, InspectionDenial):
+        stage = exc.stage
+        source = exc.__cause__ or exc
+    kind = (
+        "InvalidEncodedCommandError"
+        if isinstance(exc, InspectionDenial) and exc.code == "invalid_encoded_command"
+        else EXCEPTION_CLASSES.get(type(source), "OtherError")
+    )
+    note: dict[str, str] = {"stage": stage, "exception_class": kind}
+    digest = tc.review_guard().inspection_command_digest(fields)
+    if digest is not None:
+        note["command_sha256"] = digest
+    return note
+
+
 def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
     rg = tc.review_guard()
     code, exit_code = "hook_error", args.deny_exit if args.deny_exit > 0 else 2
@@ -370,14 +412,18 @@ def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
     except BaseException:
         return {"decision": "deny", "reason": "agy-guard: hook_error"}, exit_code
     decision, klass = "deny", "protected"
+    stage, diagnostic = "input_read", None
     try:
         hooks = ax["config"]["runtime"]["hooks"]
         data = sys.stdin.buffer.read(hooks["max_input_bytes"] + 1)
+        stage = "input_decode"
         payload = backend.strict_json(data, hooks["max_input_bytes"], hooks["max_depth"])
+        stage = "envelope"
         fields = rg.envelope_fields(payload)
         problem = rg.envelope_problem(payload, PRE, {"workspace": ax["cwd"]})
         if problem:
             raise Denial("envelope", problem)
+        stage = "arguments"
         if policy.get("stop_probe") is True:
             decide(payload, ax, hook_stop_probe=True)
         else:
@@ -385,6 +431,8 @@ def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
         decision, klass, code = "allow", "", ""
     except BaseException as exc:
         klass, code = tc.classify(exc)
+        if isinstance(exc, InspectionDenial) or klass == "guard_error":
+            diagnostic = inspection_diagnostic(exc, stage, fields)
     try:
         rg.write_receipt(
             receipts_dir(path),
@@ -394,6 +442,7 @@ def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
                 **fields,
                 "decision": decision,
                 "reason": tc.reason_text(klass, code) if decision == "deny" else "",
+                **({"diagnostic": diagnostic} if diagnostic is not None else {}),
             },
         )
     except BaseException:

@@ -200,4 +200,17 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
             "rnd_noncommercial": ["text_index", "editor_reference", "local_vlm", "cloud_vlm"]
         },
     )
+    # R-261/R-267: dormant catalogue profiles, ready for the qualified laptop run.
+    expected["generation_pipeline"]["retrieval"]["catalogue_required"] = True
+    selection = example["generation_pipeline"]["retrieval"]["concept_selection"]
+    assert (selection["provider_id"], selection["model_id"], selection["vlm_stage"]) == (
+        "local",
+        "qwen35-2b",
+        "planner",
+    )
+    expected["generation_pipeline"]["retrieval"]["concept_selection"] = selection
+    expected["correction"]["references"].update(
+        per_keyword_max_references=1,
+        catalogue={"selection": selection, "reserve_per_keyword": 1},
+    )
     assert example == expected

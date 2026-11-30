@@ -193,6 +193,15 @@ def extract_reference_keywords(
             # An image-pointing or non-plain span ("this dog") never becomes a reference query and
             # is not put to the reader: it stays a ``query_unsupported`` candidate.
             query = _Query(query.text, False, ())
+        elif (
+            second_reader
+            and reason is None
+            and not query.supported
+            and polarity_ok(decisions.get(entity.id))
+            and user_span_refusal(ledger, entity) is None
+        ):
+            # A failed attribute composition may still have a checked ENTITY to judge.
+            query = _query(entity, (), original, negative, planner_settings.max_stated_items)
         rows.append((entity, reason, query))
     if negation_judge is not None and not scope_unproven:
         judged = _judge(negation_judge, rows, original.raw_content)

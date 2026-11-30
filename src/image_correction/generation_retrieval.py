@@ -30,7 +30,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal, Protocol
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_client import (
@@ -83,6 +83,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleFacet,
     AutoBundleKeyword,
     AutoBundleRequest,
+    AutoReferenceBundle,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole
@@ -94,7 +95,7 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     RequirementPlannerService,
 )
-from image_correction.route_a_evidence import RouteAPick
+from image_correction.route_a_evidence import RouteAPick, build_route_a_rows
 from image_correction.variant_selection import VariantDecision
 
 # Protocol-bound: namespace of an enhanced-prompt requirement id inside one bundle request,
@@ -181,6 +182,10 @@ class GenerationKeywordSet:
         return tuple(item for item in self.keywords if item.status == "request")
 
     @property
+    def judge_candidates(self) -> tuple[GenerationKeyword, ...]:
+        return tuple(item for item in self.keywords if item.can_judge)
+
+    @property
     def cap_reasons(self) -> tuple[str, ...]:
         reasons: set[str] = set()
         if self.failure == LEDGER_UNTRUSTED:
@@ -229,6 +234,8 @@ class GenerationRetrievalOutcome:
     mixed_span_record: Mapping[str, Any] | None = None
     # Counts from the accepted service reply, in reply order. None means no validated reply.
     above_threshold_counts: tuple[int, ...] | None = None
+    catalogue_unselected: tuple[str, ...] = ()
+    service_keyword_counts: tuple[tuple[str, int, int], ...] = ()
     keyword_decisions: tuple[KeywordDecision, ...] = ()
 
 
@@ -455,10 +462,7 @@ def build_generation_keyword_set(
                 used_source = "caller_enhanced_untrusted"
             else:
                 _admit_caller_keywords(plan.ledger, extra, denied, keywords, excluded, k)
-                if any(
-                    item.source == "caller_enhanced" and item.status == "request"
-                    for item in keywords
-                ):
+                if any(item.source == "caller_enhanced" and item.can_judge for item in keywords):
                     ledger_sha = combined_ledger_sha256(ledger.sha256, plan.ledger.sha256)
     ids = [item.requirement_id for item in keywords]
     if len(set(ids)) != len(ids):
@@ -488,7 +492,7 @@ def _admit_caller_keywords(
     """Append the caller prompt's keywords after the original ones (in place)."""
 
     taken = {item.query for item in keywords}
-    used = sum(item.status == "request" for item in keywords)
+    used = sum(item.can_judge for item in keywords)
     for item in extra.excluded:
         excluded.append(
             GenerationExcludedRecord(
@@ -527,7 +531,7 @@ def _admit_caller_keywords(
             keyword_id=f"G{len(keywords) + 1}",
             source="caller_enhanced",
         )
-        if keyword.status == "request":
+        if keyword.can_judge:
             if used >= k:
                 keyword = _with_status(keyword, "keyword_limit_exceeded")
             else:
@@ -568,6 +572,8 @@ def build_retrieval_request(
     max_bundle_bytes: int,
     per_keyword_max_references: int,
     picks: Mapping[str, RouteAPick] | None = None,
+    catalogue_only: bool = False,
+    reserve_per_keyword: int = 0,
 ) -> AutoBundleRequest:
     """The knowledge request for the request-status keywords (local destination only).
 
@@ -579,20 +585,58 @@ def build_retrieval_request(
     and per-keyword reference count (decision 740), which the service measures against.
     """
 
-    requested = keyword_set.requested
-    if not requested:
-        raise GenerationReferenceError("no keyword to retrieve")
-    chosen = dict(picks or {})
-    if not set(chosen) <= {item.requirement_id for item in requested}:
-        raise GenerationReferenceError("a route-A pick names a keyword that is not requested")
-    version = AUTO_BUNDLE_REQUEST_VERSION_CONCEPT if chosen else AUTO_BUNDLE_REQUEST_VERSION
-    return AutoBundleRequest(
-        request_version=version,
+    return freeze_reference_request(
+        keyword_set.requested,
         job_id=job_id,
         ledger_sha256=keyword_set.ledger_sha256,
         destination="local",
         max_bundle_bytes=max_bundle_bytes,
         per_keyword_max_references=per_keyword_max_references,
+        picks=picks,
+        catalogue_only=catalogue_only,
+        reserve_per_keyword=reserve_per_keyword,
+    )
+
+
+class _ReferenceQuery(Protocol):
+    @property
+    def requirement_id(self) -> str: ...
+    @property
+    def query(self) -> str: ...
+    @property
+    def facets(self) -> tuple[tuple[str, str], ...]: ...
+
+
+def freeze_reference_request(
+    requested: Sequence[_ReferenceQuery],
+    *,
+    job_id: str,
+    ledger_sha256: str,
+    destination: Literal["local", "cloud"],
+    max_bundle_bytes: int,
+    per_keyword_max_references: int,
+    picks: Mapping[str, RouteAPick] | None,
+    catalogue_only: bool,
+    reserve_per_keyword: int = 0,
+) -> AutoBundleRequest:
+    if not requested:
+        raise GenerationReferenceError("no keyword to retrieve")
+    chosen = dict(picks or {})
+    if any(key != pick.requirement_id or not pick.asset_ids for key, pick in chosen.items()) or (
+        not set(chosen) <= {item.requirement_id for item in requested}
+    ):
+        raise GenerationReferenceError("a route-A pick names a keyword that is not requested")
+    if catalogue_only and not chosen:
+        raise GenerationReferenceError("no catalogue-bound keyword to retrieve")
+    version = AUTO_BUNDLE_REQUEST_VERSION_CONCEPT if chosen else AUTO_BUNDLE_REQUEST_VERSION
+    return AutoBundleRequest(
+        request_version=version,
+        job_id=job_id,
+        ledger_sha256=ledger_sha256,
+        destination=destination,
+        max_bundle_bytes=max_bundle_bytes,
+        per_keyword_max_references=per_keyword_max_references,
+        reserve_per_keyword=reserve_per_keyword,
         keywords=tuple(
             AutoBundleKeyword(
                 requirement_id=item.requirement_id,
@@ -606,7 +650,39 @@ def build_retrieval_request(
                 pool_sha256=pick.pool_sha256 if pick else None,
             )
             for item in requested
+            if not catalogue_only or item.requirement_id in chosen
         ),
+    )
+
+
+def check_catalogue_members(bundle: AutoReferenceBundle, picks: Mapping[str, RouteAPick]) -> None:
+    if {row.requirement_id for row in bundle.keywords} != picks.keys() or any(
+        row.concept_id != (pick := picks[row.requirement_id]).concept_id
+        or row.concept_pool_sha256 != pick.pool_sha256
+        or any(entry.binding.reference_asset_id not in pick.asset_ids for entry in row.entries)
+        for row in bundle.keywords
+    ):
+        raise GenerationReferenceError("bundle contains a keyword or asset outside the chosen pool")
+
+
+def bind_catalogue_allocations(
+    bundle: GenerationReferenceBundle,
+    picks: Sequence[RouteAPick],
+) -> GenerationReferenceBundle:
+    """Record the catalogue binding before the independent image verifier runs."""
+
+    rows = build_route_a_rows(
+        ((row.keyword_id, row.requirement_id) for row in bundle.keywords),
+        (
+            (row.keyword_id, row.record_id, row.reference_asset_id, row.outcome)
+            for row in bundle.allocations
+        ),
+        picks,
+    )
+    if not rows:
+        return bundle
+    return build_generation_bundle(
+        {**bundle.model_dump(exclude={"sha256"}), "route_a": rows, "catalogue_binding": True}
     )
 
 
@@ -629,10 +705,9 @@ def retrieve_generation_references(
 
     ``variants`` (decision 357) makes the allocator send one variant per keyword.
 
-    ``picks`` are the experimental route-A picks (R3-ROUTE-A-W2). They ride the one freeze
-    as ``auto-bundle-request-v5`` keyword bindings. When the service refuses a binding with
-    one of ``ROUTE_A_BINDING_REFUSALS`` the job is frozen once more WITHOUT the picks (the
-    refused request froze nothing), the code is recorded on the outcome and no pick is kept.
+    A configured concept selection stage freezes only its approved catalogue picks.
+    A binding refusal ends that freeze. Historical replay callers that supply picks
+    without a configured stage retain the earlier retry contract.
     """
 
     if settings.mode != "auto":
@@ -645,18 +720,32 @@ def retrieve_generation_references(
     if not requested:
         return _text_only(keyword_set, settings, job_id, failure=None, resolution="not_retrieved")
     by_keyword = _picks_by_keyword(picks, requested)
+    catalogue_only = settings.concept_selection is not None
+    unselected: tuple[str, ...] = ()
+    if catalogue_only:
+        unselected = tuple(
+            item.requirement_id for item in requested if item.requirement_id not in by_keyword
+        )
+        requested = tuple(item for item in requested if item.requirement_id in by_keyword)
+    if not requested:
+        return replace(
+            _text_only(keyword_set, settings, job_id, failure=None, resolution="not_retrieved"),
+            catalogue_unselected=unselected,
+        )
     if settings.knowledge is None:
         return _text_only(keyword_set, settings, job_id, failure=CLIENT_SETUP_FAILED)
     # Both limits come from this profile: the byte budget is the one the client enforces on
     # the read, the per-keyword count the one the allocator applies (decision 740).
     max_bundle_bytes = settings.knowledge.max_bundle_bytes
-    per_keyword = settings.per_keyword_max_references
+    per_keyword = settings.per_keyword_max_references + settings.refill_reserve_per_keyword
     request = build_retrieval_request(
         keyword_set,
         job_id=job_id,
         max_bundle_bytes=max_bundle_bytes,
         per_keyword_max_references=per_keyword,
         picks=by_keyword,
+        catalogue_only=catalogue_only,
+        reserve_per_keyword=settings.refill_reserve_per_keyword,
     )
     try:
         client = client_factory()
@@ -666,9 +755,18 @@ def retrieve_generation_references(
         return _text_only(keyword_set, settings, job_id, failure=CLIENT_PRINCIPAL_INVALID)
     route_a_refusal: str | None = None
     try:
-        retrieved: RetrievedBundle = client.retrieve(request, now=now, cancelled=cancelled)
+        retrieved: RetrievedBundle = client.retrieve(
+            request,
+            now=now,
+            cancelled=cancelled,
+            **(
+                {"defer_blobs": True}
+                if catalogue_only or settings.refill_reserve_per_keyword
+                else {}
+            ),
+        )
     except AutoReferenceClientError as error:
-        if not by_keyword or error.code not in ROUTE_A_BINDING_REFUSALS:
+        if catalogue_only or not by_keyword or error.code not in ROUTE_A_BINDING_REFUSALS:
             return _text_only(
                 keyword_set, settings, job_id, failure=error.code, detail=_failure_detail(error)
             )
@@ -683,9 +781,15 @@ def retrieve_generation_references(
             job_id=job_id,
             max_bundle_bytes=max_bundle_bytes,
             per_keyword_max_references=per_keyword,
+            reserve_per_keyword=settings.refill_reserve_per_keyword,
         )
         try:
-            retrieved = client.retrieve(request, now=now, cancelled=cancelled)
+            retrieved = client.retrieve(
+                request,
+                now=now,
+                cancelled=cancelled,
+                **({"defer_blobs": True} if settings.refill_reserve_per_keyword else {}),
+            )
         except AutoReferenceClientError as error:
             return _text_only(
                 keyword_set, settings, job_id, failure=error.code, detail=_failure_detail(error)
@@ -693,6 +797,8 @@ def retrieve_generation_references(
         except Exception:
             return _text_only(keyword_set, settings, job_id, failure=RETRIEVAL_FAILED)
     try:
+        if catalogue_only:
+            check_catalogue_members(retrieved.bundle, by_keyword)
         material = GenerationBundleMaterial(
             bundle=retrieved.bundle, blobs=retrieved.blobs, keywords=requested
         )
@@ -701,6 +807,7 @@ def retrieve_generation_references(
             total_reference_limit=settings.total_reference_limit,
             generator_max_reference_images=generator_max_reference_images,
             per_keyword_max_references=settings.per_keyword_max_references,
+            refill_reserve_per_keyword=settings.refill_reserve_per_keyword,
             cloud_route=cloud_route,
             horizon=horizon,
             variants=variants,
@@ -728,9 +835,14 @@ def retrieve_generation_references(
             cap_reasons=allocation.cap_reasons,
         )
     )
-    images = MappingProxyType(
-        {item.blob_id: retrieved.blobs[item.blob_id] for item in bundle.references}
-    )
+    try:
+        images = MappingProxyType(
+            {item.blob_id: retrieved.blobs[item.blob_id] for item in bundle.references}
+        )
+    except AutoReferenceClientError as error:
+        return _text_only(
+            keyword_set, settings, job_id, failure=error.code, detail=_failure_detail(error)
+        )
     return GenerationRetrievalOutcome(
         bundle,
         images,
@@ -740,6 +852,11 @@ def retrieve_generation_references(
         reserve=allocation.reserve,
         variants=allocation.variants,
         above_threshold_counts=tuple(keyword.above_threshold_count for keyword in service.keywords),
+        catalogue_unselected=unselected,
+        service_keyword_counts=tuple(
+            (keyword.requirement_id, keyword.above_threshold_count, len(keyword.entries))
+            for keyword in service.keywords
+        ),
     )
 
 

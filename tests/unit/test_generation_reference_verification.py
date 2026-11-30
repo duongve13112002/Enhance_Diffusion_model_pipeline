@@ -409,7 +409,15 @@ def test_correction_reuses_a_frozen_bundle_only_when_every_member_was_kept() -> 
     """F1: the one rule every correction consumer applies (pipeline and adapter)."""
 
     bundle, images, ledger = retrieved()
-    members = frozenset(item.blob_id for item in bundle.references)
+
+    def bindings(bundle):
+        return frozenset(
+            (requirement, item.record_id, item.reference_asset_id, item.blob_id)
+            for item in bundle.references
+            for requirement in item.requirement_ids
+        )
+
+    members = bindings(bundle)
     assert frozen_bundle_withheld(bundle, members, verification_on=False) is None
     # Mode on but never verified (a bundle frozen under mode off): withheld.
     assert frozen_bundle_withheld(bundle, members, verification_on=True) == FROZEN_MEMBER_UNVERIFIED
@@ -430,8 +438,7 @@ def test_correction_reuses_a_frozen_bundle_only_when_every_member_was_kept() -> 
         assert frozen_bundle_withheld(failed, frozenset(), verification_on=on) == (
             REFERENCE_VERIFICATION_UNAVAILABLE
         )
-    kept_ids = frozenset(item.blob_id for item in dropped.references)
-    assert frozen_bundle_withheld(dropped, kept_ids, verification_on=True) is None
+    assert frozen_bundle_withheld(dropped, bindings(dropped), verification_on=True) is None
 
 
 def test_a_failed_call_binds_only_its_last_well_formed_reply_digest() -> None:

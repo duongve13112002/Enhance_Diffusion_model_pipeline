@@ -561,7 +561,7 @@ def execute_folder_manifest(
             }
             assets = {
                 asset.bundle_path: ValidatedAsset(
-                    asset.bundle_path, asset.sha256, asset.content_type, asset.read()
+                    asset.bundle_path, asset.sha256, asset.content_type, asset.read(), asset.raster
                 )
                 for asset in chunk.sources
                 if asset.bundle_path in bundle_paths
@@ -586,6 +586,9 @@ def execute_folder_manifest(
                 completed.append((result.created, result.records))
             except (Exception, KeyboardInterrupt) as error:
                 if len(completed) == prior_count:
+                    if replaying:
+                        # An older receipt cannot tell whether this replay passed its checks.
+                        raise
                     receipt = store._curator_write_receipt(
                         prepared._authorization,
                         key,
@@ -596,7 +599,7 @@ def execute_folder_manifest(
                     )
                     if receipt is None:
                         raise
-                    completed.append((not replaying, receipt.records))
+                    completed.append((True, receipt.records))
                 pending_refusal = error
         except (Exception, KeyboardInterrupt) as error:
             refusal = approval_refusal(error, index)

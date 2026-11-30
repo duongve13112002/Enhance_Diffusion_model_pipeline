@@ -65,6 +65,7 @@ from tests.unit.test_generation_pipeline_runtime import (
 )
 from tests.unit.test_generation_polarity_admission import as_reader
 from tests.unit.test_generation_retrieval import (
+    REFERENCE_VERIFICATION,
     _client,
     _keyword_set,
     _refs,
@@ -160,10 +161,21 @@ def generator_clients(_generator: Any) -> GeneratorClients:
 
 
 def production(
-    service: V3Service, stage: ConceptSelectionStage | None, merged: Any
+    service: V3Service,
+    stage: ConceptSelectionStage | None,
+    merged: Any,
+    *,
+    catalogue_required: bool = False,
 ) -> ProductionGenerationStages:
+    selection = (
+        stage._settings if stage is not None and catalogue_required else selection_settings()
+    )
     settings = pipeline_settings(
-        retrieval=retrieval_settings(concept_selection=selection_settings())
+        retrieval=retrieval_settings(
+            concept_selection=selection,
+            catalogue_required=catalogue_required,
+            **({"reference_verification": REFERENCE_VERIFICATION} if catalogue_required else {}),
+        )
     )
     # The trusted judge asks only under ``language_fields.mode: required`` with a judge reader.
     fields = PLANNER.language_fields
@@ -337,6 +349,34 @@ async def test_a_pick_without_the_merged_call_never_travels_and_is_recorded_as_u
     picked = [row for row in after["keywords"] if row["detail"] == "merged_call_missing"]
     assert picked and all(row["outcome"] == BINDING_REFUSED for row in picked)
     assert merged is None or merged.route_a == []
+
+
+@pytest.mark.asyncio
+async def test_local_laptop_catalogue_affirms_and_binds_without_the_merged_stage() -> None:
+    from tests.unit.test_route_a_provider import Lease, VlmClientDouble, local_stage, owned
+
+    pool = PoolDouble({"cat": [concept(1, ["asset-cat-1", "asset-cat-2"])]})
+    client = VlmClientDouble(
+        owned('{"reading":"The query names the concept.","relations":{"C1":"same"}}')
+    )
+    stage, _ = local_stage(Lease(client), pool=pool)
+    service = V3Service(_refs(_keyword_set(PAIR)))
+    built = production(service, stage, None, catalogue_required=True)
+    outcome = built.retrieve(
+        context(),
+        await planned(built),
+        now=NOW,
+        horizon=NOW + timedelta(seconds=600),
+        generator_max_reference_images=4,
+    )
+    assert len(client.calls) == 1
+    assert len(outcome.bundle.route_a) == 1
+    assert outcome.bundle.route_a[0].asset_ids == ("asset-cat-1", "asset-cat-2")
+    assert {record.reference_asset_id for record in outcome.bundle.references} <= {
+        "asset-cat-1",
+        "asset-cat-2",
+    }
+    assert len(outcome.catalogue_unselected) == 1
 
 
 @pytest.mark.asyncio

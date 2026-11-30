@@ -624,6 +624,18 @@ class KnowledgeStore:
         self._validate_blob_root_identity()
         return data
 
+    def blob_raster_metadata(self, sha256: str) -> tuple[str, int, int, int] | None:
+        """Look up the media, width, height and byte size verified at import."""
+        with self._connection_slot(self._read_slots, "read"), self._connection() as connection:
+            row = connection.execute(
+                "SELECT media_type, width, height, byte_size "
+                "FROM knowledge_blob_rasters WHERE sha256 = ?",
+                (sha256,),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row[0]), int(row[1]), int(row[2]), int(row[3])
+
     @property
     def journal_mode(self) -> str:
         with self._connection_slot(self._read_slots, "read"), self._connection() as connection:
@@ -663,6 +675,7 @@ class KnowledgeStore:
         _authorization: _CuratorAuthorization | None = None,
         _expected_digest: str | None = None,
         _verify_input: Callable[[], None] | None = None,
+        _import_assets: Sequence[ValidatedAsset] = (),
     ) -> KnowledgeWriteResult:
         """Atomically append bounded revision chains under explicit expected heads."""
 
@@ -745,7 +758,14 @@ class KnowledgeStore:
                                 raise KnowledgeConflictError(
                                     "completed manifest record has changed"
                                 )
+                    backfilled = self._record_blob_rasters(connection, _import_assets)
+                    if backfilled:
+                        self._advance_generation(connection)
+                    if _verify_input is not None:
+                        _verify_input()
                     connection.execute("COMMIT")
+                    if backfilled and _authorization is not None:
+                        _authorization.committed()
                     return replay
 
                 if review_generation is not None:
@@ -831,6 +851,7 @@ class KnowledgeStore:
                         (head.record_id, head.version_id, head.revision_number),
                     )
                 if import_event:
+                    self._record_blob_rasters(connection, _import_assets)
                     import_audit = KnowledgeAuditEvent(
                         event_id=f"audit-{uuid4().hex}",
                         occurred_at=now,
@@ -902,6 +923,7 @@ class KnowledgeStore:
             idempotency_key=idempotency_key,
             expected_heads=expected_heads,
             import_event=True,
+            _import_assets=tuple(batch.assets.values()),
             guard_heads=guard_heads,
             manifest_id=manifest_id,
             _authorization=_authorization,
@@ -1012,6 +1034,23 @@ class KnowledgeStore:
         if len(rows) != 1 or type(rows[0][0]) is not int:
             raise KnowledgeStoreError("knowledge database persistent identity changed")
         self._insert_commit_token(connection, rows[0][0])
+
+    @staticmethod
+    def _record_blob_rasters(
+        connection: SqliteConnection, assets: Sequence[ValidatedAsset]
+    ) -> bool:
+        inserted = False
+        for asset in assets:
+            raster = asset.raster
+            if raster is None:
+                continue
+            row = connection.execute(
+                "INSERT INTO knowledge_blob_rasters (sha256, media_type, width, height, byte_size) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(sha256) DO NOTHING RETURNING sha256",
+                (asset.sha256, raster.media_type, raster.width, raster.height, len(asset.data)),
+            ).fetchone()
+            inserted |= row is not None
+        return inserted
 
     def get_current(self, record_id: str) -> KnowledgeRecord | None:
         with self.read_snapshot() as snapshot:
@@ -1498,6 +1537,13 @@ class KnowledgeStore:
                         version_id TEXT NOT NULL UNIQUE,
                         revision_number INTEGER NOT NULL,
                         FOREIGN KEY (version_id) REFERENCES knowledge_records(version_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS knowledge_blob_rasters (
+                        sha256 TEXT PRIMARY KEY,
+                        media_type TEXT NOT NULL,
+                        width INTEGER NOT NULL CHECK (width > 0),
+                        height INTEGER NOT NULL CHECK (height > 0),
+                        byte_size INTEGER NOT NULL CHECK (byte_size > 0)
                     );
                     CREATE TABLE IF NOT EXISTS knowledge_audit_events (
                         sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,

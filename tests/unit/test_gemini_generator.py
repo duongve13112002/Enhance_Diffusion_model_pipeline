@@ -1236,6 +1236,47 @@ async def test_one_failed_candidate_fails_the_request_without_a_partial_result(
     assert await ledger.used(GeminiCallRole.GENERATION) == 2
 
 
+async def test_hosted_reservation_refusal_has_empty_sent_lineage(
+    ledger_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generator, factory, _, ledger = build(
+        ledger_path=ledger_path, cloud_references="rights_checked"
+    )
+    progress = GeminiProgress()
+
+    async def refuse(*_args: object, **_kwargs: object) -> None:
+        raise GeminiBudgetExhaustedError("Fixture concurrent reservation.")
+
+    monkeypatch.setattr(ledger, "reserve_batch", refuse)
+    with pytest.raises(GeminiGeneratorError, match="cloud_budget_exhausted"):
+        await generator.generate(
+            "a mug", job_id="job-refused", references=(reference("mug"),), progress=progress
+        )
+    assert factory.transport.calls == []
+    assert progress.dispatched_calls == 0
+    assert progress.lineage is not None
+    assert (progress.lineage["offered"], len(progress.lineage["sent"])) == (1, 0)
+
+
+async def test_hosted_receipt_reports_the_attached_position_for_repeated_ids(
+    ledger_path: Path,
+) -> None:
+    from image_correction.reference_dispatch import GENERATION_DISPATCH
+
+    blocked = reference("mug", color="green", granted=frozenset({RightsAction.STORE}))
+    allowed = reference("mug")
+    generator, factory, _, _ = build(ledger_path=ledger_path, cloud_references="rights_checked")
+    receipts: list[tuple[int, ...]] = []
+    token = GENERATION_DISPATCH.set(receipts.append)
+    try:
+        await generator.generate("a mug", job_id="job-positions", references=(blocked, allowed))
+    finally:
+        GENERATION_DISPATCH.reset(token)
+    assert receipts == [(1,)]
+    (call,) = factory.transport.calls
+    assert [block["type"] for block in call["input"]] == ["image", "text"]
+
+
 async def test_allow_partial_delivers_the_finished_slots_with_the_failure(
     ledger_path: Path,
 ) -> None:
@@ -1573,7 +1614,8 @@ async def test_rights_that_end_before_the_first_send_refuse_with_nothing_sent(
     assert stopped.value.status == "refused" and not factory.transport.calls
     record = stopped.value.record
     assert record is not None and record["dispatched_calls"] == 0 and record["reserved_calls"] == 1
-    assert [item["sha256"] for item in record["cloud_references"]["sent"]] == [ref.sha256]
+    assert record["cloud_references"]["offered"] == 1
+    assert not record["cloud_references"]["sent"]
 
 
 async def test_rights_without_an_expiry_never_stop_a_request(ledger_path: Path) -> None:
