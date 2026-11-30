@@ -13,7 +13,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 | Item | R-IDs / decision | State | Link |
 |---|---|---|---|
-| Plan + deadlines (2026-11-29, PM estimates, unmeasured) | 779, 781, 784-791, 796; R-226, R-261, R-267 | 20:3x: FLUX requal PASS 18:09 (`runs/demo706/requal/20261129T105416Z`); smoke retry8 intent not met (ao dai form), labelled unverified. Pushed `f5a81da7` (cifix4, d772 nested-agent deny M1-M4 + N1); CI 46263757194 running. hv1 (788 named-window Haiku generation verifier) merged locally `999fd6e2`, 2 reviews APPROVE. Laptop round waits on Q88 (successor window); new times unmeasured. Q85 A (796): count absent-baseline repairs. | `.tmp/pm-state/pm-continuation.md` |
+| Plan + deadlines (S36: task, owner, deadline, done time) | 779, 798, 804-812; R-226, R-261, R-267 | 2026-11-30 07:55: ed809 merged locally `43855578` (with cifix6 `c85617c0` + agyfix `bf5658d2`), Codex round-2 APPROVE; push + one CI next. 807: `data/database` 40 topics / 197 assets imported and user-approved. Open work: reffix attempt 2 (laptop concept selector, edit path), agy A2/A5 root cause (scout), approval speed A/B + optional VLM pre-screen (809/810), 7-case edit experiment after requal, e2e reruns, comparison report v2. | `.tmp/pm-state/next-tasks.md` |
 | Laptop round 779 + r6e | 755, 760, 776-784; R-261, R-267 | Codex gen 10/10 diagnostic PASS, median 15.3 s. r6e fixes pushed `612fdf7b`. After fresh FLUX evidence: FLUX gen 10, both arms edit 10, comparison, then run 439. User Q78-Q82 listed as open in the round. | `.tmp/pm-state/laptop-round-779/TASK.md` |
 | T93 ratchet | 694, 699-703, 707, 731; R-261 | C4a: 100 profile caps classified, 29 removed and 71 kept. Sonnet F1 identifies three stricter `RegistryId` caps. F2 uses C4A-MIXED-02. Sonnet verifies the 13 open caps after Codex reached its limit (2026-11-28 20:31). PM decision pending review: batch CI stays red on the ratchets until F2; do not merge T93 before F2 and demo706 r5, then requalify once. | `tasks/R3_T93_RATCHET_TASK.md` (worktree) |
 | CI fix after C11 merge | 706, 711; R-261 | Last noted follow-up CI 45546807611: four red shards. Read logs after it ends. | [history](archive/STATUS-condensed-20261129.md) |
@@ -50,7 +50,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Open question for the user
 
-Q88 (2026-11-29): decision 788 needs a successor Claude window (`c11-haiku-laptop-2` partition full, no raise); A = close at 23, open `c11-haiku-laptop-3` 262 calls; edit arms too? Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
+None open (2026-11-30 07:55): Q90-Q94 answered (decisions 803-805, 807, 811). Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
 
 ## PM decisions pending user review
 
