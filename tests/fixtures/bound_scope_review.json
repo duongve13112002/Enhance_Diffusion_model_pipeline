@@ -20,6 +20,24 @@
       "call_sha256": "a2e17e896ab5f1f9ba71960e777d6e5211e91cfcea106a2bcd17d4f3dd07c423"
     },
     {
+      "key": "scripts-cap::tests/unit/test_knowledge_curator_fix1.py::test_f2_pin_time_source_drift_refuses_grant::-::max_bytes=profile.manifest_max_bytes",
+      "class": "test-only",
+      "reason": "The source drift test reads the grant store using the fixture profile's manifest byte budget to verify that no approval was committed.",
+      "call_sha256": "2971c1c3478932f29ab35031170f92863f7ac931d662fafc5c063ea09a9dc41b"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_curator_fix2.py::test_manifest_confirmation_reports_whether_the_grant_committed::grant::max_bytes=profile.manifest_max_bytes",
+      "class": "test-only",
+      "reason": "The confirmation test uses its fixture profile's manifest byte budget to read the stored grant and compare it with the reported outcome.",
+      "call_sha256": "011c2f15bb8fc73ba3962c36a5164f22cbded5384e2cdf57a6c56a0b0fccd183"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_curator_manifest.py::test_enabled_screen_changes_eligibility_and_cannot_skip_pin::-::max_bytes=profile.manifest_max_bytes",
+      "class": "test-only",
+      "reason": "The prescreen test forwards the fixture profile's manifest byte budget when checking that a flagged manifest has no grant.",
+      "call_sha256": "011c2f15bb8fc73ba3962c36a5164f22cbded5384e2cdf57a6c56a0b0fccd183"
+    },
+    {
       "key": "src-lt::image_correction/requirement_ledger.py::<module>::NegativeTarget::lt=MAX_LEDGER_REQUIREMENTS",
       "class": "protocol-bound",
       "reason": "An entity target indexes the bounded planner reply requirements list; an index at the list limit cannot address an item.",

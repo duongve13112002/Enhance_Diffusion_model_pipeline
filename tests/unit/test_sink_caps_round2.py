@@ -24,7 +24,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from image_correction.claude_settings import _usd_amount
 from image_correction.config import ConfigurationError, load_runtime_settings
-from image_correction.knowledge_infor_import import _scan_folder, scan_infor_folders
+from image_correction.knowledge_infor_import import scan_infor_folders
 from image_correction.managed_embeddings import ManagedEmbeddingError, ManagedEmbeddingService
 from image_correction.openai_embeddings import _validate_embedding_inputs
 from image_correction.wait_limits import bounded_ssize
@@ -83,13 +83,11 @@ def test_infor_folder_scans_with_a_count_bound_beyond_sys_maxsize_list_the_direc
     folders, issues = scan_infor_folders(tmp_path, rule, None)  # type: ignore[arg-type]
     assert folders == []
     assert [issue.code for issue in issues] == ["no_folders"]
-    keyword = tmp_path / "keyword"
-    keyword.mkdir()
-    issues_before: list[Any] = []
-    # Reaching the end of ``_scan_folder`` (an infor.txt-less folder is an issue, not a crash)
-    # proves the listing itself was not refused.
-    _scan_folder(keyword, rule, None, issues_before)  # type: ignore[arg-type]
-    assert all(issue.code != "folder_unreadable" for issue in issues_before)
+
+    (tmp_path / "keyword").mkdir()
+    folders, issues = scan_infor_folders(tmp_path, rule, None)  # type: ignore[arg-type]
+    assert folders == []
+    assert [issue.code for issue in issues] == ["infor_missing"]
 
 
 @pytest.mark.parametrize("limit", _HUGE)

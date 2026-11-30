@@ -272,8 +272,21 @@ def test_second_reader_refusals_name_their_cause(
 
 def test_second_reader_with_the_gemini_judge_is_refused() -> None:
     data = _compose()
-    data["correction"]["references"]["judge_provider_id"] = "gemini"
+    references = data["correction"]["references"]
+    references["catalogue"] = None
+    references["judge_provider_id"] = "gemini"
     with pytest.raises(ValidationError, match=r"refused beside a cloud reference judge"):
+        _load(data)
+
+
+def test_catalogue_with_the_gemini_judge_is_refused() -> None:
+    data = _compose()
+    references = data["correction"]["references"]
+    assert references["catalogue"] is not None
+    references["judge_provider_id"] = "gemini"
+    with pytest.raises(
+        ValidationError, match="correction reference catalogue requires a local reference audit"
+    ):
         _load(data)
 
 
@@ -650,7 +663,9 @@ def test_property_admitted_iff_planner_ok_and_reader_affirms_and_not_excluded(
 # Stage: evidence, identity, timeout (F7), cancellation (L3), the cloud policy (L1, F5), lifecycle.
 
 
-def _identified(judge: Any, identity: str | None = DOUBLE_MODEL) -> Any:
+def _identified(
+    judge: Callable[..., NegationJudgeReply], identity: str | None = DOUBLE_MODEL
+) -> Callable[..., NegationJudgeReply]:
     """Labelled double wrapper: the proven ``model_identity`` the Claude and Gemini clients set."""
 
     def call(**kwargs: Any) -> NegationJudgeReply:
@@ -729,10 +744,8 @@ def test_stage_reply_from_another_model_than_the_reader_requests_nothing(
 def test_stage_a_run_with_several_replies_is_not_accepted_on_one_reader_reply(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, reader_first: bool
 ) -> None:  # agy call 5, P3: the check is for exactly one reply, not "any reply"
-    real = stage_module.run_negation_judgement
-
     def two_replies(*args: Any, **kwargs: Any) -> Any:
-        run = real(*args, **kwargs)
+        run = run_negation_judgement(*args, **kwargs)
         (own,) = run.replies
         stranger = replace(own, model="some-other-model", model_identity="some-other-model")
         return replace(run, replies=(own, stranger) if reader_first else (stranger, own))

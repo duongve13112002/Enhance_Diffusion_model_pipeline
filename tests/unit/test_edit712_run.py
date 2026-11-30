@@ -14,9 +14,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction.config import CorrectionReferenceCatalogueSettings, load_profile_yaml
 from scripts import edit712_run as run
 from scripts.edit712_measurement import FROZEN_SET_PATH, Edit712Error, load_set
 
@@ -65,6 +67,7 @@ def test_the_runtime_check_passes_and_leaves_no_profile_file(tmp_path: Path) -> 
     resolved = run.resolve_settings(ROOT, project)
     run.check_runtime(resolved.settings, load_set(ROOT))
     assert resolved.settings.claude.ledger.max_successful_calls == 135
+    assert resolved.settings.correction.references.catalogue is None
     assert not (project / run.RUNTIME_PROFILE).exists()
 
 
@@ -77,6 +80,34 @@ def test_the_runtime_check_refuses_a_changed_expectation_or_setting(tmp_path: Pa
     sending = settings.requirement_planner.model_copy(update={"include_source_image": True})
     with pytest.raises(run.Edit712RunError):
         run.check_runtime(settings.model_copy(update={"requirement_planner": sending}), frozen)
+
+
+def test_the_runtime_check_refuses_catalogue_selection(tmp_path: Path) -> None:
+    settings = run.resolve_settings(ROOT, stage_project(tmp_path)).settings
+    base = load_profile_yaml((ROOT / run.PINNED_COMPOSITION[0]).read_text(encoding="utf-8"))
+    catalogue = CorrectionReferenceCatalogueSettings.model_validate(
+        base["correction"]["references"]["catalogue"]
+    )
+    references = settings.correction.references.model_copy(update={"catalogue": catalogue})
+    correction = settings.correction.model_copy(update={"references": references})
+    with pytest.raises(run.Edit712RunError, match="pre-registered measurement"):
+        run.check_runtime(settings.model_copy(update={"correction": correction}), load_set(ROOT))
+
+
+def test_the_runner_requires_an_explicit_catalogue_declaration(tmp_path: Path) -> None:
+    for index, name in enumerate(run.PINNED_COMPOSITION):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        if index == 0:
+            profile = load_profile_yaml(text)
+            del profile["correction"]["references"]["catalogue"]
+            text = yaml.safe_dump(profile)
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    with pytest.raises(
+        run.Edit712RunError, match=r"must declare correction\.references\.catalogue"
+    ):
+        run.composed_document(tmp_path)
 
 
 def full_flags(**updates: str) -> list[str]:
@@ -813,12 +844,13 @@ class ReaderClient:
 async def fake_planner(_runtime: Any, invocation: Any) -> Any:
     """LABELLED FAKE planner seam: a real ledger carrying the identity the profile lists."""
 
-    from image_correction.requirement_ledger import ExtractionMethod, ledger_from_planner_payload
-    from image_correction.requirement_planner import (
+    from image_correction.requirement_ledger import (
+        ExtractionMethod,
         PlannerAttemptEvidence,
         PlannerAttemptKind,
         PlannerAttemptOutcome,
         RequirementPlannerPayload,
+        ledger_from_planner_payload,
     )
     from tests.support.generation_polarity import stated_ledger
 
@@ -1322,8 +1354,6 @@ def test_f1_a_rerun_record_without_any_first_failure_is_refused() -> None:
 def test_a_duplicate_key_in_any_composed_profile_is_refused_by_the_strict_reader(
     tmp_path: Path, which: int
 ) -> None:
-    import yaml
-
     for index, name in enumerate(run.PINNED_COMPOSITION):
         text = (ROOT / name).read_text(encoding="utf-8")
         if index == which:

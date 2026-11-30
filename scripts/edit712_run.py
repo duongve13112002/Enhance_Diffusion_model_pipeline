@@ -33,6 +33,7 @@ Retrieval is
 refused at construction (the knowledge client is never built, no key file is read): a requested
 keyword ends
 ``retrieval_unavailable`` in the stage evidence, which is how this runner reads "requested".
+The runner's composed profile disables catalogue selection for this admission-only measurement.
 
 ``outcomes.json`` (``{"<row>": {"requested": [entity text, ...]}}``, what ``edit712_measurement.py
 score`` reads
@@ -249,6 +250,13 @@ def composed_document(code_root: Path) -> dict[str, Any]:
         merge_overlay(
             document, load_profile_yaml(inside(code_root, name).read_text(encoding="utf-8"))
         )
+    references = document["correction"]["references"]
+    if "catalogue" not in references:
+        raise Edit712RunError(
+            "the composed edit profile must declare correction.references.catalogue"
+        )
+    # Measure the second reader's admission at the refused retrieval boundary.
+    references["catalogue"] = None
     return document  # type: ignore[no-any-return]
 
 
@@ -305,6 +313,7 @@ def check_runtime(settings: Any, frozen: Any) -> None:
         and limits.audit == 0
         and limits.verification == 0
         and references.mode == "auto"
+        and references.catalogue is None
         and references.negation_judgement.mode == "second_reader"
         and references.frozen_reuse_unproven_negation == "refuse"
         and reader.mode == "judge"
@@ -1050,7 +1059,11 @@ def write_outcomes(
         (directory / PARTIAL_FILE).unlink(missing_ok=True)
     failed = sorted(row_id for row_id, unit in units.items() if unit["status"] != "measured")
     bound = complete and calls_used is not None and held is not None
-    bar = bar_725(frozen, classes, units, calls_used, reruns) if bound else None  # type: ignore[arg-type]
+    bar = (
+        bar_725(frozen, classes, units, calls_used, reruns)  # type: ignore[arg-type]
+        if bound
+        else None
+    )
     rerun_rows = {item["row"] for item in reruns}
     return {
         "bar_725": bar,
