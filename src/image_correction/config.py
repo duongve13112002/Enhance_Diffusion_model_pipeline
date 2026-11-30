@@ -16575,6 +16575,8 @@ def resolve_runtime_settings(
 def load_runtime_settings(
     config_path: str | Path,
     project_root: str | Path,
+    *,
+    encoded: bytes | None = None,
 ) -> ResolvedRuntimeSettings:
     """Load one project-local YAML file without reading either configured credential."""
 
@@ -16585,8 +16587,9 @@ def load_runtime_settings(
             approved_directories={"configs"},
             require_exists=True,
         )
-        with resolved_config.open("rb") as handle:
-            encoded = handle.read(MAX_CONFIG_BYTES + 1)
+        if encoded is None:
+            with resolved_config.open("rb") as handle:
+                encoded = handle.read(MAX_CONFIG_BYTES + 1)
         if len(encoded) > MAX_CONFIG_BYTES:
             raise ConfigurationError("configuration exceeds the size limit")
         raw = load_profile_yaml(encoded.decode("utf-8"))
@@ -16792,6 +16795,8 @@ def load_service_settings(
     config_path: str | Path,
     project_root: str | Path,
     kind: ServiceProfileKind,
+    *,
+    encoded: bytes | None = None,
 ) -> ResolvedRuntimeSettings:
     """Load a profile for one serve command and require that it is that service's profile.
 
@@ -16799,7 +16804,7 @@ def load_service_settings(
     ``managed_local`` development mode; a standalone profile of another kind is rejected.
     """
 
-    resolved = load_runtime_settings(config_path, project_root)
+    resolved = load_runtime_settings(config_path, project_root, encoded=encoded)
     declared = resolved.settings.service_profile
     if declared is not None and declared != kind:
         raise ConfigurationError(f"profile is a {declared} service profile, not {kind}")

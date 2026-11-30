@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import threading
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,18 +29,23 @@ from image_correction.commit_identity import (
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.knowledge_contracts import (
+    _HIERARCHY_RELATIONSHIPS,
     AssetPayload,
     AssetRegionPayload,
     AuditAction,
     ConflictPayload,
+    EdgePayload,
     KnowledgeAuditEvent,
     KnowledgeContractError,
     KnowledgeLifecycleState,
     KnowledgeRecord,
     ReviewState,
+    _normalized_hierarchy_arc,
     canonical_json_bytes,
+    index_knowledge_links,
     validate_curation_record,
     validate_hierarchy_acyclic,
+    validate_indexed_knowledge_links,
     validate_knowledge_links,
     validate_revision_transition,
 )
@@ -105,6 +111,10 @@ class KnowledgeConflictError(KnowledgeStoreError):
     """Raised for duplicate identities, stale heads, or idempotency conflicts."""
 
 
+class KnowledgeAuthorizationChangedError(KnowledgeConflictError):
+    """The externally witnessed store snapshot is no longer current."""
+
+
 class KnowledgeLoserReferencedError(KnowledgeConflictError):
     """A conflict resolution would invalidate the active index graph."""
 
@@ -141,6 +151,14 @@ class KnowledgeWriteResult:
     created: bool
 
 
+@dataclass(frozen=True, slots=True)
+class FolderManifestApproval:
+    manifest_id: str
+    document: bytes
+    curator_id: str
+    approved_at: datetime
+
+
 class KnowledgeSnapshot:
     """Read helpers bound to one already-open SQLite snapshot transaction."""
 
@@ -153,6 +171,14 @@ class KnowledgeSnapshot:
         self._connection = connection
         self._max_read_records = max_read_records
         self._validate_connection = validate_connection
+
+    def commit_generation(self) -> int:
+        row = self._connection.execute(
+            "SELECT commit_generation FROM knowledge_store_identity WHERE singleton = 1"
+        ).fetchone()
+        if row is None or type(row[0]) is not int:
+            raise KnowledgeStoreError("knowledge snapshot has no commit generation")
+        return row[0]
 
     def get_current(self, record_id: str) -> KnowledgeRecord | None:
         _validate_operation_id(record_id, "record_id")
@@ -205,6 +231,234 @@ class KnowledgeSnapshot:
         if require_complete and len(rows) > validated_limit:
             raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
         return tuple(_verified_record(row) for row in rows)
+
+
+def _row_digest(row: Sequence[object]) -> str:
+    return hashlib.sha256(canonical_json_bytes((str(row[0]), str(row[1])))).hexdigest()
+
+
+def _hierarchy_arc(record: KnowledgeRecord | None) -> tuple[str, str] | None:
+    payload = record.payload if record is not None else None
+    if isinstance(payload, EdgePayload) and payload.edge.relationship in _HIERARCHY_RELATIONSHIPS:
+        return _normalized_hierarchy_arc(payload.edge)
+    return None
+
+
+class _LinkReads(Mapping[str, KnowledgeRecord]):
+    """Record the keys that the existing link validator depends on for one subject."""
+
+    def __init__(
+        self, index: Mapping[str, KnowledgeRecord], keys: set[tuple[bool, str]], *, version: bool
+    ):
+        self.index = index
+        self.reads = keys
+        self.version = version
+
+    def __getitem__(self, key: str) -> KnowledgeRecord:
+        self.reads.add((self.version, key))
+        return self.index[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.index)
+
+    def __len__(self) -> int:
+        return len(self.index)
+
+
+@dataclass(frozen=True)
+class _GraphDelta:
+    heads: Mapping[str, KnowledgeRecord]
+    row_hashes: Mapping[str, str]
+    dependencies: Mapping[str, set[tuple[bool, str]]]
+    digest: str
+
+
+class _VerifiedGraph:
+    """Graph proof from one complete scan followed by committed, verified deltas."""
+
+    def __init__(self, rows: Sequence[Sequence[object]]):
+        verified = [(_verified_record(row), _row_digest(row)) for row in rows]
+        if any(
+            record.record_id != row[2] or record.version_id != row[3]
+            for (record, _), row in zip(verified, rows, strict=True)
+        ):
+            raise KnowledgeStoredJsonError("knowledge verified row bytes do not match their head")
+        self.heads, self.versions = index_knowledge_links(record for record, _ in verified)
+        self.view = MappingProxyType(self.heads)
+        self.row_hashes = {record.version_id: digest for record, digest in verified}
+        self.digest = hashlib.sha256(
+            canonical_json_bytes(sorted(self.row_hashes.items()))
+        ).hexdigest()
+        self.hierarchy = {
+            key: record for key, record in self.heads.items() if _hierarchy_arc(record)
+        }
+        self.dependencies: dict[str, set[tuple[bool, str]]] = {}
+        self.dependants: dict[tuple[bool, str], set[str]] = defaultdict(set)
+        self.validated = False
+
+    def _replace_heads(self, updated: Mapping[str, KnowledgeRecord | None]) -> None:
+        for key in updated:
+            previous = self.heads.pop(key, None)
+            if previous is not None:
+                self.versions.pop(previous.version_id)
+        for key, record in updated.items():
+            if record is not None:
+                self.heads[key] = record
+                self.versions[record.version_id] = record
+
+    def check(
+        self,
+        chains: Mapping[str, tuple[KnowledgeRecord, ...]],
+        encoded: Mapping[str, tuple[str, str]],
+    ) -> _GraphDelta:
+        verified = {version: _verified_record(row) for version, row in encoded.items()}
+        updated = {key: verified[chain[-1].version_id] for key, chain in chains.items()}
+        previous = {key: self.heads.get(key) for key in updated}
+        if any(version in self.row_hashes for version in verified):
+            raise KnowledgeContractError(
+                "knowledge link validation requires unique version identities"
+            )
+        hashes = {version: _row_digest(row) for version, row in encoded.items()}
+        digest = hashlib.sha256(
+            canonical_json_bytes((self.digest, sorted(hashes.items())))
+        ).hexdigest()
+        subjects = set(updated)
+        for key, prior in previous.items():
+            subjects.update(self.dependants.get((False, key), ()))
+            if prior is not None:
+                subjects.update(self.dependants.get((True, prior.version_id), ()))
+        needs_resolution_check = _checks_active_resolution(chains)
+        before = tuple(self.heads.values()) if needs_resolution_check else ()
+        self._replace_heads(updated)
+        try:
+            if not self.validated:
+                validate_hierarchy_acyclic(tuple(self.heads.values()))
+                subjects.update(self.heads)
+            elif any(
+                _hierarchy_arc(previous[key]) != _hierarchy_arc(record)
+                for key, record in updated.items()
+            ):
+                # Only topology changes require cycle validation, over hierarchy edges alone.
+                hierarchy = [record for key, record in self.hierarchy.items() if key not in updated]
+                hierarchy.extend(record for record in updated.values() if _hierarchy_arc(record))
+                validate_hierarchy_acyclic(hierarchy)
+            dependencies: dict[str, set[tuple[bool, str]]] = {}
+            for key in subjects:
+                keys: set[tuple[bool, str]] = set()
+                validate_indexed_knowledge_links(
+                    _LinkReads(self.heads, keys, version=False),
+                    _LinkReads(self.versions, keys, version=True),
+                    (self.heads[key],),
+                )
+                dependencies[key] = keys
+            if needs_resolution_check:
+                _check_active_resolution(before, tuple(self.heads.values()))
+        finally:
+            self._replace_heads(previous)
+        return _GraphDelta(updated, hashes, dependencies, digest)
+
+    def publish(self, delta: _GraphDelta) -> None:
+        self._replace_heads(delta.heads)
+        for key, record in delta.heads.items():
+            if _hierarchy_arc(record):
+                self.hierarchy[key] = record
+            else:
+                self.hierarchy.pop(key, None)
+        for subject, keys in delta.dependencies.items():
+            for reference in self.dependencies.get(subject, ()):
+                self.dependants[reference].discard(subject)
+                if not self.dependants[reference]:
+                    del self.dependants[reference]
+            self.dependencies[subject] = keys
+            for reference in keys:
+                self.dependants[reference].add(subject)
+        self.row_hashes.update(delta.row_hashes)
+        self.digest = delta.digest
+        self.validated = True
+
+
+class _CuratorAuthorization:
+    """One live connection owns the byte proof and observes other SQLite writers."""
+
+    def __init__(self, store: KnowledgeStore, connection: SqliteConnection):
+        self.store = store
+        self.connection = connection
+        self.epoch: tuple[int, int] | None = None
+        self.graph: _VerifiedGraph | None = None
+        self.closed = False
+
+    def _check(self, *, allow_refresh: bool = False) -> tuple[int, int]:
+        self.store._validate_database_binding(self.connection)
+        data_version = self.connection.execute("PRAGMA data_version").fetchone()
+        generation = self.connection.execute(
+            "SELECT commit_generation FROM knowledge_store_identity WHERE singleton = 1"
+        ).fetchone()
+        if (
+            data_version is None
+            or generation is None
+            or type(data_version[0]) is not int
+            or type(generation[0]) is not int
+        ):
+            raise KnowledgeStoredJsonError("knowledge authorization snapshot has no database epoch")
+        epoch = (data_version[0], generation[0])
+        if self.epoch is not None and epoch != self.epoch:
+            if epoch[1] == self.epoch[1]:
+                raise KnowledgeStoredJsonError(
+                    "knowledge verified row bytes may have changed outside a store commit"
+                )
+            if not allow_refresh:
+                raise KnowledgeAuthorizationChangedError("knowledge authorization snapshot changed")
+            # A may retry its valid ordered prefix after a normal concurrent write. Before
+            # dropping that proof, check every prior immutable version, including retired heads.
+            if self.graph is not None:
+                for version, digest in self.graph.row_hashes.items():
+                    row = self.connection.execute(
+                        "SELECT record_json, record_etag FROM knowledge_records "
+                        "WHERE version_id = ?",
+                        (version,),
+                    ).fetchone()
+                    if row is None or _row_digest(row) != digest:
+                        raise KnowledgeStoredJsonError("knowledge verified row bytes changed")
+            self.graph = None
+        self.epoch = epoch
+        return epoch
+
+    def read_heads(
+        self, limit: int, *, allow_refresh: bool = False
+    ) -> tuple[Mapping[str, KnowledgeRecord], int, str]:
+        limit = _validate_read_limit(limit, self.store._limits.max_read_records)
+        try:
+            self.connection.execute("BEGIN")
+            _, generation = self._check(allow_refresh=allow_refresh)
+            if self.graph is None:
+                self.graph = self._scan(limit)
+            if len(self.graph.heads) > limit:
+                raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
+            self.connection.execute("COMMIT")
+        except BaseException:
+            _rollback(self.connection)
+            raise
+        return self.graph.view, generation, self.graph.digest
+
+    def _scan(self, limit: int) -> _VerifiedGraph:
+        rows = self.connection.execute(
+            """
+            SELECT records.record_json, records.record_etag, heads.record_id, heads.version_id
+            FROM knowledge_heads AS heads
+            JOIN knowledge_records AS records ON records.version_id = heads.version_id
+            ORDER BY heads.record_id LIMIT ?
+            """,
+            (limit + 1,),
+        ).fetchall()
+        if len(rows) > limit:
+            raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
+        return _VerifiedGraph(rows)
+
+    def committed(self, delta: _GraphDelta | None = None) -> None:
+        assert self.epoch is not None and self.graph is not None
+        if delta is not None:
+            self.graph.publish(delta)
+        self.epoch = (self.epoch[0], self.epoch[1] + 1)
 
 
 class KnowledgeStore:
@@ -311,6 +565,15 @@ class KnowledgeStore:
         return self._database_path
 
     @property
+    def manifest_store_binding(self) -> str:
+        """Bind approval to this logical store at its resolved database location."""
+        return hashlib.sha256(
+            canonical_json_bytes(
+                (self._store_instance_id, os.path.normcase(str(self._database_path)))
+            )
+        ).hexdigest()
+
+    @property
     def _max_seen_generation(self) -> int | None:
         with self._identity_lock:
             return None if self._commit_mark is None else self._commit_mark.generation
@@ -395,6 +658,11 @@ class KnowledgeStore:
         expected_heads: Mapping[str, str | None],
         import_event: bool = False,
         guard_heads: Mapping[str, str] | None = None,
+        review_generation: int | None = None,
+        manifest_id: str | None = None,
+        _authorization: _CuratorAuthorization | None = None,
+        _expected_digest: str | None = None,
+        _verify_input: Callable[[], None] | None = None,
     ) -> KnowledgeWriteResult:
         """Atomically append bounded revision chains under explicit expected heads."""
 
@@ -425,43 +693,102 @@ class KnowledgeStore:
             actor_id,
             import_event,
             guards,
+            manifest_id,
         )
         idempotency_sha256 = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
 
         with (
             self._connection_slot(self._write_slots, "write"),
-            self._connection() as connection,
+            self._authorized_connection(_authorization) as connection,
         ):
             try:
                 connection.execute("BEGIN IMMEDIATE")
+                graph = self._guard_authorization(_authorization, _expected_digest)
+
+                def current_head(record_id: str) -> KnowledgeRecord | None:
+                    return (
+                        self._load_current(connection, record_id)
+                        if graph is None
+                        else graph.heads.get(record_id)
+                    )
+
+                if manifest_id is not None:
+                    grant = connection.execute(
+                        "SELECT curator_id, approved_at FROM knowledge_folder_manifests "
+                        "WHERE manifest_id = ?",
+                        (manifest_id,),
+                    ).fetchone()
+                    if grant is None or any(
+                        record.review.state is not ReviewState.APPROVED
+                        or record.review.reviewed_by != grant[0]
+                        or record.review.reviewed_at is None
+                        or record.review.reviewed_at.isoformat() != grant[1]
+                        for record in validated_records
+                    ):
+                        raise KnowledgeConflictError(
+                            "folder manifest approval does not match the import"
+                        )
+                    for record_id, version_id in guards.items():
+                        guarded = current_head(record_id)
+                        if guarded is None or guarded.version_id != version_id:
+                            raise KnowledgeConflictError("folder manifest dependency changed")
                 replay = self._load_idempotent_result(
                     connection,
                     idempotency_key,
                     operation_sha256,
                 )
                 if replay is not None:
+                    if manifest_id is not None:
+                        for record in replay.records:
+                            current = current_head(record.record_id)
+                            if current is None or current.etag != record.etag:
+                                raise KnowledgeConflictError(
+                                    "completed manifest record has changed"
+                                )
                     connection.execute("COMMIT")
                     return replay
 
+                if review_generation is not None:
+                    row = connection.execute(
+                        "SELECT commit_generation FROM knowledge_store_identity WHERE singleton = 1"
+                    ).fetchone()
+                    if row is None or row[0] != review_generation:
+                        raise KnowledgeConflictError("knowledge review snapshot changed")
+
                 for record_id, version_id in guards.items():
-                    guarded = self._load_current(connection, record_id)
+                    guarded = current_head(record_id)
                     if guarded is None or guarded.version_id != version_id:
                         raise KnowledgeConflictError("knowledge guard has a stale expected head")
 
                 chains = _group_chains(validated_records)
                 prior_by_id: dict[str, KnowledgeRecord | None] = {}
                 for record_id, chain in chains.items():
-                    previous = self._load_current(connection, record_id)
+                    previous = current_head(record_id)
                     prior_by_id[record_id] = previous
                     actual_head = None if previous is None else previous.version_id
                     if expected_heads[record_id] != actual_head:
                         raise KnowledgeConflictError("knowledge write has a stale expected head")
                     self._validate_chain_against_head(previous, chain)
 
-                self._validate_graph_after_write(connection, chains)
+                encoded = {
+                    record.version_id: (record.model_dump_json(), record.etag)
+                    for record in validated_records
+                }
+                if graph is None:
+                    self._validate_graph_after_write(connection, chains)
+                    delta = None
+                else:
+                    new_heads = sum(record_id not in graph.heads for record_id in chains)
+                    if len(graph.heads) + new_heads > self._limits.max_read_records:
+                        raise KnowledgeStoreLimitError(
+                            "knowledge graph validation exceeds its read bound"
+                        )
+                    delta = graph.check(chains, encoded)
+                    self._check_version_pins(connection, chains, graph.versions)
                 audit_events: list[KnowledgeAuditEvent] = []
                 now = datetime.now(UTC)
-                for record_id in sorted(chains):
+                order = sorted(chains) if review_generation is None else chains
+                for record_id in order:
                     previous = prior_by_id[record_id]
                     for record in chains[record_id]:
                         action = AuditAction.CREATE if previous is None else AuditAction.REVISE
@@ -477,8 +804,7 @@ class KnowledgeStore:
                                 record.record_id,
                                 record.revision_number,
                                 record.kind.value,
-                                record.model_dump_json(),
-                                record.etag,
+                                *encoded[record.version_id],
                                 record.created_at.isoformat(),
                             ),
                         )
@@ -488,6 +814,7 @@ class KnowledgeStore:
                             record=record,
                             idempotency_sha256=idempotency_sha256,
                             occurred_at=now,
+                            manifest_id=manifest_id,
                         )
                         self._insert_audit(connection, event)
                         audit_events.append(event)
@@ -510,6 +837,7 @@ class KnowledgeStore:
                         actor_id=actor_id,
                         action=AuditAction.IMPORT,
                         idempotency_key_sha256=idempotency_sha256,
+                        manifest_id=manifest_id,
                     )
                     self._insert_audit(connection, import_audit)
                     audit_events.append(import_audit)
@@ -530,17 +858,12 @@ class KnowledgeStore:
                         json.dumps(event_ids, separators=(",", ":")),
                     ),
                 )
-                generation_rows = connection.execute(
-                    "UPDATE knowledge_store_identity "
-                    "SET commit_generation = commit_generation + 1 "
-                    "WHERE singleton = 1 AND store_instance_id = ? "
-                    "RETURNING commit_generation",
-                    (self._store_instance_id,),
-                ).fetchall()
-                if len(generation_rows) != 1 or type(generation_rows[0][0]) is not int:
-                    raise KnowledgeStoreError("knowledge database persistent identity changed")
-                self._insert_commit_token(connection, int(generation_rows[0][0]))
+                self._advance_generation(connection)
+                if _verify_input is not None:
+                    _verify_input()
                 connection.execute("COMMIT")
+                if _authorization is not None:
+                    _authorization.committed(delta)
                 return KnowledgeWriteResult(
                     records=validated_records,
                     audit_event_ids=tuple(event_ids),
@@ -562,6 +885,10 @@ class KnowledgeStore:
         actor_id: str,
         idempotency_key: str,
         expected_heads: Mapping[str, str | None],
+        guard_heads: Mapping[str, str] | None = None,
+        manifest_id: str | None = None,
+        _authorization: _CuratorAuthorization | None = None,
+        _verify_input: Callable[[], None] | None = None,
     ) -> KnowledgeWriteResult:
         """Materialize verified blobs and atomically append their validated metadata."""
 
@@ -575,7 +902,116 @@ class KnowledgeStore:
             idempotency_key=idempotency_key,
             expected_heads=expected_heads,
             import_event=True,
+            guard_heads=guard_heads,
+            manifest_id=manifest_id,
+            _authorization=_authorization,
+            _verify_input=_verify_input,
         )
+
+    def manifest_approval(
+        self, manifest_id: str, *, max_bytes: int
+    ) -> FolderManifestApproval | None:
+        _validate_operation_id(manifest_id, "manifest_id")
+        with self._connection_slot(self._read_slots, "read"), self._connection() as connection:
+            return self._read_manifest_approval(connection, manifest_id, max_bytes)
+
+    def _read_manifest_approval(
+        self, connection: SqliteConnection, manifest_id: str, max_bytes: int
+    ) -> FolderManifestApproval | None:
+        row = connection.execute(
+            """
+            SELECT CASE WHEN length(document) <= ? THEN document END, curator_id, approved_at
+            FROM knowledge_folder_manifests WHERE manifest_id = ?
+            """,
+            (min(max_bytes, SQLITE_COUNT_LIMIT_MAX), manifest_id),
+        ).fetchone()
+        if row is None:
+            return None
+        encoded, actor, stamp = row
+        if not isinstance(encoded, bytes) or _folder_manifest_id(encoded) != manifest_id:
+            raise KnowledgeStoreError("stored folder manifest exceeds the byte bound or is corrupt")
+        return FolderManifestApproval(
+            manifest_id, encoded, str(actor), datetime.fromisoformat(str(stamp))
+        )
+
+    def record_manifest_approval(
+        self,
+        document: bytes,
+        *,
+        curator_id: str,
+        expected_heads: Mapping[str, str],
+        _authorization: _CuratorAuthorization | None = None,
+        _verify_input: Callable[[], None] | None = None,
+    ) -> FolderManifestApproval:
+        """Persist a PIN-checked human decision and its audit event in one transaction."""
+        _validate_operation_id(curator_id, "curator_id")
+        manifest_id = _folder_manifest_id(document)
+        now = datetime.now(UTC)
+        pending_grant = None
+        with (
+            self._connection_slot(self._write_slots, "write"),
+            self._authorized_connection(_authorization) as connection,
+        ):
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                graph = self._guard_authorization(_authorization)
+                for record_id, version_id in expected_heads.items():
+                    guarded = (
+                        self._load_current(connection, record_id)
+                        if graph is None
+                        else graph.heads.get(record_id)
+                    )
+                    if guarded is None or guarded.version_id != version_id:
+                        raise KnowledgeConflictError("folder manifest dependency changed")
+                prior = self._read_manifest_approval(connection, manifest_id, len(document))
+                if prior is not None:
+                    if _verify_input is not None:
+                        _verify_input()
+                    connection.execute("COMMIT")
+                    return prior
+                event = KnowledgeAuditEvent(
+                    event_id=f"audit-{uuid4().hex}",
+                    occurred_at=now,
+                    actor_id=curator_id,
+                    action=AuditAction.MANIFEST_APPROVE,
+                    idempotency_key_sha256=hashlib.sha256(manifest_id.encode("ascii")).hexdigest(),
+                    manifest_id=manifest_id,
+                )
+                self._insert_audit(connection, event)
+                connection.execute(
+                    "INSERT INTO knowledge_folder_manifests VALUES (?, ?, ?, ?)",
+                    (manifest_id, document, curator_id, now.isoformat()),
+                )
+                self._advance_generation(connection)
+                if _verify_input is not None:
+                    _verify_input()
+                pending_grant = FolderManifestApproval(manifest_id, document, curator_id, now)
+                connection.execute("COMMIT")
+                if _authorization is not None:
+                    _authorization.committed()
+                return pending_grant
+            except (Exception, KeyboardInterrupt):
+                was_open = connection.in_transaction
+                _rollback(connection)
+                if pending_grant is not None and not was_open:
+                    stored = self._read_manifest_approval(connection, manifest_id, len(document))
+                    if stored == pending_grant:
+                        return stored
+                raise
+            except BaseException:
+                _rollback(connection)
+                raise
+
+    def _advance_generation(self, connection: SqliteConnection) -> None:
+        rows = connection.execute(
+            "UPDATE knowledge_store_identity "
+            "SET commit_generation = commit_generation + 1 "
+            "WHERE singleton = 1 AND store_instance_id = ? RETURNING commit_generation",
+            (self._store_instance_id,),
+        ).fetchall()
+        if len(rows) != 1 or type(rows[0][0]) is not int:
+            raise KnowledgeStoreError("knowledge database persistent identity changed")
+        self._insert_commit_token(connection, rows[0][0])
 
     def get_current(self, record_id: str) -> KnowledgeRecord | None:
         with self.read_snapshot() as snapshot:
@@ -634,6 +1070,41 @@ class KnowledgeStore:
             except BaseException:
                 _rollback(connection)
                 raise
+
+    @contextmanager
+    def _authorization_scope(self) -> Iterator[_CuratorAuthorization]:
+        with self._connection_slot(self._read_slots, "read"), self._connection() as connection:
+            authorization = _CuratorAuthorization(self, connection)
+            try:
+                yield authorization
+            finally:
+                authorization.closed = True
+
+    @contextmanager
+    def _authorized_connection(
+        self, authorization: _CuratorAuthorization | None
+    ) -> Iterator[SqliteConnection]:
+        if authorization is None:
+            with self._connection() as connection:
+                yield connection
+            return
+        if authorization.store is not self or authorization.closed or authorization.graph is None:
+            raise KnowledgeConflictError(
+                "knowledge authorization snapshot is unavailable for this store"
+            )
+        yield authorization.connection
+
+    def _guard_authorization(
+        self, authorization: _CuratorAuthorization | None, expected_digest: str | None = None
+    ) -> _VerifiedGraph | None:
+        if authorization is None:
+            return None
+        authorization._check()
+        graph = authorization.graph
+        assert graph is not None
+        if expected_digest is not None and graph.digest != expected_digest:
+            raise KnowledgeAuthorizationChangedError("knowledge authorization head digest changed")
+        return graph
 
     @contextmanager
     def _connection_slot(
@@ -1039,6 +1510,22 @@ class KnowledgeStore:
                         version_ids_json TEXT NOT NULL,
                         audit_event_ids_json TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS knowledge_folder_manifests (
+                        manifest_id TEXT PRIMARY KEY NOT NULL,
+                        document BLOB NOT NULL,
+                        curator_id TEXT NOT NULL,
+                        approved_at TEXT NOT NULL
+                    );
+                    CREATE TRIGGER IF NOT EXISTS knowledge_folder_manifest_no_update
+                    BEFORE UPDATE ON knowledge_folder_manifests
+                    BEGIN
+                        SELECT RAISE(ABORT, 'folder manifest approvals are immutable');
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS knowledge_folder_manifest_no_delete
+                    BEFORE DELETE ON knowledge_folder_manifests
+                    BEGIN
+                        SELECT RAISE(ABORT, 'folder manifest approvals are immutable');
+                    END;
                     CREATE TRIGGER IF NOT EXISTS knowledge_records_no_update
                     BEFORE UPDATE ON knowledge_records
                     BEGIN
@@ -1180,27 +1667,16 @@ class KnowledgeStore:
         current_records = tuple(current.values())
         validate_hierarchy_acyclic(current_records)
         validate_knowledge_links(current_records)
-        if any(
-            isinstance(chain[-1].payload, ConflictPayload)
-            and chain[-1].payload.resolution is not None
-            and chain[-1].lifecycle_state is KnowledgeLifecycleState.ACTIVE
-            for chain in chains.values()
-        ):
-            # PM policy pending user review: refuse, rather than cascade to dependants.
-            # The check reuses the index's active graph and validators under the write
-            # transaction. A resolution may not break a valid graph, and may not leave an
-            # already invalid graph invalid; one that makes it valid again is the repair
-            # path, because retiring a broken record is the only API route out.
-            graph_valid_before = _active_graph_valid(before_records)
-            graph_valid_after = _active_graph_valid(current_records)
-            if graph_valid_before and not graph_valid_after:
-                raise KnowledgeLoserReferencedError(
-                    "conflict resolution would invalidate active links"
-                )
-            if not graph_valid_before and not graph_valid_after:
-                raise KnowledgeActiveGraphInvalidError(
-                    "the active knowledge graph is invalid and this resolution does not repair it"
-                )
+        if _checks_active_resolution(chains):
+            _check_active_resolution(before_records, current_records)
+        self._check_version_pins(connection, chains)
+
+    def _check_version_pins(
+        self,
+        connection: SqliteConnection,
+        chains: Mapping[str, tuple[KnowledgeRecord, ...]],
+        verified_versions: Mapping[str, KnowledgeRecord] | None = None,
+    ) -> None:
         new_versions = {r.version_id: r for chain in chains.values() for r in chain}
         for record in new_versions.values():
             payload = record.payload
@@ -1211,6 +1687,8 @@ class KnowledgeStore:
                 pins = payload.member_version_ids
             for record_id, version_id in pins.items():
                 pinned = new_versions.get(version_id)
+                if pinned is None and verified_versions is not None:
+                    pinned = verified_versions.get(version_id)
                 if pinned is None:
                     row = connection.execute(
                         "SELECT record_json, record_etag FROM knowledge_records "
@@ -1241,6 +1719,37 @@ class KnowledgeStore:
             "INSERT INTO knowledge_audit_events (event_id, event_json) VALUES (?, ?)",
             (event.event_id, event.model_dump_json()),
         )
+
+    def _curator_write_receipt(
+        self,
+        authorization: _CuratorAuthorization,
+        idempotency_key: str,
+        records: Sequence[KnowledgeRecord],
+        *,
+        actor_id: str,
+        guard_heads: Mapping[str, str] | None = None,
+        manifest_id: str | None = None,
+    ) -> KnowledgeWriteResult | None:
+        """Check a failed write's exact durable receipt using its existing bound connection."""
+        with self._authorized_connection(authorization) as connection:
+            self._validate_database_binding(connection)
+            if connection.in_transaction:
+                return None
+            operation = _operation_sha256(
+                tuple(records),
+                {record.record_id: record.revision_of for record in records},
+                actor_id,
+                manifest_id is not None,
+                guard_heads,
+                manifest_id,
+            )
+            try:
+                result = self._load_idempotent_result(connection, idempotency_key, operation)
+            except KnowledgeConflictError:
+                return None
+            if result is not None and result.records != tuple(records):
+                raise KnowledgeStoredJsonError("curator write receipt record bytes changed")
+            return result
 
     def _load_idempotent_result(
         self,
@@ -1477,6 +1986,7 @@ def _operation_sha256(
     actor_id: str,
     import_event: bool,
     guard_heads: Mapping[str, str] | None = None,
+    manifest_id: str | None = None,
 ) -> str:
     content = {
         "actor_id": actor_id,
@@ -1486,6 +1996,8 @@ def _operation_sha256(
     }
     if guard_heads:
         content["guard_heads"] = dict(sorted(guard_heads.items()))
+    if manifest_id is not None:
+        content["manifest_id"] = manifest_id
     return hashlib.sha256(canonical_json_bytes(content)).hexdigest()
 
 
@@ -1496,6 +2008,7 @@ def _audit_event(
     record: KnowledgeRecord,
     idempotency_sha256: str,
     occurred_at: datetime,
+    manifest_id: str | None = None,
 ) -> KnowledgeAuditEvent:
     return KnowledgeAuditEvent(
         event_id=f"audit-{uuid4().hex}",
@@ -1506,7 +2019,12 @@ def _audit_event(
         version_id=record.version_id,
         idempotency_key_sha256=idempotency_sha256,
         record_etag=record.etag,
+        manifest_id=manifest_id,
     )
+
+
+def _folder_manifest_id(document: bytes) -> str:
+    return f"manifest-{hashlib.sha256(document).hexdigest()}"
 
 
 def _validate_operation_id(value: str, label: str) -> None:
@@ -1531,6 +2049,33 @@ def _verified_record(row: Sequence[object]) -> KnowledgeRecord:
     if len(row) < 2 or not hmac_compare(record.etag, str(row[1])):
         raise KnowledgeStoreError("stored knowledge record integrity check failed")
     return record
+
+
+def _checks_active_resolution(chains: Mapping[str, tuple[KnowledgeRecord, ...]]) -> bool:
+    for chain in chains.values():
+        head = chain[-1]
+        if (
+            isinstance(head.payload, ConflictPayload)
+            and head.payload.resolution is not None
+            and head.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+        ):
+            return True
+    return False
+
+
+def _check_active_resolution(
+    before: Sequence[KnowledgeRecord], after: Sequence[KnowledgeRecord]
+) -> None:
+    # A resolution may repair a broken graph. It may neither break a valid graph
+    # nor leave an already invalid graph invalid.
+    graph_valid_before = _active_graph_valid(before)
+    if _active_graph_valid(after):
+        return
+    if graph_valid_before:
+        raise KnowledgeLoserReferencedError("conflict resolution would invalidate active links")
+    raise KnowledgeActiveGraphInvalidError(
+        "the active knowledge graph is invalid and this resolution does not repair it"
+    )
 
 
 def _active_graph_valid(records: Sequence[KnowledgeRecord]) -> bool:

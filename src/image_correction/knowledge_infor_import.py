@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -58,6 +58,7 @@ from image_correction.knowledge_curator_import import (
     describe_validation_error,
     draft_record,
     file_reader,
+    inspect_image_bytes,
     inspect_image_file,
     linked_asset_payloads,
     rights_permissions,
@@ -233,6 +234,8 @@ def plan_infor_import(
     rights_class: str,
     limits: KnowledgeImportLimits,
     now: datetime,
+    attachments: Mapping[str, ConceptPayload] | None = None,
+    verified_read: Callable[[Path, int], bytes] | None = None,
 ) -> PlannedImport:
     """Read every keyword folder of ``source_dir`` and build the linked draft record set."""
 
@@ -263,17 +266,45 @@ def plan_infor_import(
         bound = bindings.get(fold(keyword))
         return concept_id_for(keyword) if bound is None else bound.concept_id
 
-    folders, issues = scan_infor_folders(source_root, rule, limits, concept_id_of=concept_id_of)
+    folders, issues = scan_infor_folders(
+        source_root, rule, limits, concept_id_of=concept_id_of, verified_read=verified_read
+    )
+    attached = dict(attachments or {})
+    if attached.keys() - {folder.name for folder in folders}:
+        raise CuratorImportError("attachment must name an exact keyword folder")
+    for index, folder in enumerate(folders):
+        if folder.name in attached:
+            images = tuple(sorted(folder.images, key=lambda image: image.path.name))[
+                : profile.attachment_image_limit
+            ]
+            folders[index] = replace(
+                folder,
+                images=images,
+                variants={
+                    image.sha256: folder.variants[image.sha256]
+                    for image in images
+                    if image.sha256 in folder.variants
+                },
+            )
     origin: dict[str, Any] = {
         "mode": "infor_folders",
         "rights_class": rights_class,
         "folders": len(folders),
-        "drafts": [_draft_summary(folder, rights_class, concept_id_of) for folder in folders],
+        "drafts": [
+            _draft_summary(folder, rights_class, concept_id_of, attached.get(folder.name))
+            for folder in folders
+        ],
     }
     if issues:
         return PlannedImport((), {}, tuple(issues), (), origin)
     records, sources, build_issues = _build_records(
-        folders, profile, class_rule, bindings, rights_class=rights_class, now=now
+        folders,
+        profile,
+        class_rule,
+        bindings,
+        rights_class=rights_class,
+        now=now,
+        attachments=attached,
     )
     return PlannedImport(
         records=tuple(records) if not build_issues else (),
@@ -285,23 +316,33 @@ def plan_infor_import(
 
 
 def _draft_summary(
-    folder: InforFolder, rights_class: str, concept_id_of: Callable[[str], str]
+    folder: InforFolder,
+    rights_class: str,
+    concept_id_of: Callable[[str], str],
+    attachment: ConceptPayload | None = None,
 ) -> dict[str, Any]:
     """One dry-run row: what the curator will be asked to review for this folder."""
 
     row: dict[str, Any] = {
         "folder": folder.name,
         "keyword": folder.text.keyword,
-        "concept_id": concept_id_of(folder.text.keyword),
+        "concept_id": (
+            concept_id_of(folder.text.keyword)
+            if attachment is None
+            else attachment.concept.concept_id
+        ),
         "image_count": len(folder.images),
         "image_sha256": [image.sha256 for image in folder.images],
         "rights_class": rights_class,
         "description_characters": len(folder.text.description),
+        "description_sha256": hashlib.sha256(folder.text.description.encode("utf-8")).hexdigest(),
         "infor_sha256": folder.infor_sha256,
     }
     if folder.variants:
         # Decision 357: the curator reviews the tags with the draft (the key is absent otherwise).
         row["variant_tags"] = {sha: folder.variants[sha] for sha in sorted(folder.variants)}
+    if attachment is not None:
+        row["selected_images"] = [f"{folder.name}/{image.path.name}" for image in folder.images]
     return row
 
 
@@ -311,6 +352,7 @@ def scan_infor_folders(
     limits: KnowledgeImportLimits,
     *,
     concept_id_of: Callable[[str], str] = concept_id_for,
+    verified_read: Callable[[Path, int], bytes] | None = None,
 ) -> tuple[list[InforFolder], list[ImportIssue]]:
     """Every direct child must be a real keyword folder; anything else refuses the import."""
 
@@ -334,7 +376,7 @@ def scan_infor_folders(
                 _issue("unexpected_entry", "the source may hold only keyword folders", entry)
             )
         else:
-            folder = _scan_folder(entry, rule, limits, issues)
+            folder = _scan_folder(entry, rule, limits, issues, verified_read)
             if folder is not None:
                 folders.append(folder)
     issues.extend(_duplicate_issues(folders, concept_id_of))
@@ -361,6 +403,7 @@ def _scan_folder(
     rule: InforImportRule,
     limits: KnowledgeImportLimits,
     issues: list[ImportIssue],
+    verified_read: Callable[[Path, int], bytes] | None,
 ) -> InforFolder | None:
     before = len(issues)
     resolved = folder.resolve(strict=True)
@@ -399,7 +442,13 @@ def _scan_folder(
         elif rule.variants_filename is not None and child.name == rule.variants_filename:
             sidecar = child
         else:
-            info, refusal = inspect_image_file(child, limits)
+            info, refusal = (
+                inspect_image_file(child, limits)
+                if verified_read is None
+                else inspect_image_bytes(
+                    child, verified_read(child, limits.max_asset_bytes), limits
+                )
+            )
             if refusal is not None:
                 issues.append(ImportIssue(refusal[0], refusal[1], file=label))
             elif info is not None:
@@ -408,8 +457,7 @@ def _scan_folder(
         issues.append(_issue("infor_missing", f"the folder has no {rule.infor_filename}", folder))
         return None
     try:
-        with infor.open("rb") as handle:
-            data = read_at_most(handle, rule.max_infor_bytes + 1)
+        data = _read_infor_file(infor, rule.max_infor_bytes, verified_read)
         text = parse_infor(
             data,
             max_bytes=rule.max_infor_bytes,
@@ -427,8 +475,7 @@ def _scan_folder(
     variants_sha256: str | None = None
     if sidecar is not None and len(issues) == before:
         try:
-            with sidecar.open("rb") as handle:
-                side_data = read_at_most(handle, rule.max_infor_bytes + 1)
+            side_data = _read_infor_file(sidecar, rule.max_infor_bytes, verified_read)
             variants = parse_variants(
                 side_data,
                 max_bytes=rule.max_infor_bytes,
@@ -454,6 +501,15 @@ def _scan_folder(
         variants=variants,
         variants_sha256=variants_sha256,
     )
+
+
+def _read_infor_file(
+    path: Path, max_bytes: int, verified_read: Callable[[Path, int], bytes] | None
+) -> bytes:
+    if verified_read is not None:
+        return verified_read(path, max_bytes)
+    with path.open("rb") as handle:
+        return read_at_most(handle, max_bytes + 1)
 
 
 def _duplicate_issues(
@@ -507,6 +563,7 @@ def _build_records(
     *,
     rights_class: str,
     now: datetime,
+    attachments: Mapping[str, ConceptPayload] | None = None,
 ) -> tuple[list[KnowledgeRecord], dict[str, AssetSource], list[ImportIssue]]:
     shared: dict[str, KnowledgePayload] = {}
     per_asset: list[KnowledgePayload] = []
@@ -526,11 +583,18 @@ def _build_records(
         # A keyword the pinned label table names rebuilds the stored concept exactly (same id,
         # label, aliases and version); the image records keep the infor keyword as imported.
         bound = bindings.get(fold(keyword))
-        concept_id = concept_id_for(keyword) if bound is None else bound.concept_id
+        attachment = None if attachments is None else attachments.get(folder.name)
+        concept_id = (
+            attachment.concept.concept_id
+            if attachment is not None
+            else concept_id_for(keyword)
+            if bound is None
+            else bound.concept_id
+        )
         # Folder names are only provenance; percent-encoding keeps the URN inert ASCII.
         folder_ref = quote(folder.name, safe="")
         try:
-            shared[concept_id] = ConceptPayload(
+            shared[concept_id] = attachment or ConceptPayload(
                 concept=ReferenceConcept(
                     concept_id=concept_id,
                     version_id=f"{concept_id}-ref-v1" if bound is None else bound.version_id,

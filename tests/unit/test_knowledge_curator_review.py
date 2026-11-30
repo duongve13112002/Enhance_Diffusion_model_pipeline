@@ -7,6 +7,7 @@ import inspect
 import io
 import json
 import shutil
+from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from image_correction.knowledge_api import (
 from image_correction.knowledge_contracts import (
     AssertionPayload,
     AssetPayload,
+    KnowledgeDomain,
     KnowledgeLifecycleState,
     KnowledgeRecordKind,
     ReviewState,
@@ -200,11 +202,15 @@ def _cli(
 ) -> int:
     """Run the CLI with a scripted terminal; by default the user types the right PIN once."""
 
-    return _main(
-        ["--project-root", str(root), "--config", config, "--profile", profile_path, *args],
-        console=console or ScriptedConsole(TEST_PIN),
-        pin_cost=CHEAP_PIN_COST,
-    )
+    prefix = ["--project-root", str(root), "--config", config, "--profile", profile_path]
+    owner = console or ScriptedConsole(TEST_PIN)
+    if args[0] == "decide" and "--preview" not in args and "--expect-preview-id" not in args:
+        with redirect_stdout(io.StringIO()) as shown:
+            code = _main([*prefix, *args, "--preview"], console=owner, pin_cost=CHEAP_PIN_COST)
+        if code != EXIT_OK:
+            return code
+        args = (*args, "--expect-preview-id", json.loads(shown.getvalue())["preview_id"])
+    return _main([*prefix, *args], console=owner, pin_cost=CHEAP_PIN_COST)
 
 
 def _runtime(root: Path) -> KnowledgeRuntimeSettings:
@@ -910,7 +916,7 @@ async def test_import_approve_build_activate_retrieves_only_the_approved_asset(
         and r.payload.assertion.assertion_id == corgi_asset.payload.asset.assertion_ids[0]
     )
     embedding = _Embedding()
-    service = ConcreteKnowledgeProductionService(
+    service = ConcreteKnowledgeProductionService(  # type: ignore[no-untyped-call]
         store=store, runtime=_runtime(curator_project), embeddings=embedding, now=lambda: NOW
     )
     try:
@@ -939,7 +945,7 @@ async def test_import_approve_build_activate_retrieves_only_the_approved_asset(
             limit=5,
             ledger=ledger,
             applicabilityContext=RequirementApplicabilityContext(
-                domain="other",
+                domain=KnowledgeDomain.OTHER,
                 target_entity_id=assertion.subject_id,
                 facets=(),
                 negated_facts=frozenset(),
@@ -997,7 +1003,7 @@ async def _freeze_hau_dong(root: Path, asset_id: str) -> Any:
         if isinstance(r.payload, AssertionPayload)
         and r.payload.assertion.assertion_id == asset.payload.asset.assertion_ids[0]
     )
-    service = ConcreteKnowledgeProductionService(
+    service = ConcreteKnowledgeProductionService(  # type: ignore[no-untyped-call]
         store=store, runtime=_runtime(root), embeddings=_Embedding(), now=lambda: NOW
     )
     try:
@@ -1022,7 +1028,7 @@ async def _freeze_hau_dong(root: Path, asset_id: str) -> Any:
             limit=5,
             ledger=ledger,
             applicabilityContext=RequirementApplicabilityContext(
-                domain="other",
+                domain=KnowledgeDomain.OTHER,
                 target_entity_id=assertion.subject_id,
                 facets=(),
                 negated_facts=frozenset(),
@@ -1096,7 +1102,7 @@ async def test_index_status_reports_the_class_records_left_out_and_keeps_it_on_r
     assert decided == 0
 
     def service() -> ConcreteKnowledgeProductionService:
-        return ConcreteKnowledgeProductionService(
+        return ConcreteKnowledgeProductionService(  # type: ignore[no-untyped-call]
             store=_store(curator_project),
             runtime=_runtime(curator_project),
             embeddings=_Embedding(),

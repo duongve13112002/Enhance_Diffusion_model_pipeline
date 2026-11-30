@@ -34,6 +34,15 @@ knowledge_curator_import:
   max_rows: 1000
   # Project-relative scratch directory for staged JSONL/ZIP; removed after each run.
   staging_dir: .tmp/knowledge-import-staging
+  decision_batch_size: 64
+  attachment_image_limit: 5
+  manifest_max_files: 2048
+  manifest_max_bytes: 4194304
+  manifest_max_snapshot_bytes: 268435456
+  vlm_prescreen_enabled: false
+  vlm_prescreen_profile: null
+  vlm_prescreen_stage: null
+  vlm_prescreen_max_images: null
   # Human-only factor for `decide` (set it yourself with the set-pin command). The PIN file is a
   # direct child of .secrets/ and holds only a salted scrypt hash. A wrong PIN uses one attempt;
   # attempts persist across runs until a correct PIN. Neither value is a secret.

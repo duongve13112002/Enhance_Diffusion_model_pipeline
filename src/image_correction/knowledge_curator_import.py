@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -63,6 +63,7 @@ from image_correction.knowledge_contracts import (
     RightsPolicyPayload,
     SourceDocumentPayload,
     TransferPolicyPayload,
+    canonical_json_bytes,
     knowledge_payload_sha256,
     payload_identity,
 )
@@ -75,10 +76,8 @@ from image_correction.knowledge_import import (
     validate_raster_image,
 )
 from image_correction.knowledge_store import (
-    KnowledgeConflictError,
     KnowledgeStore,
     KnowledgeStoreError,
-    KnowledgeStoreLimitError,
 )
 from image_correction.knowledge_text_projection import max_v3_description_characters
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
@@ -99,6 +98,7 @@ from image_correction.references import (
 )
 from image_correction.rights_classes import MAX_RIGHTS_CLASSES, validate_rights_class_name
 from image_correction.safe_artifact_io import read_at_most
+from image_correction.vlm_runtime import VlmStageRole
 from image_correction.wp8_contracts import WP8ContractError, load_strict_yaml
 
 PROFILE_SCHEMA_VERSION = "knowledge-curator-import-v1"
@@ -145,6 +145,19 @@ _MESSAGE_VALUE_CHARS = 64
 
 class CuratorImportError(ValueError):
     """Setup or usage failure that prevents an import from starting."""
+
+
+class CuratorPreviewError(CuratorImportError):
+    """A human approval lacks its exact preview or the preview inputs changed."""
+
+
+def approval_refusal(error: BaseException, chunk_index: int | None) -> dict[str, Any]:
+    """Describe a refusal without implying any record in the blocked chunk was written."""
+    return {
+        "type": type(error).__name__,
+        "message": str(error) or type(error).__name__,
+        "chunk_index": chunk_index,
+    }
 
 
 class _ProfileModel(BaseModel):
@@ -360,6 +373,15 @@ class CuratorImportProfile(_ProfileModel):
     max_catalogue_bytes: StrictInt = Field(gt=0)
     max_rows: StrictInt = Field(gt=0)
     staging_dir: str = Field(min_length=1)
+    decision_batch_size: StrictInt = Field(gt=0)
+    attachment_image_limit: StrictInt = Field(gt=0)
+    manifest_max_files: StrictInt = Field(gt=0)
+    manifest_max_bytes: StrictInt = Field(gt=0)
+    manifest_max_snapshot_bytes: StrictInt = Field(gt=0)
+    vlm_prescreen_enabled: StrictBool
+    vlm_prescreen_profile: str | None
+    vlm_prescreen_stage: VlmStageRole | None
+    vlm_prescreen_max_images: Annotated[StrictInt, Field(gt=0)] | None
     # Human-only factor for terminal decisions (see knowledge_curator_pin).
     pin_file: str
     pin_max_attempts: StrictInt = Field(ge=1)
@@ -454,10 +476,19 @@ class CuratorImportProfile(_ProfileModel):
         )
         if self.importer_id in self.curator_ids:
             raise ValueError("the importer identity may not also be a curator identity")
+        screen_fields = (
+            bool(self.vlm_prescreen_profile),
+            self.vlm_prescreen_stage is not None,
+            self.vlm_prescreen_max_images is not None,
+        )
+        if any(enabled != self.vlm_prescreen_enabled for enabled in screen_fields):
+            raise ValueError("VLM pre-screen profile, stage and image budget must match enablement")
         return self
 
 
-def load_import_profile(path: str | Path, project_root: str | Path) -> CuratorImportProfile:
+def load_import_profile(
+    path: str | Path, project_root: str | Path, *, encoded: bytes | None = None
+) -> CuratorImportProfile:
     """Load the project-local YAML profile; duplicate keys and unknown fields fail."""
 
     try:
@@ -465,8 +496,9 @@ def load_import_profile(path: str | Path, project_root: str | Path) -> CuratorIm
         resolved = resolve_project_path(
             root, path, approved_directories={"configs"}, require_exists=True
         )
-        with resolved.open("rb") as handle:
-            encoded = handle.read(MAX_CONFIG_BYTES + 1)
+        if encoded is None:
+            with resolved.open("rb") as handle:
+                encoded = handle.read(MAX_CONFIG_BYTES + 1)
         if len(encoded) > MAX_CONFIG_BYTES:
             raise CuratorImportError("the import profile exceeds the size limit")
         raw = load_strict_yaml(encoded, max_bytes=MAX_CONFIG_BYTES)
@@ -480,6 +512,22 @@ def load_import_profile(path: str | Path, project_root: str | Path) -> CuratorIm
         raise CuratorImportError(
             f"the import profile is invalid: {describe_validation_error(error)}"
         ) from None
+
+
+def effective_rights(records: Iterable[KnowledgeRecord]) -> list[dict[str, Any]]:
+    """Show the exact committed rights values, sharing identical policies in the preview."""
+    groups: dict[bytes, dict[str, Any]] = {}
+    for record in records:
+        if isinstance(record.payload, RightsPolicyPayload):
+            policy = record.payload.rights_policy
+            values = policy.model_dump(mode="json", exclude={"policy_id", "version_id"})
+            values["cloud_retention_allowed"] = policy.cloud_retention_allowed
+            row = groups.setdefault(canonical_json_bytes(values), {**values, "policy_ids": []})
+            row["policy_ids"].append(policy.policy_id)
+    return [
+        {**groups[key], "policy_ids": sorted(set(groups[key]["policy_ids"]))}
+        for key in sorted(groups)
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -761,6 +809,12 @@ def inspect_image_file(
             data = read_at_most(handle, limits.max_asset_bytes + 1)
     except OSError:
         return None, ("file_unreadable", "the image file could not be read")
+    return inspect_image_bytes(path, data, limits)
+
+
+def inspect_image_bytes(
+    path: Path, data: bytes, limits: KnowledgeImportLimits
+) -> tuple[ImageInfo | None, tuple[str, str] | None]:
     if len(data) > limits.max_asset_bytes:
         return None, ("asset_too_large", "the image exceeds the configured asset byte bound")
     try:
@@ -1620,58 +1674,59 @@ def execute_import(
         )
     except ProjectPathError as error:
         raise CuratorImportError("the staging directory must be inside the project") from error
-    heads = _preflight(store, planned, max_read_records, report)
-    if report["conflicts"] or report["issues"]:
-        report["status"] = "refused"
-        return report
-    chunks = plan_chunks(
-        planned.records,
-        planned.sources,
-        limits=limits,
-        max_records_per_transaction=max_records_per_transaction,
-    )
-    report["chunks"] = len(chunks)
-    staging_root.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="kimport-", dir=staging_root))
-    created = 0
-    try:
-        validator = KnowledgeImportValidator(root, limits)
-        for index, chunk in enumerate(chunks, start=1):
-            jsonl, archive = _stage_chunk(chunk, work, index)
-            batch = validator.validate(jsonl, archive)
-            fresh = _fresh_batch(batch, heads)
-            if fresh is None:
-                continue
-            if commit:
-                result = store.import_validated(
-                    fresh,
-                    actor_id=profile.importer_id,
-                    idempotency_key=_idempotency_key(fresh.records),
-                    expected_heads={record.record_id: None for record in fresh.records},
-                )
-                created += len(result.records)
-            else:
-                created += len(fresh.records)
-            for record in fresh.records:
-                heads[record.record_id] = record.payload_sha256
-            jsonl.unlink(missing_ok=True)
-            if archive is not None:
-                archive.unlink(missing_ok=True)
-    except (
-        KnowledgeImportError,
-        KnowledgeContractError,
-        KnowledgeStoreError,
-        KnowledgeConflictError,
-        KnowledgeStoreLimitError,
-        CuratorImportError,
-        OSError,
-    ) as error:
-        report["status"] = "failed"
-        report["error"] = f"{type(error).__name__}: {error}"
-    else:
-        report["status"] = "dry_run" if not commit else "imported"
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    with store._authorization_scope() as authorization:
+        current, _, _ = authorization.read_heads(max_read_records)
+        heads = _preflight(current, planned, report)
+        if report["conflicts"] or report["issues"]:
+            report["status"] = "refused"
+            return report
+        chunks = plan_chunks(
+            planned.records,
+            planned.sources,
+            limits=limits,
+            max_records_per_transaction=max_records_per_transaction,
+        )
+        report["chunks"] = len(chunks)
+        staging_root.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="kimport-", dir=staging_root))
+        created = 0
+        try:
+            validator = KnowledgeImportValidator(root, limits)
+            for index, chunk in enumerate(chunks, start=1):
+                jsonl, archive = _stage_chunk(chunk, work, index)
+                batch = validator.validate(jsonl, archive)
+                fresh = _fresh_batch(batch, heads)
+                if fresh is None:
+                    continue
+                if commit:
+                    result = store.import_validated(
+                        fresh,
+                        actor_id=profile.importer_id,
+                        idempotency_key=_idempotency_key(fresh.records),
+                        expected_heads={record.record_id: None for record in fresh.records},
+                        _authorization=authorization,
+                    )
+                    created += len(result.records)
+                else:
+                    created += len(fresh.records)
+                for record in fresh.records:
+                    heads[record.record_id] = record.payload_sha256
+                jsonl.unlink(missing_ok=True)
+                if archive is not None:
+                    archive.unlink(missing_ok=True)
+        except (
+            KnowledgeImportError,
+            KnowledgeContractError,
+            KnowledgeStoreError,
+            CuratorImportError,
+            OSError,
+        ) as error:
+            report["status"] = "failed"
+            report["error"] = f"{type(error).__name__}: {error}"
+        else:
+            report["status"] = "dry_run" if not commit else "imported"
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     report["records_created"] = created
     report["records_unchanged"] = (
         len(planned.records) - created if created <= len(planned.records) else 0
@@ -1693,17 +1748,12 @@ def _fresh_batch(
 
 
 def _preflight(
-    store: KnowledgeStore,
+    existing: Mapping[str, KnowledgeRecord],
     planned: PlannedImport,
-    max_read_records: int,
     report: dict[str, Any],
 ) -> dict[str, str | None]:
     """Compare planned records with store heads: identical are skipped, differing refuse."""
 
-    existing = {
-        record.record_id: record
-        for record in store.list_current(max_read_records, require_complete=True)
-    }
     known_asset_sha = {
         record.payload.asset.sha256: record.record_id
         for record in existing.values()

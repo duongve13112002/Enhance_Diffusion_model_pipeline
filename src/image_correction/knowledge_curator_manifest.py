@@ -1,0 +1,619 @@
+"""Folder inventory capture, human grant binding and resumable approved imports."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from itertools import islice
+from pathlib import Path, PureWindowsPath
+from typing import Any, cast
+
+from image_correction.config import MAX_CONFIG_BYTES
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.knowledge_contracts import (
+    AssertionPayload,
+    AssetPayload,
+    ConceptPayload,
+    KnowledgeLifecycleState,
+    KnowledgeRecord,
+    PublisherPayload,
+    ReviewDecision,
+    ReviewState,
+    canonical_json_bytes,
+    knowledge_payload_sha256,
+)
+from image_correction.knowledge_curator_import import (
+    CuratorImportError,
+    CuratorImportProfile,
+    CuratorPreviewError,
+    ImportChunk,
+    PlannedImport,
+    approval_refusal,
+    effective_rights,
+    plan_chunks,
+    utc_now,
+)
+from image_correction.knowledge_import import ValidatedAsset, ValidatedKnowledgeImport
+from image_correction.knowledge_infor_import import plan_infor_import
+from image_correction.knowledge_runtime import KnowledgeRuntimeSettings
+from image_correction.knowledge_store import (
+    FolderManifestApproval,
+    KnowledgeStore,
+    _CuratorAuthorization,
+)
+from image_correction.references import AssertionStatus
+from image_correction.safe_artifact_io import (
+    read_bounded_project_file,
+    require_safe_project_artifact_path,
+)
+from image_correction.wait_limits import bounded_ssize
+
+MANIFEST_SCHEMA = "knowledge-curator-folder-manifest-v2"
+_MANIFEST_ID = re.compile(r"manifest-[0-9a-f]{64}")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _name_key(name: str) -> str:
+    if (
+        not name
+        or name in {".", ".."}
+        or name.endswith((".", " "))
+        or any(char in '\\/:*?"<>|' or unicodedata.category(char).startswith("C") for char in name)
+        or PureWindowsPath(name).is_reserved()
+    ):
+        raise CuratorImportError("folder manifest entry has an unsafe or ambiguous name")
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _entries(path: Path, limit: int) -> list[Path]:
+    entries = sorted(islice(path.iterdir(), bounded_ssize(limit + 1)), key=lambda entry: entry.name)
+    keys = [_name_key(entry.name) for entry in entries]
+    if len(entries) > limit or len(keys) != len(set(keys)):
+        raise CuratorImportError("folder manifest exceeds the entry bound or contains name aliases")
+    return entries
+
+
+def _inventory(root: Path, source: Path, profile: CuratorImportProfile) -> tuple[Path, ...]:
+    rule = profile.infor_import
+    if rule is None:
+        raise CuratorImportError("folder manifests require infor_import settings")
+    files: list[Path] = []
+    folders = _entries(source, rule.max_folders)
+    if not folders:
+        raise CuratorImportError("folder manifest has no keyword folders")
+    for folder in folders:
+        require_safe_project_artifact_path(
+            folder, project_root=root, must_exist=True, require_file=False
+        )
+        if not folder.is_dir():
+            raise CuratorImportError("folder manifest source may contain only keyword folders")
+        remaining = profile.manifest_max_files - len(files)
+        # The required infor file and optional variants sidecar are the only metadata entries.
+        members = _entries(folder, min(remaining, rule.max_images_per_folder + 2))
+        if not members:
+            raise CuratorImportError("folder manifest contains an empty keyword folder")
+        files.extend(members)
+    return tuple(files)
+
+
+def canonical_folder_manifest(content: Mapping[str, Any]) -> tuple[str, bytes]:
+    """Canonicalize exact paths, independent of enumeration order, without merging aliases."""
+    files = sorted(content["files"], key=lambda row: row["path"])
+    keys: set[tuple[str, ...]] = set()
+    folder_spellings: dict[str, str] = {}
+    for file in files:
+        parts = file["path"].split("/")
+        if len(parts) != 2:
+            raise CuratorImportError("folder manifest file must be inside one keyword folder")
+        key = tuple(map(_name_key, parts))
+        if folder_spellings.setdefault(key[0], parts[0]) != parts[0]:
+            raise CuratorImportError("folder manifest contains aliases for a keyword folder")
+        if key in keys:
+            raise CuratorImportError("folder manifest contains duplicate file identities")
+        keys.add(key)
+    document = canonical_json_bytes({**content, "files": files})
+    return f"manifest-{_sha256(document)}", document
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedFolderManifest:
+    manifest_id: str
+    document: bytes
+    content: Mapping[str, Any]
+    plan: PlannedImport
+    chunks: tuple[ImportChunk, ...]
+    guard_heads: Mapping[str, str]
+    _authorization: _CuratorAuthorization
+    verify_input: Callable[[], None]
+    verify_screen_profile: Callable[[], None]
+
+
+def _stored_heads(approval: FolderManifestApproval, store: KnowledgeStore) -> dict[str, str]:
+    try:
+        content = loads_bounded(approval.document, max_depth=MAX_STORED_JSON_DEPTH)
+        if (
+            not isinstance(content, dict)
+            or content.get("schema_version") != MANIFEST_SCHEMA
+            or content.get("store_binding") != store.manifest_store_binding
+            or not isinstance(content.get("guard_heads"), dict)
+            or canonical_json_bytes(content) != approval.document
+        ):
+            raise ValueError
+        guards = content["guard_heads"]
+        if not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in guards.items()
+        ):
+            raise ValueError
+        return cast(dict[str, str], guards)
+    except (ValueError, TypeError, KeyError):
+        raise CuratorImportError("manifest approval is invalid for this store") from None
+
+
+def read_folder_approval(
+    store: KnowledgeStore, manifest_id: str, profile: CuratorImportProfile
+) -> FolderManifestApproval:
+    if _MANIFEST_ID.fullmatch(manifest_id) is None:
+        raise CuratorImportError("manifest id must be a folder manifest content identity")
+    approval = store.manifest_approval(manifest_id, max_bytes=profile.manifest_max_bytes)
+    if approval is None:
+        raise CuratorImportError("no human approval exists for this folder manifest")
+    return approval
+
+
+def read_curator_config(root: Path, path: str) -> bytes:
+    """Read the bounded profile bytes used for both parsing and authorization."""
+    supplied = root / path
+    if not supplied.is_relative_to(root / "configs") or ".." in supplied.parts:
+        raise CuratorImportError("curator configuration must be under configs")
+    safe = require_safe_project_artifact_path(supplied, project_root=root, must_exist=True)
+    if not safe.is_relative_to(root / "configs"):
+        raise CuratorImportError("curator configuration must be under configs")
+    return read_bounded_project_file(safe, project_root=root, max_bytes=MAX_CONFIG_BYTES)
+
+
+def prescreen_profile_digest(root: Path, profile: CuratorImportProfile) -> str | None:
+    path = profile.vlm_prescreen_profile
+    return None if path is None else _sha256(read_curator_config(root, path))
+
+
+def _directory_identities(
+    root: Path, source: Path, entries: tuple[Path, ...]
+) -> dict[str, tuple[int, int]]:
+    result: dict[str, tuple[int, int]] = {}
+    for path in sorted({source, *(entry.parent for entry in entries)}):
+        require_safe_project_artifact_path(
+            path, project_root=root, must_exist=True, require_file=False
+        )
+        if not path.is_dir():
+            raise CuratorPreviewError("folder manifest input directory changed")
+        info = path.lstat()
+        result[path.relative_to(source).as_posix()] = (info.st_dev, info.st_ino)
+    return result
+
+
+def _file_stamp(path: Path) -> tuple[int, int, int, int, int]:
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def prepare_folder_manifest(
+    root: Path,
+    source: str,
+    rights_class: str,
+    attachments: Mapping[str, str],
+    profile: CuratorImportProfile,
+    runtime: KnowledgeRuntimeSettings,
+    store: KnowledgeStore,
+    *,
+    approval: FolderManifestApproval | None = None,
+    profile_bindings: Mapping[str, str] | None = None,
+) -> Iterator[PreparedFolderManifest]:
+    """Seal the source bytes in owned staging and derive the exact planned import."""
+    rule = profile.infor_import
+    class_rule = profile.rights_classes.get(rights_class)
+    if rule is None or class_rule is None:
+        raise CuratorImportError("folder manifests need infor settings and a declared rights class")
+    supplied = Path(source)
+    if any(part.casefold() == ".secrets" for part in supplied.parts) or ".." in supplied.parts:
+        raise CuratorImportError("folder manifest source is outside the permitted project paths")
+    source_dir = require_safe_project_artifact_path(
+        root / supplied, project_root=root, must_exist=True, require_file=False
+    )
+    if source_dir == root or not source_dir.is_dir():
+        raise CuratorImportError("folder manifest source must be a project subdirectory")
+    entries = _inventory(root, source_dir, profile)
+    directories = _directory_identities(root, source_dir, entries)
+    screen_digest = prescreen_profile_digest(root, profile)
+    prior_guards = None if approval is None else _stored_heads(approval, store)
+    with store._authorization_scope() as authorization:
+        files: list[dict[str, Any]] = []
+        fingerprints: dict[Path, tuple[int, str]] = {}
+        contents: dict[Path, bytes] = {}
+        stamps: dict[Path, tuple[int, int, int, int, int]] = {}
+        read_paths: set[Path] = set()
+        captured = 0
+        metadata_names = {rule.infor_filename, rule.variants_filename}
+        for path in entries:
+            relative = path.relative_to(source_dir)
+            per_file = (
+                rule.max_infor_bytes
+                if path.name in metadata_names
+                else runtime.import_limits.max_asset_bytes
+            )
+            ceiling = min(per_file, profile.manifest_max_snapshot_bytes - captured)
+            stamp = _file_stamp(path)
+            data = read_bounded_project_file(path, project_root=root, max_bytes=ceiling)
+            if _file_stamp(path) != stamp:
+                raise CuratorPreviewError("folder manifest source changed during capture")
+            captured += len(data)
+            digest = _sha256(data)
+            files.append({"path": relative.as_posix(), "sha256": digest, "bytes": len(data)})
+            contents[path] = data
+            stamps[path] = stamp
+            fingerprints[path] = (len(data), digest)
+
+        def verify_layout() -> None:
+            if entries != _inventory(
+                root, source_dir, profile
+            ) or directories != _directory_identities(root, source_dir, entries):
+                raise CuratorPreviewError("folder manifest inventory or directory changed")
+
+        def verify_screen_profile() -> None:
+            try:
+                current = prescreen_profile_digest(root, profile)
+            except (OSError, ValueError) as error:
+                raise CuratorPreviewError("VLM pre-screen profile changed") from error
+            if current != screen_digest:
+                raise CuratorPreviewError("VLM pre-screen profile changed")
+
+        def verify_input() -> None:
+            try:
+                verify_layout()
+                live_stamps = {path: _file_stamp(path) for path in entries}
+                for path, (size, digest) in fingerprints.items():
+                    read_bounded_project_file(
+                        path,
+                        project_root=root,
+                        max_bytes=size,
+                        expected_bytes=size,
+                        expected_sha256=digest,
+                    )
+                verify_layout()
+                if any(_file_stamp(path) != stamp for path, stamp in live_stamps.items()):
+                    raise CuratorPreviewError("folder manifest source changed during verification")
+                verify_screen_profile()
+            except (OSError, ValueError) as error:
+                raise CuratorPreviewError(
+                    "folder manifest source or profile changed after preview"
+                ) from error
+
+        verify_layout()
+
+        def read_snapshot(path: Path, max_bytes: int) -> bytes:
+            if path not in fingerprints:
+                raise CuratorImportError("unrecognized file in the folder manifest snapshot")
+            if len(contents[path]) > max_bytes or _file_stamp(path) != stamps[path]:
+                raise CuratorPreviewError(
+                    "project artifact identity changed during manifest planning"
+                )
+            read_paths.add(path)
+            return contents[path]
+
+        heads, _, _ = authorization.read_heads(runtime.store_limits.max_read_records)
+        attached, target_info = _attachment_targets(attachments, heads, profile)
+        planned = plan_infor_import(
+            profile,
+            project_root=root,
+            source_dir=source_dir,
+            rights_class=rights_class,
+            limits=runtime.import_limits,
+            now=approval.approved_at if approval else utc_now(),
+            attachments=attached,
+            verified_read=read_snapshot,
+        )
+        if planned.issues or not planned.records:
+            codes = ", ".join(sorted({issue.code for issue in planned.issues}))
+            raise CuratorImportError(f"folder manifest input was refused ({codes or 'empty_plan'})")
+        if read_paths != fingerprints.keys():
+            raise CuratorImportError("folder manifest snapshot inventory changed before planning")
+        by_sha = {
+            digest: path
+            for path, (_, digest) in fingerprints.items()
+            if path.name not in metadata_names
+        }
+
+        def asset_reader(path: Path) -> Callable[[], bytes]:
+            return lambda: contents[path]
+
+        planned = replace(
+            planned,
+            sources={
+                bundle: replace(asset, read=asset_reader(by_sha[asset.sha256]))
+                for bundle, asset in planned.sources.items()
+            },
+        )
+        guards = _guard_heads(planned, heads, target_info, prior_guards)
+        chunks = tuple(
+            plan_chunks(
+                planned.records,
+                planned.sources,
+                limits=runtime.import_limits,
+                max_records_per_transaction=runtime.store_limits.max_records_per_transaction,
+            )
+        )
+        known = set(guards)
+        chunk_inventory: list[list[tuple[str, str]]] = []
+        for chunk in chunks:
+            fresh = [
+                (record.record_id, record.payload_sha256)
+                for record in chunk.records
+                if record.record_id not in known
+            ]
+            chunk_inventory.append(fresh)
+            known.update(record_id for record_id, _ in fresh)
+        count = sum(map(len, chunk_inventory))
+        if count == 0:
+            raise CuratorImportError("folder manifest has no new records")
+        drafts = []
+        for draft in planned.origin["drafts"]:
+            attached_info = target_info.get(draft["folder"])
+            drafts.append({**draft, "attachment": attached_info})
+        if len({draft["concept_id"] for draft in drafts}) != len(drafts):
+            raise CuratorImportError("multiple keyword folders resolve to the same concept")
+        content = {
+            "schema_version": MANIFEST_SCHEMA,
+            "store_binding": store.manifest_store_binding,
+            "source": source_dir.relative_to(root).as_posix(),
+            "source_directories": directories,
+            "files": files,
+            "topics": drafts,
+            "rights_class": rights_class,
+            "effective_rights": effective_rights(planned.records),
+            "profile_sha256": _sha256(canonical_json_bytes(profile)),
+            "profile_inputs": dict(profile_bindings or {}),
+            "attachment_image_limit": profile.attachment_image_limit,
+            "rights_policy_sha256": _sha256(
+                canonical_json_bytes(
+                    {"class": class_rule.model_dump(mode="python"), "cloud_use": profile.cloud_use}
+                )
+            ),
+            "importer_id": profile.importer_id,
+            "guard_heads": guards,
+            "record_count": count,
+            "chunk_digests": [_sha256(canonical_json_bytes(chunk)) for chunk in chunk_inventory],
+            "vlm_prescreen_enabled": profile.vlm_prescreen_enabled,
+            "vlm_prescreen_profile_sha256": screen_digest,
+            "vlm_prescreen_stage": profile.vlm_prescreen_stage,
+            "vlm_prescreen_max_images": profile.vlm_prescreen_max_images,
+        }
+        manifest_id, encoded = canonical_folder_manifest(content)
+        if len(encoded) > profile.manifest_max_bytes:
+            raise CuratorImportError("folder manifest exceeds its configured document byte bound")
+        if approval is not None and (
+            manifest_id != approval.manifest_id or encoded != approval.document
+        ):
+            raise CuratorImportError(
+                "folder inventory, import plan or rights differ from the approved manifest"
+            )
+        for draft_record in planned.records:
+            head = heads.get(draft_record.record_id)
+            if (
+                head is not None
+                and draft_record.record_id not in guards
+                and (approval is None or head.etag != _approved_record(draft_record, approval).etag)
+            ):
+                raise CuratorImportError("folder manifest conflicts with an existing record")
+        verify_layout()
+        yield PreparedFolderManifest(
+            manifest_id,
+            encoded,
+            content,
+            planned,
+            chunks,
+            guards,
+            authorization,
+            verify_input,
+            verify_screen_profile,
+        )
+
+
+def _attachment_targets(
+    attachments: Mapping[str, str],
+    heads: Mapping[str, KnowledgeRecord],
+    profile: CuratorImportProfile,
+) -> tuple[dict[str, ConceptPayload], dict[str, dict[str, str | None]]]:
+    payloads: dict[str, ConceptPayload] = {}
+    info: dict[str, dict[str, str | None]] = {}
+    for folder, record_id in attachments.items():
+        _name_key(folder)
+        head = heads.get(record_id)
+        if (
+            head is None
+            or not isinstance(head.payload, ConceptPayload)
+            or head.domain != profile.domain
+            or head.review.state is not ReviewState.APPROVED
+            or head.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+        ):
+            raise CuratorImportError(
+                "attachment requires an exact active approved concept in this domain"
+            )
+        payloads[folder] = head.payload
+        description = head.payload.concept.description
+        info[folder] = {
+            "record_id": head.record_id,
+            "version_id": head.version_id,
+            "stored_description_sha256": None
+            if description is None
+            else _sha256(description.encode("utf-8")),
+        }
+    return payloads, info
+
+
+def _guard_heads(
+    planned: PlannedImport,
+    heads: Mapping[str, KnowledgeRecord],
+    target_info: Mapping[str, Mapping[str, str | None]],
+    prior: Mapping[str, str] | None,
+) -> dict[str, str]:
+    explicit = {item["record_id"] for item in target_info.values()}
+    guards: dict[str, str] = {}
+    for record in planned.records:
+        head = heads.get(record.record_id)
+        if prior is not None and record.record_id not in prior:
+            continue
+        if (
+            head is not None
+            and isinstance(record.payload, (ConceptPayload, PublisherPayload))
+            and head.payload_sha256 == record.payload_sha256
+            and head.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+            and head.review.state is ReviewState.APPROVED
+        ):
+            guards[record.record_id] = head.version_id
+    if not explicit <= guards.keys() or (prior is not None and guards != prior):
+        raise CuratorImportError("folder manifest dependency head changed")
+    return guards
+
+
+def _approved_record(record: KnowledgeRecord, approval: FolderManifestApproval) -> KnowledgeRecord:
+    payload = record.payload
+    if isinstance(payload, AssertionPayload):
+        assertion = payload.assertion
+        payload = AssertionPayload(
+            assertion=type(assertion).model_validate(
+                {
+                    **assertion.model_dump(mode="python"),
+                    "status": AssertionStatus.USER_APPROVED,
+                    "reviewed_by": approval.curator_id,
+                    "reviewed_at": approval.approved_at,
+                }
+            )
+        )
+    decision = ReviewDecision(
+        state=ReviewState.APPROVED,
+        reviewed_by=approval.curator_id,
+        reviewed_at=approval.approved_at,
+        reason=f"approved folder manifest {approval.manifest_id}",
+    )
+    return KnowledgeRecord.model_validate(
+        {
+            **record.model_dump(mode="python"),
+            "lifecycle_state": KnowledgeLifecycleState.ACTIVE,
+            "review": decision,
+            "payload_sha256": knowledge_payload_sha256(payload),
+            "payload": payload,
+        }
+    )
+
+
+def execute_folder_manifest(
+    store: KnowledgeStore,
+    prepared: PreparedFolderManifest,
+    approval: FolderManifestApproval,
+    *,
+    verify_profiles: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Import only sealed records and bytes, once per approved chunk."""
+    if approval.manifest_id != prepared.manifest_id or approval.document != prepared.document:
+        raise CuratorImportError("folder import does not match its human approval")
+    prepared.verify_input()
+    report: dict[str, Any] = {
+        "manifest_id": approval.manifest_id,
+        "status": "imported",
+        "records_created": 0,
+        "records_unchanged": 0,
+        "chunks_committed": 0,
+        "chunks_replayed": 0,
+        "results": [],
+    }
+
+    def verify() -> None:
+        prepared.verify_screen_profile()
+        if verify_profiles is not None:
+            verify_profiles()
+
+    known = set(prepared.guard_heads)
+    actor = prepared.content["importer_id"]
+    pending_refusal: BaseException | None = None
+    completed: list[tuple[bool, tuple[KnowledgeRecord, ...]]] = []
+    for index, chunk in enumerate(prepared.chunks):
+        draft = tuple(record for record in chunk.records if record.record_id not in known)
+        if not draft:
+            continue
+        try:
+            if pending_refusal is not None:
+                raise pending_refusal
+            digest = _sha256(canonical_json_bytes([(r.record_id, r.payload_sha256) for r in draft]))
+            if digest != prepared.content["chunk_digests"][index]:
+                raise CuratorImportError("folder manifest chunk does not match its approved plan")
+            records = tuple(_approved_record(record, approval) for record in draft)
+            bundle_paths = {
+                record.payload.bundle_path
+                for record in draft
+                if isinstance(record.payload, AssetPayload)
+            }
+            assets = {
+                asset.bundle_path: ValidatedAsset(
+                    asset.bundle_path, asset.sha256, asset.content_type, asset.read()
+                )
+                for asset in chunk.sources
+                if asset.bundle_path in bundle_paths
+            }
+            key = f"{approval.manifest_id}-{index}"
+            graph = prepared._authorization.graph
+            replaying = graph is not None and all(
+                record.record_id in graph.heads for record in records
+            )
+            prior_count = len(completed)
+            try:
+                result = store.import_validated(
+                    ValidatedKnowledgeImport(records, assets, digest, None),
+                    actor_id=actor,
+                    idempotency_key=key,
+                    expected_heads={record.record_id: None for record in records},
+                    guard_heads=prepared.guard_heads,
+                    manifest_id=approval.manifest_id,
+                    _authorization=prepared._authorization,
+                    _verify_input=verify,
+                )
+                completed.append((result.created, result.records))
+            except (Exception, KeyboardInterrupt) as error:
+                if len(completed) == prior_count:
+                    receipt = store._curator_write_receipt(
+                        prepared._authorization,
+                        key,
+                        records,
+                        actor_id=actor,
+                        guard_heads=prepared.guard_heads,
+                        manifest_id=approval.manifest_id,
+                    )
+                    if receipt is None:
+                        raise
+                    completed.append((not replaying, receipt.records))
+                pending_refusal = error
+        except (Exception, KeyboardInterrupt) as error:
+            refusal = approval_refusal(error, index)
+            report.update(failed_chunk=index, error=refusal["message"], refusal=refusal)
+            break
+        known.update(record.record_id for record in draft)
+    for created, committed in completed:
+        if created:
+            report["results"].extend(
+                {"record_id": record.record_id, "version_id": record.version_id, "status": "ok"}
+                for record in committed
+            )
+            report["records_created"] += len(committed)
+            report["chunks_committed"] += 1
+        else:
+            report["records_unchanged"] += len(committed)
+            report["chunks_replayed"] += 1
+    if "refusal" in report:
+        report["status"] = "partial" if report["results"] else "failed"
+    return report

@@ -208,6 +208,12 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     ("codex_edit_verification.FrozenEditPlan", "FLUX semantic evidence for the paired judge."),
     ("named_edit_manifest.NamedEditManifest", "Pinned job and slot registration evidence."),
     (
+        "knowledge_curator_prescreen.ScreenReply",
+        "VLM response wire schema for candidate screening; strict reply and outcome validation "
+        "is exercised in test_knowledge_curator_manifest.py. "
+        "CuratorImportProfile is the scanned deployment configuration.",
+    ),
+    (
         "merged_vlm_contract.IntentReading",
         "model reply evidence, not deployment configuration; required complete typed identity "
         "and variant fields with exact NFC source binding, exercised by "

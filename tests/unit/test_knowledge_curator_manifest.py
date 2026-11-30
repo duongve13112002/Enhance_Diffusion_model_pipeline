@@ -1,0 +1,900 @@
+"""Curator approval, exact inventory binding and non-attesting screening."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from pathlib import Path
+from threading import Barrier, Lock
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from image_correction import knowledge_curator_cli as cli
+from image_correction import knowledge_curator_prescreen as prescreen
+from image_correction import knowledge_store as storage
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.knowledge_api import ReviewDecisionBody, reviewed_revision
+from image_correction.knowledge_contracts import (
+    AuditAction,
+    ConceptPayload,
+    KnowledgeRecord,
+    ProvenanceActivityPayload,
+    ReviewState,
+    knowledge_payload_sha256,
+)
+from image_correction.knowledge_curator_import import CuratorImportError, CuratorImportProfile
+from image_correction.knowledge_curator_manifest import (
+    canonical_folder_manifest,
+    execute_folder_manifest,
+    prepare_folder_manifest,
+    read_folder_approval,
+)
+from image_correction.knowledge_curator_pin import CuratorPinError
+from image_correction.knowledge_curator_prescreen import parse_screen_reply
+from image_correction.knowledge_curator_review import CuratorIdentityError, decide_records_batched
+from image_correction.knowledge_infor_import import plan_infor_import
+from image_correction.knowledge_runtime import (
+    KnowledgeRuntimeSettings,
+    assemble_knowledge_runtime_settings,
+)
+from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreError
+from tests.knowledge_curator_support import (
+    example_profile,
+    link_directory,
+    make_store,
+    png_bytes,
+    remove_link,
+)
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+
+CURATOR = "local-curator"
+RIGHTS = "rnd_noncommercial"
+
+
+@pytest.fixture
+def scratch_store(
+    project_root: Path, project_tmp: Path
+) -> tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile]:
+    store = make_store(project_root, project_tmp, max_records_per_transaction=9)
+    config = RuntimeSettings.model_validate(managed_knowledge_dev_payload(project_root))
+    runtime = assemble_knowledge_runtime_settings(resolve_runtime_settings(config, project_root))
+    runtime = replace(
+        runtime,
+        database_path=store.database_path,
+        blob_root=store.blob_root,
+        store_limits=store._limits,
+        api=runtime.api.model_copy(update={"record_scan_limit": store._limits.max_read_records}),
+    )
+    profile = example_profile(
+        project_root,
+        concept_labels=None,
+        staging_dir=str(project_tmp / "staging"),
+        decision_batch_size=2,
+    )
+    return store, runtime, profile
+
+
+def source_at(
+    parent: Path,
+    *,
+    topic: str = "Bánh_Bột_Lọc",
+    description: str = "Initial description.",
+    seed: int = 0,
+    images: int = 2,
+) -> Path:
+    folder = parent / topic
+    folder.mkdir(parents=True)
+    (folder / "infor.txt").write_text(f"{topic}\n{description}\n", encoding="utf-8")
+    for index in range(images):
+        (folder / f"{index}.png").write_bytes(png_bytes((seed + index, 10, 20)))
+    return parent
+
+
+class ConsoleDouble:
+    def __init__(self, interactive: bool = True) -> None:
+        self.interactive = interactive
+        self.prompts: list[str] = []
+
+    def is_interactive(self) -> bool:
+        return self.interactive
+
+    def read_secret(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return "owned test factor"
+
+
+class VaultDouble:
+    def __init__(self, refuse: bool = False) -> None:
+        self.refuse = refuse
+
+    def verify(self, console: ConsoleDouble, *, curator_id: str, action: str) -> None:
+        assert curator_id == CURATOR
+        console.read_secret(action)
+        if self.refuse:
+            raise CuratorPinError("owned test factor refused")
+
+
+def cli_run(root: Path, profile: CuratorImportProfile, console: ConsoleDouble, *args: str) -> int:
+    return cli._run_folder_manifest(
+        cli._parser().parse_args(["--config", "injected", "--profile", "injected", *args]),
+        root,
+        profile,
+        console,
+        None,
+    )
+
+
+def _seed_decisions(
+    fixture: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    root: Path,
+    path: Path,
+) -> tuple[KnowledgeRecord, ...]:
+    store, runtime, profile = fixture
+    source = source_at(path, images=1)
+    with prepare_folder_manifest(root, str(source), RIGHTS, {}, profile, runtime, store) as plan:
+        (chunk,) = plan.chunks
+    store.create_versions(
+        chunk.records,
+        actor_id=profile.importer_id,
+        idempotency_key="decision-fixture",
+        expected_heads={record.record_id: None for record in chunk.records},
+    )
+    return chunk.records
+
+
+@pytest.mark.parametrize("advance_generation", (False, True))
+def test_decide_refuses_changed_verified_row_bytes(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    advance_generation: bool,
+) -> None:
+    records = _seed_decisions(scratch_store, project_root, project_tmp / "known")
+    store, runtime, _ = scratch_store
+    write = store.create_versions
+    changed = False
+
+    def change_bytes(*args: Any, **kwargs: Any) -> Any:
+        nonlocal changed
+        if changed:
+            return write(*args, **kwargs)
+        changed = True
+        if advance_generation:
+            current = records[-1]
+            revised = reviewed_revision(
+                current, CURATOR, ReviewDecisionBody(state="approved", reason="concurrent writer")
+            )
+            write(
+                (revised,),
+                actor_id=CURATOR,
+                idempotency_key="concurrent-writer",
+                expected_heads={current.record_id: current.version_id},
+            )
+        with closing(sqlite3.connect(store.database_path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("DROP TRIGGER knowledge_records_no_update")
+            connection.execute(
+                "UPDATE knowledge_records SET record_json = record_json || ' ' "
+                "WHERE version_id = ?",
+                (records[-1].version_id,),
+            )
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(store, "create_versions", change_bytes)
+    with pytest.raises(KnowledgeStoreError, match="verified row bytes"):
+        decide_records_batched(
+            store,
+            records[:2],
+            curator_id=CURATOR,
+            approve=True,
+            reason="verified bytes",
+            batch_size=2,
+            api_settings=runtime.api,
+        )
+    revised = [
+        event.record_id
+        for event in store.list_audit_events(100)
+        if event.action is AuditAction.REVISE
+    ]
+    assert revised == ([records[-1].record_id] if advance_generation else [])
+
+
+def test_manifest_consume_refuses_a_concurrent_head_change(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, runtime, profile = scratch_store
+    known = source_at(project_tmp / "known", images=1)
+    with prepare_folder_manifest(
+        project_root, str(known), RIGHTS, {}, profile, runtime, store
+    ) as plan:
+        current = next(
+            record
+            for record in plan.chunks[0].records
+            if isinstance(record.payload, ConceptPayload)
+        )
+    store.create_versions(
+        (current,),
+        actor_id=profile.importer_id,
+        idempotency_key="known-concept",
+        expected_heads={current.record_id: None},
+    )
+    source = source_at(project_tmp / "source", topic="Another concept", seed=33)
+    args = ("--source", str(source), "--rights-class", RIGHTS)
+    monkeypatch.setattr(cli, "_runtime", lambda *_: (runtime, store))
+    monkeypatch.setattr(cli, "_vault", lambda *_: VaultDouble())
+    console = ConsoleDouble()
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == 0
+    manifest_id = json.loads(capsys.readouterr().out)["manifest_id"]
+    assert (
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "approve-folder-manifest",
+            *args,
+            "--curator",
+            CURATOR,
+            "--expect-manifest-id",
+            manifest_id,
+        )
+        == 0
+    )
+    capsys.readouterr()
+    original = store.import_validated
+
+    def race(*args: Any, **kwargs: Any) -> Any:
+        revised = reviewed_revision(
+            current, CURATOR, ReviewDecisionBody(state="approved", reason="concurrent writer")
+        )
+        store.create_versions(
+            (revised,),
+            actor_id=CURATOR,
+            idempotency_key="concurrent-writer",
+            expected_heads={current.record_id: current.version_id},
+        )
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "import_validated", race)
+    assert (
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "import-approved-folder",
+            *args,
+            "--manifest-id",
+            manifest_id,
+        )
+        == cli.EXIT_FAILED
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["records_created"] == 0 and "snapshot changed" in result["error"]
+    assert len(console.prompts) == 1
+
+
+def test_decision_authorization_does_not_rescan_per_chunk(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    records = _seed_decisions(scratch_store, project_root, project_tmp / "known")
+    store, runtime, _ = scratch_store
+    counts = {"head_scan": 0, "full_hierarchy": 0, "verified_row": 0}
+
+    def count(label: str, function: Any) -> Any:
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            counts[label] += 1
+            return function(*args, **kwargs)
+
+        return counted
+
+    for owner, name, label in (
+        (storage.KnowledgeSnapshot, "list_current", "head_scan"),
+        (storage._CuratorAuthorization, "_scan", "head_scan"),
+        (storage, "validate_hierarchy_acyclic", "full_hierarchy"),
+        (storage, "_verified_record", "verified_row"),
+    ):
+        monkeypatch.setattr(owner, name, count(label, getattr(owner, name)))
+    results = decide_records_batched(
+        store,
+        records,
+        curator_id=CURATOR,
+        approve=True,
+        reason="count transactions",
+        batch_size=1,
+        api_settings=runtime.api,
+    )
+    assert len(results) == len(records) and all(row["status"] == "ok" for row in results)
+    print(f"{len(records)} decisions: {counts}")
+    assert counts["head_scan"] <= 1 and counts["full_hierarchy"] <= 1, counts
+    assert counts["verified_row"] <= 2 * len(records), counts
+
+
+def test_incremental_review_checks_dependants_of_the_replaced_version(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    records = _seed_decisions(scratch_store, project_root, project_tmp / "known")
+    store, runtime, profile = scratch_store
+    concept = next(record for record in records if isinstance(record.payload, ConceptPayload))
+    activity = next(
+        record for record in records if isinstance(record.payload, ProvenanceActivityPayload)
+    )
+    assert isinstance(activity.payload, ProvenanceActivityPayload)
+    payload = activity.payload.model_copy(update={"input_version_ids": (concept.version_id,)})
+    pinned = KnowledgeRecord.model_validate(
+        {
+            **activity.model_dump(mode="python"),
+            "revision_of": activity.version_id,
+            "revision_number": activity.revision_number + 1,
+            "version_id": f"{activity.version_id}-pinned",
+            "payload": payload,
+            "payload_sha256": knowledge_payload_sha256(payload),
+        }
+    )
+    store.create_versions(
+        (pinned,),
+        actor_id=profile.importer_id,
+        idempotency_key="pin-concept-version",
+        expected_heads={activity.record_id: activity.version_id},
+    )
+    other = next(record for record in records if record not in (concept, activity))
+    results = decide_records_batched(
+        store,
+        (other, concept),
+        curator_id=CURATOR,
+        approve=True,
+        reason="validate reverse version dependency",
+        batch_size=1,
+        api_settings=runtime.api,
+    )
+    assert [item["status"] for item in results] == ["ok", "error"]
+    assert store.get_current(concept.record_id) == concept
+
+
+def test_one_human_event_then_exact_resume(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, runtime, profile = scratch_store
+    source = source_at(project_tmp / "source")
+    args = ("--source", str(source), "--rights-class", RIGHTS)
+    monkeypatch.setattr(cli, "_runtime", lambda *_: (runtime, store))
+    monkeypatch.setattr(cli, "_vault", lambda *_: VaultDouble())
+    console = ConsoleDouble()
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == 0
+    manifest = json.loads(capsys.readouterr().out)
+    manifest_id = manifest["manifest_id"]
+    assert manifest["manifest"]["record_count"] == 16
+    assert console.prompts == []
+    with pytest.raises(CuratorImportError, match="no human approval"):
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "import-approved-folder",
+            *args,
+            "--manifest-id",
+            manifest_id,
+        )
+    approve = (
+        "approve-folder-manifest",
+        *args,
+        "--curator",
+        CURATOR,
+        "--expect-manifest-id",
+        manifest_id,
+    )
+    with pytest.raises(CuratorIdentityError, match="terminal"):
+        cli_run(project_root, profile, ConsoleDouble(False), *approve)
+    monkeypatch.setattr(cli, "_vault", lambda *_: VaultDouble(refuse=True))
+    with pytest.raises(CuratorPinError, match="refused"):
+        cli_run(project_root, profile, ConsoleDouble(), *approve)
+    assert store.list_audit_events(100) == ()
+    monkeypatch.setattr(cli, "_vault", lambda *_: VaultDouble())
+    assert cli_run(project_root, profile, console, *approve) == 0
+    capsys.readouterr()
+    assert len(console.prompts) == 1 and manifest_id in console.prompts[0]
+    assert len(store.list_current(100)) == 0
+    approval = read_folder_approval(store, manifest_id, profile)
+    original_write = store.import_validated
+    attempted = 0
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal attempted
+        attempted += 1
+        if attempted == 2:
+            raise KnowledgeStoreError("injected second chunk failure")
+        return original_write(*args, **kwargs)
+
+    monkeypatch.setattr(store, "import_validated", interrupted)
+    consume = ("import-approved-folder", *args, "--manifest-id", manifest_id)
+    assert cli_run(project_root, profile, console, *consume) == cli.EXIT_PARTIAL
+    first = json.loads(capsys.readouterr().out)
+    assert first["chunks_committed"] == 1
+    monkeypatch.setattr(store, "import_validated", original_write)
+    assert cli_run(project_root, profile, console, *consume) == 0
+    resumed = json.loads(capsys.readouterr().out)
+    assert resumed["chunks_replayed"] == 1
+    assert resumed["records_created"] + first["records_created"] == 16
+    assert cli_run(project_root, profile, console, *consume) == 0
+    assert json.loads(capsys.readouterr().out)["records_created"] == 0
+    assert len(console.prompts) == 1
+    audit = store.list_audit_events(100)
+    approvals = [event for event in audit if event.action is AuditAction.MANIFEST_APPROVE]
+    assert len(approvals) == 1 and approvals[0].actor_id == approval.curator_id == CURATOR
+    assert all(event.manifest_id == manifest_id for event in audit)
+    assert {record.review.state for record in store.list_current(100)} == {ReviewState.APPROVED}
+
+
+def test_enabled_screen_changes_eligibility_and_cannot_skip_pin(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, runtime, profile = scratch_store
+    source = source_at(project_tmp / "source", images=1)
+    args = ("--source", str(source), "--rights-class", RIGHTS)
+    console = ConsoleDouble()
+    monkeypatch.setattr(cli, "_runtime", lambda *_: (runtime, store))
+    monkeypatch.setattr(cli, "_vault", lambda *_: VaultDouble())
+    calls: list[str] = []
+    status = "flagged"
+
+    def screen(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        calls.append(status)
+        return {"status": status, "findings": [], "calls": 1}
+
+    monkeypatch.setattr(prescreen, "screen_prepared_folder", screen)
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == 0
+    assert calls == []
+    capsys.readouterr()
+    profile = CuratorImportProfile.model_validate(
+        {
+            **profile.model_dump(mode="python"),
+            "vlm_prescreen_enabled": True,
+            "vlm_prescreen_profile": "configs/dev.yaml",
+            "vlm_prescreen_stage": "planner",
+            "vlm_prescreen_max_images": 6,
+        }
+    )
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == 0
+    report = json.loads(capsys.readouterr().out)
+    manifest_id = report["manifest_id"]
+    approve = (
+        "approve-folder-manifest",
+        *args,
+        "--curator",
+        CURATOR,
+        "--expect-manifest-id",
+        manifest_id,
+    )
+    assert cli_run(project_root, profile, console, *approve) == 2
+    assert calls == ["flagged", "flagged"] and console.prompts == []
+    assert store.manifest_approval(manifest_id, max_bytes=profile.manifest_max_bytes) is None
+    status = "clear"
+    assert cli_run(project_root, profile, console, *approve) == 0
+    assert len(console.prompts) == 1
+    assert [event.action for event in store.list_audit_events(100)] == [
+        AuditAction.MANIFEST_APPROVE
+    ]
+
+
+def test_screen_uses_both_configured_replicas_and_holds_on_timeout(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, runtime, profile = scratch_store
+    source = source_at(project_tmp / "source")
+    profile = CuratorImportProfile.model_validate(
+        {
+            **profile.model_dump(mode="python"),
+            "vlm_prescreen_enabled": True,
+            "vlm_prescreen_profile": "configs/dev.yaml",
+            "vlm_prescreen_stage": "planner",
+            "vlm_prescreen_max_images": 4,
+        }
+    )
+    ready = Barrier(2, timeout=3)
+    lock = Lock()
+    used: set[int] = set()
+    leased = 0
+
+    class ClientDouble:
+        def __init__(self, replica: int) -> None:
+            self.replica = replica
+
+        def request_inline_completion(self, **kwargs: Any) -> Any:
+            assert len(kwargs["images"]) == 1
+            with lock:
+                used.add(self.replica)
+            ready.wait()
+            if self.replica == 2:
+                raise TimeoutError("owned timeout double")
+            return SimpleNamespace(
+                content='{"disposition":"clear","issue":null}',
+                sha256="a" * 64,
+                model_identity="double",
+                model="double",
+            )
+
+    class PoolDouble:
+        pool = SimpleNamespace(supervisors=(object(), object()))
+        stopped = False
+
+        @contextmanager
+        def lease(self, **_: Any) -> Any:
+            nonlocal leased
+            with lock:
+                leased += 1
+                replica = leased
+            try:
+                yield ClientDouble(replica)
+            finally:
+                with lock:
+                    leased -= 1
+
+        def stop(self) -> None:
+            assert leased == 0
+            self.stopped = True
+
+    pool = PoolDouble()
+    selected = SimpleNamespace(
+        settings=SimpleNamespace(
+            require_vision=lambda: SimpleNamespace(
+                deployment_mode="managed_local",
+                model_alias="double",
+            )
+        )
+    )
+    monkeypatch.setattr(prescreen, "load_service_settings", lambda *_, **__: selected)
+    monkeypatch.setattr(prescreen, "role_settings", lambda *_: selected)
+    monkeypatch.setattr(prescreen, "managed_qwen_client_pool_from_settings", lambda *_, **__: pool)
+    with prepare_folder_manifest(
+        project_root, str(source), RIGHTS, {}, profile, runtime, store
+    ) as prepared:
+        limited = profile.model_copy(update={"vlm_prescreen_max_images": 1})
+        refused = prescreen.screen_prepared_folder(
+            project_root, limited, prepared, max_pixels=runtime.import_limits.max_image_pixels
+        )
+        assert refused["reason"] == "image_budget_exceeded" and refused["calls"] == 0
+        report = prescreen.screen_prepared_folder(
+            project_root, profile, prepared, max_pixels=runtime.import_limits.max_image_pixels
+        )
+    assert report["calls"] == report["replicas"] == 2
+    assert report["status"] == "hold" and used == {1, 2} and pool.stopped
+    assert {finding["sha256"] for finding in report["findings"]} == {
+        asset.sha256 for asset in prepared.plan.sources.values()
+    }
+    assert not store.list_audit_events(100)
+
+
+@pytest.mark.parametrize("change", ["bytes", "extra", "missing", "rights", "location"])
+def test_changed_inventory_or_policy_never_activates(
+    change: str,
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store, runtime, profile = scratch_store
+    source = source_at(project_tmp / "source")
+    with prepare_folder_manifest(
+        project_root, str(source), RIGHTS, {}, profile, runtime, store
+    ) as plan:
+        approval = store.record_manifest_approval(
+            plan.document, curator_id=CURATOR, expected_heads=plan.guard_heads
+        )
+    original = source / "Bánh_Bột_Lọc" / "0.png"
+    if change == "bytes":
+        original.write_bytes(png_bytes((190, 20, 10)))
+    elif change == "extra":
+        original.with_name("extra.png").write_bytes(png_bytes((190, 20, 10)))
+    elif change == "missing":
+        original.unlink()
+    elif change == "rights":
+        profile = profile.model_copy(update={"cloud_use": "granted"})
+    else:
+        source = source_at(project_tmp / "other")
+    with (
+        pytest.raises(CuratorImportError, match="differ"),
+        prepare_folder_manifest(
+            project_root,
+            str(source),
+            RIGHTS,
+            {},
+            profile,
+            runtime,
+            store,
+            approval=approval,
+        ),
+    ):
+        pytest.fail("changed manifest reached activation")
+    assert not store.list_current(100)
+    assert [event.action for event in store.list_audit_events(100)] == [
+        AuditAction.MANIFEST_APPROVE
+    ]
+
+
+def test_folder_junction_and_staging_swap_refuse(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import knowledge_curator_manifest as implementation
+
+    store, runtime, profile = scratch_store
+    source = source_at(project_tmp / "source")
+    alias = project_tmp / "alias"
+    link_directory(alias, source)
+    try:
+        with (
+            pytest.raises(ValueError, match=r"link|junction"),
+            prepare_folder_manifest(project_root, str(alias), RIGHTS, {}, profile, runtime, store),
+        ):
+            pytest.fail("a junction was read")
+    finally:
+        remove_link(alias)
+    original = plan_infor_import
+
+    def swap(**kwargs: Any) -> Any:
+        snapshot = kwargs["source_dir"]
+        (snapshot / "Bánh_Bột_Lọc" / "0.png").write_bytes(png_bytes((90, 0, 5)))
+        return original(**kwargs)
+
+    def swap_plan(first: CuratorImportProfile, **kwargs: Any) -> Any:
+        return swap(profile=first, **kwargs)
+
+    monkeypatch.setattr(implementation, "plan_infor_import", swap_plan)
+    with (
+        pytest.raises(ValueError, match="identity"),
+        prepare_folder_manifest(project_root, str(source), RIGHTS, {}, profile, runtime, store),
+    ):
+        pytest.fail("swapped snapshot was accepted")
+    assert not store.list_audit_events(100)
+
+
+def test_attach_preserves_exact_active_head_and_refuses_head_change(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store, runtime, profile = scratch_store
+    original = source_at(project_tmp / "before", images=1)
+
+    def approve(source: Path, attachments: dict[str, str]) -> str:
+        with prepare_folder_manifest(
+            project_root, str(source), RIGHTS, attachments, profile, runtime, store
+        ) as plan:
+            if attachments:
+                topic = plan.content["topics"][0]
+                assert (
+                    topic["description_sha256"] != topic["attachment"]["stored_description_sha256"]
+                )
+            return store.record_manifest_approval(
+                plan.document, curator_id=CURATOR, expected_heads=plan.guard_heads
+            ).manifest_id
+
+    def consume(source: Path, manifest_id: str, attachments: dict[str, str]) -> dict[str, Any]:
+        grant = read_folder_approval(store, manifest_id, profile)
+        with prepare_folder_manifest(
+            project_root, str(source), RIGHTS, attachments, profile, runtime, store, approval=grant
+        ) as plan:
+            return execute_folder_manifest(store, plan, grant)
+
+    assert consume(original, approve(original, {}), {})["status"] == "imported"
+    concept = next(r for r in store.list_current(100) if isinstance(r.payload, ConceptPayload))
+    attached = {"Bánh_Bột_Lọc": concept.record_id}
+    incoming = source_at(
+        project_tmp / "incoming", description="Different source description.", seed=100
+    )
+    assert consume(incoming, approve(incoming, attached), attached)["records_created"] == 14
+    assert store.get_current(concept.record_id) == concept
+    pending = source_at(project_tmp / "later", description="Different later description.", seed=130)
+    manifest_id = approve(pending, attached)
+    newer = reviewed_revision(
+        concept, CURATOR, ReviewDecisionBody(state="approved", reason="new head")
+    )
+    store.create_version(
+        newer,
+        actor_id=CURATOR,
+        idempotency_key="changed-concept",
+        expected_version_id=concept.version_id,
+    )
+    with pytest.raises(CuratorImportError, match="dependency head changed"):
+        consume(pending, manifest_id, attached)
+
+
+def test_batch_preview_race_refuses_before_any_curator_write(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, runtime, profile = scratch_store
+    source = source_at(project_tmp / "source")
+    with prepare_folder_manifest(
+        project_root, str(source), RIGHTS, {}, profile, runtime, store
+    ) as plan:
+        first = plan.chunks[0].records
+        create = store.create_versions
+        create(
+            first,
+            actor_id=profile.importer_id,
+            idempotency_key="drafts",
+            expected_heads={r.record_id: None for r in first},
+        )
+    targets = first[:4]
+    chosen = targets[1]
+    injected = False
+
+    def race(*args: Any, **kwargs: Any) -> Any:
+        nonlocal injected
+        if not injected:
+            assert len(args[0]) == 3
+            injected = True
+            won = reviewed_revision(
+                chosen, CURATOR, ReviewDecisionBody(state="approved", reason="other process")
+            )
+            create(
+                (won,),
+                actor_id=CURATOR,
+                idempotency_key="other-writer",
+                expected_heads={chosen.record_id: chosen.version_id},
+            )
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(store, "create_versions", race)
+    monkeypatch.setattr(cli, "_runtime", lambda *_: (runtime, store))
+    monkeypatch.setattr(cli, "_vault", lambda *_: VaultDouble())
+    args = cli._parser().parse_args(
+        [
+            "--config",
+            "injected",
+            "--profile",
+            "injected",
+            "decide",
+            "--curator",
+            CURATOR,
+            "--approve",
+            *(part for record in targets for part in ("--record", record.record_id)),
+        ]
+    )
+    console = ConsoleDouble()
+    large = profile.model_copy(update={"decision_batch_size": 10})
+    with pytest.raises(CuratorImportError, match="store transaction limit"):
+        cli._run_decide(args, project_root, large, console, None)
+    assert not console.prompts and not injected
+    width_three = profile.model_copy(update={"decision_batch_size": 3})
+    args.preview = True
+    assert cli._run_decide(args, project_root, width_three, console, None) == cli.EXIT_OK
+    preview = json.loads(capsys.readouterr().out)
+    assert not console.prompts
+    args.preview = False
+    args.expect_preview_id = preview["preview_id"]
+    assert cli._run_decide(args, project_root, width_three, console, None) == cli.EXIT_REFUSED
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["results"] == []
+    assert blocked["refusal"]["chunk_index"] == 0
+    assert len(console.prompts) == 1
+    assert store.get_current(targets[0].record_id) == targets[0]
+    assert store.get_current(targets[2].record_id) == targets[2]
+    assert store.get_current(targets[3].record_id) == targets[3]
+    assert [
+        event.record_id
+        for event in store.list_audit_events(100)
+        if event.action is AuditAction.REVISE
+    ] == [
+        targets[1].record_id,
+    ]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "decision_batch_size",
+        "attachment_image_limit",
+        "manifest_max_files",
+        "manifest_max_bytes",
+        "manifest_max_snapshot_bytes",
+        "vlm_prescreen_enabled",
+        "vlm_prescreen_profile",
+        "vlm_prescreen_stage",
+        "vlm_prescreen_max_images",
+    ],
+)
+def test_curator_configuration_fields_are_required(project_root: Path, field: str) -> None:
+    raw = example_profile(project_root).model_dump(mode="python")
+    raw.pop(field)
+    with pytest.raises(ValidationError, match=field):
+        CuratorImportProfile.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("field", "limit", "error"),
+    [
+        ("manifest_max_files", 2, "entry bound"),
+        ("manifest_max_bytes", 64, "document byte bound"),
+        ("manifest_max_snapshot_bytes", 1, "configured bound"),
+    ],
+)
+def test_manifest_limits_enforced(
+    field: str,
+    limit: int,
+    error: str,
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store, runtime, profile = scratch_store
+    source = source_at(project_tmp / "source")
+    raw = profile.model_dump(mode="python")
+    with pytest.raises(ValidationError, match=field):
+        CuratorImportProfile.model_validate({**raw, field: 0})
+    limited = CuratorImportProfile.model_validate({**raw, field: limit})
+    with (
+        pytest.raises(ValueError, match=error),
+        prepare_folder_manifest(project_root, str(source), RIGHTS, {}, limited, runtime, store),
+    ):
+        pytest.fail("a configured capacity was ignored")
+    assert not store.list_audit_events(100)
+
+
+@given(st.lists(st.integers(min_value=0, max_value=1000), unique=True, min_size=1, max_size=12))
+def test_manifest_order_independent_and_every_file_digest_bound(values: list[int]) -> None:
+    files = [
+        {"path": f"Bánh/{value}.png", "sha256": f"{value:064x}", "bytes": value} for value in values
+    ]
+    content = {"files": files, "store_binding": "store", "record_count": len(files)}
+    manifest_id, encoded = canonical_folder_manifest(content)
+    assert canonical_folder_manifest({**content, "files": files[::-1]}) == (manifest_id, encoded)
+    assert canonical_folder_manifest({**content, "files": files[1:]})[0] != manifest_id
+    changed = [{**files[0], "sha256": f"{values[0] + 1:064x}"}, *files[1:]]
+    assert canonical_folder_manifest({**content, "files": changed})[0] != manifest_id
+    assert (
+        canonical_folder_manifest({**content, "store_binding": "another-store"})[0] != manifest_id
+    )
+    assert canonical_folder_manifest({**content, "record_count": len(files) + 1})[0] != manifest_id
+
+
+@pytest.mark.parametrize("other", ["Ba\u0301nh/b.png", "BÁNH/b.png", "../b.png", "C:/b.png"])
+def test_alias_or_unsafe_manifest_path_refused(other: str) -> None:
+    with pytest.raises(CuratorImportError):
+        canonical_folder_manifest({"files": [{"path": "Bánh/a.png"}, {"path": other}]})
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '{"disposition":"approve","issue":null}',
+        '{"disposition":"block","disposition":"clear","issue":null}',
+        '{"disposition":"clear","issue":"watermark"}',
+        '{"disposition":"flag","issue":null}',
+        "[" * 33 + "]" * 33,
+    ],
+)
+def test_screen_cannot_supply_authority(reply: str) -> None:
+    with pytest.raises(ValueError):
+        parse_screen_reply(reply)

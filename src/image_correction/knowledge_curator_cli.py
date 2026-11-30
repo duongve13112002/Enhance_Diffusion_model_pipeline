@@ -1,10 +1,9 @@
 """Command line for the curator import and bulk review of reference images.
 
-Run as ``python -m image_correction.knowledge_curator_cli <command>``. Commands never approve
-what they import: ``import-folder``, ``import-infor`` and ``reimport`` store drafts awaiting
-review, ``pending`` lists them with any concept description, and ``decide`` records a human
-curator's approval or rejection through the knowledge-v1 API routes. Index build, wait and
-activate stay on the API or the curator SPA.
+Run as ``python -m image_correction.knowledge_curator_cli <command>``. Ordinary imports
+store pending drafts, and ``decide`` reviews them in bounded transactions. A separate
+PIN-checked folder manifest decision authorizes later import of its exact inventory.
+Index build, wait and activate stay on the API or the curator SPA.
 
 ``set-concept-labels`` gives approved concepts the user-approved labels and aliases of a pinned
 table (``knowledge_concept_labels``) behind the same terminal and PIN gate; ``backup-store`` and
@@ -19,10 +18,10 @@ terminal and the curator PIN that the user stores with ``set-pin``. An agent nev
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import sys
 from collections.abc import Mapping, Sequence
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -37,15 +36,25 @@ from image_correction.knowledge_concept_labels import (
     revised_records,
 )
 from image_correction.knowledge_concept_labels import utc_now as label_utc_now
-from image_correction.knowledge_contracts import KnowledgeRecord
+from image_correction.knowledge_contracts import AssetPayload, KnowledgeRecord, canonical_json_bytes
 from image_correction.knowledge_curator_import import (
     CuratorImportError,
     CuratorImportProfile,
+    CuratorPreviewError,
+    approval_refusal,
+    effective_rights,
     execute_import,
     load_import_profile,
     plan_folder_import,
     plan_reimport,
     utc_now,
+)
+from image_correction.knowledge_curator_manifest import (
+    PreparedFolderManifest,
+    execute_folder_manifest,
+    prepare_folder_manifest,
+    read_curator_config,
+    read_folder_approval,
 )
 from image_correction.knowledge_curator_pin import (
     CuratorConsole,
@@ -57,10 +66,9 @@ from image_correction.knowledge_curator_pin import (
 from image_correction.knowledge_curator_review import (
     CuratorIdentityError,
     PendingGroup,
-    build_review_app,
     check_curator_identity,
     cli_decision_reason,
-    decide_records,
+    decide_records_batched,
     pending_groups,
 )
 from image_correction.knowledge_infor_import import plan_infor_import
@@ -69,7 +77,11 @@ from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     assemble_knowledge_runtime_settings,
 )
-from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreError
+from image_correction.knowledge_store import (
+    KnowledgeAuthorizationChangedError,
+    KnowledgeStore,
+    KnowledgeStoreError,
+)
 from image_correction.knowledge_store_backup import backup_store, verify_label_change
 from image_correction.paths import (
     ProjectPathError,
@@ -81,6 +93,8 @@ from image_correction.paths import (
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
+# Protocol-bound: the command committed a prefix and reports a refusal.
+EXIT_PARTIAL = 3
 _SETUP_ERRORS = (
     CuratorImportError,
     CuratorPinError,
@@ -137,10 +151,31 @@ def _parser() -> argparse.ArgumentParser:
     decide.add_argument("--curator", required=True, help="the profile's development_actor_id")
     decide.add_argument("--group", action="append", default=[], help="image group id (asset id)")
     decide.add_argument("--record", action="append", default=[], help="single record id")
+    decide.add_argument("--all-pending", action="store_true", help="select every pending group")
     outcome = decide.add_mutually_exclusive_group(required=True)
     outcome.add_argument("--approve", action="store_true")
     outcome.add_argument("--reject", action="store_true")
     decide.add_argument("--reason", help="required for --reject, optional note for --approve")
+    preview = decide.add_mutually_exclusive_group()
+    preview.add_argument("--preview", action="store_true", help="show the exact decision scope")
+    preview.add_argument("--expect-preview-id", help="use the exact owner-reviewed scope")
+
+    for name, help_text in (
+        ("plan-folder-manifest", "show the exact folder manifest for human review"),
+        ("approve-folder-manifest", "approve one exact folder manifest in a PIN-checked terminal"),
+        ("import-approved-folder", "import the exact bytes bound to a human-approved manifest"),
+    ):
+        manifest = commands.add_parser(name, help=help_text)
+        manifest.add_argument("--source", required=True, help="project-local keyword folder tree")
+        manifest.add_argument("--rights-class", required=True, help="declared rights class")
+        manifest.add_argument("--attach", action="append", default=[], metavar="FOLDER=CONCEPT_ID")
+        manifest.add_argument("--report", help="write the report to a project-local path")
+        if name == "approve-folder-manifest":
+            manifest.add_argument("--curator", required=True, help="the development curator id")
+            manifest.add_argument("--expect-manifest-id", required=True)
+            manifest.add_argument("--acknowledge-flags", action="store_true")
+        elif name == "import-approved-folder":
+            manifest.add_argument("--manifest-id", required=True)
 
     backup = commands.add_parser(
         "backup-store", help="copy the knowledge database and blobs to a new project-local folder"
@@ -177,8 +212,10 @@ def _settings(project_root: Path, config: str) -> KnowledgeRuntimeSettings:
     )
 
 
-def _runtime(project_root: Path, config: str) -> tuple[KnowledgeRuntimeSettings, KnowledgeStore]:
-    resolved = load_service_settings(config, project_root, "knowledge")
+def _runtime(
+    project_root: Path, config: str, *, encoded: bytes | None = None
+) -> tuple[KnowledgeRuntimeSettings, KnowledgeStore]:
+    resolved = load_service_settings(config, project_root, "knowledge", encoded=encoded)
     runtime = assemble_knowledge_runtime_settings(resolved)
     store = KnowledgeStore(
         resolved.project_paths.root,
@@ -284,7 +321,9 @@ def _targets(groups: Sequence[PendingGroup], args: argparse.Namespace) -> list[K
     by_group = {group.group_id: group for group in groups}
     pending_ids = {r.record_id: r for group in groups for r in (*group.records, *group.shared)}
     chosen: list[KnowledgeRecord] = []
-    for group_id in args.group:
+    if args.all_pending and (args.group or args.record):
+        raise CuratorImportError("--all-pending cannot be combined with explicit targets")
+    for group_id in by_group if args.all_pending else args.group:
         group = by_group.get(group_id)
         if group is None:
             raise CuratorImportError(f"no pending image group {group_id!r}")
@@ -354,27 +393,279 @@ def _run_decide(
     console: CuratorConsole,
     cost: ScryptCost | None,
 ) -> int:
-    runtime, store = _runtime(root, args.config)
+    runtime, store = _approval_runtime(args, root)
     _require_development_profile(runtime, args.curator)
-    groups = pending_groups(store, runtime.store_limits.max_read_records)
-    targets = _targets(groups, args)
-    check_curator_identity(
-        args.curator, profile, record_authors={record.created_by for record in targets}
-    )
+    if profile.decision_batch_size > runtime.store_limits.max_records_per_transaction:
+        raise CuratorImportError(
+            "decision_batch_size exceeds the configured store transaction limit"
+        )
+    if not args.preview and not args.expect_preview_id:
+        raise CuratorPreviewError("decide requires the reviewed preview ID")
     reason = cli_decision_reason(args.reject, args.reason)
-    _require_console(console)
-    action = f"{'approve' if args.approve else 'reject'} {len(targets)} record(s) as {args.curator}"
-    _vault(root, profile, cost).verify(console, curator_id=args.curator, action=action)
     state = "approved" if args.approve else "rejected"
-    app = build_review_app(
-        store,
-        curator_id=args.curator,
-        import_limits=runtime.import_limits,
-        api_settings=runtime.api,
+    results: list[dict[str, Any]] | None = None
+    refusal = None
+    try:
+        with store._authorization_scope() as authorization:
+            limit = runtime.store_limits.max_read_records
+            heads, _, head_digest = authorization.read_heads(limit)
+            groups = pending_groups(store, limit, heads=heads.values())
+            try:
+                targets = _targets(groups, args)
+            except CuratorImportError as error:
+                if args.preview:
+                    raise
+                raise CuratorPreviewError("decision preview selection changed") from error
+            check_curator_identity(
+                args.curator, profile, record_authors={record.created_by for record in targets}
+            )
+            rights = {
+                record.payload.asset.rights_policy_id
+                for record in targets
+                if isinstance(record.payload, AssetPayload)
+            }
+            if rights - heads.keys():
+                raise CuratorPreviewError("decision preview contains an unresolved rights policy")
+            selected = {record.record_id for record in targets}
+            shown_groups = []
+            for group in groups:
+                members = [
+                    record.record_id for record in group.records if record.record_id in selected
+                ]
+                shared = [
+                    record.record_id for record in group.shared if record.record_id in selected
+                ]
+                if members or shared:
+                    shown_groups.append(
+                        {**group.as_json(), "records": members, "shared_records": shared}
+                    )
+            document = {
+                "schema_version": "knowledge-curator-decision-preview-v1",
+                "store_binding": store.manifest_store_binding,
+                "heads_sha256": head_digest,
+                "profile_sha256": sha256(canonical_json_bytes(profile)).hexdigest(),
+                "profile_inputs": getattr(args, "_profile_inputs", {}),
+                "selectors": {
+                    "groups": args.group,
+                    "records": args.record,
+                    "all_pending": args.all_pending,
+                },
+                "state": state,
+                "curator": args.curator,
+                "reason": reason,
+                "groups": shown_groups,
+                "records": [
+                    {
+                        "record_id": row.record_id,
+                        "version_id": row.version_id,
+                        "kind": row.kind.value,
+                        "payload_sha256": row.payload_sha256,
+                        "etag": row.etag,
+                    }
+                    for row in targets
+                ],
+                "effective_rights": effective_rights(
+                    [*targets, *(heads[key] for key in sorted(rights))]
+                ),
+            }
+            preview_id = f"decision-{sha256(canonical_json_bytes(document)).hexdigest()}"
+            _verify_bound_profiles(args, root)
+            if args.preview:
+                _print_json({"preview_id": preview_id, **document})
+                return EXIT_OK
+            if args.expect_preview_id != preview_id:
+                raise CuratorPreviewError("decision preview changed; review the current selection")
+            _require_console(console)
+            action = f"{state} {len(targets)} record(s) as {args.curator} under {preview_id}"
+            _vault(root, profile, cost).verify(console, curator_id=args.curator, action=action)
+            _verify_bound_profiles(args, root)
+            results = decide_records_batched(
+                store,
+                targets,
+                curator_id=args.curator,
+                approve=args.approve,
+                reason=reason,
+                batch_size=profile.decision_batch_size,
+                api_settings=runtime.api,
+                _authorization=authorization,
+                _verify_input=lambda: _verify_bound_profiles(args, root),
+            )
+    except (Exception, KeyboardInterrupt) as error:
+        if results is None:
+            if isinstance(error, KnowledgeAuthorizationChangedError):
+                raise CuratorPreviewError("decision preview changed before the write") from error
+            raise
+        refusal = approval_refusal(error, None)
+    if results and results[-1]["status"] == "error":
+        refusal = results.pop()
+    report = {"state": state, "curator": args.curator, "results": results, "status": "complete"}
+    if refusal is None:
+        _print_json(report)
+        return EXIT_OK
+    report.update(status="partial" if results else "refused", refusal=refusal)
+    _print_json(report)
+    return EXIT_PARTIAL if results else EXIT_REFUSED
+
+
+def _manifest_attachments(items: Sequence[str]) -> dict[str, str]:
+    attachments: dict[str, str] = {}
+    for item in items:
+        folder, separator, record_id = item.rpartition("=")
+        if not separator or not folder or not record_id or folder in attachments:
+            raise CuratorImportError("--attach needs a distinct FOLDER=CONCEPT_ID")
+        attachments[folder] = record_id
+    return attachments
+
+
+def _approval_runtime(
+    args: argparse.Namespace, root: Path
+) -> tuple[KnowledgeRuntimeSettings, KnowledgeStore]:
+    encoded = getattr(args, "_config_bytes", None)
+    return (
+        _runtime(root, args.config)
+        if encoded is None
+        else _runtime(root, args.config, encoded=encoded)
     )
-    results = asyncio.run(decide_records(app, targets, state=state, reason=reason))
-    print(json.dumps({"state": state, "curator": args.curator, "results": results}, indent=2))
-    return EXIT_OK if all(item["status"] == "ok" for item in results) else EXIT_FAILED
+
+
+def _verify_bound_profiles(args: argparse.Namespace, root: Path) -> None:
+    expected: Mapping[str, str] = getattr(args, "_profile_inputs", {})
+    try:
+        for name, digest in expected.items():
+            if sha256(read_curator_config(root, getattr(args, name))).hexdigest() != digest:
+                raise CuratorPreviewError("curator approval profile changed after preview")
+    except (OSError, ValueError) as error:
+        raise CuratorPreviewError("curator approval profile changed after preview") from error
+
+
+def _run_folder_manifest(
+    args: argparse.Namespace,
+    root: Path,
+    profile: CuratorImportProfile,
+    console: CuratorConsole,
+    cost: ScryptCost | None,
+) -> int:
+    runtime, store = _approval_runtime(args, root)
+    approving = args.command == "approve-folder-manifest"
+    if approving:
+        _require_development_profile(runtime, args.curator)
+        check_curator_identity(args.curator, profile, record_authors={profile.importer_id})
+        _require_console(console)
+    approval = (
+        read_folder_approval(store, args.manifest_id, profile)
+        if args.command == "import-approved-folder"
+        else None
+    )
+    report: dict[str, Any] | None = None
+    try:
+        with prepare_folder_manifest(
+            root,
+            args.source,
+            args.rights_class,
+            _manifest_attachments(args.attach),
+            profile,
+            runtime,
+            store,
+            approval=approval,
+            profile_bindings=getattr(args, "_profile_inputs", None),
+        ) as prepared:
+            _verify_bound_profiles(args, root)
+            if approval is not None:
+                report = execute_folder_manifest(
+                    store,
+                    prepared,
+                    approval,
+                    verify_profiles=lambda: _verify_bound_profiles(args, root),
+                )
+                code = {"imported": EXIT_OK, "partial": EXIT_PARTIAL, "failed": EXIT_FAILED}[
+                    report["status"]
+                ]
+            else:
+                report, code = _review_folder(
+                    args, root, profile, console, cost, runtime, store, prepared
+                )
+    except (Exception, KeyboardInterrupt) as error:
+        if report is not None and (report["results"] or report["status"] == "approved"):
+            if "refusal" not in report:
+                report.update(status="partial", refusal=approval_refusal(error, None))
+            code = EXIT_PARTIAL
+        elif isinstance(error, ValueError) and not isinstance(
+            error, (CuratorImportError, CuratorPinError)
+        ):
+            raise CuratorImportError(str(error)) from None
+        else:
+            raise
+    assert report is not None
+    try:
+        _emit(report, root, args.report)
+    except (OSError, ProjectPathError, KeyboardInterrupt) as error:
+        if args.report is None:
+            raise
+        print(f"report destination unavailable: {error}", file=sys.stderr)
+        _print_json(report)
+    return code
+
+
+def _review_folder(
+    args: argparse.Namespace,
+    root: Path,
+    profile: CuratorImportProfile,
+    console: CuratorConsole,
+    cost: ScryptCost | None,
+    runtime: KnowledgeRuntimeSettings,
+    store: KnowledgeStore,
+    prepared: PreparedFolderManifest,
+) -> tuple[dict[str, Any], int]:
+    approving = args.command == "approve-folder-manifest"
+    if approving and args.expect_manifest_id != prepared.manifest_id:
+        raise CuratorPreviewError("reviewed manifest id does not match the current inventory")
+    report = {
+        "manifest_id": prepared.manifest_id,
+        "manifest": prepared.content,
+        "status": "planned",
+        "results": [],
+    }
+    if profile.vlm_prescreen_enabled:
+        from image_correction.knowledge_curator_prescreen import screen_prepared_folder
+
+        screen = screen_prepared_folder(
+            root, profile, prepared, max_pixels=runtime.import_limits.max_image_pixels
+        )
+        report["prescreen"] = screen
+        if screen["status"] not in {"clear", "flagged"} or (
+            approving and screen["status"] == "flagged" and not args.acknowledge_flags
+        ):
+            report["status"] = "held"
+            report["refusal"] = approval_refusal(
+                CuratorPreviewError(f"pre-screen {screen['status']}"), None
+            )
+            return report, EXIT_REFUSED
+        if approving and screen["status"] == "flagged":
+            print(
+                json.dumps({"manifest_id": prepared.manifest_id, "prescreen": screen}),
+                file=sys.stderr,
+            )
+    if approving:
+        action = f"approve {prepared.content['record_count']} records in {prepared.manifest_id}"
+        _vault(root, profile, cost).verify(console, curator_id=args.curator, action=action)
+
+        def verify() -> None:
+            prepared.verify_input()
+            _verify_bound_profiles(args, root)
+
+        grant = store.record_manifest_approval(
+            prepared.document,
+            curator_id=args.curator,
+            expected_heads=prepared.guard_heads,
+            _authorization=prepared._authorization,
+            _verify_input=verify,
+        )
+        report.update(
+            status="approved",
+            curator=grant.curator_id,
+            approved_at=grant.approved_at.isoformat(),
+        )
+    return report, EXIT_OK
 
 
 def _label_inputs(root: Path, profile: CuratorImportProfile) -> LabelInputs:
@@ -483,7 +774,21 @@ def _main(
     args = _parser().parse_args(argv)
     try:
         root = resolve_project_root(args.project_root)
-        profile = load_import_profile(args.profile, root)
+        if args.command in {
+            "decide",
+            "plan-folder-manifest",
+            "approve-folder-manifest",
+            "import-approved-folder",
+        }:
+            profile_bytes = read_curator_config(root, args.profile)
+            args._config_bytes = read_curator_config(root, args.config)
+            args._profile_inputs = {
+                "profile": sha256(profile_bytes).hexdigest(),
+                "config": sha256(args._config_bytes).hexdigest(),
+            }
+            profile = load_import_profile(args.profile, root, encoded=profile_bytes)
+        else:
+            profile = load_import_profile(args.profile, root)
         if args.command in {"import-folder", "reimport", "import-infor"}:
             return _run_import(args, root, profile)
         if args.command == "pending":
@@ -496,8 +801,18 @@ def _main(
             return _run_verify_labels(args, root, profile)
         if args.command == "set-concept-labels":
             return _run_set_labels(args, root, profile, console, pin_cost)
+        if args.command in {
+            "plan-folder-manifest",
+            "approve-folder-manifest",
+            "import-approved-folder",
+        }:
+            return _run_folder_manifest(args, root, profile, console, pin_cost)
         return _run_decide(args, root, profile, console, pin_cost)
-    except _SETUP_ERRORS as error:
+    except (*_SETUP_ERRORS, KeyboardInterrupt) as error:
+        if args.command in {"decide", "approve-folder-manifest", "import-approved-folder"}:
+            _print_json(
+                {"status": "refused", "results": [], "refusal": approval_refusal(error, None)}
+            )
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)
         return EXIT_REFUSED
 

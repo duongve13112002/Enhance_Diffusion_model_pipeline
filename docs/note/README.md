@@ -32,6 +32,8 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
+- [R3 curator scale](R3-curator-scale.md) covers legacy profiling, A/B approval, manifest and attachment binding, and the PM's labelled VLM experiment. Use it with the curator CLI. Live VLM quality is pending.
+
 Three IDs are shared by two notes each (N065, N070, N072); cite those notes by file name.
 
 N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/diagnostics, pinned artifacts, configurable precision, bounded admission and drain lifecycle. Usage: R3 DINO service. Verification: bounded follow-up CPU/source checks, evidence-scope isolation; merged into the R3 batch branch; GPU/evaluation not_run.

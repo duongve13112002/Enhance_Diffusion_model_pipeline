@@ -10,9 +10,11 @@ human-only factor is the curator PIN checked by the CLI before any call into thi
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,9 +24,15 @@ from image_correction.config import KnowledgeApiSettings
 from image_correction.knowledge_api import (
     GatewayAuthContext,
     GatewayPrincipal,
+    KnowledgeApiError,
     KnowledgePublicRuntimeConfig,
+    ReviewDecisionBody,
     RuntimeFeatures,
+    _check_public_text,
+    _derived_key,
     create_knowledge_app,
+    require_pending_review,
+    reviewed_revision,
 )
 from image_correction.knowledge_contracts import (
     AssertionPayload,
@@ -34,14 +42,22 @@ from image_correction.knowledge_contracts import (
     KnowledgeRecord,
     ReviewState,
     SourceDocumentPayload,
+    index_knowledge_links,
+    validate_indexed_knowledge_links,
 )
 from image_correction.knowledge_curator_import import (
     CuratorImportError,
     CuratorImportProfile,
+    approval_refusal,
     record_components,
 )
 from image_correction.knowledge_import import KnowledgeImportLimits
-from image_correction.knowledge_store import KnowledgeStore
+from image_correction.knowledge_store import (
+    KnowledgeAuthorizationChangedError,
+    KnowledgeConflictError,
+    KnowledgeStore,
+    _CuratorAuthorization,
+)
 
 _API_PREFIX = "/knowledge-v1"
 # Protocol-bound: the in-process transport needs a syntactically valid base URL only.
@@ -128,10 +144,13 @@ def _is_pending(record: KnowledgeRecord) -> bool:
     )
 
 
-def pending_groups(store: KnowledgeStore, max_read_records: int) -> list[PendingGroup]:
+def pending_groups(
+    store: KnowledgeStore, max_read_records: int, *, heads: Iterable[KnowledgeRecord] | None = None
+) -> list[PendingGroup]:
     """Pending-review records grouped by image; reads the store, so no page cap applies."""
 
-    heads = store.list_current(max_read_records, require_complete=True)
+    if heads is None:
+        heads = store.list_current(max_read_records, require_complete=True)
     pending = [record for record in heads if _is_pending(record)]
     concepts = {
         record.record_id: record.payload.concept
@@ -305,4 +324,184 @@ def _failure(record_id: str, response: httpx.Response) -> dict[str, Any]:
         "status": "error",
         "http_status": response.status_code,
         "body": response.text,
+    }
+
+
+def decide_records_batched(
+    store: KnowledgeStore,
+    records: Sequence[KnowledgeRecord],
+    *,
+    curator_id: str,
+    approve: bool,
+    reason: str,
+    batch_size: int,
+    api_settings: KnowledgeApiSettings,
+    _authorization: _CuratorAuthorization | None = None,
+    _verify_input: Callable[[], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Decide an ordered target snapshot in bounded transactions after the CLI PIN gate."""
+    if not records:
+        return []
+    body = ReviewDecisionBody(state="approved" if approve else "rejected", reason=reason)
+    try:
+        _check_public_text(
+            body.reason,
+            api_settings,
+            code="review_reason_exceeded",
+            message="Review reason exceeds the configured public payload limit.",
+        )
+    except KnowledgeApiError as error:
+        return [
+            {
+                **_batch_failure(
+                    records[0].record_id, error.status_code, error.code, error.message
+                ),
+                "chunk_index": 0,
+            }
+        ]
+    results: list[dict[str, Any]] = []
+    last_heads: Mapping[str, KnowledgeRecord] | None = None
+    link_index: tuple[dict[str, KnowledgeRecord], dict[str, KnowledgeRecord]] = ({}, {})
+
+    def add_committed(committed: Sequence[KnowledgeRecord]) -> None:
+        results.extend(
+            [
+                {
+                    "record_id": record.record_id,
+                    "status": "ok",
+                    "state": body.state,
+                    "version_id": record.version_id,
+                }
+                for record in committed
+            ]
+        )
+
+    def decide_chunk(targets: Sequence[KnowledgeRecord]) -> bool:
+        nonlocal last_heads, link_index
+        planned: list[KnowledgeRecord] = []
+        failure: dict[str, Any] | None = None
+        limit = api_settings.record_scan_limit if approve else store._limits.max_read_records
+        heads, generation, digest = authorization.read_heads(
+            limit, allow_refresh=_authorization is None
+        )
+        if approve and heads is not last_heads:
+            link_index = index_knowledge_links(
+                record
+                for record in heads.values()
+                if record.lifecycle_state
+                in {KnowledgeLifecycleState.ACTIVE, KnowledgeLifecycleState.DRAFT}
+            )
+            last_heads = heads
+        for target in targets:
+            try:
+                current = heads.get(target.record_id)
+                if current is None:
+                    raise KnowledgeApiError(
+                        404, "record_not_found", "Knowledge record was not found."
+                    )
+                require_pending_review(current, target.version_id)
+                if current.etag != target.etag:
+                    raise KnowledgeApiError(
+                        412, "etag_mismatch", "The record changed before this mutation."
+                    )
+                if approve:
+                    try:
+                        validate_indexed_knowledge_links(*link_index, (current,))
+                    except ValueError:
+                        raise KnowledgeApiError(
+                            409,
+                            "review_links_unresolved",
+                            "Approval refused: the record links to a missing, rejected, "
+                            "superseded, withdrawn or incompatible record.",
+                        ) from None
+                revised = reviewed_revision(current, curator_id, body)
+                planned.append(revised)
+                if approve:
+                    link_index[0][revised.record_id] = revised
+                    link_index[1].pop(current.version_id, None)
+                    link_index[1][revised.version_id] = revised
+            except KnowledgeApiError as error:
+                failure = _batch_failure(
+                    target.record_id, error.status_code, error.code, error.message
+                )
+                break
+
+        if planned:
+            expected_heads = {record.record_id: record.revision_of for record in planned}
+            key = _derived_key(
+                "review-batch", curator_id, body.state, *(record.version_id for record in planned)
+            )
+            prior_count = len(results)
+            try:
+                written = store.create_versions(
+                    planned,
+                    actor_id=curator_id,
+                    idempotency_key=key,
+                    expected_heads=expected_heads,
+                    review_generation=generation,
+                    _authorization=authorization,
+                    _expected_digest=digest,
+                    _verify_input=_verify_input,
+                )
+                add_committed(written.records)
+            except (Exception, KeyboardInterrupt) as error:
+                if _authorization is not None and len(results) == prior_count:
+                    receipt = store._curator_write_receipt(
+                        authorization, key, planned, actor_id=curator_id
+                    )
+                    if receipt is not None:
+                        add_committed(receipt.records)
+                        raise
+                if not isinstance(error, KnowledgeConflictError) or (
+                    _authorization is not None
+                    and isinstance(error, KnowledgeAuthorizationChangedError)
+                ):
+                    raise
+                # A rolled-back multi-record operation gives no per-record result. Split
+                # in input order, so a failed left half never permits a write in its suffix.
+                last_heads = None
+                if len(targets) > 1:
+                    mid = len(targets) // 2
+                    return decide_chunk(targets[:mid]) and decide_chunk(targets[mid:])
+                results.append(
+                    _batch_failure(targets[0].record_id, 409, "write_conflict", str(error))
+                )
+                return False
+        if failure is not None:
+            results.append(failure)
+        return failure is None
+
+    scope = store._authorization_scope() if _authorization is None else nullcontext(_authorization)
+    with scope as authorization:
+        for start in range(0, len(records), batch_size):
+            try:
+                if decide_chunk(records[start : start + batch_size]):
+                    continue
+                results[-1]["chunk_index"] = start // batch_size
+            except (Exception, KeyboardInterrupt) as error:
+                if _authorization is None and not results:
+                    raise
+                completed = len(results)
+                if completed < len(records):
+                    results.append(
+                        {
+                            "status": "error",
+                            "record_id": records[completed].record_id,
+                            **approval_refusal(error, completed // batch_size),
+                        }
+                    )
+            if results and results[-1]["status"] == "error":
+                break
+    return results
+
+
+def _batch_failure(record_id: str, status: int, code: str, message: str) -> dict[str, Any]:
+    return {
+        "record_id": record_id,
+        "status": "error",
+        "type": "KnowledgeApiError",
+        "code": code,
+        "message": message,
+        "http_status": status,
+        "body": json.dumps({"error": {"code": code, "message": message}}, separators=(",", ":")),
     }

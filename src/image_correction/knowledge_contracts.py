@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from enum import Enum, StrEnum
 from itertools import pairwise
@@ -444,6 +444,7 @@ class AuditAction(StrEnum):
     CREATE = "create"
     REVISE = "revise"
     IMPORT = "import"
+    MANIFEST_APPROVE = "manifest_approve"
 
 
 class KnowledgeAuditEvent(KnowledgeModel):
@@ -455,6 +456,7 @@ class KnowledgeAuditEvent(KnowledgeModel):
     version_id: RegistryId | None = None
     idempotency_key_sha256: Sha256Digest
     record_etag: Sha256Digest | None = None
+    manifest_id: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("occurred_at")
     @classmethod
@@ -675,6 +677,16 @@ def validate_knowledge_links(
     from ``records`` cannot be resolved as a link target.
     """
 
+    by_id, by_version_id = index_knowledge_links(records)
+    validate_indexed_knowledge_links(
+        by_id, by_version_id, records if subjects is None else subjects
+    )
+
+
+def index_knowledge_links(
+    records: Iterable[KnowledgeRecord],
+) -> tuple[dict[str, KnowledgeRecord], dict[str, KnowledgeRecord]]:
+    """Index one immutable view of the current record and version identities."""
     by_id: dict[str, KnowledgeRecord] = {}
     by_version_id: dict[str, KnowledgeRecord] = {}
     for record in records:
@@ -686,7 +698,15 @@ def validate_knowledge_links(
             )
         by_id[record.record_id] = record
         by_version_id[record.version_id] = record
+    return by_id, by_version_id
 
+
+def validate_indexed_knowledge_links(
+    by_id: Mapping[str, KnowledgeRecord],
+    by_version_id: Mapping[str, KnowledgeRecord],
+    subjects: Iterable[KnowledgeRecord],
+) -> None:
+    """Apply the link contract to subjects using an already indexed view."""
     semantic_subjects = frozenset(
         {
             KnowledgeRecordKind.CONCEPT,
@@ -700,7 +720,7 @@ def validate_knowledge_links(
             KnowledgeRecordKind.ASSET,
         }
     )
-    for record in records if subjects is None else subjects:
+    for record in subjects:
         payload = record.payload
         if isinstance(payload, AssetRegionPayload):
             _resolve_knowledge_link(

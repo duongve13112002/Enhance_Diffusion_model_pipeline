@@ -164,8 +164,11 @@ export function mapPendingReview(resourceValue: unknown): ReviewQueueItem {
 export function mapAuditEvent(value: unknown): AuditEvent {
   const event = object(value, "knowledge audit event");
   const action = string(event.action, "audit action");
-  if (action !== "create" && action !== "revise" && action !== "import") throw new CuratorMappingError("Audit action is unsupported.");
-  return { eventId: string(event.event_id, "audit event id"), occurredAt: string(event.occurred_at, "audit event time"), actor: string(event.actor_id, "audit actor"), action, recordId: optionalString(event.record_id, "audit record id"), versionId: optionalString(event.version_id, "audit version id"), idempotencyKeySha256: string(event.idempotency_key_sha256, "audit idempotency digest"), recordEtag: optionalString(event.record_etag, "audit record etag") };
+  if (action !== "create" && action !== "revise" && action !== "import" && action !== "manifest_approve") throw new CuratorMappingError("Audit action is unsupported.");
+  const manifestId = action === "manifest_approve"
+    ? string(event.manifest_id, "audit manifest id")
+    : optionalString(event.manifest_id ?? null, "audit manifest id");
+  return { eventId: string(event.event_id, "audit event id"), occurredAt: string(event.occurred_at, "audit event time"), actor: string(event.actor_id, "audit actor"), action, recordId: optionalString(event.record_id, "audit record id"), versionId: optionalString(event.version_id, "audit version id"), idempotencyKeySha256: string(event.idempotency_key_sha256, "audit idempotency digest"), recordEtag: optionalString(event.record_etag, "audit record etag"), ...(manifestId === null ? {} : { manifestId }) };
 }
 
 export function mapRetrievalResult(value: unknown): RetrievalResult {

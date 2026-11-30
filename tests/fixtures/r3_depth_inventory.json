@@ -1952,6 +1952,26 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "knowledge_curator_manifest.py",
+    "function": "_stored_heads",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(approval.document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The store caps BLOB bytes before reading; the reader validates the exact canonical approval."
+  },
+  {
+    "file": "knowledge_curator_prescreen.py",
+    "function": "parse_screen_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=_unique)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The selected transport bounds the reply bytes; duplicate fields and malformed outcomes hold screening."
+  },
+  {
     "file": "knowledge_import.py",
     "function": "_read_records",
     "parser": "loads_bounded",

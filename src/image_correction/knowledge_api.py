@@ -1518,15 +1518,7 @@ def create_knowledge_app(
             raise KnowledgeApiError(404, "review_not_found", "Review item was not found.")
         async with curation_lock:
             current = await _current_for_write(store, reviewed.record_id, if_match)
-            if isinstance(current.payload, ConflictPayload):
-                raise KnowledgeApiError(
-                    422, "dedicated_route_required", "Use conflict decision routes."
-                )
-            if (
-                current.version_id != review_id
-                or current.review.state is not ReviewState.PENDING_REVIEW
-            ):
-                raise KnowledgeApiError(409, "review_stale", "Review item is no longer current.")
+            require_pending_review(current, review_id)
             if body.state == "approved":
                 # PM decision pending user review: approval must not link to a record that
                 # can never be active. Draft and pending targets stay allowed because an
@@ -1542,25 +1534,7 @@ def create_knowledge_app(
                         "Approval refused: the record links to a missing, rejected, "
                         "superseded, withdrawn or incompatible record.",
                     )
-            now = datetime.now(UTC)
-            review = ReviewDecision(
-                state=ReviewState(body.state),
-                reviewed_by=actor_id,
-                reviewed_at=now,
-                reason=body.reason,
-            )
-            lifecycle = (
-                KnowledgeLifecycleState.ACTIVE
-                if review.state is ReviewState.APPROVED
-                else KnowledgeLifecycleState.REJECTED
-            )
-            revised = _revised_record(
-                current,
-                _payload_after_review(current, review),
-                actor_id,
-                review,
-                lifecycle=lifecycle,
-            )
+            revised = reviewed_revision(current, actor_id, body)
             result = await _run_owned_thread(
                 store.create_version,
                 revised,
@@ -2049,6 +2023,32 @@ async def _current_for_write(
 
 
 _LINKABLE_LIFECYCLES = frozenset({KnowledgeLifecycleState.ACTIVE, KnowledgeLifecycleState.DRAFT})
+
+
+def require_pending_review(current: KnowledgeRecord, review_id: str) -> None:
+    if isinstance(current.payload, ConflictPayload):
+        raise KnowledgeApiError(422, "dedicated_route_required", "Use conflict decision routes.")
+    if current.version_id != review_id or current.review.state is not ReviewState.PENDING_REVIEW:
+        raise KnowledgeApiError(409, "review_stale", "Review item is no longer current.")
+
+
+def reviewed_revision(
+    current: KnowledgeRecord, actor_id: str, body: ReviewDecisionBody
+) -> KnowledgeRecord:
+    review = ReviewDecision(
+        state=ReviewState(body.state),
+        reviewed_by=actor_id,
+        reviewed_at=datetime.now(UTC),
+        reason=body.reason,
+    )
+    lifecycle = (
+        KnowledgeLifecycleState.ACTIVE
+        if review.state is ReviewState.APPROVED
+        else KnowledgeLifecycleState.REJECTED
+    )
+    return _revised_record(
+        current, _payload_after_review(current, review), actor_id, review, lifecycle=lifecycle
+    )
 
 
 def _approval_links_resolve(heads: Sequence[KnowledgeRecord], candidate: KnowledgeRecord) -> bool:
