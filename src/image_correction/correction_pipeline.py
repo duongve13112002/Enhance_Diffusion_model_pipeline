@@ -7,7 +7,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -91,6 +91,7 @@ from image_correction.global_structure_metrics import (
 )
 from image_correction.masking import combine_masks
 from image_correction.object_fit import ObjectFitEvidence
+from image_correction.reference_dispatch import EDIT_DISPATCH, EditDispatch
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     ReferenceAspectDistortedError,
@@ -487,6 +488,13 @@ class CorrectionPipelineResult(PipelineModel):
     # R2 WP12-B2b decision 55: on a route with a reference cap, one record per reference
     # (original and sent size and digest), on every terminal result after the cap ran.
     sent_references: tuple[SentReferenceRecord, ...] = ()
+    dispatched_reference_ids: tuple[RegistryId, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    dispatched_user_reference_ids: tuple[RegistryId, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    editor_dispatches: int = Field(default=0, ge=0, exclude_if=lambda value: not value)
     reference_aspect_refusal: ReferenceAspectRefusalRecord | None = None
     # R3-A3: what this route attempt did with the job's automatic references; absent
     # (and omitted) when references are off or the job has no automatic evidence.
@@ -842,15 +850,31 @@ def _re_edited(item: CorrectionPipelineResult, later: CorrectionPipelineResult |
 
 
 def _with_sent_references(
-    result: CorrectionPipelineResult, records: tuple[SentReferenceRecord, ...]
+    result: CorrectionPipelineResult,
+    records: tuple[SentReferenceRecord, ...],
+    dispatched: Sequence[EditDispatch] = (),
 ) -> CorrectionPipelineResult:
     """Attach the reference-cap records to a terminal result that lacks them."""
 
-    if not records or result.sent_references:
+    if (not records or result.sent_references) and not dispatched:
         return result
     fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
     # Construction re-runs every validator, including the compiled-manifest binding.
-    return CorrectionPipelineResult(**{**fields, "sent_references": records})
+    return CorrectionPipelineResult(
+        **{
+            **fields,
+            "sent_references": result.sent_references or records,
+            "dispatched_reference_ids": (
+                tuple(dict.fromkeys(id_ for call in dispatched for id_ in call.automatic))
+                or result.dispatched_reference_ids
+            ),
+            "dispatched_user_reference_ids": (
+                tuple(dict.fromkeys(id_ for call in dispatched for id_ in call.user))
+                or result.dispatched_user_reference_ids
+            ),
+            "editor_dispatches": len(dispatched) or result.editor_dispatches,
+        }
+    )
 
 
 def _with_sent_resize(
@@ -1409,6 +1433,7 @@ class CorrectionPipeline:
         if isinstance(capped, CorrectionPipelineResult):
             return capped
         edit_request, sent_references = capped
+        dispatched: list[EditDispatch] = []
         return _with_sent_references(
             self._run_edit(
                 work,
@@ -1420,8 +1445,10 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
                 replay,
+                dispatched,
             ),
             sent_references,
+            dispatched,
         )
 
     def _cap_references(
@@ -1472,6 +1499,7 @@ class CorrectionPipeline:
         base_key: PipelineReplayKey,
         disposition: ReplayDisposition,
         replay: PipelineReplayRecord | None,
+        dispatched: list[EditDispatch],
     ) -> CorrectionPipelineResult:
         """Run the planned request from compilation to the result gate.
 
@@ -1521,6 +1549,7 @@ class CorrectionPipeline:
         if stop is not None:
             return stop
 
+        token = EDIT_DISPATCH.set(dispatched.append)
         try:
             with self._timed("editor"):
                 editor_result = self._use(work, self._editor, edit_request, compiled)
@@ -1548,6 +1577,8 @@ class CorrectionPipeline:
                 disposition,
                 compiled=compiled,
             )
+        finally:
+            EDIT_DISPATCH.reset(token)
         if not isinstance(editor_result, EditorResult):
             return _result(
                 work,

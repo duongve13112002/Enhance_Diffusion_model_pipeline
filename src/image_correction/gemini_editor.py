@@ -76,6 +76,7 @@ from image_correction.generation_registry import (
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
 )
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.reference_dispatch import observe_edit_dispatch
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
@@ -481,7 +482,11 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             # already released. No SQLite, await or hop before invocation.
                             if task.cancelling():
                                 raise asyncio.CancelledError()
-                            return await call(blocks)
+                            pending = call(blocks)
+                            try:
+                                return await pending
+                            finally:
+                                observe_edit_dispatch(request.references)
 
                         response = await release_to_transport_async(
                             input_blocks, invoke, final_admission_in_callback=True

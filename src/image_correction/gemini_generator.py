@@ -78,6 +78,7 @@ from image_correction.gemini_models import (
 from image_correction.generation_registry import GeminiGeneratorSettings
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import AutoBundleRights, may_send_to_cloud
+from image_correction.reference_dispatch import observe_generation_dispatch
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import RightsAction, RightsDecision, RightsPolicy
 from image_correction.resources import wait_non_abandonable_task
@@ -226,6 +227,8 @@ class _Dispatch:
 
     stop: asyncio.Event
     progress: GeminiProgress
+    lineage: dict[str, Any]
+    positions: tuple[int, ...]
     failure: GeminiGeneratorError | None = None
 
     @property
@@ -425,7 +428,8 @@ class GeminiGenerator:
             raise GeminiGeneratorError("gemini_aspect_ratio_unsupported")
         if not admits(n, settings.max_calls_per_job):
             raise GeminiGeneratorError("cloud_budget_exhausted")
-        sent, withheld = self.partition_references(tuple(references))
+        offered = tuple(references)
+        sent, withheld = self.partition_references(offered)
         if len(sent) > settings.max_reference_images:
             raise GeminiGeneratorError("gemini_reference_limit_exceeded")
         # Refused, never trimmed: the assumed input bound (prompt characters at the assumed
@@ -456,9 +460,8 @@ class GeminiGenerator:
             loaded = self._secret_loader.load(settings.api_key_file)
         except SecretLoadError:
             raise GeminiGeneratorError("gemini_credential_unavailable") from None
-        lineage = _lineage(settings.cloud_references, len(references), sent, withheld)
+        lineage = _lineage(settings.cloud_references, len(offered), (), withheld)
         progress = GeminiProgress() if progress is None else progress
-        # Set before the slots are reserved: from here on the sent references may leave.
         progress.lineage = lineage
         try:
             # Every slot is reserved before anything is sent, so exhaustion (also from a
@@ -473,7 +476,13 @@ class GeminiGenerator:
             raise GeminiGeneratorError("gemini_call_already_attempted") from None
         progress.reserved_calls = len(reservations)
         blocks = _input_blocks(prompt, sent)
-        dispatch = _Dispatch(stop=asyncio.Event(), progress=progress)
+        attached = {id(item) for item in sent}
+        dispatch = _Dispatch(
+            stop=asyncio.Event(),
+            progress=progress,
+            lineage=lineage,
+            positions=tuple(index for index, item in enumerate(offered) if id(item) in attached),
+        )
         try:
             results = await asyncio.gather(
                 *(
@@ -572,6 +581,7 @@ class GeminiGenerator:
         settings = self._settings
         async with self._semaphore:
             claimed = False
+            dispatched = False
             outcome = "failed"
             try:
                 for attempt_index in range(settings.max_transport_attempts):
@@ -586,8 +596,6 @@ class GeminiGenerator:
                     )
                     if not got:
                         raise GeminiGeneratorError("gemini_call_already_attempted")
-                    if not claimed:
-                        dispatch.progress.dispatched_calls += 1
                     claimed = True
                     client: _GeminiClient | None = None
                     try:
@@ -608,9 +616,17 @@ class GeminiGenerator:
                                 },
                             ),
                         )
-                        response = await client.aio.interactions.create(
+                        pending = client.aio.interactions.create(
                             **self._interaction_arguments(blocks, aspect_ratio)
                         )
+                        try:
+                            response = await pending
+                        finally:
+                            if not dispatched:
+                                dispatched = True
+                                dispatch.progress.dispatched_calls += 1
+                                dispatch.lineage["sent"] = _sent_lineage(sent)
+                            observe_generation_dispatch(dispatch.positions)
                         image, response_id = self._parse_response(response)
                         outcome = "completed"
                         # Kept at once: a cancelled request must not lose a paid image.
@@ -767,20 +783,24 @@ def _lineage(
     return {
         "policy": policy,
         "offered": offered,
-        "sent": tuple(
-            {
-                "reference_id": item.reference_id,
-                "sha256": item.sha256,
-                "media_type": item.media_type,
-                "byte_count": len(item.data),
-                "rights_policy_id": item.rights.policy_id,
-                "rights_version_id": item.rights.version_id,
-                "rights_payload_sha256": item.rights.payload_sha256,
-            }
-            for item in sent
-        ),
+        "sent": _sent_lineage(sent),
         "withheld": tuple(withheld),
     }
+
+
+def _sent_lineage(sent: Sequence[GeminiReference]) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {
+            "reference_id": item.reference_id,
+            "sha256": item.sha256,
+            "media_type": item.media_type,
+            "byte_count": len(item.data),
+            "rights_policy_id": item.rights.policy_id,
+            "rights_version_id": item.rights.version_id,
+            "rights_payload_sha256": item.rights.payload_sha256,
+        }
+        for item in sent
+    )
 
 
 def _record(lineage: dict[str, Any], reserved: int, dispatch: _Dispatch) -> dict[str, Any]:

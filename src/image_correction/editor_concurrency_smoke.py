@@ -993,6 +993,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "image_generation.py",
     "image_generation_client.py",
     "reference_generation.py",
+    "reference_dispatch.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen_condition_size.py",

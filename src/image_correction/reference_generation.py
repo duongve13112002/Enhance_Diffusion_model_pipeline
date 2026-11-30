@@ -39,6 +39,7 @@ from PIL import Image
 from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.reference_dispatch import observe_generation_dispatch
 from image_correction.wait_limits import bounded_wait
 
 from .contracts import ImageSize
@@ -755,8 +756,13 @@ class ReferenceGenerationClient:
         failure_status = 502
         try:
             async with asyncio.timeout_at(deadline):
+                positions = tuple(range(len(body["image"])))
                 if self._transport is not None:
-                    response = await self._transport.edit(**body, extra_body=extension)
+                    pending = self._transport.edit(**body, extra_body=extension)
+                    try:
+                        response = await pending
+                    finally:
+                        observe_generation_dispatch(positions)
                     data = (
                         response
                         if isinstance(response, bytes)
@@ -764,13 +770,17 @@ class ReferenceGenerationClient:
                     )
                 else:
                     chunks = bytearray()
-                    async with self._client.images.with_streaming_response.edit(
+                    stream = self._client.images.with_streaming_response.edit(
                         **body, extra_body=extension
-                    ) as exchange:
-                        async for chunk in exchange.iter_bytes():
-                            if len(chunks) + len(chunk) > settings.max_response_bytes:
-                                raise GenerationError("response_too_large", 502)
-                            chunks.extend(chunk)
+                    )
+                    try:
+                        async with stream as exchange:
+                            async for chunk in exchange.iter_bytes():
+                                if len(chunks) + len(chunk) > settings.max_response_bytes:
+                                    raise GenerationError("response_too_large", 502)
+                                chunks.extend(chunk)
+                    finally:
+                        observe_generation_dispatch(positions)
                     data = bytes(chunks)
                 if len(data) > settings.max_response_bytes:
                     raise GenerationError("response_too_large", 502)

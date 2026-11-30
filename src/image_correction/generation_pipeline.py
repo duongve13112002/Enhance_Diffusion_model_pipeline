@@ -66,6 +66,7 @@ import re
 import secrets
 import threading
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -137,6 +138,8 @@ from image_correction.generation_jobs import (
 from image_correction.generation_keyword_evidence import (
     keyword_decision_record,
     no_request_resolution,
+    reference_stage_record,
+    valid_reference_stage_record,
 )
 from image_correction.generation_output_size import (
     OUTPUT_SIZE_REFERENCE_UNREADABLE,
@@ -172,6 +175,7 @@ from image_correction.generation_references import (
     GenerationReferenceRecord,
     GenerationRefillCandidate,
     frozen_bundle_withheld,
+    frozen_member_bindings,
     reference_trim_of,
 )
 from image_correction.generation_registry import (
@@ -288,6 +292,7 @@ from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_pass import record_is_intact as model_memory_record_is_intact
 from image_correction.model_memory_stage import CandidateImage as ModelMemoryCandidate
 from image_correction.prompts import PromptRole
+from image_correction.reference_dispatch import GENERATION_DISPATCH
 from image_correction.reference_downscale import (
     REFERENCE_TOO_LARGE_FOR_HARDWARE,
     ReferenceTooLargeError,
@@ -1114,6 +1119,7 @@ class CorrectionOutcome:
     licence: tuple[Mapping[str, Any], ...] = ()
     licence_unreadable: bool = False
     frozen_reused_under_unproven_negation: bool = False
+    reference_payload: Mapping[str, object] | None = None
 
 
 class GenerationCorrector(Protocol):
@@ -2028,6 +2034,7 @@ class _Run:
     cloud_calls: list[dict[str, Any]] = field(default_factory=list)
     # The verified bytes of ``submission.request_images()``, in that order; never converted.
     request_images: tuple[bytes, ...] = ()
+    reference_origins: tuple[Literal["user", "automatic", "reserve"], ...] = ()
     # The geometry decided from the first sent reference (None: the admitted one stays).
     output_geometry: OutputGeometry | None = None
     # Decision 567: the rewritten prompt text, memory only; never copied into ``record``.
@@ -3339,6 +3346,23 @@ class GenerationPipelineService:
             raise ResumeRefusedError(REFERENCE_VERIFICATION_MISSING)
         if bundle.expires_at is not None and bundle.expires_at <= self._clock():
             raise ResumeRefusedError(RETRIEVAL_EXPIRED)
+        settings = self._settings.retrieval
+        stages = retrieval.get("stages")
+        if (
+            bundle.references
+            and (
+                stages is not None
+                or settings.concept_selection is not None
+                or settings.refill_reserve_per_keyword
+            )
+            and not valid_reference_stage_record(
+                stages,
+                job_id=job.job_id,
+                profile_sha256=self._config_sha256,
+                bundle_sha256=bundle.sha256,
+            )
+        ):
+            raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
         images: dict[str, bytes] = {}
         for reference in bundle.references:
             try:
@@ -3717,6 +3741,15 @@ class GenerationPipelineService:
         kb_references: tuple[GenerationReferenceRecord, ...] = (
             () if bundle is None else bundle.references
         )
+        previous_payload = run.record.get("reference_payload")
+        run.record["reference_payload"] = _generation_reference_payload(bundle, run.record)
+        if isinstance(previous_payload, Mapping):
+            for key in ("sent", "user_sent", "wire_sent", "reserve_used", "dispatches"):
+                if key in {"sent", "reserve_used"} and "wire_sent" not in previous_payload:
+                    # The older count combined user and automatic attachments.
+                    continue
+                if type(previous_payload.get(key)) is int:
+                    run.record["reference_payload"][key] = previous_payload[key]
         references = kb_references
         # Batch E1: an input image, or a reference used as the canvas (decision 352), is edited
         # instead of generating; the generator is not called and nothing is sent to it.
@@ -3793,6 +3826,16 @@ class GenerationPipelineService:
             # The user's references are the point of the request: never generate without them.
             raise StageFailureError("user_references_not_sent")
         sent_records = references if send else ()
+        users = {item.record_id for item in user_records}
+        reserve = _kept_generation_reserve(bundle)
+        run.reference_origins = tuple(
+            "user"
+            if item.record_id in users
+            else "reserve"
+            if item.record_id in reserve
+            else "automatic"
+            for item in sent_records
+        )
         # Batch E1b: the edit flow sends nothing to a generator, but its acceptance judges the
         # same retrieved references as generation acceptance does, so an IDENTITY requirement is
         # not capped only because this flow skipped the send plan.
@@ -3837,8 +3880,18 @@ class GenerationPipelineService:
                 raise StageFailureError("reference_send_binding_mismatch") from None
         else:
             sent_images = tuple(send_images[item.blob_id] for item in sent_records)
-        if reference_plan is not None:
-            run.record["reference_send"]["transmitted"] = send
+        payload = run.record["reference_payload"]
+        if isinstance(payload, dict):
+            payload["planned"] = len(sent_images)
+            payload["planned_reserve"] = run.reference_origins.count("reserve")
+            dropped: Counter[str] = Counter(payload.get("dropped", {}))
+            if reference_plan is not None:
+                dropped.update(item["reason"] for item in reference_plan.dropped)
+            if not send and edit_source is None:
+                dropped["prompt_omits_references"] += len(references)
+            if edit_source is not None:
+                dropped["edit_flow"] += len(kb_references)
+            payload["dropped"] = {reason: count for reason, count in dropped.items() if count}
         if edit_source is None:
             await self._decide_output_size(run, sent_records, reference_plan, send_images, resume)
 
@@ -4237,7 +4290,10 @@ class GenerationPipelineService:
                 plan.dropped or (bool(run.candidates) and plan.downscaled)
             ):
                 raise StageFailureError("reference_send_unrecorded")
-        run.record["reference_send"] = {**plan.document, "transmitted": False}
+        transmitted = (
+            resume is not None and isinstance(stored, Mapping) and stored.get("transmitted") is True
+        )
+        run.record["reference_send"] = {**plan.document, "transmitted": transmitted}
         return plan
 
     async def _decide_output_size(
@@ -4573,18 +4629,16 @@ class GenerationPipelineService:
     ) -> tuple[GenerationReferenceBundle | None, Mapping[str, bytes]]:
         """Retrieval, preceded by the experimental route-A pick when the profile carries it.
 
-        Without ``retrieval.concept_selection`` this is exactly ``_retrieve``: no stage, no call,
-        no record key. With it, the pick runs first under its own stage timer (the one freeze per
-        job cannot be repeated, so the picks must exist before it); any route-A failure leaves the
-        keyword on the unchanged cosine path and the record always lands in ``job.json``.
+        A configured catalogue selection runs under its own stage timer before the freeze.
+        Only successful picks are eligible for that freeze. Selection evidence remains in
+        ``job.json`` when the stage abstains or fails.
         """
 
         selection = self._settings.retrieval.concept_selection
         if selection is None:
             return await self._retrieve(run, plan, limits)
-        if plan.untrusted is not None:
-            # Decision 531: a pick is cut from ledger offsets and bound beside a trusted merged
-            # call; segment keywords have neither, so route A never runs for them.
+        if plan.untrusted is not None and plan.keyword_judge_record is None:
+            # A partial ledger needs its own independent affirmation before concept selection.
             run.record["concept_selection"] = {"status": "skipped", "reason": "ledger_untrusted"}
             return await self._retrieve(run, plan, limits)
         stage_code: str | None = None
@@ -4696,12 +4750,13 @@ class GenerationPipelineService:
         # R3-REF-VERIFY: only the verified bundle is stored, so resume reuses it. The service
         # reply stays as received (digest-bound); correction reuses it only when every member
         # is a kept reference (``_frozen_withheld``).
-        # The refill candidates' bytes join the retrieved images; only a sent reference is stored.
-        images = {
-            **outcome.images,
-            **{item.reference.blob_id: item.data for item in outcome.reserve},
-        }
+        images = dict(outcome.images)
         bundle = await self._verify_references(run, plan, bundle, images, outcome.reserve)
+        kept = {item.blob_id for item in bundle.references}
+        for item in outcome.reserve:
+            blob_id = item.reference.blob_id
+            if blob_id in kept and blob_id not in images:
+                images[blob_id] = item.read()
         run.caps.update(bundle.cap_reasons)
         document = bundle.model_dump_json().encode("utf-8")
         await self._put_artifact(run, "bundle", 0, document, media_type="application/json")
@@ -4731,6 +4786,29 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        verification = bundle.reference_verification
+        run.record["retrieval"]["stages"] = reference_stage_record(
+            {
+                "job_id": bundle.job_id,
+                "profile_sha256": self._config_sha256,
+                "ledger_sha256": bundle.ledger_sha256,
+                "bundle_sha256": bundle.sha256,
+                "service_bundle_sha256": bundle.service_bundle_sha256,
+                "requested": [
+                    item.requirement_id for item in bundle.keywords if item.status == "request"
+                ],
+                "catalogue_unselected": list(outcome.catalogue_unselected),
+                "candidates": [
+                    {"requirement_id": rid, "eligible_pool": pool, "frozen": frozen}
+                    for rid, pool, frozen in outcome.service_keyword_counts
+                ],
+                "verification": [
+                    {"asset_id": item.reference_asset_id, "verdict": item.verdict}
+                    for item in (() if verification is None else verification.verdicts)
+                ],
+                "kept": [item.reference_asset_id for item in bundle.references],
+            }
+        )
         if not bundle.references and outcome.above_threshold_counts is not None:
             run.record["retrieval"]["keyword_resolution"] = {
                 "record_version": "1",
@@ -5207,7 +5285,22 @@ class GenerationPipelineService:
         run); a different generator is never tried."""
 
         context = run.context()
+        payload = run.record.get("reference_payload")
+
+        def dispatched(positions: tuple[int, ...]) -> None:
+            if isinstance(payload, dict):
+                origins = tuple(run.reference_origins[position] for position in positions)
+                users = origins.count("user")
+                payload["sent"] = max(payload["sent"], len(origins) - users)
+                payload["user_sent"] = max(payload["user_sent"], users)
+                payload["wire_sent"] = max(payload["wire_sent"], len(positions))
+                payload["reserve_used"] = max(payload["reserve_used"], origins.count("reserve"))
+                payload["dispatches"] += 1
+            if positions and "reference_send" in run.record:
+                run.record["reference_send"]["transmitted"] = True
+
         for attempt in range(admission.generator_busy_retries + 1):
+            token = GENERATION_DISPATCH.set(dispatched)
             try:
                 return await self._stages.generate_call(context, call, prompt, references)
             except GeneratorCallError as failure:
@@ -5221,6 +5314,8 @@ class GenerationPipelineService:
                         continue
                     return "generator_busy"
                 return "generator_failed"
+            finally:
+                GENERATION_DISPATCH.reset(token)
         return "generator_busy"
 
     # --- selection and the terminal write --------------------------------------------
@@ -5620,10 +5715,9 @@ class GenerationPipelineService:
             or service.bundle_sha256 != bundle.service_bundle_sha256
         ):
             return "frozen_bundle_binding_mismatch"
-        members = frozenset(
-            entry.blob.blob_id for keyword in service.keywords for entry in keyword.entries
+        return frozen_bundle_withheld(
+            bundle, frozen_member_bindings(service), verification_on=verification_on
         )
-        return frozen_bundle_withheld(bundle, members, verification_on=verification_on)
 
     @staticmethod
     def _correction_claim(
@@ -5780,6 +5874,11 @@ class GenerationPipelineService:
             **duties,
             **unreadable,
             **frozen_reuse,
+            **(
+                {}
+                if outcome.reference_payload is None
+                else {"reference_payload": dict(outcome.reference_payload)}
+            ),
             "status": "corrected" if verified else "not_corrected",
             "reason": reason,
             "correction_job_id": outcome.correction_job_id,
@@ -6415,6 +6514,56 @@ def _reseed_first_seed(
         if all(first + size <= seed or first >= seed + n for seed, n in used):
             return first
     return None
+
+
+def _generation_reference_payload(
+    bundle: GenerationReferenceBundle | None,
+    record: Mapping[str, Any],
+) -> dict[str, Any]:
+    retrieval = record.get("retrieval", {})
+    stages = retrieval.get("stages", {})
+    found = sum(row["frozen"] for row in stages.get("candidates", ()))
+    drops: Counter[str] = Counter()
+    abstained: Counter[str] = Counter()
+    no_match: set[str] = set()
+    if bundle is not None:
+        drops.update(item.outcome for item in bundle.allocations if item.outcome != "sent")
+        found = max(found, len(bundle.allocations))
+        no_match.update(
+            row["requirement_id"]
+            for row in stages.get("candidates", ())
+            if row["eligible_pool"] == 0
+        )
+        abstained.update(item.reason for item in bundle.excluded)
+        if bundle.retrieval_failure:
+            abstained[bundle.retrieval_failure] += 1
+    selection = record.get("concept_selection", {})
+    for row in selection.get("keywords", ()):
+        reason = row.get("outcome")
+        if isinstance(reason, str) and reason != "picked":
+            abstained[reason] += 1
+            if reason == "pool_empty":
+                no_match.add(row["requirement_id"])
+    return {
+        "found": found,
+        "dropped": dict(drops),
+        "abstained": dict(abstained),
+        "reserve_used": 0,
+        "sent": 0,
+        "user_sent": 0,
+        "wire_sent": 0,
+        "dispatches": 0,
+        "genuine_no_match": len(no_match),
+    }
+
+
+def _kept_generation_reserve(bundle: GenerationReferenceBundle | None) -> frozenset[str]:
+    verification = None if bundle is None else bundle.reference_verification
+    return frozenset(
+        item.candidate_record_id
+        for item in (() if verification is None else verification.refills)
+        if item.verdict == "keep" and item.candidate_record_id is not None
+    )
 
 
 def _generation_document(

@@ -282,6 +282,8 @@ def frozen_service(ledger: Any, **overrides: Any) -> tuple[Any, Any]:
         request_sha256=built.bundle.request_sha256,
         # R3-REF-VERIFY: verification off (no record), unless a test sets one.
         reference_verification=None,
+        route_a=(),
+        catalogue_binding=False,
         # R3-MERGED-VLM: no merged concept record unless a test sets one.
         merged_concepts=None,
         references=(),
@@ -507,7 +509,16 @@ async def test_a_frozen_bundle_with_an_unkept_member_is_never_submitted(case: st
     assert dispatcher.submitted == []
     # Every member kept: the frozen bundle is reused.
     bundle.reference_verification = SimpleNamespace(status="verified")
-    bundle.references = tuple(SimpleNamespace(blob_id=blob_id) for blob_id in built.blobs)
+    bundle.references = tuple(
+        SimpleNamespace(
+            requirement_ids=(keyword.requirement_id,),
+            record_id=entry.record_id,
+            reference_asset_id=entry.binding.reference_asset_id,
+            blob_id=entry.blob.blob_id,
+        )
+        for keyword in built.bundle.keywords
+        for entry in keyword.entries
+    )
     await adapter(dispatcher, store).correct(
         handoff(
             ledger=ledger,

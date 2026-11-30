@@ -95,6 +95,7 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "judge_max_calls_per_job": None,
         "negation_judgement": {"mode": "ledger", "timeout_seconds": None},
         "frozen_reuse_unproven_negation": "refuse",
+        "catalogue": None,
         "synthesize_mismatch_edits": False,
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,

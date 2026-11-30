@@ -1165,6 +1165,77 @@ def test_clamped_extras_are_never_fetched_and_cannot_fail_the_request_d7() -> No
     assert fetched == ["top"]
 
 
+@pytest.mark.parametrize("reserve_has_metadata", [False, True])
+def test_reserved_view_uses_immutable_metadata_and_never_opens_its_raster(
+    reserve_has_metadata: bool,
+) -> None:
+    first, reserve = _record("primary"), _record("reserve")
+    records = [first, reserve]
+    fetched: list[str] = []
+    looked_up: list[str] = []
+
+    def raster(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        fetched.append(record.record_id)
+        assert record.record_id == "primary"
+        return _blob_ok(record, asset)
+
+    def metadata(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        looked_up.append(record.record_id)
+        return _blob_ok(record, asset) if reserve_has_metadata else "blob_metadata_unavailable"
+
+    result = resolve_keyword(
+        _keyword(),
+        [_scored(first, raw=0.9), _scored(reserve, raw=0.8)],
+        evidence={r.record_id: _evidence(r, subjects=("entity-a",)) for r in records},
+        policy=_selection(per_keyword_max_references=2, reserve_per_keyword=1),
+        evaluated_at=NOW,
+        blob_verdict=raster,
+        reserve_verdict=metadata,
+    )
+    assert fetched == ["primary"]
+    assert looked_up == ["reserve"]
+    assert [entry.record_id for entry in result.entries] == (
+        ["primary", "reserve"] if reserve_has_metadata else ["primary"]
+    )
+    assert [drop.reason for drop in result.drops] == (
+        [] if reserve_has_metadata else ["dropped_blob_metadata_unavailable"]
+    )
+
+
+@pytest.mark.parametrize("reserve_corrupt", [False, True])
+def test_dropped_primary_keeps_the_reserve_partition(reserve_corrupt: bool) -> None:
+    records = [_record(name) for name in ("primary", "oversized", "reserve")]
+    raster_reads: list[str] = []
+    lookups: list[str] = []
+
+    def raster(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        raster_reads.append(record.record_id)
+        if record.record_id == "oversized":
+            return "blob_exceeds_byte_bound"
+        if record.record_id == "reserve" and reserve_corrupt:
+            raise AutoBundleError(409, "blob_integrity_failed", "Corrupt reserve fixture.")
+        return _blob_ok(record, asset)
+
+    def metadata(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        lookups.append(record.record_id)
+        return _blob_ok(record, asset)
+
+    result = resolve_keyword(
+        _keyword(),
+        [_scored(record, raw=0.9 - index / 10) for index, record in enumerate(records)],
+        evidence={
+            record.record_id: _evidence(record, subjects=("entity-a",)) for record in records
+        },
+        policy=_selection(per_keyword_max_references=3, reserve_per_keyword=1),
+        evaluated_at=NOW,
+        blob_verdict=raster,
+        reserve_verdict=metadata,
+    )
+    assert raster_reads == ["primary", "oversized"]
+    assert lookups == ["reserve"]
+    assert [entry.record_id for entry in result.entries] == ["primary", "reserve"]
+
+
 def test_oversized_same_identity_extra_is_dropped_and_not_replaced_d7() -> None:
     records = [_record(f"view-{index}") for index in range(4)]
     evidence = {r.record_id: _evidence(r, subjects=("entity-a",)) for r in records}

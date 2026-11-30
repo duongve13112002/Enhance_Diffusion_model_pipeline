@@ -156,6 +156,7 @@ from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
     GenerationKeywordSet,
     GenerationRetrievalOutcome,
+    bind_catalogue_allocations,
     build_generation_keyword_set,
     keyword_decisions,
     keyword_gate,
@@ -760,11 +761,16 @@ class ProductionGenerationStages:
             )
         judge_record: dict[str, Any] | None = None
         mixed_record: dict[str, Any] | None = None
+        if untrusted is not None and retrieval.concept_selection is not None:
+            # Route A must see the already affirmed spans. The retrieval worker reuses this reply.
+            keyword_set, judge_record = await run_non_abandonable_thread(
+                partial(self._judge_untrusted, context, untrusted)
+            )
         fields = self._planner_settings.language_fields
         if (
             untrusted is None
             and keyword_set is not None
-            and keyword_set.requested
+            and keyword_set.judge_candidates
             and fields.mode == "required"
             and fields.reviewed_second_reader.mode == "judge"
         ):
@@ -1161,21 +1167,26 @@ class ProductionGenerationStages:
         if plan.keyword_set is None:
             raise StageFailureError("keyword_set_missing")
         keyword_set = plan.keyword_set
+        settings = self._settings.retrieval
         untrusted_record: dict[str, Any] | None = None
         judge_record: dict[str, Any] | None = None
-        if plan.untrusted is not None:
+        if plan.untrusted is not None and plan.keyword_judge_record is not None:
+            untrusted_record = dict(plan.keyword_judge_record)
+        elif plan.untrusted is not None:
             keyword_set, untrusted_record = self._judge_untrusted(context, plan.untrusted)
         elif plan.keyword_judge_record is not None:
             # C11 e3: ``plan`` already asked the second reader (and split what it disputed).
             judge_record = dict(plan.keyword_judge_record)
-        elif keyword_set.requested:
+        elif keyword_set.judge_candidates:
             keyword_set, judge_record = self._judge_trusted(context, keyword_set)
         gemini = self._binding(context.submission.generator_id).gemini
         # A pick is a concept verdict only beside the merged call that the binding needs: without
         # it no pick travels (the keyword keeps the cosine path) and the record says so.
         picks: tuple[RouteAPick, ...] = ()
         if plan.concept_selection is not None and plan.concept_selection.picks:
-            if self._merged is not None and plan.merged is not None:
+            if (self._merged is not None and plan.merged is not None) or (
+                self._merged is None and settings.catalogue_required
+            ):
                 picks = plan.concept_selection.route_a_picks()
             else:
                 self._note_picks_unbound(context.job_id)
@@ -1210,27 +1221,30 @@ class ProductionGenerationStages:
         if (
             self._merged is not None
             and plan.merged is not None
+            and plan.untrusted is None
             and (
                 plan.merged.call.reply is None
-                or (
-                    plan.untrusted is None
-                    and (
-                        plan.merged.call.rendered.request.concepts
-                        or self._settings.retrieval.reference_verification.mode == "off"
-                    )
-                )
+                or plan.merged.call.rendered.request.concepts
+                or self._settings.retrieval.reference_verification.mode == "off"
             )
         ):
             # An untrusted job's segment keywords bind to no concept row: the verdicts are not
             # applied to its bundle (the reference verification below still is).
             # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
             # later stage see only the references whose concept was kept (M2 survival rule). The
-            # route-A picks the freeze actually carried are bound as explicit rows (a refused
-            # binding was frozen again without them, so none is left to bind).
+            # The route-A picks the freeze actually carried are bound as explicit rows.
             outcome = replace(
                 outcome,
                 bundle=self._merged.apply(
                     plan.merged, outcome.bundle, route_a=outcome.route_a_picks or None
+                ),
+            )
+        if picks and settings.catalogue_required and outcome.bundle.merged_concepts is None:
+            outcome = replace(
+                outcome,
+                bundle=bind_catalogue_allocations(
+                    outcome.bundle,
+                    outcome.route_a_picks,
                 ),
             )
         if picks:
@@ -2557,7 +2571,7 @@ def concept_selection_stage_from_settings(
     settings = resolved.settings
     pipeline = settings.generation_pipeline
     selection = None if pipeline is None else pipeline.retrieval.concept_selection
-    if pipeline is None or selection is None:
+    if pipeline is None or pipeline.retrieval.mode == "off" or selection is None:
         return None
     if pipeline.retrieval.knowledge is None:
         raise ClaudeSetupError("the route-A concept pick needs the knowledge client")
@@ -2580,13 +2594,8 @@ def concept_pool_client_factory(
     """The knowledge ``concept-pool-v1`` client of the profile, built per call (the key is read
     only then, by project Python, and handed straight to the client)."""
 
-    from image_correction.auto_reference_client import knowledge_bearer_authorization
     from image_correction.claude_capabilities import ClaudeSetupError
-    from image_correction.config import (
-        outbound_ca_forbidden_secret_root,
-        project_service_secret_loader,
-    )
-    from image_correction.outbound_tls import resolve_ca_bundle
+    from image_correction.concept_pool_client import configured_concept_pool_client
 
     pipeline = resolved.settings.generation_pipeline
     selection = None if pipeline is None else pipeline.retrieval.concept_selection
@@ -2594,22 +2603,7 @@ def concept_pool_client_factory(
     if selection is None or knowledge is None:
         raise ClaudeSetupError("the route-A concept pick needs the knowledge client")
 
-    def pool_client() -> KnowledgeConceptPoolClient:
-        secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
-        return KnowledgeConceptPoolClient(
-            base_url=knowledge.base_url,
-            authorization=knowledge_bearer_authorization(secret),
-            ca_bundle=resolve_ca_bundle(
-                resolved.project_paths,
-                knowledge.tls_ca_bundle_file,
-                forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
-            ),
-            connect_timeout_seconds=knowledge.connect_timeout_seconds,
-            pool_seconds=selection.pool_timeout_seconds,
-            max_response_bytes=selection.max_pool_response_bytes,
-        )
-
-    return pool_client
+    return configured_concept_pool_client(resolved, knowledge, selection)
 
 
 def generation_count_gate(

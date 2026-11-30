@@ -159,7 +159,11 @@ def _run_reference_passes(
         for outcome in material.evidence.keywords:
             if outcome.decision != "reference_edit":
                 continue
-            entries = editor_entries(material.bundle, outcome.requirement_id)
+            entries = editor_entries(
+                material.bundle,
+                outcome.requirement_id,
+                kept=material.evidence.catalogue_kept(outcome.requirement_id),
+            )
             assets = tuple(entry.binding.reference_asset_id for entry, _ in entries)
             for edit_id in outcome.edit_ids:
                 by_edit[edit_id] = tuple(dict.fromkeys((*by_edit[edit_id], *assets)))

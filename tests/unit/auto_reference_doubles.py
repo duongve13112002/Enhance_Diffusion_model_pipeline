@@ -334,6 +334,7 @@ def build_bundle(
     job_id: str = JOB_ID,
     ledger_sha256: str = LEDGER_SHA,
     per_keyword: int = 2,
+    reserve_per_keyword: int = 0,
     request_k: int = 1,
     min_cosine: float = 0.5,
     frozen_at: datetime = NOW,
@@ -343,6 +344,7 @@ def build_bundle(
     principal_id: str = SERVICE_PRINCIPAL_ID,
     destination: Literal["local", "cloud"] = "local",
     refused_transfers: Sequence[str] = (),
+    concepts: Mapping[str, tuple[str, str]] | None = None,
 ) -> BuiltBundle:
     """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
 
@@ -355,6 +357,7 @@ def build_bundle(
     policy = AutoSelectionPolicy(
         min_dense_cosine=min_cosine,
         per_keyword_max_references=per_keyword,
+        reserve_per_keyword=reserve_per_keyword,
         candidate_window=16,
         min_rights_validity_seconds=0,
         destination=destination,
@@ -366,6 +369,7 @@ def build_bundle(
     resolutions = []
     for requirement_id, query, refs in keywords:
         built = [_record(ref) for ref in refs]
+        concept, pool = (concepts or {}).get(requirement_id, (None, None))
         data_by_record = {record.record_id: data for record, data, _ in built}
         sizes_by_record = {ref.record_id: (ref.width, ref.height) for ref in refs}
 
@@ -389,12 +393,20 @@ def build_bundle(
                 requirement_id=requirement_id,
                 query_text=query,
                 facets=tuple(sorted(stated.get(requirement_id, ()))),
+                concept_id=concept,
+                pool_sha256=pool,
             ),
             [_scored(record, ref) for (record, _, _), ref in zip(built, refs, strict=True)],
             evidence={record.record_id: evidence for record, _, evidence in built},
             policy=policy,
             evaluated_at=frozen_at,
             blob_verdict=verdict,
+            reserve_verdict=verdict,
+            allowed_assets=(
+                frozenset(record.candidate.reference_asset_id for record, _, _ in built)
+                if concept is not None
+                else None
+            ),
         )
         for entry in resolution.entries:
             blobs[entry.blob.blob_id] = data_by_record[entry.record_id]
@@ -415,7 +427,9 @@ def build_bundle(
         ),
         destination=destination,
         snapshot_id="snapshot-test",
-        threshold_set=threshold_set(per_keyword, min_cosine),
+        threshold_set=threshold_set(per_keyword, min_cosine).model_copy(
+            update={"reserve_per_keyword": reserve_per_keyword}
+        ),
         frozen_at=frozen_at,
         max_age_seconds=max_age_seconds,
         keywords=resolutions,

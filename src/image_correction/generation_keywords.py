@@ -122,7 +122,8 @@ def _entity_span_query(
     ledger: RequirementLedger,
     entity: LedgerRequirement,
     raw: str,
-    composed: str,
+    original: PromptEnvelope,
+    composed: str | None,
     query_spans: tuple[tuple[int, int], ...],
     negative: set[str] | frozenset[str],
     decisions: Mapping[str, AuthorityDecision],
@@ -131,7 +132,13 @@ def _entity_span_query(
     """The checked ENTITY itself can be read alongside its composed keyword."""
     start, end = entity.source.start, entity.source.end
     record = ledger.language_fields
-    if record is None or start is None or end is None or (start, end) not in query_spans:
+    if (
+        record is None
+        or start is None
+        or end is None
+        or not 0 <= start < end <= len(raw)
+        or entity.source.prompt_sha256 != original.sha256
+    ):
         return None
     span = raw[start:end]
     query = unicodedata.normalize("NFC", span)
@@ -156,15 +163,16 @@ def _entity_span_query(
             and (requirement.kind is RequirementKind.NEGATIVE or requirement.change_kind == "text")
         ):
             return None
+    checked_spans = (*query_spans, (start, end))
     for item in record.items:
         image = item.image_index
         if image is not None and any(
-            left < image.end and image.start < right for left, right in query_spans
+            left < image.end and image.start < right for left, right in checked_spans
         ):
             return None
         if item.start is None or item.end is None:
             continue
-        if any(left < item.end and item.start < right for left, right in query_spans) and (
+        if any(left < item.end and item.start < right for left, right in checked_spans) and (
             item.image_index is not None or item.polarity == "negative"
         ):
             return None
@@ -212,6 +220,7 @@ def extract_generation_keywords(
     readings = ledger_count_readings(ledger)
     excluded: list[AutoExcludedRequirement] = []
     candidates: list[KeywordCandidate] = []
+    judge_slots = 0
     causes: Counter[str] = Counter()
     for entity in ledger.requirements:
         if entity.kind is not RequirementKind.ENTITY:
@@ -241,17 +250,27 @@ def extract_generation_keywords(
         status: KeywordStatus = (
             "request" if query.supported and refusal is None else "query_unsupported"
         )
-        if status == "request" and sum(item.status == "request" for item in candidates) >= (
-            max_keywords
-        ):
-            status = "keyword_limit_exceeded"
         entity_query = (
             _entity_span_query(
-                ledger, entity, raw, query.text, query.spans, negative, decisions, gate
+                ledger,
+                entity,
+                raw,
+                original,
+                query.text if status == "request" else None,
+                query.spans,
+                negative,
+                decisions,
+                gate,
             )
-            if entity_span_rows and status == "request"
+            if entity_span_rows and refusal not in {IMAGE_REFERENCE, NOT_PLAIN_NOUN_PHRASE}
             else None
         )
+        if status == "request" or entity_query is not None:
+            if judge_slots >= max_keywords:
+                status = "keyword_limit_exceeded"
+                entity_query = None
+            else:
+                judge_slots += 1
         candidates.append(
             KeywordCandidate(
                 keyword_id=f"K{len(candidates) + 1}",

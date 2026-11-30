@@ -361,6 +361,18 @@ class KnowledgeStore:
         self._validate_blob_root_identity()
         return data
 
+    def blob_raster_metadata(self, sha256: str) -> tuple[str, int, int, int] | None:
+        """Look up the media, width, height and byte size verified at import."""
+        with self._connection_slot(self._read_slots, "read"), self._connection() as connection:
+            row = connection.execute(
+                "SELECT media_type, width, height, byte_size "
+                "FROM knowledge_blob_rasters WHERE sha256 = ?",
+                (sha256,),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row[0]), int(row[1]), int(row[2]), int(row[3])
+
     @property
     def journal_mode(self) -> str:
         with self._connection_slot(self._read_slots, "read"), self._connection() as connection:
@@ -395,6 +407,7 @@ class KnowledgeStore:
         expected_heads: Mapping[str, str | None],
         import_event: bool = False,
         guard_heads: Mapping[str, str] | None = None,
+        _import_assets: Sequence[ValidatedAsset] = (),
     ) -> KnowledgeWriteResult:
         """Atomically append bounded revision chains under explicit expected heads."""
 
@@ -440,6 +453,8 @@ class KnowledgeStore:
                     operation_sha256,
                 )
                 if replay is not None:
+                    if self._record_blob_rasters(connection, _import_assets):
+                        self._advance_commit_generation(connection)
                     connection.execute("COMMIT")
                     return replay
 
@@ -504,6 +519,7 @@ class KnowledgeStore:
                         (head.record_id, head.version_id, head.revision_number),
                     )
                 if import_event:
+                    self._record_blob_rasters(connection, _import_assets)
                     import_audit = KnowledgeAuditEvent(
                         event_id=f"audit-{uuid4().hex}",
                         occurred_at=now,
@@ -530,16 +546,7 @@ class KnowledgeStore:
                         json.dumps(event_ids, separators=(",", ":")),
                     ),
                 )
-                generation_rows = connection.execute(
-                    "UPDATE knowledge_store_identity "
-                    "SET commit_generation = commit_generation + 1 "
-                    "WHERE singleton = 1 AND store_instance_id = ? "
-                    "RETURNING commit_generation",
-                    (self._store_instance_id,),
-                ).fetchall()
-                if len(generation_rows) != 1 or type(generation_rows[0][0]) is not int:
-                    raise KnowledgeStoreError("knowledge database persistent identity changed")
-                self._insert_commit_token(connection, int(generation_rows[0][0]))
+                self._advance_commit_generation(connection)
                 connection.execute("COMMIT")
                 return KnowledgeWriteResult(
                     records=validated_records,
@@ -575,7 +582,37 @@ class KnowledgeStore:
             idempotency_key=idempotency_key,
             expected_heads=expected_heads,
             import_event=True,
+            _import_assets=tuple(batch.assets.values()),
         )
+
+    def _advance_commit_generation(self, connection: SqliteConnection) -> None:
+        rows = connection.execute(
+            "UPDATE knowledge_store_identity "
+            "SET commit_generation = commit_generation + 1 "
+            "WHERE singleton = 1 AND store_instance_id = ? "
+            "RETURNING commit_generation",
+            (self._store_instance_id,),
+        ).fetchall()
+        if len(rows) != 1 or type(rows[0][0]) is not int:
+            raise KnowledgeStoreError("knowledge database persistent identity changed")
+        self._insert_commit_token(connection, rows[0][0])
+
+    @staticmethod
+    def _record_blob_rasters(
+        connection: SqliteConnection, assets: Sequence[ValidatedAsset]
+    ) -> bool:
+        inserted = False
+        for asset in assets:
+            raster = asset.raster
+            if raster is None:
+                continue
+            row = connection.execute(
+                "INSERT INTO knowledge_blob_rasters (sha256, media_type, width, height, byte_size) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(sha256) DO NOTHING RETURNING sha256",
+                (asset.sha256, raster.media_type, raster.width, raster.height, len(asset.data)),
+            ).fetchone()
+            inserted |= row is not None
+        return inserted
 
     def get_current(self, record_id: str) -> KnowledgeRecord | None:
         with self.read_snapshot() as snapshot:
@@ -1027,6 +1064,13 @@ class KnowledgeStore:
                         version_id TEXT NOT NULL UNIQUE,
                         revision_number INTEGER NOT NULL,
                         FOREIGN KEY (version_id) REFERENCES knowledge_records(version_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS knowledge_blob_rasters (
+                        sha256 TEXT PRIMARY KEY,
+                        media_type TEXT NOT NULL,
+                        width INTEGER NOT NULL CHECK (width > 0),
+                        height INTEGER NOT NULL CHECK (height > 0),
+                        byte_size INTEGER NOT NULL CHECK (byte_size > 0)
                     );
                     CREATE TABLE IF NOT EXISTS knowledge_audit_events (
                         sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,

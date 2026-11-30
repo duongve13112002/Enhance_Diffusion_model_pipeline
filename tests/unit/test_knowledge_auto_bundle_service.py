@@ -59,7 +59,11 @@ from image_correction.knowledge_contracts import (
     TransferPolicyPayload,
     canonical_json_bytes,
 )
-from image_correction.knowledge_import import ValidatedAsset, ValidatedKnowledgeImport
+from image_correction.knowledge_import import (
+    ValidatedAsset,
+    ValidatedKnowledgeImport,
+    validate_raster_image,
+)
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     KnowledgeRuntimeSettings,
@@ -437,6 +441,41 @@ def _operation_files(service: ConcreteKnowledgeProductionService) -> list[Path]:
 
 
 # Production service: selection, binding, idempotency and snapshot (ATK-CON-01, CON-03).
+
+
+async def test_import_replay_backfills_reserve_metadata_without_changing_heads(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _png()
+    async with _service(project_root, project_tmp, data=data, activate=False) as env:
+        store = env.store
+        records, digest = _corpus_for(data)
+        assert store.blob_raster_metadata(digest) is None
+        path = "assets/insignia.png"
+        batch = ValidatedKnowledgeImport(
+            records=records,
+            assets={
+                path: ValidatedAsset(
+                    bundle_path=path,
+                    sha256=digest,
+                    content_type="image/png",
+                    data=data,
+                    raster=validate_raster_image(data, max_image_pixels=12),
+                )
+            },
+            jsonl_sha256="0" * 64,
+            archive_sha256=None,
+        )
+        replay = store.import_validated(
+            batch,
+            actor_id="curator-1",
+            idempotency_key="seed-auto-bundle",
+            expected_heads={record.record_id: None for record in records},
+        )
+        assert replay.created is False
+        assert replay.records == records
+        monkeypatch.setattr(store, "read_blob", lambda *_args, **_kw: pytest.fail("raster opened"))
+        assert store.blob_raster_metadata(digest) == ("image/png", 4, 3, len(data))
 
 
 async def test_auto_freeze_resolves_every_keyword_against_one_snapshot(

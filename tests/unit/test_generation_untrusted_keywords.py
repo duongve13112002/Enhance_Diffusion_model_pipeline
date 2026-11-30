@@ -772,8 +772,8 @@ async def test_the_gen_vn_02_job_sends_the_approved_reference_and_stays_unverifi
 
 
 @pytest.mark.asyncio
-async def test_route_a_never_runs_for_an_untrusted_ledger(tmp_path: Path) -> None:
-    """P1-2: a pick needs ledger offsets and a trusted merged call; segments have neither."""
+async def test_catalogue_route_never_searches_an_unjudged_partial_ledger(tmp_path: Path) -> None:
+    """This stage double supplies no bound judgement before catalogue selection."""
 
     from tests.unit.route_a_doubles import selection_settings
 
@@ -788,7 +788,7 @@ async def test_route_a_never_runs_for_an_untrusted_ledger(tmp_path: Path) -> Non
     job = await finished(service, prompt=PHO, n=1)
     assert "select_concepts" not in stages.names()
     assert job.record["concept_selection"] == {"status": "skipped", "reason": "ledger_untrusted"}
-    assert job.record["retrieval"]["references"] == 1
+    assert job.record["retrieval"]["references"] == 0
     assert job.state is State.COMPLETED_UNVERIFIED
     await service.aclose()
 

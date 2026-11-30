@@ -701,6 +701,7 @@ def requirement_audit_runtime_from_settings(
                 model_text_reader=model_text_reader,
                 second_reader=second_reader,
                 second_reader_identity=second_reader_identity,
+                selector_managed_clients=managed_clients,
                 span_splitter=edit_span_splitter(
                     resolved,
                     planner_settings,
@@ -1106,6 +1107,7 @@ def auto_reference_stage_from_settings(
     span_splitter: SyncSpanSplitter | None = None,
     second_reader: NegationJudgeCallable | None = None,
     second_reader_identity: Mapping[str, Any] | None = None,
+    selector_managed_clients: ManagedQwenClientPool | None = None,
 ) -> AutoReferenceStage | None:
     """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
 
@@ -1171,10 +1173,29 @@ def auto_reference_stage_from_settings(
         )
     elif judge_provider != PROVIDER_LOCAL:
         raise ValueError("the reference judge provider is unsupported")
+    selector_factory = None
+    if references.catalogue is not None:
+        from image_correction.concept_pool_client import configured_concept_pool_client
+        from image_correction.generation_concept_selection import ConceptSelectionStage
+        from image_correction.route_a_provider import route_a_provider_from_registry
+
+        selection = references.catalogue.selection
+
+        def selector_factory() -> ConceptSelectionStage:
+            # Each synchronous edit worker runs its own asyncio loop and owns its lease cleanup.
+            return ConceptSelectionStage(
+                settings=selection,
+                pool_client=configured_concept_pool_client(resolved, knowledge, selection),
+                provider=route_a_provider_from_registry(
+                    resolved, selection, managed_clients=selector_managed_clients
+                ),
+            )
+
     return AutoReferenceStage(
         settings=references,
         planner_settings=planner_settings,
         client_factory=client_factory or configured_client,
+        concept_selector_factory=selector_factory,
         judge=qwen_inline_judge(client_context, stage="audit") if cloud_judge is None else None,
         # Option 4: the negation judge leases the same audit-stage client.
         negation_judge=(

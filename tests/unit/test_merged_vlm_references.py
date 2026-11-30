@@ -1145,15 +1145,18 @@ def test_a_stored_bundle_with_a_concept_drop_needs_its_record() -> None:
 
 def test_correction_reuses_only_the_service_bundle_members_the_merged_step_kept() -> None:
     before, kept = _apply({"cat_c": "excluded", "hat_c": "wanted"})
-    members = frozenset(r.blob_id for r in before.references)
+
+    def bindings(bundle):
+        return frozenset(
+            (requirement, item.record_id, item.reference_asset_id, item.blob_id)
+            for item in bundle.references
+            for requirement in item.requirement_ids
+        )
+
+    members = bindings(before)
     assert frozen_bundle_withheld(before, members, verification_on=False) is None
     assert frozen_bundle_withheld(kept, members, verification_on=False) == FROZEN_MEMBER_UNVERIFIED
-    assert (
-        frozen_bundle_withheld(
-            kept, frozenset(r.blob_id for r in kept.references), verification_on=False
-        )
-        is None
-    )
+    assert frozen_bundle_withheld(kept, bindings(kept), verification_on=False) is None
     _, unavailable = _apply({"cat_c": "wanted", "hat_c": "wanted"}, unavailable=True)
     assert frozen_bundle_withheld(unavailable, members, verification_on=False) == (
         MERGED_VLM_UNAVAILABLE
