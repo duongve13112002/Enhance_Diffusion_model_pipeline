@@ -1,8 +1,8 @@
 """CPU tests of the WP8 C2 placement grounding gate (plan section 7, decisions 124b/126).
 
 Proposals, annotations and visual reviews here are test-owned typed inputs; no model,
-planner or editor runs. The merged C2 code (PLACEMENT_REFINE_V09) is required: the gate's
-protocol copies are compared with ``observation_audit``, and one chain runs the real V09
+planner or editor runs. The gate's protocol copies are compared with ``observation_audit``,
+and one chain runs the current observation-first
 audit service and correction gate under the WP8 policy. In that chain only the Qwen
 replies (C2's labelled ``ScriptedTransport``) and the requirement planner are doubles.
 """
@@ -160,11 +160,11 @@ def criteria(prop: PlacementProposal, note: GroundingAnnotation) -> dict[str, An
 
 def test_protocol_copies_equal_the_merged_c2_code() -> None:
     assert tuple(item.value for item in PlacementCode) == PLACEMENT_WIRE_CODES
-    # Decision 638: cbebd5be advanced the running contract to V10; the accepted V09 stays as
-    # recorded and is registered stale (tests/fixtures/stale_evidence_638.json), never re-pinned.
+    # Decision 682 keeps the accepted V09 qualification as recorded. The protocol pin tracks
+    # the current implementation.
     assert ACCEPTED_PLACEMENT_REVISION == "PLACEMENT_REFINE_V09"
     assert wp8_grounding.c2_code_revision() == observation_audit.PLACEMENT_REVISION
-    assert observation_audit.PLACEMENT_REVISION == "PLACEMENT_REFINE_V10"
+    assert observation_audit.PLACEMENT_REVISION == "PLACEMENT_REFINE_V11"
 
 
 class TrustedLedgerPlanner(RequirementPlannerService):
@@ -192,7 +192,7 @@ def dev_placement_limits() -> PlacementLimits:
 async def v08_planning_evidence(
     root: Path, policy: CorrectionPolicy, limits: PlacementLimits
 ) -> tuple[PreEditorOutcome, bytes, int]:
-    """Run the merged V09 audit service and correction gate for one review-required job.
+    """Run the current audit service and correction gate for one review-required job.
 
     Returns the gate outcome, the exact bytes the correction runtime stores as the job's
     planning evidence, and the number of Qwen calls the scripted transport answered.

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from image_correction.audit_receipt import ConfiguredAuditIdentity
 from image_correction.audit_service import AuditExecutionError
 from image_correction.paths import ProjectPaths
 from scripts.r3_e2e.run_recorded_audit import main, measure, prepare
@@ -70,7 +71,12 @@ def test_audit_harness_binds_inputs_and_reports_cpu_failure(project_tmp: Path) -
         assert invocation_arg is invocation
         raise AuditExecutionError("response_validation_failed", detail="contract:bad_action")
 
-    result = measure(invocation, audit_double)
+    identity = ConfiguredAuditIdentity("local", "local_live", "audit-fixture-model", 100_000)
+    result = measure(invocation, audit_double, identity=identity)
+    assert result["configured_audit_identity"] == {
+        "provider_id": "local",
+        "model_id": "audit-fixture-model",
+    }
     assert result["review_codes"] == ["response_validation_failed", "contract:bad_action"]
     assert result["calls"] is None
     assert result["seconds"] >= 0

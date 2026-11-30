@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from image_correction.audit_receipt import ConfiguredAuditIdentity, configured_audit_identity
 from image_correction.audit_service import AuditExecution, AuditExecutionError, AuditInvocation
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
@@ -121,7 +122,10 @@ def prepare(
 
 
 def measure(
-    invocation: AuditInvocation, audit: Callable[[AuditInvocation], AuditExecution]
+    invocation: AuditInvocation,
+    audit: Callable[[AuditInvocation], AuditExecution],
+    *,
+    identity: ConfiguredAuditIdentity,
 ) -> dict[str, Any]:
     started = time.monotonic()
     document: dict[str, Any] = {
@@ -129,6 +133,10 @@ def measure(
             "case_id", invocation.request.request_id
         ),
         "actions": [],
+        "configured_audit_identity": {
+            "provider_id": identity.provider_id,
+            "model_id": identity.model_id,
+        },
         "source_sha256": invocation.request.source_sha256,
         "ledger_sha256": (
             invocation.trusted_requirement_ledger.sha256
@@ -222,9 +230,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if refused is not None:
             return refused
+        identity = configured_audit_identity(resolved)
         out.mkdir(parents=True, exist_ok=False)
         with requirement_audit_runtime_from_settings(resolved) as runtime:
-            result = measure(invocation, runtime.auditor.audit)
+            result = measure(invocation, runtime.auditor.audit, identity=identity)
         with (out / "audit-result.json").open("x", encoding="utf-8") as stream:
             json.dump(result, stream, ensure_ascii=False, allow_nan=False)
         print(json.dumps(result, ensure_ascii=True, allow_nan=False))

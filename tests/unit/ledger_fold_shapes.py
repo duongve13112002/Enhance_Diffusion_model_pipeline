@@ -87,6 +87,35 @@ EDIT9_V4 = tuple(
     for index, row in enumerate(EDIT9_V22)
 )
 
+# Labelled double of an admissible folded replacement with an independent keep row.
+REPLACEMENT_PROMPT = "Đổi bát mì thành bát phở bò, giữ bàn."
+
+
+def folded_replacement() -> RequirementLedger:
+    rows = spans(
+        REPLACEMENT_PROMPT,
+        ("bát mì", "entity", "object_replace", None),
+        ("bát phở bò", "entity", "object_add", None),
+        ("Đổi bát mì", "negative", "object_replace", (0,)),
+        ("bàn", "entity", "layout", None),
+        ("Đổi", "event", "object_replace", (0,)),
+        ("thành", "event", "object_replace", (0, 1)),
+    )
+    rows = (*rows[:2], *flag_events(rows[2:]))
+    negative = rows[2]
+    rows = (*rows[:2], (*negative[:4], True, negative[5]), *rows[3:])
+    wire = payload(REPLACEMENT_PROMPT, rows, negative_targets={2: 0}).model_dump(mode="python")
+    for index in (4, 5):
+        wire["requirements"][index]["covered_by"] = (0, 1, 2)
+    return ledger(
+        REPLACEMENT_PROMPT,
+        rows,
+        edit_instruction=True,
+        negative_targets={2: 0},
+        payload=RequirementPlannerPayload.model_validate(wire),
+    )
+
+
 GENERATION_PROMPT = "A cat holding a red umbrella."
 
 

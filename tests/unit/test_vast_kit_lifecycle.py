@@ -816,6 +816,11 @@ flag_value() {
     shift
   done
 }
+stub_ready() {
+  local pidfile="$1" pid
+  [ -s "$pidfile" ] && read -r pid < "$pidfile" &&
+    ps -p "$pid" | grep -Eq '(^|[[:space:]/])sleep$'
+}
 case "$sub" in
   get|json-get|redact-key)
     PYTHONPATH="$MINI/src" exec "$REAL_PY" "$@" ;;
@@ -831,12 +836,14 @@ case "$sub" in
       none) ;;
     esac ;;
   wait-http)
-    # Both groups have announced themselves before any gate runs (the starts are asynchronous).
+    # The pid file is written before exec; wait for the final process on both hosts.
     for _ in $(seq 100); do
-      [ -s "$STUB_SERVER_PIDFILE" ] && [ -s "$STUB_PROXY_PIDFILE" ] \
+      stub_ready "$STUB_SERVER_PIDFILE" && stub_ready "$STUB_PROXY_PIDFILE" \
         && [ -s "$STUB_SEEN_KEY" ] && break
       sleep 0.1
     done
+    stub_ready "$STUB_SERVER_PIDFILE" && stub_ready "$STUB_PROXY_PIDFILE" \
+      && [ -s "$STUB_SEEN_KEY" ] || exit 1
     if [ "${STUB_TERM_SELF:-}" = "$sub" ]; then kill -TERM "$PPID"; exit 1; fi
     fails && exit 1
     exit 0 ;;

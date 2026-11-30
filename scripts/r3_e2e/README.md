@@ -15,8 +15,9 @@ and `.tmp/pm-input/E2E_PROMPTS.json`. They are supplied inputs, not tracked file
 `run_recorded_audit.py` reuses the production managed local observation-first auditor
 with a hash-checked planning record, its job request record and its recorded source.
 Use `--help` for the inputs. An approved GPU preflight profile and `--confirm-live`
-are required. The JSON report contains the per-case action, target, review codes,
-retained calls and elapsed seconds. The harness performs no planner or editor work.
+are required. The JSON report contains the configured audit provider and model,
+per-case action, target, review codes, retained calls and elapsed seconds. The
+harness performs no planner or editor work.
 
 Run from the worktree using the canonical project environment read-only. On Windows:
 

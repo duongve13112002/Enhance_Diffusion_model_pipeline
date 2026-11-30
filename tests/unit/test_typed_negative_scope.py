@@ -49,6 +49,7 @@ from image_correction.requirement_reconciliation import (
     predicate_only_participants,
     replaced_entity_ids,
 )
+from tests.support.model_ledger_fixtures import PlanEditDouble
 from tests.support.planner_payload import prompt_envelope
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
@@ -310,7 +311,7 @@ def test_c14_edit_exemption_uses_the_target_and_preserves_context():
         Requirement.model_validate(row) for row in _requirement_payload(ledger, verdicts)
     )
     plan = SimpleNamespace(
-        requirements=plan_rows, edits=[SimpleNamespace(requirement_ids=edits)], edit_job="edit-v1"
+        requirements=plan_rows, edits=[PlanEditDouble((negative.id,))], edit_job="edit-v1"
     )
     assert plan_replaced_entity_ids(plan) == expected
 
