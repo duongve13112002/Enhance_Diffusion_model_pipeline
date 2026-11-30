@@ -114,7 +114,7 @@ class FakeStore:
         self.data[artifact_id] = data
         digest = hashlib.sha256(data).hexdigest()
         record = SimpleNamespace(
-            artifact_id=artifact_id, kind=kind, sha256=digest, media_type=media_type
+            artifact_id=artifact_id, kind=kind, sha256=digest, media_type=media_type, job_id=job_id
         )
         self.records.setdefault(job_id, []).append(record)
         return artifact_id

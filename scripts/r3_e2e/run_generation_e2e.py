@@ -1377,6 +1377,7 @@ async def _run_edit_case(
         # ``completed`` is a pass only with the stored automatic disposition and its delivered
         # image written here; a completion without them is never counted as a pass.
         status = EVIDENCE_INCOMPLETE
+    planning = outputs.planning or {}
     row = {
         "case_id": case.case_id,
         "status": status,
@@ -1387,7 +1388,9 @@ async def _run_edit_case(
         "pipeline_passed": outputs.passed,
         "unverified_reason": outputs.unverified_reason,
         "caps": list(outputs.cap_reasons),
-        "planner_attribution": None,
+        "planner_attribution": planning.get("planner_attribution"),
+        "audit_reason_codes": planning.get("audit_codes", []),
+        "planning_evidence_status": planning.get("status", "unavailable"),
         "driver_wall_seconds": round(wall, 3),
         "gemini_successful_calls": 0,
         "gemini_unfinished_or_failed_calls": 0,

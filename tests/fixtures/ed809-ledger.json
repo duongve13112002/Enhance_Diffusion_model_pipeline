@@ -1,0 +1,344 @@
+{
+    "contract_version":  "3",
+    "planner_payload_version":  "4",
+    "stage":  "requirement_ledger",
+    "ledger_id":  "ledger_4d7820a8c21d390a89e771fa",
+    "original_prompt_id":  "lr779-edit-obj-01-r2-edit-obj-01-original",
+    "original_prompt_sha256":  "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+    "enhanced_prompt_id":  null,
+    "enhanced_prompt_sha256":  null,
+    "status":  "complete",
+    "coverage_verdict":  "trusted",
+    "model_coverage_complete":  true,
+    "upgraded_from_version":  null,
+    "requirements":  [
+                         {
+                             "model_atomic":  true,
+                             "id":  "req_d877be844b357e9f3b8a4bd4",
+                             "kind":  "event",
+                             "text":  "Add",
+                             "mandatory":  true,
+                             "source":  {
+                                            "prompt_id":  "lr779-edit-obj-01-r2-edit-obj-01-original",
+                                            "prompt_sha256":  "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+                                            "locator":  "sentence[1][0:3]",
+                                            "start":  0,
+                                            "end":  3,
+                                            "excerpt":  "Add",
+                                            "excerpt_sha256":  "9fd728c66c9a256b121472dabf32a34317aed01d8427d70ec830289cf23a7cc8",
+                                            "extraction_method":  "claude",
+                                            "provider_id":  "claude"
+                                        },
+                             "depends_on":  [
+                                                "req_e82d2ba6e0bcc294035d66e3"
+                                            ],
+                             "binding_evidence":  "explicit_no_inference",
+                             "change_kind":  "object_add"
+                         },
+                         {
+                             "model_atomic":  true,
+                             "id":  "req_e82d2ba6e0bcc294035d66e3",
+                             "kind":  "entity",
+                             "text":  "a small potted plant",
+                             "mandatory":  true,
+                             "source":  {
+                                            "prompt_id":  "lr779-edit-obj-01-r2-edit-obj-01-original",
+                                            "prompt_sha256":  "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+                                            "locator":  "sentence[1][4:24]",
+                                            "start":  4,
+                                            "end":  24,
+                                            "excerpt":  "a small potted plant",
+                                            "excerpt_sha256":  "e2c45056f00e0a27c3ec1975d4e35a8ed6ddf820a7210d230f0648d1fba0b7f7",
+                                            "extraction_method":  "claude",
+                                            "provider_id":  "claude"
+                                        },
+                             "depends_on":  [
+
+                                            ],
+                             "change_kind":  "object_add"
+                         },
+                         {
+                             "model_atomic":  true,
+                             "id":  "req_c442d3ed4fdb7a5f66605421",
+                             "kind":  "attribute",
+                             "text":  "small",
+                             "mandatory":  true,
+                             "source":  {
+                                            "prompt_id":  "lr779-edit-obj-01-r2-edit-obj-01-original",
+                                            "prompt_sha256":  "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+                                            "locator":  "sentence[1][6:11]",
+                                            "start":  6,
+                                            "end":  11,
+                                            "excerpt":  "small",
+                                            "excerpt_sha256":  "81db8ebbbbc69c6c6ad4a6aa92b76e0c08af547da236b9e2c9dbe1d8285a8130",
+                                            "extraction_method":  "claude",
+                                            "provider_id":  "claude"
+                                        },
+                             "depends_on":  [
+                                                "req_e82d2ba6e0bcc294035d66e3"
+                                            ],
+                             "binding_evidence":  "explicit_no_inference",
+                             "change_kind":  "attribute"
+                         },
+                         {
+                             "model_atomic":  true,
+                             "id":  "req_0f2a2c15efb10cb035ace90f",
+                             "kind":  "attribute",
+                             "text":  "potted",
+                             "mandatory":  true,
+                             "source":  {
+                                            "prompt_id":  "lr779-edit-obj-01-r2-edit-obj-01-original",
+                                            "prompt_sha256":  "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+                                            "locator":  "sentence[1][12:18]",
+                                            "start":  12,
+                                            "end":  18,
+                                            "excerpt":  "potted",
+                                            "excerpt_sha256":  "1eb0d8ea4ebfeeddf2fb2345eda7140465f2d5e18ebe3015ecb0c5405e978f7e",
+                                            "extraction_method":  "claude",
+                                            "provider_id":  "claude"
+                                        },
+                             "depends_on":  [
+                                                "req_e82d2ba6e0bcc294035d66e3"
+                                            ],
+                             "binding_evidence":  "explicit_no_inference",
+                             "change_kind":  "attribute"
+                         },
+                         {
+                             "model_atomic":  true,
+                             "id":  "req_d5b7e3607b28404d4e8fa973",
+                             "kind":  "relation",
+                             "text":  "on the windowsill",
+                             "mandatory":  true,
+                             "source":  {
+                                            "prompt_id":  "lr779-edit-obj-01-r2-edit-obj-01-original",
+                                            "prompt_sha256":  "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+                                            "locator":  "sentence[1][25:42]",
+                                            "start":  25,
+                                            "end":  42,
+                                            "excerpt":  "on the windowsill",
+                                            "excerpt_sha256":  "0d00128467f414f867607f3bba9710c76b5d540ecd79b47d68ac5d70af7d983c",
+                                            "extraction_method":  "claude",
+                                            "provider_id":  "claude"
+                                        },
+                             "depends_on":  [
+                                                "req_e82d2ba6e0bcc294035d66e3",
+                                                "req_fad00da4edb8eda97fc46af3"
+                                            ],
+                             "binding_evidence":  "explicit_no_inference",
+                             "change_kind":  "layout"
+                         },
+                         {
+                             "model_atomic":  true,
+                             "id":  "req_fad00da4edb8eda97fc46af3",
+                             "kind":  "entity",
+                             "text":  "the windowsill",
+                             "mandatory":  true,
+                             "source":  {
+                                            "prompt_id":  "lr779-edit-obj-01-r2-edit-obj-01-original",
+                                            "prompt_sha256":  "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+                                            "locator":  "sentence[1][28:42]",
+                                            "start":  28,
+                                            "end":  42,
+                                            "excerpt":  "the windowsill",
+                                            "excerpt_sha256":  "cc57fb3a4bb5572c15a69d20ac6db5c7548d2214ba5103002249a8e2cacce3b0",
+                                            "extraction_method":  "claude",
+                                            "provider_id":  "claude"
+                                        },
+                             "depends_on":  [
+
+                                            ],
+                             "change_kind":  "layout"
+                         }
+                     ],
+    "diagnostics":  [
+
+                    ],
+    "planner_attempts":  [
+                             {
+                                 "provider_id":  "claude",
+                                 "model_id":  "claude-haiku-5-5",
+                                 "runtime_revision":  "anthropic-1.12.1",
+                                 "attempt":  "normal",
+                                 "outcome":  "succeeded",
+                                 "response_sha256":  "945bdcb85e4aae643222b1c4a08c94857a8559ef1627ca995f793ed542995a99",
+                                 "qwen_failure_code":  null,
+                                 "schema_error_category":  null,
+                                 "schema_error_locations":  [
+
+                                                            ],
+                                 "schema_error_codes":  [
+
+                                                        ],
+                                 "unmatched_excerpt_count":  0,
+                                 "uncovered_word_segment_count":  0,
+                                 "detail":  {
+                                                "items":  [
+                                                              {
+                                                                  "index":  0,
+                                                                  "segment":  0,
+                                                                  "kind":  "entity",
+                                                                  "start":  4,
+                                                                  "end":  24,
+                                                                  "change_kind":  "object_add"
+                                                              },
+                                                              {
+                                                                  "index":  1,
+                                                                  "segment":  0,
+                                                                  "kind":  "attribute",
+                                                                  "start":  6,
+                                                                  "end":  11,
+                                                                  "change_kind":  "attribute",
+                                                                  "negative_target":  "none",
+                                                                  "depends_on":  [
+                                                                                     0
+                                                                                 ]
+                                                              },
+                                                              {
+                                                                  "index":  2,
+                                                                  "segment":  0,
+                                                                  "kind":  "attribute",
+                                                                  "start":  12,
+                                                                  "end":  18,
+                                                                  "change_kind":  "attribute",
+                                                                  "negative_target":  "none",
+                                                                  "depends_on":  [
+                                                                                     0
+                                                                                 ]
+                                                              },
+                                                              {
+                                                                  "index":  3,
+                                                                  "segment":  0,
+                                                                  "kind":  "entity",
+                                                                  "start":  28,
+                                                                  "end":  42,
+                                                                  "change_kind":  "layout"
+                                                              },
+                                                              {
+                                                                  "index":  4,
+                                                                  "segment":  0,
+                                                                  "kind":  "relation",
+                                                                  "start":  25,
+                                                                  "end":  42,
+                                                                  "change_kind":  "layout",
+                                                                  "negative_target":  "none",
+                                                                  "depends_on":  [
+                                                                                     0,
+                                                                                     3
+                                                                                 ]
+                                                              },
+                                                              {
+                                                                  "index":  5,
+                                                                  "segment":  0,
+                                                                  "kind":  "event",
+                                                                  "start":  0,
+                                                                  "end":  3,
+                                                                  "change_kind":  "object_add",
+                                                                  "negative_target":  "none",
+                                                                  "depends_on":  [
+                                                                                     0
+                                                                                 ]
+                                                              }
+                                                          ],
+                                                "issues":  [
+
+                                                           ],
+                                                "uncovered":  [
+
+                                                              ],
+                                                "item_count":  6,
+                                                "issue_count":  0,
+                                                "blocking_issue_count":  0,
+                                                "uncovered_count":  0,
+                                                "entity_negative_target_count":  0
+                                            }
+                             }
+                         ],
+    "edit_job":  "edit-v1",
+    "language_fields":  {
+                            "max_quote_characters":  64,
+                            "language":  [
+                                             "en"
+                                         ],
+                            "items":  [
+                                          {
+                                              "item":  0,
+                                              "segment":  0,
+                                              "status":  "ok",
+                                              "reasons":  [
+
+                                                          ],
+                                              "polarity":  "affirmative",
+                                              "start":  4,
+                                              "end":  24,
+                                              "plain_noun_phrase":  true
+                                          },
+                                          {
+                                              "item":  1,
+                                              "segment":  0,
+                                              "status":  "ok",
+                                              "reasons":  [
+
+                                                          ],
+                                              "polarity":  "affirmative",
+                                              "start":  6,
+                                              "end":  11
+                                          },
+                                          {
+                                              "item":  2,
+                                              "segment":  0,
+                                              "status":  "ok",
+                                              "reasons":  [
+
+                                                          ],
+                                              "polarity":  "affirmative",
+                                              "start":  12,
+                                              "end":  18
+                                          },
+                                          {
+                                              "item":  3,
+                                              "segment":  0,
+                                              "status":  "ok",
+                                              "reasons":  [
+
+                                                          ],
+                                              "polarity":  "affirmative",
+                                              "start":  28,
+                                              "end":  42,
+                                              "plain_noun_phrase":  true
+                                          },
+                                          {
+                                              "item":  4,
+                                              "segment":  0,
+                                              "status":  "ok",
+                                              "reasons":  [
+
+                                                          ],
+                                              "polarity":  "affirmative",
+                                              "start":  25,
+                                              "end":  42,
+                                              "relation":  {
+                                                               "relation":  "on",
+                                                               "anchor_start":  28,
+                                                               "anchor_end":  42
+                                                           }
+                                          },
+                                          {
+                                              "item":  5,
+                                              "segment":  0,
+                                              "status":  "ok",
+                                              "reasons":  [
+
+                                                          ],
+                                              "polarity":  "affirmative",
+                                              "start":  0,
+                                              "end":  3
+                                          }
+                                      ],
+                            "shapes":  [
+                                           {
+                                               "segment":  0,
+                                               "shape":  "affirmative"
+                                           }
+                                       ]
+                        }
+}

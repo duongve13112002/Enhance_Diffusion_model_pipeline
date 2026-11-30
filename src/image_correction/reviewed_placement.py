@@ -7,7 +7,7 @@ R3 (user decision 148, N056): a ``placement-proposal-v3`` can be accepted only w
 complete human attestation of every prompt clause and every SOURCE instance, stored as
 an immutable artifact that the decision identity binds. A placement child's candidate
 can be accepted only with a separate human count of the displayed final image. The count
-comes from the reply's reading (``PLACEMENT_REFINE_V10``), so a frozen earlier version no
+comes from the reply's reading (``PLACEMENT_REFINE_V11``), so a frozen earlier version no
 longer decodes.
 """
 

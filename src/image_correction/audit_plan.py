@@ -475,12 +475,16 @@ class EditOperation(AuditModel):
     preserve_content: Annotated[
         tuple[BoundedText, ...], Field(min_length=1, max_length=MAX_PLAN_ITEMS)
     ]
-    # R-259: must equal the change kind of every requirement the edit is bound to; checked
+    # R-259: must equal the change kind of the bound intent; checked
     # against the trusted ledger when the validation context carries a ``change_kind_gate``
     # (every production audit does). Omitted from dumps while None, so stored plans keep
     # their bytes, and hidden from the model-facing JSON schema: the application stamps it from
     # the ledger and the model never emits it.
     change_kind: SkipJsonSchema[ChangeKind | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Application-owned ledger identity of the visible entity consumed by a grouped replacement.
+    replacement_source_id: SkipJsonSchema[RegistryId | None] = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -771,6 +775,7 @@ class _PlanData(AuditModel):
 
         referenced_regions: set[str] = set()
         referenced_violations: set[str] = set()
+        replacement_sources: set[str] = set()
         for edit in self.edits:
             unknown_requirements = set(edit.requirement_ids) - requirement_by_id.keys()
             unknown_entities = set(edit.target_entity_ids) - entity_by_id.keys()
@@ -824,6 +829,22 @@ class _PlanData(AuditModel):
                     )
 
             edit_regions = [region_by_id[region_id] for region_id in edit.region_ids]
+            if (source := edit.replacement_source_id) is not None:
+                source_requirement = requirement_by_id.get(source)
+                if (
+                    self.edit_job is None
+                    or source_requirement is None
+                    or source_requirement.kind is not RequirementKind.ENTITY
+                    or source_requirement.observation_type is not ObservationType.VISIBLE
+                    or edit.operation is not EditOperationKind.REPLACE
+                    or edit.change_kind is not ChangeKind.OBJECT_REPLACE
+                    or len(edit.target_entity_ids) != 1
+                    or len(edit_regions) != 1
+                    or edit_regions[0].kind is not RegionKind.EXISTING
+                    or source in replacement_sources
+                ):
+                    raise ValueError("invalid grouped replacement source")
+                replacement_sources.add(source)
             referenced_regions.update(edit.region_ids)
             if edit.operation is EditOperationKind.RESHAPE_POSE:
                 if not context.policy.allow_pose_change:
@@ -870,6 +891,7 @@ class _PlanData(AuditModel):
                     ),
                     requirement_ids=edit.requirement_ids,
                     operation=edit.operation.value,
+                    replacement_source_id=edit.replacement_source_id,
                 )
                 if not kind_decision.allowed:
                     raise ValueError(f"{kind_decision.code}: {kind_decision.detail}")

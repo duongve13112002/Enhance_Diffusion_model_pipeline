@@ -1,0 +1,5 @@
+{
+"r0": { "requirement": "Add", "instruction": "Add a small potted plant on the windowsill.", "scope": "existing_object", "target": "windowsill","operation": "none" },
+"r1": { "requirement": "a small potted plant", "instruction": "Add a small potted plant on the windowsill.", "scope": "existing_object", "target": "windowsill","operation": "none" },
+"r2": { "requirement": "small", "instruction": "Change the plant on the windowsill to be small.", "scope": "existing_object", "target": "windowsill","operation": "none" }
+}

@@ -1126,14 +1126,13 @@ def test_historical_holdout_without_current_model_declarations_stops_before_audi
     record_property("placement_calls", 0)
 
 
-def test_r3_wire_codes_and_revision_are_unchanged() -> None:
+def test_r3_wire_codes_and_current_placement_revision() -> None:
     from image_correction import wp8_grounding
     from image_correction.observation_audit import PLACEMENT_REVISION
 
     assert set(wp8_grounding.PLACEMENT_WIRE_CODES) == {code.value for code in PlacementCode}
     assert PlacementCode.NOT_PERMITTED.value == "placement_not_permitted"
-    # R3 changes no placement prompt or reply contract, so the revision is not bumped.
-    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V10"
+    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V11"
 
 
 def test_r3_record_media_types_are_versioned() -> None:

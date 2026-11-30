@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Final, Self
 
-from pydantic import BaseModel, ConfigDict, PlainSerializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 
 class ChangeKind(StrEnum):
@@ -318,6 +318,10 @@ class ChangeKindGate(BaseModel):
     negative_requirement_ids: frozenset[str] = frozenset()
     # Negative ids the planner flagged as an instruction to edit (F-REMOVAL); a subset of the above.
     requested_edit_requirement_ids: frozenset[str] = frozenset()
+    # Ledger-derived aliases for one target-scoped replace. Other operations use raw tags.
+    replacement_source_ids: Mapping[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
 
     def decide(
         self,
@@ -326,10 +330,26 @@ class ChangeKindGate(BaseModel):
         scope: ChangeScope,
         requirement_ids: Sequence[str],
         operation: str | None = None,
+        replacement_source_id: str | None = None,
     ) -> ChangeDecision:
+        if replacement_source_id is not None and (
+            edit_kind is not ChangeKind.OBJECT_REPLACE
+            or operation != "replace"
+            or scope is not ChangeScope.TARGET
+            or self.replacement_source_ids.get(replacement_source_id) != replacement_source_id
+            or any(
+                self.replacement_source_ids.get(item) != replacement_source_id
+                for item in requirement_ids
+            )
+        ):
+            return _refuse(
+                CHANGE_KIND_BINDING_AMBIGUOUS, "replacement does not bind one trusted source"
+            )
         bound = [
             RequirementTag(
-                self.requirement_kinds[item],
+                ChangeKind.OBJECT_REPLACE
+                if replacement_source_id is not None and item not in self.negative_requirement_ids
+                else self.requirement_kinds[item],
                 item in self.negative_requirement_ids,
                 item in self.requested_edit_requirement_ids,
             )

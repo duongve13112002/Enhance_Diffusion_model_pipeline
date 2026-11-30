@@ -2988,6 +2988,146 @@ def repair_raises_edit_flag(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ReplacementBindings:
+    """Binding of each connected row, including claims with no retained endpoint."""
+
+    sources: dict[str, str | None]
+    unresolved: bool
+
+
+def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
+    """Resolve typed claims first, then classify all obligations connected to them."""
+    if (
+        ledger.edit_job is None
+        or ledger.status is not LedgerStatus.COMPLETE
+        or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+        or ledger.upgraded_from_version is not None
+    ):
+        return ReplacementBindings({}, False)
+    sources = {
+        row.id
+        for row in ledger.requirements
+        if row.kind is RequirementKind.ENTITY and row.change_kind is ChangeKind.OBJECT_REPLACE
+    }
+    destinations = {
+        row.id
+        for row in ledger.requirements
+        if row.kind is RequirementKind.ENTITY and row.change_kind is ChangeKind.OBJECT_ADD
+    }
+    participants = sources | destinations
+    connector_kinds = {RequirementKind.EVENT, RequirementKind.RELATION}
+    connectors = {
+        row.id
+        for row in ledger.requirements
+        if row.kind in connector_kinds and row.change_kind is ChangeKind.OBJECT_REPLACE
+    }
+    negative_sources = {
+        row.id: row.negative_target
+        for row in ledger.requirements
+        if row.kind is RequirementKind.NEGATIVE
+        and row.change_kind is ChangeKind.OBJECT_REPLACE
+        and row.requested_edit
+        and row.negative_target in sources
+        and row.depends_on == (row.negative_target,)
+    }
+    # Partial claims participate too. An explicit edge through either endpoint may complete one.
+    claims: list[set[str]] = []
+    for row in ledger.requirements:
+        bound = participants.intersection(row.depends_on)
+        if (
+            row.id in connectors
+            or (row.id in sources and bound & destinations)
+            or (row.id in destinations and bound & sources)
+        ):
+            claims.append({row.id, *bound})
+        elif row.change_kind is ChangeKind.OBJECT_REPLACE:
+            target = negative_sources.get(row.id)
+            claims.append({row.id} if target is None else {row.id, target})
+    folded = [
+        fragment.model_carriers or ()
+        for fragment in ledger.folded_fragments
+        if fragment.change_kind is ChangeKind.OBJECT_REPLACE and fragment.kind in connector_kinds
+    ]
+    unattached: set[str] = set()
+    unbound_fold = False
+    for carriers in folded:
+        anchors = (participants | connectors | negative_sources.keys()).intersection(carriers)
+        if anchors:
+            claims.append(anchors)
+        else:
+            unbound_fold = True
+            unattached.update(carriers)
+    # Join overlapping claims before choosing a source. A shared endpoint must never split
+    # competing claims into independently admissible operations.
+    components: list[set[str]] = []
+    for members in claims:
+        disjoint = []
+        for component in components:
+            if component & members:
+                members.update(component)
+            else:
+                disjoint.append(component)
+        components = [*disjoint, members]
+    core: dict[str, str | None] = {}
+    for members in components:
+        source_ids = members & sources
+        source = (
+            next(iter(source_ids)) if len(source_ids) == len(members & destinations) == 1 else None
+        )
+        core.update(dict.fromkeys(members, source))
+    if not core and not unbound_fold:
+        return ReplacementBindings({}, False)
+
+    # Traverse bindings in both directions so a stored obligation cannot hide behind another row.
+    neighbors: dict[str, set[str]] = {row.id: set() for row in ledger.requirements}
+    for row in ledger.requirements:
+        targets = set(row.depends_on)
+        if row.negative_target in neighbors:
+            targets.add(row.negative_target)
+        neighbors[row.id].update(targets)
+        for target in targets:
+            neighbors[target].add(row.id)
+    for first, *rest in (carriers for carriers in folded if carriers):
+        neighbors[first].update(rest)
+        for target in rest:
+            neighbors[target].add(first)
+    connected = set(core) | unattached
+    pending = list(connected)
+    while pending:
+        new = neighbors[pending.pop()] - connected
+        connected.update(new)
+        pending.extend(new)
+
+    result = core.copy()
+    for row in ledger.requirements:
+        if row.id in connected and row.id not in core:
+            result[row.id] = _replacement_attachment_source(row, core, destinations)
+    mixed = any(
+        source != result[peer] for row_id, source in result.items() for peer in neighbors[row_id]
+    )
+    return ReplacementBindings(result, unbound_fold or mixed or None in result.values())
+
+
+def _replacement_attachment_source(
+    row: LedgerRequirement, core: Mapping[str, str | None], destinations: set[str]
+) -> str | None:
+    """An attachment can inherit only through the existing grouped attribute route."""
+    if (
+        row.kind is RequirementKind.ATTRIBUTE
+        and row.change_kind is ChangeKind.ATTRIBUTE
+        and len(row.depends_on) == 1
+        and row.depends_on[0] in destinations
+    ):
+        return core.get(row.depends_on[0])
+    return None
+
+
+def replacement_sources(ledger: RequirementLedger) -> dict[str, str | None]:
+    """Map each connected row to its authorized replacement source, if one is proven."""
+    return replacement_bindings(ledger).sources
+
+
 def ledger_from_planner_payload(
     *,
     original: PromptEnvelope,

@@ -90,9 +90,13 @@ def _offered_keys(trusted: RequirementLedger, index: int, reply: dict[str, Any])
     reading, which an atomic v3 fixture ledger does not. The stored model text is otherwise kept.
     """
 
-    if "remove_count" in reply and not remove_count_offered(trusted, index, count_removal=True):
-        return {key: value for key, value in reply.items() if key != "remove_count"}
-    return reply
+    current = dict(reply)
+    scope = current.pop("scope")
+    operation = current.pop("operation")
+    current["action"] = f"{scope}:{operation}" if scope == "existing_object" else scope
+    if "remove_count" in current and not remove_count_offered(trusted, index, count_removal=True):
+        current.pop("remove_count")
+    return current
 
 
 def _plan(
@@ -131,7 +135,7 @@ def test_observe_text_teaches_the_not_applicable_answer_once_and_without_a_word_
     )
     assert prompt.system_text.count(f'"{NOT_APPLICABLE}"') == 1
     assert "names no visible thing" in prompt.system_text
-    assert OBSERVATION_AUDIT_OBSERVE_REVISION == "OBSERVATION_AUDIT_OBSERVE_V02"
+    assert OBSERVATION_AUDIT_OBSERVE_REVISION == "OBSERVATION_AUDIT_OBSERVE_V05"
     assert OBSERVATION_AUDIT_OBSERVE_REVISION in prompt.user_text
     assert OBSERVATION_AUDIT_REVISION not in prompt.user_text
     for index in range(4):

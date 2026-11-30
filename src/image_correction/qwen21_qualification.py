@@ -523,6 +523,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "observation_audit.py",
     "observation_verify.py",
     "orchestration.py",
+    "planner_attribution.py",
     "planner_failure_capture.py",
     "planner_schema_diagnostics.py",
     "planner_wire_schema.py",
