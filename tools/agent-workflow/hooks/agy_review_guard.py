@@ -39,7 +39,7 @@ import unicodedata
 import uuid
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePath
-from typing import Any
+from typing import Any, NamedTuple
 
 # protocol-bound: hook and stream names (measured by the peer on agy 1.5.16, see the module docstring).
 PRE, POST = "PreToolUse", "PostToolUse"
@@ -80,7 +80,9 @@ RESULTS_DIR = (
     "_results"  # gemini-review.ps1 keeps job results and guard state in <work root>/_results
 )
 WORK_ROOT_TAIL = (".tmp", "agy-work")  # the review work root is <project>/.tmp/agy-work
-RECEIPT_SCHEMA = "agy-guard-receipt/2"
+# Protocol-bound writer generation. The authority readers pin this version.
+RECEIPT_SCHEMA = "agy-guard-receipt/3"
+HISTORICAL_RECEIPT_SCHEMA = "agy-guard-receipt/2"
 MANIFEST_SCHEMA = "agy-review-manifest/1"
 INSTALL_SCHEMA = "agy-review-install/2"
 RECEIPT_FILE = re.compile(
@@ -94,6 +96,9 @@ JOB_NAME = re.compile(
 RESULT_NAME_CLASHES = (".incomplete", ".settings", ".verdict", ".agy-version")
 STATE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.guard")  # artifact-bound: <JobId>.guard
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+# Safety bound shared by the shell parser and inspection receipts. At 8191 characters
+# and 256 operators, the measured worst shape took 0.162 s.
+MAX_INSPECTED_COMMAND_CHARS = 8191
 # safety-bound: input sizes. A hook input carries the prompt, which a Windows command line caps at 32767 UTF-16
 # units, so 1 MiB is never reached by a real call; state files (manifest, policy, receipts) and the stream are bounded
 # so a runaway writer cannot exhaust memory. Exceeding a bound denies or makes the run INCOMPLETE, never allows.
@@ -581,10 +586,45 @@ RECEIPT_COMMON = (
 )
 PRE_RECEIPT_KEYS = frozenset((*RECEIPT_COMMON, "decision", "reason"))
 POST_RECEIPT_KEYS = frozenset((*RECEIPT_COMMON, "check"))
+# Protocol-bound, additive PreToolUse evidence. Receipts from older hooks retain their closed shapes.
+INSPECTION_STAGES = frozenset(
+    (
+        "input_read",
+        "input_decode",
+        "envelope",
+        "arguments",
+        "command_input",
+        "inspection_policy",
+        "mask_data",
+        "shell_walk",
+        "name_scan",
+        "lookup",
+        "encoded_decode",
+    )
+)
+INSPECTION_CLASSES = frozenset(
+    (
+        "ValueError",
+        "UnicodeDecodeError",
+        "OSError",
+        "PermissionError",
+        "FileNotFoundError",
+        "TypeError",
+        "LookupError",
+        "KeyError",
+        "IndexError",
+        "RuntimeError",
+        "RecursionError",
+        "OtherError",
+        "InvalidEncodedCommandError",
+    )
+)
 
 
 def write_receipt(receipts: Path, record: dict[str, Any]) -> None:
     """One file per receipt (agy may run tool calls in parallel); written whole, then renamed into place."""
+    if "schema" in record and record["schema"] != RECEIPT_SCHEMA:
+        raise GuardError("receipt schema is managed by the current writer")
     try:
         plain_dir(
             os.fspath(receipts)
@@ -593,19 +633,105 @@ def write_receipt(receipts: Path, record: dict[str, Any]) -> None:
         raise GuardError("the receipt folder is missing") from exc
     stem = f"{record['event']}-{uuid.uuid4().hex}"
     tmp = receipts / f"{stem}.tmp"
-    tmp.write_text(
-        json.dumps({"schema": RECEIPT_SCHEMA, **record}, sort_keys=True), encoding="utf-8"
-    )
-    os.replace(tmp, receipts / f"{stem}.json")
+    data = json.dumps({**record, "schema": RECEIPT_SCHEMA}, sort_keys=True)
+    opened = tmp.open("x", encoding="utf-8")
+    try:
+        with opened:
+            opened.write(data)
+        os.replace(tmp, receipts / f"{stem}.json")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def inspection_command_digest(fields: dict[str, Any]) -> str | None:
+    args = fields.get("args")
+    if fields.get("tool") != "run_command" or not isinstance(args, dict):
+        return None
+    command = args.get("CommandLine")
+    if not isinstance(command, str) or len(command) > MAX_INSPECTED_COMMAND_CHARS:
+        return None
+    try:
+        return hashlib.sha256(command.encode("utf-8")).hexdigest()
+    except UnicodeError:
+        return None
+
+
+INSPECTION_REASONS = frozenset(
+    ("protected:hook_error", "protected:invalid_encoded_command", "guard_error:untyped")
+)
+
+
+def diagnostic_problem(record: dict[str, Any], *, historical: bool) -> str | None:
+    note = record.get("diagnostic")
+    reason = record["reason"]
+    invalid = reason == "protected:invalid_encoded_command"
+    if "diagnostic" not in record:
+        return (
+            "inspection refusal lacks diagnostics"
+            if invalid or (not historical and reason in INSPECTION_REASONS)
+            else None
+        )
+    if record["decision"] != "deny" or reason not in INSPECTION_REASONS:
+        return "diagnostics without an inspection refusal"
+    required = {"stage", "exception_class"}
+    if (
+        not isinstance(note, dict)
+        or not required <= set(note)
+        or set(note) - required - {"command_sha256"}
+    ):
+        return "malformed inspection diagnostics"
+    stage, kind = note["stage"], note["exception_class"]
+    if (
+        not isinstance(stage, str)
+        or stage not in INSPECTION_STAGES
+        or not isinstance(kind, str)
+        or kind not in INSPECTION_CLASSES
+    ):
+        return "unrecognized inspection diagnostic"
+    if invalid != (stage == "encoded_decode") or invalid != (kind == "InvalidEncodedCommandError"):
+        return "encoded refusal diagnostics disagree"
+    actual = inspection_command_digest(record)
+    if actual is None:
+        return (
+            "invalid inspection command identity" if invalid or "command_sha256" in note else None
+        )
+    digest = note.get("command_sha256")
+    if not isinstance(digest, str) or not SHA256_HEX.fullmatch(digest):
+        return "invalid inspection command identity"
+    return None if actual == digest else "inspection command identity differs from the receipt"
 
 
 def receipt_problem(record: object, event: str) -> str | None:
+    """Validate only records from the generation authorized for live use."""
+    return _receipt_problem(record, event, RECEIPT_SCHEMA)
+
+
+class HistoricalReceipt(NamedTuple):
+    body: dict[str, Any]
+
+
+def read_historical_receipt(record: object, event: str) -> HistoricalReceipt:
+    """Decode a saved version-2 record for inspection of historical evidence."""
+    problem = _receipt_problem(record, event, HISTORICAL_RECEIPT_SCHEMA)
+    if problem:
+        raise GuardError(problem)
+    assert isinstance(record, dict)
+    return HistoricalReceipt(record)
+
+
+def _receipt_problem(record: object, event: str, schema: str) -> str | None:
     if not isinstance(record, dict):
         return "not a JSON object"
+    if event not in (PRE, POST):
+        return "unknown receipt event"
     keys = PRE_RECEIPT_KEYS if event == PRE else POST_RECEIPT_KEYS
+    if event == PRE and "diagnostic" in record:
+        keys = keys | {"diagnostic"}
     if set(record) != keys:
         return f"keys must be exactly {sorted(keys)}"
-    if record["schema"] != RECEIPT_SCHEMA or record["event"] != event:
+    if record["schema"] != schema or record["event"] != event:
         return "wrong schema or event"
     typed = {"install_id": str, "conversation_id": str, "call_id": str, "tool": str, "args": dict}
     for key, kind in typed.items():
@@ -618,6 +744,9 @@ def receipt_problem(record: object, event: str) -> str | None:
             return "decision or reason is malformed"
         if record["decision"] == "allow" and any(record[k] is None for k in RECEIPT_COMMON):
             return "an allow without its full call"
+        problem = diagnostic_problem(record, historical=schema == HISTORICAL_RECEIPT_SCHEMA)
+        if problem:
+            return problem
     else:
         if not isinstance(record["check"], str):
             return "check is malformed"

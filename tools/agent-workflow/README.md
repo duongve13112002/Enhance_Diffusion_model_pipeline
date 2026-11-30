@@ -2,6 +2,12 @@
 
 **Agy worker (R-261).** `start --backend agy --agy-config <local profile> --profile <role>` requires measured settings and an `agy-qualification/7` record that lists the role. All shipped roles may edit their own worktree, including tooling copies (decision 612). Root policy and private metadata remain protected. Native authority requires configured absolute tools, explicit host and worker writer allowlists, trusted cwd and a minimal environment. Migrate `trusted_extra_principals` and `worker_principals` in both ACL profiles and shared guard settings. Windows job containment gates teardown. Unknown exit retains ownership and the worktree lease. Linux production is unsupported. [Agy contract and qualification runbook](../../docs/note/R3-agy-parity.md#pm-qualification-and-adoption)
 
+**Agy probe evidence (R-267).** A2 supplies exact direct and statically encoded canary commands with the role's foreground wait. Inspection diagnostics bind each bounded UTF-8 command to its SHA-256 and carry a bounded stage and exception class. Receipt validation requires that digest whenever the command can be bound. In A5, T2 and T3, `host_stop` records the observed stop, and `stop_competition` and `stop_diagnostics` explain the qualification decision. The host samples stderr before and after owned-tree cleanup. A delayed stderr line can describe a pre-stop condition, so even `post_stop_arrival` remains a competing signal. The active-call, heartbeat and cleanup checks still determine qualification.
+
+Agy receipt schema v3 requires the diagnostic object for every inspection denial. Use
+`read_historical_receipt` in `hooks/agy_review_guard.py` to inspect decoded v2 records. Live
+receipt validation, turn binding and the watcher require v3.
+
 Launcher, guard hooks and measurement scripts for Claude Code CLI workers (decisions 232, 249). The guard ideas were
 reimplemented from the evaluation in `.tmp/ecc-research/report.md`; no external code was copied and the external package is not installed.
 How to run Claude CLI sessions as subagents, check prompt caching and usage, and run Gemini jobs: [CLAUDE_CLI_SUBAGENTS.md](CLAUDE_CLI_SUBAGENTS.md).

@@ -22,7 +22,7 @@ from agent_names import (
     program_names,
     strip_program_suffixes,
 )
-from process_guard import ps_option
+from process_guard import InvalidEncodedCommandError, ps_option
 
 # Safety-bound shell grammar. This lexer certifies only an unexpanded, single
 # command, so only those words can ever be replaced with inert data.
@@ -148,6 +148,14 @@ class DenialError(ValueError):
     def __init__(self, code: str, reason: str) -> None:
         super().__init__(reason)
         self.code = code
+
+
+class InspectionError(DenialError):
+    """Protected inspector failure with a stable stage for the host receipt."""
+
+    def __init__(self, code: str, stage: str) -> None:
+        super().__init__(code, "nested-agent command inspection failed")
+        self.stage = stage
 
 
 PatternAtom = str | re.Pattern[str]
@@ -516,37 +524,48 @@ def check(
     max_operators: int,
     project_python: str | None = None,
 ) -> None:
-    if not isinstance(command, str) or not command.strip():
-        raise DenialError("malformed_call", "shell tool requires a command")
-    if len(command) > max_chars or len(_SHELL_OPERATORS.findall(command)) > max_operators:
-        raise DenialError("command_too_large", "command is larger than the guard reads")
-    if any(c not in "\t\n\r" and unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in command):
-        raise DenialError("text_spoof", "command carries control or format characters")
+    stage = "command_input"
     try:
+        if not isinstance(command, str) or not command.strip():
+            raise DenialError("malformed_call", "shell tool requires a command")
+        if len(command) > max_chars or len(_SHELL_OPERATORS.findall(command)) > max_operators:
+            raise DenialError("command_too_large", "command is larger than the guard reads")
+        if any(
+            c not in "\t\n\r" and unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in command
+        ):
+            raise DenialError("text_spoof", "command carries control or format characters")
+        stage = "inspection_policy"
         names = set(profile["nested_agent_programs"])
         if profile["match_scope"] == LAUNCH:
+            stage = "mask_data"
             command = mask_data(command, profile["nested_agent_exemptions"], project_python)
         for shell in shells:
+            stage = "shell_walk"
             walk = st.walk(command, shell, launchers, strict_encoded=True)
             if walk.too_deep:
                 raise DenialError("command_too_deep", "command nesting exceeds the parser limit")
+            stage = "name_scan"
             for raw, _masked, kind in walk.texts:
                 if names & program_names(raw) or (
                     kind == "bash" and names & program_names(decode_ansi(raw))
                 ):
                     raise DenialError("nested_agent", "command starts or names an agent CLI")
             for cmd in walk.cmds:
+                stage = "name_scan"
                 words = (*cmd.words, *cmd.extra_writes)
                 if any(names & program_names(word) for word in words):
                     raise DenialError("nested_agent", "command starts or names an agent CLI")
                 if cmd.head is not None:
+                    stage = "lookup"
                     looked_up = cmd.args if cmd.name in _LOOKUP_HEADS else []
                     if any(pattern_hit(word, names) for word in (cmd.words[cmd.head], *looked_up)):
                         raise DenialError("nested_agent", "command pattern matches an agent CLI")
+    except InvalidEncodedCommandError as exc:
+        raise InspectionError("invalid_encoded_command", "encoded_decode") from exc
     except DenialError:
         raise
     except BaseException as exc:
-        raise DenialError("hook_error", "nested-agent command inspection failed") from exc
+        raise InspectionError("hook_error", stage) from exc
 
 
 def check_worker_shell(command: object, profile: Mapping[str, Any], cfg: Mapping[str, Any]) -> None:

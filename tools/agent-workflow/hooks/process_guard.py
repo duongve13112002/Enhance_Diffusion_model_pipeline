@@ -921,6 +921,10 @@ def _ps_opt(arg: str, names: tuple[str, ...], aliases: set[str]) -> tuple[bool, 
     return False, None
 
 
+class InvalidEncodedCommandError(ValueError):
+    """A static encoded command could not be decoded to nonempty PowerShell text."""
+
+
 def _decode_encoded(args: list[str], ps: bool, *, strict: bool = False) -> str | None:
     import base64
 
@@ -937,6 +941,10 @@ def _decode_encoded(args: list[str], ps: bool, *, strict: bool = False) -> str |
                 if strict and not decoded.strip():
                     raise ValueError("empty encoded command")
                 return decoded
+            except ValueError as exc:
+                if strict:
+                    raise InvalidEncodedCommandError("invalid static PowerShell encoding") from exc
+                return None
             except Exception:
                 if strict:
                     raise
