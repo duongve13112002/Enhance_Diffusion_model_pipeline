@@ -1173,7 +1173,7 @@ def auto_reference_stage_from_settings(
         )
     elif judge_provider != PROVIDER_LOCAL:
         raise ValueError("the reference judge provider is unsupported")
-    selector_factory = None
+    selector_factory: Callable[[], Any] | None = None
     if references.catalogue is not None:
         from image_correction.concept_pool_client import configured_concept_pool_client
         from image_correction.generation_concept_selection import ConceptSelectionStage
@@ -1181,7 +1181,7 @@ def auto_reference_stage_from_settings(
 
         selection = references.catalogue.selection
 
-        def selector_factory() -> ConceptSelectionStage:
+        def make_selector() -> ConceptSelectionStage:
             # Each synchronous edit worker runs its own asyncio loop and owns its lease cleanup.
             return ConceptSelectionStage(
                 settings=selection,
@@ -1190,6 +1190,8 @@ def auto_reference_stage_from_settings(
                     resolved, selection, managed_clients=selector_managed_clients
                 ),
             )
+
+        selector_factory = make_selector
 
     return AutoReferenceStage(
         settings=references,
