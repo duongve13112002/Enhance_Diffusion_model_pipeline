@@ -66,6 +66,7 @@ from image_correction.generation_untrusted_keywords import (
     judge_segments,
     judgement_record,
 )
+from image_correction.reference_dispatch import observe_generation_dispatch
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.model_text import fixture_enhancement_lineage, verify_fixture_enhancement
 from tests.support.store_transfer import fixture_store_policy
@@ -457,6 +458,7 @@ class ScriptedStages:
         self._log("generate_call", context)
         self.calls.setdefault("generate_args", []).append((call, prompt, tuple(references)))
         await self._behave(self.on_generate, context, call)
+        observe_generation_dispatch(tuple(range(len(references))))
         if self.chunk_override is not None:
             return self.chunk_override(call)
         images = tuple(png_bytes(COLORS[(call.seed + i) % len(COLORS)]) for i in range(call.n))

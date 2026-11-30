@@ -115,6 +115,7 @@ from image_correction.qwen_prompt_tokens import (
     QwenPromptError,
     prompt_sizing_plan,
 )
+from image_correction.reference_dispatch import observe_edit_dispatch
 from image_correction.reference_prompt_compiler import (
     ReferencePromptError,
     ReferenceTagStyle,
@@ -1062,6 +1063,7 @@ class AsyncOpenAIImagesEditorAdapter:
             output_size = prepared.output_size
             transport_task = admit_task(
                 self._invoke_transport(
+                    request,
                     images=prepared.images,
                     prompt=prepared.prompt,
                     mask=prepared.mask,
@@ -1146,14 +1148,20 @@ class AsyncOpenAIImagesEditorAdapter:
         if self._active_requests == 0:
             self._idle.set()
 
-    async def _invoke_transport(self, **kwargs: Any) -> Any:
+    async def _invoke_transport(self, request: EditRequest, **kwargs: Any) -> Any:
         # The complete keyword plan passes the release gate as one unit; the gate owns
         # the resolved containers and clears them after the invocation settles.
         if any(isinstance(part[1], ReferenceWireValue) for part in kwargs["images"]):
             kwargs["images"] = list(kwargs["images"])
-        return await release_to_transport_async(
-            kwargs, lambda wire: self._transport.edit_image(**wire)
-        )
+
+        async def invoke(wire: dict[str, Any]) -> Any:
+            pending = self._transport.edit_image(**wire)
+            try:
+                return await pending
+            finally:
+                observe_edit_dispatch(request.references)
+
+        return await release_to_transport_async(kwargs, invoke)
 
     def _prepare_request(
         self,
@@ -1669,9 +1677,14 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
                     "timeout_seconds": self._config.request_timeout_seconds,
                     "extension_fields": prepared.extension_fields,
                 }
-                response = release_to_transport(
-                    plan, lambda wire: self._sync_transport.edit_image(**wire)
-                )
+
+                def invoke(wire: dict[str, Any]) -> Any:
+                    try:
+                        return self._sync_transport.edit_image(**wire)
+                    finally:
+                        observe_edit_dispatch(request.references)
+
+                response = release_to_transport(plan, invoke)
             except Exception as error:
                 if is_release_refusal(error):
                     raise

@@ -578,7 +578,7 @@ class ConceptSelectionStage:
         segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
     ) -> ConceptPick | None:
         settings = self._settings
-        if not admits(record.calls_dispatched + 1, settings.max_calls_per_job):
+        if not admits(record.calls_dispatched + 1, record.max_calls_per_job):
             row.outcome = JOB_CAP
             return None
         context_text: str | None = None

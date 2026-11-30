@@ -2235,6 +2235,7 @@ generation_pipeline:
     pre_check: "off"
     max_keyword_characters: 128
     entity_span_rows: true
+    catalogue_required: false
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -2718,6 +2719,7 @@ correction:
       pass_timeout_seconds: 60.0
     # allow reuses only a bound frozen bundle when negation scope is unproven.
     frozen_reuse_unproven_negation: refuse
+    catalogue: null
     # R3-ADD-OPTIONS option 4: ledger (default) takes keyword polarity from the planner's
     # checked item (needs requirement_planner.language_fields.mode: required, else every
     # keyword is unproven); vlm asks the audit-stage VLM once per job in any language

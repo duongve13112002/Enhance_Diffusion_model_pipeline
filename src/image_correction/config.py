@@ -8851,6 +8851,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     # Required key with no default (G9b, decision 315); always dumped, so a dump loads again.
     negation_judgement: CorrectionNegationJudgementSettings
     frozen_reuse_unproven_negation: Literal["refuse", "allow"]
+    catalogue: CorrectionReferenceCatalogueSettings | None
 
     @field_validator("judge_provider_id", mode="before")
     @classmethod
@@ -8886,13 +8887,19 @@ class CorrectionReferenceSettings(FrozenConfigModel):
             raise ValueError("references mode auto needs at least one audit reference")
         if self.max_identity_reference_images < 1:
             raise ValueError("references mode auto needs at least one identity reference")
+        if self.catalogue is not None:
+            if self.judge_provider_id != PROVIDER_LOCAL:
+                raise ValueError("correction reference catalogue requires a local reference audit")
+            self.catalogue.selection.require_stage_capacity(self.max_keywords)
         return self
 
 
 def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     """Omit an absent or ``off`` reference block from dumps (configuration digest)."""
 
-    return value is None or (value.mode == "off" and not value.multipass.enabled)
+    return value is None or (
+        value.mode == "off" and not value.multipass.enabled and value.catalogue is None
+    )
 
 
 # Protocol-bound: a batched chain exists only above the per-request maximum, so it has at
@@ -9152,6 +9159,17 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise ValueError("generation concept_selection must declare every setting")
         return value
 
+    def require_stage_capacity(self, max_keywords: int) -> None:
+        pool_rounds = -(-max_keywords // self.pool_concurrency)
+        calls = max_keywords if self.max_calls_per_job is None else self.max_calls_per_job
+        if self.stage_seconds < (
+            pool_rounds * self.pool_timeout_seconds + calls * self.call_timeout_seconds
+        ):
+            raise ValueError(
+                "concept_selection.stage_seconds cannot hold max_keywords pool "
+                "requests and max_calls_per_job calls"
+            )
+
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
@@ -9283,6 +9301,13 @@ class GenerationUntrustedRetrievalSettings(FrozenConfigModel):
         return value
 
 
+class CorrectionReferenceCatalogueSettings(FrozenConfigModel):
+    """Explicit authority and alternate budget for catalogue-bound edit retrieval."""
+
+    selection: GenerationConceptSelectionSettings
+    reserve_per_keyword: StrictInt = Field(ge=0)
+
+
 class GenerationRetrievalSettings(FrozenConfigModel):
     """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
 
@@ -9330,6 +9355,16 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     concept_selection: GenerationConceptSelectionSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    catalogue_required: StrictBool
+
+    @property
+    def refill_reserve_per_keyword(self) -> int:
+        """Request reserve capacity only when the verifier can make a replacement call."""
+
+        verifier = self.reference_verification
+        if verifier.mode == "off" or verifier.max_calls_per_job == 1:
+            return 0
+        return verifier.max_refills_per_concept
 
     @model_validator(mode="before")
     @classmethod
@@ -9360,30 +9395,17 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         if self.mode == "off":
             if self.knowledge is not None:
                 raise ValueError("generation retrieval mode off cannot claim a knowledge client")
-            if self.concept_selection is not None:
+            if self.concept_selection is not None and not self.catalogue_required:
                 raise ValueError("generation retrieval mode off cannot claim concept_selection")
         elif self.knowledge is None:
             raise ValueError("generation retrieval mode auto requires the knowledge client block")
         selection = self.concept_selection
+        if self.catalogue_required and selection is None:
+            raise ValueError("catalogue-bound generation retrieval requires concept_selection")
+        if self.catalogue_required and self.reference_verification.mode == "off":
+            raise ValueError("catalogue-bound generation retrieval requires reference_verification")
         if selection is not None:
-            # The stage never cuts its own worst case short: one pool request per keyword (in
-            # rounds of ``pool_concurrency``) and every call the job cap allows.
-            pool_rounds = -(-self.max_keywords // selection.pool_concurrency)
-            # With no job cap the calls are bounded by the keywords: one call each, no repair.
-            worst_calls = (
-                self.max_keywords
-                if selection.max_calls_per_job is None
-                else selection.max_calls_per_job
-            )
-            worst = (
-                pool_rounds * selection.pool_timeout_seconds
-                + worst_calls * selection.call_timeout_seconds
-            )
-            if selection.stage_seconds < worst:
-                raise ValueError(
-                    "generation concept_selection.stage_seconds cannot hold max_keywords pool "
-                    "requests and max_calls_per_job calls"
-                )
+            selection.require_stage_capacity(self.max_keywords)
         return self
 
 
@@ -11993,7 +12015,10 @@ class RuntimeSettings(FrozenConfigModel):
         if selection.provider_id == PROVIDER_GEMINI:
             return self._validate_gemini_selection(selection)
         if selection.provider_id != CLAUDE_PROVIDER_ID:
-            return self._validate_vlm_role_selection(selection)
+            assert pipeline is not None
+            return self._validate_vlm_role_selection(
+                selection, require_merged=not pipeline.retrieval.catalogue_required
+            )
         claude = self.claude
         if (
             claude is None
@@ -12324,7 +12349,11 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     def _validate_vlm_role_selection(
-        self, selection: GenerationConceptSelectionSettings
+        self,
+        selection: GenerationConceptSelectionSettings,
+        *,
+        flow: str = "generation",
+        require_merged: bool = True,
     ) -> RuntimeSettings:
         """Decision 450: a ``local`` route A needs the profile's own VLM role and its model.
 
@@ -12333,23 +12362,23 @@ class RuntimeSettings(FrozenConfigModel):
         evidence never names a model the profile does not run.
         """
 
-        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+        if require_merged and (self.merged_vlm is None or self.merged_vlm.mode != "on"):
             raise ValueError(
                 "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
                 "vetoes a pick)"
             )
         if self.vlm is None or selection.vlm_stage is None:
-            raise ValueError("generation concept_selection with provider local needs vlm")
+            raise ValueError(f"{flow} concept_selection with provider local needs vlm")
         try:
             descriptor = self.vlm.descriptor(selection.vlm_stage)
         except Exception:
             raise ValueError(
-                f"generation concept_selection.vlm_stage {selection.vlm_stage} is not a "
+                f"{flow} concept_selection.vlm_stage {selection.vlm_stage} is not a "
                 "configured vlm role"
             ) from None
         if descriptor.model_id != selection.model_id:
             raise ValueError(
-                "generation concept_selection.model_id must equal the model of its vlm role"
+                f"{flow} concept_selection.model_id must equal the model of its vlm role"
             )
         return self
 
@@ -14997,7 +15026,8 @@ class RuntimeSettings(FrozenConfigModel):
         retrieval = pipeline.retrieval
         if (
             retrieval.max_keywords > auto.max_keywords
-            or retrieval.per_keyword_max_references > auto.per_keyword_max_references
+            or retrieval.per_keyword_max_references + retrieval.refill_reserve_per_keyword
+            > auto.per_keyword_max_references
         ):
             raise ValueError("generation retrieval limits exceed the knowledge auto-bundle limits")
         # Same-profile link of the blob bound and media types, mirroring the correction check
@@ -15006,7 +15036,32 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("generation blob bound exceeds the knowledge blob bound")
         if set(client.allowed_media_types).difference(auto.blobs.allowed_media_types):
             raise ValueError("generation media types exceed what the knowledge service serves")
+        if retrieval.catalogue_required and retrieval.concept_selection is not None:
+            self._require_reference_catalogue(
+                KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1],
+                retrieval.concept_selection,
+            )
         return self
+
+    def _require_reference_catalogue(
+        self,
+        principal_id: str,
+        selection: GenerationConceptSelectionSettings,
+    ) -> None:
+        assert self.knowledge is not None
+        service = self.knowledge
+        pool = service.concept_pool
+        principal = service.auto_bundle.principals.get(principal_id)
+        if (
+            not service.auto_bundle.enabled
+            or pool is None
+            or principal is None
+            or principal.api_key_file is None
+            or "concepts:pool" not in principal.scopes
+        ):
+            raise ValueError("catalogue-bound references require the knowledge concept-pool scope")
+        if pool.k > selection.max_pool_candidates:
+            raise ValueError("knowledge concept pool k exceeds the reference selector bound")
 
     @model_validator(mode="after")
     def validate_generation_enhancement_budget(self) -> RuntimeSettings:
@@ -15335,7 +15390,10 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("references mode auto requires the knowledge client block")
         if knowledge is not None and knowledge.auto_bundle.enabled:
             auto = knowledge.auto_bundle
-            if references.per_keyword_max_references > auto.per_keyword_max_references:
+            reserve = (
+                0 if references.catalogue is None else references.catalogue.reserve_per_keyword
+            )
+            if references.per_keyword_max_references + reserve > auto.per_keyword_max_references:
                 raise ValueError("correction per-keyword references exceed the knowledge k")
             if client.max_blob_bytes > auto.blobs.max_blob_bytes:
                 raise ValueError("correction blob bound exceeds the knowledge blob bound")
@@ -15343,6 +15401,17 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("correction media types exceed what the knowledge service serves")
             if references.max_keywords > auto.max_keywords:
                 raise ValueError("correction keyword bound exceeds the knowledge keyword bound")
+        if references.catalogue is not None:
+            selection = references.catalogue.selection
+            if selection.provider_id != PROVIDER_LOCAL:
+                raise ValueError("correction reference catalogue requires a local VLM role")
+            self._validate_vlm_role_selection(
+                selection,
+                flow="correction",
+                require_merged=False,
+            )
+            if self._targets_own_knowledge_listener(client.base_url):
+                self._require_reference_catalogue(KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0], selection)
         return self
 
     @model_validator(mode="after")
@@ -15731,6 +15800,8 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             payload["correction"].pop("references", None)
         elif references is not None:
             block = payload["correction"]["references"]
+            if references.catalogue is None:
+                block.pop("catalogue", None)
             if references.negation_judgement.mode == "ledger":
                 block.pop("negation_judgement", None)
             # Decision 683: explicitly refusing preserves the original reuse behavior.
@@ -15739,6 +15810,10 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
         if not settings.correction.object_fit.enabled:
             payload["correction"].pop("object_fit", None)
+    if settings.generation_pipeline is not None:
+        retrieval = settings.generation_pipeline.retrieval
+        if not retrieval.catalogue_required:
+            payload["generation_pipeline"]["retrieval"].pop("catalogue_required", None)
     # T-LANG-MODEL-FIRST: ``language_fields.mode: off`` is the wire-v7 protocol and prompt V22 byte
     # for byte, so its inert block is omitted and every pre-existing identity digest stays put;
     # ``required`` is part of the identity (a different prompt, schema and authority list).

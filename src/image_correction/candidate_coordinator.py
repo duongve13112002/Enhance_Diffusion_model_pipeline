@@ -4607,9 +4607,21 @@ def _result_summary(
             mode="json"
         )
     if result.auto_references is not None:
-        # R3-A3: present only when the job has automatic reference evidence, so
-        # earlier summaries keep their shape.
         summary["auto_references"] = result.auto_references.model_dump(mode="json")
+    attempts = (result, *result.multipass, *result.edit_rounds)
+    dispatched = {id_ for attempt in attempts for id_ in attempt.dispatched_reference_ids}
+    dispatched_users = {
+        id_ for attempt in attempts for id_ in attempt.dispatched_user_reference_ids
+    }
+    if result.auto_references is not None or dispatched or dispatched_users:
+        from image_correction.auto_references import edit_reference_payload
+
+        summary["reference_payload"] = edit_reference_payload(
+            result.auto_references,
+            dispatched,
+            dispatched_users,
+            sum(attempt.editor_dispatches for attempt in attempts),
+        )
     if result.reference_pass is not None:
         summary["reference_pass"] = asdict(result.reference_pass)
         summary["multipass_inputs"] = (

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.reference_dispatch import observe_edit_dispatch
 from image_correction.wait_limits import bounded_wait
 
 from .auto_reference_access import explicit_bytes
@@ -343,44 +344,48 @@ class EditorExternalClient:
         }
         if self.config.authorization_value is not None:
             headers["Authorization"] = self.config.authorization_value
-        response = self._transport.post(
-            url=f"{self.config.base_url}/edit",
-            headers=headers,
-            files=(
-                ("metadata", ("request.json", metadata, "application/json")),
-                (
-                    "source",
-                    ("source.bin", source, request.source.descriptor.media_type.value),
-                ),
-                *(
-                    ()
-                    if request.native_mask is None
-                    else (
-                        (
-                            "mask",
-                            (
-                                "mask.bin",
-                                mask,
-                                request.native_mask.image.descriptor.media_type.value,
-                            ),
-                        ),
-                    )
-                ),
-                *(
-                    (
-                        f"reference-{index}",
-                        (
-                            f"reference-{index}.bin",
-                            explicit_bytes(reference.image),
-                            reference.image.descriptor.media_type.value,
-                        ),
-                    )
-                    for index, reference in enumerate(request.references)
-                ),
+        files = (
+            ("metadata", ("request.json", metadata, "application/json")),
+            (
+                "source",
+                ("source.bin", source, request.source.descriptor.media_type.value),
             ),
-            timeout_seconds=self.config.timeout_seconds,
-            max_response_bytes=self.config.max_response_bytes,
+            *(
+                ()
+                if request.native_mask is None
+                else (
+                    (
+                        "mask",
+                        (
+                            "mask.bin",
+                            mask,
+                            request.native_mask.image.descriptor.media_type.value,
+                        ),
+                    ),
+                )
+            ),
+            *(
+                (
+                    f"reference-{index}",
+                    (
+                        f"reference-{index}.bin",
+                        explicit_bytes(reference.image),
+                        reference.image.descriptor.media_type.value,
+                    ),
+                )
+                for index, reference in enumerate(request.references)
+            ),
         )
+        try:
+            response = self._transport.post(
+                url=f"{self.config.base_url}/edit",
+                headers=headers,
+                files=files,
+                timeout_seconds=self.config.timeout_seconds,
+                max_response_bytes=self.config.max_response_bytes,
+            )
+        finally:
+            observe_edit_dispatch(request.references)
         if 300 <= response.status_code < 400:
             raise EditorClientError("redirect_rejected", "External editor redirect was rejected.")
         if response.status_code != 200:

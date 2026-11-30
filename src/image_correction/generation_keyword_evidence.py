@@ -7,6 +7,8 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Final
 
 NO_REQUESTABLE_KEYWORDS: Final = "no_requestable_keywords"
@@ -65,6 +67,55 @@ def _sha(body: Mapping[str, object]) -> str:
     return hashlib.sha256(
         json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _reference_source_sha256() -> str:
+    """Identity of the generation admission, freeze-client and verification modules."""
+
+    source = Path(__file__).resolve().parent
+    files = (
+        "auto_reference_client.py",
+        "auto_references.py",
+        "concept_pool_client.py",
+        "config.py",
+        "generation_concept_selection.py",
+        "generation_keyword_evidence.py",
+        "generation_keyword_gate.py",
+        "generation_keywords.py",
+        "generation_pipeline.py",
+        "generation_pipeline_runtime.py",
+        "generation_reference_verification.py",
+        "generation_references.py",
+        "generation_retrieval.py",
+        "generation_untrusted_keywords.py",
+        "json_depth.py",
+        "route_a_evidence.py",
+        "route_a_provider.py",
+    )
+    return _sha({name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in files})
+
+
+def reference_stage_record(stages: Mapping[str, object]) -> dict[str, object]:
+    body = {**stages, "record_version": "1", "source_sha256": _reference_source_sha256()}
+    return {**body, "sha256": _sha(body)}
+
+
+def valid_reference_stage_record(
+    value: object, *, job_id: str, profile_sha256: str, bundle_sha256: str
+) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    body = {key: item for key, item in value.items() if key != "sha256"}
+    try:
+        return (
+            value.get("job_id") == job_id
+            and value.get("profile_sha256") == profile_sha256
+            and value.get("bundle_sha256") == bundle_sha256
+            and value == reference_stage_record(body)
+        )
+    except (TypeError, ValueError):
+        return False
 
 
 def keyword_decision_record(

@@ -934,6 +934,7 @@ correction:
     judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
     # allow reuses only a bound frozen bundle when negation scope is unproven.
     frozen_reuse_unproven_negation: refuse
+    catalogue: null
     negation_judgement:  # clause proof: ledger = planner item polarity, vlm = one VLM call
       mode: ledger
       timeout_seconds: null
@@ -1140,6 +1141,7 @@ generation_pipeline:
     pre_check: "off"
     max_keyword_characters: 128
     entity_span_rows: true
+    catalogue_required: false
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that

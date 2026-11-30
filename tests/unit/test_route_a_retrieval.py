@@ -37,6 +37,7 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.route_a_evidence import RouteAPick
 from tests.unit.auto_reference_doubles import build_bundle
+from tests.unit.route_a_doubles import selection_settings
 from tests.unit.test_generation_retrieval import (
     LIMITS,
     PREFIX,
@@ -58,12 +59,7 @@ def _pick(keyword_set: Any, index: int, concept: str, pool: str = POOL) -> Route
 
 
 class V3Service(Service):
-    """The GEN-RETRIEVAL service double that also binds a request-v3 digest (labelled double).
-
-    It builds the same bundle as the base double and only states the digest of the v3 request
-    that was sent, so the real client's request-binding check passes; it does not model the
-    service's pool registry (that is W1's tested code).
-    """
+    """Labelled service double that echoes the actual concept and pool digest."""
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == PREFIX:
@@ -77,15 +73,25 @@ class V3Service(Service):
                 self.requests.append(request)
                 self.built = build_bundle(
                     [
-                        (item.requirement_id, item.query, self.refs.get(item.requirement_id, []))
-                        for item in parsed.keywords
+                        (
+                            item.requirement_id,
+                            item.query_text,
+                            self.refs.get(item.requirement_id, []),
+                        )
+                        for item in keywords
                     ],
                     job_id=parsed.job_id,
                     ledger_sha256=parsed.ledger_sha256,
                     principal_id=self.signer,
                     min_cosine=self.min_cosine,
-                    per_keyword=3,
+                    per_keyword=parsed.per_keyword_max_references,
+                    reserve_per_keyword=parsed.reserve_per_keyword,
                     request_digest=auto_bundle_request_sha256(self.signer, parsed, keywords),
+                    concepts={
+                        item.requirement_id: (item.concept_id, item.pool_sha256)
+                        for item in parsed.keywords
+                        if item.concept_id is not None and item.pool_sha256 is not None
+                    },
                 )
                 return httpx.Response(
                     200,
@@ -193,6 +199,55 @@ def test_a_pick_rides_the_one_freeze_and_the_outcome_names_it() -> None:
     assert "concept_id" not in sent[1]
     assert outcome.route_a_picks == (cat,) and outcome.route_a_refusal is None
     assert outcome.bundle.status == "references"
+
+
+def test_catalogue_stage_submits_only_picked_keywords() -> None:
+    keywords = _two_keywords()
+    service = V3Service(_refs(keywords))
+    wrapper = Recorder(_client(service))
+    chosen = RouteAPick(
+        keywords.requested[0].requirement_id, "concept-cat", POOL, ("asset-cat-1", "asset-cat-2")
+    )
+    settings = retrieval_settings(concept_selection=selection_settings())
+    result = _retrieve(keywords, lambda: wrapper, picks=(chosen,), config=settings)
+    assert [row.requirement_id for row in wrapper.requests[0].keywords] == [chosen.requirement_id]
+    assert [row.resolution for row in result.bundle.keywords] == ["matched", "not_retrieved"]
+
+
+def test_catalogue_stage_binding_refusal_does_not_retry_as_dense_search() -> None:
+    keywords = _two_keywords()
+    service = Service(_refs(keywords))
+    wrapper = Recorder(_client(service), refuse="concept_binding_stale")
+    chosen = _pick(keywords, 0, "concept-cat")
+    settings = retrieval_settings(concept_selection=selection_settings())
+    result = _retrieve(keywords, lambda: wrapper, picks=(chosen,), config=settings)
+    assert len(wrapper.requests) == 1
+    assert result.bundle.retrieval_failure == "concept_binding_stale"
+    assert not result.bundle.references
+
+
+def test_catalogue_abstention_keeps_the_candidate_reason_separate_from_service_failure() -> None:
+    keywords = _two_keywords()
+    settings = retrieval_settings(concept_selection=selection_settings())
+    result = _retrieve(
+        keywords,
+        lambda: pytest.fail("a catalogue abstention must make no freeze request"),
+        picks=(),
+        config=settings,
+    )
+    assert not result.bundle.references
+    assert result.bundle.retrieval_failure is None
+    assert result.catalogue_unselected == tuple(item.requirement_id for item in keywords.requested)
+
+
+def test_echoed_request_digest_does_not_prove_the_catalogue_selection() -> None:
+    keywords = _two_keywords()
+    unbound_service = Service(_refs(keywords))
+    chosen = _pick(keywords, 0, "concept-cat")
+    settings = retrieval_settings(concept_selection=selection_settings())
+    result = _retrieve(keywords, lambda: _client(unbound_service), picks=(chosen,), config=settings)
+    assert result.bundle.retrieval_failure == "bundle_concept_binding_mismatch"
+    assert [call.method for call in unbound_service.requests] == ["POST"]
 
 
 @pytest.mark.parametrize("code", sorted(ROUTE_A_BINDING_REFUSALS))

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -27,6 +28,11 @@ from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
     ConceptPoolRequest,
     ConceptPoolResponse,
+)
+from image_correction.config import (
+    CorrectionReferenceKnowledgeSettings,
+    GenerationConceptSelectionSettings,
+    ResolvedRuntimeSettings,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_service_identity import CONCEPT_POOL_ROUTE
@@ -160,6 +166,38 @@ async def _read_bounded(response: httpx.Response, limit: int) -> bytes:
     if not body:
         raise ConceptPoolClientError("response_empty")
     return bytes(body)
+
+
+def configured_concept_pool_client(
+    resolved: ResolvedRuntimeSettings,
+    knowledge: CorrectionReferenceKnowledgeSettings,
+    selection: GenerationConceptSelectionSettings,
+) -> Callable[[], KnowledgeConceptPoolClient]:
+    """Use the same knowledge principal as the subsequent bundle freeze."""
+
+    from image_correction.auto_reference_client import knowledge_bearer_authorization
+    from image_correction.config import (
+        outbound_ca_forbidden_secret_root,
+        project_service_secret_loader,
+    )
+    from image_correction.outbound_tls import resolve_ca_bundle
+
+    def create() -> KnowledgeConceptPoolClient:
+        secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
+        return KnowledgeConceptPoolClient(
+            base_url=knowledge.base_url,
+            authorization=knowledge_bearer_authorization(secret),
+            ca_bundle=resolve_ca_bundle(
+                resolved.project_paths,
+                knowledge.tls_ca_bundle_file,
+                forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+            ),
+            connect_timeout_seconds=knowledge.connect_timeout_seconds,
+            pool_seconds=selection.pool_timeout_seconds,
+            max_response_bytes=selection.max_pool_response_bytes,
+        )
+
+    return create
 
 
 async def _error_code(response: httpx.Response, status: int) -> str:

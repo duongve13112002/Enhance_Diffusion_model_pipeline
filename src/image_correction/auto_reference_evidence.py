@@ -711,6 +711,27 @@ class AutoRetrievalFailureDetail(AutoEvidenceModel):
     )
 
 
+class AutoCatalogueReference(AutoEvidenceModel):
+    """The per-keyword audit disposition of one frozen editor candidate."""
+
+    requirement_id: RegistryId
+    record_id: str = Field(min_length=1, max_length=256)
+    disposition: Literal[
+        "verified_primary",
+        "verified_reserve",
+        "audit_conflict",
+        "audit_unavailable",
+        "blob_unavailable",
+        "identity_conflict",
+        "not_audited",
+        "reserve_unused",
+    ]
+
+    @property
+    def verified(self) -> bool:
+        return self.disposition in {"verified_primary", "verified_reserve"}
+
+
 class AutoReferenceEvidence(AutoEvidenceModel):
     """Planning-time evidence carried in the review bundle (no route decision yet)."""
 
@@ -784,6 +805,27 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     mixed_span_repair: AutoMixedSpanRepair | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    catalogue_selection: dict[RegistryId, RegistryId] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    catalogue_references: tuple[AutoCatalogueReference, ...] | None = Field(
+        default=None, max_length=MAX_AUTO_ALLOCATIONS, exclude_if=lambda value: value is None
+    )
+    frozen_candidate_count: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    empty_pool_requirement_ids: tuple[RegistryId, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+
+    def catalogue_kept(self, requirement_id: str) -> frozenset[str] | None:
+        if self.catalogue_references is None:
+            return None
+        return frozenset(
+            item.record_id
+            for item in self.catalogue_references
+            if item.requirement_id == requirement_id and item.verified
+        )
 
     def _validate_failure_detail(self) -> None:
         """A failure detail belongs to a size failure and agrees with its code."""
@@ -837,6 +879,34 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             raise ValueError("a retrieved bundle cannot also record a retrieval failure")
         unproven = set(self.frozen_unproven_requirement_ids)
         matched = {item.requirement_id for item in self.keywords if item.resolution == "matched"}
+        if self.catalogue_selection is not None and not self.catalogue_selection.keys() <= {
+            item.requirement_id for item in self.keywords
+        }:
+            raise ValueError("catalogue selection must name an evaluated keyword")
+        if (
+            self.catalogue_selection is not None
+            and self.bundle_sha256 is not None
+            and self.catalogue_references is None
+        ):
+            raise ValueError("a catalogue freeze requires its candidate audit dispositions")
+        if self.catalogue_references is not None:
+            keys = {(item.requirement_id, item.record_id) for item in self.catalogue_references}
+            kept = {item.requirement_id for item in self.catalogue_references if item.verified}
+            consistent = {
+                item.requirement_id
+                for item in self.keywords
+                if item.reference_consistency == "consistent"
+                and item.audit_verdict in {"matches", "mismatch", "absent"}
+            }
+            if (
+                self.bundle_sha256 is None
+                or self.catalogue_selection is None
+                or len(keys) != len(self.catalogue_references)
+                or not {keyword for keyword, _ in keys} <= matched
+                or kept != consistent
+                or (kept and self.audit_calls == 0)
+            ):
+                raise ValueError("catalogue decisions must bind the verified keyword roster")
         if (
             self.frozen_reused_under_unproven_negation != bool(unproven)
             or len(unproven) != len(self.frozen_unproven_requirement_ids)

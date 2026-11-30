@@ -1583,6 +1583,16 @@
     "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by read_artifact. Reads the closed cap-reason list and verifies a reuse label against the stored bundle identity. Unreadable records count as capped (cap_record_unreadable)."
   },
   {
+    "file": "generation_correction.py",
+    "function": "_stored_reference_payload",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The correction job store rehashes and size-caps the final report. Unreadable payload diagnostics are omitted."
+  },
+  {
     "file": "generation_http_client.py",
     "function": "load_generation_http_client_settings",
     "parser": "yaml.load",

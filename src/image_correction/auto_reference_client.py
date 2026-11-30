@@ -67,6 +67,7 @@ from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_CONTRACT_VERSION,
     BUNDLE_EXCEEDS_CLIENT_BOUND,
     SERVICE_PRINCIPAL_ID,
+    AutoBundleBlob,
     AutoBundleError,
     AutoBundleRequest,
     AutoReferenceBundle,
@@ -133,6 +134,33 @@ class RetrievedBundle:
     blobs: Mapping[str, bytes] = field(default_factory=lambda: MappingProxyType({}))
 
 
+class BundleBlobReads(Mapping[str, bytes]):
+    """Read only requested members of a bounded freeze, retaining verified bytes in memory."""
+
+    def __init__(self, members: frozenset[str], read: Callable[[str], bytes]) -> None:
+        self._members = members
+        self._read = read
+        self._loaded: dict[str, bytes] = {}
+        self._lock = threading.Lock()
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._members)
+
+    def __len__(self) -> int:
+        return len(self._members)
+
+    def __contains__(self, blob_id: object) -> bool:
+        return blob_id in self._members
+
+    def __getitem__(self, blob_id: str) -> bytes:
+        if blob_id not in self._members:
+            raise KeyError(blob_id)
+        with self._lock:
+            if blob_id not in self._loaded:
+                self._loaded[blob_id] = self._read(blob_id)
+            return self._loaded[blob_id]
+
+
 class AutoReferenceKnowledgeClient:
     """One bounded retrieval per call; the HTTP client lives only inside the call."""
 
@@ -178,6 +206,7 @@ class AutoReferenceKnowledgeClient:
         *,
         now: datetime,
         cancelled: Callable[[], bool] = lambda: False,
+        defer_blobs: bool = False,
     ) -> RetrievedBundle:
         """Freeze or reread the job's bundle and download every member blob."""
 
@@ -265,38 +294,64 @@ class AutoReferenceKnowledgeClient:
                 raise AutoReferenceClientError("blob_outside_client_bounds")
             if sum(blob.byte_size for blob in members.values()) > settings.max_total_blob_bytes:
                 raise AutoReferenceClientError("blob_total_exceeds_bound")
-            blobs: dict[str, bytes] = {}
-            for blob_id in sorted(members):
-                blob = members[blob_id]
-                data, headers = self._exchange(
-                    client,
-                    "GET",
-                    f"{AUTO_BUNDLE_ROUTE_PREFIX}/{bundle.bundle_id}/blobs/{blob_id}",
-                    body=None,
-                    limit=blob.byte_size,
-                    expected_type=blob.media_type,
-                    deadline=deadline,
-                    cancelled=cancelled,
-                    network_stream=network_stream,
+
+            def read(active: httpx.Client, blob_id: str) -> bytes:
+                return self._read_blob(
+                    active, bundle, members[blob_id], deadline=deadline, cancelled=cancelled
                 )
-                if headers.get("x-content-sha256") != blob_id:
-                    raise AutoReferenceClientError("blob_header_digest_mismatch")
-                if len(data) != blob.byte_size or hashlib.sha256(data).hexdigest() != blob_id:
-                    raise AutoReferenceClientError("blob_digest_mismatch")
-                try:
-                    header = read_encoded_image_header(
-                        data, max_image_pixels=blob.width * blob.height
-                    )
-                except ValueError:
-                    raise AutoReferenceClientError("blob_not_decodable") from None
-                if header.media_type != blob.media_type or sorted(
-                    (header.width, header.height)
-                ) != sorted((blob.width, blob.height)):
-                    raise AutoReferenceClientError("blob_raster_mismatch")
-                blobs[blob_id] = data
-        return RetrievedBundle(
-            bundle=bundle, bundle_bytes=bundle_bytes, blobs=MappingProxyType(blobs)
+
+            has_reserve = any(
+                entry.reserve for keyword in bundle.keywords for entry in keyword.entries
+            )
+            if not defer_blobs and not has_reserve:
+                return RetrievedBundle(
+                    bundle,
+                    bundle_bytes,
+                    MappingProxyType({key: read(client, key) for key in sorted(members)}),
+                )
+
+        def fetch(blob_id: str) -> bytes:
+            # No socket or streaming response survives a stage boundary. The original
+            # deadline, service-side rights check, and member byte bound govern refills too.
+            with httpx.Client(**client_kwargs) as active:
+                return read(active, blob_id)
+
+        return RetrievedBundle(bundle, bundle_bytes, BundleBlobReads(frozenset(members), fetch))
+
+    def _read_blob(
+        self,
+        client: httpx.Client,
+        bundle: AutoReferenceBundle,
+        blob: AutoBundleBlob,
+        *,
+        deadline: float,
+        cancelled: Callable[[], bool],
+    ) -> bytes:
+        blob_id = blob.blob_id
+        data, headers = self._exchange(
+            client,
+            "GET",
+            f"{AUTO_BUNDLE_ROUTE_PREFIX}/{bundle.bundle_id}/blobs/{blob_id}",
+            body=None,
+            limit=blob.byte_size,
+            expected_type=blob.media_type,
+            deadline=deadline,
+            cancelled=cancelled,
+            network_stream={},
         )
+        if headers.get("x-content-sha256") != blob_id:
+            raise AutoReferenceClientError("blob_header_digest_mismatch")
+        if len(data) != blob.byte_size or hashlib.sha256(data).hexdigest() != blob_id:
+            raise AutoReferenceClientError("blob_digest_mismatch")
+        try:
+            header = read_encoded_image_header(data, max_image_pixels=blob.width * blob.height)
+        except ValueError:
+            raise AutoReferenceClientError("blob_not_decodable") from None
+        if header.media_type != blob.media_type or sorted((header.width, header.height)) != sorted(
+            (blob.width, blob.height)
+        ):
+            raise AutoReferenceClientError("blob_raster_mismatch")
+        return data
 
     def _exchange(
         self,
@@ -664,6 +719,21 @@ def _verify_binding(
     }
     if resolved != dict(requested):
         raise AutoReferenceClientError("bundle_keyword_mismatch")
+    # The request digest echoes the request, not the selection's concept authority.
+    # Match the actual per-keyword evidence before fetching any of the selected blobs.
+    bindings = {
+        item.requirement_id: (item.concept_id, item.concept_pool_sha256) for item in bundle.keywords
+    }
+    expected_bindings = {
+        item.requirement_id: (item.concept_id, item.pool_sha256) for item in request.keywords
+    }
+    if bindings != expected_bindings:
+        raise AutoReferenceClientError("bundle_concept_binding_mismatch")
+    if bundle.threshold_set.reserve_per_keyword != request.reserve_per_keyword or (
+        request.reserve_per_keyword
+        and any(entry.reserve is None for keyword in bundle.keywords for entry in keyword.entries)
+    ):
+        raise AutoReferenceClientError("bundle_reserve_partition_mismatch")
     if bundle.expires_at <= now:
         raise AutoReferenceClientError("bundle_expired")
 

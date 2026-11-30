@@ -191,10 +191,12 @@ class QwenClientError(RuntimeError):
         retryable: bool = False,
         raw_responses: Sequence[Any] = (),
         validation: Any = None,
+        extra_calls_attempted: int = 0,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.extra_calls_attempted = extra_calls_attempted
         self._raw_responses = tuple(raw_responses)
         # Decision 555: the fixed-label diagnosis (``AuditReplyClassification``) of a reply the
         # validator refused; None for a failure that is not about the reply's content.
@@ -946,6 +948,7 @@ class QwenClient:
                     str(repair_request_error),
                     retryable=repair_request_error.retryable,
                     raw_responses=(raw, *repair_request_error.raw_responses),
+                    extra_calls_attempted=1,
                 ) from repair_request_error
             try:
                 envelope = parse_single_json_object(
