@@ -73,6 +73,7 @@ from tests.unit.test_generation_retrieval import (
 )
 from tests.unit.test_merged_vlm_service import CAT, HAT
 from tests.unit.test_route_a_config import block, stack
+from tests.unit.test_route_a_provider import Lease, VlmClientDouble, local_stage, owned
 from tests.unit.test_route_a_retrieval import V3Service
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -353,8 +354,6 @@ async def test_a_pick_without_the_merged_call_never_travels_and_is_recorded_as_u
 
 @pytest.mark.asyncio
 async def test_local_laptop_catalogue_affirms_and_binds_without_the_merged_stage() -> None:
-    from tests.unit.test_route_a_provider import Lease, VlmClientDouble, local_stage, owned
-
     pool = PoolDouble({"cat": [concept(1, ["asset-cat-1", "asset-cat-2"])]})
     client = VlmClientDouble(
         owned('{"reading":"The query names the concept.","relations":{"C1":"same"}}')

@@ -364,8 +364,10 @@ def _profile(*, authority: bool, reader: str) -> dict[str, Any]:
         (ROOT / "configs/overlays/vast-route-a-local.yaml").read_text(encoding="utf-8")
     )
     _merge(data, overlay)
-    # Route A needs the merged VLM call; this profile keeps retrieval without the route-A stage.
-    data["generation_pipeline"]["retrieval"]["concept_selection"] = None
+    # Isolate legacy keyword admission from the catalogue selection stage.
+    data["generation_pipeline"]["retrieval"].update(
+        catalogue_required=False, concept_selection=None
+    )
     fields = data["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
     # Test-only C11 e3 keys: no split call; the reader cap only where the reader is read.
@@ -538,6 +540,7 @@ def _correction_profile(*, authority: bool, judgement: str) -> dict[str, Any]:
     overlay = yaml.safe_load((ROOT / "configs/overlays/vast-edit.yaml").read_text(encoding="utf-8"))
     _merge(data, {"correction": overlay["correction"]})
     references = data["correction"]["references"]
+    references["catalogue"] = None
     references["negation_judgement"] = (
         {"mode": "ledger", "timeout_seconds": None}
         if judgement == "ledger"

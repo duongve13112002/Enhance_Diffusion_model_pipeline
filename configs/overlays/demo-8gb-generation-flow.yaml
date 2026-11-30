@@ -57,6 +57,25 @@ editor:
 merged_vlm:
   mode: "on"
 knowledge:
+  # Existing 8 GB catalogue service values from concept-pool-route-a.example.yaml.
+  concept_pool:
+    k: 1
+    t: 0.35
+    restoration: true
+    description_max_characters: 300
+    # The diacritics restorer is a member of this pool profile (the profile
+    # overlays/concept-retrieval.example.yaml names too: one pool per process), loaded on demand
+    # under the host GPU lease. Null exactly when restoration is false.
+    model_pool_profile: configs/services/concept-models.dev-8gb.example.yaml
+    # Equals the wire ceiling of concept-pool-v1 at most and one embedding input.
+    max_prompt_characters: 2000
+    pool_seconds: 60.0
+    catalogue_build_seconds: 900.0
+    max_concurrent_requests: 2
+    max_queue_requests: 8
+    # How long and how many pool results a request-v3 freeze may still cite.
+    binding_ttl_seconds: 600.0
+    binding_max_entries: 1024
   auto_bundle:
     # The base lifetimes (7800 s) already cover the generation job deadline plus margin
     # (r3-gen-8gb.example.yaml:1844-1848); only the switch and the two service key files are set,
@@ -67,3 +86,4 @@ knowledge:
         api_key_file: .secrets/knowledge-correction.api-key
       generation_retrieval:
         api_key_file: .secrets/knowledge-generation.api-key
+        scopes: [auto_bundles:create, auto_bundles:read, auto_bundles:blobs:read, "concepts:pool"]

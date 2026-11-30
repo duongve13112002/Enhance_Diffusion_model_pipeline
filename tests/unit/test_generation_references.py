@@ -314,8 +314,8 @@ def test_shared_asset_subject_identity_is_exact_nfc(left: str, right: str, share
 def _with_entries(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
     real = generation_references.editor_entries
 
-    def patched(bundle: Any, requirement_id: str) -> Any:
-        return change(real(bundle, requirement_id))
+    def patched(bundle: Any, requirement_id: str, **kwargs: Any) -> Any:
+        return change(real(bundle, requirement_id, **kwargs))
 
     monkeypatch.setattr(generation_references, "editor_entries", patched)
 

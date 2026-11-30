@@ -66,6 +66,9 @@ GATE_EXPECTED = Counter(
         # Same collision, W1 pool client: ``_read`` bounds the response bytes and its JSON depth;
         # it imports no reference access (R3-ROUTE-A W1).
         ("concept_pool_client.py", "pool", "_read"): 1,
+        # Lazy activation calls the owned HTTP member fetch, with digest and deadline checks.
+        # It has no store lease or private access-layer producer.
+        ("auto_reference_client.py", "__getitem__", "_read"): 1,
         ("openai_images_editor.py", "_invoke_transport", "release_to_transport_async"): 1,
         ("openai_images_editor.py", "_admitted_edit", "release_to_transport"): 1,
         ("gemini_editor.py", "_admitted_edit", "release_to_transport_async"): 1,
@@ -169,6 +172,9 @@ PRODUCER_EXPECTED = Counter(
         ("concept_retrieval_client.py", "retrieve", "_read"): 1,
         # Same collision, W1 pool client (HTTP response -> bounded bytes; no reference access).
         ("concept_pool_client.py", "pool", "_read"): 1,
+        # The same HTTP callback is captured at construction and called once per fetched member.
+        ("auto_reference_client.py", "__init__", "_read"): 1,
+        ("auto_reference_client.py", "__getitem__", "_read"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}

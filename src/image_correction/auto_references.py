@@ -797,9 +797,12 @@ def edit_reference_payload(
 ) -> dict[str, object]:
     """Reconcile the edit roster with calls that crossed the editor dispatch boundary."""
 
+    sent_ids = set(dispatched)
+    user_ids = set(dispatched_users)
     counts = {
-        "user_sent": len(dispatched_users),
-        "wire_sent": len(dispatched) + len(dispatched_users),
+        "sent": len(sent_ids),
+        "user_sent": len(user_ids),
+        "wire_sent": len(sent_ids) + len(user_ids),
         "dispatches": dispatches,
     }
     if record is None:
@@ -809,12 +812,10 @@ def edit_reference_payload(
             "dropped": {},
             "abstained": {},
             "reserve_used": 0,
-            "sent": len(dispatched),
             "genuine_no_match": 0,
         }
     evidence = record.evidence
     allocations = record.overlay.allocations
-    sent_ids = set(dispatched)
     sent = {
         (item.requirement_id, item.record_id): item
         for item in allocations
@@ -859,7 +860,6 @@ def edit_reference_payload(
             row.disposition == "verified_reserve" and (row.requirement_id, row.record_id) in sent
             for row in catalogue or ()
         ),
-        "sent": len(dispatched),
         "genuine_no_match": len(no_match),
     }
 

@@ -45,7 +45,9 @@ from tests.unit.test_auto_reference_stage import (
     _run,
     _source,
 )
+from tests.unit.test_auto_references import _allocate, _edited, _material
 from tests.unit.test_generation_entity_span_rows import _read
+from tests.unit.test_generation_reference_verification import ScriptedVerifier, verify
 from tests.unit.test_generation_retrieval import (
     REFERENCE_VERIFICATION,
     Service,
@@ -56,6 +58,7 @@ from tests.unit.test_generation_retrieval import (
     retrieval_settings,
 )
 from tests.unit.test_generation_retrieval_attacks import PLANNER, _set
+from tests.unit.test_reference_generation import TransportBoundaryDouble, client_config, png_refs
 from tests.unit.test_route_a_provider import (
     Lease,
     VlmClientDouble,
@@ -462,7 +465,6 @@ def test_verified_freeze_can_cover_a_subset_of_the_requested_edit_keywords(
 )
 async def test_cultural_replay_reaches_verified_dispatch(case_id: str, subject: str) -> None:
     from image_correction.reference_dispatch import observe_generation_dispatch
-    from tests.unit.test_generation_reference_verification import ScriptedVerifier, verify
 
     prompt = f"{subject} very bright"
     original, ledger = prose_ledger(
@@ -547,8 +549,6 @@ def test_laptop_selector_bounds_the_shortlist_from_a_larger_catalogue() -> None:
 
 
 def test_dispatch_diagnostics_distinguish_edition_plan_from_actual_payload() -> None:
-    from tests.unit.test_auto_references import _allocate, _edited, _material
-
     plan, evidence = _edited()
     prepared = _allocate(_material(evidence), plan, total_reference_limit=1)
     result = SimpleNamespace(evidence=evidence, overlay=prepared.overlay)
@@ -559,7 +559,19 @@ def test_dispatch_diagnostics_distinguish_edition_plan_from_actual_payload() -> 
     dispatched = editor_reference_image_id(allocated.reference_asset_id)
     after_editor = edit_reference_payload(result, (dispatched, dispatched))
     assert after_editor["sent"] == 1
+    assert after_editor["wire_sent"] == 1
     assert "editor_not_dispatched" not in after_editor["dropped"]
+
+
+@pytest.mark.parametrize("include_automatic", [False, True])
+def test_edit_payload_deduplicates_receipts_within_each_origin(include_automatic: bool) -> None:
+    users = ("same-id", "same-id", "user-2")
+    automatic = ("same-id", "same-id") if include_automatic else ()
+    payload = edit_reference_payload(None, automatic, users, dispatches=2)
+    assert payload["sent"] == int(include_automatic)
+    assert payload["user_sent"] == 2
+    assert payload["wire_sent"] == 2 + int(include_automatic)
+    assert payload["dispatches"] == 2
 
 
 def test_generate_edit_payload_is_attached_only_to_the_bound_correction() -> None:
@@ -595,11 +607,6 @@ def test_generate_edit_payload_is_attached_only_to_the_bound_correction() -> Non
 @pytest.mark.asyncio
 async def test_user_only_send_does_not_count_as_automatic_reference(tmp_path: Path) -> None:
     from image_correction.reference_generation import ReferenceGenerationClient
-    from tests.unit.test_reference_generation import (
-        TransportBoundaryDouble,
-        client_config,
-        png_refs,
-    )
 
     config = client_config()
     transport = TransportBoundaryDouble(config.identity, managed=True)

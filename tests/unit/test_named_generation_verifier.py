@@ -12,6 +12,7 @@ import sqlite3
 import time
 from contextlib import closing, suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import anthropic
@@ -50,6 +51,7 @@ from image_correction.generation_verifier_route import (
 )
 from image_correction.result_gate import FinalResultStatus
 from image_correction.visual_verifier import VerificationReference, VisualVerifierError
+from image_correction.vlm_selection import connection_payload, identity_digest, role_settings
 from scripts.r3_e2e import preflight_check as preflight
 from tests.unit.claude_fixtures import (
     ROOT,
@@ -305,7 +307,13 @@ def setup(
     secret = DummySecretLoader()
     stage, ledger, _ = client(root, configured=settings.claude, fake=fake, secret=secret)
     (root / MANIFEST).write_bytes(data)
-    resolved = ResolvedRuntimeSettings(settings, stage._paths, {}, {}, {})
+    resolved = ResolvedRuntimeSettings(
+        settings=settings,
+        project_paths=stage._paths,
+        managed_paths={},
+        credential_paths={},
+        component_paths={"vision_reasoning_evidence": root / "vlm-reasoning-evidence"},
+    )
 
     def stage_client(resolved_profile: Any, *, ledger: Any, **_: Any) -> Any:
         assert ledger is stage._ledger
@@ -535,7 +543,15 @@ async def test_named_generation_attests_without_second_cloud_or_local_call(
         "image_correction.generation_pipeline_runtime.PromptEnhancer.from_resolved",
         lambda *args, **kwargs: None,
     )
-    composed = build_production_stages(resolved, requirement_runtime=requirement_runtime_of(ledger))
+    runtime = requirement_runtime_of(ledger)
+    planner_vision = role_settings(resolved, "planner").settings.require_vision()
+    runtime.managed_clients.connection_digest = identity_digest(connection_payload(planner_vision))
+    runtime.managed_clients.pool = SimpleNamespace(
+        maximum_stop_seconds=0.0,
+        lease=lambda *args, **kwargs: pytest.fail("composition must not lease the local model"),
+    )
+    composed = build_production_stages(resolved, requirement_runtime=runtime)
+    assert composed._concept_stage is not None
     assert isinstance(composed._verifier_source, NamedClaudeGenerationVerifierSource)
     assert composed._verifier_source._ledger is ledger
     assert composed._escalation_factory is None

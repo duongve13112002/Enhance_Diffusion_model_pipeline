@@ -2,6 +2,7 @@
   "schema": "config-default-registry-v1",
   "about": "Reviewed class and reason for every hidden-default shape found by tests/support/config_default_scan.py across application, operator, tooling and test inputs. The approved scope requires explicit profile values for deployment choices. Existing zero-defect allowances are enforced by the ratchet.",
   "reasons": {
+    "wire-reserve-zero": "Zero reserve capacity is omitted from the protocol request or frozen threshold record to preserve legacy bytes and identities.",
     "fail-closed-deny": "the value denies a capability (network, download, cloud, secret use); omission can only make the service refuse more, never spend or send more (CLAUDE.md sections 6 and 10)",
     "schema-version": "schema version literal of the profile format; a different value is a different format",
     "url-default-port": "default ports of the http and https schemes (RFC 9110 section 4.2)",
@@ -78,6 +79,18 @@
     "process-exit-status": "Accepted exit status of a spawned process: zero is the success convention of POSIX and Windows; a caller widens it per command and the default makes no provider, model, cost, path or acceptance choice."
   },
   "rows": [
+    {
+      "key": "exclude-if::image_correction/knowledge_auto_bundles.py::AutoBundleRequest::-",
+      "class": "protocol-bound",
+      "reason": "wire-reserve-zero",
+      "default": "lambda value: value == 0"
+    },
+    {
+      "key": "exclude-if::image_correction/knowledge_auto_bundles.py::AutoThresholdSet::-",
+      "class": "protocol-bound",
+      "reason": "wire-reserve-zero",
+      "default": "lambda value: value == 0"
+    },
     {
       "key": "field-default::image_correction/requirement_ledger.py::NegativeScopeBaseline::state",
       "class": "protocol-bound",

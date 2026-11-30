@@ -320,7 +320,9 @@ def real_config_digest(mode: str) -> str:
     profile), with only the reference verification mode changed."""
 
     raw = raw_example()
-    raw["generation_pipeline"]["retrieval"]["reference_verification"]["mode"] = mode
+    retrieval = raw["generation_pipeline"]["retrieval"]
+    retrieval.update(catalogue_required=False, concept_selection=None)
+    retrieval["reference_verification"]["mode"] = mode
     return runtime_config_sha256(
         resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     )

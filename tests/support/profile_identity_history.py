@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
@@ -207,6 +208,33 @@ def pre_vnfix804_base_profile_bytes(data: bytes) -> bytes:
     """Reverse the explicit VN entity-span retrieval declaration."""
 
     return _replace_overlay_bytes(data, b"    entity_span_rows: true\n", b"")
+
+
+def pre_reffix_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse the paired laptop catalogue declarations and the primary/reserve split."""
+    start = b"    # Activating retrieval requires a qualified planner/reader"
+    end = b"    # R3-REF-VERIFY (R-250)"
+    _, marker, tail = data.partition(start)
+    selector, boundary, _ = tail.partition(end)
+    assert marker and boundary
+    block = marker + selector
+    assert hashlib.sha256(block).hexdigest() == (
+        "57a7d000c770b9b8b001c2bbc23f120652b81830f1cc014064c0d4ee6558b5fb"
+    )
+    data = _replace_overlay_bytes(data, block, b"")
+    data = _replace_overlay_bytes(
+        data,
+        b"    catalogue:\n"
+        b"      selection: *laptop_concept_selection\n"
+        b"      reserve_per_keyword: 1\n",
+        b"",
+    )
+    primary = b"    trigger: on_vlm_mismatch\n    total_reference_limit: 2\n"
+    return _replace_overlay_bytes(
+        data,
+        primary + b"    per_keyword_max_references: 1\n",
+        primary + b"    per_keyword_max_references: 2\n",
+    )
 
 
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:

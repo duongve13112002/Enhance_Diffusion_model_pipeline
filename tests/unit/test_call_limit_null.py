@@ -1383,6 +1383,9 @@ def test_active_haiku_stack_differs_from_historical_replay_only_by_attesters(
 
 def restore_pre_672_values(payload: dict[str, Any], name: str) -> dict[str, Any]:
     """Project a fresh dump onto the candidate-check values used by the saved digests."""
+    # Reffix required both declarations. These historical stacks retained legacy authority.
+    assert payload["correction"]["references"].pop("catalogue") is None
+    assert payload["generation_pipeline"]["retrieval"].pop("catalogue_required") is False
     # Decision 787 added this disabled leaf to these historical stacks.
     enhancement = payload["vlm"]["enhancement"]
     assert enhancement.pop("same_intent") == {

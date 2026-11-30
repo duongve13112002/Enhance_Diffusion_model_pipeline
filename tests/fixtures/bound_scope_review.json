@@ -2,6 +2,24 @@
   "schema": "bound-scope-review-v1",
   "rows": [
     {
+      "key": "default-number::image_correction/correction_pipeline.py::CorrectionPipelineResult::editor_dispatches::default=0",
+      "class": "protocol-bound",
+      "reason": "An old result without dispatch receipts represents zero recorded editor invocations. The counter is derived from transport evidence.",
+      "call_sha256": "98deb130019fe13af3479d9383dd41e782d0fbef1ff5db948b046bd1b29da8f6"
+    },
+    {
+      "key": "default-number::image_correction/knowledge_auto_bundles.py::AutoBundleRequest::reserve_per_keyword::default=0",
+      "class": "protocol-bound",
+      "reason": "Legacy requests omit reserve capacity and have no reserve partition. Active capacity comes from the validated client profile.",
+      "call_sha256": "a2e17e896ab5f1f9ba71960e777d6e5211e91cfcea106a2bcd17d4f3dd07c423"
+    },
+    {
+      "key": "default-number::image_correction/knowledge_auto_bundles.py::AutoThresholdSet::reserve_per_keyword::default=0",
+      "class": "protocol-bound",
+      "reason": "A frozen threshold record that predates reserve support omits this field and preserves its original identity.",
+      "call_sha256": "a2e17e896ab5f1f9ba71960e777d6e5211e91cfcea106a2bcd17d4f3dd07c423"
+    },
+    {
       "key": "src-lt::image_correction/requirement_ledger.py::<module>::NegativeTarget::lt=MAX_LEDGER_REQUIREMENTS",
       "class": "protocol-bound",
       "reason": "An entity target indexes the bounded planner reply requirements list; an index at the list limit cannot address an item.",

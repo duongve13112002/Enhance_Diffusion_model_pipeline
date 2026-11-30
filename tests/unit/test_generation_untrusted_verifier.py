@@ -26,7 +26,13 @@ from tests.unit.test_generation_reference_verification import (
     verify,
     with_settings,
 )
-from tests.unit.test_generation_retrieval import Service, _client, _retrieve, retrieval_settings
+from tests.unit.test_generation_retrieval import (
+    REFERENCE_VERIFICATION,
+    Service,
+    _client,
+    _retrieve,
+    retrieval_settings,
+)
 from tests.unit.test_generation_untrusted_keywords import (
     PHO,
     ledger_for,
@@ -50,13 +56,11 @@ def _scenario() -> tuple[Any, Any, Any, Any]:
         config=retrieval_settings(
             per_keyword_max_references=1,
             total_reference_limit=6,
+            reference_verification={**REFERENCE_VERIFICATION, "max_refills_per_concept": 2},
             untrusted_ledger=chosen.untrusted_ledger.model_dump(mode="json"),
         ),
     )
-    images = dict(outcome.images)
-    for item in outcome.reserve:
-        images[item.reference.blob_id] = item.data
-    return outcome, images, ledger_for(PHO), plan
+    return outcome, dict(outcome.images), ledger_for(PHO), plan
 
 
 def _verify(verifier: Any, *, refills: int = 1, trusted: bool = False) -> Any:

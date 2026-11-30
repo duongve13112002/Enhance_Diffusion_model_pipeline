@@ -52,6 +52,7 @@ from tests.unit.test_generation_pipeline_failures import (
     dated,
     finished,
     no_sleep,
+    retrieval_setup,
     submit,
 )
 from tests.unit.test_generation_resume_pipeline import crash, crash_with_hook, job_of, restart
@@ -177,9 +178,20 @@ async def test_a_stage_overrun_or_error_keeps_the_cosine_path_and_records_a_code
 
     assert job.state is State.COMPLETED, job.record
     assert job.record["concept_selection"]["stage_outcome"] == code
-    assert job.record["retrieval"]["references"] > 0  # the unchanged cosine path still ran
+    assert job.record["retrieval"]["references"] == 0
+    assert stages.calls["generate_args"][0][2] == ()
     assert stages.names().count("retrieve") == 1
     await service.aclose()
+
+    # Legacy mode still has the cosine path. A selector failure cannot put a catalogue job on it.
+    legacy, legacy_stages, _ = retrieval_setup()
+    legacy_service, _, _ = dated(tmp_path / "legacy", legacy, legacy_stages)
+    legacy_job = await finished(legacy_service, n=1)
+    assert legacy_job.state is State.COMPLETED, legacy_job.record
+    assert legacy_job.record["retrieval"]["references"] > 0
+    assert legacy_stages.names().count("retrieve") == 1
+    assert "select_concepts" not in legacy_stages.names()
+    await legacy_service.aclose()
 
 
 @pytest.mark.asyncio

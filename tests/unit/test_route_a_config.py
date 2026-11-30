@@ -669,6 +669,8 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
             assert "concept_selection" not in pipeline["retrieval"], path
 
     assert declared == [
+        "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+        "configs/evaluation/r3-gen-8gb.example.yaml",
         "configs/overlays/route-a-generation-context.example.yaml",
         "configs/overlays/route-a-generation.example.yaml",
         "configs/overlays/route-a-local-vlm.example.yaml",
@@ -676,7 +678,13 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
         # The Vast flow's route A on the local 27B VLM (T-F4, decisions 446, 455, 489).
         "configs/overlays/vast-route-a-local.yaml",
     ]
-    assert OVERLAY.relative_to(ROOT).as_posix() == declared[1]
+    assert OVERLAY.relative_to(ROOT).as_posix() == declared[3]
+    for relative in declared[:2]:
+        raw = yaml.safe_load((ROOT / relative).read_text(encoding="utf-8"))
+        settings = RuntimeSettings.model_validate(raw)
+        assert settings.generation_pipeline is not None
+        retrieval = settings.generation_pipeline.retrieval
+        assert retrieval.catalogue_required and retrieval.concept_selection is not None
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])
