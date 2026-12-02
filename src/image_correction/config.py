@@ -121,8 +121,10 @@ from .generation_registry import (
 )
 from .generation_registry import (
     LEGACY_GENERATION_MESSAGE,
+    DeadlineInfeasibleError,
     GeminiGeneratorSettings,
     GeneratorSettings,
+    check_deadline_feasible,
 )
 from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
 from .global_structure_metrics import GlobalStructureParameters
@@ -10953,6 +10955,46 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             )
         return self
 
+    def verification_candidates(self, n: int) -> int:
+        reseed = self.count_reseed
+        if reseed is not None and reseed.enabled:
+            n += reseed.max_rounds * reseed.candidates_per_round
+        return min(n, MAX_CANDIDATES_PER_JOB)
+
+    def max_verification_candidates(self) -> int:
+        largest = 0
+        for generator in self.generators.values():
+            if not generator.enabled:
+                continue
+            if isinstance(generator, GeminiGeneratorSettings):
+                # The hosted generator produces one candidate per call.
+                limit = generator.max_calls_per_job
+                n = MAX_CANDIDATES_PER_JOB if limit is None else limit
+            else:
+                client, batch = generator.client, generator.batch
+                assert client is not None and batch is not None
+                request = client.request
+                n = min(
+                    MAX_CANDIDATES_PER_JOB, request.max_seed - max(0, request.seed_minimum()) + 1
+                )
+                if batch.seconds_per_call is not None:
+                    # Use the submission check at its exact floating-point boundary.
+                    lower, upper = 0, n
+                    while lower < upper:
+                        candidate = (lower + upper + 1) // 2
+                        calls = -(-candidate // request.max_n)
+                        try:
+                            check_deadline_feasible(
+                                generator, candidate, calls, self.deadlines.generation_seconds
+                            )
+                        except DeadlineInfeasibleError:
+                            upper = candidate - 1
+                        else:
+                            lower = candidate
+                    n = lower
+            largest = max(largest, min(n, MAX_CANDIDATES_PER_JOB))
+        return self.verification_candidates(largest) if largest else 0
+
     @model_validator(mode="after")
     def validate_canvas_needs_correction(self) -> Self:
         images = self.request_images
@@ -12125,17 +12167,23 @@ class RuntimeSettings(FrozenConfigModel):
                 "reference_verify_primary"
             )
         named = claude.escalation.named_primary_roles
-        if (
-            named is not None
-            and named.grants(CLAUDE_REFERENCE_VERIFY_ROLE)
-            and block.max_calls_per_job is None
-        ):
+        if named is not None and named.grants(CLAUDE_REFERENCE_VERIFY_ROLE):
             # Decision 755 (scenario 24): the named route books against a per-job cap of the
             # profile; the arm's unlimited reference limit has no meaning there.
-            raise ValueError(
-                "reference_verification.provider_id claude in a named window needs a finite "
-                "reference_verification.max_calls_per_job"
-            )
+            if block.max_calls_per_job is None:
+                raise ValueError(
+                    "reference_verification.provider_id claude in a named window needs a finite "
+                    "reference_verification.max_calls_per_job"
+                )
+            limits = claude.ledger.named_escalation_role_limits
+            if limits is None or not admits(
+                block.max_calls_per_job * claude.attempts_per_call,
+                limits.reference_verify_primary,
+            ):
+                raise ValueError(
+                    "reference_verify_primary ceiling cannot hold "
+                    "reference_verification.max_calls_per_job"
+                )
         if self.policy.allow_cloud is not True:
             raise ValueError(
                 "reference_verification.provider_id claude requires policy.allow_cloud"
@@ -12466,6 +12514,8 @@ class RuntimeSettings(FrozenConfigModel):
                     "Claude merged_vlm escalation excludes the Claude planner roles and "
                     "the Gemini planner fallback"
                 )
+            if self.merged_vlm.candidate_check == "structured_then_vlm":
+                self._validate_merged_claude_capacity(claude, primary=False)
         if escalation.allows("merged_vlm_primary"):
             # Decision 412: the primary Haiku arm answers the merged call, which exists only with
             # the merged step on; it needs the cloud policy and has no Claude or Gemini planner
@@ -12483,31 +12533,7 @@ class RuntimeSettings(FrozenConfigModel):
                     "the Gemini planner fallback"
                 )
             if self.merged_vlm.candidate_check == "structured_then_vlm":
-                arm = escalation.primary_vlm_arm
-                plan_calls = 1 + (arm.repair_attempts or 0)
-                budget = escalation.budget
-                # Protocol-bound: edit checks extract and judge. Generation only extracts.
-                for mode, checks in (("edit", 2), ("generate", 1)):
-                    followup, count_attempts = self.merged_claude_check_followups(mode)
-                    needed = None if followup is None else plan_calls + checks + followup
-                    attempts = (
-                        None
-                        if needed is None or count_attempts is None
-                        else needed * claude.attempts_per_call
-                        + (count_attempts // claude.attempts_per_call) * claude.attempts_per_call
-                    )
-                    if not fits_within(needed, arm.max_window_calls) or any(
-                        not fits_within(attempts, cap)
-                        for cap in (
-                            budget.max_calls_per_job,
-                            budget.max_calls_per_day,
-                            budget.max_calls_per_key_per_day,
-                        )
-                    ):
-                        raise ValueError(
-                            "the primary Haiku VLM arm limits cannot hold planning, "
-                            "the rewrite check and configured follow-up calls"
-                        )
+                self._validate_merged_claude_capacity(claude, primary=True)
         gemini_paths = []
         if planner is not None:
             gemini_paths.append(planner.gemini_call_ledger_path)
@@ -12519,6 +12545,57 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError("Claude requires its own durable call ledger")
         return self
+
+    def _validate_merged_claude_capacity(self, claude: ClaudeSettings, *, primary: bool) -> None:
+        escalation = claude.escalation
+        arm = escalation.primary_vlm_arm
+        repair = (
+            arm.repair_attempts or 0 if primary else escalation.triggers.per_request.repair_attempts
+        )
+        named = claude.ledger.named_escalation_role_limits
+        budget = escalation.budget
+        # Wire sequence: edit extracts and judges; generation extracts only.
+        for mode, checks in (("edit", 2), ("generate", 1)):
+            partitions, count = self.merged_claude_followup_roles(mode)
+            followup = None if partitions is None else sum(partitions.values())
+            own_calls = 1 + repair + checks
+            calls = None if followup is None else own_calls + followup
+            attempts = (
+                None if calls is None or count is None else calls * claude.attempts_per_call + count
+            )
+            if (
+                (primary and not fits_within(calls, arm.max_window_calls))
+                or (
+                    not primary
+                    and named is not None
+                    and (
+                        own_calls * claude.attempts_per_call > named.merged_vlm
+                        or not fits_within(attempts, claude.ledger.max_successful_calls)
+                        or partitions is None
+                        or any(
+                            calls > 0
+                            and (
+                                (limit := named.ceiling(role)) is None
+                                or calls * claude.attempts_per_call > limit
+                            )
+                            for role, calls in partitions.items()
+                        )
+                    )
+                )
+                or any(
+                    not fits_within(attempts, cap)
+                    for cap in (
+                        budget.max_calls_per_job,
+                        budget.max_calls_per_day,
+                        budget.max_calls_per_key_per_day,
+                    )
+                )
+            ):
+                label = "the primary Haiku VLM arm" if primary else "Claude merged_vlm fallback"
+                raise ValueError(
+                    f"{label} limits cannot hold planning, the rewrite check "
+                    "and configured follow-up calls"
+                )
 
     def _validate_gemini_verifier(self, selection: VerificationSettings) -> None:
         """Decision 526: a ``gemini`` verifier books ``edit_verifier`` in the ``gemini_vlm`` window.
@@ -14167,19 +14244,25 @@ class RuntimeSettings(FrozenConfigModel):
         booked: Callable[[ClaudeCallRole], int] | None = None,
     ) -> tuple[int | None, int | None]:
         """Return arm calls and additional paid count attempts. Null means unbounded."""
+        roles, count = self.merged_claude_followup_roles(mode, candidates, booked)
+        return (None if roles is None else sum(roles.values())), count
+
+    def merged_claude_followup_roles(
+        self,
+        mode: str,
+        candidates: int | None = None,
+        booked: Callable[[ClaudeCallRole], int] | None = None,
+    ) -> tuple[dict[ClaudeCallRole, int] | None, int | None]:
+        """Logical follow-up calls by escalation role, plus separately weighted count attempts."""
         edit_verifier, generation_verifier = self.merged_claude_verifier_calls()
-        arm_calls = edit_verifier if mode == "edit" else generation_verifier
+        roles: dict[ClaudeCallRole, int] = {}
+        if mode == "edit" and edit_verifier:
+            roles["verification_primary"] = edit_verifier
         pipeline = self.generation_pipeline
         if mode == "generate" and pipeline is not None and pipeline.enabled:
             n = pipeline.n.default if candidates is None else candidates
             if generation_verifier:
-                arm_calls = n
-                reseed = pipeline.count_reseed
-                if reseed is not None and reseed.enabled:
-                    arm_calls = min(
-                        n + reseed.max_rounds * reseed.candidates_per_round,
-                        MAX_CANDIDATES_PER_JOB,
-                    )
+                roles["verification_primary"] = pipeline.verification_candidates(n)
             retrieval = pipeline.retrieval
             if retrieval.mode == "auto":
                 reference = retrieval.reference_verification
@@ -14194,13 +14277,13 @@ class RuntimeSettings(FrozenConfigModel):
                         else cap
                     )
                     spent = 0 if booked is None else booked(CLAUDE_REFERENCE_VERIFY_ROLE)
-                    arm_calls += max(0, demand - spent)
+                    roles[CLAUDE_REFERENCE_VERIFY_ROLE] = max(0, demand - spent)
                 selection = retrieval.concept_selection
                 if selection is not None and selection.provider_id == CLAUDE_PROVIDER_ID:
                     cap = selection.max_calls_per_job
                     demand = retrieval.max_keywords if cap is None else cap
                     spent = 0 if booked is None else booked(CLAUDE_CONCEPT_SELECT_ROLE)
-                    arm_calls += max(0, demand - spent)
+                    roles[CLAUDE_CONCEPT_SELECT_ROLE] = max(0, demand - spent)
             memory = pipeline.model_memory_pass
             if memory.mode == "on":
                 confirmers = sum(
@@ -14209,11 +14292,12 @@ class RuntimeSettings(FrozenConfigModel):
                 cells = n * retrieval.max_keywords
                 if memory.max_calls_per_job is not None:
                     cells = min(cells, memory.max_calls_per_job // len(memory.confirmers))
-                arm_calls += confirmers * cells
+                if confirmers:
+                    roles[CLAUDE_MODEL_MEMORY_ROLE] = confirmers * cells
 
         count = self.count_verification
         if count is None or count.use != "attest":
-            return arm_calls, 0
+            return roles, 0
         counters = count.counters()
         source = count.source_counter() if mode == "edit" else None
         count_attempts: int | None = 0
@@ -14229,8 +14313,10 @@ class RuntimeSettings(FrozenConfigModel):
             and ("sam" in counters or source == "sam")
         ):
             cap = sam.concept_max_calls_per_job
-            return (None if cap is None else arm_calls + cap), count_attempts
-        return arm_calls, count_attempts
+            if cap is None:
+                return None, count_attempts
+            roles[CLAUDE_SAM_CONCEPT_ROLE] = cap
+        return roles, count_attempts
 
     def _validate_generation_claude_verifier(self) -> None:
         """R3-GEN-VERIFIER-SELECT: a ``claude`` generation verifier is the primary arm's call.
@@ -14328,20 +14414,60 @@ class RuntimeSettings(FrozenConfigModel):
         pipeline = self.generation_pipeline
         claude = self.claude
         assert pipeline is not None and claude is not None
-        candidates = pipeline.n.default
-        reseed = pipeline.count_reseed
-        if reseed is not None and reseed.enabled:
-            candidates = min(
-                candidates + reseed.max_rounds * reseed.candidates_per_round,
-                MAX_CANDIDATES_PER_JOB,
-            )
+        candidates = self.named_generation_call_demand(max_candidates=True)[
+            "evaluation", "verification"
+        ]
         if not admits(
             candidates * claude.attempts_per_call, claude.ledger.role_limits.verification
         ):
             raise ValueError(
                 f"{GENERATION_CLAUDE_VERIFIER_CODE}: verification ceiling cannot hold "
-                "one default generation job and its configured reseeds"
+                "one legal generation job and its configured reseeds"
             )
+
+    def named_generation_call_demand(
+        self, *, candidates: int | None = None, max_candidates: bool = False
+    ) -> dict[tuple[str, str], int]:
+        """Logical calls from one generation job on the named Claude route."""
+        claude, pipeline, planner = self.claude, self.generation_pipeline, self.requirement_planner
+        if claude is None or pipeline is None or not pipeline.enabled or planner is None:
+            return {}
+        roles = claude.roles
+        language = planner.language_fields
+        readers = (
+            (language.reviewed_second_reader, language.reviewed_second_reader.max_calls_per_job),
+            (language.image_reader, language.image_reader.max_calls),
+            (language.model_text_reader, language.model_text_reader.max_calls),
+        )
+        demand: dict[tuple[str, str], int] = {}
+        primary = roles.planner_primary
+        if primary.enabled:
+            demand["evaluation", "planner"] = 1 + primary.repair_attempts
+        if roles.reader.enabled:
+            demand["evaluation", "reader"] = sum(
+                limit or 0
+                for reader, limit in readers
+                if reader.mode == "judge" and reader.provider_id == PROVIDER_CLAUDE
+            )
+        if self.named_generation_verification is not None:
+            demand["evaluation", "verification"] = (
+                pipeline.max_verification_candidates()
+                if max_candidates
+                else pipeline.verification_candidates(pipeline.resolve_count(candidates))
+            )
+        grant = claude.escalation.named_primary_roles
+        if grant is not None and grant.grants(CLAUDE_PRIMARY_REWRITE_ROLE):
+            assert self.vlm is not None and grant.rewrite_max_calls_per_job is not None
+            check = self.vlm.enhancement.same_intent
+            demand["escalation", CLAUDE_PRIMARY_REWRITE_ROLE] = grant.rewrite_max_calls_per_job + (
+                check.max_calls_per_job if check.enabled else 0
+            )
+        if pipeline.retrieval.mode == "auto":
+            reference = pipeline.retrieval.reference_verification
+            if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
+                assert reference.max_calls_per_job is not None
+                demand["escalation", CLAUDE_REFERENCE_VERIFY_ROLE] = reference.max_calls_per_job
+        return demand
 
     def _validate_generation_enhancement(self) -> None:
         pipeline = self.generation_pipeline
@@ -14407,9 +14533,9 @@ class RuntimeSettings(FrozenConfigModel):
             return
         # Each reference costs up to ``image_max_tokens`` of the slot's context, beside the
         # rewrite budget and the prompt itself.
-        needed = (
-            enhancement.max_reference_images * vision.image_max_tokens
-            + selection.enhancement.max_output_tokens
+        needed = enhancement.max_reference_images * vision.image_max_tokens + (
+            selection.enhancement.rewrite_max_output_tokens
+            or selection.enhancement.max_output_tokens
         )
         if needed >= vision.context_size // vision.server_parallel_slots:
             raise ValueError(

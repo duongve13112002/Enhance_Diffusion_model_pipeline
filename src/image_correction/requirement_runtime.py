@@ -1382,7 +1382,11 @@ def _merged_claude_route(
             manifest,
             check_followups=settings.merged_claude_check_followups,
         )
-    return ClaudeMergedEscalation(controller)
+    return ClaudeMergedEscalation(
+        controller,
+        check_followups=settings.merged_claude_check_followups,
+        role_followups=settings.merged_claude_followup_roles,
+    )
 
 
 def _merged_gemini_route(

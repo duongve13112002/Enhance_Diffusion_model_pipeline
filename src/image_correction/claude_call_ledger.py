@@ -59,7 +59,13 @@ from image_correction.job_manifest import reject_constant, reject_duplicate_keys
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
-from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqliteSetupError
+from image_correction.sqlite_driver import (
+    SqliteConnection,
+    SqliteDriver,
+    SqliteLedgerFileError,
+    SqliteSetupError,
+    sqlite_ledger_file_identity,
+)
 from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 # Decision 755 (C1): the protocol-bound meta key of a window's append-only closure record.
@@ -233,6 +239,129 @@ class ArmWindowStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class ClaudeCapacitySnapshot:
+    path: Path
+    used: int
+    ceiling: int | None
+    role_spend: dict[tuple[str, str], int]
+    day_spent: int
+    escalation_error_stop: bool
+    evaluation_error_stop: bool
+    usd: UsdStatus | None
+
+
+def _arm_windows(path: Path) -> ArmWindowStore:
+    return ArmWindowStore(
+        tables=WindowTables(
+            windows="claude_arm_windows",
+            calls="claude_arm_calls",
+            limits="claude_arm_window_limits",
+            reservations="claude_call_reservations",
+        ),
+        ledger_path=path,
+        refuse=ClaudeLedgerError,
+        exhausted=ClaudeArmWindowExhaustedError,
+        storage_bound=CLAUDE_ESCALATION_STORAGE_BOUND,
+    )
+
+
+def _ledger_file_identity(path: Path) -> tuple[int, int]:
+    try:
+        return sqlite_ledger_file_identity(path)
+    except SqliteLedgerFileError:
+        raise ClaudeLedgerError() from None
+
+
+def read_capacity_snapshot(
+    paths: ProjectPaths,
+    settings: ClaudeLedgerSettings,
+    *,
+    arm: ClaudeArmAdmission | None = None,
+    budget: ClaudeEscalationBudget | None = None,
+    unpriced_call_cost: Fraction = Fraction(0),
+    clock: Callable[[], float] = time.time,
+) -> ClaudeCapacitySnapshot:
+    """Read the same ledger facts a reservation uses, without initializing or migrating it."""
+    path = paths.resolve(normalized_ledger_path(settings.path), approved_directories={"runs"})
+    if settings.predecessor_window is not None:
+        _check_predecessor_closed(paths, settings)
+    if arm is not None and (
+        settings.reader_window is not None
+        or arm.ledger_path != normalized_ledger_path(settings.path)
+    ):
+        raise ClaudeLedgerError()
+    now = clock()
+    since = now - settings.escalation_window_seconds
+    spend = ",".join("?" for _ in _SPEND_STATES)
+
+    def read(connection: SqliteConnection | None, instance: str | None) -> ClaudeCapacitySnapshot:
+        roles: dict[tuple[str, str], int]
+        if connection is None:
+            used, roles, errors, daily, escalation_errors = 0, {}, 0, 0, 0
+        else:
+            used, roles, errors = _window_spent(connection, settings)
+            daily = ClaudeCallLedger._day_spent(connection, since, spend)
+            escalation_errors = ClaudeCallLedger._escalation_errors(connection, since)
+        ceiling = settings.max_successful_calls
+        if arm is not None:
+            used, ceiling = _arm_windows(path).preview(connection, arm, instance)
+        usd = None
+        if budget is not None:
+            spans, unpriced = (
+                ([], 0)
+                if connection is None
+                else ClaudeCallLedger._usd_spends(connection, budget.usd, unpriced_call_cost)
+            )
+            zone = usd_budget.resolve_time_zone(budget.usd.time_zone)
+            usd = usd_budget.evaluate_usd(budget.usd, zone, now, spans, Fraction(0), unpriced)
+        return ClaudeCapacitySnapshot(
+            path,
+            used,
+            ceiling,
+            roles,
+            daily,
+            budget is not None and escalation_errors >= budget.max_api_errors,
+            errors >= settings.max_api_errors,
+            usd,
+        )
+
+    try:
+        file_identity = _ledger_file_identity(path)
+    except FileNotFoundError:
+        pin = _named_pin_path(paths, settings)
+        if (
+            settings.role_ceiling_raise is not None
+            or settings.budget_binding_migration_from_sha256 is not None
+            or (settings.reader_window is not None and (pin.exists() or pin.is_symlink()))
+        ):
+            raise ClaudeLedgerError() from None
+        return read(None, None)
+    except OSError:
+        raise ClaudeLedgerError() from None
+    driver = SqliteDriver(settings.sqlite_policy())
+    try:
+        with closing(
+            driver.connect(
+                f"{path.as_uri()}?mode=ro",
+                uri=True,
+                timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+            )
+        ) as connection:
+            connection.execute("BEGIN")
+            if _ledger_file_identity(path) != file_identity:
+                raise ClaudeLedgerError()
+            meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
+            instance = _named_budget_instance(meta, settings)
+            _check_budget_binding(connection, meta, settings)
+            _check_named_pin(paths, settings, instance)
+            ClaudeCallLedger._check_rows(connection, settings)
+            _refuse_closed(connection)
+            return read(connection, instance)
+    except (OSError, driver.Error, TypeError, KeyError, ValueError):
+        raise ClaudeLedgerError() from None
+
+
+@dataclass(frozen=True, slots=True)
 class EscalationBatchCapacity:
     """The escalation budget against one planned batch (``escalation_batch_capacity``)."""
 
@@ -302,18 +431,7 @@ class ClaudeCallLedger:
         self._parent_identity = self._identity(self._path.parent)
         self._file_identity: tuple[int, int] | None = None
         self._instance_id: str | None = None
-        self._windows = ArmWindowStore(
-            tables=WindowTables(
-                windows="claude_arm_windows",
-                calls="claude_arm_calls",
-                limits="claude_arm_window_limits",
-                reservations="claude_call_reservations",
-            ),
-            ledger_path=self._path,
-            refuse=ClaudeLedgerError,
-            exhausted=ClaudeArmWindowExhaustedError,
-            storage_bound=CLAUDE_ESCALATION_STORAGE_BOUND,
-        )
+        self._windows = _arm_windows(self._path)
         if self._settings.role_ceiling_raise is not None and not self._path.is_file():
             # Decision 687: a raise extends an existing window; it never creates a ledger.
             raise ClaudeLedgerError()
@@ -390,7 +508,7 @@ class ClaudeCallLedger:
                 )
             _check_named_pin(paths, self._settings, self._instance_id, create=True)
         if self._file_identity is None:
-            self._file_identity = self._identity(self._path)
+            self._file_identity = _ledger_file_identity(self._path)
 
     def _claim_budget_binding_path(self) -> bool:
         """Exclusively create a missing target, or pin the file an opener must validate."""
@@ -410,7 +528,7 @@ class ClaudeCallLedger:
                     return True
                 except FileExistsError:
                     pass  # Another opener won exclusive creation. Verify its committed binding.
-            self._file_identity = self._identity(self._path)
+            self._file_identity = _ledger_file_identity(self._path)
         except OSError:
             raise ClaudeLedgerError() from None
         return False
@@ -593,17 +711,23 @@ class ClaudeCallLedger:
             raise ClaudeLedgerError()
 
     @contextmanager
-    def _transaction(self, *, no_wait: bool = False) -> Iterator[SqliteConnection]:
+    def _transaction(
+        self, *, no_wait: bool = False, read_only: bool = False
+    ) -> Iterator[SqliteConnection]:
         try:
             resolved = self._paths.resolve(self._path, approved_directories={"runs"})
             if resolved != self._path or self._identity(self._path.parent) != self._parent_identity:
                 raise ClaudeLedgerError()
-            if (
-                self._file_identity is not None
-                and self._identity(self._path) != self._file_identity
-            ):
+            try:
+                file_identity = _ledger_file_identity(self._path)
+            except FileNotFoundError:
+                file_identity = None
+            if self._file_identity is not None and file_identity != self._file_identity:
                 raise ClaudeLedgerError()
             uri = self._file_identity is not None
+            if read_only and not uri:
+                raise ClaudeLedgerError()
+            mode = "ro" if read_only else "rw"
             timeout = (
                 0
                 if no_wait
@@ -611,15 +735,16 @@ class ClaudeCallLedger:
             )
             with closing(
                 self._sqlite.connect(
-                    f"{self._path.as_uri()}?mode=rw" if uri else self._path,
+                    f"{self._path.as_uri()}?mode={mode}" if uri else self._path,
                     uri=uri,
                     timeout=timeout,
                     isolation_level=None,
                 )
             ) as connection:
-                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
                 try:
-                    if uri and self._identity(self._path) != self._file_identity:
+                    opened = _ledger_file_identity(self._path)
+                    if file_identity is not None and opened != file_identity:
                         raise ClaudeLedgerError()
                     if self._instance_id is not None:
                         row = connection.execute(
@@ -782,22 +907,12 @@ class ClaudeCallLedger:
             if arm is not None:
                 window_limit = self._admit_arm(connection, arm, now)
             spend = ",".join("?" for _ in _SPEND_STATES)
-            held = ",".join("?" for _ in _ERROR_HELD_STATES)
             # A call a crash left in flight and a resumed job then exempted is not charged to
             # the per-job cap; the rolling-day count below still holds it (decision 246 (b)).
             # Decision 321(2): every call cap counts admitted attempts, not rows.
-            job_spent = connection.execute(
-                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
-                f"AND r.job_id=? AND r.state IN ({spend}) "
-                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
-                (job_id, *_SPEND_STATES),
-            ).fetchone()[0]
+            job_spent = self._job_spent(connection, job_id, spend)
             day_spent = self._day_spent(connection, since, spend)
-            errors_held = connection.execute(
-                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
-                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
-                (since, *_ERROR_HELD_STATES),
-            ).fetchone()[0]
+            errors_held = self._escalation_errors(connection, since)
             role_spent = (
                 0 if role_cap is None else self._job_role_spent(connection, job_id, role, spend)
             )
@@ -1231,37 +1346,20 @@ class ClaudeCallLedger:
         calls: int,
         *,
         count_attempts: int,
+        named_followups: Mapping[ClaudeCallRole, int] | None = None,
     ) -> bool:
-        """Advisory check of the same job, day, arm and USD limits each send will use."""
-        if not _IDENTIFIER.fullmatch(job_id):
-            raise ClaudeLedgerError()
-        # The separate count role shares paid limits and USD but has no arm-window ticket.
-        capacity = self.escalation_batch_capacity(
-            budget, (call,), repetitions=calls + count_attempts // call.attempts
+        """Preview the rewrite check without charging the ledger."""
+        return self._rewrite_capacity(
+            budget,
+            job_id,
+            call,
+            calls * call.attempts,
+            role="merged_vlm",
+            count_attempts=count_attempts,
+            named_followups=named_followups,
+            arm=arm,
+            arm_calls=calls,
         )
-        if capacity.refusal is not None:
-            return False
-        spend = ",".join("?" for _ in _SPEND_STATES)
-        with self._transaction() as connection:
-            self._check_rows(connection, self._settings)
-            job_spent = connection.execute(
-                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
-                f"AND r.job_id=? AND r.state IN ({spend}) "
-                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
-                (job_id, *_SPEND_STATES),
-            ).fetchone()[0]
-            day_spent = self._day_spent(
-                connection, self._now() - self._settings.escalation_window_seconds, spend
-            )
-            if not admits(job_spent + capacity.calls, budget.max_calls_per_job) or not admits(
-                day_spent + capacity.calls, budget.max_calls_per_key_per_day
-            ):
-                return False
-            if arm is None:
-                return True
-            status = self._windows.status(connection, arm.authorizing_decision)
-            ceiling = arm.ceiling if status is None else status[1]
-            return admits(self._arm_used(connection, arm.authorizing_decision) + calls, ceiling)
 
     def require_named_rewrite_capacity(
         self,
@@ -1272,44 +1370,107 @@ class ClaudeCallLedger:
         role_cap: int,
     ) -> None:
         """Preview rewrite plus verdict in the named window. Each send still reserves."""
-        if not _IDENTIFIER.fullmatch(job_id) or self._settings.reader_window is None:
+        if self._settings.reader_window is None:
             raise ClaudeLedgerError()
-        role: ClaudeCallRole = CLAUDE_PRIMARY_REWRITE_ROLE
+        if not self._rewrite_capacity(
+            budget,
+            job_id,
+            call,
+            projected_attempts,
+            role=CLAUDE_PRIMARY_REWRITE_ROLE,
+            role_cap=role_cap,
+        ):
+            raise ClaudeBudgetExhaustedError()
+
+    def _rewrite_capacity(
+        self,
+        budget: ClaudeEscalationBudget,
+        job_id: str,
+        call: ClaudeUsdCall,
+        attempts: int,
+        *,
+        role: ClaudeCallRole,
+        role_cap: int | None = None,
+        count_attempts: int = 0,
+        named_followups: Mapping[ClaudeCallRole, int] | None = None,
+        arm: ClaudeArmAdmission | None = None,
+        arm_calls: int = 0,
+    ) -> bool:
+        if not _IDENTIFIER.fullmatch(job_id) or attempts < 1 or count_attempts < 0:
+            raise ClaudeLedgerError()
+        named = self._settings.reader_window is not None
+        if named and (arm is not None or count_attempts or not budget.has_finite_call_caps()):
+            return False
         now = self._now()
         since = now - self._settings.escalation_window_seconds
         zone, worst_case = self._usd_bound(budget.usd, call)
         spend = ",".join("?" for _ in _SPEND_STATES)
-        held = ",".join("?" for _ in _ERROR_HELD_STATES)
-        with self._transaction() as connection:
+        with self._transaction(read_only=True) as connection:
             self._check_rows(connection, self._settings)
             _refuse_closed(connection)
-            room = _window_capacity(connection, self._settings, "escalation", role)
-            job_spent = connection.execute(
+            followups = {
+                followup: max(
+                    0,
+                    calls * call.attempts
+                    - self._job_role_spent(connection, job_id, followup, spend),
+                )
+                for followup, calls in (named_followups or {}).items()
+            }
+            needed = attempts + count_attempts + sum(followups.values())
+            job_spent = self._job_spent(connection, job_id, spend)
+            day_spent = self._day_spent(connection, since, spend)
+            if (
+                not admits(job_spent + needed, budget.max_calls_per_job)
+                or not admits(day_spent + needed, budget.max_calls_per_day)
+                or not admits(day_spent + needed, budget.max_calls_per_key_per_day)
+                or self._escalation_errors(connection, since) >= budget.max_api_errors
+                or (
+                    role_cap is not None
+                    and self._job_role_spent(connection, job_id, role, spend) + attempts > role_cap
+                )
+            ):
+                return False
+            if named:
+                room = _window_capacity(connection, self._settings, "escalation", role)
+                if room is None or attempts > room:
+                    return False
+                used, _roles, _errors = _window_spent(connection, self._settings)
+                if not admits(used + needed, self._settings.max_successful_calls):
+                    return False
+                for followup, demand in followups.items():
+                    capacity = _window_capacity(connection, self._settings, "escalation", followup)
+                    if demand and (capacity is None or demand > capacity):
+                        return False
+            if arm is not None:
+                used, ceiling = self._windows.preview(connection, arm, self._instance_id)
+                if not admits(used + arm_calls, ceiling):
+                    return False
+            spends, unpriced = self._usd_spends(connection, budget.usd, worst_case)
+            cost = worst_case * needed / call.attempts
+            status = usd_budget.evaluate_usd(budget.usd, zone, now, spends, cost, unpriced)
+            return status.refusal is None and (not named or status.credit is not None)
+
+    @staticmethod
+    def _job_spent(connection: SqliteConnection, job_id: str, spend: str) -> int:
+        return int(
+            connection.execute(
                 f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
                 f"AND r.job_id=? AND r.state IN ({spend}) "
                 "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
                 (job_id, *_SPEND_STATES),
             ).fetchone()[0]
-            day_spent = self._day_spent(connection, since, spend)
-            errors_held = connection.execute(
+        )
+
+    @staticmethod
+    def _escalation_errors(connection: SqliteConnection, since: float) -> int:
+        held = ",".join("?" for _ in _ERROR_HELD_STATES)
+        return int(
+            connection.execute(
                 "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
                 f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
                 (since, *_ERROR_HELD_STATES),
             ).fetchone()[0]
-            if (
-                room is None
-                or projected_attempts > room
-                or not admits(job_spent + projected_attempts, budget.max_calls_per_job)
-                or not admits(day_spent + projected_attempts, budget.max_calls_per_day)
-                or not admits(day_spent + projected_attempts, budget.max_calls_per_key_per_day)
-                or errors_held >= budget.max_api_errors
-                or self._job_role_spent(connection, job_id, role, spend) + projected_attempts
-                > role_cap
-            ):
-                raise ClaudeBudgetExhaustedError()
-            cost = worst_case * projected_attempts / call.attempts
-            if self._admit_usd(connection, budget.usd, zone, now, cost).credit is None:
-                raise ClaudeBudgetExhaustedError()
+        )
 
     def named_sam_remaining(self) -> int:
         """Read the combined weighted window and SAM role room without reserving it."""
@@ -2013,8 +2174,7 @@ def _check_predecessor_closed(paths: ProjectPaths, settings: ClaudeLedgerSetting
         path = paths.resolve(
             normalized_ledger_path(predecessor.ledger_path), approved_directories={"runs"}
         )
-        if not path.is_file():
-            raise ClaudeLedgerError()
+        file_identity = _ledger_file_identity(path)
         driver = SqliteDriver(settings.sqlite_policy())
         with closing(
             driver.connect(
@@ -2023,6 +2183,8 @@ def _check_predecessor_closed(paths: ProjectPaths, settings: ClaudeLedgerSetting
                 timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
             )
         ) as connection:
+            if _ledger_file_identity(path) != file_identity:
+                raise ClaudeLedgerError()
             meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta").fetchall())
     except ClaudeLedgerError:
         raise
@@ -2071,8 +2233,7 @@ def close_claude_window(
         raise ClaudeLedgerError()
     try:
         path = paths.resolve(normalized_ledger_path(settings.path), approved_directories={"runs"})
-        if not path.is_file():
-            raise ClaudeLedgerError()
+        file_identity = _ledger_file_identity(path)
         driver = SqliteDriver(settings.sqlite_policy())
     except ClaudeLedgerError:
         raise
@@ -2090,6 +2251,8 @@ def close_claude_window(
         ) as connection:
             connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
             try:
+                if _ledger_file_identity(path) != file_identity:
+                    raise ClaudeLedgerError()
                 meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
                 if meta.get("budget_sha256") != expected or meta.get(
                     "ledger_path"
@@ -2226,6 +2389,7 @@ def require_store_transfer_window(
     except (OSError, ValueError, SqliteSetupError) as error:
         raise StoreTransferWindowError("store_transfer_window_unreadable") from error
     try:
+        file_identity = _ledger_file_identity(path)
         with closing(
             driver.connect(
                 f"{path.as_uri()}?mode=ro",
@@ -2234,6 +2398,8 @@ def require_store_transfer_window(
             )
         ) as connection:
             connection.execute("BEGIN")
+            if _ledger_file_identity(path) != file_identity:
+                raise ClaudeLedgerError()
             meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta").fetchall())
             instance = _named_budget_instance(meta, settings)
             _check_budget_binding(connection, meta, settings)
@@ -2272,8 +2438,7 @@ def raise_role_ceilings(
         raise ClaudeLedgerError()
     try:
         path = paths.resolve(normalized_ledger_path(settings.path), approved_directories={"runs"})
-        if not path.is_file():
-            raise ClaudeLedgerError()
+        file_identity = _ledger_file_identity(path)
         driver = SqliteDriver(settings.sqlite_policy())
     except (OSError, ValueError, SqliteSetupError):
         raise ClaudeLedgerError() from None
@@ -2288,6 +2453,8 @@ def raise_role_ceilings(
         ) as connection:
             connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
             try:
+                if _ledger_file_identity(path) != file_identity:
+                    raise ClaudeLedgerError()
                 result = _raise_in_transaction(connection, paths, settings, declared, apply, clock)
                 connection.commit()
             except BaseException:

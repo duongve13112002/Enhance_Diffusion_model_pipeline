@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from functools import partial
 
-from image_correction.claude_call_ledger import ClaudeLedgerError
+from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
@@ -49,6 +49,9 @@ _BUDGET_CODES = {
 ClaudeCheckFollowups = Callable[
     [str, int | None, Callable[[ClaudeCallRole], int]], tuple[int | None, int | None]
 ]
+ClaudeRoleFollowups = Callable[
+    [str, int | None], tuple[dict[ClaudeCallRole, int] | None, int | None]
+]
 
 
 class ClaudeMergedEscalation:
@@ -69,12 +72,14 @@ class ClaudeMergedEscalation:
         controller: ClaudeEscalationController,
         *,
         check_followups: ClaudeCheckFollowups | None = None,
+        role_followups: ClaudeRoleFollowups | None = None,
     ) -> None:
         if not controller.allows(self._ROLE):
             raise ClaudeSetupError("Claude merged VLM escalation is not enabled by the profile")
         self._controller = controller
         self.descriptor = claude_planner_descriptor(controller.model_id)
         self._check_followups = check_followups
+        self._role_followups = role_followups
 
     @property
     def per_request(self) -> bool:
@@ -91,13 +96,39 @@ class ClaudeMergedEscalation:
         await self._controller.record_local(job_id, self._ROLE, failed=failed)
 
     async def check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
-        return await run_non_abandonable_thread(self._check_capacity, context, calls)
+        try:
+            return await run_non_abandonable_thread(self._check_capacity, context, calls)
+        except ClaudeBudgetExhaustedError:
+            return False
+        except ClaudeSetupError:
+            raise MergedEscalationError(
+                CLAUDE_SETUP_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
+            ) from None
+        except ClaudeLedgerError:
+            raise MergedEscalationError(
+                CLAUDE_LEDGER_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
+            ) from None
 
     def _check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
         assert context.escalation_job_id is not None
         controller = self._controller
         settings = controller.client.settings
         budget = settings.escalation.budget
+        if settings.ledger.reader_window is not None and self._role_followups is not None:
+            roles, count = self._role_followups(context.mode, context.generation_candidates)
+            return (
+                roles is not None
+                and count is not None
+                and controller.ledger.rewrite_check_fits(
+                    budget,
+                    context.escalation_job_id,
+                    None,
+                    controller.client.max_priced_call(),
+                    calls,
+                    count_attempts=count,
+                    named_followups=roles,
+                )
+            )
         followup, count_attempts = (
             (0, 0)
             if self._check_followups is None

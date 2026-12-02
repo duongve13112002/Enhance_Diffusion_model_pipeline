@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from os.path import normcase
 from pathlib import Path, PureWindowsPath
 
 
@@ -131,6 +132,11 @@ def _without_extended_drive_prefix(path: str | Path) -> str:
     ):
         return text[4:]
     return text
+
+
+def resolved_path_key(path: Path) -> str:
+    """Key a resolved path by its native case and drive spelling."""
+    return normcase(_without_extended_drive_prefix(path))
 
 
 def _has_foreign_windows_drive(candidate: str | Path, root: Path) -> bool:

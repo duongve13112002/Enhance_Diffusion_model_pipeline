@@ -41,10 +41,14 @@ ROUNDS_NOT_APPLICABLE_RESIZED = "edit_rounds_not_applicable_resized"
 def effective_edit_rounds(
     support: SupportAssemblyRequest, resolved: ResolvedRuntimeSettings
 ) -> int:
+    return resolve_edit_rounds(
+        support.policy.max_edit_rounds, resolved.settings.execution.max_edit_rounds
+    )
+
+
+def resolve_edit_rounds(requested: int | None, deployment: int) -> int:
     """The request value when set, else the deployment maximum; larger values are refused."""
 
-    deployment = resolved.settings.execution.max_edit_rounds
-    requested = support.policy.max_edit_rounds
     if requested is None:
         return deployment
     if requested > deployment:

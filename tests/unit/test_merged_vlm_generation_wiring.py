@@ -439,10 +439,11 @@ def test_candidate_rejection_falls_back_to_plain_prompt_with_cap_enhancement_una
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_network")
 @pytest.mark.parametrize("add_detail", [False, True])
+@pytest.mark.parametrize("check_mode", ["structured_only", "structured_then_vlm"])
 async def test_merged_generation_checks_on_the_cloud_author_once_and_compares_spans(
-    project_tmp: Path, add_detail: bool
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, add_detail: bool, check_mode: str
 ) -> None:
-    """F3/F5, B7/B8, N1/N2. A Claude-authored rewrite never uses the enhancer lease."""
+    """A Claude-authored rewrite books the check units projected for its selected mode."""
     original = "a red cat"
     candidate = f"{original}, a silver collar" if add_detail else f"{original}."
 
@@ -458,12 +459,18 @@ async def test_merged_generation_checks_on_the_cloud_author_once_and_compares_sp
             return message(planner_reply(items, text=candidate))
 
     route, _, ledger, client = stack(project_tmp, ScriptedClaude())
+    previewed: list[int] = []
+    check_capacity = route.check_capacity
+
+    async def record_preview(context: Any, calls: int) -> bool:
+        previewed.append(calls)
+        return await check_capacity(context, calls)
+
+    monkeypatch.setattr(route, "check_capacity", record_preview)
     local = TransportDouble(default=MergedVlmDouble.outage())
     service = MergedVlmService(
         transport=local,
-        settings=MergedVlmSettings.model_validate(
-            {**SETTINGS, "candidate_check": "structured_then_vlm"}
-        ),
+        settings=MergedVlmSettings.model_validate({**SETTINGS, "candidate_check": check_mode}),
         planning=fast_planning(),
         escalation=route,
         order_check=None,
@@ -471,7 +478,7 @@ async def test_merged_generation_checks_on_the_cloud_author_once_and_compares_sp
     )
     harness = GenHarness(ledger_check="additive", role_mode="vlm")
     built, _ = merged_stages(
-        local, service=service, enhancer=harness.enhancer, candidate_check="structured_then_vlm"
+        local, service=service, enhancer=harness.enhancer, candidate_check=check_mode
     )
     ctx = context(original)
     ctx = dataclasses.replace(ctx, submission=dataclasses.replace(ctx.submission, allow_cloud=True))
@@ -480,11 +487,16 @@ async def test_merged_generation_checks_on_the_cloud_author_once_and_compares_sp
     with reading_job(original, allow_cloud=True):
         outcome = await built.prepare_prompt(ctx, plan, (), {})
 
-    assert len(client.calls) == len(rows(ledger)) == 2
+    checks = int(check_mode == "structured_then_vlm")
+    assert previewed == ([1] if checks else [])
+    assert len(client.calls) == len(rows(ledger)) == 1 + checks
+    assert not local.text_calls and not harness.calls and harness.entered == 0
+    if not checks:
+        assert outcome.lineage["verification_calls"] == 0
+        return
     assert [role for _, role, _ in rows(ledger)] == ["merged_vlm", "merged_vlm"]
     assert all(part["type"] == "text" for part in client.calls[1]["messages"][0]["content"])
     assert outcome.lineage["verification_calls"] == 1
-    assert not local.text_calls and not harness.calls and harness.entered == 0
     if add_detail:
         assert outcome.enhanced_prompt is None
         assert outcome.generator_prompt == original

@@ -336,7 +336,7 @@ class RunManager:
             edit_prompt = self._check_prompt(edit_prompt, "edit_prompt_invalid")
         elif edit_prompt is not None:
             raise RunRefusedError("edit_prompt_not_accepted", 422)
-        self._check_ready(profile)
+        self._check_ready(profile.model_copy(update={"flows": (flow,)}))
         source: tuple[bytes, str] | None = None
         if flow == "edit":
             source = self._check_upload(upload)
@@ -345,40 +345,62 @@ class RunManager:
         if self.active >= self._settings.max_concurrent_runs:
             raise RunRefusedError("too_many_runs", 429)
         run_id = f"ui-{datetime.now(UTC):%Y%m%dt%H%M%S}-{secrets.token_hex(3)}"
-        reserved = 0
-        if profile.paid is not None:
-            try:
-                self._gate.reserve(profile, token, run_id, str(flow))
-            except PaidGateRefusedError as refusal:
-                raise RunRefusedError(refusal.code, 403) from None
-            reserved = profile.paid.calls_per_run
-        record = RunRecord(
-            run_id=run_id,
-            flow=str(flow),
-            profile_id=profile.profile_id,
-            prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
-            prompt_characters=len(prompt),
-            edit_prompt_sha256=None
-            if edit_prompt is None
-            else hashlib.sha256(edit_prompt.encode("utf-8")).hexdigest(),
-            edit_prompt_characters=None if edit_prompt is None else len(edit_prompt),
-            created_at=datetime.now(UTC).isoformat(),
-            paid_calls_reserved=reserved,
+        record_path = self._root / "flows" / f"{run_id}.json"
+        if run_id in self._records or record_path.exists():
+            raise RunRefusedError("run_id_conflict", 409)
+        payment = (
+            contextlib.nullcontext(0)
+            if profile.paid is None
+            else self._gate.pending(profile, token, run_id, str(flow))
         )
+        source_ref: SourceRef | None = None
         try:
-            source_ref = self._store_upload(run_id, source) if source is not None else None
-            self._records[run_id] = record
-            self._save(record)
-            task = asyncio.create_task(
-                self._run(record, profile, prompt, source_ref, edit_prompt),
-                name=f"test-ui-{run_id}",
-            )
+            with payment as reserved:
+                record = RunRecord(
+                    run_id=run_id,
+                    flow=str(flow),
+                    profile_id=profile.profile_id,
+                    prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                    prompt_characters=len(prompt),
+                    edit_prompt_sha256=None
+                    if edit_prompt is None
+                    else hashlib.sha256(edit_prompt.encode("utf-8")).hexdigest(),
+                    edit_prompt_characters=None if edit_prompt is None else len(edit_prompt),
+                    created_at=datetime.now(UTC).isoformat(),
+                    paid_calls_reserved=reserved,
+                )
+                source_ref = self._store_upload(run_id, source) if source is not None else None
+                self._records[run_id] = record
+                self._save(record)
+                work = self._run(record, profile, prompt, source_ref, edit_prompt)
+                try:
+                    task = asyncio.create_task(work, name=f"test-ui-{run_id}")
+                except BaseException:
+                    work.close()
+                    raise
+                self._tasks[run_id] = task
+                task.add_done_callback(lambda done: self._finish_task(record, done))
+        except PaidGateRefusedError as refusal:
+            raise RunRefusedError(refusal.code, 403) from None
         except BaseException:
             self._records.pop(run_id, None)
-            self._gate.release(profile.profile_id, run_id)
+            with contextlib.suppress(OSError):
+                record_path.unlink(missing_ok=True)
+            if source_ref is not None:
+                with contextlib.suppress(OSError):
+                    target = self._project_root / source_ref.path
+                    target.unlink(missing_ok=True)
+                    target.parent.rmdir()
             raise
-        self._tasks[run_id] = task
         return with_outcome(record.document())
+
+    def _finish_task(self, record: RunRecord, task: asyncio.Task[None]) -> None:
+        self._gate.release(record.profile_id, record.run_id)
+        # Cancellation before the first coroutine step never enters its cleanup block.
+        if task.cancelled() and record.state == "running":
+            record.state = "cancelled"
+            with contextlib.suppress(OSError):
+                self._save(record)
 
     def _check_ready(self, profile: ProfileSettings) -> None:
         """Refuse an entry whose runtime profiles do not load, and a paid surface nobody declared.
@@ -399,8 +421,14 @@ class RunManager:
         directory = contained_child(self._root / "uploads", run_id)
         directory.mkdir()
         target = directory / f"source.{_EXTENSIONS[media_type]}"
-        with target.open("xb") as handle:
-            handle.write(data)
+        try:
+            with target.open("xb") as handle:
+                handle.write(data)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                target.unlink(missing_ok=True)
+                directory.rmdir()
+            raise
         return SourceRef(
             target.relative_to(self._project_root).as_posix(),
             hashlib.sha256(data).hexdigest(),

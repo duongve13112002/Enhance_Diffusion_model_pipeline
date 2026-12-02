@@ -533,98 +533,241 @@ class DriverBackend:
 
 
 def make_window_reader(ui: Any, paths: Any) -> Any:
-    """Read a profile's provider window from the ledger on THIS host; anything else is refused.
-
-    The ledger lives on the service host. A profile whose services are not both on loopback has
-    a ledger this process cannot read, so the reader raises (fail closed)."""
-
-    from image_correction.claude_call_ledger import ClaudeCallLedger
-    from image_correction.config import ConfigurationError, load_runtime_settings
+    """Quote only the selected flow's local, durably authorized provider windows."""
+    from image_correction.config import load_runtime_settings
+    from image_correction.contracts import CorrectionPolicy
     from image_correction.correction_http_client import load_correction_http_client_settings
     from image_correction.generation_http_client import (
         load_generation_http_client_settings,
         loopback_endpoint,
     )
-    from image_correction.test_ui.paid_gate import WindowReading, WindowUnreadableError
+    from image_correction.test_ui.paid_gate import Capacity, WindowReading, WindowUnreadableError
 
     def read(profile: Any) -> Any:
         paid = profile.paid
         if paid is None or paid.provider != "claude" or paid.window_decision is None:
             raise WindowUnreadableError
-        try:
-            edit = load_correction_http_client_settings(paths, profile.edit_client_config)
-            generation = load_generation_http_client_settings(
-                paths, profile.generation_client_config
-            )
-            if not (loopback_endpoint(edit.url) and loopback_endpoint(generation.base_url)):
-                raise WindowUnreadableError
-            named = _named_window_reading(profile, paths, paid.window_decision)
-            if named is not None:
-                return named
-            resolved = load_runtime_settings(
-                paths.resolve(
-                    profile.edit_runtime_profile,
-                    approved_directories={"configs"},
-                    require_exists=True,
-                ),
-                paths.root,
-            )
-            claude = resolved.settings.claude
-            if claude is None or not claude.enabled:
-                raise WindowUnreadableError
-            status = ClaudeCallLedger(resolved.project_paths, claude.ledger).arm_window_status(
-                paid.window_decision
-            )
-        except WindowUnreadableError:
-            raise
-        except (ConfigurationError, OSError, ValueError, RuntimeError, LookupError):
-            raise WindowUnreadableError from None
-        if status is None:
-            return None
-        # A decision-keyed primary-arm window covers every flow (its rules predate decision 755).
-        return WindowReading(
-            int(status.used), None if status.ceiling is None else int(status.ceiling), _ALL_FLOWS
+        flow = profile.flows[0]
+        modes = (
+            ("generate", "edit")
+            if flow == "generate_edit"
+            else ("generate" if flow == "generation" else "edit",)
         )
+        legs = []
+        try:
+            for mode in modes:
+                if mode == "generate":
+                    client = load_generation_http_client_settings(
+                        paths, profile.generation_client_config
+                    )
+                    url, name = client.base_url, profile.generation_runtime_profile
+                else:
+                    client = load_correction_http_client_settings(paths, profile.edit_client_config)
+                    url, name = client.url, profile.edit_runtime_profile
+                if not loopback_endpoint(url):
+                    raise WindowUnreadableError
+                resolved = load_runtime_settings(
+                    paths.resolve(name, approved_directories={"configs"}, require_exists=True),
+                    paths.root,
+                )
+                leg = _claude_window_leg(
+                    resolved,
+                    mode,
+                    paid.window_decision,
+                    catalog_calls=paid.calls_per_run if len(modes) == 1 else 0,
+                    candidates=profile.images if mode == "generate" else None,
+                    edit_rounds=(
+                        CorrectionPolicy.model_validate(profile.edit_policy).max_edit_rounds
+                        if mode == "edit"
+                        else None
+                    ),
+                )
+                if leg is None:
+                    return WindowReading(0, 0, frozenset()) if len(modes) == 2 and legs else None
+                legs.append(leg)
+            first = legs[0]
+            if any(leg.unit != first.unit for leg in legs):
+                raise WindowUnreadableError
+            capacities: dict[tuple[str, ...], Capacity] = {}
+            for leg in legs:
+                for capacity in leg.capacities:
+                    earlier = capacities.get(capacity.key)
+                    if earlier is not None:
+                        capacity = Capacity(
+                            capacity.key,
+                            min(earlier.remaining, capacity.remaining),
+                            earlier.demand + capacity.demand,
+                        )
+                    capacities[capacity.key] = capacity
+            return WindowReading(
+                sum(leg.used for leg in {item.binding: item for item in legs}.values()),
+                None if any(leg.ceiling is None for leg in legs) else first.ceiling,
+                frozenset({flow}),
+                tuple(part for leg in legs for part in leg.binding),
+                tuple(capacities.values()),
+                sum(leg.calls for leg in legs),
+                first.unit,
+            )
+        except (OSError, ValueError, RuntimeError, LookupError, TypeError, AttributeError):
+            raise WindowUnreadableError from None
 
     del ui
     return read
 
 
-# Protocol-bound: the flow names of the test UI (decision 542) and the one flow a decision-755
-# named primary window covers (its manifest admits mode "generate" only, C10).
-_ALL_FLOWS = frozenset({"generation", "edit", "generate_edit"})
-_NAMED_PRIMARY_FLOWS = frozenset({"generation"})
+def _claude_window_leg(
+    resolved: Any,
+    mode: str,
+    decision: str,
+    *,
+    catalog_calls: int,
+    candidates: int | None,
+    edit_rounds: int | None,
+) -> Any:
+    from fractions import Fraction
 
-
-def _named_window_reading(profile: Any, paths: Any, decision: str) -> Any:
-    """The decision-755 named window of the GENERATION runtime profile, or ``None`` when that
-    profile grants no named primary role under ``decision`` (the arm path then reads its window).
-
-    The window is the profile's own ledger file (``reader_window``); a closed window, or a new
-    window whose predecessor is not closed, raises (the caller refuses the run, C1)."""
-
-    from image_correction.claude_call_ledger import ClaudeCallLedger
-    from image_correction.config import load_runtime_settings
-    from image_correction.test_ui.paid_gate import WindowReading
-
-    if "generation" not in profile.flows and "generate_edit" not in profile.flows:
-        return None
-    resolved = load_runtime_settings(
-        paths.resolve(
-            profile.generation_runtime_profile,
-            approved_directories={"configs"},
-            require_exists=True,
-        ),
-        paths.root,
+    from image_correction.claude_arm_manifest import (
+        load_arm_job_manifest,
+        load_named_primary_manifest,
     )
-    claude = resolved.settings.claude
+    from image_correction.claude_call_ledger import (
+        ClaudeArmAdmission,
+        claude_window_budget_hash,
+        read_capacity_snapshot,
+    )
+    from image_correction.claude_capabilities import load_capabilities
+    from image_correction.claude_settings import ArmLimits, claude_ceiling_raise_sha256
+    from image_correction.claude_usd_budget import ClaudeUsdCall, price_for, worst_case_cost
+    from image_correction.edit_rounds import resolve_edit_rounds
+    from image_correction.paths import resolved_path_key
+    from image_correction.test_ui.paid_gate import Capacity, WindowReading, WindowUnreadableError
+
+    settings = resolved.settings
+    claude = settings.claude
     if claude is None or not claude.enabled:
         return None
-    grant = claude.escalation.named_primary_roles
-    if grant is None or grant.authorizing_decision != decision:
-        return None
-    used, ceiling = ClaudeCallLedger(resolved.project_paths, claude.ledger).named_window_status()
-    return WindowReading(int(used), int(ceiling), _NAMED_PRIMARY_FLOWS)
+    escalation = claude.escalation
+    budget = escalation.budget
+    arm, roles, count_attempts = None, {}, 0
+    grant = escalation.named_primary_roles
+    edit = settings.named_edit_verification
+    weight = claude.attempts_per_call
+    if mode == "generate" and grant is not None and grant.authorizing_decision == decision:
+        load_named_primary_manifest(resolved.project_paths, claude)
+        roles = settings.named_generation_call_demand(candidates=candidates)
+    elif mode == "edit" and edit is not None and edit.authorizing_decision == decision:
+        for slot in edit.slots:
+            for key, calls in (
+                (("evaluation", "planner"), slot.planner),
+                (("evaluation", "reader"), sum(slot.readers.values())),
+                (("evaluation", "verification"), slot.verification),
+            ):
+                roles[key] = max(roles.get(key, 0), calls)
+    else:
+        block = escalation.primary_vlm_arm
+        if not block.declared or block.authorizing_decision != decision:
+            return None
+        limits = ArmLimits.of(claude)
+        load_arm_job_manifest(resolved.project_paths, block, limits)
+        arm = ClaudeArmAdmission(
+            decision,
+            block.arm_id,
+            block.max_window_calls,
+            limits.sha256(),
+            block.job_manifest_sha256,
+            limits.ledger_path,
+            limits.granted_roles,
+        )
+        checks = 0
+        merged = settings.merged_vlm
+        if merged is not None and merged.candidate_check == "structured_then_vlm":
+            checks = 2 if mode == "edit" else 1
+        followups, count_attempts = settings.merged_claude_check_followups(mode, candidates)
+        if followups is None or count_attempts is None:
+            raise WindowUnreadableError
+        if mode == "edit":
+            rounds = resolve_edit_rounds(edit_rounds, settings.execution.max_edit_rounds)
+            edit_verifier, _ = settings.merged_claude_verifier_calls()
+            followups += edit_verifier * (rounds - 1)
+        roles["escalation", "merged_vlm_primary"] = max(
+            catalog_calls, 1 + (block.repair_attempts or 0) + checks + followups
+        )
+
+    weighted = {key: calls * weight for key, calls in roles.items() if calls}
+    attempts = sum(weighted.values()) + count_attempts
+    escalation_attempts = count_attempts + sum(
+        calls for (purpose, _), calls in weighted.items() if purpose == "escalation"
+    )
+    if not attempts:
+        raise WindowUnreadableError
+    capabilities = load_capabilities(resolved.project_paths, claude)
+    call = ClaudeUsdCall(
+        claude.model_id,
+        capabilities.max_input_tokens - claude.max_output_tokens,
+        claude.max_output_tokens,
+        claude.inference_geo == "us",
+        weight,
+    )
+    call_cost = worst_case_cost(price_for(budget.usd, call.model_id), call)
+    usd_demand = call_cost * attempts / weight
+    reading = read_capacity_snapshot(
+        resolved.project_paths, claude.ledger, arm=arm, budget=budget, unpriced_call_cost=call_cost
+    )
+    ledger_key = ("claude", resolved_path_key(reading.path))
+    if arm is None:
+        scope = (*ledger_key, "named", claude.ledger.reader_window)
+        entitlement = (
+            claude_window_budget_hash(claude.ledger),
+            claude_ceiling_raise_sha256(claude.ledger) or "",
+        )
+        calls, unit = attempts, "attempts"
+    else:
+        scope = (*ledger_key, "arm", decision)
+        entitlement = (arm.arm_id, arm.limits_sha256, arm.manifest_sha256)
+        calls, unit = sum(roles.values()) + count_attempts, "calls"
+    rooms = []
+
+    def add(key: tuple[str, ...], limit: int | Fraction | None, used: Any, demand: Any) -> None:
+        if limit is not None and demand:
+            rooms.append(Capacity(key, max(0, limit - used), demand))
+
+    add(scope, reading.ceiling, reading.used, calls if arm is None else sum(roles.values()))
+    if arm is None:
+        for (purpose, role), demand in weighted.items():
+            if purpose == "evaluation":
+                limit = getattr(claude.ledger.role_limits, role)
+            else:
+                limits = claude.ledger.named_escalation_role_limits
+                limit = None if limits is None else limits.ceiling(role)
+            if limit is None:
+                raise WindowUnreadableError
+            add((*scope, purpose, role), limit, reading.role_spend.get((purpose, role), 0), demand)
+        if reading.evaluation_error_stop and any(key[0] == "evaluation" for key in weighted):
+            add((*scope, "evaluation-error-stop"), 0, 0, 1)
+    if escalation_attempts:
+        caps = (budget.max_calls_per_day, budget.max_calls_per_key_per_day)
+        day_limit = min((cap for cap in caps if cap is not None), default=None)
+        add((*ledger_key, "rolling-day"), day_limit, reading.day_spent, escalation_attempts)
+        # This check is per leg. New UI jobs have independent per-job counters.
+        if reading.escalation_error_stop or (
+            budget.max_calls_per_job is not None and escalation_attempts > budget.max_calls_per_job
+        ):
+            add((*ledger_key, "escalation-stop", mode), 0, 0, 1)
+    usd = reading.usd
+    assert usd is not None
+    if usd.refusal is not None or (arm is None and usd.credit is None):
+        add((*ledger_key, "usd-refused"), 0, 0, 1)
+    add((*ledger_key, "monthly-usd", usd.month), usd.credit, usd.month_spend, usd_demand)
+    add((*ledger_key, "daily-usd", usd.month), usd.allowance, usd.today_spend, usd_demand)
+    return WindowReading(
+        reading.used,
+        reading.ceiling,
+        frozenset(),
+        (*scope, decision, *entitlement, plan_sha256(budget.model_dump(mode="json"))),
+        tuple(rooms),
+        calls,
+        unit,
+    )
 
 
 def _build(args: argparse.Namespace) -> tuple[Any, Any, Any, Any, Any, Any]:

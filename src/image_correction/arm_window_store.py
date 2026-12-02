@@ -301,6 +301,29 @@ class ArmWindowStore:
             self.used(connection, authorizing_decision),
         )
 
+    def preview(
+        self, connection: SqliteConnection | None, arm: WindowAdmission, instance_id: str | None
+    ) -> tuple[int, int | None]:
+        """Read the granted window without opening it or recording a limit change."""
+        decision = arm.authorizing_decision
+        admitted = 0 if connection is None else self.admitted(connection, decision)
+        self.check_witness(arm, admitted, instance_id)
+        row = None if connection is None else self.status(connection, decision)
+        if row is None:
+            if (
+                connection is not None
+                and connection.execute(
+                    f"SELECT 1 FROM {self._tables.windows} WHERE arm_id=?", (arm.arm_id,)
+                ).fetchone()
+            ):
+                raise self._refuse()
+            self.refuse_foreign_witness(decision)
+            return 0, arm.ceiling
+        arm_id, ceiling, used = row
+        if arm_id != arm.arm_id or ceiling != arm.ceiling:
+            raise self._refuse()
+        return used, ceiling
+
     def history(
         self, connection: SqliteConnection, authorizing_decision: str
     ) -> list[dict[str, object]]:

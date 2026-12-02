@@ -54,7 +54,11 @@ from image_correction.gemini_vlm_usd import (
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
-from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
+from image_correction.sqlite_driver import (
+    SqliteConnection,
+    SqliteDriver,
+    sqlite_ledger_file_identity,
+)
 from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 GeminiVlmCallState = Literal[
@@ -292,7 +296,10 @@ class GeminiVlmCallLedger:
                 day_limit TEXT NOT NULL, key_day_limit TEXT NOT NULL, stage_limit TEXT NOT NULL,
                 role_limit TEXT NOT NULL, usd_credit TEXT NOT NULL, limits_sha256 TEXT NOT NULL,
                 manifest_sha256 TEXT NOT NULL)""")
-        self._file_identity = self._identity(self._path)
+        try:
+            self._file_identity = sqlite_ledger_file_identity(self._path)
+        except OSError:
+            raise GeminiVlmLedgerError() from None
 
     def _pinned_path(self) -> str:
         return self._settings.arm_limits().ledger_path
@@ -329,14 +336,17 @@ class GeminiVlmCallLedger:
             resolved = self._paths.resolve(self._path, approved_directories=self._approved)
             if resolved != self._path or self._identity(self._path.parent) != self._parent_identity:
                 raise GeminiVlmLedgerError()
-            if (
-                self._file_identity is not None
-                and self._identity(self._path) != self._file_identity
-            ):
+            try:
+                file_identity = sqlite_ledger_file_identity(self._path)
+            except FileNotFoundError:
+                file_identity = None
+            if self._file_identity is not None and file_identity != self._file_identity:
                 raise GeminiVlmLedgerError()
+            existing = file_identity is not None
             with closing(
                 self._sqlite.connect(
-                    self._path,
+                    f"{self._path.as_uri()}?mode=rw" if existing else self._path,
+                    uri=existing,
                     timeout=bounded_wait(
                         milliseconds_to_seconds(self._settings.ledger.busy_timeout_ms)
                     ),
@@ -345,6 +355,9 @@ class GeminiVlmCallLedger:
             ) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
+                    opened = sqlite_ledger_file_identity(self._path)
+                    if file_identity is not None and opened != file_identity:
+                        raise GeminiVlmLedgerError()
                     if self._instance_id is not None:
                         row = connection.execute(
                             "SELECT value FROM gemini_vlm_meta WHERE key='instance_id'"
@@ -676,17 +689,16 @@ class GeminiVlmCallLedger:
             worst_case = sum((worst_case_cost(price, item) for item in calls), Fraction(0))
             job_spent = 0
             if job is not None:
-                job_stages = dict(
-                    connection.execute(
-                        "SELECT stage, COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                        "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) "
-                        f"AND state IN ({spend}) GROUP BY stage",
-                        (*job, *_SPEND_STATES),
-                    ).fetchall()
-                )
-                job_spent = sum(job_stages.values())
+                job_stages = connection.execute(
+                    "SELECT stage, COUNT(*), SUM(attempts) FROM gemini_vlm_reservations "
+                    "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) "
+                    f"AND state IN ({spend}) GROUP BY stage",
+                    (*job, *_SPEND_STATES),
+                ).fetchall()
+                job_calls = {name: count for name, count, _ in job_stages}
+                job_spent = sum(attempts for _, _, attempts in job_stages)
                 for followup, (request, count) in (followups or {}).items():
-                    outstanding = max(0, count - job_stages.get(followup, 0))
+                    outstanding = max(0, count - job_calls.get(followup, 0))
                     pending_calls += outstanding
                     required_weights[followup] = (
                         required_weights.get(followup, 0) + outstanding * request.attempts

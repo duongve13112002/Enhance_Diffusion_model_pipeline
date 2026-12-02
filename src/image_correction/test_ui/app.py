@@ -49,7 +49,7 @@ _JSON_KEYS: Final = {
     "run": frozenset(
         {"flow", "profile_id", "prompt", "edit_prompt", "image_base64", "confirm_token"}
     ),
-    "gate": frozenset({"profile_id"}),
+    "gate": frozenset({"profile_id", "flow"}),
     "label": frozenset({"run_id", "case_id", "verdict", "criteria", "note"}),
 }
 
@@ -196,8 +196,19 @@ def create_app(
     async def paid_gate(request: Request) -> Response:
         body = await _json_body(request, "gate")
         profile = manager.profile(body.get("profile_id"))
-        issued, calls, lifetime = gate.issue(profile)
-        return _json({"confirm_token": issued, "calls": calls, "valid_seconds": lifetime})
+        flow = body.get("flow", profile.flows[0])
+        if not isinstance(flow, str):
+            raise RunRefusedError("request_invalid", 400)
+        quote = gate.quote(profile, flow)
+        return _json(
+            {
+                "confirm_token": quote.token,
+                "calls": quote.calls,
+                "remaining_calls": quote.remaining_calls,
+                "valid_seconds": quote.valid_seconds,
+                "unit": quote.unit,
+            }
+        )
 
     async def start_run(request: Request) -> Response:
         body = await _json_body(request, "run")

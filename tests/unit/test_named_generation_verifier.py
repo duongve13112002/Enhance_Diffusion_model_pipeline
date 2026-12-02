@@ -86,10 +86,34 @@ def base_profile() -> dict[str, Any]:
     return r6e_document()
 
 
-def raw_profile(*, limit: int = 2, retries: int = 0) -> dict[str, Any]:
+def raw_profile(
+    *, limit: int = 2, retries: int = 0, request_capacity: int | None = 1
+) -> dict[str, Any]:
     raw = copy.deepcopy(base_profile())
     pipeline = raw["generation_pipeline"]
     pipeline["n"]["default"] = 1
+    if request_capacity is not None:
+        # Tiny synthetic seed range keeps these booking fixtures feasible at their own quotas.
+        # It is independent of the verification partition being tested.
+        for generator in pipeline["generators"].values():
+            if (
+                generator["kind"] != "openai_images"
+                or generator["client"] is None
+                or generator["client"]["request"]["mode"] == "disabled"
+            ):
+                continue
+            request = generator["client"]["request"]
+            minimum = request.get("min_seed", 0)
+            bounds = {"seed": minimum, "max_seed": minimum + request_capacity - 1, "n": 1}
+            request.update(bounds)
+            editor = raw["editor"]
+            for listener in (editor.get("local"), *editor.get("local_services", {}).values()):
+                if (
+                    listener is not None
+                    and listener["base_url"] == generator["client"]["base_url"]
+                    and listener.get("images_generations") is not None
+                ):
+                    listener["images_generations"].update(bounds)
     pipeline[SELECTOR] = {
         **raw["verification"],
         "provider_id": "claude",
@@ -162,7 +186,7 @@ def test_generation_selector_keeps_edit_verifier_identity() -> None:
 
 
 def test_feasibility_uses_candidate_count() -> None:
-    raw = raw_profile(limit=1)
+    raw = raw_profile(limit=1, request_capacity=2)
     raw["generation_pipeline"]["n"]["default"] = 2
     with pytest.raises(ValidationError, match="ceiling cannot hold"):
         RuntimeSettings.model_validate(raw)

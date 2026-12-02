@@ -83,12 +83,15 @@ async function load() {
   refreshForm(); await refreshRuns();
 }
 $("profile").addEventListener("change", refreshForm);
-$("flow").addEventListener("change", refreshFlowRows);
+$("flow").addEventListener("change", () => { confirmToken = null; refreshFlowRows(); });
 $("confirm").addEventListener("click", async () => {
   try {
-    const r = await api("/api/paid-gate", "POST", {profile_id: $("profile").value});
+    const profile = $("profile").value, flow = $("flow").value;
+    const r = await api("/api/paid-gate", "POST", {profile_id: profile, flow});
+    if (profile !== $("profile").value || flow !== $("flow").value) return;
     confirmToken = r.confirm_token;
-    $("startMsg").textContent = "Confirmed for " + r.calls + " calls, valid " + r.valid_seconds + " s.";
+    $("startMsg").textContent = "Confirmed for " + r.calls + " " + r.unit + ". " +
+      r.remaining_calls + " remaining, valid " + r.valid_seconds + " s.";
   } catch (e) { $("startMsg").textContent = e.message; }
 });
 function readBase64(file) {

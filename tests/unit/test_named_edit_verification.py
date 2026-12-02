@@ -36,6 +36,7 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.named_edit_manifest import (
     ArtifactPin,
     NamedEditJob,
@@ -460,13 +461,13 @@ def test_generation_headroom_is_checked_before_edit_registration(
     readers[0] = readers[0].model_copy(
         update={"readers": {"reviewed_second_reader": reader_ceiling + 1}}
     )
-    over_readers = register(
-        resolved.project_paths.root,
-        block.model_copy(update={"slots": tuple(readers)}),
-        list(manifest.jobs),
-        path="configs/edit-reader-over.json",
-    )
-    with pytest.raises(ValueError, match="reader ceiling"):
+    with pytest.raises(ValueError, match="reader supports one slot"):
+        over_readers = register(
+            resolved.project_paths.root,
+            block.model_copy(update={"slots": tuple(readers)}),
+            list(manifest.jobs),
+            path="configs/edit-reader-over.json",
+        )
         validate_edit_capacity(
             resolved.project_paths,
             current.model_copy(update={"named_edit_verification": over_readers}),
@@ -971,7 +972,8 @@ def test_edit_only_ui_receives_no_named_generation_grant(
 ) -> None:
     from image_correction import correction_http_client, generation_http_client
     from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
-    from tests.unit.test_ui_named_window_755 import entry, fake_paths, serve_module
+    from tests.unit.test_test_ui_serve import profile
+    from tests.unit.test_ui_named_window_755 import fake_paths, serve_module
 
     resolved, _, _ = owned_edit
     claude = resolved.settings.claude
@@ -983,12 +985,7 @@ def test_edit_only_ui_receives_no_named_generation_grant(
             update={"claude": claude.model_copy(update={"escalation": escalation})}
         ),
     )
-    profile = entry("798", ("edit",))
-    profile.profile_id = "named-edit"
-    profile.paid.calls_per_run = 1
-    profile.edit_client_config = "configs/edit-client.yaml"
-    profile.generation_client_config = "configs/generation-client.yaml"
-    profile.edit_runtime_profile = "configs/named-edit.yaml"
+    entry = profile(2, paid={"provider": "claude", "window_decision": "798", "calls_per_run": 1})
     loads = []
 
     def load_double(config: str, _root: Path) -> ResolvedRuntimeSettings:
@@ -1009,11 +1006,10 @@ def test_edit_only_ui_receives_no_named_generation_grant(
     )
     module = serve_module()
     paths_ = fake_paths(resolved.project_paths.root)
-    assert module._named_window_reading(profile, paths_, "798") is None
     gate = PaidGate(module.make_window_reader(None, paths_), lifetime_seconds=30)
     with pytest.raises(PaidGateRefusedError, match="paid_window_not_granted"):
-        gate.issue(profile)
-    assert loads == [profile.edit_runtime_profile]
+        gate.issue(entry)
+    assert loads == [entry.edit_runtime_profile]
     assert gate.reserved_runs == 0
 
 
@@ -1032,6 +1028,92 @@ def test_round_checks_have_one_slot_per_paid_phase() -> None:
     ] == list(range(5))
     with pytest.raises(ClaudeSetupError):
         named_edit_visual_slot("pass-1")
+
+
+def test_aud040_setup_refuses_multiple_grants_for_one_named_reader_phase(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, source, _ = owned_edit
+    current = resolved.settings
+    block = current.named_edit_verification
+    assert block is not None
+    assert current.requirement_planner is not None
+    reader = current.requirement_planner.language_fields.model_text_reader
+    assert reader.mode == "judge" and reader.provider_id == "claude"
+    reader = type(reader).model_validate(reader.model_dump() | {"max_calls": 2})
+    manifest, _ = load_edit_manifest(resolved.project_paths, block)
+    flux, codex = block.slots
+    wider = flux.model_copy(update={"readers": {"model_text_reader": reader.max_calls}})
+    with pytest.raises(ValueError, match=r"(?i)reader.*(one|single|slot|phase)"):
+        adjusted = register(
+            resolved.project_paths.root,
+            block.model_copy(update={"slots": (wider, codex)}),
+            list(manifest.jobs),
+            path="configs/edit-repeated-reader.json",
+        )
+        settings = current.model_copy(update={"named_edit_verification": adjusted})
+        validate_edit_capacity(resolved.project_paths, settings)
+        varied = replace(resolved, settings=settings)
+        with bind_edit_source(admit(varied, source)):
+            ids = [
+                admit_edit_call(
+                    varied,
+                    request(role="reader"),
+                    phase="reader",
+                    deadline=time.monotonic() + 30,
+                    reader="model_text_reader",
+                )[0]
+                for _ in range(2)
+            ]
+        pytest.fail(f"the loader admitted two reader slots but both calls bind {ids!r}")
+
+
+@pytest.mark.parametrize(("role", "ceiling"), [("planner", 5), ("reader", 2)])
+def test_aud040_shared_capacity_includes_registered_generation_planner_and_reader(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes], role: str, ceiling: int
+) -> None:
+    resolved, _, _ = owned_edit
+    current = resolved.settings
+    block = current.named_edit_verification
+    assert block is not None and current.claude is not None
+    project = resolved.project_paths.root
+    manifest, _ = load_edit_manifest(resolved.project_paths, block)
+    raw = raw_profile(limit=2 * MAX_CANDIDATES_PER_JOB + 3)
+    raw_ledger = raw["claude"]["ledger"]
+    raw_ledger["role_limits"][role] = ceiling
+    generation = RuntimeSettings.model_validate(raw)
+    assert generation.claude is not None and generation.requirement_planner is not None
+    primary = generation.claude.roles.planner_primary
+    second = generation.requirement_planner.language_fields.reviewed_second_reader
+    assert primary.enabled and primary.repair_attempts == 1
+    assert second.mode == "judge" and second.provider_id == "claude"
+    grant = generation.claude.escalation.named_primary_roles
+    assert grant is not None
+    gen_manifest = write(
+        project,
+        MANIFEST,
+        named_primary_manifest_document(
+            grant.authorizing_decision,
+            [("generate", sha256(text)) for text in (b"generation-one", b"generation-two")],
+            generation.claude,
+        ),
+    )
+    raw["claude"]["escalation"]["named_primary_roles"]["job_manifest_sha256"] = gen_manifest.sha256
+    generation_pin = write(project, "configs/shared-generation.json", json.dumps(raw).encode())
+    updated_block = block.model_copy(
+        update={"generation_profile": generation_pin, "window": window_identity(generation)}
+    )
+    updated_block = register(
+        project, updated_block, list(manifest.jobs), path="configs/shared.json"
+    )
+    settings = current.model_copy(
+        update={
+            "named_edit_verification": updated_block,
+            "claude": current.claude.model_copy(update={"ledger": generation.claude.ledger}),
+        }
+    )
+    with pytest.raises(ValueError, match=f"registered slots exceed the {role} ceiling"):
+        validate_edit_capacity(resolved.project_paths, settings)
 
 
 @pytest.mark.asyncio

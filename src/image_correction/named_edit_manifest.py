@@ -61,6 +61,8 @@ class NamedEditSlots(EditDocument):
     def validate_roles(self) -> NamedEditSlots:
         if self.arm == "codex" and (self.planner or self.readers or self.verification != 1):
             raise ValueError("Codex intake grants one verification per registered case")
+        if any(count != 1 for count in self.readers.values()):
+            raise ValueError("a named edit reader supports one slot per registered case")
         return self
 
 
@@ -295,27 +297,32 @@ def validate_edit_capacity(paths: ProjectPaths, settings: RuntimeSettings) -> No
         is not None
     ):
         raise ValueError("named edit generation share refers to a different window")
-    pipeline = generation.generation_pipeline
-    assert pipeline is not None
     registered_generation = load_named_primary_manifest(paths, generation.claude)
-    # The pre-registered generation run uses the profile's default candidate count.
-    generation_slots = pipeline.resolve_count()
-    reseed = pipeline.count_reseed
-    if reseed is not None and reseed.enabled:
-        generation_slots += reseed.max_rounds * reseed.candidates_per_round
+    generation_weight = len(registered_generation.jobs) * generation.claude.attempts_per_call
     costs = {
-        "verification": len(registered_generation.jobs)
-        * generation_slots
-        * generation.claude.attempts_per_call,
-        "planner": 0,
-        "reader": 0,
+        role: generation_weight * calls
+        for role, calls in generation.named_generation_call_demand(max_candidates=True).items()
     }
     for grant in block.slots:
         count = sum(job.arm == grant.arm for job in manifest.jobs) * claude.attempts_per_call
-        costs["verification"] += count * grant.verification
-        costs["planner"] += count * grant.planner
-        costs["reader"] += count * sum(grant.readers.values())
-    for role, cost in costs.items():
-        ceiling = getattr(claude.ledger.role_limits, role)
+        for role, calls in (
+            ("verification", grant.verification),
+            ("planner", grant.planner),
+            ("reader", sum(grant.readers.values())),
+        ):
+            key = ("evaluation", role)
+            costs[key] = costs.get(key, 0) + count * calls
+    for (purpose, role), cost in costs.items():
+        limits = claude.ledger.named_escalation_role_limits
+        ceiling = (
+            getattr(claude.ledger.role_limits, role)
+            if purpose == "evaluation"
+            else None
+            if limits is None
+            else limits.ceiling(role)
+        )
         if ceiling is None or cost > ceiling:
             raise ValueError(f"named edit registered slots exceed the {role} ceiling")
+    total = claude.ledger.max_successful_calls
+    if total is None or sum(costs.values()) > total:
+        raise ValueError("named edit registered slots exceed the window total")

@@ -15,8 +15,10 @@ import hashlib
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Final
 
 from image_correction.test_ui.settings import PaidSettings, ProfileSettings
@@ -35,6 +37,13 @@ class WindowUnreadableError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class Capacity:
+    key: tuple[str, ...]
+    remaining: int | Fraction
+    demand: int | Fraction
+
+
+@dataclass(frozen=True, slots=True)
 class WindowReading:
     """One provider window as the ledger reports it; ``ceiling`` None is an unbounded window.
 
@@ -44,6 +53,19 @@ class WindowReading:
     used: int
     ceiling: int | None
     flows: frozenset[str]
+    binding: tuple[str, ...] = ()
+    capacities: tuple[Capacity, ...] = ()
+    calls: int | None = None
+    unit: str = "calls"
+
+
+@dataclass(frozen=True, slots=True)
+class PaidQuote:
+    token: str
+    calls: int
+    remaining_calls: int
+    valid_seconds: float
+    unit: str
 
 
 WindowReader = Callable[[ProfileSettings], "WindowReading | None"]
@@ -56,8 +78,16 @@ _TOKEN_BYTES: Final = 32
 @dataclass(frozen=True, slots=True)
 class _Issued:
     profile_id: str
-    calls: int
+    flow: str
+    binding: tuple[str, ...]
+    demand: tuple[tuple[tuple[str, ...], int | Fraction], ...]
     expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class _Hold:
+    token: str
+    demand: tuple[tuple[tuple[str, ...], int | Fraction], ...]
 
 
 class PaidGate:
@@ -75,44 +105,75 @@ class PaidGate:
         self._monotonic = monotonic
         self._lock = threading.Lock()
         self._tokens: dict[str, _Issued] = {}
-        self._reserved: dict[str, int] = {}
+        self._reserved: dict[tuple[str, str], _Hold] = {}
 
-    def _remaining(
-        self, profile: ProfileSettings, paid: PaidSettings, flow: str | None = None
-    ) -> int:
-        # ``flow`` None (token issue only): the window must cover at least one offered flow; the
-        # reservation names the run's flow and is the authoritative check.
-        profile_id = profile.profile_id
+    def _reading(self, profile: ProfileSettings, paid: PaidSettings, flow: str) -> WindowReading:
         if paid.window_decision is None:
             raise PaidGateRefusedError("paid_window_not_granted")
+        if flow not in profile.flows:
+            raise PaidGateRefusedError("paid_flow_not_granted")
         try:
-            reading = self._reader(profile)
+            reading = self._reader(profile.model_copy(update={"flows": (flow,)}))
         except WindowUnreadableError:
             raise PaidGateRefusedError("paid_ledger_unreadable") from None
         if reading is None:
             raise PaidGateRefusedError("paid_window_not_granted")
         if not isinstance(reading.flows, frozenset):
             raise PaidGateRefusedError("paid_ledger_unreadable")
-        covered = set(profile.flows) & reading.flows if flow is None else {flow} & reading.flows
-        if not covered:
+        if flow not in reading.flows:
             raise PaidGateRefusedError("paid_flow_not_granted")
         if reading.ceiling is None:
             raise PaidGateRefusedError("paid_window_unbounded")
         if reading.used < 0 or reading.ceiling < 0:
             raise PaidGateRefusedError("paid_ledger_unreadable")
-        held = sum(
-            calls for key, calls in self._reserved.items() if key.split("/", 1)[0] == profile_id
+        return reading
+
+    def _plan(
+        self, profile: ProfileSettings, paid: PaidSettings, reading: WindowReading
+    ) -> tuple[tuple[str, ...], tuple[Capacity, ...], int]:
+        assert reading.ceiling is not None and paid.window_decision is not None
+        calls = paid.calls_per_run if reading.calls is None else reading.calls
+        if calls <= 0 or calls > paid.calls_per_run:
+            raise PaidGateRefusedError("paid_allowance_too_low")
+        binding = reading.binding or (
+            paid.provider,
+            paid.window_decision,
+            profile.generation_runtime_profile,
+            profile.edit_runtime_profile,
         )
-        return reading.ceiling - reading.used - held
+        capacities = reading.capacities or (
+            Capacity(binding, reading.ceiling - reading.used, calls),
+        )
+        if any(item.demand <= 0 for item in capacities) or len(
+            {item.key for item in capacities}
+        ) != len(capacities):
+            raise PaidGateRefusedError("paid_ledger_unreadable")
+        return binding, capacities, calls
+
+    def _remaining(self, capacities: tuple[Capacity, ...], calls: int) -> int:
+        held: dict[tuple[str, ...], int | Fraction] = {}
+        for item in self._reserved.values():
+            for key, demand in item.demand:
+                held[key] = held.get(key, 0) + demand
+        # Display capacity in the quoted plan's units. This includes a partial run's allowance.
+        return min(
+            ((item.remaining - held.get(item.key, 0)) * calls) // item.demand for item in capacities
+        )
 
     def issue(self, profile: ProfileSettings) -> tuple[str, int, float]:
-        """A confirmation token for one run of ``profile``: ``(token, calls, lifetime)``."""
+        """Issue consent for the catalog's first flow for clients using the original endpoint."""
+        quote = self.quote(profile, profile.flows[0])
+        return quote.token, quote.calls, quote.valid_seconds
 
+    def quote(self, profile: ProfileSettings, flow: str) -> PaidQuote:
         paid = profile.paid
         if paid is None:
             raise PaidGateRefusedError("profile_not_paid")
         with self._lock:
-            if self._remaining(profile, paid) < paid.calls_per_run:
+            reading = self._reading(profile, paid, flow)
+            binding, capacities, calls = self._plan(profile, paid, reading)
+            room = self._remaining(capacities, calls)
+            if room < calls:
                 raise PaidGateRefusedError("paid_allowance_too_low")
             token = secrets.token_urlsafe(_TOKEN_BYTES)
             now = self._monotonic()
@@ -120,33 +181,60 @@ class PaidGate:
                 key: item for key, item in self._tokens.items() if item.expires_at > now
             }
             self._tokens[_key(token)] = _Issued(
-                profile.profile_id, paid.calls_per_run, now + self._lifetime
+                profile.profile_id, flow, binding, self._demand(capacities), now + self._lifetime
             )
-            return token, paid.calls_per_run, self._lifetime
+            return PaidQuote(token, calls, room, self._lifetime, reading.unit)
+
+    @staticmethod
+    def _demand(
+        capacities: tuple[Capacity, ...],
+    ) -> tuple[tuple[tuple[str, ...], int | Fraction], ...]:
+        return tuple(sorted((item.key, item.demand) for item in capacities))
 
     def reserve(self, profile: ProfileSettings, token: object, run_id: str, flow: str) -> None:
-        """Spend the token for ``run_id`` of ``flow`` and hold its calls until :meth:`release`."""
+        with self.pending(profile, token, run_id, flow):
+            pass
 
+    @contextmanager
+    def pending(
+        self, profile: ProfileSettings, token: object, run_id: str, flow: str
+    ) -> Iterator[int]:
+        """Hold capacity during UI setup. Spend consent when setup commits successfully."""
         paid = profile.paid
         if paid is None:
             raise PaidGateRefusedError("profile_not_paid")
+        token_key = _key(token) if isinstance(token, str) else ""
+        run_key = (profile.profile_id, run_id)
         with self._lock:
-            issued = self._tokens.pop(_key(token), None) if isinstance(token, str) else None
-            if issued is None:
-                raise PaidGateRefusedError("paid_token_invalid")
+            issued = self._tokens.get(token_key)
             if (
-                issued.expires_at <= self._monotonic()
+                issued is None
+                or issued.expires_at <= self._monotonic()
                 or issued.profile_id != profile.profile_id
-                or issued.calls != paid.calls_per_run
+                or run_key in self._reserved
+                or any(hold.token == token_key for hold in self._reserved.values())
             ):
                 raise PaidGateRefusedError("paid_token_invalid")
-            if self._remaining(profile, paid, flow) < paid.calls_per_run:
+            reading = self._reading(profile, paid, flow)
+            binding, capacities, calls = self._plan(profile, paid, reading)
+            demand = self._demand(capacities)
+            if issued.flow != flow or issued.binding != binding or issued.demand != demand:
+                raise PaidGateRefusedError("paid_token_invalid")
+            if self._remaining(capacities, calls) < calls:
                 raise PaidGateRefusedError("paid_allowance_too_low")
-            self._reserved[f"{profile.profile_id}/{run_id}"] = paid.calls_per_run
+            self._reserved[run_key] = _Hold(token_key, demand)
+        try:
+            yield calls
+        except BaseException:
+            self.release(*run_key)
+            raise
+        else:
+            with self._lock:
+                self._tokens.pop(token_key, None)
 
     def release(self, profile_id: str, run_id: str) -> None:
         with self._lock:
-            self._reserved.pop(f"{profile_id}/{run_id}", None)
+            self._reserved.pop((profile_id, run_id), None)
 
     @property
     def reserved_runs(self) -> int:

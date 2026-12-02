@@ -8,6 +8,7 @@ ledger under ``tmp_path``. Nothing is sent and no provider is contacted.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -15,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from image_correction import correction_http_client, generation_http_client
+from image_correction.claude_arm_manifest import named_primary_manifest_document
 from image_correction.claude_call_ledger import (
     ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
@@ -23,6 +26,7 @@ from image_correction.claude_call_ledger import (
 )
 from image_correction.claude_escalation import ClaudePrimaryRewriteClient
 from image_correction.prompt_enhancement import PromptEnhancer
+from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
 from image_correction.test_ui.paid_surfaces import (
     PaidSurfaceUnreadableError,
     cloud_permitted,
@@ -31,6 +35,7 @@ from image_correction.test_ui.paid_surfaces import (
 from tests.unit.test_claude_primary_rewrite_755 import ORIGINAL_SHA, FakeEnhancer
 from tests.unit.test_named_primary_window_755 import book, open_r6e, paths
 from tests.unit.test_named_reference_verify_755 import load, r6e_document
+from tests.unit.test_test_ui_serve import profile
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVE = ROOT / "scripts" / "r3_e2e" / "test_ui_serve.py"
@@ -45,10 +50,10 @@ def serve_module() -> ModuleType:
 
 
 def entry(decision: str, flows: tuple[str, ...] = ("generation",)) -> Any:
-    return SimpleNamespace(
+    return profile(
+        1,
         flows=flows,
-        generation_runtime_profile="configs/evaluation/r6e.local.yaml",
-        paid=SimpleNamespace(provider="claude", window_decision=decision),
+        paid={"provider": "claude", "window_decision": decision, "calls_per_run": 60},
     )
 
 
@@ -58,10 +63,43 @@ def fake_paths(root: Path) -> Any:
 
 
 def install_loader(monkeypatch: pytest.MonkeyPatch, root: Path, settings: Any) -> None:
+    claude = settings.claude
+    grant = claude.escalation.named_primary_roles
+    data = named_primary_manifest_document(
+        grant.authorizing_decision, [("generate", "a" * 64)], claude
+    )
+    pin = root / grant.job_manifest_path
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_bytes(data)
+    escalation = claude.escalation.model_copy(
+        update={
+            "named_primary_roles": grant.model_copy(
+                update={"job_manifest_sha256": hashlib.sha256(data).hexdigest()},
+            )
+        }
+    )
+    settings = settings.model_copy(
+        update={
+            "claude": claude.model_copy(
+                update={"escalation": escalation},
+            )
+        }
+    )
+
     def fake_load(_config: Any, _root: Any) -> Any:  # labelled double of load_runtime_settings
         return SimpleNamespace(settings=settings, project_paths=paths(root))
 
     monkeypatch.setattr("image_correction.config.load_runtime_settings", fake_load)
+    monkeypatch.setattr(
+        generation_http_client,
+        "load_generation_http_client_settings",
+        lambda *_: SimpleNamespace(base_url="http://127.0.0.1:8001"),
+    )
+    monkeypatch.setattr(
+        correction_http_client,
+        "load_correction_http_client_settings",
+        lambda *_: SimpleNamespace(url="http://127.0.0.1:8000"),
+    )
 
 
 @pytest.fixture
@@ -80,24 +118,27 @@ def test_ui_paid_gate_refuses_the_new_window_while_its_predecessor_is_open(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     install_loader(monkeypatch, tmp_path, load(r6e_document()))
-    with pytest.raises(ClaudeLedgerError):
-        serve_module()._named_window_reading(entry("755"), fake_paths(tmp_path), "755")
+    read = serve_module().make_window_reader(None, fake_paths(tmp_path))
+    gate = PaidGate(read, lifetime_seconds=30)
+    with pytest.raises(PaidGateRefusedError, match="paid_ledger_unreadable"):
+        gate.quote(entry("755"), "generation")
+    assert gate.reserved_runs == 0
 
 
 def test_ui_paid_gate_reads_new_window(r6e_loader: Any, tmp_path: Path) -> None:
-    module = serve_module()
-    reading = module._named_window_reading(entry("755"), fake_paths(tmp_path), "755")
+    read = serve_module().make_window_reader(None, fake_paths(tmp_path))
+    reading = read(entry("755"))
     assert (reading.used, reading.ceiling, reading.flows) == (0, 285, frozenset({"generation"}))
     config, ledger = open_r6e(tmp_path)
     book(config, ledger, "planner-1", "planner")
     assert ledger.named_window_status() == (1, 285)
-    again = module._named_window_reading(entry("755"), fake_paths(tmp_path), "755")
+    again = read(entry("755"))
     assert (again.used, again.ceiling) == (1, 285)
     # Another decision is not this window: the arm path reads its own (decision-keyed) window.
-    assert module._named_window_reading(entry("412"), fake_paths(tmp_path), "412") is None
+    assert read(entry("412")) is None
     # An entry without a generation leg never reads the generation profile's named window.
     edit_only = entry("755", ("edit",))
-    assert module._named_window_reading(edit_only, fake_paths(tmp_path), "755") is None
+    assert read(edit_only) is None
 
 
 def test_ui_paid_gate_refuses_a_closed_window(r6e_loader: Any, tmp_path: Path) -> None:
@@ -106,8 +147,11 @@ def test_ui_paid_gate_refuses_a_closed_window(r6e_loader: Any, tmp_path: Path) -
     close_claude_window(paths(tmp_path), config.ledger, authorizing_decision="755", apply=True)
     with pytest.raises(ClaudeBudgetExhaustedError):
         ClaudeCallLedger(paths(tmp_path), config.ledger).named_window_status()
-    with pytest.raises(RuntimeError):  # the reader maps it to paid_ledger_unreadable
-        serve_module()._named_window_reading(entry("755"), fake_paths(tmp_path), "755")
+    read = serve_module().make_window_reader(None, fake_paths(tmp_path))
+    gate = PaidGate(read, lifetime_seconds=30)
+    with pytest.raises(PaidGateRefusedError, match="paid_ledger_unreadable"):
+        gate.quote(entry("755"), "generation")
+    assert gate.reserved_runs == 0
 
 
 def test_named_window_status_refuses_a_window_without_a_named_total(tmp_path: Path) -> None:

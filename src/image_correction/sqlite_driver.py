@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import re
+import stat
 import sys
 import sysconfig
 import warnings
@@ -26,6 +27,19 @@ SQLITE_PRIMARY_CODE_MASK = 0xFF
 
 class SqliteSetupError(RuntimeError):
     """The explicitly selected SQLite runtime is unavailable or unqualified."""
+
+
+class SqliteLedgerFileError(OSError):
+    """The database could be opened under more than one journal and WAL pathname."""
+
+
+def sqlite_ledger_file_identity(path: Path) -> tuple[int, int]:
+    metadata = path.stat()
+    # SQLite derives journal and WAL names from the path. A hard link gives one
+    # database inode another name that can bypass its recovery history.
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise SqliteLedgerFileError("SQLite ledger must be a single-link regular file")
+    return metadata.st_dev, metadata.st_ino
 
 
 def sqlite_version_tuple(value: str) -> tuple[int, int, int]:
