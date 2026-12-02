@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -21,6 +21,7 @@ from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
     CorrectionOutcome,
     GenerationPipelineService,
+    GenerationStages,
     GenerationSubmission,
     _Decision,
 )
@@ -343,6 +344,41 @@ async def test_a_cancel_before_the_stage_starts_skips_the_correction_without_run
     assert corrector.calls == [] and final.record["correction"]["status"] == "cancelled"
     assert final.state is GenerationJobState.COMPLETED
     await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_durable_cancel_before_correction_admission_keeps_the_generation(
+    tmp_path: Path,
+) -> None:
+    store = build_store(tmp_path)
+
+    class Cancelled(GenerationPipelineService):
+        async def _check_stage_admission(self, run: Any) -> None:
+            if run.timeline and run.timeline[-1]["stage"] == "correction":
+                store.request_cancel(run.job_id)
+                assert not run.cancel.is_set()
+            await super()._check_stage_admission(run)
+
+    settings = settings_for("auto", "always")
+    corrector = StubCorrector()
+    service = Cancelled(
+        settings=settings,
+        store=store,
+        stages=cast(GenerationStages, ScriptedStages(settings)),
+        config_sha256="c" * 64,
+        corrector=corrector,
+    )
+    try:
+        job, _ = await service.submit(
+            actor_id=ACTOR, idempotency_key="k", submission=GenerationSubmission(prompt=PROMPT_TAGS)
+        )
+        await asyncio.wait_for(service.wait_idle(), timeout=10)
+        final = await service.get(ACTOR, job.job_id)
+        assert corrector.calls == [] and final.record["correction"]["status"] == "cancelled"
+        assert final.state is GenerationJobState.COMPLETED
+        assert final.record["timeline"][-1]["started_at"] is None
+    finally:
+        await service.aclose()
 
 
 # --- the restart abandons the child correction job ---------------------------------------------

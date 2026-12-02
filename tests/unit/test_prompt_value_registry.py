@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from image_correction import best_effort_edit, editor_contracts, images_edit_endpoint
+from image_correction import editor_contracts, images_edit_endpoint
 from image_correction import requirement_planner as planner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +14,6 @@ REGISTRY = (ROOT / "prompts" / "README.md").read_text(encoding="utf-8")
 
 REGISTERED = {
     editor_contracts.EDIT_TEMPLATE_VALUES_REVISION: "editor_contracts.py",
-    best_effort_edit.BEST_EFFORT_VALUES_REVISION: "best_effort_edit.py",
     images_edit_endpoint.PLACEHOLDER_VALUES_REVISION: "images_edit_endpoint.py",
     planner.PLANNER_ILLUSTRATIONS_REVISION: "requirement_planner.py",
 }

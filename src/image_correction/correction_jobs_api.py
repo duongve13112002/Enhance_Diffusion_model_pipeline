@@ -924,8 +924,7 @@ class DurableCorrectionDispatcher:
             and job.candidate_review_mode == "automatic"
             and job.reason_code == BEST_EFFORT_QUEUED
         ):
-            # R3-ALWAYS-IMAGE E5: planning left no trusted plan, so the plan-less edit was
-            # queued instead of a refusal; no authorization exists or is minted for it.
+            # Older versions could queue a fallback without a reviewed authorization.
             await self._runtime.run_candidates(job.job_id, expected_etag=job.etag)
 
     def _start_candidates_locked(self, job: DurableCorrectionJob) -> None:

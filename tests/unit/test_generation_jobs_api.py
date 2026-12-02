@@ -10,7 +10,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +38,12 @@ from image_correction.generation_pipeline import (
 )
 from tests.config_factories import make_correction_api_limits
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, tags_ledger
-from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
+from tests.unit.generation_pipeline_doubles import (
+    ScriptedStages,
+    build_store,
+    make_service,
+    pipeline_settings,
+)
 from tests.unit.test_generation_pipeline_failures import first_candidate_misses, manual_settings
 
 ACTOR = "dev-actor"
@@ -298,6 +306,359 @@ async def test_a_full_queue_answers_429(tmp_path: Path) -> None:
         gate.set()
         await service.wait_idle()
     await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persistence", ["complete", "error", "cancelled"])
+async def test_cancel_during_request_persistence_fences_unpublished_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persistence: str
+) -> None:
+    store = build_store(tmp_path, interruption_policy="resume")
+    service, stages, _ = make_service(tmp_path, store=store)
+    storing, release = asyncio.Event(), asyncio.Event()
+    persist = service._store_request
+    start_runner = service._start_runner
+    published = []
+
+    async def pause(*args: Any) -> None:
+        storing.set()
+        await release.wait()
+        if persistence == "error":
+            raise OSError("labelled request persistence failure")
+        if persistence == "cancelled":
+            raise asyncio.CancelledError
+        await persist(*args)
+
+    def record_publication(*args: Any) -> None:
+        published.append(args[0].job_id)
+        start_runner(*args)
+
+    monkeypatch.setattr(service, "_store_request", pause)
+    monkeypatch.setattr(service, "_start_runner", record_publication)
+    try:
+        async with client_for(build_app(service)) as client:
+            body = {"prompt": PROMPT_TAGS}
+            original = asyncio.create_task(post(client, body))
+            try:
+                await asyncio.wait_for(storing.wait(), 5)
+                replay = await post(client, body)
+                assert replay.status_code == 200
+                job_id = replay.json()["job_id"]
+                assert job_id not in service._runs
+                receipt = await client.post(f"{ROUTE_PREFIX}/{job_id}/cancel")
+                assert receipt.status_code in (200, 202)
+                assert receipt.json()["cancel_requested"] is True
+            finally:
+                release.set()
+                if persistence == "cancelled":
+                    with pytest.raises(asyncio.CancelledError):
+                        await original
+                    submitted = None
+                else:
+                    submitted = await original
+                await service.wait_idle()
+            if persistence == "error":
+                assert submitted is not None
+                assert submitted.status_code == 500
+                assert submitted.json()["error"] == "generation_internal_error"
+            elif persistence == "complete":
+                assert submitted is not None
+                assert submitted.json()["job_id"] == job_id
+            assert published == []
+            assert "plan" not in stages.names()
+            final = await service.get(ACTOR, job_id)
+            assert final.state.value == "cancelled" and final.cancel_requested
+            assert final.reason_code == "cancelled_by_caller"
+            assert store.count_open() == 0
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_submitter_exits_publication_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = build_store(tmp_path)
+    service, stages, _ = make_service(tmp_path, store=store)
+    entered, release = asyncio.Event(), asyncio.Event()
+    publish = service._publish_runner
+
+    async def park(*args: Any, **kwargs: Any) -> None:
+        entered.set()
+        await release.wait()
+        await publish(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_publish_runner", park)
+    submit = partial(
+        service.submit,
+        actor_id=ACTOR,
+        idempotency_key=KEY,
+        submission=GenerationSubmission(prompt=PROMPT_TAGS),
+    )
+    submitting = asyncio.create_task(submit())
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            job, created = await submit()
+            assert not created
+            submitting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await submitting
+            receipt = await service.cancel(ACTOR, job.job_id)
+            assert receipt.cancel_requested
+            release.set()
+            await service.wait_idle()
+            settled = await service.get(ACTOR, job.job_id)
+            assert (settled.state.value, store.count_open(), stages.names()) == ("cancelled", 0, [])
+    finally:
+        release.set()
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_cancel_caller_keeps_the_publication_fence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = build_store(tmp_path)
+    service, stages, _ = make_service(tmp_path, store=store)
+    loop = asyncio.get_running_loop()
+    publishing, publish_now = asyncio.Event(), asyncio.Event()
+    writing, written = asyncio.Event(), asyncio.Event()
+    stale_read, release_read = asyncio.Event(), asyncio.Event()
+    commit = threading.Event()
+    publish, run, request_cancel, db = (
+        service._publish_runner,
+        service._start_runner,
+        store.request_cancel,
+        service._db,
+    )
+    registered = []
+
+    async def park(*args: Any, **kwargs: Any) -> None:
+        publishing.set()
+        await publish_now.wait()
+        await publish(*args, **kwargs)
+
+    def cancel_write(job_id: str) -> Any:
+        loop.call_soon_threadsafe(writing.set)
+        assert commit.wait(5)
+        result = request_cancel(job_id)
+        loop.call_soon_threadsafe(written.set)
+        return result
+
+    async def observe(function: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await db(function, *args, **kwargs)
+        if function == store.get_job and result is not None and not result.cancel_requested:
+            stale_read.set()
+            await release_read.wait()
+        return result
+
+    def start(*args: Any) -> None:
+        registered.append(args[0].job_id)
+        run(*args)
+
+    monkeypatch.setattr(service, "_publish_runner", park)
+    monkeypatch.setattr(service, "_start_runner", start)
+    monkeypatch.setattr(service, "_db", observe)
+    monkeypatch.setattr(store, "request_cancel", cancel_write)
+    submit = partial(
+        service.submit,
+        actor_id=ACTOR,
+        idempotency_key=KEY,
+        submission=GenerationSubmission(prompt=PROMPT_TAGS),
+    )
+    submitting = asyncio.create_task(submit())
+    try:
+        async with asyncio.timeout(5):
+            await publishing.wait()
+            job, created = await submit()
+            assert not created
+            cancelling = asyncio.create_task(service.cancel(ACTOR, job.job_id))
+            await writing.wait()
+            cancelling.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelling
+            publish_now.set()
+            if not service._owner_lock.locked():
+                await stale_read.wait()
+            commit.set()
+            await written.wait()
+            release_read.set()
+            await submitting
+            await service.wait_idle()
+            assert registered == [] and stages.names() == []
+            assert (await service.get(ACTOR, job.job_id)).state.value == "cancelled"
+    finally:
+        publish_now.set()
+        commit.set()
+        release_read.set()
+        await asyncio.gather(submitting, return_exceptions=True)
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["fail", "resume"])
+async def test_shutdown_drains_inflight_runner_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    store = build_store(tmp_path, interruption_policy=policy)
+    service, stages, _ = make_service(tmp_path, store=store)
+    publishing, release = asyncio.Event(), asyncio.Event()
+    publish = service._publish_runner
+
+    async def park(*args: Any, **kwargs: Any) -> None:
+        publishing.set()
+        await release.wait()
+        await publish(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_publish_runner", park)
+    submitting = asyncio.create_task(
+        service.submit(
+            actor_id=ACTOR,
+            idempotency_key=KEY,
+            submission=GenerationSubmission(prompt=PROMPT_TAGS),
+        )
+    )
+    async with asyncio.timeout(5):
+        await publishing.wait()
+        closing = asyncio.create_task(service.aclose())
+        while not service._closing:
+            await asyncio.sleep(0)
+        returned_early = closing.done()
+        release.set()
+        job, _ = await submitting
+        await closing
+        await service.wait_idle()
+    assert not returned_early
+    assert stages.names() == []
+    settled = await service.get(ACTOR, job.job_id)
+    assert settled.state.value == ("failed" if policy == "fail" else "accepted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["fail", "resume"])
+async def test_disconnect_during_durable_creation_still_owns_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    store = build_store(tmp_path, interruption_policy=policy)
+    service, stages, _ = make_service(tmp_path, store=store)
+    loop = asyncio.get_running_loop()
+    committed, return_job = asyncio.Event(), threading.Event()
+    create = store.create_job
+
+    def park(**kwargs: Any) -> Any:
+        result = create(**kwargs)
+        loop.call_soon_threadsafe(committed.set)
+        assert return_job.wait(5)
+        return result
+
+    monkeypatch.setattr(store, "create_job", park)
+    submit = partial(
+        service.submit,
+        actor_id=ACTOR,
+        idempotency_key=KEY,
+        submission=GenerationSubmission(prompt=PROMPT_TAGS),
+    )
+    submitting = asyncio.create_task(submit())
+    try:
+        async with asyncio.timeout(5):
+            await committed.wait()
+            submitting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await submitting
+            return_job.set()
+            await service.wait_idle()
+            job, created = await submit()
+            assert not created and job.terminal and store.count_open() == 0
+            assert stages.names().count("plan") == 1
+    finally:
+        return_job.set()
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_restore_after_startup_waiter_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = build_store(tmp_path, interruption_policy="resume")
+    first, _, _ = make_service(tmp_path, store=store)
+    async with AsyncExitStack() as held:
+        for _ in range(first._settings.admission.max_concurrent_jobs):
+            await held.enter_async_context(first._slots)
+        job, _ = await first.submit(
+            actor_id=ACTOR, idempotency_key=KEY, submission=GenerationSubmission(prompt=PROMPT_TAGS)
+        )
+        await first.aclose()
+
+    service, stages, _ = make_service(tmp_path, store=store)
+    claimed, release = asyncio.Event(), asyncio.Event()
+    restore = service._restore_run
+
+    async def park(*args: Any) -> None:
+        claimed.set()
+        await release.wait()
+        await restore(*args)
+
+    monkeypatch.setattr(service, "_restore_run", park)
+    starting = asyncio.create_task(service.start())
+    try:
+        async with asyncio.timeout(5):
+            await claimed.wait()
+            starting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await starting
+            closing = asyncio.create_task(service.aclose())
+            while not service._closing:
+                await asyncio.sleep(0)
+            assert not closing.done()
+            release.set()
+            await closing
+            latest = await service.get(ACTOR, job.job_id)
+            assert latest.state.value == "accepted" and latest.record["resumes"] == 1
+            assert stages.names() == []
+    finally:
+        release.set()
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot", ["job", "heavy"])
+async def test_durable_cancel_while_waiting_for_a_slot_skips_planning(
+    tmp_path: Path, slot: str
+) -> None:
+    store = build_store(tmp_path)
+    settings = pipeline_settings()
+    service, stages, _ = make_service(tmp_path, settings=settings, store=store)
+    try:
+        async with AsyncExitStack() as held:
+            if slot == "job":
+                for _ in range(settings.admission.max_concurrent_jobs):
+                    await held.enter_async_context(service._slots)
+            else:
+                for _ in range(settings.admission.max_concurrent_heavy_stages):
+                    await held.enter_async_context(service._heavy.slot(0))
+            job, _ = await service.submit(
+                actor_id=ACTOR,
+                idempotency_key=KEY,
+                submission=GenerationSubmission(prompt=PROMPT_TAGS),
+            )
+            async with asyncio.timeout(5):
+                while not (
+                    service._runs[job.job_id].runner_started
+                    if slot == "job"
+                    else service._heavy.waiting()
+                ):
+                    await asyncio.sleep(0.005)
+            store.request_cancel(job.job_id)
+            assert not service._runs[job.job_id].cancel.is_set()
+        await asyncio.wait_for(service.wait_idle(), 5)
+        final = await service.get(ACTOR, job.job_id)
+        assert final.state.value == "cancelled"
+        assert "plan" not in stages.names()
+        assert store.count_open() == 0
+        assert service._heavy.waiting() == 0
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.asyncio

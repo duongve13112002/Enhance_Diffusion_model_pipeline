@@ -1515,7 +1515,7 @@ class DurableCorrectionRuntime:
             if current.candidate_review_mode == "automatic":
                 if REASON_REQUEST_AMBIGUOUS in outcome.reason_codes:
                     # R-260: no usable reading; the stored question is the result. No plan-less
-                    # best-effort edit answers a request that has no reading to edit.
+                    # source-only fallback answers a request that has no reading to edit.
                     return settle_automatic_exit(
                         self._store,
                         job_id,

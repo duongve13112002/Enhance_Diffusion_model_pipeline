@@ -19,13 +19,10 @@ from test_best_effort_flow import (
     SOURCE,
     State,
     candidate_png,
-    completed_result,
     make_job,
 )
 from test_candidate_coordinator import job_store
 
-from image_correction import best_effort_edit as effort
-from image_correction.contracts import ImageSize
 from image_correction.correction_jobs import (
     CandidateAttemptRecord,
     CorrectionArtifactKind,
@@ -59,24 +56,24 @@ def retain(
     mutate: Callable[[dict[str, Any]], None] | None = None,
 ) -> CandidateAttemptRecord:
     data = candidate_png()
-    output = effort.BestEffortOutput(
-        result=completed_result(data),
-        source_sha256=hashlib.sha256(SOURCE).hexdigest(),
-        source_size=ImageSize(width=8, height=8),
-        user_mask_sha256=None,
-        instruction_sha256=None,
-        allow_pose_change=False,
-        allow_layout_change=False,
-    )
     raw, _ = store.add_artifact(job_id, CorrectionArtifactKind.RAW_CANDIDATE, "image/png", data)
-    summary = effort.candidate_summary(
-        output,
-        job_id=job_id,
-        service_id="sdxl",
-        capability_id="sdxl-capability",
-        trigger="planner_incomplete",
-        reasons=reasons,
-    )
+    # Record written by versions that could still produce a fallback candidate.
+    digest = hashlib.sha256(data).hexdigest()
+    summary: dict[str, Any] = {
+        "job_id": job_id,
+        "service_id": "sdxl",
+        "capability_id": "sdxl-capability",
+        "status": "needs_review",
+        "reason_codes": list(reasons),
+        "best_effort": {"trigger": "planner_incomplete", "reasons": list(reasons)},
+        "candidate": {"sha256": digest, "media_type": "image/png", "width": 8, "height": 8},
+        "technical_report": {
+            "outcome": "needs_review",
+            "candidate_sha256": digest,
+            "source_sha256": hashlib.sha256(SOURCE).hexdigest(),
+            "checks": ["decoded", "source_size", "sha256"],
+        },
+    }
     if mutate is not None:
         mutate(summary)
     encoded = json.dumps(summary, sort_keys=True).encode()

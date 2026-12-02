@@ -26,14 +26,6 @@ from typing import Any
 
 import pytest
 from test_automatic_mode import add_candidate, automatic_running_job, disposition
-from test_best_effort_flow import (
-    Editor,
-    Planned,
-    make_coordinator,
-    make_job,
-    make_route,
-    request_document,
-)
 from test_candidate_coordinator import (
     CandidateCoordinator,
     job_store,
@@ -64,6 +56,8 @@ from image_correction.generation_pipeline import (
     _terminal_for_verdict,
 )
 from image_correction.result_gate import FinalResultStatus
+from tests.unit.test_best_effort_flow import request_document
+from tests.unit.test_best_effort_store import retain, running_job
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src" / "image_correction"
 
@@ -170,19 +164,22 @@ def test_a_named_delivery_gate_without_its_candidate_is_a_refusal(project_tmp, g
     assert "partial_result" not in disposition(store, job.job_id)
 
 
-@pytest.mark.asyncio
-async def test_g39_best_effort_delivery_carries_the_labelled_partial_result(project_tmp) -> None:
+def test_g39_historical_delivery_carries_the_labelled_partial_result(project_tmp: Path) -> None:
     store = job_store(project_tmp)
-    job = make_job(
+    job = running_job(
         store,
         "exit-g39",
         document=request_document(allow_partial_result=True),
-        evidence_codes=("planner_incomplete",),
     )
-    coordinator = make_coordinator(store, (make_route(Editor(store), planned=Planned()),))
-    queued, refusal = coordinator.settle_without_plan(job.job_id, ("planner_incomplete",))
-    assert refusal == () and queued is not None
-    final = await coordinator.run_until_pause(job.job_id, expected_etag=queued.etag)
+    candidate = retain(store, job.job_id)
+    final = settle_automatic_exit(
+        store,
+        job.job_id,
+        gate_id=effort.BEST_EFFORT_GATE,
+        reason_code=candidate.reason_codes[0],
+        best_effort_ordinal=candidate.ordinal,
+        expected_etag=job.etag,
+    )
     assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
     record = disposition(store, job.job_id)
     assert record["gate_id"] == effort.BEST_EFFORT_GATE
@@ -266,12 +263,6 @@ _DIRECT_EXITS: dict[tuple[str, str, str, str | None], tuple[int, str]] = {
         "FAILED",
         "auto_reference_authority_revoked",
     ): (3, "safety-bound: a revoked reference authority purges the attempt; delivering undoes it"),
-    (
-        "candidate_coordinator.py",
-        "CandidateCoordinator._run_best_effort",
-        "FAILED",
-        "auto_reference_authority_revoked",
-    ): (2, "safety-bound: same revocation rule on the plan-less edit"),
     (
         "candidate_coordinator.py",
         "CandidateCoordinator._run_admitted",

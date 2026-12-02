@@ -67,7 +67,15 @@ import secrets
 import threading
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -123,6 +131,7 @@ from image_correction.generation_correction_skip import (
     correction_limits,
 )
 from image_correction.generation_jobs import (
+    CANCELLED_BY_CALLER,
     NO_VERDICT_STATES,
     RESUMABLE_STATES,
     TERMINAL_STATES,
@@ -133,6 +142,7 @@ from image_correction.generation_jobs import (
     GenerationJobState,
     GenerationJobStore,
     GenerationJobStoreError,
+    TerminalProposal,
     read_verified_bundle,
 )
 from image_correction.generation_keyword_evidence import (
@@ -305,6 +315,7 @@ from image_correction.reference_downscale import (
     ReferenceTooLargeError,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 from image_correction.text_carriers import occurs_on_unit_boundary
@@ -2032,6 +2043,7 @@ class _Run:
     record: dict[str, Any] = field(default_factory=dict)
     timeline: list[dict[str, Any]] = field(default_factory=list)
     shutdown: bool = False
+    runner_started: bool = False
     deadline_hit: bool = False
     correction_task: asyncio.Task[CorrectionOutcome] | None = None
     salvaged: list[GeneratedChunk] = field(default_factory=list)
@@ -2171,6 +2183,11 @@ class GenerationPipelineService:
         self._slots = asyncio.Semaphore(settings.admission.max_concurrent_jobs)
         self._heavy = _PriorityGate(settings.admission.max_concurrent_heavy_stages)
         self._admit_lock = asyncio.Lock()
+        self._owner_lock = asyncio.Lock()
+        self._operations: set[asyncio.Task[Any]] = set()
+        self._unpublished: set[str] = set()
+        self._selection_timers: set[asyncio.Task[None]] = set()
+        self._close_task: asyncio.Task[None] | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
         # Every runner task until it has returned (a done callback discards it). A runner also
         # stays in ``_tasks`` until its terminal write is done (``_run``); idling and closing
@@ -2180,8 +2197,9 @@ class GenerationPipelineService:
         # Decision 567: the rewritten prompt texts of ended jobs, oldest first, memory only.
         self._held_texts: dict[str, _HeldTexts] = {}
         self._pending: dict[str, _Pending] = {}
-        # Jobs inside ``_conclude`` (any path); the event is set when it has unwound.
+        # A terminal selection owns its job until all settlement writes have finished.
         self._concluding: dict[str, asyncio.Event] = {}
+        self._selection_settlements: set[asyncio.Task[None]] = set()
         # Jobs whose runner is past its stage work and releases its stage resources; the
         # runner stays in ``_tasks`` until then, but must not be cancelled any more (that
         # would skip its terminal write).
@@ -2195,6 +2213,29 @@ class GenerationPipelineService:
         self._instance: StoreInstanceHold | None = None
 
     # --- lifecycle -------------------------------------------------------------------
+
+    def _require_open(self) -> None:
+        if self._closing:
+            raise GenerationPipelineError("service_closing", 503)
+
+    def _own_operation(self, call: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+        """Register a service operation before it can start a durable write."""
+
+        task = asyncio.create_task(call)
+        self._operations.add(task)
+        task.add_done_callback(self._forget_operation)
+        return task
+
+    def _forget_operation(self, task: asyncio.Task[Any]) -> None:
+        self._operations.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    def _start_selection_timer(self, call: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        task = asyncio.create_task(call)
+        self._selection_timers.add(task)
+        task.add_done_callback(self._selection_timers.discard)
+        return task
 
     async def start(self) -> tuple[tuple[str, GenerationJobState, str], ...]:
         """Apply ``store.interruption_policy`` (decision 245) and purge expired bytes.
@@ -2210,22 +2251,43 @@ class GenerationPipelineService:
         ends ``failed`` / ``correction_interrupted``.
         """
 
+        self._require_open()
+        return await asyncio.shield(self._own_operation(self._start()))
+
+    async def _start(self) -> tuple[tuple[str, GenerationJobState, str], ...]:
+
         # S4: one process per local store; a second process is refused here, before its
         # recovery could fail the first one's live jobs (held until ``aclose``). A hold
         # released by an earlier ``aclose`` is taken again, never trusted.
         self._instance = ensure_store_instance(self._instance, self._store.database_path)
-        recovered = list(
-            await asyncio.to_thread(
-                self._store.recover_interrupted,
-                now=self._clock(),
-                config_sha256=self._config_sha256,
+        async with self._owner_lock:
+            recovered = list(
+                await self._db(
+                    self._store.recover_interrupted,
+                    now=self._clock(),
+                    config_sha256=self._config_sha256,
+                )
             )
-        )
         waiting = await asyncio.to_thread(self._store.waiting_selection_jobs)
         for job in waiting:
-            if job.job_id in self._restored or job.job_id in self._pending:
-                continue  # a second start() never re-arms (or leaks the timer of) a known wait
-            outcome = await self._restore_wait(job)
+            async with self._owner_lock:
+                if self._closing:
+                    break
+                latest = await self._db(self._store.get_job, job.job_id)
+                if (
+                    self._closing
+                    or latest is None
+                    or latest.state is not GenerationJobState.AWAITING_SELECTION
+                    or latest.job_id in self._restored
+                    or latest.job_id in self._pending
+                    or latest.job_id in self._concluding
+                ):
+                    continue
+                if latest.cancel_requested:
+                    ended = await self._finalize_ownerless_cancel(latest)
+                    outcome = await self._stored_end(latest.job_id) if ended else None
+                else:
+                    outcome = await self._restore_wait(latest)
             if outcome is not None:
                 recovered.append(outcome)
         if self._resume:
@@ -2278,13 +2340,13 @@ class GenerationPipelineService:
                 epoch=_resumes_of(record),
             ):
                 return None
-            return job.job_id, GenerationJobState.NEEDS_REVIEW, reason
+            return await self._stored_end(job.job_id)
         assert since is not None
         wait = _RestoredWait(job.job_id, record, ranking, since)
         self._restored[job.job_id] = wait
         deadline = self._settings.acceptance.selection_deadline_seconds
         remaining = max(0.0, bounded_wait(deadline) - (self._clock() - since).total_seconds())
-        wait.timer = asyncio.create_task(self._restored_timer(job.job_id, remaining))
+        wait.timer = self._start_selection_timer(self._restored_timer(job.job_id, remaining))
         return None
 
     async def aclose(self) -> None:
@@ -2299,14 +2361,29 @@ class GenerationPipelineService:
         job is not cancelled: it unwinds through the flag and writes its own terminal.
         """
 
-        self._closing = True
+        if self._close_task is None:
+            self._closing = True
+            self._close_task = asyncio.create_task(self._close())
+        await asyncio.shield(self._close_task)
+
+    async def _close(self) -> None:
+        # Every admission registered before closing either publishes or settles its durable
+        # row while the dependencies and store hold are still live.
+        await _await_unowned(self._operations)
         for run in self._runs.values():
             run.shutdown = True
         for job_id, task in list(self._tasks.items()):
             # A concluding job owns its terminal write: its owner task is never cancelled
             # mid-conclusion (that would lose the correction record or the reason code); the
             # flag above and the correction task cancelled below are enough.
-            if job_id not in self._concluding and job_id not in self._finishing:
+            owner = self._runs.get(job_id)
+            if (
+                owner is not None
+                and owner.runner_started
+                and not task.cancelling()
+                and job_id not in self._concluding
+                and job_id not in self._finishing
+            ):
                 task.cancel()
         for run in list(self._runs.values()):
             if run.correction_task is not None:
@@ -2318,6 +2395,7 @@ class GenerationPipelineService:
             if wait.timer is not None:
                 wait.timer.cancel()
         await _await_unowned(self._runners)
+        await _await_unowned(self._selection_timers)
         # The conclusions that no runner task owns (a manual choice, the selection timer).
         await asyncio.gather(
             *(event.wait() for event in list(self._concluding.values())), return_exceptions=True
@@ -2332,9 +2410,11 @@ class GenerationPipelineService:
         self._restored.clear()
         self._held_texts.clear()
         try:
-            if self._corrector is not None:
-                await self._corrector.aclose()
-            await self._stages.aclose()
+            try:
+                if self._corrector is not None:
+                    await self._corrector.aclose()
+            finally:
+                await self._stages.aclose()
         finally:
             # Every job task has ended above, so nothing of this service writes the store
             # any more: the lock is released even when a stage fails to close (the same
@@ -2348,8 +2428,29 @@ class GenerationPipelineService:
         self._runners.add(task)
         task.add_done_callback(self._runners.discard)
 
+    async def _publish_runner(
+        self, run: _Run, point: _ResumePoint | None = None, *, ready: bool = True
+    ) -> None:
+        """Order owner registration against a cancel while the job has no runner."""
+
+        async with self._owner_lock:
+            latest = await self._db(self._store.get_job, run.job_id)
+            if latest is None or latest.terminal or _resumes_of(latest.record) != run.resumes:
+                return
+            if latest.cancel_requested:
+                run.cancel.set()
+                await self._finalize_incident(run, failure=None, cancelled=True)
+            elif not ready:
+                await self._finalize_incident(run, failure=REQUEST_UNAVAILABLE)
+            elif self._closing:
+                if not self._resume:
+                    await self._finalize_incident(run, failure=None, shutdown=True)
+            else:
+                self._runs[run.job_id] = run
+                self._start_runner(run, point)
+
     async def wait_idle(self) -> None:
-        """Wait until no runner task is active (tests and graceful shutdown).
+        """Wait until no admission, cancellation or runner task is active.
 
         Only runners that are not done are awaited. ``gather`` over finished tasks completes
         without yielding, and a finished runner leaves ``_runners`` through a callback that
@@ -2358,8 +2459,8 @@ class GenerationPipelineService:
         (a timeout around this wait never cancels a concluding job).
         """
 
-        while any(not task.done() for task in self._runners):
-            await _await_unowned(self._runners)
+        while any(not task.done() for task in self._operations | self._runners):
+            await _await_unowned(self._operations | self._runners)
 
     # --- admission -------------------------------------------------------------------
 
@@ -2526,10 +2627,20 @@ class GenerationPipelineService:
 
         if not self._settings.enabled:
             raise GenerationPipelineError("generation_pipeline_disabled", 503)
-        if self._closing:
-            raise GenerationPipelineError("service_closing", 503)
+        self._require_open()
         resolved = self._resolve(submission)
         request_images = bind_request_images(resolved, images)
+        return await asyncio.shield(
+            self._own_operation(self._submit(actor_id, idempotency_key, resolved, request_images))
+        )
+
+    async def _submit(
+        self,
+        actor_id: str,
+        idempotency_key: str,
+        resolved: ResolvedSubmission,
+        request_images: tuple[bytes, ...],
+    ) -> tuple[GenerationJob, bool]:
         digest = resolved.sha256()
         admission = self._settings.admission
         capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
@@ -2538,6 +2649,7 @@ class GenerationPipelineService:
         budget = self._settings.deadlines.job_seconds
         try:
             async with self._admit_lock:
+                self._require_open()
                 replay = await asyncio.to_thread(
                     self._store.lookup_replay,
                     actor_id=actor_id,
@@ -2557,15 +2669,19 @@ class GenerationPipelineService:
                 open_jobs = await asyncio.to_thread(self._store.count_open)
                 if open_jobs - len(self._stranded) >= capacity:
                     raise GenerationPipelineError("generation_queue_full", 429)
-                job, created = await asyncio.to_thread(
-                    self._store.create_job,
-                    actor_id=actor_id,
-                    idempotency_key=idempotency_key,
-                    request_sha256=digest,
-                    config_sha256=self._config_sha256,
-                    deadline_at=deadline_at,
-                    now=now,
-                )
+                async with self._owner_lock:
+                    self._require_open()
+                    job, created = await self._db(
+                        self._store.create_job,
+                        actor_id=actor_id,
+                        idempotency_key=idempotency_key,
+                        request_sha256=digest,
+                        config_sha256=self._config_sha256,
+                        deadline_at=deadline_at,
+                        now=now,
+                    )
+                    if created:
+                        self._unpublished.add(job.job_id)
         except GenerationJobConflictError as error:
             raise GenerationPipelineError(error.code, 409) from None
         except ValueError:
@@ -2577,12 +2693,17 @@ class GenerationPipelineService:
                 deadline_monotonic=admitted_at + budget,
                 request_images=request_images,
             )
-            if self._resume:
-                await self._store_request(job.job_id, resolved, request_images)
             run.record["request"] = resolved.record_document()
             run.record["escalation_job_id"] = job.job_id
-            self._runs[job.job_id] = run
-            self._start_runner(run)
+            try:
+                if self._resume:
+                    await self._store_request(job.job_id, resolved, request_images)
+                await self._publish_runner(run)
+            except (Exception, asyncio.CancelledError):
+                await self._publish_runner(run, ready=False)
+                raise
+            finally:
+                self._unpublished.discard(job.job_id)
         return job, created
 
     # --- queries ---------------------------------------------------------------------
@@ -2590,8 +2711,8 @@ class GenerationPipelineService:
     async def get(self, actor_id: str, job_id: str) -> GenerationJob:
         # A foreign job answers exactly like an unknown one (404, no existence oracle). The
         # correction listener answers 403 for the same condition: a recorded PM decision.
-        if job_id in self._stranded:
-            await self._reap_stranded()
+        if job_id in self._stranded and not self._closing:
+            await asyncio.shield(self._own_operation(self._reap_stranded()))
         job = await asyncio.to_thread(self._store.get_job, job_id)
         if job is None or job.actor_id != actor_id:
             raise GenerationPipelineError("generation_job_not_found", 404)
@@ -2646,10 +2767,30 @@ class GenerationPipelineService:
     async def cancel(self, actor_id: str, job_id: str) -> GenerationJob:
         """Request a cancel; the job ends ``cancelled`` unless another terminal state won."""
 
+        self._require_open()
+        await asyncio.shield(self._own_operation(self._request_cancel(actor_id, job_id)))
+        # A manual choice or timer can own a conclusion without a runner task.
+        concluding = self._concluding.get(job_id)
+        if concluding is not None:
+            await concluding.wait()
+        owner = self._tasks.get(job_id)
+        if owner is not None:
+            await _await_unowned((owner,))
+        return await self.get(actor_id, job_id)
+
+    async def _request_cancel(self, actor_id: str, job_id: str) -> None:
         job = await self.get(actor_id, job_id)
         if job.terminal:
             raise GenerationPipelineError("job_already_terminal", 409)
-        await asyncio.to_thread(self._store.request_cancel, job_id)
+        async with self._owner_lock:
+            cancelled = await self._db(self._store.request_cancel, job_id)
+            if not cancelled.terminal:
+                await self._signal_cancel(cancelled)
+
+    async def _signal_cancel(self, job: GenerationJob) -> None:
+        """Signal the current owner or settle its row while publication is fenced."""
+
+        job_id = job.job_id
         run = self._runs.get(job_id)
         pending = self._pending.pop(job_id, None)
         restored = self._restored.pop(job_id, None)
@@ -2679,26 +2820,30 @@ class GenerationPipelineService:
         elif run is not None:
             run.cancel.set()
             task = self._tasks.get(job_id)
-            if task is not None:
-                if job_id not in self._finishing:
-                    task.cancel()
-                # Never ``gather``: a cancel of this caller must not reach a runner that is
-                # releasing or writing its terminal state.
-                await _await_unowned((task,))
-        # A conclusion started by a manual choice or the timer has no runner task: wait for
-        # it so the reply is the terminal state, never a stale ``correcting``.
-        concluding = self._concluding.get(job_id)
-        if concluding is not None:
-            await concluding.wait()
-        owner = self._tasks.get(job_id)
-        if owner is not None:
-            await asyncio.wait({owner})
-        return await self.get(actor_id, job_id)
+            if (
+                task is not None
+                and run.runner_started
+                and not task.cancelling()
+                and job_id not in self._finishing
+            ):
+                task.cancel()
+        elif job_id not in self._unpublished and job_id not in self._concluding:
+            await self._finalize_ownerless_cancel(job)
+
+    async def _finalize_ownerless_cancel(self, job: GenerationJob) -> bool:
+        return await self._finalize(
+            job.job_id,
+            GenerationJobState.CANCELLED,
+            "cancelled_by_caller",
+            {**job.record, "failure": "cancelled_by_caller"},
+            epoch=_resumes_of(job.record),
+        )
 
     async def select(self, actor_id: str, job_id: str, choice: object) -> GenerationJob:
         """Apply a manual choice (strict ``candidate_index``) to an ``awaiting_selection`` job."""
 
         job = await self.get(actor_id, job_id)
+        self._require_open()
         if self._settings.acceptance.selection != "manual":
             raise GenerationPipelineError("manual_selection_not_enabled", 409)
         pending = self._pending.get(job_id)
@@ -2725,16 +2870,13 @@ class GenerationPipelineService:
             raise GenerationPipelineError(code, status) from None
         if selection is None:
             raise GenerationPipelineError("selection_pending", 409)
-        if self._pending.pop(job_id, None) is None:
+        if self._pending.get(job_id) is not pending:
             raise GenerationPipelineError("job_already_terminal", 409)
+        settlement = self._own_selection(job_id, self._settle_live(pending, selection))
+        del self._pending[job_id]
         if pending.timer is not None:
             pending.timer.cancel()
-        try:
-            await self._conclude(pending, selection)
-        except Exception as error:
-            # The wait is already removed: the job ends here, as on the timer path.
-            logger.error("generation job %s selection failed: %s", job_id, type(error).__name__)
-            await self._finalize_incident(pending.run, failure="internal_error")
+        await asyncio.shield(settlement)
         return await self.get(actor_id, job_id)
 
     async def candidate_bytes(self, actor_id: str, job_id: str, index: int) -> tuple[bytes, str]:
@@ -2836,7 +2978,8 @@ class GenerationPipelineService:
     # --- runner ----------------------------------------------------------------------
 
     async def _db(self, function: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
-        return await asyncio.to_thread(function, *args, **kwargs)
+        # A stage cancelled by shutdown must finish its store work before teardown.
+        return await run_non_abandonable_thread(function, *args, **kwargs)
 
     async def _advance(
         self, run: _Run, state: GenerationJobState, update: Mapping[str, Any] | None = None
@@ -3064,9 +3207,10 @@ class GenerationPipelineService:
 
         ended: list[tuple[str, GenerationJobState, str]] = []
         tried: set[str] = set()
-        while True:
+        while not self._closing:
             jobs = await self._db(
-                self._store.resumable_jobs, exclude=frozenset(tried | set(self._runs))
+                self._store.resumable_jobs,
+                exclude=frozenset(tried | self._runs.keys() | self._unpublished),
             )
             if not jobs:
                 return ended
@@ -3075,16 +3219,22 @@ class GenerationPipelineService:
                 outcome = await self._resume_one(job)
                 if outcome is not None:
                     ended.append(outcome)
+        return ended
 
     async def _resume_one(self, job: GenerationJob) -> tuple[str, GenerationJobState, str] | None:
         try:
-            claim = await self._db(
-                self._store.claim_resume,
-                job.job_id,
-                expected_version=job.version,
-                now=self._clock(),
-                config_sha256=self._config_sha256,
-            )
+            async with self._owner_lock:
+                if self._closing or job.job_id in self._unpublished or job.job_id in self._runs:
+                    return None
+                claim = await self._db(
+                    self._store.claim_resume,
+                    job.job_id,
+                    expected_version=job.version,
+                    now=self._clock(),
+                    config_sha256=self._config_sha256,
+                )
+                if claim.terminal is None:
+                    self._unpublished.add(job.job_id)
         except GenerationJobStoreError as error:
             # Another restart claimed it, a cancel or a terminal write moved it, or the store
             # is unreadable: in every case this process does not run it.
@@ -3092,7 +3242,14 @@ class GenerationPipelineService:
             return None
         if claim.terminal is not None:
             return job.job_id, claim.terminal[0], claim.terminal[1]
-        claimed = claim.job
+        try:
+            return await self._restore_claim(claim.job)
+        finally:
+            self._unpublished.discard(job.job_id)
+
+    async def _restore_claim(
+        self, claimed: GenerationJob
+    ) -> tuple[str, GenerationJobState, str] | None:
         try:
             await self._restore_run(claimed)
             return None
@@ -3101,21 +3258,32 @@ class GenerationPipelineService:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            logger.error("generation job %s resume failed: %s", job.job_id, type(error).__name__)
+            logger.error(
+                "generation job %s resume failed: %s", claimed.job_id, type(error).__name__
+            )
             reason = RESUME_FAILED
         # Q2: the claimed record names the candidates stored so far; a verified one is delivered.
         delivered = await self._db(self._store.failed_deliverable_update, claimed, reason)
         # Fenced by this claim's epoch: a claimant that a later claim superseded ends nothing
         # (the later one owns the job) and reports nothing as ended.
-        if not await self._finalize(
-            job.job_id,
-            GenerationJobState.FAILED,
-            reason,
-            {**claimed.record, "failure": reason, "recovered": True, **delivered},
-            epoch=_resumes_of(claimed.record),
-        ):
-            return None
-        return job.job_id, GenerationJobState.FAILED, reason
+        async with self._owner_lock:
+            current = await self._db(self._store.get_job, claimed.job_id)
+            epoch = _resumes_of(claimed.record)
+            if current is None or current.terminal or _resumes_of(current.record) != epoch:
+                return None
+            if current.cancel_requested:
+                if await self._finalize_ownerless_cancel(current):
+                    return await self._stored_end(claimed.job_id)
+                return None
+            if not await self._finalize(
+                claimed.job_id,
+                GenerationJobState.FAILED,
+                reason,
+                {**claimed.record, "failure": reason, "recovered": True, **delivered},
+                epoch=epoch,
+            ):
+                return None
+        return await self._stored_end(claimed.job_id)
 
     async def _restore_run(self, job: GenerationJob) -> None:
         """Re-verify every stored binding of a claimed job and start its runner.
@@ -3159,21 +3327,7 @@ class GenerationPipelineService:
         if point.entry == "enhancing" and limits.cloud:
             # The hosted rights the dead process reserved are not carried over.
             raise ResumeRefusedError(CLOUD_RIGHTS_UNAVAILABLE)
-        try:
-            await stages.resume_job(job.job_id)
-        except Exception as error:
-            # Best effort: without the exemption the per-job call cap only gets stricter.
-            logger.error(
-                "generation job %s resume hook failed: %s", job.job_id, type(error).__name__
-            )
-        latest = await self._db(self._store.get_job, job.job_id)
-        if latest is None or latest.terminal or _resumes_of(latest.record) != epoch:
-            return
-        if latest.cancel_requested:
-            await self._finalize_incident(run, failure=None, cancelled=True)
-            return
-        self._runs[job.job_id] = run
-        self._start_runner(run, point)
+        await self._publish_runner(run, point)
 
     async def _restore_request_images(
         self, job_id: str, resolved: ResolvedSubmission
@@ -3495,6 +3649,26 @@ class GenerationPipelineService:
             if acquired:
                 self._slots.release()
 
+    async def _check_stage_admission(self, run: _Run) -> None:
+        """Order admission against the cancel commit after the last resource wait.
+
+        Callers enter the callback in the same task without a scheduling point after this
+        check. Releasing the lock is synchronous, so it never covers callback execution.
+        """
+
+        async with self._owner_lock:
+            current = await self._db(self._store.get_job, run.job_id)
+            if current is None:
+                raise StageFailureError("job_missing")
+            if current.terminal or _resumes_of(current.record) != run.resumes:
+                raise _SupersededError
+            if current.cancel_requested or run.cancel.is_set():
+                run.cancel.set()
+                raise asyncio.CancelledError
+            if self._closing:
+                run.shutdown = True
+                raise asyncio.CancelledError
+
     async def _stage(
         self,
         run: _Run,
@@ -3524,8 +3698,10 @@ class GenerationPipelineService:
             async with asyncio.timeout(remaining) as job_scope:
                 if heavy:
                     async with self._heavy.slot(_HEAVY_PRIORITY.get(name, _DEFAULT_PRIORITY)):
+                        await self._check_stage_admission(run)
                         entry["started_at"] = self._monotonic()
                         return await self._within_stage(name, seconds, call)
+                await self._check_stage_admission(run)
                 entry["started_at"] = self._monotonic()
                 return await self._within_stage(name, seconds, call)
         except TimeoutError:
@@ -3568,6 +3744,7 @@ class GenerationPipelineService:
         (stage release and terminal write included), so ``cancel`` returns only once this
         runner has ended and its terminal state is written."""
 
+        run.runner_started = True
         try:
             await self._run_job(run, resume)
         finally:
@@ -3581,7 +3758,21 @@ class GenerationPipelineService:
         cancelled = False
         superseded = False
         try:
+            if run.cancel.is_set() or run.shutdown:
+                raise asyncio.CancelledError
             async with self._job_slot(run):
+                await self._check_stage_admission(run)
+                if resume is not None:
+                    try:
+                        await self._stages.resume_job(run.job_id)
+                    except Exception as error:
+                        # A failed exemption leaves the existing per-job call cap in force.
+                        logger.error(
+                            "generation job %s resume hook failed: %s",
+                            run.job_id,
+                            type(error).__name__,
+                        )
+                    await self._check_stage_admission(run)
                 from .model_text_reader import bound_model_text_job
 
                 with bound_model_text_job(
@@ -3599,7 +3790,7 @@ class GenerationPipelineService:
         except _SupersededError:
             superseded = True
         except asyncio.CancelledError:
-            cancelled = not run.shutdown
+            cancelled = run.cancel.is_set() or not run.shutdown
         except _DeadlineExceededError:
             run.deadline_hit = True
             run.caps.add(CAP_DEADLINE)
@@ -5357,6 +5548,7 @@ class GenerationPipelineService:
                 run.record["reference_send"]["transmitted"] = True
 
         for attempt in range(admission.generator_busy_retries + 1):
+            await self._check_stage_admission(run)
             token = GENERATION_DISPATCH.set(dispatched)
             try:
                 return await self._stages.generate_call(context, call, prompt, references)
@@ -5428,26 +5620,58 @@ class GenerationPipelineService:
         await self._advance(run, GenerationJobState.AWAITING_SELECTION, update)
         self._pending[run.job_id] = pending
         deadline = self._settings.acceptance.selection_deadline_seconds
-        pending.timer = asyncio.create_task(self._selection_timer(run.job_id, deadline))
+        pending.timer = self._start_selection_timer(self._selection_timer(run.job_id, deadline))
 
     async def _selection_timer(self, job_id: str, seconds: float) -> None:
         await self._sleep(bounded_wait(seconds))
-        pending = self._pending.pop(job_id, None)
-        if pending is None:
+        pending = self._pending.get(job_id)
+        if self._closing or pending is None:
             return
+        settlement = self._own_selection(job_id, self._settle_live(pending, None, seconds=seconds))
+        del self._pending[job_id]
+        await asyncio.shield(settlement)
+
+    async def _settle_live(
+        self, pending: _Pending, selection: GenerationSelection | None, *, seconds: float = 0
+    ) -> None:
         try:
-            selection = resolve_selection(
-                pending.result,
-                self._settings.acceptance,
-                manual_choice=None,
-                waited_seconds=max(seconds, self._monotonic() - pending.started),
-            )
+            if selection is None:
+                selection = resolve_selection(
+                    pending.result,
+                    self._settings.acceptance,
+                    manual_choice=None,
+                    waited_seconds=max(seconds, self._monotonic() - pending.started),
+                )
             if selection is None:
                 raise StageFailureError("selection_missing")
-            await self._conclude(pending, selection)
+            await self._conclude_job(pending, selection)
         except Exception as error:
-            logger.error("generation job %s selection failed: %s", job_id, type(error).__name__)
+            logger.error(
+                "generation job %s selection failed: %s", pending.run.job_id, type(error).__name__
+            )
             await self._finalize_incident(pending.run, failure="internal_error")
+
+    def _own_selection(self, job_id: str, settle: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        """Register before the caller removes the wait, with no intervening yield."""
+
+        done = asyncio.Event()
+        self._concluding[job_id] = done
+        task = asyncio.create_task(settle)
+        self._selection_settlements.add(task)
+
+        def finished(result: asyncio.Task[None]) -> None:
+            self._selection_settlements.discard(result)
+            self._end_conclusion(job_id, done)
+            if not result.cancelled():
+                result.exception()
+
+        task.add_done_callback(finished)
+        return task
+
+    def _end_conclusion(self, job_id: str, done: asyncio.Event) -> None:
+        done.set()
+        if self._concluding.get(job_id) is done:
+            del self._concluding[job_id]
 
     async def _conclude(self, pending: _Pending, selection: GenerationSelection) -> None:
         """Write the one terminal state of a job that has a selected verdict.
@@ -5462,9 +5686,7 @@ class GenerationPipelineService:
         try:
             await self._conclude_job(pending, selection)
         finally:
-            done.set()
-            if self._concluding.get(job_id) is done:
-                del self._concluding[job_id]
+            self._end_conclusion(job_id, done)
 
     async def _conclude_job(self, pending: _Pending, selection: GenerationSelection) -> None:
         run = pending.run
@@ -5505,7 +5727,64 @@ class GenerationPipelineService:
                 "correction_interrupted",
                 generation_passed=generation.passed,
             )
+        if (
+            decision.state is GenerationJobState.FAILED
+            and stored is not None
+            and not await self._candidate_intact(run.job_id, stored.index, stored.sha256)
+        ):
+            stored = None  # Q2: a candidate the store no longer holds intact is not delivered
+        update = self._verdict_terminal_record(
+            pending, selection, stored, decision, generation, correction, claim
+        )
+        correction_cancel = None
+        if correction is not None and "source_sha256" in correction:
+            # The correction handoff bound a generation result before correction could run.
+            # On a late cancel only that result and the cancelled handoff are eligible.
+            cancelled_correction: dict[str, Any] = {
+                key: correction[key]
+                for key in (
+                    "policy",
+                    "correction_job_id",
+                    "source_sha256",
+                    "candidate_index",
+                    "ledger_sha256",
+                    "generation_bundle_sha256",
+                    "bundle_id",
+                    "bundle_sha256",
+                    "frozen_bundle_withheld",
+                )
+                if key in correction
+            }
+            cancelled_correction.update(status="cancelled", reason=CANCELLED_BY_CALLER)
+            cancelled_update = self._verdict_terminal_record(
+                pending, selection, stored, generation, generation, cancelled_correction
+            )
+            correction_cancel = generation.state, generation.reason, cancelled_update
+        await self._finalize(
+            run.job_id,
+            decision.state,
+            decision.reason,
+            update,
+            epoch=run.resumes,
+            correction_cancel=correction_cancel,
+        )
+
+    def _verdict_terminal_record(
+        self,
+        pending: _Pending,
+        selection: GenerationSelection,
+        stored: _Stored | None,
+        decision: _Decision,
+        generation: _Decision,
+        correction: dict[str, Any] | None,
+        claim: _CorrectionClaim | None = None,
+    ) -> dict[str, Any]:
+        run = pending.run
+        verdict = selection.verdict
         state, reason = decision.state, decision.reason
+        memory_waiver = _model_memory_waiver(
+            run.record, run.job_id, None if stored is None else stored.sha256
+        )
         passed, unverifiable = verdict_measurement_flags(verdict)
         update: dict[str, Any] = {
             **run.record,
@@ -5554,17 +5833,11 @@ class GenerationPipelineService:
             update["correction"] = correction
             # The generation verdict stays truthful beside a corrected pass.
             update["result"]["generation_passed"] = generation.passed
-        if decision.passed and facts.model_memory_waiver:
+        if decision.passed and memory_waiver:
             # Only a pass carries the label; a job that did not pass keeps the record alone.
             _stamp_model_memory_label(update)
         # Every job that has an image delivers it: the label comes from the one label writer,
         # and the record is written in the same terminal write as the state.
-        if (
-            state is GenerationJobState.FAILED
-            and stored is not None
-            and not await self._candidate_intact(run.job_id, stored.index, stored.sha256)
-        ):
-            stored = None  # Q2: a candidate the store no longer holds intact is not delivered
         delivery = _choose_deliverable(
             decision,
             verdict=verdict,
@@ -5590,12 +5863,12 @@ class GenerationPipelineService:
                 if merged:
                     update["licence"] = merged
             update["result"]["label"] = delivery.label.label
-            if decision.passed and facts.model_memory_waiver:
+            if decision.passed and memory_waiver:
                 update["deliverable"]["model_memory_label"] = MODEL_MEMORY_LABEL
             if "deliverable" in update.get("pass_proof", {}):
                 # The proof keeps the correction's evidence; its deliverable is the served image.
                 update["pass_proof"]["deliverable"] = delivery.kind
-        await self._finalize(run.job_id, state, reason, update, epoch=run.resumes)
+        return update
 
     # --- generate-then-correct (GEN-CORRECT) -------------------------------------------
 
@@ -5740,11 +6013,13 @@ class GenerationPipelineService:
         entry: dict[str, Any] = {
             "stage": "correction",
             "queued_at": self._monotonic(),
-            "started_at": self._monotonic(),
+            "started_at": None,
         }
         run.timeline.append(entry)
         try:
-            outcome = await self._run_correction(run, corrector, handoff, config.timeout_seconds)
+            outcome = await self._run_correction(
+                run, corrector, handoff, config.timeout_seconds, entry
+            )
         finally:
             entry["finished_at"] = self._monotonic()
         part = self._correction_record(handoff, outcome)
@@ -5802,6 +6077,7 @@ class GenerationPipelineService:
         corrector: GenerationCorrector,
         handoff: CorrectionHandoff,
         timeout_seconds: int,
+        entry: dict[str, Any],
     ) -> CorrectionOutcome | tuple[str, str]:
         """One bounded corrector call as a task a cancel can reach; returns the outcome or a
         ``(status, reason)`` pair. A failure, timeout or cancel never escapes: the generation
@@ -5810,6 +6086,8 @@ class GenerationPipelineService:
         async def call() -> CorrectionOutcome:
             async with asyncio.timeout(timeout_seconds):
                 async with self._heavy.slot(_DEFAULT_PRIORITY):
+                    await self._check_stage_admission(run)
+                    entry["started_at"] = self._monotonic()
                     return await corrector.correct(handoff)
 
         task = asyncio.ensure_future(call())
@@ -6076,26 +6354,41 @@ class GenerationPipelineService:
                 "generation job %s restored re-check failed: %s", wait.job_id, type(error).__name__
             )
             raise GenerationPipelineError("restored_recheck_unavailable", 503) from None
+        self._require_open()
         if self._restored.get(wait.job_id) is not wait:
             raise GenerationPipelineError("job_already_terminal", 409)
+        settlement = self._own_selection(
+            wait.job_id, self._settle_restored(wait, choice, "manual", recheck)
+        )
         del self._restored[wait.job_id]
         if wait.timer is not None:
             wait.timer.cancel()
-        await self._apply_restored(wait, choice, "manual", recheck)
+        await asyncio.shield(settlement)
 
     async def _restored_timer(self, job_id: str, seconds: float) -> None:
         await self._sleep(bounded_wait(seconds))
-        wait = self._restored.pop(job_id, None)
-        if wait is None:
+        wait = self._restored.get(job_id)
+        if self._closing or wait is None:
             return
+        settlement = self._own_selection(
+            job_id, self._settle_restored(wait, wait.ranking[0][0], "deadline_default")
+        )
+        del self._restored[job_id]
+        await asyncio.shield(settlement)
+
+    async def _settle_restored(
+        self, wait: _RestoredWait, index: int, status: str, recheck: _Recheck | None = None
+    ) -> None:
         try:
-            index = wait.ranking[0][0]
-            recheck = await self._recheck_restored(wait, index)
-            await self._apply_restored(wait, index, "deadline_default", recheck)
+            if recheck is None:
+                recheck = await self._recheck_restored(wait, index)
+            await self._apply_restored(wait, index, status, recheck)
         except Exception as error:
-            logger.error("generation job %s restored wait failed: %s", job_id, type(error).__name__)
+            logger.error(
+                "generation job %s restored wait failed: %s", wait.job_id, type(error).__name__
+            )
             await self._finalize(
-                job_id,
+                wait.job_id,
                 GenerationJobState.FAILED,
                 "internal_error",
                 {
@@ -6384,6 +6677,9 @@ class GenerationPipelineService:
         job_id: str,
         attempts: Sequence[tuple[GenerationJobState, str, Mapping[str, Any], bool]],
         epoch: int,
+        *,
+        cancellation_attempts: Sequence[tuple[GenerationJobState, str, Mapping[str, Any], bool]]
+        | None = None,
     ) -> Literal["written", "already_terminal", "superseded", "failed"]:
         """``written`` when this call wrote the terminal row, ``already_terminal`` when the job
         was terminal before (a successor ended it; nothing is written), ``superseded`` when a
@@ -6395,8 +6691,11 @@ class GenerationPipelineService:
         successor, or of any other writer, stays ``already_terminal``."""
 
         raised: list[tuple[GenerationJobState, str]] = []
-        for state, reason, update, replace_record in attempts:
+        for index, (state, reason, update, replace_record) in enumerate(attempts):
             assert state in TERMINAL_STATES
+            options: dict[str, TerminalProposal] = {}
+            if cancellation_attempts is not None:
+                options["correction_cancel"] = TerminalProposal(*cancellation_attempts[index])
             try:
                 _, applied = await self._db(
                     self._store.finalize,
@@ -6408,6 +6707,7 @@ class GenerationPipelineService:
                     now=self._clock(),
                     replace_record=replace_record,
                     expected_resumes=epoch,
+                    **options,
                 )
                 if applied or not raised:
                     return "written" if applied else "already_terminal"
@@ -6422,6 +6722,12 @@ class GenerationPipelineService:
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
             except Exception as error:
                 raised.append((state, reason))
+                alternative = options.get("correction_cancel")
+                raised.append(
+                    (alternative.state, alternative.reason)
+                    if alternative is not None
+                    else (GenerationJobState.CANCELLED, CANCELLED_BY_CALLER)
+                )
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
         return "failed"
 
@@ -6455,6 +6761,12 @@ class GenerationPipelineService:
             if await self._write_terminal(job_id, attempt, epoch) != "failed":
                 self._stranded.pop(job_id, None)
 
+    async def _stored_end(self, job_id: str) -> tuple[str, GenerationJobState, str] | None:
+        job = await self._db(self._store.get_job, job_id)
+        if job is not None and job.terminal and job.reason_code is not None:
+            return job_id, job.state, job.reason_code
+        return None
+
     async def _finalize(
         self,
         job_id: str,
@@ -6463,6 +6775,7 @@ class GenerationPipelineService:
         update: Mapping[str, Any],
         *,
         epoch: int,
+        correction_cancel: tuple[GenerationJobState, str, Mapping[str, Any]] | None = None,
     ) -> bool:
         """Write the one terminal state of a job; it can never stay open on a write error.
 
@@ -6479,9 +6792,16 @@ class GenerationPipelineService:
         """
 
         assert state in TERMINAL_STATES
-        outcome = await self._write_terminal(
-            job_id, self._terminal_attempts(state, reason, update), epoch
-        )
+        attempts = self._terminal_attempts(state, reason, update)
+        if correction_cancel is None:
+            outcome = await self._write_terminal(job_id, attempts, epoch)
+        else:
+            outcome = await self._write_terminal(
+                job_id,
+                attempts,
+                epoch,
+                cancellation_attempts=self._terminal_attempts(*correction_cancel),
+            )
         if outcome == "failed":
             self._stranded[job_id] = epoch
         ended = self._runs.pop(job_id, None)

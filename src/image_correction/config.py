@@ -8913,14 +8913,13 @@ SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2
 
 
 class CorrectionBestEffortEditSettings(FrozenConfigModel):
-    """Whether a job with no trusted plan may still try one best-effort editor call.
+    """Whether an automatic job may return its source when its routes require a mask.
 
     Decisions 375, 376, 378 and 384: a job that cannot be planned or supported delivers an
     image whenever one can be made, labelled ``unverified`` (never ``passed``). ``enabled``
     is the deployment's choice; every tracked profile declares it and a missing or
     non-boolean value is refused. ``candidate_settings_from_runtime`` maps it to the
-    coordinator, which builds the plan-less request (``best_effort_edit``, R3-ALWAYS-IMAGE
-    B3b-2); off keeps every refusal exactly as before.
+    coordinator's source-only delivery (R3-ALWAYS-IMAGE E8).
     """
 
     enabled: StrictBool

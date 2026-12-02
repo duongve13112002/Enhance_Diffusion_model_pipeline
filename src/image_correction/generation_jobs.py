@@ -46,6 +46,7 @@ from uuid import uuid4
 from image_correction.deliverable_label import SHA256_HEX, failed_generation_record
 from image_correction.image_generation import CANDIDATE_INDEX_DIGITS, MAX_CANDIDATES_PER_JOB
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.model_memory_pass import LABEL as MODEL_MEMORY_LABEL
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import (
     NoClobberPublishUnsupportedError,
@@ -152,6 +153,7 @@ RESUMABLE_STATES: Final[frozenset[GenerationJobState]] = frozenset(
 NO_VERDICT_STATES: Final[frozenset[GenerationJobState]] = frozenset(
     {GenerationJobState.FAILED, GenerationJobState.TIMED_OUT}
 )
+CANCELLED_BY_CALLER: Final = "cancelled_by_caller"
 # ``request``, ``request_image``, ``plan`` and ``prompt`` are the inputs a resume re-reads; they
 # hold prompt text or caller images, so retention purges them with the image bytes.
 ARTIFACT_KINDS: Final = frozenset(
@@ -239,6 +241,16 @@ class ResumeClaim:
 
 
 @dataclass(frozen=True, slots=True)
+class TerminalProposal:
+    """A bound generation result to keep if the caller cancelled its optional correction."""
+
+    state: GenerationJobState
+    reason: str
+    update: Mapping[str, Any]
+    replace_record: bool
+
+
+@dataclass(frozen=True, slots=True)
 class GenerationJob:
     """One job head as stored; ``record`` holds the stage evidence documents."""
 
@@ -279,6 +291,24 @@ def _resume_count(record: Mapping[str, Any]) -> int | None:
 
     value = record.get("resumes", 0)
     return value if type(value) is int and value >= 0 else None
+
+
+def _cancelled_record(
+    current: Mapping[str, Any], update: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Keep diagnostics, dropping a result or proof proposed for a different state."""
+
+    record = {**current, **(update or {}), "failure": CANCELLED_BY_CALLER}
+    for key in ("result", "deliverable", "pass_proof", "measurement"):
+        record.pop(key, None)
+    labels = record.get("labels")
+    if isinstance(labels, list) and MODEL_MEMORY_LABEL in labels:
+        remaining = [label for label in labels if label != MODEL_MEMORY_LABEL]
+        if remaining:
+            record["labels"] = remaining
+        else:
+            del record["labels"]
+    return record
 
 
 def _candidate_entries(section: object) -> tuple[tuple[int, str], ...]:
@@ -787,6 +817,7 @@ class GenerationJobStore:
         now: datetime,
         replace_record: bool = False,
         expected_resumes: int | None = None,
+        correction_cancel: TerminalProposal | None = None,
     ) -> tuple[GenerationJob, bool]:
         """Move a job to a terminal state; ``(job, applied)``.
 
@@ -800,17 +831,11 @@ class GenerationJobStore:
         ``replace_record`` stores ``record_update`` instead of merging it into the stored
         record: the terminal write of a job whose record outgrew its bound (a refused
         ``record_too_large`` can never keep a job open).
+        On an open current row, a committed cancel wins here. A selection with an optional
+        correction can supply the independently evaluated generation outcome for that case.
         """
 
-        if terminal_state not in TERMINAL_STATES:
-            raise GenerationJobStoreError("not_a_terminal_state")
-        if terminal_state is GenerationJobState.COMPLETED and not (
-            record_update is not None and record_update.get("pass_proof")
-        ):
-            # Defence in depth: the only pass carries the proof its single writer built.
-            raise GenerationJobStoreError("completed_requires_pass_proof")
-        if reason_code is not None and _REASON.fullmatch(reason_code) is None:
-            raise ValueError("reason_code is invalid")
+        self._validate_terminal(terminal_state, reason_code, record_update)
         with self._write() as connection:
             job = self._load(connection, job_id)
             if job.terminal:
@@ -821,6 +846,20 @@ class GenerationJobStore:
                 raise GenerationJobConflictError("job_superseded")
             if expected_version is not None:
                 self._require_cas(job, expected_version, terminal_state)
+            if job.cancel_requested:
+                if correction_cancel is not None:
+                    terminal_state = correction_cancel.state
+                    reason_code = correction_cancel.reason
+                    record_update = correction_cancel.update
+                    replace_record = correction_cancel.replace_record
+                    self._validate_terminal(terminal_state, reason_code, record_update)
+                else:
+                    terminal_state = GenerationJobState.CANCELLED
+                    reason_code = CANCELLED_BY_CALLER
+                    record_update = _cancelled_record(
+                        {} if replace_record else job.record, record_update
+                    )
+                    replace_record = True
             updated = self._update(
                 connection,
                 job,
@@ -832,6 +871,20 @@ class GenerationJobStore:
             )
             self._schedule_purge(connection, job_id, now, only_open=True)
             return updated, True
+
+    @staticmethod
+    def _validate_terminal(
+        state: GenerationJobState, reason: str | None, update: Mapping[str, Any] | None
+    ) -> None:
+        if state not in TERMINAL_STATES:
+            raise GenerationJobStoreError("not_a_terminal_state")
+        if state is GenerationJobState.COMPLETED and not (
+            update is not None and update.get("pass_proof")
+        ):
+            # Defence in depth: the only pass carries the proof its single writer built.
+            raise GenerationJobStoreError("completed_requires_pass_proof")
+        if reason is not None and _REASON.fullmatch(reason) is None:
+            raise ValueError("reason_code is invalid")
 
     def request_cancel(self, job_id: str) -> GenerationJob:
         """Record a cancel request on an open job (a no-op on a terminal one)."""
@@ -854,7 +907,8 @@ class GenerationJobStore:
 
         Policy ``fail`` (decision 245): no stage is re-run and nothing is resumed. A job in
         ``correcting`` is ``failed`` with ``correction_interrupted`` (decision 253, under
-        either policy), one past its deadline is ``timed_out``, one written under another
+        either policy), another open job with a committed cancel ends ``cancelled``, one
+        past its deadline is ``timed_out``, one written under another
         configuration is ``failed`` with ``config_changed`` and the rest are ``failed`` with
         ``interrupted``. Policy ``resume`` ends the same first three and leaves the rest
         open: :meth:`resumable_jobs` lists them and :meth:`claim_resume` takes one. A job in
@@ -914,6 +968,8 @@ class GenerationJobStore:
                         result = job.record.get("result")
                         if isinstance(result, Mapping):
                             update["result"] = {**result, "passed": False}
+                    elif job.cancel_requested:
+                        state, reason = GenerationJobState.CANCELLED, CANCELLED_BY_CALLER
                     elif job.deadline_at <= now:
                         state, reason = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
@@ -925,6 +981,8 @@ class GenerationJobStore:
                     update["failure"] = reason
                     if state in NO_VERDICT_STATES:
                         update.update(self._failed_update(connection, job, state, reason, update))
+                    if state is GenerationJobState.CANCELLED:
+                        update = _cancelled_record({} if replace else job.record, update)
                     self._update(
                         connection,
                         job,
@@ -932,7 +990,7 @@ class GenerationJobStore:
                         reason,
                         update,
                         terminal_at=now,
-                        replace_record=replace,
+                        replace_record=replace or state is GenerationJobState.CANCELLED,
                     )
                     self._schedule_purge(connection, job_id, now, only_open=False)
                 return job_id, state, reason
@@ -995,7 +1053,7 @@ class GenerationJobStore:
                     resumes = _resume_count(job.record)
                     refusal: tuple[GenerationJobState, str] | None
                     if job.cancel_requested:
-                        refusal = GenerationJobState.CANCELLED, "cancelled_by_caller"
+                        refusal = GenerationJobState.CANCELLED, CANCELLED_BY_CALLER
                     elif job.deadline_at <= now:
                         refusal = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
@@ -1011,6 +1069,8 @@ class GenerationJobStore:
                             refused.update(
                                 self._failed_update(connection, job, state, reason, refused)
                             )
+                        if state is GenerationJobState.CANCELLED:
+                            refused = _cancelled_record({} if replace else job.record, refused)
                         updated = self._update(
                             connection,
                             job,
@@ -1018,7 +1078,7 @@ class GenerationJobStore:
                             reason,
                             refused,
                             terminal_at=now,
-                            replace_record=replace,
+                            replace_record=replace or state is GenerationJobState.CANCELLED,
                         )
                         self._schedule_purge(connection, job_id, now, only_open=False)
                         return ResumeClaim(updated, refusal)

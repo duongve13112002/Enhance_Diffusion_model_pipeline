@@ -86,6 +86,12 @@ MODEL = "flux.2-klein-4b"
 DUMMY_KEY = "test-owned-dummy-route-key"
 
 
+def test_images_edit_executor_offers_only_the_reviewed_path() -> None:
+    assert callable(OpenAIImagesCorrectionRouteExecutor.execute)
+    assert not hasattr(OpenAIImagesCorrectionRouteExecutor, "best_effort")
+    assert not hasattr(OpenAIImagesCorrectionRouteExecutor, "best_effort_intent")
+
+
 def qwen_dispatch(
     monkeypatch: pytest.MonkeyPatch,
     request: EditRequest,

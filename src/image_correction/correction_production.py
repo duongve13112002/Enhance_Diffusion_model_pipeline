@@ -398,9 +398,6 @@ def correction_production_from_settings(
             # The same qualified capability the operator reads (``_load_route_capabilities``).
             mask_free=capabilities.mask_transport is MaskTransport.NONE,
             soft_mask=capabilities.mask_transport is MaskTransport.VISUAL_HINT,
-            # R3-ALWAYS-IMAGE: only the Images Edit executor offers the plan-less call; the
-            # Gemini route is evaluation-only (N034 item 6) and has none.
-            best_effort=getattr(executor, "best_effort", None),
         )
         capability_ids[service_id] = capability_id
     candidates = CandidateCoordinator(

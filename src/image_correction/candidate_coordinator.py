@@ -25,7 +25,6 @@ from image_correction.automatic_review import (
     settle_automatic_exit,
     write_disposition,
 )
-from image_correction.best_effort_edit import BestEffortContext, BestEffortExecutor
 from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_jobs import (
     PLACEMENT_REPLAN_REQUIRED,
@@ -281,14 +280,10 @@ class CandidateRoute:
     # (``MaskTransport.VISUAL_HINT``). Neither ``mask_free`` nor ``soft_mask`` means a hard
     # mask route (``NATIVE_MASK``), the fail-closed default.
     soft_mask: bool = False
-    # B3b-2: the plan-less editor call of this route (``None``: the route offers none, so
-    # best-effort never runs on it) and whether its endpoint is operated by a third party.
-    best_effort: BestEffortExecutor | None = None
+    # Whether the endpoint is operated by a third party.
     cloud_boundary: bool = False
 
     def __post_init__(self) -> None:
-        if self.best_effort is not None and not callable(self.best_effort):
-            raise TypeError("candidate route best-effort executor must be callable")
         if type(self.cloud_boundary) is not bool:
             raise TypeError("candidate route cloud boundary fact is invalid")
         for label, value in (
@@ -329,11 +324,8 @@ class CandidateRouteCallbacks:
     supports_pixel_exact: bool = False
     mask_free: bool = False
     soft_mask: bool = False
-    best_effort: BestEffortExecutor | None = None
 
     def __post_init__(self) -> None:
-        if self.best_effort is not None and not callable(self.best_effort):
-            raise TypeError("candidate route callback best-effort executor must be callable")
         if not isinstance(self.capability_id, str) or not self.capability_id:
             raise ValueError("candidate route callback capability identity is invalid")
         if type(self.supports_pixel_exact) is not bool:
@@ -635,15 +627,14 @@ class CandidateCoordinator:
         automatic_exits = (
             review_mode is CandidateReviewMode.AUTOMATIC and job.candidate_review_mode is not None
         )
-        if (
-            automatic_exits
-            and self._settings.best_effort_edit
-            and job.reason_code == effort.BEST_EFFORT_QUEUED
-            and not self._store.candidates_for_job(job_id)
-        ):
-            # E5: planning left no trusted plan, so there is no route to authorize; the
-            # plan-less edit runs on the route the job's own chain picks.
-            return await self._run_best_effort(job, trigger=self._queued_trigger(job_id))
+        if automatic_exits and job.reason_code == effort.BEST_EFFORT_QUEUED:
+            # A queued fallback from an earlier version must never enter an editor route.
+            choice = (
+                self.best_effort_decision(job_id)
+                if self._settings.best_effort_edit
+                else effort.BestEffortChoice("none", effort.REFUSED_CHANGE_SCOPE)
+            )
+            return self._settle_best_effort(job, self._queued_trigger(job_id), choice)
         routes = self._eligible_routes(job_id)
         prior = self._store.candidates_for_job(job_id)
         if any(item.ordinal >= job.candidate_index for item in prior):
@@ -1045,15 +1036,14 @@ class CandidateCoordinator:
                 and result.editor_result is None
                 and not self._store.candidates_for_job(job_id)
             ):
-                # E7: SAM (or its provenance) is down, so the plan cannot be turned into a
-                # support. No editor ran; a plan-less edit may still answer, else the old
-                # exit below stands, now naming why best-effort could not run (as E5 and E8).
+                # E7 support failed. E8 may serve the source; other cases keep the
+                # original support disposition with the bounded fallback refusal.
                 support_trigger = effort.support_trigger(result.reason_codes)
                 if support_trigger is not None:
                     choice = self.best_effort_decision(job_id)
-                    if choice.action != "none":
-                        return await self._run_best_effort(current, trigger=support_trigger)
-                    best_effort_refusal = (choice.reason or effort.REFUSED_NO_ROUTE,)
+                    if choice.action == "source":
+                        return self._settle_best_effort(current, support_trigger, choice)
+                    best_effort_refusal = (choice.reason,)
             if (
                 result.status is PipelineStatus.NEEDS_REVIEW
                 and result.terminal_stage is PipelineStage.SUPPORT
@@ -2718,7 +2708,6 @@ class CandidateCoordinator:
         expected_etag: str | None = None,
         extra_reasons: tuple[str, ...] = (),
         raw_ordinal: int | None = None,
-        best_effort_ordinal: int | None = None,
     ) -> DurableCorrectionJob:
         """Settle one former human exit of an automatic job (PM rule 1).
 
@@ -2738,7 +2727,6 @@ class CandidateCoordinator:
             exclude_ordinals=exclude,
             expected_etag=expected_etag,
             raw_ordinal=raw_ordinal,
-            best_effort_ordinal=best_effort_ordinal,
         )
 
     def _candidate_integrity(self, record: CandidateAttemptRecord) -> bool:
@@ -2938,13 +2926,7 @@ class CandidateCoordinator:
         return found
 
     def best_effort_decision(self, job_id: str) -> effort.BestEffortChoice:
-        """What a plan-less edit may do for this job: run a route, return the source, or refuse.
-
-        The request must be semantic, carry no reference and be no placement job; the route
-        comes from the job's own chain (the shared mask order of ``_eligible_routes``), so a
-        masked job never sees a mask-free route (decision 384) and a route over a cloud
-        boundary needs the request's ``allow_cloud``.
-        """
+        """Choose the source-only result or its bounded refusal from the stored request."""
 
         requests = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
         facts = effort.request_facts(requests[0][1]) if len(requests) == 1 else None
@@ -2956,17 +2938,17 @@ class CandidateCoordinator:
             return effort.BestEffortChoice("none", reason=effort.REFUSED_REFERENCES)
         if self._is_placement_job(job_id):
             return effort.BestEffortChoice("none", reason=effort.REFUSED_PLACEMENT)
+        routes = self._eligible_routes(job_id)
+
         return effort.choose_route(
             tuple(
                 effort.BestEffortRoute(
                     production=route.production_eligible and not route.evaluation_only,
                     editor_placed_only=route.editor_placed_only,
-                    has_hook=route.best_effort is not None,
                     mask_free=route.mask_free,
-                    soft_mask=route.soft_mask,
                     cloud_boundary=route.cloud_boundary,
                 )
-                for route in self._eligible_routes(job_id)
+                for route in routes
             ),
             user_mask=self._has_user_mask(job_id),
             allow_cloud=facts.allow_cloud,
@@ -2976,7 +2958,7 @@ class CandidateCoordinator:
     def settle_without_plan(
         self, job_id: str, reason_codes: tuple[str, ...]
     ) -> tuple[DurableCorrectionJob | None, tuple[str, ...]]:
-        """E5: a planning stop with no trusted plan queues the plan-less edit (or the source).
+        """Return the source for an eligible planning stop, or let G01 record the refusal.
 
         Returns the job when best-effort took it over, else ``None`` with the named refusal
         reasons the caller keeps in its own (unchanged) disposition record. A reason outside
@@ -2997,15 +2979,7 @@ class CandidateCoordinator:
         choice = self.best_effort_decision(job_id)
         if choice.action == "source":
             return self._best_effort_source(job, trigger=trigger), ()
-        if choice.action != "run":
-            return None, (choice.reason or effort.REFUSED_NO_ROUTE,)
-        queued = self._store.transition(
-            job_id,
-            CorrectionJobState.CANDIDATE_QUEUED,
-            expected_etag=job.etag,
-            reason_code=effort.BEST_EFFORT_QUEUED,
-        )
-        return queued, ()
+        return None, (choice.reason,)
 
     def _best_effort_source(
         self, job: DurableCorrectionJob, *, trigger: str
@@ -3044,25 +3018,14 @@ class CandidateCoordinator:
         evidence = self._artifact_bytes(job_id, CorrectionArtifactKind.PLANNING_EVIDENCE)
         return effort.planning_evidence_trigger(evidence[-1][1]) if evidence else None
 
-    async def _run_best_effort(
-        self, job: DurableCorrectionJob, *, trigger: str | None
+    def _settle_best_effort(
+        self, job: DurableCorrectionJob, trigger: str | None, choice: effort.BestEffortChoice
     ) -> DurableCorrectionJob:
-        """Run the one plan-less editor call of an automatic job and settle it (gate G39).
-
-        The result is delivered ``unverified`` under its best-effort token, never ranked and
-        never passed; an editor failure, an invalid result or a refusal ends the job
-        ``failed`` with a named reason and no image (nothing is retried: a provider may have
-        been reached).
-        """
+        """Settle a historical queue entry or deliver an eligible source after E7."""
 
         job_id = job.job_id
-        if trigger is None:
-            return self._automatic_exit(
-                job_id, effort.BEST_EFFORT_GATE, effort.REFUSED_TRIGGER, expected_etag=job.etag
-            )
-        reasons = (trigger,)
-        cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
-        if job.cancel_requested or cancel_event.is_set():
+        cancel_event = self._cancel_events.get(job_id)
+        if job.cancel_requested or (cancel_event is not None and cancel_event.is_set()):
             return self._store.transition(
                 job_id,
                 CorrectionJobState.CANCELLED,
@@ -3073,244 +3036,18 @@ class CandidateCoordinator:
             return self._automatic_exit(
                 job_id, "G37", "job_deadline_exceeded", expected_etag=job.etag
             )
-        choice = self.best_effort_decision(job_id)
+        if trigger is None:
+            return self._automatic_exit(
+                job_id, effort.BEST_EFFORT_GATE, effort.REFUSED_TRIGGER, expected_etag=job.etag
+            )
         if choice.action == "source":
             return self._best_effort_source(job, trigger=trigger)
-        if choice.action != "run" or choice.index is None:
-            return self._automatic_exit(
-                job_id,
-                effort.BEST_EFFORT_GATE,
-                choice.reason or effort.REFUSED_NO_ROUTE,
-                extra_reasons=reasons,
-                expected_etag=job.etag,
-            )
-        route = self._eligible_routes(job_id)[choice.index]
-        executor = route.best_effort
-        assert executor is not None
-        ordinal = job.candidate_index
-        user_mask = self._has_user_mask(job_id)
-        running = job
-        if job.state is CorrectionJobState.CANDIDATE_QUEUED:
-            running = self._store.transition(
-                job_id,
-                CorrectionJobState.CANDIDATE_RUNNING,
-                expected_etag=job.etag,
-                candidate_index=ordinal,
-            )
-        timeout_seconds = min(
-            self._settings.candidate_timeout_seconds,
-            max(0.0, (running.deadline_at - datetime.now(UTC)).total_seconds()),
-        )
-        if timeout_seconds <= self._settings.shutdown_timeout_seconds:
-            return self._automatic_exit(
-                job_id, "G37", "candidate_deadline_unavailable", expected_etag=running.etag
-            )
-        work_deadline = time.monotonic() + (
-            timeout_seconds - self._settings.shutdown_timeout_seconds
-        )
-        deadline_reached = threading.Event()
-
-        def cancellation_requested() -> bool:
-            return (
-                cancel_event.is_set()
-                or deadline_reached.is_set()
-                or self._cancelled_in_store(job_id)
-            )
-
-        def dispatch_cancellation_requested() -> bool:
-            return cancel_event.is_set() or deadline_reached.is_set()
-
-        context = BestEffortContext(
-            job_id=job_id,
-            ordinal=ordinal,
-            service_id=route.service_id,
-            capability_id=route.capability_id,
-            deadline_monotonic=work_deadline,
-            max_logical_calls=self._settings.max_editor_logical_calls,
-            max_safe_transport_attempts=self._settings.max_safe_transport_attempts,
-            retry_ambiguous_outcomes=self._settings.retry_ambiguous_outcomes,
-            gpu_ids=self._settings.gpu_ids,
-            max_gpu_workers=self._settings.max_gpu_workers,
-            cancel_requested=cancellation_requested,
-            dispatch_cancel_requested=dispatch_cancellation_requested,
-        )
-        output: object = None
-        failed = False
-        revoked = False
-        domain_gate = self._domain_gates.setdefault(route.resource_domain, _ResourceDomainGate())
-        acquired_domain = False
-        try:
-            await asyncio.wait_for(
-                domain_gate.acquire(route.service_id),
-                timeout=max(0.0, work_deadline - time.monotonic()),
-            )
-            acquired_domain = True
-            try:
-                self._active_routes[job_id] = route
-                execution = asyncio.create_task(run_non_abandonable_thread(executor, context))
-
-                async def cancel_at_deadline() -> None:
-                    await asyncio.sleep(max(0.0, work_deadline - time.monotonic()))
-                    deadline_reached.set()
-                    await run_non_abandonable_thread(route.cancel_and_cleanup, job_id)
-
-                watchdog = asyncio.create_task(cancel_at_deadline())
-                try:
-                    output = await execution
-                    if deadline_reached.is_set():
-                        failed = True
-                finally:
-                    watchdog.cancel()
-                    await asyncio.gather(watchdog, return_exceptions=True)
-            finally:
-                self._active_routes.pop(job_id, None)
-                await domain_gate.release(route.service_id)
-                acquired_domain = False
-        except TimeoutError:
-            deadline_reached.set()
-            failed = True
-        except asyncio.CancelledError:
-            cancel_event.set()
-            raise
-        except AutoReferenceRevokedError:
-            failed = revoked = True
-        except Exception:
-            failed = True
-        finally:
-            if acquired_domain:
-                await domain_gate.release(route.service_id)
-            cleanup_ok = await self._cleanup_route(route, job_id)
-        current = self._store.get_job(job_id)
-        if current is None:
-            raise CandidateCoordinatorError("candidate job disappeared")
-        if current.state.is_terminal:
-            return current
-        if current.cancel_requested or cancel_event.is_set():
-            return self._store.transition(
-                job_id,
-                CorrectionJobState.CANCELLED,
-                expected_etag=current.etag,
-                reason_code="cancellation_acknowledged",
-            )
-        if revoked or self._store.auto_reference_purge_state(job_id) != "none":
-            return self._store.transition(
-                job_id,
-                CorrectionJobState.FAILED,
-                expected_etag=current.etag,
-                reason_code="auto_reference_authority_revoked",
-            )
-        if deadline_reached.is_set():
-            return self._automatic_exit(
-                job_id, "G37", "candidate_deadline_exceeded", expected_etag=current.etag
-            )
-        if not cleanup_ok:
-            return self._automatic_exit(
-                job_id, "G13", "candidate_cleanup_failed", expected_etag=current.etag
-            )
-        refusal: str | None = effort.FAILED_EDITOR
-        if not failed and isinstance(output, effort.BestEffortOutput):
-            refusal = effort.check_candidate(output) or self._best_effort_unbound(job_id, output)
-        if refusal is None:
-            assert isinstance(output, effort.BestEffortOutput)
-            token = effort.delivery_reasons(user_mask=user_mask)[0]
-            try:
-                self._persist_best_effort(
-                    job_id,
-                    route,
-                    ordinal,
-                    output,
-                    trigger=trigger,
-                    token=token,
-                    soft_guide=route.soft_mask and user_mask,
-                )
-            except AutoReferenceRevokedError:
-                return self._store.transition(
-                    job_id,
-                    CorrectionJobState.FAILED,
-                    expected_etag=current.etag,
-                    reason_code="auto_reference_authority_revoked",
-                )
-            except (CorrectionJobStoreError, ValueError, TypeError, OSError):
-                refusal = effort.FAILED_CANDIDATE
-            else:
-                return self._automatic_exit(
-                    job_id,
-                    effort.BEST_EFFORT_GATE,
-                    token,
-                    extra_reasons=reasons,
-                    best_effort_ordinal=ordinal,
-                )
-        return self._automatic_exit(job_id, effort.BEST_EFFORT_GATE, refusal, extra_reasons=reasons)
-
-    def _best_effort_unbound(self, job_id: str, output: effort.BestEffortOutput) -> str | None:
-        """A refusal token unless the output names exactly this job's stored source and mask and
-        was built with the stored request's pose and layout permissions (decision 409)."""
-
-        sources = self._artifact_bytes(job_id, CorrectionArtifactKind.SOURCE_IMAGE)
-        masks = self._artifact_bytes(job_id, CorrectionArtifactKind.USER_MASK)
-        requests = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
-        facts = effort.request_facts(requests[0][1]) if len(requests) == 1 else None
-        if (
-            len(sources) != 1
-            or sources[0][0] != output.source_sha256
-            or len(masks) > 1
-            or (masks[0][0] if masks else None) != output.user_mask_sha256
-            or facts is None
-            or facts.allow_pose_change != output.allow_pose_change
-            or facts.allow_layout_change != output.allow_layout_change
-        ):
-            return effort.FAILED_CANDIDATE
-        return None
-
-    def _persist_best_effort(
-        self,
-        job_id: str,
-        route: CandidateRoute,
-        ordinal: int,
-        output: effort.BestEffortOutput,
-        *,
-        trigger: str,
-        token: str,
-        soft_guide: bool,
-    ) -> None:
-        """Retain the raw editor candidate and its hash-bound report (reviewable: never)."""
-
-        candidate = output.result.candidate
-        assert candidate is not None
-        raw_artifact, _ = self._store.add_artifact(
+        return self._automatic_exit(
             job_id,
-            CorrectionArtifactKind.RAW_CANDIDATE,
-            candidate.descriptor.media_type.value,
-            candidate.data,
-        )
-        summary_bytes = _summary_bytes(
-            effort.candidate_summary(
-                output,
-                job_id=job_id,
-                service_id=route.service_id,
-                capability_id=route.capability_id,
-                trigger=trigger,
-                reasons=(token,),
-            )
-        )
-        result_artifact, _ = self._store.add_artifact(
-            job_id, CorrectionArtifactKind.FINAL_REPORT, "application/json", summary_bytes
-        )
-        self._store.record_candidate(
-            CandidateAttemptRecord(
-                job_id=job_id,
-                ordinal=ordinal,
-                service_id=route.service_id,
-                pipeline_status=PipelineStatus.NEEDS_REVIEW.value,
-                result_sha256=hashlib.sha256(summary_bytes).hexdigest(),
-                result_artifact_id=result_artifact.artifact_id,
-                raw_candidate_artifact_id=raw_artifact.artifact_id,
-                reason_codes=(token, *((USER_MASK_SOFT_GUIDE,) if soft_guide else ())),
-                production_eligible=route.production_eligible,
-                evaluation_only=route.evaluation_only,
-                reviewable=False,
-                created_at=datetime.now(UTC),
-            )
+            effort.BEST_EFFORT_GATE,
+            choice.reason,
+            extra_reasons=(trigger,),
+            expected_etag=job.etag,
         )
 
     def _recorded_reason_codes(
@@ -4030,7 +3767,6 @@ def candidate_routes_from_runtime(
                 supports_pixel_exact=callback.supports_pixel_exact,
                 mask_free=callback.mask_free,
                 soft_mask=callback.soft_mask,
-                best_effort=callback.best_effort,
                 cloud_boundary=resolved.settings.editor.route_uses_cloud_boundary(service_id),
                 editor_placed_only=resolved.settings.route_serves_editor_placed_only(service_id),
             )

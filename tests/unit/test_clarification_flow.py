@@ -2,8 +2,8 @@
 
 Real durable store, coordinator, runtime, dispatcher and HTTP app drive every case. The only
 doubles are labelled: the scripted VLM planner that returns a chosen ``clarification`` (the
-model's reply is the one thing a test must choose), the scripted auditor and the plan-less
-editor recorder of ``test_best_effort_flow``. Fail-closed invariants: automatic mode never
+model's reply is the one thing a test must choose), the scripted auditor and the reviewed
+route recorder of ``test_best_effort_flow``. Fail-closed invariants: automatic mode never
 waits for a person; the question is shown only for a ``none`` job failed as
 ``request_ambiguous`` and for a ``usable`` job delivered unverified; a question never turns a
 result into a pass; an ignored question (switch off, too long, untrusted ledger) changes
@@ -22,7 +22,6 @@ from test_automatic_mode import disposition, visited_states
 from test_best_effort_flow import (
     SOURCE,
     assert_no_image,
-    assert_unverified_candidate,
     effort_runtime,
     run_dispatched,
 )
@@ -56,6 +55,7 @@ from image_correction.correction_jobs_api import (
     create_correction_jobs_app,
 )
 from image_correction.deliverable_label import (
+    LABEL_NOT_EDITED,
     LABEL_PASSED,
     LABEL_UNVERIFIED,
     REASON_INTERPRETATION_UNCONFIRMED,
@@ -225,15 +225,14 @@ async def test_none_fails_the_job_with_the_question_as_the_result_and_no_person(
     project_tmp: Path,
 ) -> None:
     auditor = ScriptedAuditor(mode="edit")
-    runtime, editor, planned = effort_runtime(project_tmp, auditor=auditor)
+    runtime, planned = effort_runtime(project_tmp, auditor=auditor)
     swap_gate(runtime, gate(NONE, auditor=auditor)[0])
     final = await run_dispatched(runtime, project_tmp, "ambiguous-none")
     assert (final.state, final.reason_code) == (State.FAILED, REASON_REQUEST_AMBIGUOUS)
     record = disposition(runtime.store, "ambiguous-none")
     assert (record["gate_id"], record["outcome"]) == ("G04", "terminal")
     assert record["reason_codes"] == [REASON_REQUEST_AMBIGUOUS]
-    # Best-effort is on in this profile, yet no plan-less edit answers a request with no reading.
-    assert editor.calls == 0 and planned.calls == 0 and auditor.calls == 0
+    assert planned.calls == 0 and auditor.calls == 0
     assert_no_image(runtime.store, "ambiguous-none")
     assert not HUMAN_STATES & set(visited_states(runtime.store, "ambiguous-none"))
     stored = read_clarification(runtime.store, "ambiguous-none")
@@ -250,13 +249,13 @@ async def test_usable_continues_on_the_best_reading_and_delivers_it_unverified_w
     project_tmp: Path,
 ) -> None:
     auditor = ScriptedAuditor(mode="fail")
-    runtime, editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    runtime, planned = effort_runtime(project_tmp, auditor=auditor, mask_free=False)
     swap_gate(runtime, gate(USABLE, auditor=auditor)[0])
     final = await run_dispatched(runtime, project_tmp, "ambiguous-usable")
     assert final.state is State.COMPLETED_UNVERIFIED
-    record, _data = runtime.store.read_deliverable("ambiguous-usable")  # type: ignore[misc]
-    assert record.label.label == LABEL_UNVERIFIED and not record.label.is_pass
-    assert editor.calls == 1
+    record, data = runtime.store.read_deliverable("ambiguous-usable")
+    assert record.label.label == LABEL_NOT_EDITED and data == SOURCE
+    assert planned.calls == 0
     assert not HUMAN_STATES & set(visited_states(runtime.store, "ambiguous-usable"))
     assert _clarification_document(runtime.store, final) == CorrectionClarificationDocument(
         schema_version="1", interpretation="usable", question=NICER
@@ -267,20 +266,21 @@ async def test_usable_continues_on_the_best_reading_and_delivers_it_unverified_w
 @pytest.mark.asyncio
 async def test_a_switched_off_gate_changes_nothing_for_the_job(project_tmp: Path) -> None:
     auditor = ScriptedAuditor(mode="fail")
-    runtime, editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    runtime, planned = effort_runtime(project_tmp, auditor=auditor, mask_free=False)
     swap_gate(runtime, gate(NONE, limit=None, auditor=auditor)[0])
     final = await run_dispatched(runtime, project_tmp, "ambiguous-off")
-    assert final.state is State.COMPLETED_UNVERIFIED and editor.calls == 1
+    assert final.state is State.COMPLETED_UNVERIFIED and planned.calls == 0
     assert read_clarification(runtime.store, "ambiguous-off") is None
     assert _clarification_document(runtime.store, final) is None
-    assert_unverified_candidate(runtime.store, "ambiguous-off", ("mask_free_best_effort",))
+    record, data = runtime.store.read_deliverable("ambiguous-off")
+    assert record.label.label == LABEL_NOT_EDITED and data == SOURCE
     await runtime.close()
 
 
 @pytest.mark.asyncio
 async def test_a_clear_prompt_never_writes_a_question(project_tmp: Path) -> None:
     auditor = ScriptedAuditor(mode="fail")
-    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    runtime, _planned = effort_runtime(project_tmp, auditor=auditor)
     swap_gate(runtime, gate(None, auditor=auditor)[0])
     final = await run_dispatched(runtime, project_tmp, "clear-prompt")
     assert read_clarification(runtime.store, "clear-prompt") is None
@@ -317,7 +317,7 @@ async def test_the_receipt_carries_the_question_of_a_failed_ambiguous_job(
     project_tmp: Path,
 ) -> None:
     auditor = ScriptedAuditor(mode="edit")
-    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    runtime, _planned = effort_runtime(project_tmp, auditor=auditor)
     swap_gate(runtime, gate(NONE, auditor=auditor)[0])
     receipt = await status_over_http(runtime, project_tmp, "http-none", {"failed"})
     assert receipt["reason_code"] == REASON_REQUEST_AMBIGUOUS
@@ -331,11 +331,11 @@ async def test_the_receipt_carries_the_question_of_a_failed_ambiguous_job(
 
 
 @pytest.mark.asyncio
-async def test_the_receipt_carries_the_question_next_to_the_unverified_image(
+async def test_the_receipt_carries_the_question_next_to_the_source_only_image(
     project_tmp: Path,
 ) -> None:
     auditor = ScriptedAuditor(mode="fail")
-    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    runtime, _planned = effort_runtime(project_tmp, auditor=auditor, mask_free=False)
     swap_gate(runtime, gate(USABLE, auditor=auditor)[0])
     receipt = await status_over_http(runtime, project_tmp, "http-usable", {"completed_unverified"})
     assert receipt["clarification"] == {
@@ -343,14 +343,14 @@ async def test_the_receipt_carries_the_question_next_to_the_unverified_image(
         "interpretation": "usable",
         "question": NICER,
     }
-    assert receipt["deliverable"]["label"] == LABEL_UNVERIFIED
+    assert receipt["deliverable"]["label"] == LABEL_NOT_EDITED
     await runtime.close()
 
 
 @pytest.mark.asyncio
 async def test_a_receipt_without_a_question_keeps_its_bytes(project_tmp: Path) -> None:
     auditor = ScriptedAuditor(mode="fail")
-    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    runtime, _planned = effort_runtime(project_tmp, auditor=auditor, mask_free=False)
     swap_gate(runtime, gate(None, auditor=auditor)[0])
     receipt = await status_over_http(runtime, project_tmp, "http-clear", {"completed_unverified"})
     assert "clarification" not in receipt
