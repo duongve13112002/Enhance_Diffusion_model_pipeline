@@ -11,7 +11,8 @@ import hashlib
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -28,6 +29,7 @@ from image_correction.generation_jobs import (
     new_job_id,
     read_verified_bundle,
 )
+from image_correction.generation_pipeline import _Run, _SupersededError
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_pipeline_doubles import build_store, make_service
@@ -41,6 +43,46 @@ State = GenerationJobState
 DIGEST = "a" * 64
 OTHER = "b" * 64
 LATER = NOW + timedelta(minutes=5)
+
+
+@pytest.mark.asyncio
+async def test_runner_advance_is_atomic_with_concurrent_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, stages, _ = retrieval_setup()
+    service, _, store = dated(tmp_path, settings, stages)
+    job, _ = create(store)
+    read = store.get_job
+    raced = 0
+
+    def read_before_progress(job_id: str) -> Any:
+        nonlocal raced
+        stale = read(job_id)
+        raced += 1
+        store.merge_record(job_id, expected_resumes=0, record_update={"raced": raced})
+        return stale
+
+    monkeypatch.setattr(store, "get_job", read_before_progress)
+    run = cast(_Run, SimpleNamespace(job_id=job.job_id, record={}, resumes=0, caps=set()))
+    store.request_cancel(job.job_id)
+    try:
+        await service._advance(run, State.PLANNING, {"advanced": True})
+        moved = read(job.job_id)
+        assert moved is not None
+        assert moved.state is State.PLANNING and moved.cancel_requested
+        assert moved.record["advanced"] is True
+        assert raced == 0
+
+        store.merge_record(job.job_id, expected_resumes=0, record_update={"resumes": 1})
+        with pytest.raises(_SupersededError):
+            await service._advance(run, State.GENERATING, {"stale": True})
+        run.resumes = 1
+        await service._advance(run, State.PLANNING, {"resumed": True})
+        resumed = read(job.job_id)
+        assert resumed is not None and resumed.state is State.PLANNING
+        assert resumed.record["resumed"] and "stale" not in resumed.record
+    finally:
+        await service.aclose()
 
 
 def create(

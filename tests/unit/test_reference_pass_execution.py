@@ -15,6 +15,7 @@ from PIL import Image
 
 import image_correction.support_assembly as assembly
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, EditOperationKind
+from image_correction.candidate_coordinator import _result_summary
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -36,6 +37,7 @@ from image_correction.editor_contracts import (
     reference_input_manifest,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
+from image_correction.reference_dispatch import observe_edit_dispatch
 from image_correction.reference_pass_execution import _sequential_add, run_reference_passes
 from image_correction.references import BindingDecision, BindingStrength
 from image_correction.support_assembly import ReferenceImageEvidence
@@ -824,6 +826,24 @@ def test_middle_timeout_never_returns_completed_partial_edit(monkeypatch: Any) -
     assert len(result.multipass) == 2 and not result.multipass_whole_verified
     assert any(row[1].value == "raw_candidate" for row in editor.artifact_store.records)
     assert any(row[1].value == "final_report" for row in editor.artifact_store.records)
+
+
+def test_partial_chain_reports_each_actual_dispatch_once(monkeypatch: Any) -> None:
+    class RecordingEditor(EditorDouble):
+        def __call__(self, request: Any, instruction: Any) -> Any:
+            observe_edit_dispatch(request.references)
+            return super().__call__(request, instruction)
+
+    result, editor, _, _, _ = execute(monkeypatch, editor=RecordingEditor(fail_second=True))
+    assert len(editor.requests) == len(result.multipass) == 2
+    summary = _result_summary(result, composite_artifact_id=None)
+    payload = cast(dict[str, Any], summary["reference_payload"])
+    assert payload["dispatches"] == 2
+    assert payload["sent"] == 0 and payload["user_sent"] == 2
+    receipts = cast(list[dict[str, Any]], summary["reference_dispatch_receipts"])
+    assert len({item["event_id"] for item in receipts}) == 2
+    passes = cast(list[dict[str, Any]], summary["multipass"])
+    assert [row["reference_payload"]["dispatches"] for row in passes] == [1, 1]
 
 
 def test_cancellation_between_passes_stops_before_second_editor(monkeypatch: Any) -> None:

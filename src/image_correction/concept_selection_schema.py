@@ -68,6 +68,8 @@ ROUTE_GEMINI_CLOUD: Final = "gemini_cloud"
 # Protocol-bound: the Gemini stage name route A runs under (``gemini_vlm_settings.
 # GEMINI_VLM_STAGES``, pinned equal by a test); it is the record's ``arm_role``.
 GEMINI_CONCEPT_STAGE: Final = "concept_select"
+GEMINI_EDIT_CONCEPT_STAGE: Final = "edit_concept_select"
+GEMINI_CONCEPT_STAGES: Final = (GEMINI_CONCEPT_STAGE, GEMINI_EDIT_CONCEPT_STAGE)
 # Decisions 456/457: the ids are the registry's (``vlm_provider_ids``); ``claude`` was
 # ``claude-api`` and ``local`` was ``vlm-role``.
 PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_GEMINI)
@@ -151,6 +153,30 @@ OUTCOMES: Final = (
     STAGE_OVERRUN,
     CONTEXT_UNAVAILABLE,
 )
+
+# Protocol-bound: completed selection, explicit abstention and authorized limits are
+# distinct from unreadable, interrupted or failed selection evidence.
+_AVAILABLE_SELECTION_OUTCOMES: Final = frozenset(
+    {
+        PICKED,
+        PICKED_NONE,
+        PICK_AMBIGUOUS,
+        POOL_EMPTY,
+        CLOUD_NOT_ALLOWED,
+        JOB_NOT_REGISTERED,
+        JOB_CAP,
+        WINDOW_EXHAUSTED,
+        BUDGET_EXHAUSTED,
+        USD_BUDGET_EXHAUSTED,
+        CLAUDE_REFUSAL,
+        CONTEXT_UNAVAILABLE,
+    }
+)
+
+
+def selection_outcome_available(outcome: str) -> bool:
+    return outcome in _AVAILABLE_SELECTION_OUTCOMES
+
 
 # Protocol-bound closed vocabularies of the stage's profile values (what the stage implements; the
 # chosen value is a profile value). The record carries them so a reader can tell the behaviour.
@@ -509,7 +535,7 @@ class ConceptSelectionRecord(_Model):
                 self.evidence_class != EVIDENCE_CLASS_GEMINI
                 or self.route != ROUTE_GEMINI_CLOUD
                 or any(item is None for item in arm)
-                or self.arm_role != GEMINI_CONCEPT_STAGE
+                or self.arm_role not in GEMINI_CONCEPT_STAGES
                 or self.vlm_stage is not None
             ):
                 raise ValueError(
@@ -582,7 +608,7 @@ class StageFailureRecord(_Model):
             or (self.evidence_class == EVIDENCE_CLASS_LOCAL and not has_none)
             or (
                 self.evidence_class == EVIDENCE_CLASS_GEMINI
-                and self.arm_role != GEMINI_CONCEPT_STAGE
+                and self.arm_role not in GEMINI_CONCEPT_STAGES
             )
         ):
             raise ValueError("a failure block names an arm exactly when its provider is metered")

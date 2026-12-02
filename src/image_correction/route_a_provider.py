@@ -44,6 +44,7 @@ from image_correction.vlm_providers import (
     ProviderSetupError,
     VlmClientContext,
     VlmProvider,
+    provider_entry,
     provider_from_registry,
 )
 
@@ -115,6 +116,7 @@ def route_a_provider_from_registry(
     *,
     managed_clients: Any = None,
     ledger: ClaudeCallLedger | None = None,
+    edit_catalogue: bool = False,
 ) -> VlmProvider:
     """The provider the route-A block names, composed through the registry.
 
@@ -124,17 +126,23 @@ def route_a_provider_from_registry(
 
     claude = selection.provider_id == PROVIDER_CLAUDE
     gemini = selection.provider_id == PROVIDER_GEMINI
+    gemini_stage = GEMINI_CONCEPT_STAGE
+    if edit_catalogue:
+        entry = provider_entry(selection.provider_id)
+        if entry.cloud and (
+            entry.edit_catalogue_role is None or selection.arm_role != entry.edit_catalogue_role
+        ):
+            raise ProviderSetupError("correction catalogue selector requires its own provider role")
+        if entry.edit_catalogue_role is not None:
+            gemini_stage = entry.edit_catalogue_role
+    gemini_prefix = GEMINI_CALL_PREFIX if not edit_catalogue else f"{GEMINI_CALL_PREFIX}-edit"
     return provider_from_registry(
         selection.provider_id,
         resolved,
         ProviderBuild(
             model_id=selection.model_id,
             call_prefix=(
-                CLAUDE_CALL_PREFIX
-                if claude
-                else GEMINI_CALL_PREFIX
-                if gemini
-                else VLM_ROLE_CALL_PREFIX
+                CLAUDE_CALL_PREFIX if claude else gemini_prefix if gemini else VLM_ROLE_CALL_PREFIX
             ),
             claude_role=CLAUDE_CONCEPT_SELECT_ROLE if claude else None,
             arm_role=selection.arm_role,
@@ -142,7 +150,7 @@ def route_a_provider_from_registry(
             vlm_stage=selection.vlm_stage,
             managed_clients=managed_clients,
             ledger=ledger,
-            gemini_stage=GEMINI_CONCEPT_STAGE if gemini else None,
+            gemini_stage=gemini_stage if gemini else None,
         ),
         field="generation concept_selection.provider_id",
     )

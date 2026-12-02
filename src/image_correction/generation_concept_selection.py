@@ -163,9 +163,20 @@ class ConceptSelection:
     """What the stage established for one job: the picks by requirement id (never restored)."""
 
     picks: Mapping[str, ConceptPick]
+    outcomes: Mapping[str, str] = field(default_factory=dict)
+    stage_failure: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "picks", MappingProxyType(dict(self.picks)))
+        object.__setattr__(self, "outcomes", MappingProxyType(dict(self.outcomes)))
+
+    def outcome_for(self, requirement_id: str) -> str:
+        if self.stage_failure is not None:
+            return self.stage_failure
+        outcome = self.outcomes.get(requirement_id, NOT_ATTEMPTED)
+        if requirement_id in self.picks:
+            return PICKED if outcome in {PICKED, NOT_ATTEMPTED} else BINDING_REFUSED
+        return BINDING_REFUSED if outcome == PICKED else outcome
 
     def route_a_picks(self) -> tuple[RouteAPick, ...]:
         """The picks as the freeze request and the bundle binding take them (rank-independent)."""
@@ -412,9 +423,11 @@ class ConceptSelectionStage:
         # any existing row nothing is dispatched. An unreadable ledger refuses just the same.
         existing = await self._reservations(job_id)
         if existing is None or existing > 0:
-            self._refuse(record, keywords, LEDGER_REFUSED if existing is None else RESUMED_JOB)
+            selection = self._refuse(
+                record, keywords, LEDGER_REFUSED if existing is None else RESUMED_JOB
+            )
             record.ledger_calls = existing
-            return ConceptSelection({})
+            return selection
         try:
             rows = []
             for keyword in keywords:
@@ -454,7 +467,7 @@ class ConceptSelectionStage:
             raise
         finally:
             record.ledger_calls = await self._reservations(job_id)
-        return ConceptSelection(picks)
+        return ConceptSelection(picks, {row.requirement_id: row.outcome for row in record.keywords})
 
     @staticmethod
     def _refuse(
@@ -467,7 +480,7 @@ class ConceptSelectionStage:
                     keyword.keyword_id, keyword.requirement_id, keyword.query, outcome=code
                 )
             )
-        return ConceptSelection({})
+        return ConceptSelection({}, {item.requirement_id: code for item in keywords})
 
     async def _reservations(self, job_id: str) -> int | None:
         """The provider's count of the job's route-A calls: the ledger's reservations for the

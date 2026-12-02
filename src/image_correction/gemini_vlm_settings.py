@@ -33,6 +33,7 @@ from pydantic import (
 
 from image_correction.call_limits import CallLimit, fits_within
 from image_correction.claude_settings import ArmLimits, normalized_ledger_path
+from image_correction.concept_selection_schema import GEMINI_EDIT_CONCEPT_STAGE
 from image_correction.image_transfer import ImageTransferSettings
 from image_correction.sqlite_driver import SqlitePolicy
 
@@ -50,6 +51,7 @@ GeminiVlmStage = Literal[
     "model_memory",
     "sam_concept",
     "reader",
+    "edit_concept_select",
 ]
 GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = (
     "concept_select",
@@ -63,6 +65,7 @@ GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = (
     "model_memory",
     "sam_concept",
     "reader",
+    GEMINI_EDIT_CONCEPT_STAGE,
 )
 # Protocol-bound: the manifest job mode a stage's jobs are registered under (route A runs on
 # generation jobs; the edit planner and the post-edit verifier run on edit jobs, decision 526).
@@ -93,6 +96,7 @@ GEMINI_SAM_CONCEPT_STAGE: Final = "sam_concept"
 GEMINI_READER_STAGE: Final = "reader"
 GEMINI_VLM_STAGE_MODE_SETS: Final[Mapping[str, frozenset[str]]] = {
     "concept_select": frozenset({"generate"}),
+    GEMINI_EDIT_CONCEPT_STAGE: frozenset({"edit"}),
     GEMINI_EDIT_PLANNER_STAGE: frozenset({"edit"}),
     GEMINI_EDIT_VERIFIER_STAGE: frozenset({"edit"}),
     GEMINI_AUDIT_STAGE: frozenset({"edit"}),

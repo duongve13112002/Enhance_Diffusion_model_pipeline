@@ -735,6 +735,32 @@ class GenerationJobStore:
             self._require_cas(job, expected_version, to_state)
             return self._update(connection, job, to_state, None, record_update, terminal_at=None)
 
+    def advance_run(
+        self,
+        job_id: str,
+        *,
+        expected_resumes: int,
+        to_state: GenerationJobState,
+        record_update: Mapping[str, Any],
+    ) -> GenerationJob:
+        """Advance the owning run, or merge its evidence when resuming an earlier stage."""
+
+        if to_state in TERMINAL_STATES:
+            raise GenerationJobStoreError("use_finalize_for_terminal_states")
+        with self._write() as connection:
+            job = self._load(connection, job_id)
+            if job.terminal:
+                raise GenerationJobConflictError("job_already_terminal")
+            if _resume_count(job.record) != expected_resumes:
+                raise GenerationJobConflictError("job_superseded")
+            if legal_transition(job.state, to_state):
+                state = to_state
+            elif expected_resumes > 0:
+                state = job.state
+            else:
+                raise GenerationJobConflictError("illegal_transition")
+            return self._update(connection, job, state, None, record_update, terminal_at=None)
+
     def finalize(
         self,
         job_id: str,

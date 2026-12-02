@@ -13,18 +13,33 @@ fits; any other state is refused with its own message.
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
-from image_correction.concept_selection_schema import GEMINI_CONCEPT_STAGE
+import image_correction.gemini_vlm_provider as gemini_provider
+from image_correction.concept_selection_schema import (
+    GEMINI_CONCEPT_STAGE,
+    GEMINI_EDIT_CONCEPT_STAGE,
+    JOB_NOT_REGISTERED,
+    PICKED,
+    WINDOW_EXHAUSTED,
+)
 from image_correction.config import GenerationConceptSelectionSettings, RuntimeSettings
 from image_correction.gemini_vlm_settings import GEMINI_VLM_STAGE_MODES, GEMINI_VLM_STAGES
+from image_correction.generation_concept_selection import ConceptSelectionStage
+from image_correction.route_a_provider import route_a_provider_from_registry
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT
+from tests.unit.gemini_edit_rig import edit_digest, make_edit_rig
+from tests.unit.route_a_doubles import PoolDouble, concept, keyword
 from tests.unit.test_claude_escalation import merged
+from tests.unit.test_gemini_vlm_provider import DUMMY_KEY, SpyLoader, response
 from tests.unit.test_route_a_config import stack
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -54,6 +69,133 @@ def gemini_stack() -> dict[str, Any]:
         }
     )
     return raw
+
+
+@pytest.mark.parametrize("stage", ["edit_concept_select", GEMINI_CONCEPT_STAGE])
+def test_edit_catalogue_requires_its_own_hosted_stage_grant(stage: str) -> None:
+    from tests.unit.test_auto_reference_stage import _references
+
+    raw = gemini_stack()
+    correction = raw["correction"]
+    selection = copy.deepcopy(raw["generation_pipeline"]["retrieval"]["concept_selection"])
+    raw["generation_pipeline"] = None
+    raw["merged_vlm"] = None
+    selection.update(arm_role="edit_concept_select", max_calls_per_job=1)
+    correction["references"] = _references(
+        max_keywords=2,
+        negation_judgement={"mode": "second_reader", "timeout_seconds": None},
+    ).model_dump(mode="json")
+    correction["references"]["knowledge"]["base_url"] = "http://127.0.0.1:18095"
+    reader = raw["requirement_planner"]["language_fields"]["reviewed_second_reader"]
+    reader["max_calls_per_job"] = 1
+    correction["references"]["catalogue"] = {"selection": selection, "reserve_per_keyword": 0}
+    if stage == "edit_concept_select":
+        raw["gemini_vlm"]["stages"].append(stage)
+        raw["gemini_vlm"]["stage_limits"][stage] = 1
+        settings = RuntimeSettings.model_validate(raw)
+        assert settings.correction is not None and settings.correction.references is not None
+        assert settings.correction.references.catalogue is not None
+        assert settings.correction.references.catalogue.selection.arm_role == stage
+    else:
+        with pytest.raises(ValidationError, match="edit_concept_select"):
+            RuntimeSettings.model_validate(raw)
+
+
+def test_edit_stage_uses_registry_grant_and_keeps_generation_mode_separate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.route_a_provider as providers
+    from image_correction.vlm_providers import ProviderSetupError
+
+    generation = GenerationConceptSelectionSettings.model_validate(
+        gemini_stack()["generation_pipeline"]["retrieval"]["concept_selection"]
+    )
+    edited = generation.model_copy(update={"arm_role": "edit_concept_select"})
+    builds: list[Any] = []
+
+    def registry_double(_provider: str, _resolved: Any, build: Any, **_kwargs: Any) -> Any:
+        builds.append(build)
+        return object()
+
+    monkeypatch.setattr(providers, "provider_from_registry", registry_double)
+    resolved = SimpleNamespace()
+    providers.route_a_provider_from_registry(resolved, generation)
+    providers.route_a_provider_from_registry(resolved, edited, edit_catalogue=True)
+    with pytest.raises(ProviderSetupError, match="own provider role"):
+        providers.route_a_provider_from_registry(resolved, generation, edit_catalogue=True)
+    assert [call.gemini_stage for call in builds] == ["concept_select", "edit_concept_select"]
+    assert len({call.call_prefix for call in builds}) == 2
+
+
+@pytest.mark.parametrize("grant", ["edit", "missing", "exhausted", "generation_only"])
+@pytest.mark.asyncio
+async def test_edit_selector_meters_only_its_own_available_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
+) -> None:
+    stage_name = GEMINI_EDIT_CONCEPT_STAGE
+    prompt_sha = edit_digest(0)
+    digests = (edit_digest(1),) if grant == "missing" else (prompt_sha,)
+    rig = make_edit_rig(
+        tmp_path,
+        response(
+            json.dumps({"reading": "The query names the concept.", "relations": {"C1": "same"}})
+        ),
+        key=None,
+        mode="generate" if grant == "generation_only" else "edit",
+        digests=digests,
+        stages=[stage_name],
+        stage_limits={stage_name: 1},
+        **{"window.max_window_calls": 1},
+    )
+    monkeypatch.setattr(SpyLoader, "load", lambda *_args: SimpleNamespace(value=DUMMY_KEY))
+
+    def offline_provider(_resolved: Any, *, stage: str, model_id: str, call_prefix: str) -> Any:
+        assert model_id == rig.settings.model
+        return rig.provider(stage, call_prefix)
+
+    monkeypatch.setattr(gemini_provider, "gemini_provider_from_settings", offline_provider)
+    raw = gemini_stack()["generation_pipeline"]["retrieval"]["concept_selection"]
+    selection = GenerationConceptSelectionSettings.model_validate(
+        raw | {"arm_role": stage_name, "max_calls_per_job": 1}
+    )
+    resolved = SimpleNamespace(settings=SimpleNamespace(gemini_vlm=rig.settings))
+    provider = route_a_provider_from_registry(resolved, selection, edit_catalogue=True)
+    pool = PoolDouble(default=[concept(1)])
+    selector = ConceptSelectionStage(
+        settings=selection,
+        provider=provider,
+        pool_client=pool,  # type: ignore[arg-type]  # Labelled pool client double.
+    )
+    item = keyword(1)
+
+    async def select(job_id: str) -> tuple[str, int]:
+        record = selector.new_record()
+        result = await selector.select(
+            job_id=job_id,
+            allow_cloud=True,
+            original_prompt_sha256=prompt_sha,
+            keywords=(item,),
+            record=record,
+        )
+        return result.outcome_for(item.requirement_id), record.calls_dispatched
+
+    try:
+        if grant == "exhausted":
+            assert await select("seed-job") == (PICKED, 1)
+        before = rig.rows(), len(rig.calls)
+        outcome = await select("edit-job")
+        if grant == "edit":
+            assert outcome == (PICKED, 1)
+            assert rig.stages() == [stage_name]
+            assert [state for _, state, _ in rig.rows()] == ["succeeded"]
+            assert len(rig.calls) == 1
+            assert all(part.inline_data is None for part in rig.calls[0]["contents"].parts)
+        else:
+            code = WINDOW_EXHAUSTED if grant == "exhausted" else JOB_NOT_REGISTERED
+            assert outcome == (code, 0)
+            assert (rig.rows(), len(rig.calls)) == before
+    finally:
+        await selector.close()
 
 
 def changed(path: str, value: Any) -> dict[str, Any]:

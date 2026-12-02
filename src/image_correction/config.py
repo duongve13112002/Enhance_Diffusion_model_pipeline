@@ -9184,7 +9184,7 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
         from image_correction.concept_selection_schema import (
             CONTEXT_MODES,
             CONTEXT_NONE,
-            GEMINI_CONCEPT_STAGE,
+            GEMINI_CONCEPT_STAGES,
             LOCAL_VLM_STAGES,
             MISSING_CONTEXT_POLICIES,
             ORDER_POLICIES,
@@ -9224,15 +9224,14 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
                 f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
             )
         elif self.provider_id == PROVIDER_GEMINI and (
-            self.arm_role != GEMINI_CONCEPT_STAGE
+            self.arm_role not in GEMINI_CONCEPT_STAGES
             or self.window_key is None
             or self.vlm_stage is not None
         ):
-            # Decisions 454/456: the window is the profile's ``gemini_vlm.window`` (checked against
-            # it in ``RuntimeSettings``); the stage the call books under is the fixed route-A one.
+            # RuntimeSettings binds the selected role to its flow and the profile's window.
             raise ValueError(
                 "generation concept_selection with provider gemini needs arm_role "
-                f"{GEMINI_CONCEPT_STAGE}, a window_key and vlm_stage null"
+                f"in {GEMINI_CONCEPT_STAGES}, a window_key and vlm_stage null"
             )
         try:
             prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
@@ -12309,7 +12308,10 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     def _validate_gemini_selection(
-        self, selection: GenerationConceptSelectionSettings
+        self,
+        selection: GenerationConceptSelectionSettings,
+        *,
+        edit_role: str | None = None,
     ) -> RuntimeSettings:
         """Decisions 454/456: a ``gemini`` route A is served by the profile's own ``gemini_vlm``.
 
@@ -12320,15 +12322,19 @@ class RuntimeSettings(FrozenConfigModel):
 
         from image_correction.concept_selection_schema import GEMINI_CONCEPT_STAGE
 
+        flow = "generation" if edit_role is None else "correction"
+        stage = GEMINI_CONCEPT_STAGE if edit_role is None else edit_role
         block = self.gemini_vlm
-        if block is None or not block.enabled or GEMINI_CONCEPT_STAGE not in block.stages:
+        if selection.arm_role != stage:
+            raise ValueError(f"{flow} concept_selection arm_role must be {stage}")
+        if block is None or not block.enabled or stage not in block.stages:
             raise ValueError(
-                "generation concept_selection with provider gemini needs an enabled gemini_vlm "
-                f"that lists the stage {GEMINI_CONCEPT_STAGE}"
+                f"{flow} concept_selection with provider gemini needs an enabled gemini_vlm "
+                f"that lists the stage {stage}"
             )
         if self.policy.allow_cloud is not True:
-            raise ValueError("generation concept_selection requires policy.allow_cloud")
-        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            raise ValueError(f"{flow} concept_selection requires policy.allow_cloud")
+        if edit_role is None and (self.merged_vlm is None or self.merged_vlm.mode != "on"):
             raise ValueError(
                 "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
                 "vetoes a pick)"
@@ -12338,12 +12344,12 @@ class RuntimeSettings(FrozenConfigModel):
             or selection.window_key != block.window.authorizing_decision
         ):
             raise ValueError(
-                "generation concept_selection model_id and window_key must equal gemini_vlm.model "
+                f"{flow} concept_selection model_id and window_key must equal gemini_vlm.model "
                 "and gemini_vlm.window.authorizing_decision"
             )
         if not fits_within(selection.max_calls_per_job, block.max_calls_per_job):
             raise ValueError(
-                "gemini_vlm.max_calls_per_job cannot hold generation "
+                f"gemini_vlm.max_calls_per_job cannot hold {flow} "
                 "concept_selection.max_calls_per_job"
             )
         return self
@@ -15402,14 +15408,22 @@ class RuntimeSettings(FrozenConfigModel):
             if references.max_keywords > auto.max_keywords:
                 raise ValueError("correction keyword bound exceeds the knowledge keyword bound")
         if references.catalogue is not None:
+            from image_correction.vlm_providers import provider_entry
+
             selection = references.catalogue.selection
-            if selection.provider_id != PROVIDER_LOCAL:
-                raise ValueError("correction reference catalogue requires a local VLM role")
-            self._validate_vlm_role_selection(
-                selection,
-                flow="correction",
-                require_merged=False,
-            )
+            entry = provider_entry(selection.provider_id)
+            if entry.factory is None:
+                raise ValueError("correction catalogue selector provider has no adapter")
+            if entry.cloud:
+                if entry.edit_catalogue_role is None:
+                    raise ValueError("correction catalogue selector provider has no edit role")
+                self._validate_gemini_selection(selection, edit_role=entry.edit_catalogue_role)
+            else:
+                self._validate_vlm_role_selection(
+                    selection,
+                    flow="correction",
+                    require_merged=False,
+                )
             if self._targets_own_knowledge_listener(client.base_url):
                 self._require_reference_catalogue(KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0], selection)
         return self

@@ -8,7 +8,7 @@ import json
 import math
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -83,6 +83,7 @@ from image_correction.json_depth import (
 )
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
+from image_correction.reference_dispatch import unique_edit_dispatches
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.requirement_ledger import CLARIFICATION_USABLE
 from image_correction.resources import run_non_abandonable_thread
@@ -4510,6 +4511,12 @@ def _summary_bytes(summary: Mapping[str, object]) -> bytes:
     ).encode("utf-8")
 
 
+def _result_attempts(result: CorrectionPipelineResult) -> Iterator[CorrectionPipelineResult]:
+    yield result
+    for attempt in (*result.multipass, *result.edit_rounds):
+        yield from _result_attempts(attempt)
+
+
 def _result_summary(
     result: CorrectionPipelineResult,
     *,
@@ -4608,20 +4615,39 @@ def _result_summary(
         )
     if result.auto_references is not None:
         summary["auto_references"] = result.auto_references.model_dump(mode="json")
-    attempts = (result, *result.multipass, *result.edit_rounds)
-    dispatched = {id_ for attempt in attempts for id_ in attempt.dispatched_reference_ids}
-    dispatched_users = {
-        id_ for attempt in attempts for id_ in attempt.dispatched_user_reference_ids
-    }
-    if result.auto_references is not None or dispatched or dispatched_users:
+    attempts = tuple(_result_attempts(result))
+    receipts = unique_edit_dispatches(
+        result.job_id, (receipt for attempt in attempts for receipt in attempt.editor_receipts)
+    )
+    legacy = any(attempt.editor_dispatches and not attempt.editor_receipts for attempt in attempts)
+    dispatched = {item.image_id for receipt in receipts for item in receipt.automatic}
+    dispatched_users = {item.image_id for receipt in receipts for item in receipt.user}
+    if receipts:
+        summary["reference_dispatch_receipts"] = [
+            asdict(receipt) | {"event_id": receipt.event_id.hex} for receipt in receipts
+        ]
+    if result.auto_references is not None or receipts or legacy:
         from image_correction.auto_references import edit_reference_payload
 
-        summary["reference_payload"] = edit_reference_payload(
+        payload = edit_reference_payload(
             result.auto_references,
             dispatched,
             dispatched_users,
-            sum(attempt.editor_dispatches for attempt in attempts),
+            len(receipts),
+            sent_bindings={
+                (item.image_id, requirement_id, item.store_record_id, item.blob_sha256)
+                for receipt in receipts
+                for item in receipt.automatic
+                if item.store_record_id is not None
+                for requirement_id in item.requirement_ids
+            },
         )
+        if legacy:
+            payload["dispatch_evidence"] = "legacy_unavailable"
+            payload["dispatches"] = None
+            if len(attempts) == 1 and not receipts:
+                payload["legacy_dispatches"] = result.editor_dispatches
+        summary["reference_payload"] = payload
     if result.reference_pass is not None:
         summary["reference_pass"] = asdict(result.reference_pass)
         summary["multipass_inputs"] = (

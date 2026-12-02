@@ -495,6 +495,9 @@ class CorrectionPipelineResult(PipelineModel):
         default=(), exclude_if=lambda value: not value
     )
     editor_dispatches: int = Field(default=0, ge=0, exclude_if=lambda value: not value)
+    editor_receipts: tuple[EditDispatch, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     reference_aspect_refusal: ReferenceAspectRefusalRecord | None = None
     # R3-A3: what this route attempt did with the job's automatic references; absent
     # (and omitted) when references are off or the job has no automatic evidence.
@@ -865,14 +868,17 @@ def _with_sent_references(
             **fields,
             "sent_references": result.sent_references or records,
             "dispatched_reference_ids": (
-                tuple(dict.fromkeys(id_ for call in dispatched for id_ in call.automatic))
+                tuple(
+                    dict.fromkeys(item.image_id for call in dispatched for item in call.automatic)
+                )
                 or result.dispatched_reference_ids
             ),
             "dispatched_user_reference_ids": (
-                tuple(dict.fromkeys(id_ for call in dispatched for id_ in call.user))
+                tuple(dict.fromkeys(item.image_id for call in dispatched for item in call.user))
                 or result.dispatched_user_reference_ids
             ),
             "editor_dispatches": len(dispatched) or result.editor_dispatches,
+            "editor_receipts": tuple(dispatched) or result.editor_receipts,
         }
     )
 
@@ -1549,7 +1555,7 @@ class CorrectionPipeline:
         if stop is not None:
             return stop
 
-        token = EDIT_DISPATCH.set(dispatched.append)
+        token = EDIT_DISPATCH.set((work.job_id, dispatched.append))
         try:
             with self._timed("editor"):
                 editor_result = self._use(work, self._editor, edit_request, compiled)

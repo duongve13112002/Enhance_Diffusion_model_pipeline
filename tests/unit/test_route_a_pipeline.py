@@ -2,8 +2,8 @@
 
 Labelled doubles only (``ScriptedStages`` with a scripted stage and the GEN-RETRIEVAL service
 double); nothing here is live inference or a live Claude call. Pre-mortem items covered: the stage
-runs before the one retrieval (D2), a stage failure or overrun never fails the job and leaves the
-cosine path, mode off has no stage call and no record key, a resumed job never runs the stage
+runs before the one retrieval (D2), a stage failure or overrun caps catalogue retrieval,
+mode off has no stage call and no record key, a resumed job never runs the stage
 again, a cancelled job stays cancelled.
 
 Invariant under test: the stage is called exactly when ``retrieval.concept_selection`` is set and
@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from image_correction.concept_selection_schema import (
     ConceptSelectionRecord,
@@ -27,6 +29,8 @@ from image_correction.concept_selection_schema import (
 )
 from image_correction.generation_concept_selection import (
     PICKED,
+    POOL_EMPTY,
+    POOL_UNAVAILABLE,
     RESUMED_JOB,
     STAGE_ERROR,
     STAGE_OVERRUN,
@@ -36,7 +40,10 @@ from image_correction.generation_concept_selection import (
     ConceptSelectionStage,
 )
 from image_correction.generation_jobs import GenerationJobState
-from tests.unit.generation_pipeline_doubles import NOW, ScriptedStages, pipeline_settings
+from image_correction.generation_references import build_generation_bundle
+from image_correction.generation_retrieval import retrieve_generation_references
+from tests.unit.auto_reference_doubles import NOW
+from tests.unit.generation_pipeline_doubles import ScriptedStages, pipeline_settings
 from tests.unit.route_a_doubles import (
     ORIGINAL_SHA,
     PoolDouble,
@@ -98,12 +105,62 @@ def one_pick(stages: ScriptedStages) -> ConceptPick:
     return pick
 
 
+@pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
+@pytest.mark.asyncio
+async def test_catalogue_stage_error_caps_the_final_verdict(tmp_path: Path, required: bool) -> None:
+    settings, stages, knowledge = route_a_setup()
+    settings = settings.model_copy(
+        update={"retrieval": settings.retrieval.model_copy(update={"catalogue_required": required})}
+    )
+    stages.settings = settings
+
+    async def fail(_context: Any) -> None:
+        raise RuntimeError("selector unavailable")
+
+    stages.on_select = fail
+    service, _, _ = dated(tmp_path, settings, stages)
+    try:
+        job = await finished(service, n=1)
+        assert job.state is not State.COMPLETED
+        assert "retrieval_unavailable" in job.record["retrieval"]["cap_reasons"]
+        assert set(job.record["retrieval"]["catalogue_selection"].values()) == {STAGE_ERROR}
+        assert not knowledge.requests
+    finally:
+        await service.aclose()
+
+
+@given(st.sampled_from([STAGE_ERROR, STAGE_TIMEOUT, "pool_unavailable", "provider_timeout"]))
+def test_a_failed_catalogue_requirement_cannot_clear_its_bound_cap(code: str) -> None:
+    settings, _, _ = route_a_setup()
+    outcome = retrieve_generation_references(
+        _keyword_set(PAIR),
+        settings=settings.retrieval,
+        client_factory=lambda: pytest.fail("a keyword with no pick must not freeze"),
+        job_id="gen-job-1",
+        now=NOW,
+        horizon=NOW,
+        generator_max_reference_images=1,
+        cloud_route=False,
+    )
+    body = outcome.bundle.model_dump(exclude={"sha256"})
+    body["catalogue_selection"] = tuple(
+        (item.requirement_id, code) for item in outcome.bundle.keywords if item.status == "request"
+    )
+    with pytest.raises(ValueError, match="must carry its retrieval cap"):
+        build_generation_bundle(body)
+    body["cap_reasons"] = ("retrieval_unavailable",)
+    assert build_generation_bundle(body).cap_reasons == ("retrieval_unavailable",)
+
+
 @pytest.mark.asyncio
 async def test_the_stage_runs_once_before_the_one_freeze_and_its_record_lands_in_the_job(
     tmp_path: Path,
 ) -> None:
     settings, stages, _ = route_a_setup()
     stages.concept_records["*"] = dict(RECORD)
+    stages.concept_selection = ConceptSelection(
+        {}, {item.requirement_id: POOL_EMPTY for item in _keyword_set(PAIR).requested}
+    )
     service, _, _ = dated(tmp_path, settings, stages)
 
     job = await finished(service, n=1)
@@ -120,7 +177,7 @@ async def test_the_stage_runs_once_before_the_one_freeze_and_its_record_lands_in
 
 
 @pytest.mark.asyncio
-async def test_a_pick_reaches_the_retrieval_call_and_no_pick_sends_none(tmp_path: Path) -> None:
+async def test_pick_and_empty_result_both_reach_retrieval(tmp_path: Path) -> None:
     settings, stages, _ = route_a_setup()
     pick = one_pick(stages)
     sent: list[Any] = []
@@ -136,14 +193,14 @@ async def test_a_pick_reaches_the_retrieval_call_and_no_pick_sends_none(tmp_path
     assert sent and sent[0] is not None
     assert [item.concept_id for item in sent[0].route_a_picks()] == [pick.concept_id]
 
-    # An empty selection is not carried at all: the plan stays exactly the unchanged one.
+    # An empty return still carries selection evidence for the configured route.
     settings, stages, _ = route_a_setup()
     sent.clear()
     original = stages.retrieve
     stages.retrieve = spy  # type: ignore[method-assign]
     other, _, _ = dated(tmp_path / "empty", settings, stages)
     await finished(other, n=1)
-    assert sent == [None]
+    assert sent == [ConceptSelection({})]
     await service.aclose()
     await other.aclose()
 
@@ -156,11 +213,11 @@ async def test_a_pick_reaches_the_retrieval_call_and_no_pick_sends_none(tmp_path
     ],
 )
 @pytest.mark.asyncio
-async def test_a_stage_overrun_or_error_keeps_the_cosine_path_and_records_a_code(
+async def test_a_stage_overrun_or_error_caps_catalogue_retrieval_and_leaves_legacy_available(
     tmp_path: Path, behaviour: str, code: str
 ) -> None:
     # A one-second stage that still holds the worst case (4 pool requests and 3 calls).
-    settings, stages, _ = route_a_setup(
+    settings, stages, knowledge = route_a_setup(
         stage_seconds=1, pool_timeout_seconds=0.1, call_timeout_seconds=0.1
     )
     stages.concept_records["*"] = dict(RECORD)
@@ -176,9 +233,12 @@ async def test_a_stage_overrun_or_error_keeps_the_cosine_path_and_records_a_code
 
     job = await finished(service, n=1)
 
-    assert job.state is State.COMPLETED, job.record
+    assert job.state is not State.COMPLETED, job.record
     assert job.record["concept_selection"]["stage_outcome"] == code
     assert job.record["retrieval"]["references"] == 0
+    assert "retrieval_unavailable" in job.record["retrieval"]["cap_reasons"]
+    assert set(job.record["retrieval"]["catalogue_selection"].values()) == {code}
+    assert not knowledge.requests
     assert stages.calls["generate_args"][0][2] == ()
     assert stages.names().count("retrieve") == 1
     await service.aclose()
@@ -208,7 +268,7 @@ async def test_a_stage_that_fails_before_any_record_still_names_its_label_and_co
 
     job = await finished(service, n=1)
 
-    assert job.state is State.COMPLETED, job.record
+    assert job.state is not State.COMPLETED, job.record
     assert job.record["concept_selection"] == {
         "label": "experimental_claude_route_a",
         "evidence_class": "experimental_claude_route_a",
@@ -229,7 +289,8 @@ async def test_a_stage_that_leaves_no_record_leaves_the_key_out(tmp_path: Path) 
 
     job = await finished(service, n=1)
 
-    assert job.state is State.COMPLETED and "concept_selection" not in job.record
+    assert job.state is not State.COMPLETED and "concept_selection" not in job.record
+    assert "retrieval_unavailable" in job.record["retrieval"]["cap_reasons"]
     await service.aclose()
 
 
@@ -343,6 +404,68 @@ class RealStageStages(ScriptedStages):
         return None if record is None else record.as_record()
 
 
+@pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
+@pytest.mark.asyncio
+async def test_caught_pool_failure_caps_catalogue_retrieval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, required: bool
+) -> None:
+    settings, stages, knowledge = route_a_setup()
+    settings = settings.model_copy(
+        update={"retrieval": settings.retrieval.model_copy(update={"catalogue_required": required})}
+    )
+    stages.settings = settings
+    selector, _, transport, pool = stage_for(
+        tmp_path / "stage", pool=PoolDouble(error="unavailable")
+    )
+
+    async def select(context: Any, plan: Any) -> ConceptSelection:
+        record = selector.new_record()
+        outcome = await selector.select(
+            job_id=context.job_id,
+            allow_cloud=True,
+            original_prompt_sha256=ORIGINAL_SHA,
+            keywords=plan.keyword_set.requested,
+            record=record,
+        )
+        stages.concept_records[context.job_id] = record.as_record()
+        return outcome
+
+    monkeypatch.setattr(stages, "select_concepts", select)
+    service, _, _ = dated(tmp_path / "service", settings, stages)
+    try:
+        job = await finished(service, n=1)
+        assert not transport.calls and not knowledge.requests
+        assert len(pool.requests) == len(_keyword_set(PAIR).requested) > 0
+        assert job.state is not State.COMPLETED, job.record
+        assert "retrieval_unavailable" in job.record["retrieval"]["cap_reasons"]
+        assert set(job.record["retrieval"]["catalogue_selection"].values()) == {POOL_UNAVAILABLE}
+    finally:
+        await service.aclose()
+        await selector.close()
+
+
+@pytest.mark.asyncio
+async def test_a_pick_cannot_clear_a_failed_siblings_retrieval_cap(tmp_path: Path) -> None:
+    settings, stages, knowledge = route_a_setup()
+    pick = one_pick(stages)
+    other = _keyword_set(PAIR).requested[1]
+    stages.concept_selection = ConceptSelection(
+        {pick.requirement_id: pick}, {other.requirement_id: POOL_UNAVAILABLE}
+    )
+    service, _, _ = dated(tmp_path, settings, stages)
+    try:
+        job = await finished(service, n=1)
+        assert len(knowledge.requests) == 1
+        assert job.state is not State.COMPLETED, job.record
+        assert "retrieval_unavailable" in job.record["retrieval"]["cap_reasons"]
+        assert job.record["retrieval"]["catalogue_selection"] == {
+            pick.requirement_id: PICKED,
+            other.requirement_id: POOL_UNAVAILABLE,
+        }
+    finally:
+        await service.aclose()
+
+
 @pytest.mark.asyncio
 async def test_a_crash_inside_the_stage_never_spends_the_jobs_route_a_calls_again(
     tmp_path: Path,
@@ -380,7 +503,8 @@ async def test_a_crash_inside_the_stage_never_spends_the_jobs_route_a_calls_agai
     assert block["refusal"] == RESUMED_JOB and block["calls_dispatched"] == 0
     assert block["ledger_calls"] == 1
     assert [row["outcome"] for row in block["keywords"]] == [RESUMED_JOB]
-    assert job.state is State.COMPLETED, job.record  # the keyword took the unchanged cosine path
+    assert job.state is not State.COMPLETED, job.record
+    assert "retrieval_unavailable" in job.record["retrieval"]["cap_reasons"]
     await restarted.aclose()
 
 
@@ -404,7 +528,8 @@ async def test_a_stage_overrun_after_a_pick_leaves_no_row_claiming_the_pick(
 
     job = await finished(dated_service, n=1)
 
-    assert job.state is State.COMPLETED, job.record
+    assert job.state is not State.COMPLETED, job.record
+    assert "retrieval_unavailable" in job.record["retrieval"]["cap_reasons"]
     block = job.record["concept_selection"]
     assert block["stage_outcome"] == STAGE_TIMEOUT
     assert [row["outcome"] for row in block["keywords"]] == [STAGE_OVERRUN, STAGE_TIMEOUT]

@@ -129,6 +129,12 @@ from image_correction.auto_references import (
     editor_entries,
     inline_reference,
 )
+from image_correction.concept_selection_schema import (
+    JOB_CAP,
+    NOT_ATTEMPTED,
+    STAGE_ERROR,
+    STAGE_TIMEOUT,
+)
 from image_correction.config import CorrectionReferenceSettings, RequirementPlannerSettings
 from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
@@ -1188,6 +1194,7 @@ class AutoReferenceStage:
                 retrieval_failure=failure,
                 excluded=extraction.excluded,
                 frozen_reused_under_unproven_negation=bool(extraction.frozen_unproven_ids),
+                catalogue_selection=catalogue_outcomes,
             ),
             negation_judgement=negation,
             frozen_reused_under_unproven_negation=bool(extraction.frozen_unproven_ids),
@@ -1508,11 +1515,25 @@ class AutoReferenceStage:
         catalogue = self._settings.catalogue
         selector_factory = self._concept_selector_factory
         outcomes, calls, picks = None, 0, {}
+        if catalogue is not None and selector_factory is None:
+            return (
+                None,
+                "catalogue_selection_unavailable",
+                None,
+                {item.requirement_id: STAGE_ERROR for item in requested},
+                0,
+            )
         if catalogue is not None and selector_factory is not None:
             try:
                 selector = selector_factory()
             except Exception:
-                return None, "catalogue_selection_unavailable", None, None, 0
+                return (
+                    None,
+                    "catalogue_selection_unavailable",
+                    None,
+                    {item.requirement_id: STAGE_ERROR for item in requested},
+                    0,
+                )
             record = selector.new_record()
             left = request.policy.extra_vlm_calls_left(spent)
             if left is not None:
@@ -1542,6 +1563,7 @@ class AutoReferenceStage:
 
             async def select() -> None:
                 nonlocal picks
+                overrun = False
 
                 async def watch_cancel() -> None:
                     while not cancelled():
@@ -1571,31 +1593,34 @@ class AutoReferenceStage:
                         watch.cancel()
                         if pending_selection not in done or cancelled():
                             pending_selection.cancel()
-                            if not cancelled():
-                                raise TimeoutError("catalogue selection deadline")
+                            overrun = not cancelled()
                         else:
                             picks = {
                                 pick.requirement_id: pick
                                 for pick in pending_selection.result().route_a_picks()
                             }
+                    if overrun:
+                        raise TimeoutError("catalogue selection deadline")
                 finally:
                     await selector.close()
 
             try:
                 if not cancelled() and record.max_calls_per_job != 0:
                     asyncio.run(select())
-            except (Exception, asyncio.CancelledError):
+            except (Exception, asyncio.CancelledError) as error:
+                code = STAGE_TIMEOUT if isinstance(error, TimeoutError) else STAGE_ERROR
                 return (
                     None,
                     "catalogue_selection_unavailable",
                     None,
-                    {item.requirement_id: "catalogue_selection_unavailable" for item in requested},
+                    {item.requirement_id: code for item in requested},
                     record.calls_dispatched,
                 )
             calls = record.calls_dispatched
             reasons = {row.requirement_id: row.outcome for row in record.keywords}
+            unattempted = JOB_CAP if record.max_calls_per_job == 0 else NOT_ATTEMPTED
             outcomes = {
-                item.requirement_id: reasons.get(item.requirement_id, "catalogue_selection_skipped")
+                item.requirement_id: reasons.get(item.requirement_id, unattempted)
                 for item in requested
             }
             if not picks or cancelled():

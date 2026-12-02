@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
@@ -26,6 +27,7 @@ from image_correction.auto_reference_judge_receipt import (
     KIND_NEGATION,
     JudgeExecutionReceipt,
 )
+from image_correction.concept_selection_schema import selection_outcome_available
 from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.licence_provenance import LicenceEntry
@@ -950,6 +952,7 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             retrieval_failure=self.retrieval_failure,
             excluded=self.excluded,
             frozen_reused_under_unproven_negation=self.frozen_reused_under_unproven_negation,
+            catalogue_selection=self.catalogue_selection,
         ):
             raise ValueError("cap reasons must be exactly those the keyword outcomes record")
         return self
@@ -1319,6 +1322,7 @@ def cap_reasons_for(
     retrieval_failure: str | None,
     excluded: tuple[AutoExcludedRequirement, ...] = (),
     frozen_reused_under_unproven_negation: bool = False,
+    catalogue_selection: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:
     """Return the sorted cap reasons the given keyword outcomes and exclusions record."""
 
@@ -1335,6 +1339,12 @@ def cap_reasons_for(
         caps.add(CAP_REASON_NEGATION_SCOPE)
     if retrieval_failure == FROZEN_BUNDLE_EXPIRED:
         caps.add(CAP_REASON_BUNDLE_EXPIRED)
+    if catalogue_selection and any(
+        not selection_outcome_available(code)
+        and code not in {"frozen_catalogue_bound", "frozen_catalogue_unselected"}
+        for code in catalogue_selection.values()
+    ):
+        caps.add(CAP_REASON_BY_DECISION["retrieval_unavailable"])
     return tuple(sorted(caps))
 
 

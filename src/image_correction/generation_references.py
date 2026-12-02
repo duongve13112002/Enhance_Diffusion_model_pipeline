@@ -49,6 +49,7 @@ from pydantic import (
 
 from image_correction.auto_reference_client import BundleBlobReads
 from image_correction.auto_references import editor_entries
+from image_correction.concept_selection_schema import OUTCOMES, PICKED, selection_outcome_available
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.generation_keyword_gate import generation_subject_is_safe
 from image_correction.knowledge_auto_bundles import (
@@ -577,6 +578,9 @@ class GenerationReferenceBundleBody(_Model):
     route_a: tuple[RouteAConceptRow, ...] = Field(default=(), exclude_if=lambda value: not value)
     # The catalogue and image verifier can bind a freeze without the merged planner.
     catalogue_binding: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    catalogue_selection: tuple[tuple[RegistryId, RegistryId], ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     # Decision 740: the byte integers of a size failure. Absent (and outside the digest) when
     # None, so every record without it keeps its bytes and digest.
     retrieval_failure_detail: RetrievalFailureDetail | None = Field(
@@ -601,6 +605,27 @@ class GenerationReferenceBundleBody(_Model):
             requirement_ids
         ):
             raise ValueError("keyword and requirement ids must be unique")
+        if self.catalogue_selection:
+            selected = dict(self.catalogue_selection)
+            if (
+                len(selected) != len(self.catalogue_selection)
+                or selected.keys()
+                != {item.requirement_id for item in self.keywords if item.status == "request"}
+                or any(outcome not in OUTCOMES for outcome in selected.values())
+            ):
+                raise ValueError(
+                    "catalogue selection must cover exactly the requested requirements"
+                )
+            if any(not selection_outcome_available(code) for code in selected.values()) and (
+                "retrieval_unavailable" not in self.cap_reasons
+            ):
+                raise ValueError("failed catalogue selection must carry its retrieval cap")
+            if any(
+                selected.get(key) != PICKED
+                for reference in self.references
+                for key in reference.requirement_ids
+            ):
+                raise ValueError("a reference must belong to a selected catalogue requirement")
         known = set(keyword_ids)
         if any(not set(item.keyword_ids) <= known for item in self.references) or any(
             item.keyword_id not in known for item in self.allocations

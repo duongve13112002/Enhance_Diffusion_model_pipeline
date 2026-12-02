@@ -1187,7 +1187,10 @@ def auto_reference_stage_from_settings(
                 settings=selection,
                 pool_client=configured_concept_pool_client(resolved, knowledge, selection),
                 provider=route_a_provider_from_registry(
-                    resolved, selection, managed_clients=selector_managed_clients
+                    resolved,
+                    selection,
+                    managed_clients=selector_managed_clients,
+                    edit_catalogue=True,
                 ),
             )
 

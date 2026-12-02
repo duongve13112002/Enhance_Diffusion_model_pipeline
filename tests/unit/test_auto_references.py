@@ -10,10 +10,12 @@ the decisions that produce them are tested on real plans in
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from hypothesis import given, settings
@@ -44,7 +46,9 @@ from image_correction.auto_references import (
     editor_reference_image_id,
     finalize_result,
 )
+from image_correction.concept_selection_schema import POOL_EMPTY, POOL_UNAVAILABLE
 from image_correction.contracts import CorrectionPolicy
+from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobStore
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
     CorrectionPipelineResult,
@@ -57,6 +61,7 @@ from image_correction.editor_contracts import (
     ImageRole,
     RawCandidateProvenance,
 )
+from image_correction.generation_correction import automatic_cap_reasons
 from image_correction.references import RightsDecision
 from image_correction.technical_verifier import TechnicalOutcome
 from tests.unit.auto_reference_doubles import (
@@ -260,6 +265,85 @@ def test_only_a_positive_editor_input_entry_reaches_an_editor() -> None:
     assert editor_entries(BUILT.bundle, "req-neg") == ()
     assert editor_entries(BUILT.bundle, "req-dog") == ()
     assert editor_entries(BUILT.bundle, "req-unknown") == ()
+
+
+def test_stored_edit_catalogue_failure_cannot_reopen_without_its_cap(tmp_path: Path) -> None:
+    plan, _ = _edited()
+    built = build_bundle([("req-hat", "red hat", [])])
+    outcome = _outcome(
+        "K1",
+        "req-hat",
+        decision="no_reference",
+        reason="no_match_above_threshold",
+        resolution="no_match_above_threshold",
+        verdict="not_audited",
+        built=built,
+    )
+    base = _evidence((outcome,), built=built)
+    prepared = _allocate(_material(base, built), plan)
+
+    def stored_payload(code: str, caps: tuple[str, ...]) -> dict[str, Any]:
+        evidence = AutoReferenceEvidence.model_validate(
+            base.model_dump()
+            | {
+                "catalogue_selection": {"req-hat": code},
+                "catalogue_references": (),
+                "cap_reasons": caps,
+            }
+        )
+        return AutoReferenceRecord(
+            schema_version="auto-reference-record-v1",
+            evidence=evidence,
+            overlay=prepared.overlay.model_copy(update={"evidence_sha256": evidence.sha256}),
+            identity_calls=0,
+            identity=(),
+            cap_reasons=caps,
+        ).model_dump(mode="json")
+
+    path = tmp_path / "auto-reference-record.json"
+    historical = stored_payload(POOL_EMPTY, ())
+    path.write_text(json.dumps(historical), encoding="utf-8")
+    assert AutoReferenceRecord.model_validate_json(path.read_bytes()).cap_reasons == ()
+
+    historical["evidence"]["catalogue_selection"]["req-hat"] = POOL_UNAVAILABLE
+    path.write_text(json.dumps(historical), encoding="utf-8")
+    with pytest.raises(ValidationError, match="cap reasons must be exactly"):
+        AutoReferenceRecord.model_validate_json(path.read_bytes())
+
+    cap = ("auto_reference_retrieval_unavailable",)
+    path.write_text(json.dumps(stored_payload(POOL_UNAVAILABLE, cap)), encoding="utf-8")
+    assert AutoReferenceRecord.model_validate_json(path.read_bytes()).cap_reasons == cap
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["empty-cap", "missing-cap"])
+def test_stored_catalogue_cap_reader_refuses_failed_evidence(tmp_path: Path, missing: bool) -> None:
+    built = build_bundle([("req-hat", "red hat", [])])
+    outcome = _outcome(
+        "K1",
+        "req-hat",
+        decision="no_reference",
+        reason="no_match_above_threshold",
+        resolution="no_match_above_threshold",
+        verdict="not_audited",
+        built=built,
+    )
+    evidence = _evidence((outcome,), built=built).model_dump(mode="json")
+    evidence.update(catalogue_selection={"req-hat": POOL_UNAVAILABLE}, catalogue_references=[])
+    path = tmp_path / "planning-evidence.json"
+    artifacts = [
+        SimpleNamespace(kind=CorrectionArtifactKind.PLANNING_EVIDENCE, artifact_id="planning")
+    ]
+    store = cast(CorrectionJobStore, SimpleNamespace(read_artifact=lambda _: path.read_bytes()))
+    cap = "auto_reference_retrieval_unavailable"
+    path.write_text(
+        json.dumps({"auto_references": evidence | {"cap_reasons": [cap]}}), encoding="utf-8"
+    )
+    assert automatic_cap_reasons(store, artifacts) == (cap,)
+
+    if missing:
+        evidence.pop("cap_reasons")
+    path.write_text(json.dumps({"auto_references": evidence}), encoding="utf-8")
+    assert automatic_cap_reasons(store, artifacts) == ("cap_record_unreadable",)
 
 
 def test_evidence_rejects_incomplete_or_inconsistent_records() -> None:

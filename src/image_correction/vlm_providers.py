@@ -41,6 +41,7 @@ from image_correction.claude_escalation import ClaudeEscalationController, escal
 from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_TRIGGER, ArmLimits, ClaudeCallRole
 from image_correction.concept_selection_schema import (
     CLOUD_NOT_ALLOWED,
+    GEMINI_EDIT_CONCEPT_STAGE,
     JOB_NOT_REGISTERED,
     LOCAL_VLM_STAGES,
 )
@@ -513,6 +514,7 @@ class ProviderEntry:
     cloud: bool
     metered: bool
     factory: ProviderFactory | None
+    edit_catalogue_role: str | None = None
 
 
 def _claude_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
@@ -561,6 +563,11 @@ def _local_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
 
 
 def _gemini_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
+    block = resolved.settings.gemini_vlm
+    if build.window_key is not None and (
+        block is None or block.window.authorizing_decision != build.window_key
+    ):
+        raise ProviderSetupError("Gemini selector window does not match its grant")
     # Lazy: the module imports ``google-genai``; a missing SDK is a setup refusal, not an
     # ImportError at registry import.
     try:
@@ -590,7 +597,11 @@ VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
             PROVIDER_CLAUDE, cloud=True, metered=True, factory=_claude_factory
         ),
         PROVIDER_GEMINI: ProviderEntry(
-            PROVIDER_GEMINI, cloud=True, metered=True, factory=_gemini_factory
+            PROVIDER_GEMINI,
+            cloud=True,
+            metered=True,
+            factory=_gemini_factory,
+            edit_catalogue_role=GEMINI_EDIT_CONCEPT_STAGE,
         ),
     }
 )

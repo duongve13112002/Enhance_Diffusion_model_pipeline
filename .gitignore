@@ -51,3 +51,6 @@ Thumbs.db
 
 # Machine-local Claude Code settings (PM hooks with absolute interpreter paths)
 .claude/settings.local.json
+
+# External audit reports supplied by the user (decision 819): kept out of Git
+/audit/

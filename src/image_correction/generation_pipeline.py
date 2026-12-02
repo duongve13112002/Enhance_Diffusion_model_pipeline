@@ -80,6 +80,7 @@ from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
 from image_correction.concept_selection_schema import (
     evidence_class_of as concept_evidence_class_of,
 )
+from image_correction.concept_selection_schema import selection_outcome_available
 from image_correction.config import (
     GenerationPipelineSettings,
 )
@@ -132,7 +133,6 @@ from image_correction.generation_jobs import (
     GenerationJobState,
     GenerationJobStore,
     GenerationJobStoreError,
-    legal_transition,
     read_verified_bundle,
 )
 from image_correction.generation_keyword_evidence import (
@@ -174,6 +174,7 @@ from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     GenerationRefillCandidate,
+    build_generation_bundle,
     frozen_bundle_withheld,
     frozen_member_bindings,
     reference_trim_of,
@@ -2831,48 +2832,27 @@ class GenerationPipelineService:
     async def _advance(
         self, run: _Run, state: GenerationJobState, update: Mapping[str, Any] | None = None
     ) -> None:
-        """One compare-and-set forward; a concurrent cancel flag bump only changes the
-        version, so the version is re-read (twice at most) rather than trusted.
-
-        A resumed run (``run.resumes`` > 0) re-enters a stage the job already is in, or an
-        earlier one: it then only merges its evidence (no backward edge is ever written). A
-        run whose resume epoch is no longer the stored one is superseded and stops.
-        """
+        """Write the stage or resumed evidence in the store's epoch-fenced transaction."""
 
         document = {**run.record, **(update or {})}
         if self._resume:
             document["caps_progress"] = sorted(run.caps)
-        for _attempt in range(3):
-            job = await self._db(self._store.get_job, run.job_id)
-            if job is None:
-                raise StageFailureError("job_missing")
-            if job.terminal:
-                raise StageFailureError("job_already_terminal")
-            if _resumes_of(job.record) != run.resumes:
-                raise _SupersededError
-            try:
-                if run.resumes and (job.state is state or not legal_transition(job.state, state)):
-                    await self._db(
-                        self._store.merge_record,
-                        run.job_id,
-                        expected_resumes=run.resumes,
-                        record_update=document,
-                    )
-                else:
-                    await self._db(
-                        self._store.transition,
-                        run.job_id,
-                        expected_version=job.version,
-                        to_state=state,
-                        record_update=document,
-                    )
-                return
-            except GenerationJobConflictError as error:
-                if error.code == "job_superseded":
-                    raise _SupersededError from None
-                if error.code != "job_version_stale":
-                    raise
-        raise StageFailureError("job_version_conflict")
+        try:
+            await self._db(
+                self._store.advance_run,
+                run.job_id,
+                expected_resumes=run.resumes,
+                to_state=state,
+                record_update=document,
+            )
+        except KeyError as error:
+            raise StageFailureError("job_missing") from error
+        except GenerationJobConflictError as error:
+            if error.code == "job_superseded":
+                raise _SupersededError from None
+            if error.code == "job_already_terminal":
+                raise StageFailureError(error.code) from error
+            raise
 
     async def _merge(self, run: _Run, update: Mapping[str, Any]) -> None:
         """Durable progress without a state change, fenced by the run's resume epoch."""
@@ -3347,6 +3327,12 @@ class GenerationPipelineService:
         if bundle.expires_at is not None and bundle.expires_at <= self._clock():
             raise ResumeRefusedError(RETRIEVAL_EXPIRED)
         settings = self._settings.retrieval
+        if (
+            settings.catalogue_required
+            and any(keyword.status == "request" for keyword in bundle.keywords)
+            and not bundle.catalogue_selection
+        ):
+            raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
         stages = retrieval.get("stages")
         if (
             bundle.references
@@ -4660,7 +4646,9 @@ class GenerationPipelineService:
                 raise
             except Exception:
                 chosen, stage_code = None, CONCEPT_STAGE_ERROR
-            if chosen is not None and chosen.picks:
+            if stage_code is not None:
+                chosen = ConceptSelection({}, stage_failure=stage_code)
+            if chosen is not None:
                 plan = replace(plan, concept_selection=chosen)
             return await self._retrieve(run, plan, limits)
         finally:
@@ -4747,6 +4735,24 @@ class GenerationPipelineService:
             run.record["retrieval"] = {"status": "unavailable", "cause": "bundle_binding"}
             run.caps.add(CAP_RETRIEVAL_UNAVAILABLE)
             return None, {}
+        if self._settings.retrieval.concept_selection is not None:
+            selection = plan.concept_selection or ConceptSelection({})
+            outcomes = tuple(
+                (item.requirement_id, selection.outcome_for(item.requirement_id))
+                for item in bundle.keywords
+                if item.status == "request"
+            )
+            if outcomes:
+                caps = set(bundle.cap_reasons)
+                if any(not selection_outcome_available(code) for _, code in outcomes):
+                    caps.add(CAP_RETRIEVAL_UNAVAILABLE)
+                bundle = build_generation_bundle(
+                    {
+                        **bundle.model_dump(exclude={"sha256"}),
+                        "catalogue_selection": outcomes,
+                        "cap_reasons": tuple(sorted(caps)),
+                    }
+                )
         # R3-REF-VERIFY: only the verified bundle is stored, so resume reuses it. The service
         # reply stays as received (digest-bound); correction reuses it only when every member
         # is a kept reference (``_frozen_withheld``).
@@ -4786,6 +4792,8 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        if bundle.catalogue_selection:
+            run.record["retrieval"]["catalogue_selection"] = dict(bundle.catalogue_selection)
         verification = bundle.reference_verification
         run.record["retrieval"]["stages"] = reference_stage_record(
             {
@@ -6537,13 +6545,18 @@ def _generation_reference_payload(
         abstained.update(item.reason for item in bundle.excluded)
         if bundle.retrieval_failure:
             abstained[bundle.retrieval_failure] += 1
-    selection = record.get("concept_selection", {})
-    for row in selection.get("keywords", ()):
-        reason = row.get("outcome")
+    if bundle is not None and bundle.catalogue_selection:
+        selected = bundle.catalogue_selection
+    else:
+        selection = record.get("concept_selection", {})
+        selected = tuple(
+            (row.get("requirement_id"), row.get("outcome")) for row in selection.get("keywords", ())
+        )
+    for requirement_id, reason in selected:
         if isinstance(reason, str) and reason != "picked":
             abstained[reason] += 1
-            if reason == "pool_empty":
-                no_match.add(row["requirement_id"])
+            if reason == "pool_empty" and isinstance(requirement_id, str):
+                no_match.add(requirement_id)
     return {
         "found": found,
         "dropped": dict(drops),

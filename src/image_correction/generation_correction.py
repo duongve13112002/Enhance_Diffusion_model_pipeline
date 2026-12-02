@@ -62,6 +62,7 @@ from image_correction.generation_references import frozen_bundle_withheld, froze
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.licence_provenance import LicenceProvenanceError
+from image_correction.reference_dispatch import read_edit_dispatches
 from image_correction.user_supplied_references import (
     UserReferenceError,
     declare_user_references,
@@ -426,7 +427,7 @@ class InProcessGenerationCorrector:
             result_sha256=delivered or (finals[-1].sha256 if finals else None),
             cap_reasons=caps,
             frozen_reused_under_unproven_negation=frozen_reuse,
-            reference_payload=_stored_reference_payload(self._store, artifacts),
+            reference_payload=_stored_reference_payload(self._store, job_id, artifacts),
             # A pass is only what the correction job itself recorded as an automatic pass
             # (never a bare ``completed`` state, which a human review could also reach).
             passed=delivered is not None and not caps,
@@ -549,17 +550,21 @@ def _automatic_reference_status(
             found = _find_automatic_reference_evidence(document)
             if found is None:
                 continue
-            caps = tuple(found["cap_reasons"])
-            if expected_bundle is None or "frozen_reused_under_unproven_negation" not in found:
-                return caps, False
+            check_reuse = (
+                expected_bundle is not None and "frozen_reused_under_unproven_negation" in found
+            )
+            if "catalogue_selection" not in found and not check_reuse:
+                return tuple(found["cap_reasons"]), False
             evidence = AutoReferenceEvidence.model_validate(found)
+            if not check_reuse:
+                return evidence.cap_reasons, False
             if (
                 evidence.bundle_id,
                 evidence.bundle_sha256,
                 evidence.ledger_sha256,
             ) != expected_bundle:
                 return (_CAP_RECORD_UNREADABLE,), False
-            return caps, evidence.frozen_reused_under_unproven_negation
+            return evidence.cap_reasons, evidence.frozen_reused_under_unproven_negation
         except Exception:
             return (_CAP_RECORD_UNREADABLE,), False
     return (), False
@@ -567,6 +572,7 @@ def _automatic_reference_status(
 
 def _stored_reference_payload(
     store: CorrectionJobStore,
+    job_id: str,
     artifacts: Any,
 ) -> Mapping[str, object] | None:
     for item in reversed(list(artifacts)):
@@ -580,7 +586,25 @@ def _stored_reference_payload(
             payload = document.get("reference_payload")
         except (ValueError, AttributeError, CorrectionJobStoreError):
             return None
-        return payload if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            return None
+        saved = document.get("reference_dispatch_receipts")
+        if saved is not None:
+            try:
+                receipts = read_edit_dispatches(job_id, saved)
+            except ValueError:
+                return None
+            available = payload.get("dispatch_evidence") != "legacy_unavailable"
+            if available and payload.get("dispatches") != len(receipts):
+                return None
+        elif payload.get("dispatches"):
+            return {
+                **payload,
+                "legacy_dispatches": payload["dispatches"],
+                "dispatches": None,
+                "dispatch_evidence": "legacy_unavailable",
+            }
+        return payload
     return None
 
 
@@ -590,7 +614,9 @@ def _find_automatic_reference_evidence(document: object) -> Mapping[str, Any] | 
     auto = document.get("auto_references")
     if isinstance(auto, Mapping):
         caps = auto.get("cap_reasons")
-        if isinstance(caps, list) and all(isinstance(item, str) for item in caps):
+        if "catalogue_selection" in auto or (
+            isinstance(caps, list) and all(isinstance(item, str) for item in caps)
+        ):
             return auto
     for value in document.values():
         found = _find_automatic_reference_evidence(value)

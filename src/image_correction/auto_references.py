@@ -794,6 +794,8 @@ def edit_reference_payload(
     dispatched: Collection[str],
     dispatched_users: Collection[str] = (),
     dispatches: int = 0,
+    *,
+    sent_bindings: Collection[tuple[str, str, str, str]] | None = None,
 ) -> dict[str, object]:
     """Reconcile the edit roster with calls that crossed the editor dispatch boundary."""
 
@@ -816,10 +818,22 @@ def edit_reference_payload(
         }
     evidence = record.evidence
     allocations = record.overlay.allocations
+    ledger_ids = {item.requirement_id: item.ledger_id for item in evidence.keywords}
     sent = {
         (item.requirement_id, item.record_id): item
         for item in allocations
-        if item.outcome == "sent" and editor_reference_image_id(item.reference_asset_id) in sent_ids
+        if item.outcome == "sent"
+        and editor_reference_image_id(item.reference_asset_id) in sent_ids
+        and (
+            sent_bindings is None
+            or (
+                editor_reference_image_id(item.reference_asset_id),
+                ledger_ids.get(item.requirement_id, item.requirement_id),
+                item.record_id,
+                item.blob_id,
+            )
+            in sent_bindings
+        )
     }
     catalogue = evidence.catalogue_references
     drops: Counter[str] = Counter(row.disposition for row in catalogue or () if not row.verified)
