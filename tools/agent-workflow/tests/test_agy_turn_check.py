@@ -353,10 +353,39 @@ def test_protected_watcher_ignores_allow_and_ordinary_and_fires_on_first_protect
         receipts, 3, "write_file", {"a": 1}, decision="deny", reason="protected:protected_name"
     )
     assert watcher.poll() == "protected denial protected_name"
-    (receipts / ("PreToolUse-" + "1" * 32 + ".json")).write_text("{", encoding="utf8")
-    assert (
-        tc.ProtectedWatcher(receipts, 0, 99).poll() is not None
-    )  # an unreadable receipt is protected
+    (record,) = [row for row in tc.review_guard().load_receipts(receipts)[0] if row["step"] == 3]
+    assert watcher.protected_stop_sha256 == tc.receipt_sha256(record)
+    assert watcher.poll() is None
+    assert watcher.protected_stop_sha256 is None
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("hooks", "hooks declaration changed"),
+        ("folder", "receipts folder unreadable"),
+        ("receipt", "protected denial unreadable_receipt"),
+        ("post", "post-call check failed"),
+        ("denied_cap", "more than 0 denied calls"),
+    ],
+)
+def test_watcher_refuses_each_other_cause_without_protected_receipt_credit(receipts, fault, reason):
+    hooks = receipts.parent / "hooks.json"
+    hooks.write_text("{}", encoding="utf8")
+    watcher = tc.ProtectedWatcher(receipts, 0, 0, hooks)
+    assert watcher.poll() is None
+    if fault == "hooks":
+        hooks.write_text("[]", encoding="utf8")
+    elif fault == "folder":
+        receipts.rmdir()
+    elif fault == "receipt":
+        (receipts / ("PreToolUse-" + "1" * 32 + ".json")).write_text("{", encoding="utf8")
+    elif fault == "post":
+        write_post(receipts, 1, "read_file", READ, check="contract_mismatch")
+    else:
+        write_pre(receipts, 1, "write_file", {"a": 1}, decision="deny", reason="policy:dir_target")
+    assert watcher.poll() == reason
+    assert watcher.protected_stop_sha256 is None
 
 
 def test_first_protected_denial_stops_owned_tree_before_deadline(launcher):

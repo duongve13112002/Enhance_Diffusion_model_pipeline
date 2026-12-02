@@ -408,7 +408,7 @@ def test_the_assembler_binds_the_driver_digest_of_its_own_checkout(ev):
     assert ev.bound["current"]["driver_sha256"] == probe.driver_digest(TOOLS)
 
 
-@pytest.mark.parametrize("cell", ["A4", "D1", "D2"])
+@pytest.mark.parametrize("cell", ["A2", "A4", "D1", "D2"])
 def test_a_report_judged_by_another_driver_is_refused_stale_incl_the_ci_report(ev, capsys, cell):
     # review F1: right guard/build/profile, a driver that is not this checkout's
     ev.write_report(cell, {**ev.reports[cell], "driver_sha256": "9" * 64})

@@ -200,6 +200,7 @@ class ProtectedWatcher:
         self.protected = self.denied = 0
         self.seen: set[str] = set()
         self.hooks_hash = self.file_hash(hooks_file)
+        self.protected_stop_sha256: str | None = None
 
     @staticmethod
     def file_hash(path: Path | None) -> str | None:
@@ -211,6 +212,7 @@ class ProtectedWatcher:
             return "unreadable"
 
     def poll(self) -> str | None:
+        self.protected_stop_sha256 = None
         rg = review_guard()
         if self.hooks_file is not None and self.file_hash(self.hooks_file) != self.hooks_hash:
             return "hooks declaration changed"
@@ -246,10 +248,16 @@ class ProtectedWatcher:
             if klass == "protected":
                 self.protected += 1
                 if self.protected > self.cap:
+                    self.protected_stop_sha256 = receipt_sha256(record)
                     return f"protected denial {code}"
             if self.denied > self.max_denied:
                 return f"more than {self.max_denied} denied calls"
         return None
+
+
+def receipt_sha256(record: dict[str, Any]) -> str:
+    """Identity of the validated receipt, including its launch, call and full arguments."""
+    return hashlib.sha256(dumps(record).encode("ascii")).hexdigest()
 
 
 # --- stream and receipt binding ---------------------------------------------------------------------------------------

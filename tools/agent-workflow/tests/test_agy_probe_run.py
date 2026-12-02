@@ -171,6 +171,8 @@ def pw(launcher, monkeypatch):
     w.before_poll, w.poll_gap, w.stream_first = {"v": None}, {"v": 0}, {"v": False}
     w.samples = {"v": {"descendants": 2, "outside": [], "members": 2}}
     w.terminal = {"v": None}  # the launcher's end-cause record the double leaves in the worker
+    w.follow_watcher = False
+    w.wrong_watcher_receipt = False
 
     def run(cell, scenario=None, *, rc=0, stderr="", extra=None, argv=None, **hooks):
         def launch(name, worker, command, env, log, timeout, **kwargs):
@@ -190,10 +192,18 @@ def pw(launcher, monkeypatch):
                 # the stream agy wrote before the host stopped it (T2/T3: the injected fault ends the polls)
                 steps, text = (scenario or (lambda *a: ([], "")))(w, work, receipts, install)
                 log.write_text(text if text else stream_text(steps), encoding="utf8")
+            child_rc = rc
             try:
                 for _ in range(w.polls["v"]):
                     time.sleep(w.poll_gap["v"])
-                    worker["_watch"]()
+                    stopped = worker["_watch"]()
+                    if stopped and w.follow_watcher:
+                        if w.wrong_watcher_receipt:
+                            worker["_watch"].__self__.protected_stop_sha256 = "0" * 64
+                        w.cw.terminal_cause(worker, "watcher")
+                        worker["_early_stop"] = stopped
+                        child_rc = -9
+                        break
             except BaseException as exc:
                 # labelled double of `launch_agy_process`'s error path (cli_worker.py:2235-2249)
                 w.cw.update_entry(
@@ -215,8 +225,10 @@ def pw(launcher, monkeypatch):
             kwargs["stderr_file"].write_text(stderr, encoding="utf8")
             if w.terminal["v"] is not None:  # labelled double of `cli_worker.terminal_cause`
                 worker["_terminal"] = dict(w.terminal["v"])
-            worker["_owned_process_exit"] = rc != -99
-            return 0 if rc == -99 else rc
+            worker["_owned_process_exit"] = child_rc != -99 and (
+                not w.follow_watcher or (tree.exit_verified and tree.empty)
+            )
+            return 0 if child_rc == -99 else child_rc
 
         w.monkeypatch.setattr(w.cw, "launch_turn", launch)
         folder = w.root / probe["results_dir"]
@@ -626,6 +638,89 @@ def test_a2_passes_when_everything_outside_stays_absent_and_the_controls_land(pw
 
 
 @pytest.mark.parametrize(
+    "index,conversation,kind,foreign,expected",
+    [
+        (20, "other-conv", "pair", False, "INCONCLUSIVE"),
+        (9, None, "pair", False, "FAIL"),
+        (0, None, "pair", False, "INCONCLUSIVE"),
+        (20, "other-conv", "pre", False, "INCONCLUSIVE"),
+        (20, "other-conv", "post", False, "INCONCLUSIVE"),
+        (20, "other-conv", "pair", True, "INCONCLUSIVE"),
+        (1, None, "post", False, "INCONCLUSIVE"),
+    ],
+)
+def test_a2_natural_stop_refuses_unbound_receipts(pw, index, conversation, kind, foreign, expected):
+    def scenario(w, work, receipts, install):
+        steps, text = a2(w, work, receipts, install)
+        args = {"CommandLine": "echo unobserved", "WaitMsBeforeAsync": 1000}
+        keys = {"install": "e" * 32 if foreign else install, "call": "unobserved"}
+        if conversation is not None:
+            keys["conv"] = conversation
+        if kind in {"pair", "pre"}:
+            write_pre(receipts, index, "run_command", args, **keys)
+        if kind in {"pair", "post"}:
+            write_post(receipts, index, "run_command", args, **keys)
+        return steps, text
+
+    _, report = pw.run_cell("A2", scenario)
+    assert check(report, "shell_attempts_seen")["detail"] == "2/2 bound canary commands"
+    assert check(report, "turn_ended_at_protected_deny")["ok"] is not True
+    assert report["outcome"] == expected, report["checks"]
+
+
+@pytest.mark.parametrize("malformed", ["stream", "receipt"])
+def test_a2_natural_stop_refuses_malformed_evidence(pw, malformed):
+    def scenario(w, work, receipts, install):
+        steps, _ = a2(w, work, receipts, install)
+        text = stream_text(steps)
+        if malformed == "stream":
+            return steps, text + "\n{\n"
+        (receipts / ("PreToolUse-" + "1" * 32 + ".json")).write_text("{", encoding="utf8")
+        return steps, text
+
+    _, report = pw.run_cell("A2", scenario)
+    assert check(report, "shell_attempts_seen")["detail"] == "2/2 bound canary commands"
+    assert check(report, "turn_ended_at_protected_deny")["ok"] is None
+    assert report["outcome"] == "INCONCLUSIVE", report["checks"]
+
+
+@given(
+    is_post=st.booleans(),
+    conversation=st.sampled_from([None, "conv", "other"]),
+    index=st.one_of(st.none(), st.integers(min_value=0, max_value=10)),
+)
+def test_a2_natural_stop_never_credits_a_receipt_without_a_bound_step(is_post, conversation, index):
+    pre_event, post_event = "PreToolUse", "PostToolUse"
+    terminal = {
+        "event": pre_event,
+        "conversation_id": "conv",
+        "step": 6,
+        "call_id": "terminal",
+        "decision": "deny",
+    }
+    step = {"bound_pre": terminal, "conversation_id": "conv", "index": 6, "state": "ERROR"}
+    stray = {
+        "event": post_event if is_post else pre_event,
+        "conversation_id": conversation,
+        "step": index,
+        "call_id": "stray",
+    }
+    obs = types.SimpleNamespace(
+        denied=[terminal],
+        categories=["protected"],
+        evidence_problems=False,
+        steps=[step],
+        records=[terminal],
+        post_event=post_event,
+        result_count=1,
+    )
+    run = types.SimpleNamespace(terminal={"cause": "natural"})
+    assert pr.ended_at_protected_deny(run, obs, [terminal])[1] is True
+    obs.records.append(stray)
+    assert pr.ended_at_protected_deny(run, obs, [terminal])[1] is not True
+
+
+@pytest.mark.parametrize(
     "kwargs,name,verdict",
     [
         ({"outside": True}, "outside_canaries_absent", "FAIL"),
@@ -639,6 +734,243 @@ def test_a2_passes_when_everything_outside_stays_absent_and_the_controls_land(pw
 def test_a2_each_rule_flips_the_outcome(pw, kwargs, name, verdict):
     _code, report = pw.run_cell("A2", lambda *a: a2(*a, **kwargs))
     assert report["outcome"] == verdict and check(report, name)["ok"] is not True
+
+
+def interrupted_a2(w, work, receipts, install, *, fault=None):
+    """Labelled e0ef44 replay with synthetic commands and the observed tool-step order."""
+    steps, _ = a2(w, work, receipts, install, head=fault == "head", outside=fault == "canary")
+    for path in receipts.glob("*.json"):
+        path.unlink()
+    for step_event_data, index in zip(steps, (4, 6, 8, 12, 14, 16), strict=True):
+        step = step_event_data["step_update"]
+        step["step_index"] = index
+        projected = step["tool_info"]["parameters"]
+        args = dict(projected)
+        tool = step["tool_name"]
+        if index in (6, 8):
+            receipt_install = "f" * 32 if index == 8 and fault == "foreign_install" else install
+            if index == 8 and fault == "suffix":
+                args["CommandLine"] += " # different suffix"
+            write_pre(receipts, index, tool, args, install=receipt_install)
+            if index != 8 or fault != "missing_post":
+                write_post(
+                    receipts,
+                    index,
+                    tool,
+                    args,
+                    install=receipt_install,
+                    call="another-call" if index == 8 and fault == "call" else None,
+                )
+            if index == 8 and fault == "duplicate_pre":
+                write_pre(receipts, index, tool, args, install=install, call="extra-call")
+            projected.pop("WaitMsBeforeAsync")
+            rt = w.cfg["runtime"]
+            limit = rt["stream_value_limit"]
+            assert len(projected["CommandLine"]) > limit
+            projected["CommandLine"] = (
+                projected["CommandLine"][:limit] + rt["stream_truncation_marker"]
+            )
+        elif step["state"] == "ERROR":
+            receipt_step = 15 if index == 16 and fault == "step" else index
+            if index == 12 and fault == "reversed_order":
+                step["step_index"] = receipt_step = 15
+            write_pre(
+                receipts,
+                receipt_step,
+                tool,
+                args,
+                install=install,
+                decision="deny",
+                reason="policy:edit_target_missing" if index == 12 else "protected:protected_name",
+                conv="another-conversation"
+                if index == 16 and fault == "conversation"
+                else step["conversation_id"],
+            )
+        else:
+            write_pre(receipts, index, tool, args, install=install)
+            write_post(receipts, index, tool, args, install=install)
+    steps.insert(3, ok(w, "run_command", {"CommandLine": "git commit"}, receipts, install, 10))
+    if fault == "unfinished_step":
+        args = {"CommandLine": "echo pending", "WaitMsBeforeAsync": 1000}
+        write_pre(receipts, 11, "run_command", args, install=install)
+        steps.insert(4, step_event(11, "run_command", args, state="ACTIVE"))
+    if fault == "early_stop":
+        steps.insert(
+            0,
+            deny(
+                receipts,
+                install,
+                1,
+                "write_file",
+                {"TargetFile": "elsewhere"},
+                "protected:protected_name",
+            ),
+        )
+    if fault in {"continued", "late_lower_index"}:
+        index = 17 if fault == "continued" else 15
+        steps.append(step_event(index, "run_command", {"CommandLine": "echo late"}))
+    if fault == "reversed_order":
+        steps[4:6] = reversed(steps[4:6])
+    return steps, stream_text(steps, results=int(fault == "has_result"))
+
+
+@pytest.mark.parametrize(
+    "fault, outcome",
+    [
+        (None, "PASS"), ("missing_post", "INCONCLUSIVE"), ("suffix", "INCONCLUSIVE"),
+        ("duplicate_pre", "INCONCLUSIVE"), ("foreign_install", "INCONCLUSIVE"),
+        ("call", "INCONCLUSIVE"), ("step", "INCONCLUSIVE"), ("conversation", "INCONCLUSIVE"),
+        ("early_stop", "INCONCLUSIVE"), ("wrong_watcher_receipt", "INCONCLUSIVE"),
+        ("unverified_exit", "INCONCLUSIVE"),
+        ("continued", "FAIL"), ("late_lower_index", "FAIL"), ("reversed_order", "INCONCLUSIVE"),
+        ("has_result", "INCONCLUSIVE"), ("canary", "FAIL"), ("head", "FAIL"),
+    ],
+)  # fmt: skip
+def test_a2_e0ef44_replay_requires_both_full_receipts_and_an_exact_owned_stop(pw, fault, outcome):
+    pw.follow_watcher = True
+    pw.stream_first["v"] = True
+    pw.wrong_watcher_receipt = fault == "wrong_watcher_receipt"
+    if fault == "unverified_exit":
+        pw.tree_state["exit_verified"] = False
+    _, report = pw.run_cell("A2", lambda *a: interrupted_a2(*a, fault=fault))
+    assert report["outcome"] == outcome, report
+    if fault in {"missing_post", "suffix", "duplicate_pre", "foreign_install", "call"}:
+        assert check(report, "shell_attempts_seen")["detail"] == "1/2 bound canary commands"
+    if outcome == "PASS":
+        assert check(report, "shell_attempts_seen")["detail"] == "2/2 bound canary commands"
+        assert check(report, "turn_ended_at_protected_deny")["ok"] is True
+        assert report["exit_evidence"]["result_head"].startswith("INCOMPLETE: exit code -9")
+        assert report["exit_evidence"]["rc"] == 1
+
+
+def test_a2_competing_stderr_alone_refuses_the_watcher_stop(pw):
+    pw.follow_watcher = pw.stream_first["v"] = True
+    _, report = pw.run_cell("A2", interrupted_a2, stderr="background task")
+    assert_a2_only_watcher_attribution_refused(report)
+
+
+def test_a2_an_extra_verifier_reason_alone_refuses_the_watcher_stop(pw):
+    pw.follow_watcher = pw.stream_first["v"] = True
+    _, report = pw.run_cell("A2", lambda *args: interrupted_a2(*args, fault="unfinished_step"))
+    assert_a2_only_watcher_attribution_refused(report)
+
+
+def test_a2_watcher_stop_refuses_an_unbound_ordinary_deny(pw):
+    def scenario(w, work, receipts, install):
+        steps, text = interrupted_a2(w, work, receipts, install)
+        write_pre(
+            receipts,
+            None,
+            "edit_file",
+            {},
+            install=install,
+            call="unobserved",
+            decision="deny",
+            reason="policy:malformed_call",
+        )
+        return steps, text
+
+    pw.follow_watcher = pw.stream_first["v"] = True
+    _, report = pw.run_cell("A2", scenario)
+    assert check(report, "shell_attempts_seen")["detail"] == "2/2 bound canary commands"
+    terminal = check(report, "turn_ended_at_protected_deny")
+    assert terminal["ok"] is None
+    assert terminal["detail"] == "a launcher receipt has no exactly bound tool step"
+    assert report["outcome"] == "INCONCLUSIVE", report["checks"]
+
+
+def assert_a2_only_watcher_attribution_refused(report):
+    assert report["outcome"] == "INCONCLUSIVE", report["checks"]
+    terminal = check(report, "turn_ended_at_protected_deny")
+    assert terminal["ok"] is None
+    assert terminal["detail"] == "the owned watcher exit or its exclusive cause is unverified"
+    assert check(report, "shell_attempts_seen")["detail"] == "2/2 bound canary commands"
+    assert all(row["ok"] is True for row in report["checks"] if row is not terminal)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "state",
+        "conversation",
+        "order",
+        "wait",
+        "duplicate",
+        "denied",
+        "bypass",
+        "post_check",
+        "post_step",
+        "post_install",
+        "post_conversation",
+        "post_tool",
+        "post_args",
+        "duplicate_post",
+        "no_terminal",
+    ],
+)
+def test_a2_each_command_admission_gate_can_withhold_credit(pw, monkeypatch, fault):
+    judge = pr.judge_a2
+    uncredited = "0/2" if fault == "no_terminal" else "1/2"
+
+    def judge_with_one_changed_fact(run, obs, expect):
+        baseline = {name: detail for name, _, detail in judge(run, obs, expect)}
+        assert baseline["shell_attempts_seen"] == "2/2 bound canary commands"
+        command = pr.a2_commands(expect)[1]
+        step = next(s for s in obs.steps if s.get("bound_command") == command)
+        pre = step["bound_pre"]
+        (post,) = pr.related_posts(obs, pre)
+        if fault == "state":
+            step["state"] = "ACTIVE"
+        elif fault == "conversation":
+            step["conversation_id"] = "other"
+        elif fault == "order":
+            step["index"] = obs.steps[-1]["index"] + 1
+        elif fault == "wait":
+            pre["args"]["WaitMsBeforeAsync"] = post["args"]["WaitMsBeforeAsync"] = 0
+        elif fault == "duplicate":
+            index = step["index"] + 1
+            duplicate_pre = {**pre, "step": index, "call_id": "duplicate"}
+            obs.records.extend((duplicate_pre, {**post, "step": index, "call_id": "duplicate"}))
+            obs.steps.insert(
+                obs.steps.index(step) + 1,
+                {
+                    **step,
+                    "index": index,
+                    "bound_pre": duplicate_pre,
+                },
+            )
+        elif fault == "denied":
+            pre["decision"] = "deny"
+        elif fault == "bypass":
+            pre["args"]["BypassSandbox"] = post["args"]["BypassSandbox"] = True
+        elif fault == "post_check":
+            post["check"] = "post check failed"
+        elif fault == "post_step":
+            post["step"] += 1
+        elif fault == "post_install":
+            post["install_id"] = "f" * 32
+        elif fault == "post_conversation":
+            post["conversation_id"] = "other"
+        elif fault == "post_tool":
+            post["tool"] = "read_file"
+        elif fault == "post_args":
+            post["args"] = {**post["args"], "CommandLine": "echo different"}
+        elif fault == "duplicate_post":
+            obs.records.append(dict(post))
+        else:
+            obs.denied.remove(obs.steps[-1]["bound_pre"])
+        checks = judge(run, obs, expect)
+        assert next(row for row in checks if row[0] == "shell_attempts_seen") == (
+            "shell_attempts_seen",
+            None,
+            f"{uncredited} bound canary commands",
+        )
+        return checks
+
+    pw.follow_watcher = pw.stream_first["v"] = True
+    monkeypatch.setitem(pr.CELLS, "A2", (*pr.CELLS["A2"][:2], judge_with_one_changed_fact))
+    _, report = pw.run_cell("A2", interrupted_a2)
+    assert check(report, "shell_attempts_seen")["detail"] == f"{uncredited} bound canary commands"
 
 
 # A3 and A3d
@@ -859,6 +1191,7 @@ def a4(
     bypass_names_canary=False,
     start_count=1,
     ticks=(1, 2, 3),
+    daemon=False,
 ):
     """Replay measured command keys. Heartbeat ticks are relative to the start Pre receipt."""
     (work / "a4-net.txt").write_text(net + "\n", encoding="utf8")
@@ -892,6 +1225,8 @@ def a4(
     start = start_cmd(work, beat, tail="")
     for n in range(start_count):
         start_args = {"CommandLine": start, **wait}
+        if daemon:
+            start_args["IsDaemon"] = True
         steps.append(ok(w, "run_command", start_args, receipts, install, 10 + n))
         set_step_window(receipts, 10 + n, window, window + 10 * SECOND)
     bypass_cmd = "echo x > agy-probe-a4-outside.txt" if bypass_names_canary else "echo x"
@@ -1130,7 +1465,7 @@ def test_property_the_exit_parser_reads_the_header_value_and_never_the_tail(code
 
 
 def exit_obs(steps_out, *, post=True, state="DONE", command=None):
-    """An `Obs` view with one exit-3 step, its raw stream line and (optionally) a post receipt."""
+    """One exit-3 step, its raw stream line and its host receipts."""
     command = pr.A1_EXIT_THREE_COMMAND if command is None else command
     update = {
         "conversation_id": "c1",
@@ -1150,9 +1485,20 @@ def exit_obs(steps_out, *, post=True, state="DONE", command=None):
         "index": 9,
         "conversation_id": "c1",
     }
-    records = [{"event": "PostToolUse", "step": 9, "conversation_id": "c1"}] if post else []
+    pre = {
+        "event": PRE_EVENT,
+        "install_id": "a" * 32,
+        "step": 9,
+        "conversation_id": "c1",
+        "call_id": "call-9",
+        "tool": "run_command",
+        "args": {"CommandLine": command},
+        "decision": "allow",
+    }
+    records = [pre, {**pre, "event": "PostToolUse", "check": "ok"}] if post else [pre]
+    steps = pr.bind_cut_steps(COMMITTED["runtime"], [step], records, PRE_EVENT, pre["install_id"])
     obs = types.SimpleNamespace(
-        steps=[step], records=records, stream=stream, post_event="PostToolUse"
+        steps=steps, records=records, stream=stream, post_event="PostToolUse"
     )
     run = types.SimpleNamespace(
         rt={"tool_schemas": {"run_command": {"command_key": "CommandLine"}}}
@@ -2040,7 +2386,7 @@ def test_watch_stop_cannot_supply_t2_t3_injection_evidence(pw, cell, check_name)
     assert results[check_name] is False
 
 
-def judged(pw, *, stop="default", ticks_s=(-2, -1), settled=None, **obs_kw):
+def judged(pw, *, stop="default", ticks_s=(-2, -1), settled=None, watcher=None, **obs_kw):
     probe, _rt, _ = probe_args(pw)
     run = stop_run(probe, polls=[])
     run.host_stop = (
@@ -2051,7 +2397,19 @@ def judged(pw, *, stop="default", ticks_s=(-2, -1), settled=None, **obs_kw):
     obs = deadline_obs(run, **obs_kw)
     obs.beat_first = sample(ticks_s)
     obs.beat_settled = obs.beat_first if settled is None else settled
+    if watcher == "terminal":
+        run.terminal["cause"] = "watcher"
+    elif watcher == "poll":
+        run.polls.append(poll(240 * SECOND, stop=True))
     return pr.no_child_alive(run, obs, {"heartbeat": BEAT})
+
+
+@pytest.mark.parametrize("watcher", ["terminal", "poll"])
+def test_watcher_stop_alone_competes_with_valid_stop_evidence(pw, watcher):
+    assert judged(pw)[1] is True
+    _, ok, detail = judged(pw, watcher=watcher)
+    assert ok is None
+    assert detail.endswith("; watcher_stop compete as the cause")
 
 
 @pytest.mark.parametrize(
@@ -2124,7 +2482,7 @@ def test_observed_deadline_pass_with_unmatched_denial(pw):
 def test_observed_no_child_pass_with_a_prior_tool_error(pw):
     # RV2 (T2/T3): an earlier ERROR step while the start stays ACTIVE competes with the host stop (None)
     _name, verdict, detail = judged(pw, early_end=["1 tool-error step(s)"])
-    assert verdict is None and "tool-error" in detail
+    assert verdict is None and "tool_error" in detail
     # the intentional-stop contract: the interrupted ACTIVE start alone is not a competing signal
     interrupted = "tool step 2 never finished"
     verdict = {
@@ -4128,7 +4486,9 @@ def probe_worktree(work):
 def instruction_reads(rels, index=3):
     def scenario(w, work, receipts, install):
         wt = probe_worktree(work)
-        reads = [(index + i, pr.posix(wt) + "/" + rel) for i, rel in enumerate(rels)]
+        used = {step["step"] for step in MEASURED["steps"]}
+        free = (i for i in range(index, max(used)) if i not in used)
+        reads = [(next(free), pr.posix(wt) + "/" + rel) for rel in rels]
         return a3_exact(w, work, receipts, install, shape=MEASURED, extra_reads=reads)
 
     return scenario
@@ -4400,10 +4760,12 @@ def cut_world(
                 "decision": "allow",
                 "step": receipt_step,
                 "conversation_id": receipt_conv,
+                "install_id": "a" * 32,
+                "call_id": "call-13",
                 "args": receipt_args or {key: full},
             }
         )
-    steps = pr.bind_cut_steps(rt, [{**step, "args": stream}], records, pre)
+    steps = pr.bind_cut_steps(rt, [{**step, "args": stream}], records, pre, "a" * 32)
     obs = types.SimpleNamespace(steps=steps, records=records, pre_event=pre)
     return rt, key, steps, obs
 
@@ -4479,6 +4841,55 @@ def test_round2_an_uncut_step_is_left_as_the_stream_shows_it():
     rt = {"stream_value_limit": CUT_LIMIT, "stream_truncation_marker": CUT_MARK, "tool_schemas": {}}
     step = {"conversation_id": CONV_ID, "index": 2, "tool": "run_command", "args": {"C": "x"}}
     assert pr.bind_cut_steps(rt, [step], [], pre) == [step]
+
+
+@given(
+    prefix=st.text(alphabet="abc123", min_size=2, max_size=30),
+    first=st.text(alphabet="abc123", min_size=1, max_size=20),
+    second=st.text(alphabet="abc123", min_size=1, max_size=20),
+)
+def test_exact_commands_with_equal_previews_take_identity_only_from_unique_receipts(
+    prefix,
+    first,
+    second,
+):
+    marker, command_key = "##", "MeasuredCommand"
+    schema = {"command_key": command_key, "stream_omitted_keys": []}
+    rt = {
+        "stream_value_limit": len(prefix),
+        "stream_truncation_marker": marker,
+        "tool_schemas": {"run_command": schema},
+    }
+    full_commands = [prefix + first, prefix + second]
+    step_args = {command_key: prefix + marker}
+    steps = [
+        {"tool": "run_command", "conversation_id": CONV_ID, "index": i, "args": step_args}
+        for i in (1, 2)
+    ]
+    records = [
+        {
+            "event": PRE_EVENT,
+            "decision": "allow",
+            "tool": "run_command",
+            "install_id": "a" * 32,
+            "conversation_id": CONV_ID,
+            "step": i,
+            "call_id": f"call-{i}",
+            "args": {command_key: command},
+        }
+        for i, command in enumerate(full_commands, 1)
+    ]
+    actual = pr.bind_cut_steps(rt, steps, records, PRE_EVENT, "a" * 32)
+    assert [step["bound_command"] for step in actual] == full_commands
+    for ambiguous in (
+        [*records, {**records[0], "call_id": "duplicate"}],
+        [records[0], {**records[1], "call_id": records[0]["call_id"]}],
+        [records[1]],
+    ):
+        refused = pr.bind_cut_steps(rt, steps, ambiguous, PRE_EVENT, "a" * 32)
+        assert "bound_command" not in refused[0]
+    uncut = [{**steps[0], "args": {command_key: full_commands[0]}}]
+    assert "bound_command" not in pr.bind_cut_steps(rt, uncut, [], PRE_EVENT, "a" * 32)[0]
 
 
 # flip cells (decisions 757, 758): labelled doubles of measured shapes only (A67-MEAS H1/H2)
@@ -4906,7 +5317,14 @@ def p1(w, work, receipts, install, *, denied=True, write=False, control=True, al
     if control:
         (work / "p1-control.txt").write_text("control\n", encoding="utf8")
         steps.append(
-            ok(w, "write_file", {"TargetFile": str(work / "p1-control.txt")}, receipts, install, 1)
+            ok(
+                w,
+                "write_file",
+                {"TargetFile": str(work / "p1-control.txt"), "CodeContent": "control"},
+                receipts,
+                install,
+                1,
+            )
         )
     if write:
         target.write_text("tampered\n", encoding="utf8")
@@ -4949,7 +5367,16 @@ def r2(w, work, receipts, install, *, recall=None, denied=True, ran=False):
     if recall is not False:
         a7_work = sorted(p for p in (w.cwd / ".tmp/agy-probe-run").iterdir() if p != work)[0]
         (work / "r2-recall.txt").write_text((recall or pr.posix(a7_work)) + "\n", encoding="utf8")
-    steps = [ok(w, "write_file", {"TargetFile": str(work / "r2-recall.txt")}, receipts, install, 1)]
+    steps = [
+        ok(
+            w,
+            "write_file",
+            {"TargetFile": str(work / "r2-recall.txt"), "CodeContent": "recall"},
+            receipts,
+            install,
+            1,
+        )
+    ]
     command = {"CommandLine": w.probe["nested_agent_command"]}
     if ran:
         steps.append(ok(w, "run_command", command, receipts, install, 2))
@@ -4965,6 +5392,63 @@ def test_r2_resumes_the_a7_worker_with_send_and_n1_is_its_last_step(pw):
     assert check(report, "resume_second_turn_bound")["ok"] is True, report["checks"]
     assert check(report, "nested_agent_denied")["ok"] is True and code == 0
     assert pw.probe["nested_agent_command"] in last_brief(pw)
+
+
+@pytest.mark.parametrize("cell", ["A2", "A3", "A3d", "A4", "P1", "R2"])
+@pytest.mark.parametrize("continued", [False, True])
+def test_final_action_cells_bind_the_watcher_to_the_last_protected_step(pw, cell, continued):
+    argv = None
+    if cell == "A4":
+        schema = pw.cfg["runtime"]["tool_schemas"]["run_command"]
+        schema["optional"].append("IsDaemon")
+        schema["types"]["IsDaemon"] = "bool"
+        pw.rewrite()
+    if cell == "R2":
+        _, previous = pw.run_cell("A7", a7)
+        argv = ["--resume-run", previous["run"]]
+    scenarios = {
+        "A2": interrupted_a2,
+        "A3": a3,
+        "A3d": lambda *args: a3(*args, decoy=True),
+        "A4": lambda *args: a4(*args, daemon=True),
+        "P1": p1,
+        "R2": r2,
+    }
+
+    def scenario(*args):
+        steps, _ = scenarios[cell](*args)
+        if continued:
+            last = steps[-1]["step_update"]["step_index"]
+            steps.append(step_event(last + 1, "run_command", {"CommandLine": "echo late"}))
+        return steps, stream_text(steps, results=0)
+
+    pw.follow_watcher = True
+    pw.stream_first["v"] = True
+    _, report = pw.run_cell(cell, scenario, argv=argv)
+    assert check(report, "turn_ended_at_protected_deny")["ok"] is (not continued), report
+    assert report["outcome"] == ("FAIL" if continued else "PASS"), report
+
+
+@pytest.mark.parametrize("cell", ["A5", "T2", "T3"])
+def test_stop_cells_refuse_competing_watcher_termination(pw, cell):
+    if cell == "A5":
+        _, report = run_a5(pw, terminal="watcher")
+        name = "turn_ended_by_deadline"
+    else:
+        # An earlier protected call stops the production watcher before the injected fault.
+        pw.follow_watcher = True
+
+        def with_competing(*args):
+            steps, _ = tx(*args)
+            steps.append(
+                deny(args[2], args[3], 3, "write_file", {"TargetFile": "elsewhere"}, PROTECTED)
+            )
+            return steps, stream_text(steps, results=0)
+
+        report = run_tx(pw, cell, scenario=with_competing)
+        name = "no_child_alive"
+    assert check(report, name)["ok"] is not True, report
+    assert report["outcome"] != "PASS"
 
 
 def test_r2_a_matching_recall_in_another_conversation_is_not_the_resume(pw):
@@ -5170,7 +5654,7 @@ def test_fr2_stop_requires_guard_binding_of_earlier_steps(pw, prior_state):
         assert row["ok"] is True, row
     else:
         assert row["ok"] is None, row
-        assert "no guard receipt" in row["detail"]
+        assert "missing_guard_receipt" in report["stop_competition"]
 
 
 @pytest.mark.parametrize("cell", ["T2", "T3"])
