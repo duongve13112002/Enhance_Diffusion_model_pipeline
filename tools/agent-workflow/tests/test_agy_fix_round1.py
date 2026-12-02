@@ -239,24 +239,34 @@ def test_pth_content_is_hashed_only_under_startup_roots(tree):
 
 def test_metadata_root_link_swap_and_link_count_change_are_seen(tree):
     big = tree.root / ".venv/Lib/big.bin"
-    assert changed(
-        tree, lambda: os.link(big, tree.root / "alias.bin")
-    )  # nlink is part of the metadata entry
-    (tree.root / "alias.bin").unlink()
+    alias = tree.root / "alias.bin"
+    try:
+        assert changed(tree, lambda: os.link(big, alias))  # nlink is part of the metadata entry
+    finally:
+        alias.unlink(missing_ok=True)
+    link = tree.root / ".venv"
     moved = tree.root / ".venv-moved"
 
     def swap():
-        (tree.root / ".venv").rename(moved)
+        link.rename(moved)
         tree.root.joinpath("elsewhere").mkdir()
         try:
-            os.symlink(tree.root / "elsewhere", tree.root / ".venv", target_is_directory=True)
+            os.symlink(tree.root / "elsewhere", link, target_is_directory=True)
         except (
             OSError
         ):  # no symlink privilege: a junction is the same reparse-point class on Windows
             winapi = pytest.importorskip("_winapi")
-            winapi.CreateJunction(str(tree.root / "elsewhere"), str(tree.root / ".venv"))
+            winapi.CreateJunction(str(tree.root / "elsewhere"), str(link))
 
-    assert changed(tree, swap)
+    try:
+        assert changed(tree, swap)
+    finally:
+        if os.path.isjunction(link) or (os.name == "nt" and link.is_symlink()):
+            link.rmdir()
+        elif link.is_symlink():
+            link.unlink()
+        if moved.is_dir():
+            moved.rename(link)
 
 
 def test_pins_cover_brief_head_refs_and_inbox(tree, tmp_path):

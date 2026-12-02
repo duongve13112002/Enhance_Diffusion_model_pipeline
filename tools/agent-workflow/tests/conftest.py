@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -107,8 +108,40 @@ def native_installation_double(monkeypatch):
     )
 
 
-def make_link(link: Path, target: Path) -> bool:
-    """A directory junction (Windows) or symlink (POSIX); False when the platform refuses."""
+_TEST_LINKS: list[tuple[Path, os.stat_result]] = []
+
+
+def _remove_link(link: Path, identity: os.stat_result) -> None:
+    # The fixture may have moved or removed its link. Keep replacements and linked parents.
+    if any(path.is_symlink() or os.path.isjunction(path) for path in reversed(link.parents)):
+        warnings.warn(
+            f"fixture link kept under a linked parent: {link}", RuntimeWarning, stacklevel=2
+        )
+        return
+    try:
+        current = link.lstat()
+    except FileNotFoundError:
+        return
+    if not os.path.samestat(identity, current):
+        warnings.warn(
+            f"fixture link kept after identity changed: {link}", RuntimeWarning, stacklevel=2
+        )
+        return
+    if os.path.isjunction(link):
+        link.rmdir()
+    elif link.is_symlink():
+        link.unlink()
+
+
+@pytest.fixture(autouse=True)
+def remove_test_links() -> Iterator[None]:
+    yield
+    while _TEST_LINKS:
+        _remove_link(*_TEST_LINKS.pop())
+
+
+def make_link(link: Path, target: Path, *, record: bool = False) -> bool:
+    """Create a directory link. Function-scoped callers may opt into autouse cleanup."""
     try:
         if os.name == "nt":
             import _winapi
@@ -118,11 +151,13 @@ def make_link(link: Path, target: Path) -> bool:
             link.symlink_to(target, target_is_directory=True)
     except OSError:
         return False
+    if record:
+        _TEST_LINKS.append((link, link.lstat()))
     return True
 
 
 @pytest.fixture(scope="session")
-def guard_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def guard_repo(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """A fixture Git repository laid out like the project: tracked `tasks/STATUS.md` and `src/fix.py`, a tracked
     file forced under `.tmp/`, a registered worktree `.tmp/worktrees/wt1`, a junction `.tmp/junction_to_root` to the
     root, and untracked `.tmp/scratch/` and `runs/`."""
@@ -148,5 +183,10 @@ def guard_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
     git(repo, "worktree", "add", "-q", str(repo / ".tmp" / "worktrees" / "wt1"), "-b", "wt1")
     (repo / ".tmp" / "scratch").mkdir()
     (repo / "runs").mkdir()
-    make_link(repo / ".tmp" / "junction_to_root", repo)
-    return repo
+    link = repo / ".tmp" / "junction_to_root"
+    identity = link.lstat() if make_link(link, repo, record=False) else None
+    try:
+        yield repo
+    finally:
+        if identity is not None:
+            _remove_link(link, identity)

@@ -218,9 +218,8 @@ def spec(
     )
 
 
-# The sandbox program. Pass 1 inventories every node of every entry (identity, no link or reparse point, files
-# single-linked) and refuses before any delete; pass 2 deletes bottom-up, re-checking each node's identity
-# immediately before its unlink/rmdir. Stdout is one JSON object.
+# The sandbox program inventories all entries before deleting. Supported inner links are leaves.
+# The second pass rechecks each bound parent and leaf before removal. Stdout is one JSON object.
 PURGE_SOURCE = r"""
 import json, os, stat, sys
 R = 0x400
@@ -233,17 +232,38 @@ def bad(name):
     return (not isinstance(name, str) or not name or len(name) > 255 or name in (".", "..")
             or any(c in name for c in '/\\:*?"<>|') or any(ord(c) < 32 for c in name)
             or name.rstrip(" .") != name or name.split(".")[0].rstrip(" ").upper() in RES)
-def plain(st):
-    return not stat.S_ISLNK(st.st_mode) and not getattr(st, "st_file_attributes", 0) & R
-def look(path, want=None, kind=None):
+def identity(st):
+    return (st.st_dev, st.st_ino)
+def kind(st):
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & R:
+        directory = bool(attrs & stat.FILE_ATTRIBUTE_DIRECTORY)
+        if st.st_reparse_tag == stat.IO_REPARSE_TAG_SYMLINK:
+            return "dir symlink" if directory else "symlink"
+        if st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT and directory:
+            return "junction"
+        return "unsupported reparse point"
+    if stat.S_ISLNK(st.st_mode):
+        return "symlink"
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    if stat.S_ISREG(st.st_mode):
+        return "file"
+    return "special file"
+def look(path, want=None, expected=None):
     st = os.lstat(path)
-    if not plain(st):
-        raise Refuse("link or reparse point: " + path)
-    if want is not None and [st.st_dev, st.st_ino] != list(want):
+    actual = kind(st)
+    if expected is not None and actual != expected:
+        raise Refuse("link, reparse point or changed node type: " + path)
+    if want is not None and identity(st) != tuple(want):
         raise Refuse("identity changed: " + path)
-    if kind == "dir" and not stat.S_ISDIR(st.st_mode):
-        raise Refuse("not a directory: " + path)
-    return st
+    return st, actual
+def bind_dir(path, want=None):
+    st, _ = look(path, want, "dir")
+    return (path, identity(st))
+def check_parents(parents):
+    for path, want in parents:
+        look(path, want, "dir")
 try:
     spec = json.loads(sys.argv[1])
     cwd = spec["cwd"]
@@ -255,38 +275,44 @@ try:
         if up == head:
             break
         head = up
-    for p in parts[1:]:
-        look(p, kind="dir")
-    look(cwd, spec["cwd_id"], "dir")
+    anchors = tuple(bind_dir(p) for p in parts[:0:-1])
+    anchors += (bind_dir(cwd, spec["cwd_id"]),)
     tmp = os.path.join(cwd, ".tmp")
-    look(tmp, spec["tmp_id"], "dir")
+    anchors += (bind_dir(tmp, spec["tmp_id"]),)
     nodes = []
     for entry in spec["entries"]:
         names = entry["parts"]
         if not names or any(bad(n) for n in names):
             raise Refuse("unsafe name")
         path = tmp
+        parents = anchors
+        check_parents(parents)
         for n in names[:-1]:
             path = os.path.join(path, n)
-            look(path, kind="dir")
+            parents += (bind_dir(path),)
         path = os.path.join(path, names[-1])
-        look(path, entry["id"], "dir")
-        stack = [(path, entry["id"])]
+        stack = [(path, tuple(entry["id"]), "dir", parents)]
         while stack:
-            current, want = stack.pop()
-            st = look(current, want)
-            if stat.S_ISDIR(st.st_mode):
-                nodes.append((current, [st.st_dev, st.st_ino], True))
+            current, want, expected, parents = stack.pop()
+            check_parents(parents)
+            st, actual = look(current, want, expected)
+            if actual == "dir":
+                children_parents = parents + ((current, want),)
                 with os.scandir(current) as it:
-                    children = [c.path for c in it]
-                for child in children:
-                    cst = look(child)
-                    stack.append((child, [cst.st_dev, cst.st_ino]))
-            elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
-                nodes.append((current, [st.st_dev, st.st_ino], False))
+                    for child in it:
+                        # Windows directory enumeration exposes tags lstat can hide.
+                        if (os.name == "nt" and kind(child.stat(follow_symlinks=False))
+                                == "unsupported reparse point"):
+                            raise Refuse("unsupported reparse point: " + child.path)
+                        cst, child_kind = look(child.path)
+                        stack.append((child.path, identity(cst), child_kind, children_parents))
+                        if len(nodes) + len(stack) >= spec["max_entries"]:
+                            raise Refuse("more than max_entries nodes")
+            elif actual == "file" and st.st_nlink == 1:
                 out["manifest"].append([os.path.relpath(current, tmp), st.st_size, st.st_mtime_ns])
-            else:
+            elif actual not in ("symlink", "dir symlink", "junction") or st.st_nlink != 1:
                 raise Refuse("hard link or special file: " + current)
+            nodes.append((current, want, actual, parents))
             if len(nodes) > spec["max_entries"]:
                 raise Refuse("more than max_entries nodes")
 except Refuse as exc:
@@ -296,16 +322,18 @@ except (OSError, ValueError, KeyError, TypeError) as exc:
     out["error"] = "inventory failed: " + type(exc).__name__ + ": " + str(exc)
     done(3)
 failed = []
-for current, want, is_dir in reversed(nodes):
+for current, want, expected, parents in reversed(nodes):
     try:
-        st = look(current, want, "dir" if is_dir else None)
-        if is_dir:
+        check_parents(parents)
+        st, actual = look(current, want, expected)
+        if actual != "dir" and st.st_nlink != 1:
+            raise Refuse("hard link: " + current)
+        if actual in ("dir", "dir symlink", "junction"):
             os.rmdir(current)
             out["dirs"] += 1
         else:
-            if st.st_nlink != 1:
-                raise Refuse("hard link: " + current)
-            if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+            attrs = getattr(st, "st_file_attributes", 0)
+            if actual == "file" and attrs & stat.FILE_ATTRIBUTE_READONLY:
                 os.chmod(current, stat.S_IWRITE)
             os.unlink(current)
             out["files"] += 1

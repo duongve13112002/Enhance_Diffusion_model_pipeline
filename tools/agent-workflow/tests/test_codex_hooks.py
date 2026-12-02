@@ -741,7 +741,7 @@ def test_unicode_crlf_and_resolved_link_targets(admitted: tuple, tmp_path: Path)
     patch = "*** Begin Patch\r\n*** Add File: e\u0301.txt\r\n+ok\r\n*** End Patch\r\n"
     assert invoke(admitted, event(worker, args={"command": patch})) == {}
     link = Path(worker["cwd"]) / "linked"
-    if not make_link(link, tmp_path):
+    if not make_link(link, tmp_path, record=True):
         pytest.skip("directory link privilege unavailable")
     with pytest.raises(ValueError, match="outside"):
         guard.target("linked/file", Path(worker["cwd"]), Path(body["root"]))
@@ -1120,7 +1120,7 @@ def test_byte_target_and_task_limits_are_enforced(admitted: tuple) -> None:
 @pytest.mark.parametrize("field", ["policy_dir", "guard_config"])
 def test_linked_host_policy_refused(world: World, field: str) -> None:
     link = world.root / "alias"
-    if not make_link(link, world.cwd):
+    if not make_link(link, world.cwd, record=True):
         pytest.skip("link privilege unavailable")
     value = "alias/state" if field == "policy_dir" else "alias/guard.json"
     world.write_config(lambda cfg: cfg["runtime"]["hooks"].update({field: value}))

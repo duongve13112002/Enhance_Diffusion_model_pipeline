@@ -8,9 +8,9 @@ sibling of an entry is not. Commands are only parsed, never run. Verdicts: B blo
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,7 @@ import guard_config as gc
 import pytest
 import shell_targets as st
 import tool_guard as tg
-from conftest import GITATTRIBUTES, git, make_link
+from conftest import GITATTRIBUTES, _remove_link, git, make_link
 from hypothesis import given
 from hypothesis import strategies as s
 
@@ -49,7 +49,7 @@ def verdict(repo: Path, command: str, tool: str = "Bash", allowed: list[str] | N
 
 
 @pytest.fixture(scope="module")
-def nested_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def nested_repo(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> Path:
     """A fixture repository with a nested entry `.cache/tmp`: a tracked file forced into it, a hard link to a tracked
     file, a registered work tree, a tracked file in the parent `.cache`, and junctions out of and into the entry."""
     repo = Path(os.path.realpath(tmp_path_factory.mktemp("nested-repo")))
@@ -91,14 +91,22 @@ def nested_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "-b",
         "wt-nested",
     )
-    with contextlib.suppress(OSError):  # the test then skips on the missing fixture
-        os.link(repo / "src" / "fix.py", repo / ".cache" / "tmp" / "hard.txt")
-        os.link(repo / "src" / "fix.py", repo / ".cache" / "tmp" / "sub" / "hard_sub.txt")
-    make_link(repo / ".cache" / "tmp" / "out_root", repo)
-    make_link(repo / ".cache" / "tmp" / "out_src", repo / "src")
-    make_link(repo / ".cache" / "tmp" / "out_side", outside)
-    make_link(repo / ".tmp" / "into", repo / ".cache" / "tmp")
-    make_link(repo / ".tmp" / "into_parent", repo / ".cache")
+    links = ExitStack()
+    request.addfinalizer(links.close)
+    scratch = repo / ".cache" / "tmp"
+    for hard_link in (scratch / "hard.txt", scratch / "sub" / "hard_sub.txt"):
+        with suppress(OSError):  # the test skips if its fixture could not be created
+            os.link(repo / "src" / "fix.py", hard_link)
+            links.callback(hard_link.unlink, missing_ok=True)
+    for link, target in (
+        (scratch / "out_root", repo),
+        (scratch / "out_src", repo / "src"),
+        (scratch / "out_side", outside),
+        (repo / ".tmp" / "into", scratch),
+        (repo / ".tmp" / "into_parent", repo / ".cache"),
+    ):
+        if make_link(link, target):
+            links.callback(_remove_link, link, link.lstat())
     return repo
 
 

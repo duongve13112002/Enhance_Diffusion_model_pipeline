@@ -6,10 +6,13 @@ import importlib.util
 import json
 import os
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, cast
 
 import pytest
+from conftest import _remove_link
 
 WorkerEntry = dict[str, Any]
 RegistryFixture = tuple[Path, list[WorkerEntry]]
@@ -632,24 +635,12 @@ def test_purge_transcript_never_follows_links(tmp_path: Path) -> None:
     other = projects / "D--wt-b"
     other.mkdir()
 
-    def link_dir(link: Path) -> None:
-        try:
-            link.symlink_to(outside, target_is_directory=True)
-        except OSError:
-            if os.name != "nt":
-                pytest.skip("symlinks unavailable")
-            subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
-                check=True,
-                capture_output=True,
-            )
-
     # a session dir that is itself a link is refused, a nested link is dropped without entering it
-    link_dir(session_dir / "lnk")
-    link_dir(other / SID)
-    cw.purge_transcript(SID, projects)
-    assert (outside / "keep.txt").exists() and not session_dir.exists()
-    assert cw.is_link(other / SID) and (other / SID).exists()
+    with make_dir_link(session_dir / "lnk", outside), make_dir_link(other / SID, outside):
+        cw.purge_transcript(SID, projects)
+        assert (outside / "keep.txt").exists() and not session_dir.exists()
+        assert cw.is_link(other / SID) and (other / SID).exists()
+    assert not os.path.lexists(other / SID)
 
 
 def test_purge_transcript_keeps_a_slug_folder_that_still_has_memory(tmp_path: Path) -> None:
@@ -672,7 +663,8 @@ def test_purge_transcript_never_removes_a_top_level_memory_folder(tmp_path: Path
     assert (projects / "memory").is_dir()
 
 
-def make_dir_link(link: Path, target: Path) -> None:
+@contextmanager
+def make_dir_link(link: Path, target: Path) -> Iterator[None]:
     try:
         link.symlink_to(target, target_is_directory=True)
     except OSError:
@@ -681,6 +673,11 @@ def make_dir_link(link: Path, target: Path) -> None:
         subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True
         )
+    identity = link.lstat()
+    try:
+        yield
+    finally:
+        _remove_link(link, identity)
 
 
 def test_purge_transcript_never_enters_a_linked_project_folder(tmp_path: Path) -> None:
@@ -690,10 +687,12 @@ def test_purge_transcript_never_enters_a_linked_project_folder(tmp_path: Path) -
     (real / SID / "keep.txt").write_text("x", encoding="utf-8")
     (real / f"{SID}.jsonl").write_text("{}", encoding="utf-8")
     projects.mkdir()
-    make_dir_link(projects / "D--wt-alias", real)
-    assert cw.purge_transcript(SID, projects) == []
-    assert (real / SID / "keep.txt").is_file() and (real / f"{SID}.jsonl").is_file()
-    assert cw.is_link(projects / "D--wt-alias")
+    alias = projects / "D--wt-alias"
+    with make_dir_link(alias, real):
+        assert cw.purge_transcript(SID, projects) == []
+        assert (real / SID / "keep.txt").is_file() and (real / f"{SID}.jsonl").is_file()
+        assert cw.is_link(alias)
+    assert not os.path.lexists(alias)
 
 
 def fail_unlink_of(monkeypatch: pytest.MonkeyPatch, name: str) -> None:

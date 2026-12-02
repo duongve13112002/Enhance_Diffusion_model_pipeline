@@ -333,7 +333,7 @@ def test_linked_lease_directory_is_refused(acl_world, tmp_path, monkeypatch):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / w.lease.name).write_text(f"{LAUNCHER} {'a' * 32}", encoding="ascii")
-    if not make_link(directory, elsewhere):
+    if not make_link(directory, elsewhere, record=True):
         pytest.skip("link creation refused on this host")
     with pytest.raises(SystemExit, match="retained worktree lease unusable"):
         cw.recover_tree("w")

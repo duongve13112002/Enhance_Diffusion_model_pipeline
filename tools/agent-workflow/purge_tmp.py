@@ -61,6 +61,10 @@ def _walk(top: str | os.PathLike[str]) -> Iterator[tuple[str, list[str], list[st
 
 
 def _inside_project(path: Path, allow_tmp_root: bool = False) -> Path:
+    absolute = path.absolute()
+    for component in (*reversed(absolute.parents), absolute):
+        if _is_link(component):
+            raise SystemExit(f"refusing path through a link: {component}")
     resolved = path.resolve()
     if PROJECT not in resolved.parents or resolved == PROJECT:
         raise SystemExit(f"refusing path outside project tmp: {resolved}")
@@ -90,16 +94,20 @@ def _protected_paths(path: Path) -> set[Path]:
             entries = data.get("files", []) if isinstance(data, dict) else []
             for entry in entries:
                 if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-                    protected.add((root / entry["path"]).resolve())
+                    bound = root / entry["path"]
+                    protected.add(Path(os.path.abspath(bound)))
+                    protected.add(bound.resolve())
     return protected
 
 
 def _holds_protected(candidate: Path, protected: set[Path]) -> bool:
-    resolved = candidate.resolve()
-    return any(item == resolved or resolved in item.parents for item in protected)
+    return any(item == candidate or candidate in item.parents for item in protected)
 
 
 def _on_error(func, path, _exc):  # type: ignore[no-untyped-def]
+    if _is_link(path):
+        print(f"  could not remove {path}: linked entry")
+        return
     try:
         os.chmod(path, stat.S_IWRITE)
         func(path)
@@ -291,10 +299,11 @@ def _archive_reports(worktree: Path, report_limit: int) -> int:
 def _link_location(path: Path) -> Path | None:
     """For a link (junction included) named on the command line: its own location, contained in `.tmp`, so that it is
     removed as a link. `Path.resolve` would follow it and make the command act on the tree behind it."""
-    absolute = Path(os.path.abspath(path))
-    if not _is_link(absolute):
+    absolute = path.absolute()
+    parent = _inside_project(absolute.parent, allow_tmp_root=True)
+    if not _is_link(parent / absolute.name):
         return None
-    return _inside_project(absolute.parent, allow_tmp_root=True) / absolute.name
+    return parent / absolute.name
 
 
 def _refuse_protected_parent(parent: Path) -> None:
@@ -336,7 +345,7 @@ def purge_children(directory: str, patterns: list[str]) -> int:
     protected = _protected_paths(parent)
     freed = kept = 0
     for child in sorted(parent.iterdir()):
-        if child.name == ".secrets" or not (child.is_dir() or _is_link(child)):
+        if child.name == ".secrets" or not (_is_link(child) or child.is_dir()):
             continue
         if not any(fnmatch.fnmatch(child.name, pattern) for pattern in patterns):
             continue

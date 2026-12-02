@@ -821,7 +821,7 @@ def test_extra_write_paths_refuse_link_escapes_and_denied_aliases(
             world.root / ".secrets"
         )  # owned dummy fixture, never the repository's private directory
     target.mkdir(exist_ok=True)
-    if not make_link(link, target):
+    if not make_link(link, target, record=True):
         pytest.skip("host cannot create directory links")
     if target_kind == "deny-alias":
         world.write_config(
@@ -844,7 +844,7 @@ def test_stored_write_grants_are_rechecked_after_a_path_becomes_a_link(world: Wo
     )
     outside = world.tmp / "outside"
     outside.mkdir()
-    if not make_link(world.root / "granted", outside):
+    if not make_link(world.root / "granted", outside, record=True):
         pytest.skip("host cannot create directory links")
     with pytest.raises(SystemExit):
         cb.filesystem_table(cx)
@@ -897,7 +897,7 @@ def test_linked_deny_metadata_refuses_the_exact_vault_counterexample(
         leaf.rmdir()
     else:
         leaf = world.root / {"auth": "auth.json", "extra": "denied", "parent": "alias"}[which]
-    if not make_link(leaf, vault):
+    if not make_link(leaf, vault, record=True):
         pytest.skip("host cannot create owned directory links")
     deny = leaf / "private" if which == "parent" else leaf
     if which in {"root", "cwd"}:
@@ -967,7 +967,7 @@ def test_empty_grants_still_validate_every_deny_at_load_and_emission(
         leaf.parent.mkdir(parents=True, exist_ok=True)
         vault = world.root / "vault"
         vault.mkdir()
-        if not make_link(leaf, vault):
+        if not make_link(leaf, vault, record=True):
             pytest.skip("host cannot create owned directory links")
         message = "linked path"
     else:
@@ -1023,7 +1023,7 @@ def test_writable_workspace_must_be_separate_from_the_venv(world: World, cwd_kin
     }[cwd_kind]
     if cwd_kind == "venv-alias":
         alias = world.root / "venv-alias"
-        if not make_link(alias, world.cwd):
+        if not make_link(alias, world.cwd, record=True):
             pytest.skip("host cannot create owned directory links")
         cfg["runtime"]["venv_dir"] = "venv-alias"
     with pytest.raises(SystemExit, match="use a separate worktree"):
@@ -1543,7 +1543,7 @@ def test_venv_link_cannot_escape_the_project(world: World, which: str) -> None:
         cfg["runtime"]["venv_dir"] = "old-env"
     else:
         cfg["runtime"]["venv_dir"] = alias.name
-    if not make_link(alias, outside):
+    if not make_link(alias, outside, record=True):
         pytest.skip("host cannot create owned directory links")
     with pytest.raises(SystemExit, match="venv_dir must be strictly inside"):
         cb.resolve_worker(cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ)
@@ -1556,7 +1556,7 @@ def test_venv_protection_cannot_be_bypassed_by_a_link(world: World, area: str) -
     cx = worker_dict(world)["codex"]
     alias = world.root / "write-alias"
     target = world.venv_dir if area == "grant" else world.root
-    if not make_link(alias, target):
+    if not make_link(alias, target, record=True):
         pytest.skip("host cannot create owned directory links")
     if area == "grant":
         cfg["runtime"]["extra_write_paths"] = [alias.name]
@@ -1940,11 +1940,11 @@ def test_clean_scratch_removes_contents_keeps_the_marker_and_never_follows_links
     (scratch / "tmp").mkdir()
     (scratch / "tmp" / "inner.txt").write_text("x", encoding="utf-8")
     (scratch / "top.txt").write_text("x", encoding="utf-8")
-    # Where the platform refuses links, the plain removal is still proven.
-    make_link(scratch / "link", victim)
+    assert make_link(scratch / "link", victim, record=True)
+    assert make_link(scratch / "tmp" / "inner-link", victim, record=True)
     assert cw.clean_scratch(cx, str(world.cwd)) == []
     assert [p.name for p in scratch.iterdir()] == [cb.SCRATCH_WORKER_MARKER]
-    assert (victim / "outside.txt").is_file()
+    assert (victim / "outside.txt").read_text(encoding="utf-8") == "keep"
     assert cw.clean_scratch(cx, str(world.cwd), drop_directory=True) == []
     assert not scratch.exists() and Path(cx["scratch_root"]).is_dir()
 
@@ -1956,7 +1956,7 @@ def test_a_linked_scratch_root_is_refused(world: World, tmp_path: Path) -> None:
     cx = scratch_of(world)
     root = Path(cx["scratch_root"])
     root.parent.mkdir(parents=True, exist_ok=True)
-    if not make_link(root, real):
+    if not make_link(root, real, record=True):
         pytest.skip("this platform refuses directory links")
     (real / cb.SCRATCH_ROOT_MARKER).write_text(json.dumps({"owner": "root"}), encoding="utf-8")
     assert "link" in str(cb.scratch_problem(cx, world.cwd))
@@ -2661,7 +2661,7 @@ def test_purge_session_refuses_a_non_canonical_id_and_never_follows_links(
     real = tmp_path / "real-sessions"
     victim = put_session(real, ["x"], THREAD_A)
     (world.home / "sessions").mkdir(parents=True)
-    if make_link(world.home / "sessions" / "linked", real / "sessions"):
+    if make_link(world.home / "sessions" / "linked", real / "sessions", record=True):
         assert cb.purge_session(world.home, THREAD_A) == []
         assert victim.exists()
     failed: list[str] = []

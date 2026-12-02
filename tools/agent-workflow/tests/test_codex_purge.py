@@ -11,7 +11,9 @@ import os
 import stat
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,7 +35,7 @@ LINKS: list[Path] = []
 
 def make_link(link: Path, target: Path) -> None:
     """conftest.make_link, registered so teardown removes the link itself and never recurses through it."""
-    conftest_make_link(link, target)
+    assert conftest_make_link(link, target, record=False), f"could not create link {link}"
     LINKS.append(link)
 
 
@@ -405,13 +407,17 @@ def test_second_purge_is_idempotent(tmp_path: Path) -> None:
 # ---- the real sandbox program on a real tree (classes 1, 3, 6, 7, 13) -------------------------------------------
 
 
-def program(cwd: Path, entries: list[dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+def program(
+    cwd: Path,
+    entries: list[dict[str, Any]],
+    max_entries: int = 1000,
+) -> tuple[int, dict[str, Any]]:
     ids = cp.anchors(cwd)
     spec = {
         "cwd": str(cwd),
         "cwd_id": ids["cwd"],
         "tmp_id": ids["tmp"],
-        "max_entries": 1000,
+        "max_entries": max_entries,
         "entries": entries,
     }
     done = subprocess.run(
@@ -435,6 +441,131 @@ def scratch(tmp_path: Path) -> tuple[Path, Path]:
     ro.write_text("y", encoding="utf-8")
     ro.chmod(stat.S_IREAD)
     return cwd, target
+
+
+def run_in_process(
+    cwd: Path,
+    target: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    **namespace: Any,
+) -> tuple[int, dict[str, Any]]:
+    candidate = entry(target, "task", "pytest")
+    ids = cp.anchors(cwd)
+    spec = {
+        "cwd": str(cwd),
+        "cwd_id": ids["cwd"],
+        "tmp_id": ids["tmp"],
+        "entries": [candidate],
+        "max_entries": 100,
+    }
+    monkeypatch.setattr(sys, "argv", ["-c", json.dumps(spec)])
+    with pytest.raises(SystemExit) as stop:
+        exec(compile(cp.PURGE_SOURCE, "purge", "exec"), namespace)
+    return stop.value.code, json.loads(capsys.readouterr().out)
+
+
+MOUNT_POINT_TAG = 0xA0000003
+SYMLINK_TAG = 0xA000000C
+CLOUD_TAG = 0x9000001A
+
+
+def windows_reparse_constants(patch: pytest.MonkeyPatch) -> None:
+    # The CPython stat extension exposes these tag constants on Windows.
+    patch.setattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", MOUNT_POINT_TAG, raising=False)
+    patch.setattr(stat, "IO_REPARSE_TAG_SYMLINK", SYMLINK_TAG, raising=False)
+
+
+def fake_reparse_stat(tag: int, directory: bool = True) -> SimpleNamespace:
+    attrs = stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if directory:
+        attrs |= stat.FILE_ATTRIBUTE_DIRECTORY
+    mode = stat.S_IFDIR if directory else stat.S_IFREG
+    return SimpleNamespace(st_mode=mode, st_file_attributes=attrs, st_reparse_tag=tag)
+
+
+def sandbox_kind(info: SimpleNamespace) -> str:
+    namespace: dict[str, Any] = {}
+    definitions, separator, _ = cp.PURGE_SOURCE.partition("\ntry:\n")
+    assert separator
+    exec(compile(definitions, "purge classifier", "exec"), namespace)
+    return namespace["kind"](info)
+
+
+@given(tag=st.integers(min_value=0, max_value=0xFFFFFFFF), directory=st.booleans())
+def test_kind_refuses_every_foreign_reparse_tag(tag: int, directory: bool) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        windows_reparse_constants(patch)
+        if tag not in {MOUNT_POINT_TAG, SYMLINK_TAG}:
+            assert sandbox_kind(fake_reparse_stat(tag, directory)) == "unsupported reparse point"
+
+
+@pytest.mark.parametrize(
+    ("tag", "directory", "expected"),
+    [
+        (MOUNT_POINT_TAG, True, "junction"),
+        (MOUNT_POINT_TAG, False, "unsupported reparse point"),
+        (SYMLINK_TAG, True, "dir symlink"),
+        (SYMLINK_TAG, False, "symlink"),
+        (CLOUD_TAG, False, "unsupported reparse point"),
+        (0x8000001B, False, "unsupported reparse point"),  # AppExecLink
+        (0xA000001D, True, "unsupported reparse point"),  # LX symlink
+    ],
+)
+def test_kind_checks_windows_tag_and_directory_flag(
+    monkeypatch: pytest.MonkeyPatch, tag: int, directory: bool, expected: str
+) -> None:
+    windows_reparse_constants(monkeypatch)
+    assert sandbox_kind(fake_reparse_stat(tag, directory)) == expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        (stat.S_IFLNK, "symlink"),
+        (stat.S_IFDIR, "dir"),
+        (stat.S_IFREG, "file"),
+        (stat.S_IFIFO, "special file"),
+        (stat.S_IFSOCK, "special file"),
+        (stat.S_IFCHR, "special file"),
+        (stat.S_IFBLK, "special file"),
+    ],
+)
+def test_kind_checks_mode_without_reparse_metadata(mode: int, expected: str) -> None:
+    assert sandbox_kind(SimpleNamespace(st_mode=mode)) == expected
+
+
+def test_program_refuses_a_foreign_windows_direntry_tag_before_lstat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cwd, target = scratch(tmp_path)
+    victim = target / "sub" / "f.txt"
+    victim_path, parent_path = str(victim), str(victim.parent)
+    real_scandir = os.scandir
+    seen = []
+
+    def direntry_stat(*, follow_symlinks: bool) -> SimpleNamespace:
+        seen.append(follow_symlinks)
+        assert not follow_symlinks
+        return fake_reparse_stat(CLOUD_TAG, directory=False)
+
+    def scandir(path: str) -> Any:
+        """Labelled DirEntry double: enumeration exposes a tag hidden from lstat."""
+        if path == parent_path:
+            entry_double = SimpleNamespace(path=victim_path, stat=direntry_stat)
+            return nullcontext(iter([entry_double]))
+        return real_scandir(path)
+
+    assert stat.S_ISREG(victim.lstat().st_mode)
+    with monkeypatch.context() as patch:
+        windows_reparse_constants(patch)
+        patch.setattr(os, "name", "nt")
+        patch.setattr(os, "scandir", scandir)
+        code, out = run_in_process(cwd, target, patch, capsys)
+    assert (code, out["ok"]) == (cp.EXIT_REFUSED, False), out
+    assert out["error"] == f"refused: unsupported reparse point: {victim}"
+    assert seen == [False] and out["files"] == out["dirs"] == 0
+    assert victim.read_text(encoding="utf-8") == "x"
 
 
 def test_program_deletes_a_plain_tree_including_read_only_files(tmp_path: Path) -> None:
@@ -464,27 +595,208 @@ def test_program_refuses_a_hard_link_and_deletes_nothing(tmp_path: Path) -> None
     cwd, target = scratch(tmp_path)
     outside = tmp_path / "tracked.txt"
     outside.write_text("keep", encoding="utf-8")
-    os.link(outside, target / "sub" / "alias.txt")
-    code, out = program(cwd, [entry(target, "task", "pytest")])
-    assert code == cp.EXIT_REFUSED and "hard link" in out["error"]
-    assert outside.read_text("utf-8") == "keep" and (target / "sub" / "f.txt").exists()
+    alias = target / "sub" / "alias.txt"
+    os.link(outside, alias)
+    try:
+        code, out = program(cwd, [entry(target, "task", "pytest")])
+        assert code == cp.EXIT_REFUSED and "hard link" in out["error"]
+        assert outside.read_text("utf-8") == "keep" and (target / "sub" / "f.txt").exists()
+    finally:
+        alias.unlink(missing_ok=True)
 
 
-def test_program_refuses_a_nested_link_and_never_enters_it(tmp_path: Path) -> None:
+def test_program_rechecks_hard_link_count_between_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cwd, target = scratch(tmp_path)
+    victim = target / "sub" / "f.txt"
+    alias = tmp_path / "alias.txt"
+    original = victim.lstat()
+
+    def link_after_inventory(nodes: list[Any]) -> Any:
+        """Labelled pass-boundary double: add a real second name to the inventoried inode."""
+        assert original.st_nlink == 1
+        os.link(victim, alias)
+        assert os.path.samestat(original, alias.lstat()) and victim.lstat().st_nlink == 2
+        return reversed(nodes)
+
+    try:
+        code, out = run_in_process(cwd, target, monkeypatch, capsys, reversed=link_after_inventory)
+        assert (code, out["ok"]) == (cp.EXIT_PARTIAL, False), out
+        assert f"{victim}: Refuse" in out["error"]
+        assert os.path.samefile(victim, alias)
+        assert victim.read_text(encoding="utf-8") == alias.read_text(encoding="utf-8") == "x"
+    finally:
+        alias.unlink(missing_ok=True)
+
+
+def test_program_rechecks_link_kind_with_the_same_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cwd, target = scratch(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    link = target / "sub" / "alias"
+    make_link(link, outside)
+    link_path = str(link)
+    real_lstat, real_unlink = os.lstat, os.unlink
+    original = link.lstat()
+    removal_attempts = []
+
+    def swapped_kind(path: str) -> Any:
+        if path == link_path:
+            return SimpleNamespace(
+                st_dev=original.st_dev,
+                st_ino=original.st_ino,
+                st_nlink=original.st_nlink,
+                st_mode=stat.S_IFREG,
+            )
+        return real_lstat(path)
+
+    def watch_unlink(path: str) -> None:
+        if path == link_path:
+            removal_attempts.append(path)
+            raise PermissionError("test double prevents removal after a kind mismatch")
+        real_unlink(path)
+
+    with monkeypatch.context() as patch:
+
+        def change_kind_after_inventory(nodes: list[Any]) -> Any:
+            """Labelled pass-boundary double: report a regular file at the bound identity."""
+            patch.setattr(os, "lstat", swapped_kind)
+            patch.setattr(os, "unlink", watch_unlink)
+            return reversed(nodes)
+
+        code, out = run_in_process(cwd, target, patch, capsys, reversed=change_kind_after_inventory)
+    assert (code, out["ok"]) == (cp.EXIT_PARTIAL, False), out
+    assert f"{link}: Refuse" in out["error"] and not removal_attempts
+    assert os.path.samestat(original, link.lstat())
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+def test_program_removes_a_nested_directory_link_without_entering_it(tmp_path: Path) -> None:
     cwd, target = scratch(tmp_path)
     outside = tmp_path / "evidence"
     outside.mkdir()
     (outside / "keep.txt").write_text("k", encoding="utf-8")
     make_link(target / "sub" / "j", outside)
     code, out = program(cwd, [entry(target, "task", "pytest")])
-    assert code == cp.EXIT_REFUSED and "link" in out["error"] and (outside / "keep.txt").exists()
+    assert (code, out["ok"]) == (cp.EXIT_OK, True), out["error"]
+    assert not os.path.lexists(target)
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "k"
+    assert len(out["manifest"]) == 2
+
+
+@pytest.mark.parametrize("max_entries", [4, 5])
+def test_inner_link_consumes_one_inventory_entry(tmp_path: Path, max_entries: int) -> None:
+    cwd, target = scratch(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    make_link(target / "sub" / "alias", outside)
+    code, out = program(cwd, [entry(target, "task", "pytest")], max_entries)
+    if max_entries == 4:
+        assert code == cp.EXIT_REFUSED and "max_entries" in out["error"]
+        assert (target / "sub" / "f.txt").read_text(encoding="utf-8") == "x"
+    else:
+        assert code == cp.EXIT_OK and not os.path.lexists(target)
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("dangling", [False, True], ids=["file", "dangling"])
+def test_program_unlinks_a_nested_file_symlink(tmp_path: Path, dangling: bool) -> None:
+    cwd, target = scratch(tmp_path)
+    outside = tmp_path / "outside.txt"
+    if not dangling:
+        outside.write_text("keep", encoding="utf-8")
+    link = target / "alias"
+    try:
+        link.symlink_to(outside)
+    except OSError as exc:
+        if os.name == "nt" and exc.winerror == 1314:
+            pytest.skip("Windows file symlinks require Developer Mode or symlink privilege")
+        raise
+    LINKS.append(link)
+    code, out = program(cwd, [entry(target, "task", "pytest")])
+    assert (code, out["ok"]) == (cp.EXIT_OK, True), out["error"]
+    assert not os.path.lexists(target)
+    if not dangling:
+        assert outside.read_text(encoding="utf-8") == "keep"
+    else:
+        assert not os.path.lexists(outside)
+
+
+def test_program_refuses_a_candidate_root_link(tmp_path: Path) -> None:
+    cwd, target = scratch(tmp_path)
+    link = target.with_name("alias")
+    make_link(link, target)
+    code, out = program(cwd, [entry(link, "task", "alias")])
+    assert code == cp.EXIT_REFUSED and "link" in out["error"]
+    assert os.path.lexists(link) and (target / "sub" / "f.txt").read_text(encoding="utf-8") == "x"
+
+
+@pytest.mark.parametrize("replacement", ["link", "directory", "parent-link"])
+def test_program_refuses_link_swaps_between_passes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    replacement: str,
+) -> None:
+    cwd, target = scratch(tmp_path)
+    outside = tmp_path / "outside"
+    other = tmp_path / "other"
+    for path in (outside, other):
+        path.mkdir()
+        (path / "keep.txt").write_text(path.name, encoding="utf-8")
+    link = target / "sub" / "alias"
+    make_link(link, outside)
+    saved = tmp_path / "original"
+    replacement_link = tmp_path / "replacement"
+    if replacement == "link":
+        make_link(replacement_link, other)
+    swapped = link.parent if replacement == "parent-link" else link
+    ids = cp.anchors(cwd)
+    monkeypatch.setattr(sys, "argv", ["-c", cp.spec(cwd, ids, [cp.Candidate(
+        ("task", "pytest"), target.stat().st_dev, target.stat().st_ino,
+    )], 1000)])  # fmt: skip
+
+    def replace_before_deletion(nodes: list[Any]) -> Any:
+        """Labelled pass-boundary double: real namespace changes, before the first removal."""
+        swapped.rename(saved)
+        if replacement == "directory":
+            swapped.mkdir()
+            (swapped / "keep.txt").write_text("replacement", encoding="utf-8")
+        elif replacement == "parent-link":
+            make_link(swapped, saved)
+        else:
+            replacement_link.rename(swapped)
+            LINKS.append(swapped)
+        LINKS.append(saved / link.name if replacement == "parent-link" else saved)
+        return reversed(nodes)
+
+    with pytest.raises(SystemExit) as stop:
+        exec(compile(cp.PURGE_SOURCE, "purge", "exec"), {"reversed": replace_before_deletion})
+    out = json.loads(capsys.readouterr().out)
+    assert stop.value.code == cp.EXIT_PARTIAL, out
+    assert os.path.lexists(swapped) and out["ok"] is False
+    for path in (outside, other):
+        assert (path / "keep.txt").read_text(encoding="utf-8") == path.name
+    if replacement == "directory":
+        assert (swapped / "keep.txt").read_text(encoding="utf-8") == "replacement"
+    if replacement == "parent-link":
+        assert (saved / "f.txt").read_text(encoding="utf-8") == "x"
 
 
 def test_program_refuses_a_link_component_on_the_way_to_the_entry(tmp_path: Path) -> None:
     cwd, target = scratch(tmp_path)
-    make_link(cwd / ".tmp" / "via", cwd / ".tmp" / "task")
-    code, _out = program(cwd, [entry(target, "via", "pytest")])
+    via = cwd / ".tmp" / "via"
+    make_link(via, cwd / ".tmp" / "task")
+    code, out = program(cwd, [entry(target, "via", "pytest")])
     assert code == cp.EXIT_REFUSED and target.exists()
+    assert out["error"] == f"refused: link, reparse point or changed node type: {via}"
 
 
 @pytest.mark.parametrize("parts", [[".."], ["task", ".."], ["NUL"], ["a:b"], ["x."], []])

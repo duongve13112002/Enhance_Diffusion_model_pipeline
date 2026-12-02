@@ -5,13 +5,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
 
 import pytest
+from conftest import make_link
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -134,13 +134,108 @@ def test_a_junction_inside_a_purged_tree_is_not_followed(pt: ModuleType) -> None
     (target / "keep.txt").write_text("keep", encoding="utf-8")
     victim = tmp / "pytest-victim"
     victim.mkdir()
-    subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(victim / "link"), str(target)],
-        check=True,
-        capture_output=True,
-    )
+    junction(victim / "link", target)
     pt.purge_children(str(tmp), ["pytest-*"])
     assert (target / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("command", ["archive-remove", "purge-children", "purge-older"])
+def test_cleanup_refuses_paths_through_a_linked_parent(pt: ModuleType, command: str) -> None:
+    tmp = pt.PROJECT / ".tmp"
+    parent = tmp / "actual"
+    victim = parent / "victim"
+    victim.mkdir(parents=True)
+    keep = victim / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    link = tmp / "alias"
+    assert make_link(link, parent, record=True)
+    try:
+        with pytest.raises(SystemExit, match="link"):
+            if command == "archive-remove":
+                pt.archive_remove([str(link / victim.name)])
+            elif command == "purge-children":
+                pt.purge_children(str(link), [victim.name])
+            else:
+                pt.purge_older(str(link), 0)
+    finally:
+        if os.path.isjunction(link):
+            link.rmdir()
+        else:
+            link.unlink()
+        assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_cleanup_refuses_a_link_above_the_project(pt: ModuleType) -> None:
+    victim = pt.PROJECT / ".tmp" / "victim"
+    victim.mkdir()
+    keep = victim / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    physical_parent = pt.PROJECT.parent
+    alias = physical_parent.with_name(physical_parent.name + "-alias")
+    assert make_link(alias, physical_parent, record=True)
+    aliased_tmp = alias / pt.PROJECT.name / ".tmp"
+
+    with pytest.raises(SystemExit) as refusal:
+        pt.purge_children(str(aliased_tmp), [victim.name])
+
+    assert str(refusal.value) == f"refusing path through a link: {alias}"
+    assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_removal_error_does_not_chmod_a_link(
+    pt: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tmp = pt.PROJECT / ".tmp"
+    target = tmp / "target"
+    target.mkdir()
+    keep = target / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    link = tmp / "alias"
+    assert make_link(link, target, record=True)
+    try:
+        chmod = mock.Mock(side_effect=PermissionError("injected chmod refusal"))
+        monkeypatch.setattr(os, "chmod", chmod)
+        retry = mock.Mock(side_effect=PermissionError("injected retry refusal"))
+        pt._on_error(retry, str(link), (PermissionError, PermissionError(), None))
+        chmod.assert_not_called()
+        assert keep.read_text(encoding="utf-8") == "keep"
+    finally:
+        if os.path.isjunction(link):
+            link.rmdir()
+        else:
+            link.unlink()
+
+
+@pytest.mark.parametrize("bound_name", ["target/keep.txt", "alias", "alias/keep.txt"])
+def test_manifest_binding_checks_the_link_entry_and_keeps_its_target(
+    pt: ModuleType,
+    bound_name: str,
+) -> None:
+    tmp = pt.PROJECT / ".tmp"
+    target = tmp / "target"
+    target.mkdir()
+    keep = target / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    link = tmp / "alias"
+    assert make_link(link, target, record=True)
+    try:
+        manifest = tmp / "review" / "candidate-manifest.json"
+        manifest.parent.mkdir()
+        bound = tmp / bound_name
+        manifest.write_text(
+            json.dumps({"files": [{"path": bound.relative_to(pt.PROJECT).as_posix()}]}),
+            encoding="utf-8",
+        )
+        binds_alias = bound_name.startswith("alias")
+        assert pt.purge_children(str(tmp), [link.name, target.name]) == 1 + binds_alias
+        assert os.path.lexists(link) == binds_alias
+    finally:
+        if os.path.isjunction(link):
+            link.rmdir()
+        elif link.is_symlink():
+            link.unlink()
+        assert keep.read_text(encoding="utf-8") == "keep"
 
 
 @pytest.mark.parametrize(
@@ -158,9 +253,7 @@ def test_purge_older_rejects_a_non_numeric_age(pt: ModuleType) -> None:
 
 
 def junction(link: Path, target: Path) -> None:
-    subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True
-    )
+    assert make_link(link, target, record=True), f"could not create link {link}"
 
 
 def test_archive_remove_refuses_a_tree_holding_real_credentials(pt: ModuleType) -> None:
