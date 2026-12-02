@@ -51,7 +51,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Open question for the user
 
-Open (2026-12-03, board): Q113 embedding time_shared on one L40S GPU, Q114 perf0 extra fix round, Q115 escalation overlay job cap 3 -> 4, Q116 laptop-3 n ceiling 2, Q117 AUD-023 chained N/A pass, Q118 AUD-030 Qwen Safetensors labels (all recommend A). Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
+Open: none. Q113-Q118 answered A on 2026-12-03 (decision 823; applying in cifix12, afix-v23 turn B, perf0 and the Vast profile). Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
 
 ## PM decisions pending user review
 
