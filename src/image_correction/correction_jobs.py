@@ -1696,24 +1696,59 @@ class CorrectionJobStore:
                     self._unlink_artifact_if_owned(staged.target, staged.staging_identity)
             raise
 
+    def finalize_submission(
+        self, submitted: DurableCorrectionJob, *, idempotency_key: str
+    ) -> DurableCorrectionJob:
+        """Queue a fully stored submission or return the same job after another caller queued it."""
+
+        _validate_identifier(submitted.job_id, "job_id")
+        _validate_sha256(submitted.etag, "expected_etag")
+        _validate_identifier(idempotency_key, "idempotency_key")
+        if submitted.state is not CorrectionJobState.SUBMITTED:
+            raise CorrectionJobConflictError("submission was not pending")
+        self._require_transaction_capacity(2)
+        return self._transition_locked(
+            submitted.job_id,
+            CorrectionJobState.QUEUED,
+            expected_etag=submitted.etag,
+            submission=(submitted, hashlib.sha256(idempotency_key.encode()).hexdigest()),
+        )
+
     def _transition_locked(
         self,
         job_id: str,
         to_state: CorrectionJobState,
         *,
         expected_etag: str,
-        reason_code: str | None,
-        candidate_index: int | None,
-        source_deliverable: bool,
-        raw_unreviewed: bool,
-        plan: _DeliverablePlan | None,
-        staged: _StagedArtifact | None,
-        blob: bytes | None,
+        reason_code: str | None = None,
+        candidate_index: int | None = None,
+        source_deliverable: bool = False,
+        raw_unreviewed: bool = False,
+        plan: _DeliverablePlan | None = None,
+        staged: _StagedArtifact | None = None,
+        blob: bytes | None = None,
+        submission: tuple[DurableCorrectionJob, str] | None = None,
+        recover_submission: bool = False,
     ) -> DurableCorrectionJob:
         with self._write_transaction() as connection:
             current = self._load_job(connection, job_id)
+            if submission is not None and self._submission_already_queued(
+                connection, current, *submission
+            ):
+                return current
             if current.etag != expected_etag:
                 raise CorrectionJobConflictError("correction job ETag is stale")
+            if recover_submission:
+                try:
+                    complete = self._submitted_inputs_complete(connection, current)
+                except CorrectionJobIntegrityError:
+                    to_state = CorrectionJobState.FAILED
+                    reason_code = "submission_integrity_invalid"
+                else:
+                    to_state = CorrectionJobState.QUEUED if complete else CorrectionJobState.FAILED
+                    reason_code = (
+                        "submission_recovered" if complete else "incomplete_submission_recovered"
+                    )
             if to_state in {
                 CorrectionJobState.COMPLETED,
                 CorrectionJobState.COMPLETED_UNVERIFIED,
@@ -3834,28 +3869,13 @@ class CorrectionJobStore:
                     )
                     continue
                 if job.state is CorrectionJobState.SUBMITTED:
-                    try:
-                        complete = self._submitted_inputs_complete(job.job_id)
-                    except CorrectionJobIntegrityError:
-                        recovered.append(
-                            self.transition(
-                                job.job_id,
-                                CorrectionJobState.FAILED,
-                                expected_etag=job.etag,
-                                reason_code="submission_integrity_invalid",
-                            )
-                        )
-                        continue
+                    self._require_transaction_capacity(2)
                     recovered.append(
-                        self.transition(
+                        self._transition_locked(
                             job.job_id,
-                            (CorrectionJobState.QUEUED if complete else CorrectionJobState.FAILED),
+                            CorrectionJobState.QUEUED,
                             expected_etag=job.etag,
-                            reason_code=(
-                                "submission_recovered"
-                                if complete
-                                else "incomplete_submission_recovered"
-                            ),
+                            recover_submission=True,
                         )
                     )
                     continue
@@ -3953,16 +3973,46 @@ class CorrectionJobStore:
                     )
                     continue
 
-    def _submitted_inputs_complete(self, job_id: str) -> bool:
-        artifacts = self.artifacts_for_job(job_id)
+    def _submission_already_queued(
+        self,
+        connection: sqlite3.Connection,
+        current: DurableCorrectionJob,
+        submitted: DurableCorrectionJob,
+        key_sha256: str,
+    ) -> bool:
+        """Verify the replay and let only a recorded submission transition satisfy it."""
+
+        bound = connection.execute(
+            "SELECT 1 FROM correction_jobs WHERE job_id = ? AND actor_id = ? "
+            "AND request_sha256 = ? AND idempotency_key_sha256 = ?",
+            (current.job_id, submitted.actor_id, submitted.request_sha256, key_sha256),
+        ).fetchone()
+        if bound is None:
+            raise CorrectionJobConflictError("submission binding differs")
+        if not self._submitted_inputs_complete(connection, current):
+            raise CorrectionJobIntegrityError("stored submission does not match the request digest")
+        if current.state is CorrectionJobState.SUBMITTED:
+            return False
+        return (
+            connection.execute(
+                "SELECT 1 FROM correction_events WHERE job_id = ? AND from_state = ? "
+                "AND to_state = ? LIMIT 1",
+                (
+                    current.job_id,
+                    CorrectionJobState.SUBMITTED.value,
+                    CorrectionJobState.QUEUED.value,
+                ),
+            ).fetchone()
+            is not None
+        )
+
+    def _submitted_inputs_complete(
+        self, connection: sqlite3.Connection, job: DurableCorrectionJob
+    ) -> bool:
+        artifacts = self._artifacts_for_job(connection, job.job_id)
         inputs = {
             kind: tuple(item for item in artifacts if item.kind is kind)
-            for kind in (
-                CorrectionArtifactKind.REQUEST,
-                CorrectionArtifactKind.SOURCE_IMAGE,
-                CorrectionArtifactKind.REFERENCE_BUNDLE,
-                CorrectionArtifactKind.USER_MASK,
-            )
+            for kind in _REQUEST_INPUT_KINDS
         }
         if (
             len(inputs[CorrectionArtifactKind.REQUEST]) != 1
@@ -3984,13 +4034,34 @@ class CorrectionJobStore:
             return value
 
         try:
+            request_bytes = self._read_artifact_record(inputs[CorrectionArtifactKind.REQUEST][0])
             request = loads_bounded(
-                self.read_artifact(inputs[CorrectionArtifactKind.REQUEST][0].artifact_id),
+                request_bytes,
                 parse_constant=lambda _: (_ for _ in ()).throw(
                     ValueError("non-finite request value")
                 ),
                 object_pairs_hook=unique_object,
                 max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            if not isinstance(request, dict):
+                return False
+            source = inputs[CorrectionArtifactKind.SOURCE_IMAGE][0]
+            bundles = inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]
+            masks = inputs[CorrectionArtifactKind.USER_MASK]
+            bundle_required = (
+                request.get("schema_version") == "0.6"
+                and request.get("reference_bundle") is not None
+            )
+            if bundle_required and not bundles:
+                return False
+            return (
+                correction_request_digest(
+                    request_bytes,
+                    self._read_artifact_record(source),
+                    self._read_artifact_record(bundles[0]) if bundles else b"",
+                    self._read_artifact_record(masks[0]) if masks else b"",
+                )
+                == job.request_sha256
             )
         except JsonDepthError:
             raise CorrectionJobIntegrityError("stored request nesting is invalid") from None
@@ -4000,13 +4071,6 @@ class CorrectionJobStore:
             raise
         except (CorrectionJobStoreError, TypeError, ValueError):
             return False
-        if not isinstance(request, dict):
-            return False
-        bundle_required = (
-            request.get("schema_version") == "0.6" and request.get("reference_bundle") is not None
-        )
-        has_bundle = len(inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]) == 1
-        return not bundle_required or has_bundle
 
     def runnable_jobs(self) -> tuple[DurableCorrectionJob, ...]:
         """Return bounded queued work that may safely resume after restart."""

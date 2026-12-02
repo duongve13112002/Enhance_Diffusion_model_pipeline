@@ -27,6 +27,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -57,8 +58,7 @@ from scripts.r3_e2e import pcr2_items as items
 from scripts.r3_e2e import pcr2_measure as measure
 from scripts.r3_e2e.tool_config import ToolError
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.support.tracked_configs import copy_tracked_tree
-from tests.unit.claude_fixtures import ROOT, message, paths
+from tests.unit.claude_fixtures import ROOT, credited_example_clock, message, paths
 from tests.unit.route_a_doubles import (
     PoolDouble,
     controller_for,
@@ -88,6 +88,14 @@ PC_R2 = (*BASE, "route-a-generation-context", "route-a-measurement")
 LOCAL = ("merged-concepts", "route-a-generation", "route-a-local-vlm")
 DISTRACTOR_A = "concept-00000000000000a1"
 DISTRACTOR_B = "concept-00000000000000b2"
+
+
+@pytest.fixture(autouse=True)
+def measurement_ledger_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        measure, "ClaudeCallLedger", partial(ClaudeCallLedger, clock=credited_example_clock)
+    )
+
 
 SPEC_BYTES = SPEC_PATH.read_bytes()
 SPEC = items.parse_spec(SPEC_BYTES)
@@ -853,10 +861,11 @@ def _root(project_tmp: Path, *, day_cap: int | None = None) -> Path:
     """A project root with the tracked configs, the spec and one stacked runtime profile per arm
     (``day_cap``: a test-only raise of the day caps so two arms can run in one test)."""
 
-    copy_tracked_tree(ROOT, project_tmp)
-    target = project_tmp / "evaluation-data/r3-pcr2"
-    target.mkdir(parents=True)
-    shutil.copyfile(SPEC_PATH, target / SPEC_PATH.name)
+    paths(project_tmp)
+    for source in (HARNESS_PROFILE, MANIFEST_FILE, SPEC_PATH):
+        target = project_tmp / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     for name, names in (("pc_r1", PC_R1), ("pc_r2", PC_R2), ("local", LOCAL)):
         raw = stack(names)
         if day_cap is not None:
@@ -895,7 +904,9 @@ def _build_items(root: Path) -> dict[str, Any]:
 def _claude_builder(root: Path, *steps: Any) -> Any:
     def build(resolved: Any, *, ledger: Any, managed: Any, pool_client: Any, observe: Any) -> Any:
         claude = resolved.settings.claude
-        controller, _, _ = controller_for(root, *steps, configured=claude)
+        controller, _, _ = controller_for(
+            root, *steps, configured=claude, ledger_clock=credited_example_clock
+        )
         selection = resolved.settings.generation_pipeline.retrieval.concept_selection
         provider = ClaudeSelectionProvider(
             settings=selection,
@@ -1068,7 +1079,7 @@ def test_the_tracked_measurement_stacks_hold_both_arms_in_one_day_and_no_third_r
 
     claude = _settings(PC_R1).claude
     assert claude is not None
-    ledger = ClaudeCallLedger(paths(root), claude.ledger)
+    ledger = ClaudeCallLedger(paths(root), claude.ledger, clock=credited_example_clock)
     counts = ledger.escalation_counts()
     status = ledger.arm_window_status("451")
     assert status is not None and status.used == 40
@@ -1206,7 +1217,9 @@ def test_a_run_stops_at_a_spent_window_and_lists_the_items_it_never_sent(
             )
         }
     )
-    controller, _, _ = controller_for(root, *_script(), configured=narrow)
+    controller, _, _ = controller_for(
+        root, *_script(), configured=narrow, ledger_clock=credited_example_clock
+    )
     selection = _selection(resolved.settings)
     manifest = ArmJobManifest(
         "451", "0" * 64, frozenset(("generate", i.prompt_sha256) for i in ITEMSET.items)

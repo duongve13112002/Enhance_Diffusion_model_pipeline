@@ -26,6 +26,7 @@ from test_correction_runtime import (
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionJobConflictError,
+    CorrectionJobState,
     correction_request_digest,
 )
 from image_correction.correction_jobs_api import (
@@ -443,7 +444,7 @@ async def test_same_key_with_another_mask_conflicts_and_the_same_mask_replays(ma
 
 
 def submit_masked(  # type: ignore[no-untyped-def]
-    runtime, mask: bytes | None, *, job_id: str, key: str, **extra
+    runtime, mask: bytes | None, *, job_id: str, key: str, actor_id: str = "actor-1", **extra
 ):
     source = png_bytes()
     correction_request = request(source).model_copy(
@@ -451,7 +452,7 @@ def submit_masked(  # type: ignore[no-untyped-def]
     )
     return runtime.submit(
         correction_request,
-        actor_id="actor-1",
+        actor_id=actor_id,
         source_bytes=source,
         source_media_type="image/png",
         reference_bundle=None,
@@ -460,6 +461,142 @@ def submit_masked(  # type: ignore[no-untyped-def]
         user_mask=mask,
         **extra,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry", ["direct-before", "direct-after", "http", "in-process", "restart", "started"]
+)
+async def test_creator_returns_created_when_replay_or_recovery_queues_first(
+    mask_app, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    from test_correction_in_process_submit import JOB_ID, prior
+
+    runtime, app = mask_app
+    job_id = JOB_ID if entry == "in-process" else "ordered-mask-race"
+    key = "ordered-key"
+    mask = None if entry == "in-process" else mask_png()
+    source = png_bytes()
+    envelope = CorrectionJobSubmissionEnvelope.model_validate_json(
+        metadata_for(source, job_id, key, None if mask is None else declaration(mask))
+    )
+    stopped = threading.Event()
+    resume = threading.Event()
+    add_artifact = runtime.store.add_artifact
+    last_kind = (
+        CorrectionArtifactKind.SOURCE_IMAGE if mask is None else CorrectionArtifactKind.USER_MASK
+    )
+
+    def pause_creator(job_id, kind, media_type, data):
+        if (
+            entry == "direct-before"
+            and kind is CorrectionArtifactKind.REQUEST
+            and not stopped.is_set()
+        ):
+            stopped.set()
+            assert resume.wait(15), "creator was not released"
+        added = add_artifact(job_id, kind, media_type, data)
+        if entry != "direct-before" and kind is last_kind and not stopped.is_set():
+            stopped.set()
+            assert resume.wait(15), "creator was not released"
+        return added
+
+    async def hold_planning(submission, _source):
+        assert submission.created is False
+
+    def submit_exact():
+        return runtime.submit(
+            envelope.request,
+            actor_id="actor-1",
+            source_bytes=source,
+            source_media_type=envelope.source_media_type,
+            reference_bundle=envelope.reference_bundle,
+            idempotency_key=key,
+            evaluated_at=datetime.now(UTC),
+            user_mask=mask,
+        )
+
+    dispatcher = app.state.correction_dispatcher
+    monkeypatch.setattr(runtime.store, "add_artifact", pause_creator)
+    monkeypatch.setattr(dispatcher, "_start_planning_locked", hold_planning)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        creator = asyncio.create_task(asyncio.to_thread(submit_exact))
+        try:
+            assert await asyncio.to_thread(stopped.wait, 10)
+            submitted = runtime.store.get_job(job_id)
+            assert submitted is not None and submitted.state is CorrectionJobState.SUBMITTED
+            if entry == "http":
+                response = await client.post(
+                    "/v1/correction/jobs", files=parts(source, job_id, mask, key=key), headers=OWNER
+                )
+                assert response.status_code == 200
+            elif entry == "in-process":
+                replay = await dispatcher.submit_in_process(
+                    envelope, source, "actor-1", prior=prior()
+                )
+                assert replay.created is False
+            elif entry == "restart":
+                (recovered,) = runtime.store.recover_interrupted()
+                assert recovered.reason_code == "submission_recovered"
+            else:
+                replay = await asyncio.to_thread(submit_exact)
+                assert replay.created is False
+            queued = runtime.store.get_job(job_id)
+            assert queued is not None and queued.state is CorrectionJobState.QUEUED
+            assert queued.version == submitted.version + 1
+            current = queued
+            if entry == "started":
+                current = runtime.store.transition(
+                    job_id, CorrectionJobState.PLANNING, expected_etag=queued.etag
+                )
+        finally:
+            resume.set()
+            await asyncio.gather(creator, return_exceptions=True)
+
+        created = creator.result()
+        assert created.created is True
+        assert created.job == current
+        assert runtime.store.runnable_jobs() == (() if entry == "started" else (queued,))
+        assert [
+            runtime.store.read_artifact(item.artifact_id)
+            for item in mask_artifacts(runtime, job_id)
+        ] == ([] if mask is None else [mask])
+        with pytest.raises(CorrectionJobConflictError, match="ETag is stale"):
+            runtime.store.transition(
+                job_id, CorrectionJobState.PLANNING, expected_etag=submitted.etag
+            )
+
+
+def test_interrupted_mask_submission_can_retry_but_restart_cannot_queue_missing_mask(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = composed_runtime(project_tmp)
+    mask = mask_png()
+    add_artifact = runtime.store.add_artifact
+
+    def interrupt(job_id, kind, media_type, data):
+        if kind is CorrectionArtifactKind.USER_MASK:
+            raise OSError("interrupted before mask was stored")
+        return add_artifact(job_id, kind, media_type, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.store, "add_artifact", interrupt)
+        for job_id in ("retry-mask", "restart-mask"):
+            with pytest.raises(OSError, match="interrupted"):
+                submit_masked(runtime, mask, job_id=job_id, key=job_id)
+
+    for replacement, actor in ((mask_png([255] * 64), "actor-1"), (mask, "actor-2")):
+        with pytest.raises(CorrectionJobConflictError, match="idempotency key"):
+            submit_masked(
+                runtime, replacement, job_id="retry-mask", key="retry-mask", actor_id=actor
+            )
+    replay = submit_masked(runtime, mask, job_id="retry-mask", key="retry-mask")
+    assert replay.created is False and replay.job.state is CorrectionJobState.QUEUED
+    (recovered,) = runtime.store.recover_interrupted()
+    assert recovered.job_id == "restart-mask"
+    assert recovered.state is CorrectionJobState.FAILED
+    assert recovered.reason_code == "incomplete_submission_recovered"
+    assert runtime.store.runnable_jobs() == (replay.job,)
 
 
 def test_parallel_submissions_with_one_key_create_exactly_one_masked_job(project_tmp) -> None:

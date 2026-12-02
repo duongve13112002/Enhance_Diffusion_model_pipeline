@@ -703,11 +703,7 @@ class DurableCorrectionRuntime:
                 mask_bytes,
             )
         if job.state is CorrectionJobState.SUBMITTED:
-            job = self._store.transition(
-                job.job_id,
-                CorrectionJobState.QUEUED,
-                expected_etag=job.etag,
-            )
+            job = self._store.finalize_submission(job, idempotency_key=idempotency_key)
         return CorrectionSubmission(
             job=job,
             references=references,

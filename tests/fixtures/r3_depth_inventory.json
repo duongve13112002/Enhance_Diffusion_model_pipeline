@@ -708,7 +708,7 @@
     "function": "_submitted_inputs_complete",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(self.read_artifact(inputs[CorrectionArtifactKind.REQUEST][0].artifact_id), parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite request value')), object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(request_bytes, parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite request value')), object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

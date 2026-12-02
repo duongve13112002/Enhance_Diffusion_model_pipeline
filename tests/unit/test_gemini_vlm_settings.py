@@ -709,9 +709,12 @@ def test_the_stage_vocabulary_is_exactly_the_adopted_stages() -> None:
         "model_memory",
         "sam_concept",
         "reader",
+        "edit_concept_select",
     )
     settings = build()
     assert settings.stage_limit("concept_select") == 20
+    with pytest.raises(GeminiVlmError):
+        settings.stage_limit("edit_concept_select")
     with pytest.raises(GeminiVlmError):
         settings.stage_limit("verification")
     with pytest.raises(GeminiVlmError):

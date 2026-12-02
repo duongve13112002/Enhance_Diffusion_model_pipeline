@@ -33,6 +33,12 @@ FIXED_CLOCK_MONTH = "2033-05"
 TEST_CREDIT_USD = 1_000_000.0
 
 
+def credited_example_clock() -> float:
+    """A date credited by the tracked edit712 and window-451 profiles."""
+
+    return datetime(2026, 11, 24, 12, tzinfo=UTC).timestamp()
+
+
 def legacy_budget_sha(raw: dict[str, Any]) -> str:
     """Hash the decision-649 legacy budget independently of the ledger implementation."""
     budget = {

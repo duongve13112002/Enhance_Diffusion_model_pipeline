@@ -9,6 +9,9 @@ import dataclasses
 import hashlib
 import json
 import shutil
+from collections.abc import Callable
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,9 +21,13 @@ import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction import requirement_runtime
+from image_correction.claude_call_ledger import ClaudeCallLedger, ClaudeUsdBudgetExhaustedError
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.config import CorrectionReferenceCatalogueSettings, load_profile_yaml
 from scripts import edit712_run as run
 from scripts.edit712_measurement import FROZEN_SET_PATH, Edit712Error, load_set
+from tests.unit.claude_fixtures import credited_example_clock
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -331,21 +338,31 @@ def test_call_ids_attributed_to_a_row_are_only_its_own(
     assert done["E01"]["call_ids"] == [own]
 
 
-def reserve_one(resolved: Any, call_id: str) -> Any:
-    import hashlib
-
-    from image_correction.claude_call_ledger import ClaudeCallLedger
-    from image_correction.claude_usd_budget import ClaudeUsdCall
-
+def reserve_one(
+    resolved: Any, call_id: str, *, clock: Callable[[], float] = credited_example_clock
+) -> ClaudeCallLedger:
     ledger_settings = resolved.settings.claude.ledger
     usd = resolved.settings.claude.escalation.budget.usd
     call = ClaudeUsdCall("claude-haiku-5-5", 1_000, 4_096, False)
-    store = ClaudeCallLedger(resolved.project_paths, ledger_settings)
+    store = ClaudeCallLedger(resolved.project_paths, ledger_settings, clock=clock)
     reservation = store.reserve(
         call_id, hashlib.sha256(call_id.encode()).hexdigest(), "planner", usd, call
     )
     store.settle(reservation, "succeeded", None)
     return store
+
+
+def test_pinned_edit_ledger_refuses_a_call_in_an_uncredited_month(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    resolved = run.resolve_settings(ROOT, project)
+    with pytest.raises(ClaudeUsdBudgetExhaustedError) as error:
+        reserve_one(
+            resolved,
+            "outside-credit",
+            clock=lambda: datetime(2026, 12, 3, 12, tzinfo=UTC).timestamp(),
+        )
+    assert error.value.reason == "usd_no_credit_for_month"
+    assert run.ledger_spent(run.ledger_file(project, resolved.settings), resolved.settings) == 0
 
 
 def test_the_row_prefixes_name_the_ledger_call_of_a_row(tmp_path: Path) -> None:
@@ -499,7 +516,7 @@ def test_an_error_inside_the_interpretation_still_writes_a_failed_row(
         raise RuntimeError("unexpected shape")
 
     monkeypatch.setattr(run, "interpret_stage", boom)
-    record, resolved, project, _client = run_stage_row(tmp_path, {"hat": "affirmed"})
+    record, resolved, project, _client = run_stage_row(tmp_path, monkeypatch, {"hat": "affirmed"})
     assert record["status"] == "failed" and record["requested"] == []
     assert record["failure"] == "stage_error:RuntimeError:unexpected shape"
     assert record["replies"]  # the paid reader reply is kept
@@ -900,19 +917,29 @@ def stage_project(tmp_path: Path) -> Path:
 
 
 def run_stage_row(
-    tmp_path: Path, verdicts: dict[str, str], *, invalid: bool = False
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    verdicts: dict[str, str],
+    *,
+    invalid: bool = False,
 ) -> tuple[dict[str, Any], Any, Path, Any]:
     from tests.unit import claude_fixtures as fixtures
 
     project = stage_project(tmp_path)
     resolved = run.resolve_settings(ROOT, project)
     client = ReaderClient(verdicts, invalid=invalid)
-    runtime = run.compose_runtime(
-        project,
-        resolved,
-        claude_client_factory=lambda **_kw: client,
-        secret_loader=fixtures.DummySecretLoader(),
-    )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            requirement_runtime,
+            "ClaudeCallLedger",
+            partial(ClaudeCallLedger, clock=credited_example_clock),
+        )
+        runtime = run.compose_runtime(
+            project,
+            resolved,
+            claude_client_factory=lambda **_kw: client,
+            secret_loader=fixtures.DummySecretLoader(),
+        )
     row = SimpleNamespace(
         row_id="E01",
         instruction="put the hat on the cat",
@@ -929,9 +956,11 @@ def run_stage_row(
     return record, resolved, project, client
 
 
-def test_one_row_through_the_real_stage_and_a_real_ledger(tmp_path: Path) -> None:
+def test_one_row_through_the_real_stage_and_a_real_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     verdicts = {"hat": "affirmed", "cat": "negated"}
-    record, resolved, project, client = run_stage_row(tmp_path, verdicts)
+    record, resolved, project, client = run_stage_row(tmp_path, monkeypatch, verdicts)
     assert record["status"] == "measured" and record["failure"] is None, record["failure"]
     assert record["plan_source"] == "none" and record["placeholder_source"] is True
     assert record["retrieval_failure"] == "client_setup_failed"
@@ -948,16 +977,16 @@ def test_one_row_through_the_real_stage_and_a_real_ledger(tmp_path: Path) -> Non
 
 
 def test_a_reader_that_affirms_nothing_requests_nothing_and_is_not_a_failure(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record, _resolved, _project, _client = run_stage_row(tmp_path, {})
+    record, _resolved, _project, _client = run_stage_row(tmp_path, monkeypatch, {})
     assert record["status"] == "measured" and record["requested"] == []
 
 
 def test_an_invalid_reader_reply_is_a_failed_row_that_keeps_the_paid_evidence(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record, resolved, project, _client = run_stage_row(tmp_path, {}, invalid=True)
+    record, resolved, project, _client = run_stage_row(tmp_path, monkeypatch, {}, invalid=True)
     assert record["status"] == "failed" and record["requested"] == []
     assert record["failure"].startswith("reader_failure:")
     assert record["negation_judgement"]["calls"] == 1 and record["replies"]

@@ -10,7 +10,8 @@ evidence of what a model or the service does.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -175,14 +176,18 @@ def same(*wires: str, of: int) -> Any:
 
 
 def controller_for(
-    root: Path, *steps: Any, configured: ClaudeSettings, capture: bool = True
+    root: Path,
+    *steps: Any,
+    configured: ClaudeSettings,
+    capture: bool = True,
+    ledger_clock: Callable[[], float] = time.time,
 ) -> tuple[ClaudeEscalationController, ClaudeCallLedger, FakeFactory]:
     """The controller of a route-A stage as production composes it: the real client over the
     scripted Messages double, behind the capture wrapper of ``route_a_reply_capture`` (``capture``
     false: no wrapper, to prove what the stage stores when nothing vouched for a reply)."""
 
     project_paths = paths(root)
-    ledger = ClaudeCallLedger(project_paths, configured.ledger)
+    ledger = ClaudeCallLedger(project_paths, configured.ledger, clock=ledger_clock)
     factory = FakeFactory(ScriptedClaude(*steps))
     transport = ClaudeStageClient(
         project_paths,

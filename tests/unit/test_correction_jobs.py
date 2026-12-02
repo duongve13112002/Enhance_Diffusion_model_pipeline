@@ -28,6 +28,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     CorrectionStoreLimits,
     DurableCorrectionJob,
+    correction_request_digest,
 )
 
 
@@ -704,18 +705,26 @@ def test_restart_recovery_pauses_ambiguous_work_and_keeps_safe_queue(project_tmp
 
 def test_restart_recovers_complete_submission_and_fails_incomplete_one(project_tmp: Path) -> None:
     job_store = store(project_tmp)
-    complete = create_job(job_store, "complete-submission")
+    request_bytes = b'{"request":1}'
+    source_bytes = b"not-decoded-at-store-boundary"
+    complete, _ = job_store.create_job(
+        "complete-submission",
+        actor_id="actor-1",
+        idempotency_key="submit-complete-submission",
+        request_sha256=correction_request_digest(request_bytes, source_bytes, b""),
+        deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
     job_store.add_artifact(
         complete.job_id,
         CorrectionArtifactKind.REQUEST,
         "application/json",
-        b'{"request":1}',
+        request_bytes,
     )
     job_store.add_artifact(
         complete.job_id,
         CorrectionArtifactKind.SOURCE_IMAGE,
         "image/png",
-        b"not-decoded-at-store-boundary",
+        source_bytes,
     )
     incomplete = create_job(job_store, "incomplete-submission")
     missing_bundle = create_job(job_store, "missing-reference-bundle")
@@ -741,6 +750,39 @@ def test_restart_recovers_complete_submission_and_fails_incomplete_one(project_t
     assert by_id[incomplete.job_id].reason_code == "incomplete_submission_recovered"
     assert by_id[missing_bundle.job_id].state is CorrectionJobState.FAILED
     assert by_id[missing_bundle.job_id].reason_code == "incomplete_submission_recovered"
+
+
+def test_submission_finalization_refuses_foreign_bindings_and_an_unqueued_job(
+    project_tmp: Path,
+) -> None:
+    job_store = store(project_tmp)
+    request_bytes, source_bytes = b'{"request":1}', b"source"
+    job, _ = job_store.create_job(
+        "finalize-bindings",
+        actor_id="actor-1",
+        idempotency_key="exact-key",
+        request_sha256=correction_request_digest(request_bytes, source_bytes, b""),
+        deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    job_store.add_artifact(
+        job.job_id, CorrectionArtifactKind.REQUEST, "application/json", request_bytes
+    )
+    job_store.add_artifact(
+        job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source_bytes
+    )
+    for snapshot, key in (
+        (job, "another-key"),
+        (replace(job, actor_id="actor-2"), "exact-key"),
+        (replace(job, request_sha256="0" * 64), "exact-key"),
+    ):
+        with pytest.raises(CorrectionJobConflictError, match="submission binding differs"):
+            job_store.finalize_submission(snapshot, idempotency_key=key)
+        assert job_store.get_job(job.job_id) == job
+    stopped = job_store.transition(job.job_id, CorrectionJobState.CANCELLED, expected_etag=job.etag)
+    with pytest.raises(CorrectionJobConflictError, match="ETag is stale"):
+        job_store.finalize_submission(job, idempotency_key="exact-key")
+    assert job_store.get_job(job.job_id) == stopped
+    assert job_store.runnable_jobs() == ()
 
 
 @pytest.mark.parametrize(
