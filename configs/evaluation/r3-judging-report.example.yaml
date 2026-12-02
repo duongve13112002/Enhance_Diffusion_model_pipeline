@@ -1,4 +1,4 @@
-# R-261 three-verdict judging report profile (decisions 343, 344, 430, 459, 460, 461, 490, 493).
+# R-261 three-verdict judging report profile (decisions 343, 344, 459, 460, 461, 490, 493, 508).
 # Read by scripts/r3_e2e/judging_report.py only; not a runtime profile. Every key is required
 # (a missing key refuses the report). The numbers are the R-261 values; the report holds none.
 #
@@ -9,8 +9,8 @@
 schema: r3-judging-report-profile-v1
 # R-261 per-flow gate: at least this many jobs in each flow (decisions 459, 460).
 min_jobs_per_flow: 30
-# Hardware whose numbers are the gate; every other hardware is report-only (decision 430).
-gate_hardware: [h200]
+# Decision 508 makes the single L40S Vast run the gate. H200 and 8 GB are report-only.
+gate_hardware: [l40s]
 targets:
   t1_intent_min_percent: 90
   t2_max_false_pass: 1
@@ -27,6 +27,11 @@ latency:
   # Seconds per flow and the hard per-step limit (decisions 386, 461). null = the requirement
   # names no target (8 GB: generation 3 min and edit 5 min are reported; no flow total, no limit).
   hardware:
+    l40s:
+      generation_seconds: 30
+      edit_seconds: 30
+      generate_edit_seconds: 40
+      hard_limit_seconds: 60
     h200:
       generation_seconds: 30
       edit_seconds: 30

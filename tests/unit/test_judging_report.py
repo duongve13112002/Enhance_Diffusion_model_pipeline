@@ -254,7 +254,7 @@ def parse(report: Report) -> tuple[str, Page]:
 def test_the_committed_profile_holds_the_r261_values() -> None:
     loaded = profile()
     assert loaded.min_jobs_per_flow == 30
-    assert loaded.gate_hardware == ["h200"]
+    assert loaded.gate_hardware == ["l40s"]
     targets = loaded.targets
     assert (
         targets.t1_intent_min_percent,
@@ -269,6 +269,19 @@ def test_the_committed_profile_holds_the_r261_values() -> None:
     h200 = loaded.latency.hardware["h200"]
     assert (h200.generation_seconds, h200.edit_seconds, h200.generate_edit_seconds) == (30, 30, 40)
     assert h200.hard_limit_seconds == 60
+    assert loaded.latency.hardware["l40s"] == h200
+
+
+def test_hardware_gate_badge_uses_selected_hardware(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"g1": row_pass()})
+    hardware = {"alternate": profile().latency.hardware["h200"]}
+    chosen = profile(gate_hardware=["alternate"])
+    chosen = chosen.model_copy(
+        update={"latency": chosen.latency.model_copy(update={"hardware": hardware})}
+    )
+    report = build_report(run, chosen, hardware="alternate")
+    assert report.is_gate
+    assert "Cổng (ALTERNATE)" in render_page(report)
 
 
 def _without(path: tuple[str, ...]) -> bytes:
@@ -645,7 +658,10 @@ def test_the_8gb_hardware_is_report_only(tmp_path: Path) -> None:
     page = render_page(report)
     assert report.is_gate is False
     assert "Chỉ báo cáo (không phải cổng)" in page
-    assert render_page(build_report(run, profile(), hardware="h200")).count("Cổng (H200)") == 1
+    assert build_report(run, profile(), hardware="h200").is_gate is False
+    assert render_page(build_report(run, profile(), hardware="l40s")).count("Cổng (L40S)") == 1
+    historical = build_report(run, profile(gate_hardware=["h200"]), hardware="h200")
+    assert render_page(historical).count("Cổng (H200)") == 1
     with pytest.raises(ReportError) as refused:
         build_report(run, profile(), hardware="tpu")
     assert refused.value.code == "hardware_unknown"

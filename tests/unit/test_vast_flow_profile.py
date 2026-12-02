@@ -1238,7 +1238,7 @@ def test_the_count_flow_renders_with_its_report_file_as_the_preflight_output(
     flow = spec.flows["set-count-verify"]
     assert row["status"] == "rendered" and flow.output_path
     preflight = yaml.safe_load((project / row["documents"]["preflight"]).read_text("utf-8"))
-    assert preflight["outputs"] == [flow.output_path]
+    assert preflight["outputs"] == [f"{RUN_DIR}/vast-count-verify-vlm.json"]
     assert preflight["runtime_profiles"] == [row["documents"]["config"]]
     assert preflight["artifact_groups"] == ["vlm_qwen_gguf"]
     config = yaml.safe_load((project / row["documents"]["config"]).read_text("utf-8"))

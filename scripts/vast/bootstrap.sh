@@ -17,7 +17,8 @@
 #
 # Usage: scripts/vast/bootstrap.sh [--dry-run] [--only step[,step...]] [--skip step[,step...]]
 #                                  [--force] [--list] [--host-profile PATH]
-#                                  [--fetch-jobs N] [--deadline-minutes N]
+#                                  [--fetch-jobs N] [--deadline-minutes N] [--check-args]
+# --fetch-jobs 0 runs all selected fetches concurrently. A positive value limits active fetches.
 # Artifact steps also require --flux-route-id ID and --qwen-bootstrap-profile PATH.
 set -euo pipefail
 
@@ -32,6 +33,7 @@ POST_STEPS=(verify)
 ONLY=""
 SKIP=""
 FORCE=0
+CHECK_ARGS=0
 FETCH_JOBS=""
 FLUX_ROUTE_ID=""
 QWEN_BOOTSTRAP_PROFILE=""
@@ -49,6 +51,7 @@ usage() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --check-args) CHECK_ARGS=1 ;;
     --only) ONLY="${2:?--only needs a step list}"; shift ;;
     --skip) SKIP="${2:?--skip needs a step list}"; shift ;;
     --force) FORCE=1 ;;
@@ -78,9 +81,28 @@ validate_names() {
 }
 [ -z "${ONLY}" ] || validate_names "${ONLY}"
 [ -z "${SKIP}" ] || validate_names "${SKIP}"
-case "${FETCH_JOBS}" in
-  ''|*[!0-9]*) die "--fetch-jobs is required and must be a non-negative integer" ;;
-esac
+
+selected() {
+  { [ -z "${ONLY}" ] || in_list "$1" "${ONLY}"; } &&
+    { [ -z "${SKIP}" ] || ! in_list "$1" "${SKIP}"; }
+}
+
+selected_fetch=()
+for step in "${FETCH_STEPS[@]}"; do
+  if selected "${step}"; then selected_fetch+=("${step}"); fi
+done
+if [ -n "${FETCH_JOBS}" ] || [ "${#selected_fetch[@]}" -gt 1 ]; then
+  case "${FETCH_JOBS}" in
+    ''|*[!0-9]*) die "--fetch-jobs is required for concurrent fetches and must be a non-negative integer" ;;
+  esac
+fi
+if selected profile; then
+  : "${BASE_CONFIG:?--base-config is required}" "${EMBEDDING_BASE_CONFIG:?--embedding-base-config is required}"
+fi
+if selected artifacts-flux; then : "${FLUX_ROUTE_ID:?--flux-route-id is required}"; fi
+if selected artifacts-qwen21; then : "${QWEN_BOOTSTRAP_PROFILE:?--qwen-bootstrap-profile is required}"; fi
+: "${HOST_PROFILE:?--host-profile is required}"
+[ "${CHECK_ARGS}" = 0 ] || exit 0
 
 export DRY_RUN DEADLINE_MINUTES
 export_project_env
@@ -424,12 +446,17 @@ run_sequential() {
 # file and writes its status to a result file, because a subshell cannot update arrays.
 run_fetch_group() {
   local step code pid
+  local limit="${FETCH_JOBS#"${FETCH_JOBS%%[!0]*}"}" capacity="$#"
   local -a pids=()
+  # Compare only values small enough to affect this group, including decimal values with zeros.
+  if [ -n "${limit}" ] && [ "${#limit}" -le "${#capacity}" ] && [ "${limit}" -lt "${capacity}" ]; then
+    capacity="${limit}"
+  fi
   make_dirs "${LOG_DIR}" "${RESULT_DIR}"
   rm -f "${RESULT_DIR}"/fetch-*.rc
   for step in "$@"; do
-    if [ "${FETCH_JOBS}" -gt 0 ]; then
-      while [ "$(jobs -rp | wc -l)" -ge "${FETCH_JOBS}" ]; do wait -n || true; done
+    if [ "${capacity}" -lt "$#" ]; then
+      while [ "$(jobs -rp | wc -l)" -ge "${capacity}" ]; do wait -n || true; done
     fi
     (
       run_step "${step}"
@@ -452,13 +479,16 @@ log "project root: ${ROOT}"
 log "host profile: ${HOST_PROFILE}  derived profile: ${PROFILE_PATH}  dry-run: ${DRY_RUN}"
 BLOCKING_IDS="$(vast_host_capture steps --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --phase bootstrap --blocking yes --ids | tr '\n' ' ')"
 
-# A dry run prints every step in order; a real run (with or without --only) overlaps the fetch
-# group, where run_step skips every job outside --only/--skip.
+# Only selected fetch steps use the concurrent group. A single fetch has no concurrency setting.
 if [ "${DRY_RUN}" = "1" ]; then
   run_sequential "${PRE_STEPS[@]}" "${FETCH_STEPS[@]}" "${POST_STEPS[@]}"
 else
   run_sequential "${PRE_STEPS[@]}"
-  run_fetch_group "${FETCH_STEPS[@]}"
+  if [ "${#selected_fetch[@]}" -gt 1 ]; then
+    run_fetch_group "${selected_fetch[@]}"
+  else
+    run_sequential "${selected_fetch[@]}"
+  fi
   run_sequential "${POST_STEPS[@]}"
 fi
 

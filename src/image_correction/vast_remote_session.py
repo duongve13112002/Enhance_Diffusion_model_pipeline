@@ -515,6 +515,7 @@ class VastSession:
         host_profile: HostProfile,
         connection: Connection,
         *,
+        remote_profile_path: str,
         deadline_minutes: int,
         run_id: str,
         runtime: Runtime | None = None,
@@ -524,6 +525,10 @@ class VastSession:
     ) -> None:
         self.root = root.resolve()
         self.profile = profile
+        relative = _project_relative(self.root, remote_profile_path)
+        self.remote_profile_path = (
+            resolve_in_root(self.root, relative).relative_to(self.root).as_posix()
+        )
         self.host = host_profile
         self.conn = connection
         self.deadline_minutes = deadline_minutes
@@ -1082,6 +1087,7 @@ class VastSession:
             str(seconds),
             "--deadline-minutes",
             str(self.remaining_minutes()),
+            *self._hold_profile_args(),
         ]
         if probe:
             words.insert(3, "--probe")
@@ -1099,6 +1105,14 @@ class VastSession:
         if not re.fullmatch(r"\d{1,9}", out.strip()):
             raise VastRemoteError(f"{service.name}: the hold script printed no process id")
         self.holder_pids[service.name] = int(out.strip())
+
+    def _hold_profile_args(self) -> list[str]:
+        return [
+            "--host-profile",
+            self.profile.host_profile,
+            "--remote-profile",
+            self.remote_profile_path,
+        ]
 
     # -- GPU measurement and the warm pool (user decision U3) --------------------------
 
@@ -1225,7 +1239,7 @@ class VastSession:
             if self._holder_alive(pid):
                 self.log(f"{name}: the hold did not stop in time; using the stop command")
                 self.remote(
-                    ["bash", service.hold_script, "stop"],
+                    ["bash", service.hold_script, "stop", *self._hold_profile_args()],
                     timeout=float(self.profile.session.stop_wait_seconds),
                 )
         if self.holder_pids:
@@ -1998,6 +2012,7 @@ def _cmd_stage(args: argparse.Namespace) -> int:
         profile,
         host,
         _connection(args, root),
+        remote_profile_path=args.remote_profile,
         deadline_minutes=1,
         run_id=validate_run_id(args.run_id or f"stage-{new_run_id()}"),
     )
@@ -2027,6 +2042,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         profile,
         host,
         connection,
+        remote_profile_path=args.remote_profile,
         deadline_minutes=deadline,
         run_id=run_id,
         evidence=evidence,

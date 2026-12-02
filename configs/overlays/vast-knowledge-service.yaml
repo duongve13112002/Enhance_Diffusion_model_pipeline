@@ -197,7 +197,7 @@ knowledge:
       max_envelope_bytes: 1048576
   embedding:
     endpoints:
-      - url: http://127.0.0.1:8093/v1
+      - url: http://127.0.0.1:8099/v1
     tls_ca_bundle_file: null
     allow_remote_endpoint: false
     service_api_key_file: ./.secrets/embedding-service.api-key

@@ -389,7 +389,9 @@ def render_page(report: Report) -> str:
     """The page for ``report`` as one HTML document."""
 
     agreement = report.agreement
-    gate = "Cổng (H200)" if report.is_gate else "Chỉ báo cáo (không phải cổng)"
+    gate = (
+        f"Cổng ({report.hardware.upper()})" if report.is_gate else "Chỉ báo cáo (không phải cổng)"
+    )
     flows = "".join(_flow_table(summary, report) for summary in report.flows)
     main = [case for case in report.cases if not case.is_canvas]
     warning = ""

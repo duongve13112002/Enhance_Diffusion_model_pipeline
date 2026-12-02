@@ -1126,9 +1126,13 @@ def run_support_preview_phase(
                 _service_bound(run, len(specs))
                 + resources.operator_command_timeout_seconds
                 + resources.resource_wait_timeout_seconds
+                + resources.cancel_release_timeout_seconds
             )
             with _reserve(run, ctx, facts, specs) as reservation:
-                require_budget(run, bound, ctx.clock.now())
+                try:
+                    require_budget(run, bound, ctx.clock.now())
+                except BudgetRefusedError as error:
+                    raise InfrastructureStopError(RUNTIME_BUDGET_EXHAUSTED, str(error)) from error
                 before = admit_resources(ctx.resources, resources, ctx.clock)
                 begin = begin_job(
                     run,

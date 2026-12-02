@@ -42,10 +42,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 # Python 3.10-safe and stdlib-only, so the host's python3 can import it before the venv exists;
 # ``image_correction.json_depth`` uses 3.12 syntax and must not be imported here.
-from .vast_host import MAX_JSON_DEPTH, _nesting_exceeds
+from .vast_host import (
+    MAX_JSON_DEPTH,
+    VastHostError,
+    _nesting_exceeds,
+    load_host_profile,
+    resolve_in_root,
+)
 
 SPEC_SCHEMA: Final = "vast-flow-profiles/1"
 TRANSFER_SCHEMA: Final = "vast-transfer/1"
@@ -72,6 +79,8 @@ STAGE_STATES: Final = (
 )
 DOCUMENT_KINDS: Final = ("runtime", "service", "client", "preflight")
 FLOW_CONFIG_REFERENCE: Final = "@flow"
+# Protocol-bound placeholder for a result in the selected rental's evidence directory.
+RUN_OUTPUT_PREFIX: Final = "{run_dir}/"
 # T-FOLD-ADOPT (decisions 569, 570): merged into the flow runtime profiles only on an explicit
 # --fold-check; artifact-bound overlay path, not a document of the spec.
 FOLD_CHECK_OVERLAY: Final = "configs/overlays/vast-fold-check-cross-check.yaml"
@@ -496,17 +505,20 @@ def _parse_flows(raw: object) -> dict[str, FlowSpec]:
             isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
         ):
             raise FlowProfileError(f"{label}.plan_sha256 must be null or 64 lowercase hex digits")
+        output = body["output_path"]
+        if isinstance(output, str) and output.startswith(RUN_OUTPUT_PREFIX):
+            output = RUN_OUTPUT_PREFIX + relative_path(
+                output[len(RUN_OUTPUT_PREFIX) :], f"{label}.output_path"
+            )
+        elif output is not None:
+            output = relative_path(output, f"{label}.output_path", prefixes=("runs",))
         flows[flow_id] = FlowSpec(
             flow_id=flow_id,
             title=_text(body["title"], f"{label}.title"),
             plan=relative_path(body["plan"], f"{label}.plan", prefixes=("configs", "data", "runs")),
             plan_sha256=digest,
             plan_variant=_parse_variant(body["plan_variant"], f"{label}.plan_variant", digest),
-            output_path=(
-                None
-                if body["output_path"] is None
-                else relative_path(body["output_path"], f"{label}.output_path", prefixes=("runs",))
-            ),
+            output_path=output,
             run_id=relative_path(body["run_id"], f"{label}.run_id"),
             latency_target_seconds=_positive_number(
                 body["latency_target_seconds"], f"{label}.latency_target_seconds"
@@ -1247,6 +1259,18 @@ def render_services(ctx: RenderContext, names: Sequence[str]) -> dict[str, str]:
     for name in names:
         doc = ctx.spec.documents[name]
         built = build_document(ctx.root, doc, base_config=ctx.base_config)
+        if doc.service_kind == "knowledge":
+            base = _read_yaml(ctx.root, ctx.base_config)
+            try:
+                endpoints = base["knowledge"]["embedding"]["endpoints"]
+                target = built["knowledge"]["embedding"]["endpoints"]
+                if len(endpoints) != 1 or len(target) != 1:
+                    raise ValueError("a Vast embedding listener needs one endpoint")
+                target[0]["url"] = endpoints[0]["url"]
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                raise FlowProfileError(
+                    "knowledge embedding endpoint is missing or ambiguous"
+                ) from error
         write_document(ctx.root, doc, built, doc.output)
         ctx.built[name] = built
         written[name] = doc.output
@@ -1347,6 +1371,12 @@ def render_flow(
     preflight_doc = spec.documents[flow.preflight_doc]
     preflight_out = arm_output(tag, "preflight") if tag else preflight_doc.output
     output_dir = flow.output_path or f"{_plan_output_root(ctx.root, plan_path)}/{run_id}"
+    if output_dir.startswith(RUN_OUTPUT_PREFIX):
+        output_dir = relative_path(
+            f"{ctx.run_dir}/{output_dir[len(RUN_OUTPUT_PREFIX) :]}",
+            "rental output path",
+            prefixes=("runs",),
+        )
     preflight = build_document(
         ctx.root,
         preflight_doc,
@@ -1585,7 +1615,11 @@ def comparison_spec(
 
 
 def flow_service_table(
-    spec: FlowProfileSpec, flow_id: str, arm_id: str | None = None
+    spec: FlowProfileSpec,
+    flow_id: str,
+    arm_id: str | None = None,
+    *,
+    embedding: tuple[int, str] | None = None,
 ) -> list[dict[str, Any]]:
     flow = spec.flows[flow_id]
     arm = runnable_arm(spec, arm_id) if arm_id else None
@@ -1604,17 +1638,67 @@ def flow_service_table(
             config = spec.documents[service.config].output
         else:
             config = service.config
+        port = service.port
+        if service.serve == "embedding-serve" and embedding is not None:
+            port, config = embedding
         rows.append(
             {
                 "service_id": service_id,
-                "port": service.port,
+                "port": port,
                 "health_path": service.health_path,
                 "serve": service.serve,
                 "service_name": service.service_name,
                 "config": config,
             }
         )
+    if len({row["port"] for row in rows}) != len(rows):
+        raise FlowProfileError("two selected services share a port")
     return rows
+
+
+def validate_listener_bindings(root: Path, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Compare the actual listener configs with the readiness table before launch."""
+
+    documents: dict[str, dict[str, Any]] = {}
+    embedding_port = next((row["port"] for row in rows if row["serve"] == "embedding-serve"), None)
+    for row in rows:
+        config = row["config"]
+        try:
+            resolve_in_root(root, config)
+            if config not in documents:
+                documents[config] = _read_yaml(root, config)
+            document = documents[config]
+            match row["serve"]:
+                case "editor-serve":
+                    services = document["editor"]["local_services"].values()
+                    matches = [
+                        local["service"]
+                        for local in services
+                        if local.get("service") is not None
+                        and local["service"]["service_id"] == row["service_name"]
+                    ]
+                    if len(matches) != 1:
+                        raise ValueError("editor service identity is absent or ambiguous")
+                    api = matches[0]
+                case "correction-serve":
+                    api = document["correction"]["service"]
+                case "embedding-serve" | "knowledge-serve" | "dino-serve":
+                    section = row["serve"].removesuffix("-serve")
+                    api = document[section]["api"]
+                case _:
+                    raise ValueError("unknown listener kind")
+            if api["port"] != row["port"]:
+                raise ValueError("the listener port differs from the readiness probe port")
+            if row["serve"] == "knowledge-serve" and embedding_port is not None:
+                endpoints = document["knowledge"]["embedding"]["endpoints"]
+                if len(endpoints) != 1 or urlsplit(endpoints[0]["url"]).port != embedding_port:
+                    raise ValueError(
+                        "the knowledge client port differs from the embedding listener port"
+                    )
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+            raise FlowProfileError(
+                f"invalid listener binding for {row['service_id']}: {error}"
+            ) from error
 
 
 def flow_key_files(
@@ -1882,6 +1966,10 @@ def build_parser() -> argparse.ArgumentParser:
         listing = sub.add_parser(name)
         listing.add_argument("--flow", required=True)
         listing.add_argument("--arm", default=None)
+        if name == "services":
+            listing.add_argument("--host-profile")
+            listing.add_argument("--embedding-config")
+            listing.add_argument("--validate-bindings", action="store_true")
     compare = sub.add_parser("comparison-spec")
     compare.add_argument("--group", required=True)
     compare.add_argument("--output", required=True)
@@ -1941,7 +2029,25 @@ def _run(args: argparse.Namespace, root: Path, spec: FlowProfileSpec) -> int:
         _emit(report)
         return 0 if report["status"] == "rendered" else 2
     elif command == "services":
-        for row in flow_service_table(spec, args.flow, args.arm):
+        if (args.host_profile is None) != (args.embedding_config is None):
+            raise FlowProfileError(
+                "--host-profile and --embedding-config must be supplied together"
+            )
+        embedding = None
+        if args.host_profile is not None:
+            try:
+                host = load_host_profile(resolve_in_root(root, args.host_profile))
+                config = relative_path(
+                    args.embedding_config, "embedding service config", prefixes=("configs",)
+                )
+                resolve_in_root(root, config)
+            except VastHostError as error:
+                raise FlowProfileError(str(error)) from error
+            embedding = host.embedding_port, config
+        rows = flow_service_table(spec, args.flow, args.arm, embedding=embedding)
+        if args.validate_bindings:
+            validate_listener_bindings(root, rows)
+        for row in rows:
             fields = [
                 row["service_id"],
                 str(row["port"]),

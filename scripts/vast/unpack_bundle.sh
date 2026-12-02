@@ -60,9 +60,9 @@ else
 fi
 printf '%s\n' \
   "Next:" \
-  "  bash scripts/vast/run_plan.sh --session-start      # start the rental clock once, at rental start" \
-  "  bash scripts/vast/bootstrap.sh --dry-run           # review every command" \
-  "  bash scripts/vast/bootstrap.sh                     # fetch group runs concurrently; see --fetch-jobs" \
-  "  bash scripts/vast/run_plan.sh --dry-run            # review the plan, the deadline and the cut order" \
-  "  bash scripts/vast/run_plan.sh                      # the ordered plan (add --cut N when time is short)" \
-  "  bash scripts/vast/run_plan.sh --phase serve        # SGLang, vLLM-Omni FLUX and Qwen probes"
+  "  Set HOST_PROFILE to the selected project-relative configs/vast/*-host.json path." \
+  '  bash scripts/vast/run_plan.sh --host-profile "$HOST_PROFILE" --session-start' \
+  '  bash scripts/vast/run_plan.sh --host-profile "$HOST_PROFILE" --phase bootstrap --dry-run' \
+  '  bash scripts/vast/run_plan.sh --host-profile "$HOST_PROFILE" --phase bootstrap' \
+  '  bash scripts/vast/run_plan.sh --host-profile "$HOST_PROFILE" --dry-run' \
+  '  bash scripts/vast/run_plan.sh --host-profile "$HOST_PROFILE"'

@@ -558,6 +558,7 @@ class Lab:
             profile,
             host_profile,
             connection,
+            remote_profile_path="configs/vast/l40s-remote.json",
             deadline_minutes=deadline,
             run_id=run_id,
             runtime=runtime,

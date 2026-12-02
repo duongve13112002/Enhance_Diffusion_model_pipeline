@@ -26,6 +26,7 @@ FLOW=""
 ARM=""
 RUN_DIR=""
 LIST=0
+CHECK_ARGS=0
 CMD=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -33,6 +34,7 @@ while [ "$#" -gt 0 ]; do
     --arm) ARM="${2:?--arm needs an arm id}"; shift ;;
     --run-dir) RUN_DIR="${2:?--run-dir needs runs/vast/<id>}"; shift ;;
     --list) LIST=1 ;;
+    --check-args) CHECK_ARGS=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --host-profile) set_host_profile "${2:?--host-profile needs a path}"; shift ;;
     -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -42,6 +44,12 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 [ -n "${FLOW}" ] || die "usage: run_flow.sh --flow ID [--arm ID] [--run-dir DIR] [--list] [--dry-run] -- <driver command...>"
+if [ "${CHECK_ARGS}" = 1 ]; then
+  : "${HOST_PROFILE:?--host-profile is required}"
+  : "${RUN_DIR:?--run-dir is required}"
+  [ "${#CMD[@]}" -gt 0 ] || die "give the driver command after --"
+  exit 0
+fi
 export DRY_RUN
 export_project_env
 cd "${ROOT}"
@@ -62,7 +70,11 @@ SELECT=(--flow "${FLOW}")
 [ -z "${ARM}" ] || SELECT+=(--arm "${ARM}")
 # A flow may name no listener (set-count-verify drives a local llama.cpp route only); an unknown
 # flow or arm still fails here because the helper exits non-zero.
-ROWS_TEXT="$(flow_profile services "${SELECT[@]}")" || die "flow ${FLOW}${ARM:+ arm ${ARM}} is not in the flow profile"
+SERVICE_PROFILE=()
+if [ -n "${HOST_PROFILE}" ]; then
+  SERVICE_PROFILE=(--host-profile "${HOST_PROFILE}" --embedding-config "${VAST_EMBEDDING_PROFILE_OUT}")
+fi
+ROWS_TEXT="$(flow_profile services "${SELECT[@]}" "${SERVICE_PROFILE[@]}")" || die "invalid listener bindings for flow ${FLOW}${ARM:+ arm ${ARM}}"
 ROWS=()
 if [ -n "${ROWS_TEXT}" ]; then
   mapfile -t ROWS <<<"${ROWS_TEXT}"
@@ -102,6 +114,11 @@ if [ -n "${ARM}" ]; then
     grep -q '"status": "rendered"' "${LOG_DIR}/flow-arm-${ARM}-render.json" \
       || die "arm ${ARM} is not_run (see ${LOG_DIR}/flow-arm-${ARM}-render.json)"
   fi
+fi
+
+# Validate the rendered configs before creating keys or starting listeners.
+if [ "${DRY_RUN}" != 1 ]; then
+  flow_profile services "${SELECT[@]}" "${SERVICE_PROFILE[@]}" --validate-bindings >/dev/null
 fi
 
 # Service keys: generated when absent, never printed (new_service_key writes mode 0600).

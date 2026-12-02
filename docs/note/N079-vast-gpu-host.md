@@ -9,6 +9,12 @@
 
 `scripts/vast/bootstrap.sh` builds everything from a git bundle: preflight, OS prerequisites, project-root caches, a sha256-pinned `uv` and Python 3.12, `.venv` with torch 2.14.0 cu130, the Qwen3.8-27B VLM pair, a llama.cpp b10883 source build for the host architecture, SAM 3, the embedding model, SDXL inpainting, the FLUX.2 Klein and Qwen-Image-2.1 managed artifacts, and the SGLang and vLLM-Omni runtimes in their own venvs. The downloads and both runtime installs overlap with the llama.cpp build (the `fetch` group). `run_plan.sh` runs the ordered smoke, qualification and serve steps from `configs/vast/<gpu>-host.json` against a rental clock (`--session-start`, `--deadline-minutes`, a cut order); `serve_sglang.sh` and `serve_vllm.sh` serve the external runtimes behind a service key on loopback. Every skip is `not_run` with a reason. The serial estimate is 256 minutes of the 360 minute deadline.
 
+## Current fetch scheduling
+
+`run_plan.sh --phase bootstrap` dispatches the selected `fetch` group using the required host-profile `fetch_jobs` integer. Both committed profiles use `0` to admit all selected members concurrently. Positive values limit active fetches, and `--list` estimates the same dispatch order and capacity. Direct `bootstrap.sh --fetch-jobs` uses the same capacity convention.
+
+Each member keeps its configured timeout, process, log and outcome. The runner checks files and approvals, reserves the log and resamples the rental deadline before admission. One lock orders blocking failure publication and process creation. Each child has a pre-armed stopper that its waiter can signal on timeout, including while the coordinator is preparing or spawning another member. A blocking failure stops further launches and cancels peers that have no observed result. An optional failure gates only its dependents. A child holds its slot through cleanup, and the runner joins all owned work before returning. The L40S profile estimates 430 minutes inside its 480-minute rental with 20 minutes reserved. The scheduling evidence is offline. Live fetch and rental durations are unmeasured. [Fetch contract tests](../../tests/unit/test_vast_fetch_plan.py)
+
 ## Research evidence
 
 | Source and version | Raw or summary | Finding | Class |

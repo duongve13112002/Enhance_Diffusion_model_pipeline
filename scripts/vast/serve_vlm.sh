@@ -22,21 +22,34 @@ command_name="${1:-}"
 [ -n "${command_name}" ] || die "usage: serve_vlm.sh run|stop --hold --key-provided --hold-seconds N --deadline-minutes M [--dry-run]"
 shift
 HOLD=0
+CHECK_ARGS=0
 KEY_PROVIDED=0
 HOLD_SECONDS=""
 DEADLINE_MIN=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --check-args) CHECK_ARGS=1 ;;
     --hold) HOLD=1 ;;
     --key-provided) KEY_PROVIDED=1 ;;
     --hold-seconds) HOLD_SECONDS="${2:?--hold-seconds needs a positive integer}"; shift ;;
     --deadline-minutes) DEADLINE_MIN="${2:?--deadline-minutes needs a positive integer}"; shift ;;
     --host-profile) set_host_profile "${2:?--host-profile needs a path}"; shift ;;
+    --remote-profile) REMOTE_PROFILE="${2:?--remote-profile needs a path}"; shift ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
 done
+case "${command_name}" in
+  run)
+    [ "${HOLD}" = 1 ] || die "serve_vlm.sh serves only in hold mode"
+    : "${REMOTE_PROFILE:?--remote-profile is required}"
+    ;;
+  stop) ;;
+  *) die "unknown command: ${command_name}" ;;
+esac
+: "${HOST_PROFILE:?--host-profile is required}"
+[ "${CHECK_ARGS}" = 0 ] || exit 0
 export DRY_RUN
 export_project_env
 cd "${ROOT}"
@@ -45,7 +58,6 @@ PROFILE_PATH="${VAST_PROFILE_OUT}"
 do_run() {
   local py upstream proxy_port alias key_rel
   local -a cmd
-  [ "${HOLD}" = "1" ] || die "serve_vlm.sh serves only in hold mode (use plan-vlm-smoke to qualify the VLM)"
   py="$(venv_python)"
   if [ "${DRY_RUN}" = "1" ]; then
     upstream="<upstream>"

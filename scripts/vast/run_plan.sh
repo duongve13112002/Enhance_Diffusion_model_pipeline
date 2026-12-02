@@ -5,6 +5,8 @@
 # whose estimate no longer fits the remaining rental time becomes `not_run`; a heavy runtime
 # that does not release VRAM makes every later GPU step `not_run`. A VRAM watcher stops any GPU
 # step that exceeds the hard cap. Reports: runs/vast/<run-id>/plan-report.json, one log per step.
+# Bootstrap fetches overlap up to the profile's fetch_jobs limit (0 = all selected members).
+# A blocking fetch failure cancels its active peers and stops further plan work.
 #
 # Usage: scripts/vast/run_plan.sh [--dry-run] [--phase bootstrap|plan|serve] [--only id]...
 #                                  [--run-id ID] [--list] [--host-profile PATH]
@@ -40,7 +42,7 @@ while [ "$#" -gt 0 ]; do
     --cut) CUT="${2:?--cut needs a number}"; shift ;;
     --session-start) SESSION_START=1 ;;
     --list) LIST=1 ;;
-    -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift

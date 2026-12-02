@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import heapq
 import hmac
 import http.client
 import http.server
@@ -29,13 +30,14 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
-from itertools import pairwise
+from itertools import groupby, pairwise
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
 # protocol-bound: nvidia-smi CSV query and the unit conversion it reports in.
 NVIDIA_SMI_QUERY = "index,name,memory.total,memory.used,driver_version,compute_cap"
@@ -523,6 +525,7 @@ class HostProfile:
     prompts: Mapping[str, str]
     llama_build_jobs: int
     llama_build_timeout_seconds: float
+    fetch_jobs: int
     steps: tuple[StepSpec, ...]
     raw: Mapping[str, Any] = field(repr=False, default_factory=dict)
     optional_variants: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
@@ -652,6 +655,7 @@ def parse_host_profile(raw: object) -> HostProfile:
             "prompts",
             "llama_build_jobs",
             "llama_build_timeout_seconds",
+            "fetch_jobs",
             "steps",
         },
         {"notes", "optional_variants"},
@@ -813,6 +817,9 @@ def parse_host_profile(raw: object) -> HostProfile:
             if dependency not in ids[:position]:
                 raise VastHostError("a step may only depend on an earlier step")
     _check_parallel_groups(steps)
+    fetch_jobs = top["fetch_jobs"]
+    if isinstance(fetch_jobs, bool) or not isinstance(fetch_jobs, int) or fetch_jobs < 0:
+        raise VastHostError("fetch_jobs must be a non-negative integer")
     deadline_minutes = _positive_float(session["deadline_minutes"], "session.deadline_minutes")
     finish_reserve_minutes = _non_negative_float(
         session["finish_reserve_minutes"], "session.finish_reserve_minutes"
@@ -1018,6 +1025,7 @@ def parse_host_profile(raw: object) -> HostProfile:
         llama_build_timeout_seconds=_positive_float(
             top["llama_build_timeout_seconds"], "llama_build_timeout_seconds"
         ),
+        fetch_jobs=fetch_jobs,
         steps=steps,
         raw=dict(top),
         optional_variants=_parse_optional_variants(top.get("optional_variants", {})),
@@ -1123,16 +1131,24 @@ def _choice(value: object, label: str, allowed: Sequence[str]) -> str:
 
 
 def _check_parallel_groups(steps: Sequence[StepSpec]) -> None:
-    """Steps of one parallel group must be adjacent so the schedule can overlap them."""
+    """The fetch group contains adjacent, independent bootstrap steps that use no GPU."""
 
     closed: set[str] = set()
     previous: str | None = None
+    grouped_ids = {step.step_id for step in steps if step.parallel_group is not None}
     for step in steps:
         group = step.parallel_group
         if group != previous and previous is not None:
             closed.add(previous)
         if group is not None and group in closed:
             raise VastHostError("steps of one parallel_group must be adjacent")
+        if group is not None and (
+            group != "fetch"
+            or step.phase != "bootstrap"
+            or step.gpu
+            or grouped_ids.intersection(step.depends_on)
+        ):
+            raise VastHostError("parallel_group must contain independent CPU bootstrap fetches")
         previous = group
 
 
@@ -2002,6 +2018,71 @@ class StepResult:
     log: str | None = None
 
 
+@dataclass(slots=True)
+class _RunningFetch:
+    step: StepSpec
+    started_at: str
+    began: float
+    log: str
+    process: subprocess.Popen[bytes] | None = None
+    ready: threading.Event = field(default_factory=threading.Event, init=False)
+    _stop_ready: threading.Event = field(default_factory=threading.Event, init=False)
+    _state_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _observed: bool = field(default=False, init=False)
+    _stop_requested: bool = field(default=False, init=False)
+    cancelled: bool = field(default=False, init=False)
+
+    def retire_unlaunched(self) -> None:
+        self.ready.set()
+        self._stop_ready.set()
+
+    def wait(
+        self, halt: Callable[[str | None, BaseException | None], None]
+    ) -> tuple[int | None, float]:
+        self.ready.wait()
+        if self.process is None:
+            return None, 0.0
+        code: int | None
+        try:
+            code = self.process.wait(timeout=self.step.timeout_minutes * 60)
+        except subprocess.TimeoutExpired:
+            code = None
+        except BaseException as error:
+            halt(None, error)
+            raise
+        with self._state_lock:
+            self._observed = True
+            if code is None:
+                self._stop_requested = True
+            self._stop_ready.set()
+        if self.step.blocking and code != 0 and not self.cancelled:
+            halt(self.step.step_id, None)
+        return code, time.monotonic() - self.began
+
+    def cancel(self) -> None:
+        with self._state_lock:
+            if not self._observed:
+                self.cancelled = True
+                self._stop_requested = True
+                self._stop_ready.set()
+
+    def stop(
+        self,
+        terminate: Callable[[subprocess.Popen[bytes]], None],
+        halt: Callable[[str | None, BaseException | None], None],
+    ) -> float:
+        self._stop_ready.wait()
+        with self._state_lock:
+            process = self.process if self._stop_requested else None
+        if process is not None:
+            try:
+                terminate(process)
+            except BaseException as error:
+                halt(None, error)
+                raise
+        return time.monotonic() - self.began
+
+
 def select_steps(
     profile: HostProfile, *, phase: str | None, only: Sequence[str]
 ) -> tuple[StepSpec, ...]:
@@ -2027,47 +2108,49 @@ def select_steps(
     )
 
 
-def schedule_table(steps: Sequence[StepSpec]) -> list[dict[str, Any]]:
-    """Wall-clock schedule: cumulative start and end of every step's estimate.
+def _execution_groups(
+    steps: Sequence[StepSpec], fetch_jobs: int
+) -> Iterator[tuple[tuple[StepSpec, ...], int]]:
+    for (grouped, _), members in groupby(
+        steps,
+        key=lambda step: (step.parallel_group is not None, step.parallel_group or step.step_id),
+    ):
+        group = tuple(members)
+        # Zero is the bootstrap protocol's unlimited capacity for the selected fetches.
+        yield group, min(fetch_jobs or len(group), len(group)) if grouped else 1
 
-    Adjacent steps of one ``parallel_group`` start together (bootstrap.sh runs them in
-    concurrent chains); the clock then advances by the longest member of the group.
-    """
+
+def schedule_table(steps: Sequence[StepSpec], *, fetch_jobs: int) -> list[dict[str, Any]]:
+    """Estimate when each step starts as runner slots become available."""
 
     clock = 0.0
     rows: list[dict[str, Any]] = []
-    index = 0
-    while index < len(steps):
-        step = steps[index]
-        group = [step]
-        if step.parallel_group is not None:
-            while (
-                index + len(group) < len(steps)
-                and steps[index + len(group)].parallel_group == step.parallel_group
-            ):
-                group.append(steps[index + len(group)])
+    for group, capacity in _execution_groups(steps, fetch_jobs):
+        slots = [clock] * capacity
         for member in group:
+            start = slots[0]
+            end = start + member.minutes
+            heapq.heapreplace(slots, end)
             rows.append(
                 {
                     "id": member.step_id,
                     "phase": member.phase,
-                    "start_minute": round(clock, 1),
-                    "end_minute": round(clock + member.minutes, 1),
+                    "start_minute": round(start, 1),
+                    "end_minute": round(end, 1),
                     "title": member.title,
                     "gpu": member.gpu,
                     "fallback": member.fallback,
                     "parallel_group": member.parallel_group,
                 }
             )
-        clock += max(member.minutes for member in group)
-        index += len(group)
+        clock = max(slots)
     return rows
 
 
-def total_minutes(steps: Sequence[StepSpec]) -> float:
-    """Total wall-clock estimate of an ordered step list (overlapped groups count once)."""
+def total_minutes(steps: Sequence[StepSpec], *, fetch_jobs: int) -> float:
+    """Total wall-clock estimate with the configured fetch capacity."""
 
-    rows = schedule_table(steps)
+    rows = schedule_table(steps, fetch_jobs=fetch_jobs)
     return max((float(row["end_minute"]) for row in rows), default=0.0)
 
 
@@ -2125,10 +2208,11 @@ def run_plan(
     cut_ids: frozenset[str] = frozenset(),
     ignore_unselected_dependencies: bool = False,
 ) -> list[StepResult]:
-    """Run steps in order; a missing input, credential or dependency becomes ``not_run``.
+    """Run ordered steps and bounded fetch groups with per-step outcomes.
 
     A blocking step that fails or a heavy runtime that does not release VRAM stops every later
     GPU step (``not_run: previous_runtime_not_released``): there is no debugging on the host.
+    A blocking fetch failure also cancels its in-flight peers and stops the rest of the plan.
     A step named in ``cut_ids`` is ``not_run: cut_order``; with a ``deadline`` a step whose
     estimate no longer fits the remaining rental time is ``not_run: deadline:...`` (a later,
     shorter step may still run). Neither applies to a dry run, which lists every command.
@@ -2140,15 +2224,15 @@ def run_plan(
     cap = effective_cap_bytes(profile.vram.budget_bytes, physical_mib, profile.vram.headroom_mib)
     grace = runner_stop_grace(profile.vram)
     selected = {step.step_id for step in steps}
-    results: list[StepResult] = []
+    results: dict[str, StepResult] = {}
     outcome_by_id: dict[str, str] = {}
     gpu_blocked: str | None = None
 
     def record(step_id: str, outcome: str, reason: str, **extra: Any) -> None:
-        results.append(StepResult(step_id, outcome, reason, **extra))
+        results[step_id] = StepResult(step_id, outcome, reason, **extra)
         outcome_by_id[step_id] = outcome
 
-    for step in steps:
+    def prepare(step: StepSpec) -> list[str] | None:
         finish = partial(record, step.step_id)
         gating = (
             [dep for dep in step.depends_on if dep in selected]
@@ -2160,18 +2244,18 @@ def run_plan(
         )
         if failed_dependency is not None:
             finish("not_run", f"dependency_{failed_dependency}_not_passed")
-            continue
+            return None
         if step.gpu and gpu_blocked is not None:
             finish("not_run", gpu_blocked)
-            continue
+            return None
         if not dry_run:
             if step.step_id in cut_ids:
                 finish("not_run", "cut_order")
-                continue
+                return None
             refusal = deadline.refusal(step) if deadline is not None else None
             if refusal is not None:
                 finish("not_run", refusal)
-                continue
+                return None
         try:
             argv = format_command(step.command, context)
             required = format_command([*step.requires_files, *step.requires_credentials], context)
@@ -2184,7 +2268,7 @@ def run_plan(
             ]
         except VastHostError as error:
             finish("failed", f"invalid_step_definition:{error}")
-            continue
+            return None
         if dry_run:
             note = f" [missing_input:{','.join(sorted(missing))}]" if missing else ""
             if unapproved:
@@ -2192,63 +2276,220 @@ def run_plan(
             finish("not_run", "dry_run:" + " ".join(argv) + note)
             # A dry run lists every later step's command too instead of cascading dependency skips.
             outcome_by_id[step.step_id] = "passed"
-            continue
+            return None
         if missing:
             finish("not_run", "missing_input:" + ",".join(sorted(missing)))
-            continue
+            return None
         if unapproved:
             finish("not_run", "source_approval_missing:" + ",".join(sorted(unapproved)))
-            continue
+            return None
+        return argv
+
+    def spawn(argv: list[str], log: BinaryIO) -> subprocess.Popen[bytes]:
+        return popen(
+            argv,
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    def stop(process: subprocess.Popen[bytes]) -> None:
+        terminate_process_group(
+            process, grace_seconds=grace, poll_seconds=profile.vram.watch_interval_seconds
+        )
+
+    def run_fetches(group: tuple[StepSpec, ...], capacity: int) -> str | None:
+        admission = threading.Lock()
+        active: dict[
+            str, tuple[_RunningFetch, Future[tuple[int | None, float]], Future[float]]
+        ] = {}
+        pending = iter(group)
+        blocked: str | None = None
+        fatal: BaseException | None = None
+
+        def halt(step_id: str | None, error: BaseException | None) -> None:
+            nonlocal blocked, fatal
+            with admission:
+                first = blocked is None and fatal is None
+                if first and step_id is not None:
+                    blocked = f"blocking_step_{step_id}_failed"
+                if fatal is None and error is not None:
+                    fatal = error
+                peers = tuple(active.values()) if first else ()
+            for child, _, _ in peers:
+                child.cancel()
+
+        def record_fetch(
+            child: _RunningFetch, waiter: Future[tuple[int | None, float]], stopper: Future[float]
+        ) -> None:
+            code, elapsed = waiter.result()
+            stopped_at = stopper.result()
+            if child.cancelled:
+                assert blocked is not None
+                record(
+                    child.step.step_id,
+                    "not_run",
+                    blocked,
+                    started_at=child.started_at,
+                    elapsed_seconds=max(elapsed, stopped_at),
+                    log=child.log,
+                )
+                return
+            reason = "timeout" if code is None else f"exit_code_{code}"
+            record(
+                child.step.step_id,
+                "passed" if code == 0 else "failed",
+                "ok" if code == 0 else reason,
+                started_at=child.started_at,
+                elapsed_seconds=max(elapsed, stopped_at) if code is None else elapsed,
+                log=child.log,
+            )
+
+        with (
+            ThreadPoolExecutor(max_workers=capacity) as waiters,
+            ThreadPoolExecutor(max_workers=capacity) as stoppers,
+        ):
+
+            def launch_fetch(step: StepSpec, argv: list[str]) -> None:
+                log_path = run_dir / f"{step.step_id}.log"
+                child = _RunningFetch(
+                    step, datetime.now(UTC).isoformat(), time.monotonic(), log_path.name
+                )
+                try:
+                    log = log_path.open("xb")
+                except OSError:
+                    record(step.step_id, "failed", "start_failed", started_at=child.started_at)
+                    return
+                attempted = False
+                reason: str | None = None
+                try:
+                    with log as output:
+                        # Reserve both workers before spawn. Either can be woken without the
+                        # coordinator even if it is inside the next member's Popen.
+                        waiter = waiters.submit(child.wait, halt)
+                        stopper = stoppers.submit(child.stop, stop, halt)
+                        refusal = deadline.refusal(step) if deadline is not None else None
+                        with admission:
+                            reason = blocked or refusal
+                            if reason is None and fatal is None:
+                                active[step.step_id] = (child, waiter, stopper)
+                                attempted = True
+                                try:
+                                    child.process = spawn(argv, output)
+                                except OSError:
+                                    pass
+                                finally:
+                                    if child.process is None:
+                                        del active[step.step_id]
+                                    else:
+                                        child.ready.set()
+                except BaseException as error:
+                    halt(None, error)
+                    raise
+                finally:
+                    if child.process is None:
+                        child.retire_unlaunched()
+                    if not attempted:
+                        log_path.unlink(missing_ok=True)
+                if reason is not None:
+                    record(step.step_id, "not_run", reason)
+                elif attempted and child.process is None:
+                    record(
+                        step.step_id,
+                        "failed",
+                        "start_failed",
+                        started_at=child.started_at,
+                        log=child.log,
+                    )
+
+            try:
+                while True:
+                    with admission:
+                        if blocked is not None or fatal is not None:
+                            break
+                    for step_id, receipts in tuple(active.items()):
+                        _, waiter, stopper = receipts
+                        # An observed expiry does not free a slot until the stop has joined.
+                        if waiter.done() and stopper.done():
+                            with admission:
+                                if blocked is not None or fatal is not None:
+                                    break
+                                del active[step_id]
+                            record_fetch(*receipts)
+
+                    if len(active) < capacity:
+                        step = next(pending, None)
+                        if step is not None:
+                            argv = prepare(step)
+                            if argv is not None:
+                                launch_fetch(step, argv)
+                            result = results.get(step.step_id)
+                            if step.blocking and result is not None and result.outcome == "failed":
+                                halt(step.step_id, None)
+                            continue
+                    if not active:
+                        break
+                    unfinished: list[Future[Any]] = [
+                        future
+                        for _, waiter, stopper in active.values()
+                        for future in (waiter, stopper)
+                        if not future.done()
+                    ]
+                    wait(unfinished, return_when=FIRST_COMPLETED)
+            except BaseException as error:
+                halt(None, error)
+
+        if fatal is not None:
+            raise fatal
+        for receipts in active.values():
+            record_fetch(*receipts)
+        if blocked is not None:
+            for step in pending:
+                record(step.step_id, "not_run", blocked)
+        return blocked
+
+    def run_step(step: StepSpec) -> None:
+        nonlocal gpu_blocked
+        argv = prepare(step)
+        if argv is None:
+            return
+        finish = partial(record, step.step_id)
         log_path = run_dir / f"{step.step_id}.log"
         started = datetime.now(UTC).isoformat()
         begin = time.monotonic()
         overrun: list[int] = []
-        process: subprocess.Popen[bytes] | None = None
         watcher: VramWatcher | None = None
-        with log_path.open("wb") as log:
-            try:
-                process = popen(
-                    argv,
-                    cwd=root,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-            except OSError:
-                finish("failed", "start_failed", started_at=started, log=log_path.name)
-                continue
-            if step.gpu:
+        try:
+            with log_path.open("wb") as log:
+                process = spawn(argv, log)
+        except OSError:
+            finish("failed", "start_failed", started_at=started, log=log_path.name)
+            return
+        if step.gpu:
 
-                def on_overrun(
-                    used: int,
-                    owned: subprocess.Popen[bytes] = process,
-                    hits: list[int] = overrun,
-                ) -> None:
-                    hits.append(used)
-                    terminate_process_group(
-                        owned, grace_seconds=grace, poll_seconds=profile.vram.watch_interval_seconds
-                    )
+            def on_overrun(used: int) -> None:
+                overrun.append(used)
+                stop(process)
 
-                watcher = VramWatcher(
-                    cap_bytes=cap,
-                    interval_seconds=profile.vram.watch_interval_seconds,
-                    sample=lambda: max(g.memory_used_mib for g in query_gpus(runner)),
-                    on_overrun=on_overrun,
-                )
-                watcher.start()
-            try:
-                code = process.wait(timeout=step.timeout_minutes * 60)
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                terminate_process_group(
-                    process, grace_seconds=grace, poll_seconds=profile.vram.watch_interval_seconds
-                )
-                code, timed_out = -1, True
-            finally:
-                if watcher is not None:
-                    watcher.stop()
-                    watcher.join(timeout=grace)
+            watcher = VramWatcher(
+                cap_bytes=cap,
+                interval_seconds=profile.vram.watch_interval_seconds,
+                sample=lambda: max(g.memory_used_mib for g in query_gpus(runner)),
+                on_overrun=on_overrun,
+            )
+            watcher.start()
+        try:
+            code = process.wait(timeout=step.timeout_minutes * 60)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            stop(process)
+            code, timed_out = -1, True
+        finally:
+            if watcher is not None:
+                watcher.stop()
+                watcher.join(timeout=grace)
         elapsed = time.monotonic() - begin
         peak = watcher.peak_mib if watcher is not None else None
         if overrun or (watcher is not None and watcher.overrun_mib is not None):
@@ -2293,9 +2534,20 @@ def run_plan(
             released, used = wait_gpu_free(profile, runner)
             if not released:
                 gpu_blocked = f"previous_runtime_not_released_{used}_mib_after_{step.step_id}"
-        if results[-1].outcome == "failed" and step.blocking:
+        if results[step.step_id].outcome == "failed" and step.blocking:
             gpu_blocked = gpu_blocked or f"blocking_step_{step.step_id}_failed"
-    return results
+
+    blocked = None
+    for group, capacity in _execution_groups(steps, profile.fetch_jobs):
+        if blocked is not None:
+            for step in group:
+                record(step.step_id, "not_run", blocked)
+        elif group[0].parallel_group is not None and not dry_run:
+            blocked = run_fetches(group, capacity)
+        else:
+            for step in group:
+                run_step(step)
+    return [results[step.step_id] for step in steps]
 
 
 # ---------------------------------------------------------------------------------------
@@ -2411,8 +2663,8 @@ def _cmd_steps(args: argparse.Namespace) -> int:
         for step in steps:
             print(step.step_id)
         return 0
-    rows = schedule_table(steps)
-    total = total_minutes(steps)
+    rows = schedule_table(steps, fetch_jobs=profile.fetch_jobs)
+    total = total_minutes(steps, fetch_jobs=profile.fetch_jobs)
     if args.format == "json":
         _print_json(
             {

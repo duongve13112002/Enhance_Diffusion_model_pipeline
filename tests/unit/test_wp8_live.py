@@ -169,6 +169,7 @@ from image_correction.wp8_live_io import (
 )
 from image_correction.wp8_live_runtime import (
     BASELINE_IMPORT_SCHEMA,
+    BudgetRefusedError,
     OperatorResult,
     baseline_identity,
     begin_job,
@@ -2313,6 +2314,44 @@ def test_qwen_remaining_deadline_does_not_count_support_and_reference_twice(
         state=state,
     )
     assert state.not_run_reason is None and state.debited and state.claimed
+
+
+def test_support_preview_reserves_release_and_normalizes_budget_refusal(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    from image_correction import wp8_live as module
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["resources"]["cancel_release_timeout_seconds"] = 73.0
+
+    write_settings(wp8_root, mutate)
+    env = live(wp8_root)
+    plan_unit(env.run, main_unit("C03"))
+    advance_rows(env.run, env.ctx, env.inputs)
+    request = load_review_request(env.run, C03, "fork")
+    env.run.store.create_bytes(
+        reviewer_file_path(C03, "fork"), json.dumps(packet_payload(request)).encode()
+    )
+    forked = run_fork_phase(env.run, env.ctx, env.inputs)["forked"]
+    assert isinstance(forked, list) and C03 in forked
+    resources = env.run.settings.resources
+    assert resources.cancel_release_timeout_seconds == 73.0
+    prior_phases = phase_names(env.run)
+    old_bound = resources.operator_command_timeout_seconds + resources.resource_wait_timeout_seconds
+
+    def require_budget(_run: object, bound: float, _now: object) -> None:
+        assert bound == old_bound + resources.cancel_release_timeout_seconds
+        raise BudgetRefusedError("test-only refused release headroom")
+
+    with (
+        patch.object(module, "_service_bound", return_value=0.0),
+        patch.object(module, "require_budget", side_effect=require_budget) as budget,
+        pytest.raises(InfrastructureStopError) as stopped,
+    ):
+        module.run_support_preview_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == RUNTIME_BUDGET_EXHAUSTED
+    budget.assert_called_once()
+    assert phase_names(env.run) == prior_phases
 
 
 def test_decision_file_problems_leave_the_row_open(wp8_root: Path) -> None:  # noqa: F811

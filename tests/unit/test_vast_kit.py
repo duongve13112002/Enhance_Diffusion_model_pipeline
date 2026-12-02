@@ -266,7 +266,7 @@ def test_profile_bootstrap_steps_match_the_script_and_every_command_target_exist
         if command[0] == "bash":
             assert (ROOT / command[1]).is_file(), command
             if step["phase"] == "bootstrap":
-                assert command[2:] == ["--host-profile", "{host_profile}", "--only", step["id"]]
+                assert command[2:6] == ["--host-profile", "{host_profile}", "--only", step["id"]]
         else:
             assert command[0] == "{python}"
 

@@ -1102,7 +1102,7 @@ def test_vast_descriptor_is_qualified_and_every_identity_change_is_refused(
 def test_step_schedule_is_cumulative_and_fits_the_eight_hour_deadline_with_its_reserve() -> None:
     profile = _profile()
     steps = select_steps(profile, phase=None, only=())
-    rows = schedule_table(steps)
+    rows = schedule_table(steps, fetch_jobs=profile.fetch_jobs)
     assert rows[0]["start_minute"] == 0
     # Steps run back to back except an adjacent parallel group, which starts together.
     for left, right in pairwise(rows):
@@ -1113,7 +1113,7 @@ def test_step_schedule_is_cumulative_and_fits_the_eight_hour_deadline_with_its_r
                 row["end_minute"] for row in rows if row["start_minute"] == left["start_minute"]
             )
             assert right["start_minute"] == group_end
-    total = vast_host.total_minutes(steps)
+    total = vast_host.total_minutes(steps, fetch_jobs=profile.fetch_jobs)
     # Decision 505 (the one-L40S round, 8 h all-in) dropped the serve phase, the FP8 and A+
     # checks, the 2048 requalification, the Qwen-Image and SDXL 30-job flows (they became 10-job
     # arms), the set steps, five experiment arms and the VLM concurrency and SAM 3 smokes; the
@@ -1556,7 +1556,12 @@ def test_batch_d_minutes_table_is_reported_against_the_480_minute_deadline() -> 
     """Decisions 489, 505: the schedule is the minutes table; every step fits the deadline."""
 
     profile = _profile()
-    rows = {row["id"]: row for row in schedule_table(select_steps(profile, phase=None, only=()))}
+    rows = {
+        row["id"]: row
+        for row in schedule_table(
+            select_steps(profile, phase=None, only=()), fetch_jobs=profile.fetch_jobs
+        )
+    }
     assert rows["verify"]["end_minute"] == 58
     assert [rows[step_id]["end_minute"] for step_id in ROUND_ORDER[2:]] == [
         195,
