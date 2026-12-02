@@ -77,12 +77,16 @@ class _Command:
 class WindowsProcessMonitor:
     """A wait-only handle for the child still referenced by the custodian's own handle."""
 
+    _kernel: ctypes.CDLL
+    _lock: threading.Lock
+    _handle: int | None
+
     def __init__(self, pid: int) -> None:
         if sys.platform != "win32":
             raise ProcessOwnershipError("Windows process monitoring is unavailable")
         from ctypes import wintypes
 
-        self._kernel: Any = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self._kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         self._kernel.OpenProcess.restype = wintypes.HANDLE
         self._kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
@@ -115,6 +119,18 @@ class WindowsProcessMonitor:
 
 class WindowsQwenCustody:
     """Own one actual host lease across all Qwen Jobs in a supervisor or replica pool."""
+
+    _owner: subprocess.Popen[bytes]
+    _requests: queue.Queue[_Command | None]
+    _io: threading.Thread
+    _lock: threading.Lock
+    _closed: bool
+    _registration_lock: threading.Lock
+    _next_id: int
+    _next_serial: int
+    _shutdown: float
+    _python: Path
+    _lease_observation: tuple[GpuLeaseManager, Sequence[int]] | None
 
     def __init__(
         self,
@@ -163,7 +179,7 @@ class WindowsQwenCustody:
             "PYTHONNOUSERSITE": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        self._owner: subprocess.Popen[bytes] = subprocess.Popen(
+        self._owner = subprocess.Popen(
             [str(python), "-B", "-m", "image_correction.qwen_process_custody"],
             cwd=root,
             env=child_env,
@@ -175,7 +191,7 @@ class WindowsQwenCustody:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert self._owner.stdin is not None and self._owner.stdout is not None
-        self._requests: queue.Queue[_Command | None] = queue.Queue()
+        self._requests = queue.Queue()
         self._io = threading.Thread(target=self._exchange, daemon=True)
         self._lock = threading.Lock()
         self._closed = False
@@ -184,7 +200,7 @@ class WindowsQwenCustody:
         self._next_serial = 0
         self._shutdown = shutdown_seconds
         self._python = python
-        self._lease_observation: tuple[GpuLeaseManager, Sequence[int]] | None = None
+        self._lease_observation = None
         try:
             self._io.start()
             if lease is None:

@@ -81,7 +81,8 @@ def test_rendered_listener_and_embedding_client_must_match_probes(tmp_path: Path
     knowledge = tmp_path / "knowledge.yaml"
     embedding.write_text("embedding: {api: {port: 8199}}\n", encoding="utf-8")
     knowledge.write_text(
-        "knowledge: {api: {port: 8092}, embedding: {endpoints: [{url: 'http://127.0.0.1:8199/v1'}]}}\n",
+        "knowledge: {api: {port: 8092}, "
+        "embedding: {endpoints: [{url: 'http://127.0.0.1:8199/v1'}]}}\n",
         encoding="utf-8",
     )
     rows = [

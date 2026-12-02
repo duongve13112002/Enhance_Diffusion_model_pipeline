@@ -155,8 +155,11 @@ class WindowsJob:
 
     _kernel: Any
     _handle: Any | None
+    _retain_reap_handle: bool
+    _limits_type: type[ctypes.Structure]
     _failed_process_handle: int | None
     _failed_cleanup_timeout_seconds: float | None
+    _failed_process_in_job: bool
     _failed_thread_handle: int | None
     _spawn_lock: threading.RLock
     _spawn_reserved: bool
