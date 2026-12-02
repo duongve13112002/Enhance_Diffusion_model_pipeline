@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
@@ -13,6 +14,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from PIL import Image
 
+import image_correction.reference_pass_execution as reference_execution
 import image_correction.support_assembly as assembly
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, EditOperationKind
 from image_correction.candidate_coordinator import _result_summary
@@ -327,6 +329,7 @@ def execute(
     automatic_add: Any = None,
     edit_rounds: int = 1,
     edit_batching: Any = None,
+    on_select_source: Callable[[float], None] | None = None,
 ) -> Any:
     support = support_override or support_request()
     admissions: list[Any] = []
@@ -448,6 +451,8 @@ def execute(
         sources.append(hashlib.sha256(source).hexdigest())
         if cancel_at_second and len(sources) == 2:
             cancellation[0] = True
+        if on_select_source is not None:
+            on_select_source(deadline)
 
     result = run_reference_passes(
         composer=composer,
@@ -844,6 +849,52 @@ def test_partial_chain_reports_each_actual_dispatch_once(monkeypatch: Any) -> No
     assert len({item["event_id"] for item in receipts}) == 2
     passes = cast(list[dict[str, Any]], summary["multipass"])
     assert [row["reference_payload"]["dispatches"] for row in passes] == [1, 1]
+
+
+@pytest.mark.parametrize(("target_pass", "remaining"), [(1, 0.0), (2, -1.0), (1, 0.25), (1, 5.0)])
+def test_pass_support_budget_is_checked_after_source_selection(
+    monkeypatch: pytest.MonkeyPatch, target_pass: int, remaining: float
+) -> None:
+    clock = SimpleNamespace(monotonic=time.monotonic)
+    monkeypatch.setattr(reference_execution, "time", clock)
+    selected_deadlines: list[float] = []
+    prepared_timeouts: list[float] = []
+    prepare = reference_execution.prepare_auto_reference_support
+
+    def select_source(deadline: float) -> None:
+        selected_deadlines.append(deadline)
+        if len(selected_deadlines) == target_pass:
+            clock.monotonic = lambda: deadline - remaining
+
+    def record_support(**kwargs: Any) -> Any:
+        prepared_timeouts.append(kwargs["support"].sam_timeout_seconds)
+        clock.monotonic = time.monotonic
+        return prepare(**kwargs)
+
+    monkeypatch.setattr(reference_execution, "prepare_auto_reference_support", record_support)
+    support = replace(support_request(), sam_timeout_seconds=2.0)
+    result, editor, visual, _, _ = execute(
+        monkeypatch, support_override=support, on_select_source=select_source
+    )
+    if remaining > 0:
+        assert prepared_timeouts == [min(support.sam_timeout_seconds, remaining), 2.0]
+        assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    else:
+        assert len(selected_deadlines) == target_pass
+        assert (
+            len(prepared_timeouts) == len(editor.requests) == len(visual.calls) == target_pass - 1
+        )
+        reasons = ("multipass_deadline_budget_unavailable",)
+        if target_pass == 1:
+            assert result.status is PipelineStatus.UNSUPPORTED
+            assert result.reason_codes == reasons
+            assert not result.multipass and result.final_candidate is None
+        else:
+            assert result.status is PipelineStatus.TIMED_OUT
+            assert result.reason_codes == (*reasons, "multipass_partial_candidate")
+            (completed_pass,) = result.multipass
+            assert result.final_candidate == completed_pass.final_candidate
+        assert not result.multipass_whole_verified
 
 
 def test_cancellation_between_passes_stops_before_second_editor(monkeypatch: Any) -> None:

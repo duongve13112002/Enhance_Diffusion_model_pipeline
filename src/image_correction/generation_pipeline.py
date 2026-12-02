@@ -3717,7 +3717,13 @@ class GenerationPipelineService:
     @staticmethod
     async def _within_stage(name: str, seconds: float, call: Callable[[], Awaitable[T]]) -> T:
         try:
-            async with asyncio.timeout(seconds):
+            delay = float(seconds)
+        except OverflowError:
+            # asyncio adds the duration to its floating-point clock. Preserve every
+            # representable logical timeout, bounding only values it cannot convert.
+            delay = bounded_wait(seconds)
+        try:
+            async with asyncio.timeout(delay):
                 return await call()
         except TimeoutError:
             raise _StageOverrunError(name) from None

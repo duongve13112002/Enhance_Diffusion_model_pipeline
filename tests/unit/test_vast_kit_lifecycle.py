@@ -418,6 +418,23 @@ def test_fetch_group_steps_are_not_run_when_the_rental_is_over(mini: Path) -> No
     assert done.returncode == 4 and "not_run steps: artifacts-sam3" in done.stderr
     log = (mini / ".tmp/vast/logs/artifacts-sam3.log").read_text(encoding="utf-8", errors="replace")
     assert "remaining rental time" in log
+    result = mini / ".tmp/vast/results/fetch-artifacts-sam3.rc"
+    assert result.read_text(encoding="utf-8").strip() == "3"
+    assert not (mini / ".tmp/vast/state/artifacts-sam3.done").exists()
+
+
+def test_an_expired_multi_fetch_keeps_each_rental_refusal(mini: Path) -> None:
+    _session_start(mini, 400)
+    steps = ("artifacts-sam3", "artifacts-embedding")
+    done = _script(mini, "bootstrap.sh", "--only", ",".join(steps), "--deadline-minutes", "360")
+    assert done.returncode == 4 and f"not_run steps: {' '.join(steps)}" in done.stderr
+    for step in steps:
+        assert "remaining rental time" in (mini / f".tmp/vast/logs/{step}.log").read_text(
+            encoding="utf-8"
+        )
+        result = mini / f".tmp/vast/results/fetch-{step}.rc"
+        assert result.read_text(encoding="utf-8").strip() == "3"
+        assert not (mini / f".tmp/vast/state/{step}.done").exists()
 
 
 def test_bootstrap_arrays_match_the_profile_groups_and_blocking_flags() -> None:

@@ -6,6 +6,7 @@ import functools
 import hashlib
 import io
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -123,6 +124,7 @@ def run(
     auto_references: Any = None,
     cancel_after_first: bool = False,
     deadline_seconds: float = 30.0,
+    on_select_source: Callable[[float], None] | None = None,
 ) -> Any:
     support = _support(request_rounds=request_rounds)
     real_preflight = assembly._preflight
@@ -171,6 +173,8 @@ def run(
 
     def select_source(source: bytes, deadline: float) -> None:
         sources.append(hashlib.sha256(source).hexdigest())
+        if on_select_source is not None:
+            on_select_source(deadline)
 
     deadline = time.monotonic() + deadline_seconds
     binding = composer.compose(
@@ -306,6 +310,39 @@ def test_expired_deadline_stops_without_another_editor_call(monkeypatch: Any) ->
     run_ = run(monkeypatch, deadline_seconds=0.0)
     assert len(run_.editor.requests) <= 1
     assert run_.result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+
+
+@pytest.mark.parametrize("remaining", [-1.0, 0.0, 0.25, 5.0])
+def test_round_support_budget_is_checked_after_source_selection(
+    monkeypatch: pytest.MonkeyPatch, remaining: float
+) -> None:
+    clock = SimpleNamespace(monotonic=time.monotonic)
+    monkeypatch.setattr(edit_rounds, "time", clock)
+    compose = ReviewedCorrectionComposer.compose
+    support_timeouts: list[float] = []
+
+    def record_compose(self: Any, authorization_id: str, request: Any, **kwargs: Any) -> Any:
+        support_timeouts.append(request.sam_timeout_seconds)
+        return compose(self, authorization_id, request, **kwargs)
+
+    def select_source(deadline: float) -> None:
+        clock.monotonic = lambda: deadline - remaining
+
+    monkeypatch.setattr(ReviewedCorrectionComposer, "compose", record_compose)
+    run_ = run(monkeypatch, on_select_source=select_source)
+    assert run_.sources == [run_.first.final_candidate.descriptor.sha256]
+    support_timeout = run_.support.sam_timeout_seconds
+    if remaining <= 0:
+        assert run_.result.status is PipelineStatus.NOT_COMPLETED
+        assert set(run_.result.reason_codes) == RETRYABLE_REASON_CODES | {
+            "edit_rounds_deadline_unavailable"
+        }
+        assert run_.result.final_candidate == run_.first.final_candidate
+        assert support_timeouts == [support_timeout]
+        assert len(run_.editor.requests) == len(run_.visual.calls) == 1
+    else:
+        assert support_timeouts == [support_timeout, min(support_timeout, remaining)]
+        assert run_.result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
 
 
 def test_whole_request_failure_after_a_passing_round_never_passes(monkeypatch: Any) -> None:

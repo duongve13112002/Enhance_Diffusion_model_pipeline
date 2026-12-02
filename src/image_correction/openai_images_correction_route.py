@@ -711,17 +711,18 @@ class OpenAIImagesCorrectionRouteExecutor:
                 global_structure=global_structure_parameters_from(self._resolved.settings),
                 global_structure_decides=global_structure_decides_from(self._resolved.settings),
             )
+            support_remaining = context.support_deadline_monotonic - time.monotonic()
+            if support_remaining <= 0:
+                raise OpenAIImagesCorrectionRouteError("Images Edit support deadline expired")
             support = replace(
                 authorization.support_request,
                 sam_timeout_seconds=min(
                     authorization.support_request.sam_timeout_seconds,
-                    context.support_deadline_monotonic - time.monotonic(),
+                    support_remaining,
                 ),
                 deadline_monotonic=context.support_deadline_monotonic,
                 user_mask=verified_mask[0] if verified_mask else None,
             )
-            if support.sam_timeout_seconds <= 0:
-                raise OpenAIImagesCorrectionRouteError("Images Edit support deadline expired")
             try:
                 support = attach_user_references(
                     support,

@@ -337,6 +337,16 @@ def _run_reference_passes(
     bindings: list[ReviewedCorrectionBinding] = []
     prepared_sets: list[PreparedAutoReferences | None] = []
     supports: list[SupportAssemblyRequest] = []
+
+    def deadline_refusal() -> CorrectionPipelineResult:
+        code = "multipass_deadline_budget_unavailable"
+        if not results:
+            return refusal(code)
+        timed_out = results[-1].model_copy(
+            update={"status": PipelineStatus.TIMED_OUT, "reason_codes": (code,)}
+        )
+        return _chain(timed_out, results, ())
+
     placement_authority = registry.resolve_placement(
         authorization.job_id, actor_id=authorization.actor_id
     )
@@ -373,20 +383,7 @@ def _run_reference_passes(
             # receives a bounded window.
             remaining_windows = 2 * (len(passes) - index + 1) + len(results)
             if time.monotonic() + remaining_windows * pass_timeout > deadline_monotonic:
-                return (
-                    refusal("multipass_deadline_budget_unavailable")
-                    if not results
-                    else _chain(
-                        results[-1].model_copy(
-                            update={
-                                "status": PipelineStatus.TIMED_OUT,
-                                "reason_codes": ("multipass_deadline_budget_unavailable",),
-                            }
-                        ),
-                        results,
-                        (),
-                    )
-                )
+                return deadline_refusal()
             pass_deadline = min(deadline_monotonic, time.monotonic() + pass_timeout)
             select_transport_source(previous.data, pass_deadline)
             active_deadline = pass_deadline
@@ -426,15 +423,16 @@ def _run_reference_passes(
                 if expanded == pending:
                     break
                 pending = expanded
+            support_remaining = pass_deadline - time.monotonic()
+            if support_remaining <= 0:
+                return deadline_refusal()
             scoped_support, prepared = prepare_auto_reference_support(
                 registry=registry,
                 authorization=authorization,
                 support=replace(
                     support,
                     deadline_monotonic=pass_deadline,
-                    sam_timeout_seconds=min(
-                        support.sam_timeout_seconds, max(0.0, pass_deadline - time.monotonic())
-                    ),
+                    sam_timeout_seconds=min(support.sam_timeout_seconds, support_remaining),
                 ),
                 resolved=resolved,
                 service_id=service_id,

@@ -320,7 +320,7 @@ class WindowsJob:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ProcessOwnershipError("Windows Job remains active after termination")
-            time.sleep(min(poll_seconds, remaining))
+            time.sleep(bounded_wait(min(poll_seconds, remaining)))
         while self._reap_handles:
             handle = self._reap_handles[-1]
             remaining = max(0.0, deadline - time.monotonic())

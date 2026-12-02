@@ -35,6 +35,10 @@ EXPECTED = Counter(
         # AUTO_REFERENCE_IMAGE or a derived kind); the image bytes go through
         # ``read_artifact`` (R3-ALWAYS-IMAGE B3a, 98fce996).
         ("correction_jobs.py", "current_deliverable", "_read_artifact_record"): 1,
+        # Locked recovery checks the job's typed request JSON, source image, optional reference
+        # bundle document and optional user mask against the submission digest. It returns only
+        # a completeness result and never reads the automatic image kind.
+        ("correction_jobs.py", "_submitted_inputs_complete", "_read_artifact_record"): 4,
         ("correction_jobs.py", "_read_artifact_record", "_read_stable_artifact"): 1,
         # Integrity reads compare content/digest and export metadata/counts only.
         # No-clobber publication verifies the winner through one shared integrity read.
@@ -334,6 +338,55 @@ def test_only_the_materializer_can_call_the_store_automatic_image_door():
     assert call_sites(package_trees()) == EXPECTED
 
 
+def test_recovery_reader_binds_only_the_four_submission_artifact_kinds():
+    path = Path(image_correction.__file__).with_name("correction_jobs.py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    kinds = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "_REQUEST_INPUT_KINDS"
+    )
+    assert isinstance(kinds, ast.Tuple)
+    assert {ast.unparse(kind) for kind in kinds.elts} == {
+        "CorrectionArtifactKind.REQUEST",
+        "CorrectionArtifactKind.SOURCE_IMAGE",
+        "CorrectionArtifactKind.REFERENCE_BUNDLE",
+        "CorrectionArtifactKind.USER_MASK",
+    }
+    store = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "CorrectionJobStore"
+    )
+    recovery = next(
+        node
+        for node in store.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_submitted_inputs_complete"
+    )
+    assert Counter(
+        ast.unparse(node)
+        for node in ast.walk(recovery)
+        if isinstance(node, ast.Call) and _called_name(node) == "_read_artifact_record"
+    ) == Counter(
+        (
+            "self._read_artifact_record(inputs[CorrectionArtifactKind.REQUEST][0])",
+            "self._read_artifact_record(source)",
+            "self._read_artifact_record(bundles[0])",
+            "self._read_artifact_record(masks[0])",
+        )
+    )
+    assignments = {ast.unparse(node) for node in ast.walk(recovery) if isinstance(node, ast.Assign)}
+    required = ast.parse(
+        "artifacts = self._artifacts_for_job(connection, job.job_id)\n"
+        "inputs = {kind: tuple(item for item in artifacts if item.kind is kind) "
+        "for kind in _REQUEST_INPUT_KINDS}\n"
+        "source = inputs[CorrectionArtifactKind.SOURCE_IMAGE][0]\n"
+        "bundles = inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]\n"
+        "masks = inputs[CorrectionArtifactKind.USER_MASK]\n"
+    )
+    assert {ast.unparse(node) for node in required.body} <= assignments
+
+
 @pytest.mark.parametrize("door", sorted(DOORS))
 def test_an_added_reader_or_alias_changes_the_exact_allowlist(door):
     trees = package_trees()
@@ -424,6 +477,22 @@ def test_hand_off_computes_no_encoding_under_the_lock():
 
 def test_every_producer_reference_is_inventoried():
     assert inventory(package_trees()) == INVENTORY_EXPECTED
+
+
+def test_custody_module_cannot_call_the_automatic_reference_encoder():
+    trees = package_trees()
+    mutated = _with_added_source(
+        trees,
+        "qwen_process_custody.py",
+        "from image_correction.auto_reference_access import _encode\n"
+        "def release_recipe(recipe):\n    return _encode(recipe)\n",
+    )
+    assert producer_references(mutated) - producer_references(trees) == Counter(
+        {
+            ("qwen_process_custody.py", "<module>", "_encode"): 1,
+            ("qwen_process_custody.py", "release_recipe", "_encode"): 1,
+        }
+    )
 
 
 def _with_added_source(trees, filename, source):

@@ -522,7 +522,7 @@ async def test_a_live_selection_that_raises_after_the_wait_is_removed_ends_the_j
     async def broken(_pending: Any, _selection: Any) -> None:
         raise RuntimeError("boom")
 
-    service._conclude = broken  # type: ignore[method-assign]
+    service._conclude_job = broken  # type: ignore[method-assign]
     final = await service.select(ACTOR, job.job_id, 1)
     assert final.state is State.FAILED and final.reason_code == "internal_error"
     assert store.count_open() == 0 and job.job_id not in service._pending

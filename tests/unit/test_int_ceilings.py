@@ -399,11 +399,23 @@ def test_evidence_pruning_survives_a_retention_beyond_the_float_range(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_a_stage_deadline_beyond_the_float_range_is_capped_not_an_overflow() -> None:
+async def test_a_stage_deadline_beyond_the_float_range_is_capped_not_an_overflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
     from image_correction.generation_pipeline import GenerationPipelineService
+
+    timeout = asyncio.timeout
+    observed: list[float | None] = []
+
+    def observe(delay: float | None) -> asyncio.Timeout:
+        observed.append(delay)
+        return timeout(delay)
 
     async def work() -> str:
         return "done"
 
+    monkeypatch.setattr(asyncio, "timeout", observe)
     assert await GenerationPipelineService._within_stage("planning", 10**400, work) == "done"
-    assert WAIT_PLATFORM_MAX_SECONDS < 10**400
+    assert observed == [WAIT_PLATFORM_MAX_SECONDS]

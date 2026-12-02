@@ -5,10 +5,12 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 import image_correction.sam3_process_ownership as ownership
+from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 
 
 class NativeCall:
@@ -86,6 +88,27 @@ def test_job_termination_and_close_failures_preserve_ownership(
     job.close()
     job.close()
     assert job._handle is None
+
+
+@pytest.mark.parametrize("poll", [0.125, 2 * WAIT_PLATFORM_MAX_SECONDS])
+def test_windows_job_reap_bounds_the_native_poll_sleep(poll: float) -> None:
+    job = object.__new__(ownership.WindowsJob)
+    job._handle = 100
+    job._reap_handles = []
+    delays: list[float] = []
+    with (
+        patch.object(job, "_retain_reap_processes"),
+        patch.object(job, "_active_processes", side_effect=[1, 1, 0]),
+        patch.object(job, "terminate") as terminate,
+        patch.object(job, "close") as close,
+        patch.object(
+            ownership, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=delays.append)
+        ),
+    ):
+        job.reap_tree(None, seconds=3 * WAIT_PLATFORM_MAX_SECONDS, poll_seconds=poll)
+    terminate.assert_called_once()
+    close.assert_called_once()
+    assert delays == [min(poll, WAIT_PLATFORM_MAX_SECONDS)]
 
 
 @pytest.mark.parametrize("return_code,parent", [(0, 42), (-1, 42), (0, 99)])

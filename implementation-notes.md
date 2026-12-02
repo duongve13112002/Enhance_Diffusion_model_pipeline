@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## cifix11 CI recovery (2026-12-03, R-267, R-261)
+
+Preserve exact representable generation deadlines and the decision-798 shipped UI budget. Bind moved recovery exits and keep single-fetch diagnostics under the existing Vast contract. [CI repair note](docs/note/CI-cifix11.md)
+
 ## Decision 728: PM resolution of an infrastructure-failed zero-reference job (2026-11-25, R-261)
 
 Q39 A (user). `previous_job_gate.py` lifts one `references_zero` finding with a PM-written, hash-bound `pm-resolution.json` for a final attempt whose record names a configured infrastructure failure and whose fix commit touched a configured path. Code: `scripts/r3_e2e/resolution_check.py` (invariant, checks, residuals), `pm_resolution.py` (writer). Usage: [runbook 7a](tasks/R3_GPU_BATCH_RUNBOOK.md#7a-pm-resolution-of-an-infrastructure-failed-job-decision-728).

@@ -13,6 +13,8 @@
 
 `run_plan.sh --phase bootstrap` dispatches the selected `fetch` group using the required host-profile `fetch_jobs` integer. Both committed profiles use `0` to admit all selected members concurrently. Positive values limit active fetches, and `--list` estimates the same dispatch order and capacity. Direct `bootstrap.sh --fetch-jobs` uses the same capacity convention.
 
+Direct `bootstrap.sh` writes a lone fetch to `.tmp/vast/logs/<step>.log` and prints the last 12 lines to the terminal.
+
 Each member keeps its configured timeout, process, log and outcome. The runner checks files and approvals, reserves the log and resamples the rental deadline before admission. One lock orders blocking failure publication and process creation. Each child has a pre-armed stopper that its waiter can signal on timeout, including while the coordinator is preparing or spawning another member. A blocking failure stops further launches and cancels peers that have no observed result. An optional failure gates only its dependents. A child holds its slot through cleanup, and the runner joins all owned work before returning. The L40S profile estimates 430 minutes inside its 480-minute rental with 20 minutes reserved. The scheduling evidence is offline. Live fetch and rental durations are unmeasured. [Fetch contract tests](../../tests/unit/test_vast_fetch_plan.py)
 
 ## Research evidence

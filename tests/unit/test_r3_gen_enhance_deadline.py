@@ -17,9 +17,11 @@ import contextlib
 import copy
 import json
 import math
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -57,6 +59,7 @@ from image_correction.qwen_service import (
     QwenServerSupervisor,
     QwenServiceError,
 )
+from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_pipeline_doubles import ScriptedStages, pipeline_settings
 from tests.unit.test_generation_enhancement import (
     COLLAR_ITEMS,
@@ -65,7 +68,7 @@ from tests.unit.test_generation_enhancement import (
     collar_script,
 )
 from tests.unit.test_generation_pipeline_attempt2 import with_deadlines
-from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
+from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup, until
 from tests.unit.test_generation_pipeline_runtime import (
     FakeEnhancer,
     context,
@@ -911,8 +914,23 @@ async def test_the_enhancer_stage_never_waits_behind_a_queued_generation_stage(
     settings_ = base.model_copy(
         update={"admission": base.admission.model_copy(update={"max_concurrent_heavy_stages": 1})}
     )
-    service, _, _ = dated(tmp_path, settings_, ScriptedStages(settings_))
-    run = SimpleNamespace(deadline_monotonic=time.monotonic() + 60, timeline=[])
+    service, _, store = dated(tmp_path, settings_, ScriptedStages(settings_))
+    job, created = store.create_job(
+        actor_id="actor-1",
+        idempotency_key="priority",
+        request_sha256="a" * 64,
+        config_sha256="c" * 64,
+        deadline_at=NOW + timedelta(seconds=60),
+        now=NOW,
+    )
+    assert created
+    run = SimpleNamespace(
+        job_id=job.job_id,
+        resumes=0,
+        cancel=threading.Event(),
+        deadline_monotonic=time.monotonic() + 60,
+        timeline=[],
+    )
     started: list[str] = []
     release = asyncio.Event()
 
@@ -932,7 +950,7 @@ async def test_the_enhancer_stage_never_waits_behind_a_queued_generation_stage(
             heavy=True,  # type: ignore[arg-type]
         )
     )
-    await asyncio.sleep(0.01)
+    await until(lambda: started == ["planning"], seconds=30)
     generation = asyncio.ensure_future(
         service._stage(
             run,
@@ -942,7 +960,7 @@ async def test_the_enhancer_stage_never_waits_behind_a_queued_generation_stage(
             heavy=True,  # type: ignore[arg-type]
         )
     )
-    await asyncio.sleep(0.01)
+    await until(lambda: service._heavy.waiting() == 1, seconds=30)
     enhancement = asyncio.ensure_future(
         service._stage(
             run,
@@ -952,12 +970,17 @@ async def test_the_enhancer_stage_never_waits_behind_a_queued_generation_stage(
             heavy=True,  # type: ignore[arg-type]
         )
     )
-    await asyncio.sleep(0.01)
-    assert started == ["planning"]  # the running stage is not pre-empted
-    release.set()
-    await asyncio.gather(running, generation, enhancement)
-    assert started == ["planning", "enhancement", "generation"]
-    await service.aclose()
+    try:
+        await until(lambda: service._heavy.waiting() == 2, seconds=30)
+        assert started == ["planning"]
+        release.set()
+        await asyncio.gather(running, generation, enhancement)
+        assert started == ["planning", "enhancement", "generation"]
+    finally:
+        for task in (running, generation, enhancement):
+            task.cancel()
+        await asyncio.gather(running, generation, enhancement, return_exceptions=True)
+        await service.aclose()
 
 
 def test_the_priority_table_ranks_only_the_managed_vlm_stages_ahead() -> None:

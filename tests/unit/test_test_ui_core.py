@@ -146,7 +146,7 @@ def profile_with(index: int = 0, **updates: Any) -> dict[str, Any]:
 # --- settings ----------------------------------------------------------------------------
 
 
-def test_the_committed_example_loads_with_the_8gb_profile_and_the_755_haiku_entry() -> None:
+def test_the_committed_example_loads_with_the_8gb_profile_and_the_798_haiku_entry() -> None:
     loaded = load_ui_settings(ProjectPaths(ROOT), EXAMPLE)
     assert [item.profile_id for item in loaded.profiles] == [
         "local-8gb",
@@ -155,7 +155,7 @@ def test_the_committed_example_loads_with_the_8gb_profile_and_the_755_haiku_entr
     ]
     free, paid, edit_only = loaded.profiles
     assert free.paid is None and set(free.flows) == {"generation", "edit", "generate_edit"}
-    assert paid.paid is not None and paid.paid.window_decision == "755"
+    assert paid.paid is not None and paid.paid.window_decision == "798"
     assert paid.flows == ("generation",)
     assert edit_only.paid is None and edit_only.flows == ("edit",)
     assert loaded.profile("nope") is None
@@ -725,10 +725,10 @@ def test_an_unusable_window_refuses_with_one_fixed_code(reading: Any, code: str)
     assert caught.value.code == code
 
 
-def test_the_shipped_haiku_entry_is_the_755_generation_window() -> None:
+def test_the_shipped_haiku_entry_is_the_798_generation_window() -> None:
     shipped = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[1]
     assert shipped.profile_id == "haiku-primary-arm"
-    assert shipped.paid is not None and shipped.paid.window_decision == "755"
+    assert shipped.paid is not None and shipped.paid.window_decision == "798"
     assert (shipped.flows, shipped.allow_cloud, shipped.paid.calls_per_run) == (
         ("generation",),
         True,

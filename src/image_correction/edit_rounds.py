@@ -36,6 +36,7 @@ EDIT_ROUND_PREFIX = "edit-round-"
 # Named skips (RR2): a retry-shaped result that gets no further round always says why.
 ROUND_SCOPE_UNSUPPORTED = "edit_round_scope_unsupported"
 ROUNDS_NOT_APPLICABLE_RESIZED = "edit_rounds_not_applicable_resized"
+ROUNDS_DEADLINE_UNAVAILABLE = "edit_rounds_deadline_unavailable"
 
 
 def effective_edit_rounds(
@@ -191,18 +192,18 @@ def run_edit_rounds(
                 results,
             )
         if time.monotonic() >= deadline_monotonic:
-            return _chain(_with_reason(current, "edit_rounds_deadline_unavailable"), results)
+            return _chain(_with_reason(current, ROUNDS_DEADLINE_UNAVAILABLE), results)
         previous = current.final_candidate
         assert previous is not None
         select_transport_source(previous.data, deadline_monotonic)
+        support_remaining = deadline_monotonic - time.monotonic()
+        if support_remaining <= 0:
+            return _chain(_with_reason(current, ROUNDS_DEADLINE_UNAVAILABLE), results)
         binding = composer.compose(
             authorization.authorization_id,
             replace(
                 support,
-                sam_timeout_seconds=min(
-                    support.sam_timeout_seconds,
-                    max(0.0, deadline_monotonic - time.monotonic()),
-                ),
+                sam_timeout_seconds=min(support.sam_timeout_seconds, support_remaining),
                 deadline_monotonic=deadline_monotonic,
             ),
             external_cancel_requested=cancelled,

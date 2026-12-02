@@ -476,13 +476,28 @@ def _sink_durations(call: ast.Call) -> list[ast.AST]:
     return found
 
 
+_EXACT_JOB_DEADLINE = ast.parse(
+    "try:\n"
+    "    deadline_at = now + timedelta(seconds=budget)\n"
+    "except OverflowError:\n"
+    '    raise GenerationPipelineError("job_deadline_unrepresentable") from None\n'
+).body[0]
+
+
+def _has_exact_deadline_refusal(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool:
+    expression = parents.get(call)
+    assignment = parents.get(expression) if expression is not None else None
+    block = parents.get(assignment) if assignment is not None else None
+    return isinstance(block, ast.Try) and ast.dump(block) == ast.dump(_EXACT_JOB_DEADLINE)
+
+
 def _unbounded_durations(tree: ast.Module) -> list[tuple[int, str]]:
     timeout_objects = _timeout_objects(tree)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     unbounded = []
     for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
         for duration in _sink_durations(call):
-            if _guarded(duration, timeout_objects):
+            if _guarded(duration, timeout_objects) or _has_exact_deadline_refusal(call, parents):
                 continue
             if isinstance(duration, ast.Name):
                 value = _preceding_assignment(call, duration.id, parents)
@@ -507,6 +522,17 @@ def test_every_platform_limited_sink_receives_a_bounded_duration() -> None:
 def test_the_ledger_detects_an_unwrapped_sink() -> None:
     tree = ast.parse("import threading\nthreading.Event().wait(settings.request_timeout_seconds)\n")
     assert _unbounded_durations(tree) == [(2, "settings.request_timeout_seconds")]
+
+
+def test_the_ledger_requires_the_typed_exact_deadline_refusal() -> None:
+    source = ast.unparse(_EXACT_JOB_DEADLINE)
+    assert _unbounded_durations(ast.parse(source)) == []
+    for text in (
+        source.replace("OverflowError", "ValueError"),
+        source.replace("job_deadline_unrepresentable", "other_error"),
+        "deadline_at = now + timedelta(seconds=budget)",
+    ):
+        assert [duration for _, duration in _unbounded_durations(ast.parse(text))] == ["budget"]
 
 
 @pytest.mark.parametrize(

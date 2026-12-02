@@ -109,7 +109,9 @@ def test_committed_fetch_estimate_matches_execution(
     assert peak == capacity
     assert [result.step_id for result in results] == launched
     assert all(result.outcome == "passed" for result in results)
-    assert all((tmp_path / f"{step_id}.log").read_text() == step_id for step_id in launched)
+    assert all(
+        (tmp_path / f"{step_id}.log").read_text(encoding="utf-8") == step_id for step_id in launched
+    )
 
 
 @pytest.mark.parametrize("invalid", [None, -1, True, 1.5, "2"])

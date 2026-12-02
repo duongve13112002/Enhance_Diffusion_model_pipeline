@@ -28,6 +28,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.qwen_process_custody import WindowsProcessMonitor
 from image_correction.resources import ResourceFootprint, ResourceManager, SharedGpu, WarmBudgets
 from image_correction.sam3_process_ownership import ProcessOwnershipError, WindowsJob
+from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 
 PYTHON = Path(sys.executable)
 PROJECT = PYTHON.parents[2]
@@ -333,8 +334,8 @@ def test_custodian_reaps_registered_jobs_before_releasing_actual_lease_contract(
             events.append("reap")
 
     source = io.BytesIO(
-        qwen_process_custody._encode({"shutdown": 2.5, "poll": 0.025})
-        + qwen_process_custody._encode(
+        qwen_process_custody._encode_custodian_frame({"shutdown": 2.5, "poll": 0.025})
+        + qwen_process_custody._encode_custodian_frame(
             {
                 "kind": "spawn",
                 "id": 1,
@@ -358,7 +359,7 @@ def test_custodian_reaps_registered_jobs_before_releasing_actual_lease_contract(
 @pytest.mark.parametrize("value", [None, 0, True, float("inf")])
 def test_custodian_refuses_missing_or_invalid_shutdown_value(value: object, tmp_path: Path) -> None:
     source = io.BytesIO(
-        qwen_process_custody._encode(
+        qwen_process_custody._encode_custodian_frame(
             {
                 "shutdown": "infinite" if value == float("inf") else value,
                 "poll": 0.02,
@@ -367,6 +368,51 @@ def test_custodian_refuses_missing_or_invalid_shutdown_value(value: object, tmp_
     )
     with pytest.raises(ValueError, match="timeout"):
         qwen_process_custody._serve(source, io.BytesIO(), tmp_path)
+
+
+@pytest.mark.parametrize("poll", [0.125, 2 * WAIT_PLATFORM_MAX_SECONDS])
+def test_custodian_reap_retry_bounds_the_native_sleep(tmp_path: Path, poll: float) -> None:
+    delays: list[float] = []
+    reaps: list[float] = []
+
+    class Job:
+        def __init__(self, *, retain_reap_handle: bool) -> None:
+            assert retain_reap_handle
+
+        def spawn_project_python(self, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(pid=12)
+
+        def reap_tree(self, process: object, *, seconds: float, poll_seconds: float) -> None:
+            reaps.append(poll_seconds)
+            if len(reaps) == 1:
+                raise ProcessOwnershipError("fixture reap retry")
+
+    source = io.BytesIO(
+        qwen_process_custody._encode_custodian_frame({"shutdown": 2.5, "poll": poll})
+        + qwen_process_custody._encode_custodian_frame(
+            {
+                "kind": "spawn",
+                "id": 1,
+                "serial": 1,
+                "deadline": time.monotonic() + 3,
+                "argv": [str(PYTHON)],
+                "env": {},
+                "native": False,
+            }
+        )
+    )
+    with (
+        patch.object(qwen_process_custody, "_acquire", return_value=None),
+        patch.object(qwen_process_custody, "WindowsJob", Job),
+        patch.object(
+            qwen_process_custody,
+            "time",
+            SimpleNamespace(monotonic=time.monotonic, sleep=delays.append),
+        ),
+    ):
+        qwen_process_custody._serve(source, io.BytesIO(), tmp_path)
+    assert reaps == [poll, poll]
+    assert delays == [min(poll, WAIT_PLATFORM_MAX_SECONDS)]
 
 
 @pytest.mark.parametrize("mode", ["direct", "warm"])

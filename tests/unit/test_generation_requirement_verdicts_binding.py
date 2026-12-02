@@ -172,7 +172,7 @@ async def test_an_incident_that_delivers_another_candidate_rebinds_the_field(
     async def broken(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("selection writer down")
 
-    service._conclude = broken  # type: ignore[method-assign]
+    service._conclude_job = broken  # type: ignore[method-assign]
     final = await service.select(ACTOR, job.job_id, 1)
     # The incident delivers the first intact candidate (0), not the top-ranked one (1).
     assert final.record["result"]["selected_candidate"] == 0
@@ -209,7 +209,7 @@ async def test_an_imageless_incident_does_not_restore_the_old_top_rows(tmp_path:
                 (store.artifact_root / artifact.relative_path).unlink()
             raise RuntimeError("test-owned incident after correction selection")
 
-        service._conclude = lose_images
+        service._conclude_job = lose_images
         final = await service.select(ACTOR, submitted.job_id, 0)
         assert final.state is State.FAILED and final.record["deliverable"] is None
         assert final.record["result"]["selected_candidate"] == 0

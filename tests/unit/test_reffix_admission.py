@@ -1,10 +1,12 @@
 """Regression fixtures for independent admission of a bound entity."""
 
+import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unicodedata import normalize
+from unittest.mock import AsyncMock
 
 import pytest
 from hypothesis import HealthCheck, given
@@ -31,6 +33,8 @@ from image_correction.generation_pipeline import (
     _generation_reference_payload,
 )
 from image_correction.generation_references import frozen_bundle_withheld
+from image_correction.image_generation import GenerationError
+from image_correction.reference_dispatch import observe_generation_dispatch
 from image_correction.route_a_evidence import RouteAPick
 from tests.support.generation_prose import prose_ledger
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge
@@ -525,7 +529,10 @@ async def test_cultural_replay_reaches_verified_dispatch(case_id: str, subject: 
         context=lambda: None,
         reference_origins=("automatic",),
     )
-    stage = SimpleNamespace(_stages=SimpleNamespace(generate_call=dispatch))
+    admission_check = AsyncMock()
+    stage = SimpleNamespace(
+        _stages=SimpleNamespace(generate_call=dispatch), _check_stage_admission=admission_check
+    )
     assert (
         await GenerationPipelineService._call_with_retry(
             stage, run, None, prompt, wire, SimpleNamespace(generator_busy_retries=0)
@@ -533,6 +540,7 @@ async def test_cultural_replay_reaches_verified_dispatch(case_id: str, subject: 
         == "dispatched"
     )
     assert payload["sent"] == payload["dispatches"] == 1
+    admission_check.assert_awaited_once_with(run)
 
 
 def test_laptop_selector_bounds_the_shortlist_from_a_larger_catalogue() -> None:
@@ -621,7 +629,10 @@ async def test_user_only_send_does_not_count_as_automatic_reference(tmp_path: Pa
         async def generate(_context, _call, prompt, images):
             return await client.generate(prompt, images, size="32x32", seed=5)
 
-        service = SimpleNamespace(_stages=SimpleNamespace(generate_call=generate))
+        admission_check = AsyncMock()
+        service = SimpleNamespace(
+            _stages=SimpleNamespace(generate_call=generate), _check_stage_admission=admission_check
+        )
         await GenerationPipelineService._call_with_retry(
             service, run, None, "fixture", refs, SimpleNamespace(generator_busy_retries=0)
         )
@@ -630,6 +641,7 @@ async def test_user_only_send_does_not_count_as_automatic_reference(tmp_path: Pa
     assert record["reference_send"]["transmitted"] is True
     assert (payload["found"], payload["sent"], payload["dispatches"]) == (0, 0, 1)
     assert (payload["user_sent"], payload["wire_sent"]) == (1, 1)
+    admission_check.assert_awaited_once_with(run)
 
 
 @pytest.mark.asyncio
@@ -650,21 +662,23 @@ async def test_generation_payload_receipt_is_written_at_dispatch(refused: bool) 
     assert payload["sent"] == 0
     payload["planned_reserve"] = 1
     record = {"reference_payload": payload, "reference_send": {"transmitted": False}}
+    admission_check = AsyncMock()
 
     async def generate(context, call, prompt, references):
+        admission_check.assert_awaited_once_with(run)
         assert not record["reference_send"]["transmitted"]
         assert payload["sent"] == 0
         if refused:
             raise StageFailureError("fixture_local_preflight")
-        from image_correction.reference_dispatch import observe_generation_dispatch
-
         observe_generation_dispatch(tuple(range(len(references))))
         assert record["reference_send"]["transmitted"]
         assert payload["sent"] == len(references) == 2
         assert payload["reserve_used"] == 1
         return "dispatched"
 
-    service = SimpleNamespace(_stages=SimpleNamespace(generate_call=generate))
+    service = SimpleNamespace(
+        _stages=SimpleNamespace(generate_call=generate), _check_stage_admission=admission_check
+    )
     run = SimpleNamespace(
         record=record, context=lambda: None, reference_origins=("automatic", "reserve")
     )
@@ -687,3 +701,53 @@ async def test_generation_payload_receipt_is_written_at_dispatch(refused: bool) 
     else:
         assert await call() == "dispatched"
         assert payload["dispatches"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_on_retry", [False, True])
+async def test_busy_retry_checks_admission_again_before_dispatch(cancel_on_retry: bool) -> None:
+    payload = _generation_reference_payload(None, {})
+    record = {"reference_payload": payload, "reference_send": {"transmitted": False}}
+    run = SimpleNamespace(record=record, context=lambda: None, reference_origins=("automatic",))
+    events: list[str] = []
+
+    async def check_admission(candidate):
+        assert candidate is run
+        events.append("admission")
+        if cancel_on_retry and payload["dispatches"]:
+            raise asyncio.CancelledError
+
+    async def generate(_context, _call, _prompt, references):
+        assert references == (b"primary",)
+        assert events[-1] == "admission"
+        events.append("dispatch")
+        observe_generation_dispatch((0,))
+        if payload["dispatches"] == 1:
+            raise GenerationError("overloaded")
+        return "dispatched"
+
+    sleep = AsyncMock()
+    service = SimpleNamespace(
+        _stages=SimpleNamespace(generate_call=generate),
+        _check_stage_admission=check_admission,
+        _sleep=sleep,
+    )
+    admission = SimpleNamespace(generator_busy_retries=1, generator_busy_backoff_seconds=0.25)
+
+    async def call():
+        return await GenerationPipelineService._call_with_retry(
+            service, run, None, "fixture", (b"primary",), admission
+        )
+
+    if cancel_on_retry:
+        with pytest.raises(asyncio.CancelledError):
+            await call()
+        assert events == ["admission", "dispatch", "admission"]
+        assert payload["dispatches"] == 1
+    else:
+        assert await call() == "dispatched"
+        assert events == ["admission", "dispatch", "admission", "dispatch"]
+        assert payload["dispatches"] == 2
+    assert record["generator_errors"] == ["overloaded"]
+    assert record["reference_send"]["transmitted"]
+    sleep.assert_awaited_once_with(0.25)

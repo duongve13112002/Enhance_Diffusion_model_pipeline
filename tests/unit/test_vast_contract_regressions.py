@@ -25,6 +25,7 @@ from image_correction.test_ui.settings import load_ui_settings
 from scripts.count_verifier_qualification import _parser as count_parser
 from scripts.r3_e2e.run_followup_edits import build_parser as followup_parser
 from scripts.r3_e2e.run_generation_e2e import build_parser as generation_parser
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_named_reference_verify_755 import load, r6e_document
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -119,11 +120,8 @@ def test_vast_count_result_belongs_to_selected_run(host: str) -> None:
 
 
 def test_named_overlay_manifest_pins_resolve() -> None:
-    overlays = ROOT / "configs/overlays"
     observed: set[str] = set()
-    for path in sorted(overlays.iterdir()):
-        if path.suffix != ".yaml" or path.name.endswith(".local.yaml"):
-            continue
+    for path in tracked_configs(ROOT, subdir="configs/overlays", recursive=False):
         for name, digest in _manifest_pins(yaml.safe_load(path.read_bytes())):
             if digest == "0" * 64:
                 # An unbound example or retired grant fails closed at the real loader.

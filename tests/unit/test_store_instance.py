@@ -379,7 +379,7 @@ def test_ensure_store_instance_keeps_a_valid_hold_and_replaces_a_released_one(
 async def test_a_restarted_generation_service_is_refused_while_another_process_holds_the_store(
     tmp_path: Path,
 ) -> None:
-    # Review S4 F1 input: start, aclose, another process takes the store, start again.
+    # A fresh service must acquire the existing store before recovering its jobs.
     store = build_store(tmp_path / "generation")
     service, _, _ = make_service(tmp_path, store=store, clock=lambda: NOW)
     assert await service.start() == ()
@@ -393,11 +393,15 @@ async def test_a_restarted_generation_service_is_refused_while_another_process_h
         now=NOW,
     )
     assert created
+    restarted, _, _ = make_service(tmp_path, store=store, clock=lambda: NOW)
     with _holder(store.database_path):
-        with pytest.raises(ServiceInstanceConflictError):
+        with pytest.raises(GenerationPipelineError, match="service_closing"):
             await service.start()
+        with pytest.raises(ServiceInstanceConflictError):
+            await restarted.start()
         live = store.get_job(job.job_id)
         assert live is not None and live.state is GenerationJobState.ACCEPTED
+    await restarted.aclose()
 
 
 @pytest.mark.asyncio
@@ -594,10 +598,7 @@ async def test_a_closed_correction_dispatcher_refuses_every_store_write_and_task
 async def test_a_restarted_generation_service_releases_the_lock_only_after_its_runners(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Review S4 N1 sweep, the same sequence on generation: start, aclose with a running job,
-    # start, aclose. The restart recovers under a lock taken again but starts no work (the
-    # interrupted job stays open for the next process, admission stays closed), and the
-    # second aclose releases only with no runner of this service alive.
+    # A new owner resumes the interrupted work under a new hold and drains it before release.
     settings = pipeline_settings()
     stages = ScriptedStages(settings)
     entered = asyncio.Event()
@@ -620,26 +621,29 @@ async def test_a_restarted_generation_service_releases_the_lock_only_after_its_r
     await asyncio.wait_for(entered.wait(), timeout=30)
     await asyncio.wait_for(service.aclose(), timeout=30)
     assert _probe(store.database_path) == "held"
+    resumed_stages = ScriptedStages(settings)
+    entered.clear()
+    resumed_stages.on_generate = stall
+    restarted, _, _ = make_service(
+        tmp_path, resumed_stages, settings=settings, store=store, clock=lambda: NOW
+    )
     live_at_release: list[int] = []
     release = instance_module._release
 
     def recording_release(key: str) -> None:
-        live_at_release.append(sum(1 for task in service._runners if not task.done()))
+        live_at_release.append(sum(1 for task in restarted._runners if not task.done()))
         release(key)
 
     monkeypatch.setattr(instance_module, "_release", recording_release)
-    assert await service.start() == ()
-    assert _probe(store.database_path) == "conflict"
-    with pytest.raises(GenerationPipelineError, match="service_closing"):
-        await service.submit(
-            actor_id=ACTOR,
-            idempotency_key="after-restart",
-            submission=GenerationSubmission(prompt=stages.plan_text, n=4),
-        )
-    assert not any(not task.done() for task in service._runners)
-    left = store.get_job(job.job_id)
-    assert left is not None and left.state is GenerationJobState.GENERATING
-    await asyncio.wait_for(service.aclose(), timeout=30)
+    try:
+        assert await restarted.start() == ()
+        await asyncio.wait_for(entered.wait(), timeout=30)
+        assert _probe(store.database_path) == "conflict"
+        assert any(not task.done() for task in restarted._runners)
+        left = store.get_job(job.job_id)
+        assert left is not None and left.state is GenerationJobState.GENERATING
+    finally:
+        await asyncio.wait_for(restarted.aclose(), timeout=30)
     assert live_at_release == [0]
     assert _probe(store.database_path) == "held"
 

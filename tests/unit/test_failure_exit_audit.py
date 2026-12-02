@@ -343,16 +343,22 @@ _DIRECT_EXITS: dict[tuple[str, str, str, str | None], tuple[int, str]] = {
     ): (1, "the store default when no settler is passed; the service always passes G08's settler"),
     (
         "correction_jobs.py",
-        "CorrectionJobStore.recover_interrupted",
+        "CorrectionJobStore._transition_locked",
         "FAILED",
         "submission_integrity_invalid",
     ): (1, "a SUBMITTED job whose inputs are unreadable: no candidate exists"),
     (
         "correction_jobs.py",
+        "CorrectionJobStore._transition_locked",
+        "FAILED",
+        "incomplete_submission_recovered",
+    ): (1, "a SUBMITTED job with missing or mismatched inputs: no candidate exists"),
+    (
+        "correction_jobs.py",
         "CorrectionJobStore.recover_interrupted",
         "FAILED",
         None,
-    ): (2, "a placement fork or incomplete submission: no candidate exists"),
+    ): (1, "an interrupted placement fork before a candidate can be published"),
 }
 
 
@@ -383,9 +389,64 @@ def _terminal_failure_state(node: ast.AST) -> str | None:
     return None
 
 
+def _recovery_values(branch: list[ast.stmt], name: str) -> list[ast.expr]:
+    return [
+        statement.value
+        for statement in branch
+        if isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id == name
+    ]
+
+
+def _locked_submission_exits(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Iterator[tuple[str, str]]:
+    """Follow the recovery-only state/reason assignments into the SQL state write."""
+    (recovery,) = (
+        node
+        for node in ast.walk(function)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "recover_submission"
+    )
+    (check,) = recovery.body
+    assert isinstance(check, ast.Try)
+    assert any(
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "execute"
+        and len(call.args) == 2
+        and isinstance(call.args[0], ast.Constant)
+        and isinstance(call.args[0].value, str)
+        and "UPDATE correction_jobs" in call.args[0].value
+        and isinstance(call.args[1], ast.Tuple)
+        and [ast.unparse(elt) for elt in call.args[1].elts[:2]] == ["to_state.value", "reason_code"]
+        for call in ast.walk(function)
+    ), "locked recovery decisions must reach the state and reason columns"
+    for branch in [*(handler.body for handler in check.handlers), check.orelse]:
+        (state,) = _recovery_values(branch, "to_state")
+        (reason,) = _recovery_values(branch, "reason_code")
+        if isinstance(state, ast.IfExp):
+            assert isinstance(reason, ast.IfExp) and ast.dump(state.test) == ast.dump(reason.test)
+            pairs = ((state.body, reason.body), (state.orelse, reason.orelse))
+        else:
+            pairs = ((state, reason),)
+        for state_value, reason_value in pairs:
+            if failure := _terminal_failure_state(state_value):
+                assert isinstance(reason_value, ast.Constant)
+                assert isinstance(reason_value.value, str)
+                yield failure, reason_value.value
+
+
 def _direct_exit_sites(source: str) -> Counter[tuple[str, str, str | None]]:
     found: Counter[tuple[str, str, str | None]] = Counter()
     for name, function in _functions(ast.parse(source)):
+        if name == "CorrectionJobStore._transition_locked":
+            found.update(
+                (name, state, reason) for state, reason in _locked_submission_exits(function)
+            )
         for call in ast.walk(function):
             if not (
                 isinstance(call, ast.Call)
@@ -431,6 +492,16 @@ def test_every_direct_failure_write_is_classified_with_an_exact_count() -> None:
     }
     assert not drifted, f"classified direct-write count changed (found, expected): {drifted}"
     assert all(why for _count, why in _DIRECT_EXITS.values())
+
+
+def test_locked_submission_exit_audit_detects_a_replaced_reason() -> None:
+    source = (SOURCE_ROOT / "correction_jobs.py").read_text(encoding="utf-8")
+    reason = '"incomplete_submission_recovered"'
+    assert source.count(reason) == 1
+    mutated = _direct_exit_sites(source.replace(reason, '"unclassified"'))
+    prefix = ("CorrectionJobStore._transition_locked", "FAILED")
+    assert mutated[(*prefix, "incomplete_submission_recovered")] == 0
+    assert mutated[(*prefix, "unclassified")] == 1
 
 
 def test_the_direct_exit_scan_sees_failed_and_timed_out_writes() -> None:

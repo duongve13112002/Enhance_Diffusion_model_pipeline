@@ -32,6 +32,8 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
+- [CI run 46948563306](CI-cifix11.md) records runtime deadline and fetch diagnostics contracts and the corresponding CPU verification scope.
+
 - [R3 curator scale](R3-curator-scale.md) covers legacy profiling, A/B approval, manifest and attachment binding, and the PM's labelled VLM experiment. Use it with the curator CLI. Live VLM quality is pending.
 
 Three IDs are shared by two notes each (N065, N070, N072); cite those notes by file name.

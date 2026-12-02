@@ -355,6 +355,36 @@ def test_wp8_sized_noisy_two_region_preview_fits_explicit_profile_budget(
 def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
     project_tmp, monkeypatch, route_family, operation, remaining, corrupt_preview
 ):
+    _exercise_route_support_budget(
+        project_tmp, monkeypatch, route_family, operation, remaining, corrupt_preview
+    )
+
+
+@pytest.mark.parametrize("route_family", ["gemini", "images"])
+def test_support_deadline_expiry_during_setup_releases_the_owned_call(
+    project_tmp, monkeypatch, route_family
+):
+    _exercise_route_support_budget(
+        project_tmp,
+        monkeypatch,
+        route_family,
+        EditOperationKind.ATTRIBUTE,
+        0.8,
+        False,
+        expire_during_setup=True,
+    )
+
+
+def _exercise_route_support_budget(
+    project_tmp,
+    monkeypatch,
+    route_family,
+    operation,
+    remaining,
+    corrupt_preview,
+    *,
+    expire_during_setup=False,
+):
     from image_correction.candidate_coordinator import CandidateExecutionContext
     from image_correction.correction_composition import ReviewedCorrectionComposer
     from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
@@ -379,6 +409,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
         from image_correction import gemini_correction_route
 
         route_module = gemini_correction_route
+        expiry = gemini_correction_route.GeminiCorrectionRouteError
 
         executor, context, registry, capabilities = _executor(monkeypatch)
         monkeypatch.setattr(route_module, "SecretLoader", lambda _: object())
@@ -392,6 +423,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
         from image_correction import openai_images_correction_route
 
         route_module = openai_images_correction_route
+        expiry = openai_images_correction_route.OpenAIImagesCorrectionRouteError
 
         executor, registry, _, capabilities = build_executor(
             project_tmp,
@@ -477,11 +509,44 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
     # The identity runner returns no pipeline result, so edit rounds (decision 282c,
     # covered in test_fix282_edit_rounds.py) pass the first round through unchanged.
     monkeypatch.setattr(route_module, "run_edit_rounds", lambda *, first, **_kw: first)
+
     # This executes the real route and composer/assembly. Only the pipeline runner is
     # replaced to keep every editor/provider call outside this CPU-only regression.
-    # R3-CI-FIX6: the budget starts here, after the preview and request are built; started
-    # earlier, a loaded runner spent the whole 0.8 s budget before the route ran.
-    context = replace(context, support_deadline_monotonic=time.monotonic() + remaining)
+    class SamDouble:
+        closed = False
+
+        def segment(self, *_args, **_kwargs):
+            pytest.fail("the sealed support path must not invoke SAM")
+
+        def close(self):
+            self.closed = True
+
+    route_sam = SamDouble()
+    monkeypatch.setattr(executor, "_sam_client_factory", lambda: route_sam)
+    # Keep enough time for real composer setup on loaded runners. Drive the budget
+    # arithmetic at the route with a clock advanced only after real authorization.
+    now = time.monotonic()
+    support_deadline = now + 30
+    route_now = support_deadline - remaining
+    original_revalidate = executor._revalidate
+
+    def revalidate(*args, **kwargs):
+        nonlocal route_now
+        result = original_revalidate(*args, **kwargs)
+        route_now = support_deadline if expire_during_setup else support_deadline - remaining / 2
+        return result
+
+    monkeypatch.setattr(executor, "_revalidate", revalidate)
+    monkeypatch.setattr(route_module, "time", SimpleNamespace(monotonic=lambda: route_now))
+    context = replace(
+        context, support_deadline_monotonic=support_deadline, deadline_monotonic=now + 60
+    )
+    if expire_during_setup:
+        with pytest.raises(expiry, match="support deadline expired"):
+            executor.execute(context)
+        assert not observed and sam.calls == 2 and executor._calls == {}
+        assert route_sam.closed
+        return
     result = executor.execute(context)
     assert result.support_status is (
         SupportStatus.NEEDS_REVIEW if corrupt_preview else SupportStatus.READY
@@ -489,6 +554,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
     assert 0 < observed[0] < remaining < request.sam_timeout_seconds
     assert sam.calls == 2  # Initial fixture freeze and policy-bound freeze only.
     assert executor._calls == {}
+    assert route_sam.closed
 
 
 @pytest.mark.parametrize("recommendation", ["unchanged", "review"])

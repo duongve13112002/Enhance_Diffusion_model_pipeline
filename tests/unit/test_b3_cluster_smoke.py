@@ -911,7 +911,8 @@ def test_qwen_startup_diagnoses_typed_lease_failure_without_child_output(
         "unknown": OSError("UNTRUSTED-public-dummy-key /outside/path"),
     }
 
-    def refuse(_deadline):
+    def refuse(_deadline, environment):
+        assert environment == {}
         raise errors[cause]
 
     monkeypatch.setattr(supervisor, "_acquire_gpu_lease", refuse)

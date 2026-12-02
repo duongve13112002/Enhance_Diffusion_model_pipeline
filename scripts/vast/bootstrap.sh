@@ -442,8 +442,13 @@ run_sequential() {
   done
 }
 
-# Run the fetch group as concurrent jobs (network and CPU bound); every job logs to its own
-# file and writes its status to a result file, because a subshell cannot update arrays.
+run_fetch_member() {
+  local step="$1"
+  run_step "${step}"
+  printf '%s\n' "${STEP_CODE}" >"${RESULT_DIR}/fetch-${step}.rc"
+}
+
+# Every fetch logs and records its status, whether it runs alone or in a worker subshell.
 run_fetch_group() {
   local step code pid
   local limit="${FETCH_JOBS#"${FETCH_JOBS%%[!0]*}"}" capacity="$#"
@@ -455,13 +460,14 @@ run_fetch_group() {
   make_dirs "${LOG_DIR}" "${RESULT_DIR}"
   rm -f "${RESULT_DIR}"/fetch-*.rc
   for step in "$@"; do
+    if [ "$#" -eq 1 ]; then
+      run_fetch_member "${step}" >"${LOG_DIR}/${step}.log" 2>&1
+      break
+    fi
     if [ "${capacity}" -lt "$#" ]; then
       while [ "$(jobs -rp | wc -l)" -ge "${capacity}" ]; do wait -n || true; done
     fi
-    (
-      run_step "${step}"
-      printf '%s\n' "${STEP_CODE}" >"${RESULT_DIR}/fetch-${step}.rc"
-    ) >"${LOG_DIR}/${step}.log" 2>&1 &
+    run_fetch_member "${step}" >"${LOG_DIR}/${step}.log" 2>&1 &
     pids+=("$!")
   done
   for pid in "${pids[@]}"; do
@@ -479,15 +485,13 @@ log "project root: ${ROOT}"
 log "host profile: ${HOST_PROFILE}  derived profile: ${PROFILE_PATH}  dry-run: ${DRY_RUN}"
 BLOCKING_IDS="$(vast_host_capture steps --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --phase bootstrap --blocking yes --ids | tr '\n' ' ')"
 
-# Only selected fetch steps use the concurrent group. A single fetch has no concurrency setting.
+# Every selected fetch retains a per-step log, including a single selected member.
 if [ "${DRY_RUN}" = "1" ]; then
   run_sequential "${PRE_STEPS[@]}" "${FETCH_STEPS[@]}" "${POST_STEPS[@]}"
 else
   run_sequential "${PRE_STEPS[@]}"
-  if [ "${#selected_fetch[@]}" -gt 1 ]; then
+  if [ "${#selected_fetch[@]}" -gt 0 ]; then
     run_fetch_group "${selected_fetch[@]}"
-  else
-    run_sequential "${selected_fetch[@]}"
   fi
   run_sequential "${POST_STEPS[@]}"
 fi

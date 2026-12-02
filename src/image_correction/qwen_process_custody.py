@@ -37,7 +37,7 @@ _FRAME_BYTES = 512 * 1024
 _FRAME_DEPTH = 3
 
 
-def _encode(document: Mapping[str, object]) -> bytes:
+def _encode_custodian_frame(document: Mapping[str, object]) -> bytes:
     frame = json.dumps(document, ensure_ascii=True, allow_nan=False).encode("ascii") + b"\n"
     if len(frame) > _FRAME_BYTES:
         raise ProcessOwnershipError("Qwen custodian frame exceeds its wire bound")
@@ -243,7 +243,7 @@ class WindowsQwenCustody:
                 command.reply.put({"status": "error"})
                 continue
             try:
-                frame = _encode(document)
+                frame = _encode_custodian_frame(document)
             except (ValueError, ProcessOwnershipError):
                 command.reply.put({"status": "error"})
                 continue
@@ -439,12 +439,12 @@ def _serve(source: BinaryIO, sink: BinaryIO, root: Path) -> None:
         try:
             lease = _acquire(root, initial)
         except GpuLeaseTimeoutError:
-            _write(sink, _encode({"status": "timeout"}))
+            _write(sink, _encode_custodian_frame({"status": "timeout"}))
             return
         except GpuLeaseConflictError:
-            _write(sink, _encode({"status": "conflict"}))
+            _write(sink, _encode_custodian_frame({"status": "conflict"}))
             return
-        _write(sink, _encode({"status": "ok"}))
+        _write(sink, _encode_custodian_frame({"status": "ok"}))
         while (request := _receive(source)) is not None:
             response: dict[str, object] = {
                 "status": "ok",
@@ -488,7 +488,7 @@ def _serve(source: BinaryIO, sink: BinaryIO, root: Path) -> None:
                     raise ValueError("Qwen custodian request is invalid")
             except (OSError, ValueError, ProcessOwnershipError, subprocess.SubprocessError):
                 response["status"] = "error"
-            _write(sink, _encode(response))
+            _write(sink, _encode_custodian_frame(response))
     finally:
         # On EOF the supervisor is gone or done. A failed proof retries without releasing
         # the actual byte-range lock. Killing this custodian is not ordinary service shutdown.
@@ -497,7 +497,7 @@ def _serve(source: BinaryIO, sink: BinaryIO, root: Path) -> None:
                 try:
                     reap(identity, shutdown)
                 except (OSError, ValueError, ProcessOwnershipError, subprocess.SubprocessError):
-                    time.sleep(poll)
+                    time.sleep(bounded_wait(poll))
         if lease is not None:
             lease.release()
 

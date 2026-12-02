@@ -21,6 +21,7 @@ from image_correction.correction_jobs import (
     CorrectionJobState,
     CorrectionJobStore,
     CorrectionJobStoreError,
+    correction_request_digest,
 )
 from image_correction.correction_runtime import CorrectionRuntimeError
 from image_correction.knowledge_production import ConcreteKnowledgeProductionService
@@ -188,15 +189,16 @@ def test_corrupt_submitted_job_does_not_abort_healthy_recovery(
     runtime = composed_runtime(project_tmp)
     store = runtime.store
     bad_payload = {"depth": DEEP, "encoding": b"\xff", "hash": b"{}"}[corruption]
+    source = png_bytes()
     for job_id, payload in (
         ("bad-job", bad_payload),
-        ("healthy-job", request(png_bytes()).model_dump_json().encode()),
+        ("healthy-job", request(source).model_dump_json().encode()),
     ):
         store.create_job(
             job_id,
             actor_id="actor-1",
             idempotency_key=job_id,
-            request_sha256=hashlib.sha256(payload).hexdigest(),
+            request_sha256=correction_request_digest(payload, source, b""),
             deadline_at=datetime.now(UTC) + timedelta(seconds=60),
         )
         artifact, _created = store.add_artifact(
@@ -204,7 +206,7 @@ def test_corrupt_submitted_job_does_not_abort_healthy_recovery(
         )
         if job_id == "bad-job" and corruption == "hash":
             store.artifact_path(artifact.artifact_id).write_bytes(b"[]")
-        store.add_artifact(job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", png_bytes())
+        store.add_artifact(job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source)
     recovered = {job.job_id: job for job in store.recover_interrupted()}
     assert recovered["bad-job"].state is CorrectionJobState.FAILED
     assert recovered["bad-job"].reason_code == "submission_integrity_invalid"
