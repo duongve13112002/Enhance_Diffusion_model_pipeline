@@ -63,7 +63,7 @@ from .local_editor import (
     SdxlBackendConfig,
     SdxlDiffusersBackend,
 )
-from .paths import resolve_project_path, resolve_project_root
+from .paths import managed_worker_environment_paths, resolve_project_path, resolve_project_root
 from .process_origin import child_origin_environment
 from .qwen21_editor import (
     QWEN21_BACKEND_ID,
@@ -377,29 +377,27 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
     for name in system_environment_names:
         if name in os.environ and name.casefold() not in {key.casefold() for key in environment}:
             environment[name] = os.environ[name]
-    cache_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_CACHE_ROOT", ".cache/editor")
-    temp_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_TEMP_ROOT", ".tmp/editor")
-    directories = {
-        "TEMP": temp_root,
-        "TMP": temp_root,
-        "TMPDIR": temp_root,
-        "HF_HOME": cache_root / "huggingface",
-        "HF_HUB_CACHE": cache_root / "huggingface" / "hub",
-        "HF_XET_CACHE": cache_root / "huggingface" / "xet",
-        "TORCH_HOME": cache_root / "torch",
-        "XDG_CACHE_HOME": cache_root / "xdg",
-        "CUDA_CACHE_PATH": cache_root / "cuda",
-        "PYTHONPYCACHEPREFIX": cache_root / "pycache",
-        "USERPROFILE": cache_root / "home",
-        "APPDATA": cache_root / "appdata",
-        "LOCALAPPDATA": cache_root / "localappdata",
-        "TRITON_CACHE_DIR": cache_root / "triton",
-        "TORCHINDUCTOR_CACHE_DIR": cache_root / "inductor",
-    }
-    for name, configured in directories.items():
-        path = resolve_project_path(root, configured)
-        path.mkdir(parents=True, exist_ok=True)
-        environment[name] = str(resolve_project_path(root, path, require_exists=True))
+    environment.update(
+        managed_worker_environment_paths(
+            root,
+            os.environ.get("IMAGE_CORRECTION_MANAGED_CACHE_ROOT", ".cache/editor"),
+            os.environ.get("IMAGE_CORRECTION_MANAGED_TEMP_ROOT", ".tmp/editor"),
+            cache_leaves={
+                "HF_HOME": "huggingface",
+                "HF_HUB_CACHE": "huggingface/hub",
+                "HF_XET_CACHE": "huggingface/xet",
+                "TORCH_HOME": "torch",
+                "XDG_CACHE_HOME": "xdg",
+                "CUDA_CACHE_PATH": "cuda",
+                "PYTHONPYCACHEPREFIX": "pycache",
+                "USERPROFILE": "home",
+                "APPDATA": "appdata",
+                "LOCALAPPDATA": "localappdata",
+                "TRITON_CACHE_DIR": "triton",
+                "TORCHINDUCTOR_CACHE_DIR": "inductor",
+            },
+        )
+    )
     executable = project_editor_python(root)
     search_path = [str(executable.parent)]
     if sys.platform == "win32" and environment.get("SystemRoot"):
@@ -428,12 +426,6 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
         CUDA_DEVICE_ORDER="PCI_BUS_ID",
     )
     return environment
-
-
-def _managed_runtime_root(root: Path, variable: str, fallback: str) -> Path:
-    """Read a service-scoped root injected by the configured parent runner."""
-
-    return resolve_project_path(root, os.environ.get(variable, fallback))
 
 
 def _creation_flags() -> int:

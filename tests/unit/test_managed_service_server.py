@@ -221,7 +221,9 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
 
 
 def test_managed_service_environment_is_scoped_and_project_local(tmp_path: Path) -> None:
-    resolved = SimpleNamespace(managed_paths=_managed_paths(tmp_path))
+    resolved = SimpleNamespace(
+        managed_paths=_managed_paths(tmp_path), project_paths=ProjectPaths(tmp_path)
+    )
     original = os.environ.get("HF_HOME")
     original_marker = os.environ.get("IMAGE_CORRECTION_MANAGED_CACHE_ROOT")
 

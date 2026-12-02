@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 from image_correction.json_depth import loads_bounded
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import INT32_MAX, bounded_wait
 
 from .process_origin import (
     PARENT_PACKAGE_ROOT,
@@ -312,6 +312,8 @@ class LinuxOwnedProcess:
         control: socket.socket,
         shutdown_seconds: float,
         kill_seconds: float,
+        *,
+        native_worker: bool = False,
     ) -> None:
         self._process = process
         self._control = control
@@ -320,6 +322,8 @@ class LinuxOwnedProcess:
         self._shutdown_seconds = shutdown_seconds
         self._kill_seconds = kill_seconds
         self.pid = process.pid
+        self.worker_pid: int | None = None
+        self._native_worker = native_worker
         self.stdin = process.stdin
         self.stdout = process.stdout
         self.returncode: int | None = None
@@ -349,6 +353,7 @@ class LinuxOwnedProcess:
         kill_seconds: float,
         inherit_fds: Sequence[int] = (),
         lease_custody: bool = False,
+        guardian_python: Path | None = None,
     ) -> LinuxOwnedProcess:
         """Launch the guardian and its worker.
 
@@ -411,7 +416,7 @@ class LinuxOwnedProcess:
             environment.update(child_origin_environment())
             environment["PYTHONDONTWRITEBYTECODE"] = "1"
             command = [
-                argv[0],
+                argv[0] if guardian_python is None else str(guardian_python),
                 "-m",
                 "image_correction.linux_process_ownership",
                 "--control-fd",
@@ -431,6 +436,8 @@ class LinuxOwnedProcess:
                 passed = (*passed, upward)
             if lease_custody:
                 command.append("--lease-custody")
+            if guardian_python is not None:
+                command.append("--report-worker-pid")
             process = subprocess.Popen(
                 command,
                 cwd=cwd,
@@ -444,7 +451,13 @@ class LinuxOwnedProcess:
                 start_new_session=True,
             )
             # From here a guardian exists; wrap it before any further step can fail.
-            owned = cls(process, parent, shutdown_seconds, kill_seconds)
+            owned = cls(
+                process,
+                parent,
+                shutdown_seconds,
+                kill_seconds,
+                native_worker=guardian_python is not None,
+            )
             child.close()
             payload = owned._receive(deadline=startup_deadline)
             if payload.get("kind") == "error":
@@ -454,7 +467,13 @@ class LinuxOwnedProcess:
             return owned
         except BaseException as error:
             if owned is None and process is not None:
-                owned = cls(process, parent, shutdown_seconds, kill_seconds)
+                owned = cls(
+                    process,
+                    parent,
+                    shutdown_seconds,
+                    kill_seconds,
+                    native_worker=guardian_python is not None,
+                )
             message = (
                 str(error)
                 if isinstance(error, ProcessOwnershipError)
@@ -560,8 +579,14 @@ class LinuxOwnedProcess:
         if kind == "done":
             return  # Validated against the proof requirements by _accept_done.
         if kind == "ready":
-            if self._ready_seen or self._setup_refused or set(payload) != {"kind"}:
+            fields = {"kind", "worker_pid"} if self._native_worker else {"kind"}
+            if self._ready_seen or self._setup_refused or set(payload) != fields:
                 raise self._latch("Linux ownership received an unexpected ready frame")
+            if self._native_worker:
+                worker_pid = payload["worker_pid"]
+                if type(worker_pid) is not int or not 0 < worker_pid <= INT32_MAX:
+                    raise self._latch("Linux native worker PID is invalid")
+                self.worker_pid = worker_pid
             self._ready_seen = True
         elif kind == "error":
             reason = payload.get("reason")
@@ -687,6 +712,11 @@ class LinuxOwnedProcess:
             return self.returncode
         finally:
             self._lock.release()
+
+    def running_without_wait(self) -> bool:
+        """Snapshot the guardian without waiting for a terminal proof."""
+
+        return self._process.poll() is None
 
     def wait(self, timeout: float | None = None) -> int:
         bound = self._shutdown_seconds + self._kill_seconds
@@ -1302,6 +1332,8 @@ def _supervise(
     grace: float,
     kill: float,
     custody: _LeaseCustody | None = None,
+    *,
+    report_worker_pid: bool = False,
 ) -> int:
     """Run one worker to kernel ECHILD; exit status 0 only for a clean, verified tree.
 
@@ -1364,7 +1396,10 @@ def _supervise(
     failed = False
     try:
         _detach_worker_pipes()
-        _send(control, {"kind": "ready"})
+        ready: dict[str, object] = {"kind": "ready"}
+        if report_worker_pid:
+            ready["worker_pid"] = worker.pid
+        _send(control, ready)
         while not stopping.is_set():
             tick = time.monotonic() + REAPER_POLL_SECONDS
             empty, code = _reap(worker.pid, code, known, statuses)
@@ -1433,6 +1468,7 @@ def main() -> int:
     parser.add_argument("--lease-fds", default="[]")
     parser.add_argument("--deposit-fd", type=int, default=None)
     parser.add_argument("--lease-custody", action="store_true")
+    parser.add_argument("--report-worker-pid", action="store_true")
     args = parser.parse_args()
     # The deposit endpoint reaches a worker only through an explicit offer below.
     os.environ.pop(LEASE_DEPOSIT_ENV, None)
@@ -1455,6 +1491,15 @@ def main() -> int:
         argv = _decode_frame(args.argv)
         if not isinstance(argv, list):
             raise ValueError("Linux guardian worker argv must be a JSON list")
+        if getattr(args, "report_worker_pid", False):
+            return _supervise(
+                control,
+                argv,
+                args.shutdown_seconds,
+                args.kill_seconds,
+                custody,
+                report_worker_pid=True,
+            )
         return _supervise(control, argv, args.shutdown_seconds, args.kill_seconds, custody)
     except Exception as error:
         delivered = _report_error(control, error)

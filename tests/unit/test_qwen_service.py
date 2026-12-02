@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
 import socket
 import subprocess
-import sys
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -639,19 +637,6 @@ def test_managed_factory_rejects_external_and_cross_os_profiles(
     monkeypatch.setattr(service_module.platform, "system", lambda: "Linux")
     with pytest.raises(ValueError, match="operating system"):
         managed_qwen_server_config(resolved)
-
-
-def test_default_process_factory_runs_owned_child(project_tmp: Path) -> None:
-    output = project_tmp / "owned-child.log"
-    with output.open("wb") as log:
-        process = service_module._default_process_factory(
-            (sys.executable, "-c", "print('owned')"),
-            env=dict(os.environ),
-            stdout=log,
-            stderr=log,
-        )
-        assert process.wait(timeout=10) == 0
-    assert "owned" in output.read_text(encoding="utf-8")
 
 
 def test_config_rejects_invalid_image_range_device_and_timeout(project_tmp: Path) -> None:

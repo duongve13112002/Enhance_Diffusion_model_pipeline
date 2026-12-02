@@ -322,6 +322,39 @@ class GpuLeaseManager:
             with self._state:
                 self._waiting -= 1
 
+    def observe_custodied_acquire[Lease](
+        self, gpu_ids: Sequence[int], acquire: Callable[[], Lease]
+    ) -> Lease:
+        """Account for an acquisition that uses this policy in a surviving process."""
+
+        ordered = self._validated(gpu_ids)
+        with self._state:
+            self._waiting += 1
+        try:
+            lease = acquire()
+        except GpuLeaseTimeoutError:
+            with self._state:
+                self._timeouts += 1
+            raise
+        except GpuLeaseConflictError:
+            with self._state:
+                self._conflicts += 1
+            raise
+        else:
+            with self._state:
+                self._acquired += 1
+                for gpu in ordered:
+                    self._held[gpu] = self._held.get(gpu, 0) + 1
+            return lease
+        finally:
+            with self._state:
+                self._waiting -= 1
+
+    def observe_custodied_release(self, gpu_ids: Sequence[int]) -> None:
+        """Account for custody finishing after the actual lock has been released."""
+
+        self._record_release(self._validated(gpu_ids))
+
     def _marker_path(self, gpu: int) -> Path:
         label, pid = self.policy.label, os.getpid()
         return self.policy.directory / f"gpu-{gpu}.want-{label}-{pid}"

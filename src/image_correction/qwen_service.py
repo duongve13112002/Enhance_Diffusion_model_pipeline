@@ -8,6 +8,7 @@ import os
 import platform
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -16,21 +17,24 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from image_correction.gpu_lease import (
     VLM_LEASE_LABEL,
+    ExecutionGpuLeases,
     GpuLease,
     GpuLeaseConflictError,
     GpuLeaseManager,
     GpuLeaseTimeoutError,
+    earliest_deadline,
     gpu_lease_manager_from_settings,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
-from image_correction.paths import ProjectPaths
+from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
+from image_correction.paths import ProjectPathError, ProjectPaths, managed_environment_paths
 from image_correction.resource_admission import admit_free
 from image_correction.resource_envelope import (
     ResourceInventory,
@@ -39,6 +43,7 @@ from image_correction.resource_envelope import (
     discover_resource_inventory,
 )
 from image_correction.resources import (
+    HostGpuLease,
     ResourceFootprint,
     ResourceManager,
     ResourceWaitError,
@@ -47,6 +52,9 @@ from image_correction.resources import (
 from image_correction.wait_limits import INT32_MAX, bounded_wait
 
 from .owned_service_events import StartupReason, emit_failure
+from .qwen_process_custody import WindowsQwenCustody, WindowsQwenProcess
+from .sam3_process import project_python
+from .sam3_process_ownership import ProcessOwnershipError
 from .service_cold_start import LoadReading, combine_loads
 
 # A caller that wants the startup telemetry of the lease it is about to take sets a mutable
@@ -310,25 +318,6 @@ class QwenReplicaSizing:
                 raise QwenSizingError("vlm_budget_exceeded")
 
 
-def _default_process_factory(
-    command: tuple[str, ...],
-    *,
-    env: Mapping[str, str],
-    stdout: int | BinaryIO,
-    stderr: int | BinaryIO,
-) -> subprocess.Popen[bytes]:
-    creation_flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-    return subprocess.Popen(
-        command,
-        env=dict(env),
-        stdin=subprocess.DEVNULL,
-        stdout=stdout,
-        stderr=stderr,
-        shell=False,
-        creationflags=creation_flags,
-    )
-
-
 def _default_readiness_probe(base_url: str, model_alias: str, timeout: float) -> bool:
     opener = build_opener(ProxyHandler({}))
     try:
@@ -364,28 +353,35 @@ class QwenServerSupervisor:
         paths: ProjectPaths,
         config: QwenServerConfig,
         *,
-        process_factory: ProcessFactory = _default_process_factory,
+        process_factory: ProcessFactory | None = None,
         readiness_probe: ReadinessProbe = _default_readiness_probe,
         clock: Callable[[], float] = time.monotonic,
         wait: Callable[[float], None] = time.sleep,
         gpu_lease: tuple[GpuLeaseManager, tuple[int, ...]] | None = None,
         residency: tuple[ResourceManager, str] | None = None,
         sizing: QwenReplicaSizing | None = None,
+        runtime_roots: tuple[Path, Path] | None = None,
+        service_id: str | None = None,
     ) -> None:
         self._paths = paths
         self._config = config.validate(paths)
         self._sizing = sizing
+        self._runtime_roots = runtime_roots
+        self._service_id = service_id
         self._process_factory = process_factory
         self._readiness_probe = readiness_probe
         self._clock = clock
         self._wait = wait
-        self._process: subprocess.Popen[bytes] | None = None
+        self._process: subprocess.Popen[bytes] | WindowsQwenProcess | LinuxOwnedProcess | None = (
+            None
+        )
         self._lock = threading.RLock()
         self._leases = 0
         # R2 WP12-A1: the host GPU lease is held from before spawn until the owned
         # server is reaped; a failed stop keeps it held until process exit.
         self._gpu_lease_request = gpu_lease
-        self._held_gpu_lease: GpuLease | None = None
+        self._held_gpu_lease: GpuLease | WindowsQwenCustody | None = None
+        self._unleased_custody: WindowsQwenCustody | None = None
         # QA P2-2: lease state has its own short lock, so a snapshot never waits for a
         # start or stop that holds ``_lock`` across a spawn, readiness poll or lease wait.
         self._lease_state = threading.Lock()
@@ -429,6 +425,8 @@ class QwenServerSupervisor:
         """The owned server process is alive; a lock-free read for the readiness route."""
 
         process = self._process
+        if isinstance(process, LinuxOwnedProcess):
+            return process.running_without_wait()
         return process is not None and process.poll() is None
 
     @property
@@ -449,7 +447,10 @@ class QwenServerSupervisor:
         """Return the currently owned child PID for internal lifecycle evidence."""
 
         with self._lock:
-            return self._process.pid if self.running and self._process is not None else None
+            process = self._process
+            if process is None or not self.running:
+                return None
+            return process.worker_pid if isinstance(process, LinuxOwnedProcess) else process.pid
 
     @property
     def active_leases(self) -> int:
@@ -570,7 +571,7 @@ class QwenServerSupervisor:
                 if self._held_gpu_lease is not None:
                     raise QwenLeaseStrandedError("gpu_lease_stranded")
                 raise QwenServiceError("service_cleanup_incomplete")
-            if self.running:
+            if self.loaded:
                 return
             if cancel_event is not None and cancel_event.is_set():
                 emit_failure("model_load", descendant=True, reason="startup_cancelled")
@@ -613,18 +614,18 @@ class QwenServerSupervisor:
                     if lease_limit is None
                     else lease_limit
                     if deadline is None
-                    else min(lease_limit, deadline)
+                    else min(lease_limit, deadline),
+                    environment,
                 )
                 lease_done = self._clock() if timed else None
                 startup_reason = "resource_limited"
                 used_before = None if self._sizing is None else self._sizing.admit()
                 startup_reason = "child_spawn_failed"
-                self._process = self._process_factory(
-                    self._config.command(),
-                    env=environment,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                launch_deadline = (
+                    deadline if not shared else earliest_deadline((startup_limit, deadline))
                 )
+                self._launch_process(environment, deadline=launch_deadline)
+                assert self._process is not None
                 spawned = self._clock() if timed else None
                 load_began = time.monotonic()
                 startup_reason = "model_load_failed"
@@ -674,6 +675,8 @@ class QwenServerSupervisor:
                 outcome = startup_reason
                 emit_failure("model_load", descendant=True, reason=startup_reason)
                 self._stop_locked(deadline=shutdown_deadline)
+                if isinstance(error, ProcessOwnershipError):
+                    raise QwenServiceError("Qwen native process ownership failed") from error
                 raise
             finally:
                 self._record_startup_timing(
@@ -724,42 +727,140 @@ class QwenServerSupervisor:
                 raise QwenServiceError("Qwen service still has active request leases")
             self._stop_locked()
 
-    def _acquire_gpu_lease(self, deadline: float | None) -> None:
+    def _acquire_gpu_lease(self, deadline: float | None, environment: Mapping[str, str]) -> None:
         if self._gpu_lease_request is None or self._held_gpu_lease is not None:
             return
         manager, gpu_ids = self._gpu_lease_request
         # The lease wait is part of the startup budget, bounded by its own timeout.
         startup_deadline = self._clock() + self._config.startup_timeout_seconds
         limit = startup_deadline if deadline is None else min(startup_deadline, deadline)
-        self._held_gpu_lease = manager.acquire(gpu_ids, deadline=limit)
+        if sys.platform == "win32" and self._process_factory is None:
+            self._held_gpu_lease = _windows_custody(
+                self._paths,
+                self._config,
+                environment,
+                lease=(manager, gpu_ids),
+                deadline=time.monotonic() + limit - self._clock(),
+            )
+        else:
+            self._held_gpu_lease = manager.acquire(gpu_ids, deadline=limit)
         with self._lease_state:
             self._holds_gpu_lease = True
 
-    def _release_gpu_lease(self) -> None:
-        lease, self._held_gpu_lease = self._held_gpu_lease, None
+    def _release_gpu_lease(self, *, seconds: float) -> None:
+        lease = self._held_gpu_lease
         if lease is not None:
-            try:
+            if isinstance(lease, WindowsQwenCustody):
+                lease.finish(seconds=seconds)
+            else:
                 lease.release()
-            finally:
-                # ``release`` closes every descriptor even when an unlock fails.
-                with self._lease_state:
-                    self._holds_gpu_lease = False
+            self._held_gpu_lease = None
+            with self._lease_state:
+                self._holds_gpu_lease = False
+
+    def _launch_process(self, environment: Mapping[str, str], *, deadline: float | None) -> None:
+        command = self._config.command()
+        if self._process_factory is not None:
+            self._process = self._process_factory(
+                command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            return
+        lease: HostGpuLease | None = self._held_gpu_lease
+        if self._residency is not None:
+            manager, name = self._residency
+            lease = manager.host_gpu_lease_during_start(name)
+        seconds = self._config.startup_timeout_seconds
+        if deadline is not None:
+            seconds = min(seconds, deadline - self._clock())
+        if seconds <= 0:
+            raise QwenServiceError("Qwen service startup budget expired before process launch")
+        if sys.platform == "win32":
+            launch_limit = time.monotonic() + seconds
+            if lease is None:
+                self._unleased_custody = custody = _windows_custody(
+                    self._paths, self._config, environment, deadline=launch_limit
+                )
+            elif isinstance(lease, WindowsQwenCustody):
+                custody = lease
+            else:
+                raise QwenServiceError("Qwen Windows GPU lease has no surviving custodian")
+            owned = self._process = custody.register()
+            owned.start(command, environment, seconds=launch_limit - time.monotonic())
+        elif sys.platform == "linux":
+            if lease is not None and not isinstance(lease, GpuLease):
+                raise QwenServiceError("Qwen Linux GPU lease cannot be handed to its guardian")
+            try:
+                self._process = LinuxOwnedProcess.spawn(
+                    argv=command,
+                    cwd=self._paths.root,
+                    env=environment,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    startup_timeout_seconds=seconds,
+                    shutdown_seconds=self._config.shutdown_timeout_seconds,
+                    kill_seconds=self._config.shutdown_timeout_seconds,
+                    inherit_fds=() if lease is None else lease.inheritable_descriptors(),
+                    guardian_python=project_python(self._paths.root),
+                )
+            except LinuxLaunchError as error:
+                if error.owner is not None and not error.owner.cleanup_verified:
+                    self._process = error.owner
+                raise QwenServiceError("Qwen Linux native process launch failed") from error
+        else:
+            raise QwenServiceError("Qwen managed process ownership is unsupported on this platform")
 
     def _stop_locked(self, *, deadline: float | None = None) -> None:
         try:
+            if (
+                isinstance(self._process, (WindowsQwenProcess, LinuxOwnedProcess))
+                or isinstance(self._held_gpu_lease, WindowsQwenCustody)
+                or self._unleased_custody is not None
+            ):
+                limit = self._clock() + self.maximum_stop_seconds
+                deadline = limit if deadline is None else min(limit, deadline)
             self._stop_process_locked(deadline=deadline)
+            remaining = (
+                self.maximum_stop_seconds
+                if deadline is None
+                else max(0.0, deadline - self._clock())
+            )
+            if self._unleased_custody is not None:
+                self._unleased_custody.finish(seconds=remaining)
+                self._unleased_custody = None
+                remaining = (
+                    self.maximum_stop_seconds
+                    if deadline is None
+                    else max(0.0, deadline - self._clock())
+                )
+            self._release_gpu_lease(seconds=remaining)
         except BaseException as error:
             self._stop_failed = True
-            if isinstance(error, QwenServiceError) and self._held_gpu_lease is not None:
+            if (
+                isinstance(error, (QwenServiceError, ProcessOwnershipError))
+                and self._held_gpu_lease is not None
+            ):
                 raise QwenLeaseStrandedError("gpu_lease_stranded") from error
+            if isinstance(error, ProcessOwnershipError):
+                raise QwenServiceError("Qwen service process tree could not be reaped") from error
             raise
         self._stop_failed = False
-        # Reached only after the owned server was reaped (or never spawned).
-        self._release_gpu_lease()
 
     def _stop_process_locked(self, *, deadline: float | None = None) -> None:
         process = self._process
         if process is None:
+            return
+        if isinstance(process, (WindowsQwenProcess, LinuxOwnedProcess)):
+            seconds = self.maximum_stop_seconds if deadline is None else deadline - self._clock()
+            if seconds <= 0:
+                raise QwenServiceError(
+                    "Qwen service could not be reaped before its shutdown deadline"
+                )
+            if isinstance(process, WindowsQwenProcess):
+                process.stop(seconds=seconds)
+            else:
+                process.stop(timeout=seconds)
+            self._process = None
             return
         if process.poll() is not None:
             self._process = None
@@ -808,18 +909,21 @@ class QwenServerSupervisor:
                 raise QwenServiceError("Qwen service port is unavailable") from error
 
     def _runtime_environment(self) -> dict[str, str]:
-        cache_root = self._paths.directory(".cache", create=True)
-        temp_root = self._paths.directory(".tmp", create=True)
         environment = {
             "PATH": str(Path(self._config.executable_path).parent),
-            "TEMP": str(temp_root),
-            "TMP": str(temp_root),
-            "TMPDIR": str(temp_root),
-            "HF_HOME": str(cache_root / "huggingface"),
-            "HUGGINGFACE_HUB_CACHE": str(cache_root / "huggingface" / "hub"),
-            "HF_XET_CACHE": str(cache_root / "huggingface" / "xet"),
             "NO_PROXY": "127.0.0.1,localhost",
         }
+        if self._runtime_roots is not None:
+            try:
+                environment.update(
+                    managed_environment_paths(
+                        self._paths.root, *self._runtime_roots, self._service_id
+                    )
+                )
+            except (OSError, ProjectPathError) as error:
+                raise QwenServiceError("managed cache or temporary path is unavailable") from error
+        elif self._process_factory is None:
+            raise QwenServiceError("managed cache or temporary roots are missing")
         system_root = os.environ.get("SYSTEMROOT")
         if system_root:
             environment["SYSTEMROOT"] = system_root
@@ -1016,7 +1120,7 @@ def qwen_replica_sizing(
 def managed_qwen_supervisor_pool(
     resolved: object,
     *,
-    process_factory: ProcessFactory = _default_process_factory,
+    process_factory: ProcessFactory | None = None,
     readiness_probe: ReadinessProbe = _default_readiness_probe,
     inventory_probe: ResourceInventoryProbe = discover_resource_inventory,
 ) -> QwenSupervisorPool:
@@ -1027,6 +1131,13 @@ def managed_qwen_supervisor_pool(
     vision = getattr(settings, "vision", None)
     if not isinstance(paths, ProjectPaths) or vision is None:
         raise ValueError("resolved runtime settings are invalid")
+    managed_paths = getattr(resolved, "managed_paths", None)
+    if not isinstance(managed_paths, Mapping):
+        raise ValueError("managed Qwen runtime paths are missing")
+    cache_root, temp_root = managed_paths.get("cache_root"), managed_paths.get("temp_root")
+    if not isinstance(cache_root, Path) or not isinstance(temp_root, Path):
+        raise ValueError("managed Qwen runtime paths are invalid")
+    service = vision.service
     cooldown = getattr(vision, "server_failure_cooldown_seconds", None)
     if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool):
         raise ValueError("managed Qwen failure cooldown is invalid")
@@ -1050,7 +1161,26 @@ def managed_qwen_supervisor_pool(
     if pooled:
         # The validated profile requires a managed vision profile, its footprint and a
         # single host lease owner (``validate_execution_warm_pool_consumer``).
-        residency = ResourceManager(**residency_from_execution(execution, paths))
+        options = residency_from_execution(execution, paths)
+        shared = options["shared_gpu"]
+        if shared is not None and sys.platform == "win32" and process_factory is None:
+            leases = shared.leases
+            if not isinstance(leases, ExecutionGpuLeases):
+                raise QwenServiceError("Qwen execution pool has no validated GPU lease policy")
+            service_id = None if service is None else service.service_id
+            environment = managed_environment_paths(paths.root, cache_root, temp_root, service_id)
+            for name in ("SystemRoot", "WINDIR"):
+                if name in os.environ:
+                    environment[name] = os.environ[name]
+            options["acquire_shared_gpu"] = lambda deadline: _windows_custody(
+                paths,
+                configs[0],
+                environment,
+                lease=(leases.manager, leases.gpu_ids),
+                deadline=deadline,
+                seconds=leases.manager.policy.timeout_seconds,
+            )
+        residency = ResourceManager(**options)
         spec = vision.warm_footprint
         footprint = ResourceFootprint(
             ram_bytes=spec.ram_bytes, vram_bytes=spec.vram_bytes, cpu_threads=spec.cpu_threads
@@ -1069,6 +1199,8 @@ def managed_qwen_supervisor_pool(
             gpu_lease=None if manager is None else (manager, groups[index]),
             residency=None if residency is None else (residency, f"qwen-replica-{index}"),
             sizing=qwen_replica_sizing(vision, groups[index], inventory_probe),
+            runtime_roots=(cache_root, temp_root),
+            service_id=None if service is None else service.service_id,
         )
         for index, config in enumerate(configs)
     )
@@ -1085,6 +1217,27 @@ def managed_qwen_supervisor_pool(
         failure_cooldown_seconds=float(cooldown),
         residency=residency,
         declaration=manager,
+    )
+
+
+def _windows_custody(
+    paths: ProjectPaths,
+    config: QwenServerConfig,
+    environment: Mapping[str, str],
+    *,
+    lease: tuple[GpuLeaseManager, tuple[int, ...]] | None = None,
+    deadline: float | None = None,
+    seconds: float | None = None,
+) -> WindowsQwenCustody:
+    return WindowsQwenCustody(
+        project_python(paths.root),
+        paths.root,
+        environment,
+        seconds=config.startup_timeout_seconds if seconds is None else seconds,
+        shutdown_seconds=config.shutdown_timeout_seconds,
+        poll_seconds=config.poll_interval_seconds,
+        lease=lease,
+        deadline=deadline,
     )
 
 

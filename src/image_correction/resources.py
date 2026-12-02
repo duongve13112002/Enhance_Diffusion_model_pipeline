@@ -345,12 +345,16 @@ class ResourceManager:
         idle_grace_seconds: float = 0,
         budgets: WarmBudgets | None = None,
         shared_gpu: SharedGpu | None = None,
+        acquire_shared_gpu: Callable[[float | None], HostGpuLease] | None = None,
     ) -> None:
         _validate_residency(allow_warm_pool, idle_grace_seconds, budgets, shared_gpu)
         self._warm = allow_warm_pool
         self._idle_grace = float(idle_grace_seconds)
         self._budgets = budgets
         self._shared = shared_gpu
+        if acquire_shared_gpu is not None and shared_gpu is None:
+            raise ResourceLifecycleError("A custody acquirer requires a shared GPU pool.")
+        self._acquire_shared_gpu = acquire_shared_gpu
         self._gpu_lease: HostGpuLease | None = None
         self._records: dict[str, _ResourceRecord] = {}
         self._lock = RLock()
@@ -463,11 +467,26 @@ class ResourceManager:
             with self._lock:
                 if self._gpu_lease is not None:
                     return
-            lease = self._shared.leases.acquire(deadline=deadline)
+            acquire = self._acquire_shared_gpu
+            lease = (
+                self._shared.leases.acquire(deadline=deadline)
+                if acquire is None
+                else acquire(deadline)
+            )
             with self._lock:
                 self._gpu_lease = lease
         finally:
             self._gpu_gate.release()
+
+    def host_gpu_lease_during_start(self, name: str) -> HostGpuLease | None:
+        """Borrow the stable pool lease for a resource's process-tree handoff."""
+
+        with self._lock:
+            if self._record(name).state is not ResourceState.STARTING:
+                raise ResourceLifecycleError("GPU custody handoff requires a starting resource.")
+            if self._shared is not None and self._gpu_lease is None:
+                raise ResourceLifecycleError("Shared GPU lease was not acquired before start.")
+            return self._gpu_lease
 
     def _finish_stop(self, record: _ResourceRecord) -> None:
         """Run the registered stop of a ``STOPPING`` record outside the lock, then settle it.
@@ -510,8 +529,8 @@ class ResourceManager:
         """Release the host lease once no pooled resource may still hold GPU memory."""
 
         if self._gpu_lease is not None and _all_stopped(self._records):
-            lease, self._gpu_lease = self._gpu_lease, None
-            lease.release()
+            self._gpu_lease.release()
+            self._gpu_lease = None
 
     def release(self, name: str) -> None:
         with self._lock:

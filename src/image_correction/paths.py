@@ -2,13 +2,102 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
 
 class ProjectPathError(ValueError):
     """Raised when a configured path is outside its permitted project area."""
+
+
+def _contained_runtime_path(project_root: Path, scope: Path, target: Path) -> Path:
+    resolved = resolve_project_path(project_root, target)
+    if not resolved.is_relative_to(scope):
+        raise ProjectPathError("Managed runtime path escaped its configured root.")
+    return resolved
+
+
+def is_managed_service_id(service_id: str) -> bool:
+    """Check the portable on-disk service identifier."""
+    return (
+        re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", service_id) is not None
+        and not service_id.endswith(".")
+        and not PureWindowsPath(service_id).is_reserved()
+    )
+
+
+def managed_environment_paths(
+    project_root: Path, cache_root: Path, temp_root: Path, service_id: str | None
+) -> dict[str, str]:
+    """Resolve every exported directory before creating either service root."""
+    if service_id is not None and not is_managed_service_id(service_id):
+        raise ProjectPathError("Managed service ID is not a safe path component.")
+    cache = resolve_project_path(project_root, cache_root, approved_directories={".cache"})
+    temp = resolve_project_path(project_root, temp_root, approved_directories={".tmp"})
+    cache_scope = cache if service_id is None else cache / service_id
+    temp_scope = temp if service_id is None else temp / service_id
+    if (
+        _contained_runtime_path(project_root, cache, cache_scope) != cache_scope
+        or _contained_runtime_path(project_root, temp, temp_scope) != temp_scope
+    ):
+        raise ProjectPathError("Managed service scope resolves to another directory.")
+    cache_entries = {
+        "HF_HOME": cache_scope / "huggingface",
+        "HF_HUB_CACHE": cache_scope / "huggingface" / "hub",
+        "HUGGINGFACE_HUB_CACHE": cache_scope / "huggingface" / "hub",
+        "HF_XET_CACHE": cache_scope / "huggingface" / "xet",
+        "TORCH_HOME": cache_scope / "torch",
+        "XDG_CACHE_HOME": cache_scope / "xdg",
+        "CUDA_CACHE_PATH": cache_scope / "cuda",
+        "PYTHONPYCACHEPREFIX": cache_scope / "pycache",
+        "IMAGE_CORRECTION_MANAGED_CACHE_ROOT": cache_scope,
+    }
+    values = {
+        name: str(_contained_runtime_path(project_root, cache_scope, value))
+        for name, value in cache_entries.items()
+    }
+    cache_scope.mkdir(parents=True, exist_ok=True)
+    temp_scope.mkdir(parents=True, exist_ok=True)
+    if (
+        _contained_runtime_path(project_root, cache, cache_scope) != cache_scope
+        or _contained_runtime_path(project_root, temp, temp_scope) != temp_scope
+        or any(
+            str(_contained_runtime_path(project_root, cache_scope, path)) != values[name]
+            for name, path in cache_entries.items()
+        )
+    ):
+        raise ProjectPathError("Managed runtime path changed during setup.")
+    values.update(
+        dict.fromkeys(
+            ("TEMP", "TMP", "TMPDIR", "IMAGE_CORRECTION_MANAGED_TEMP_ROOT"), str(temp_scope)
+        )
+    )
+    return values
+
+
+def managed_worker_environment_paths(
+    project_root: Path, cache_root: str, temp_root: str, cache_leaves: Mapping[str, str]
+) -> dict[str, str]:
+    """Prepare worker caches after verifying every leaf against its own service root."""
+
+    cache = resolve_project_path(project_root, cache_root, approved_directories={".cache"})
+    temp = resolve_project_path(project_root, temp_root, approved_directories={".tmp"})
+    leaves = {
+        name: _contained_runtime_path(project_root, cache, cache / relative)
+        for name, relative in cache_leaves.items()
+    }
+    for directory in (*dict.fromkeys(leaves.values()), temp):
+        directory.mkdir(parents=True, exist_ok=True)
+    if _contained_runtime_path(project_root, temp, temp) != temp or any(
+        _contained_runtime_path(project_root, cache, cache / cache_leaves[name]) != path
+        for name, path in leaves.items()
+    ):
+        raise ProjectPathError("Managed runtime path changed during setup.")
+    values = {name: str(path) for name, path in leaves.items()}
+    values.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(temp)))
+    return values
 
 
 APPROVED_PROJECT_DIRECTORIES = frozenset(

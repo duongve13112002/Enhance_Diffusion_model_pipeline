@@ -160,8 +160,10 @@ class WindowsJob:
     _failed_thread_handle: int | None
     _spawn_lock: threading.RLock
     _spawn_reserved: bool
+    _tree_reaped = False
+    _reap_handles: list[int] | None
 
-    def __init__(self) -> None:
+    def __init__(self, *, retain_reap_handle: bool = False) -> None:
         if sys.platform != "win32":
             raise ProcessOwnershipError("Windows job ownership is unavailable")
         from ctypes import wintypes
@@ -229,10 +231,14 @@ class WindowsJob:
             function.argtypes = arguments
             function.restype = result
         self._kernel = kernel
+        self._retain_reap_handle = retain_reap_handle
+        self._limits_type = ExtendedLimits
+        self._reap_handles = None
         self._spawn_lock = threading.RLock()
         self._spawn_reserved = False
         self._failed_process_handle = None
         self._failed_cleanup_timeout_seconds = None
+        self._failed_process_in_job = False
         self._failed_thread_handle = None
         self._handle = kernel.CreateJobObjectW(None, None)
         if not self._handle:
@@ -268,8 +274,9 @@ class WindowsJob:
         stderr: int | BinaryIO,
         creationflags: int,
         cleanup_timeout_seconds: float,
+        native_executable: bool = False,
     ) -> WindowsOwnedProcess:
-        """Create a venv Python child in this Job before its primary thread can run."""
+        """Assign a project interpreter or native executable to the Job before it can run."""
 
         with self._spawn_lock:
             if sys.platform != "win32" or self._handle is None:
@@ -288,7 +295,117 @@ class WindowsJob:
                 stderr=stderr,
                 creationflags=creationflags,
                 cleanup_timeout_seconds=cleanup_timeout_seconds,
+                native_executable=native_executable,
             )
+
+    def reap_tree(
+        self, process: WindowsOwnedProcess | None, *, seconds: float, poll_seconds: float
+    ) -> None:
+        """Stop and prove the entire retained Job empty before closing its handle."""
+
+        if self._tree_reaped:
+            self.close()
+            return
+        if self._handle is None:
+            raise ProcessOwnershipError("Windows Job is unavailable for reaping proof")
+        deadline = time.monotonic() + seconds
+        self._retain_reap_processes()
+        assert self._reap_handles is not None
+        if self._active_processes():
+            self.terminate()
+        while self._active_processes():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProcessOwnershipError("Windows Job remains active after termination")
+            time.sleep(min(poll_seconds, remaining))
+        while self._reap_handles:
+            handle = self._reap_handles[-1]
+            remaining = max(0.0, deadline - time.monotonic())
+            result = self._kernel.WaitForSingleObject(
+                handle, _bounded_windows_wait_milliseconds(remaining)
+            )
+            if result != 0:
+                raise ProcessOwnershipError("Windows Job member exit is unverified")
+            if not self._kernel.CloseHandle(handle):
+                raise ProcessOwnershipError("Windows Job member wait handle did not close")
+            self._reap_handles.pop()
+        if process is not None:
+            process.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
+        self._reap_failed_launch_root(deadline)
+        self._tree_reaped = True
+        self.close()
+
+    def _reap_failed_launch_root(self, deadline: float) -> None:
+        handle = getattr(self, "_failed_process_handle", None)
+        if handle is None:
+            return
+        # Association can fail before ResumeThread. That suspended root still belongs to us.
+        if not self._failed_process_in_job and self._kernel.WaitForSingleObject(handle, 0) != 0:
+            self._kernel.TerminateProcess(handle, 1)
+        remaining = max(0.0, deadline - time.monotonic())
+        if self._kernel.WaitForSingleObject(handle, _bounded_windows_wait_milliseconds(remaining)):
+            raise ProcessOwnershipError("Windows failed launch root exit is unverified")
+        if not self._kernel.CloseHandle(handle):
+            raise ProcessOwnershipError("Windows failed launch root handle did not close")
+        self._failed_process_handle = None
+        self._failed_cleanup_timeout_seconds = None
+
+    def _retain_reap_processes(self) -> None:
+        if self._reap_handles is not None:
+            return
+        from ctypes import wintypes
+
+        # Seal admission before enumerating. A new child would exceed this zero limit.
+        limits = self._limits_type()
+        limits.BasicLimitInformation.LimitFlags = 0x2008  # KILL_ON_JOB_CLOSE | ACTIVE_PROCESS.
+        if not self._kernel.SetInformationJobObject(
+            self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            raise ProcessOwnershipError("Windows Job could not seal process admission")
+        handles: list[int] = []
+        try:
+            for pid in self.process_ids():
+                # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE.
+                handle = self._kernel.OpenProcess(0x00101000, False, pid)
+                if not handle:
+                    get_last_error = getattr(ctypes, "get_last_error", None)
+                    if callable(get_last_error) and get_last_error() == 87:
+                        continue
+                    raise ProcessOwnershipError("Windows Job member wait handle is unavailable")
+                handles.append(int(handle))
+                associated = wintypes.BOOL()
+                if (
+                    not self._kernel.IsProcessInJob(handle, self._handle, ctypes.byref(associated))
+                    or not associated.value
+                ):
+                    raise ProcessOwnershipError("Windows Job member identity changed")
+        except BaseException:
+            for handle in handles:
+                self._kernel.CloseHandle(handle)
+            raise
+        self._reap_handles = handles
+
+    def _active_processes(self) -> int:
+        from ctypes import wintypes
+
+        class BasicAccounting(ctypes.Structure):
+            _fields_ = [
+                ("TotalUserTime", ctypes.c_longlong),
+                ("TotalKernelTime", ctypes.c_longlong),
+                ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+                ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+                ("TotalPageFaultCount", wintypes.DWORD),
+                ("TotalProcesses", wintypes.DWORD),
+                ("ActiveProcesses", wintypes.DWORD),
+                ("TotalTerminatedProcesses", wintypes.DWORD),
+            ]
+
+        accounting = BasicAccounting()
+        if not self._kernel.QueryInformationJobObject(
+            self._handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None
+        ):
+            raise ProcessOwnershipError("Windows Job active-process accounting failed")
+        return int(accounting.ActiveProcesses)
 
     def terminate(self) -> None:
         if self._handle and not self._kernel.TerminateJobObject(self._handle, 1):
@@ -555,6 +672,8 @@ def _validate_windows_launch(
     env: Mapping[str, str],
     creationflags: int,
     cleanup_timeout_seconds: float,
+    *,
+    native_executable: bool = False,
 ) -> tuple[Path, Path, str, str]:
     """Validate the project interpreter and bound all CreateProcess text inputs."""
 
@@ -565,28 +684,14 @@ def _validate_windows_launch(
         or any(not isinstance(arg, str) or not arg or "\0" in arg for arg in argv)
     ):
         raise ValueError("Windows project Python arguments are invalid")
-    executable = resolve_project_path(root, ".venv/Scripts/python.exe", require_exists=True)
-    configuration = resolve_project_path(root, ".venv/pyvenv.cfg", require_exists=True)
-    if not executable.is_file() or not configuration.is_file():
-        raise ProcessOwnershipError("Windows project Python environment is incomplete")
-    with configuration.open("r", encoding="utf-8") as handle:
-        isolated = any(
-            line.partition("=")[0].strip().casefold() == "include-system-site-packages"
-            and line.partition("=")[2].strip().casefold() == "false"
-            for line in handle
+    if native_executable:
+        executable = resolve_project_path(
+            root, argv[0], approved_directories={"build", "models"}, require_exists=True
         )
-    supplied_executable = Path(argv[0])
-    if not isolated or not supplied_executable.is_absolute():
-        raise ProcessOwnershipError("Windows child must use the isolated project Python")
-    try:
-        supplied_executable = resolve_project_path(
-            root, supplied_executable, approved_directories={".venv"}, require_exists=True
-        )
-        same_executable = supplied_executable.samefile(executable)
-    except (ProjectPathError, OSError) as error:
-        raise ProcessOwnershipError("Windows child must use the isolated project Python") from error
-    if not same_executable:
-        raise ProcessOwnershipError("Windows child must use the isolated project Python")
+        if not Path(argv[0]).is_absolute() or not executable.is_file():
+            raise ProcessOwnershipError("Windows native executable is invalid")
+    else:
+        executable = _validated_windows_python(root, Path(argv[0]))
     working = resolve_project_path(root, cwd, allow_root=True, require_exists=True)
     if not working.is_dir():
         raise ValueError("Windows child working directory is invalid")
@@ -631,6 +736,31 @@ def _validate_windows_launch(
     if len(environment.encode("utf-16-le")) // 2 >= 32767:
         raise ValueError("Windows child environment exceeds its OS bound")
     return executable, working, command, environment
+
+
+def _validated_windows_python(root: Path, supplied: Path) -> Path:
+    executable = resolve_project_path(root, ".venv/Scripts/python.exe", require_exists=True)
+    configuration = resolve_project_path(root, ".venv/pyvenv.cfg", require_exists=True)
+    if not executable.is_file() or not configuration.is_file():
+        raise ProcessOwnershipError("Windows project Python environment is incomplete")
+    with configuration.open("r", encoding="utf-8") as handle:
+        isolated = any(
+            line.partition("=")[0].strip().casefold() == "include-system-site-packages"
+            and line.partition("=")[2].strip().casefold() == "false"
+            for line in handle
+        )
+    try:
+        if (
+            isolated
+            and supplied.is_absolute()
+            and resolve_project_path(
+                root, supplied, approved_directories={".venv"}, require_exists=True
+            ).samefile(executable)
+        ):
+            return executable
+    except (ProjectPathError, OSError) as error:
+        raise ProcessOwnershipError("Windows child must use the isolated project Python") from error
+    raise ProcessOwnershipError("Windows child must use the isolated project Python")
 
 
 def _windows_spawn_structures() -> tuple[type[ctypes.Structure], type[ctypes.Structure]]:
@@ -751,10 +881,11 @@ def _rollback_failed_windows_spawn(
             failures.append("rollback Job termination failed")
     except Exception:
         failures.append("rollback Job termination failed")
-    try:
-        job.close()  # KILL_ON_JOB_CLOSE and bounded process reaping.
-    except Exception:
-        failures.append("rollback Job close or process reap failed")
+    if not getattr(job, "_retain_reap_handle", False):
+        try:
+            job.close()  # KILL_ON_JOB_CLOSE and bounded process reaping.
+        except Exception:
+            failures.append("rollback Job close or process reap failed")
     if job._failed_process_handle is not None:
         try:
             result = kernel.WaitForSingleObject(
@@ -792,13 +923,20 @@ def _spawn_windows_project_python(
     stderr: int | BinaryIO,
     creationflags: int,
     cleanup_timeout_seconds: float,
+    native_executable: bool = False,
 ) -> WindowsOwnedProcess:
     # Not platform-guarded: CPU tests drive this path on Linux with a kernel double.
     import msvcrt
     from ctypes import wintypes
 
     executable, working, command, environment = _validate_windows_launch(
-        project_root, argv, cwd, env, creationflags, cleanup_timeout_seconds
+        project_root,
+        argv,
+        cwd,
+        env,
+        creationflags,
+        cleanup_timeout_seconds,
+        native_executable=native_executable,
     )
     if stdin not in (subprocess.PIPE, subprocess.DEVNULL) or stdout not in (
         subprocess.PIPE,
@@ -830,6 +968,7 @@ def _spawn_windows_project_python(
     parent_streams: list[BinaryIO] = []
     created = False
     returned = False
+    custody = getattr(job, "_retain_reap_handle", False)
     try:
         if stdin == subprocess.PIPE:
             child_stdin, parent_stdin_fd = os.pipe()
@@ -924,6 +1063,8 @@ def _spawn_windows_project_python(
             or not associated.value
         ):
             raise ProcessOwnershipError("Windows child was not associated with its owned Job")
+        if custody:
+            job._failed_process_in_job = True
         if kernel.ResumeThread(process_info.hThread) != 1:
             raise ProcessOwnershipError("Windows owned child could not be resumed safely")
         if not kernel.CloseHandle(process_info.hThread):
@@ -975,26 +1116,34 @@ def _spawn_windows_project_python(
             except BaseException as error:
                 record(error, "Windows child attribute list did not release")
         if created and not returned and process_info is not None:
-            try:
-                cleanup_errors.extend(
-                    _rollback_failed_windows_spawn(job, process_info, cleanup_timeout_seconds)
+            if custody:
+                job._failed_process_handle = (
+                    int(process_info.hProcess) if spawned_result is None else spawned_result._handle
                 )
-            except BaseException as error:
-                record(error, "Windows child rollback failed unexpectedly")
-                if process_info.hProcess:
-                    job._failed_process_handle = int(process_info.hProcess)
-                    job._failed_cleanup_timeout_seconds = cleanup_timeout_seconds
-                    try:
-                        if not kernel.TerminateProcess(process_info.hProcess, 1):
-                            cleanup_errors.append("Windows child fallback termination failed")
-                    except BaseException as fallback_error:
-                        record(fallback_error, "Windows child fallback termination failed")
-                    try:
-                        job.close()
-                    except BaseException as fallback_error:
-                        record(fallback_error, "Windows child fallback Job close failed")
-                    if job._failed_process_handle is None:
-                        process_info.hProcess = None
+                if spawned_result is not None:
+                    spawned_result._handle = None
+                process_info.hProcess = None
+            else:
+                try:
+                    cleanup_errors.extend(
+                        _rollback_failed_windows_spawn(job, process_info, cleanup_timeout_seconds)
+                    )
+                except BaseException as error:
+                    record(error, "Windows child rollback failed unexpectedly")
+                    if process_info.hProcess:
+                        job._failed_process_handle = int(process_info.hProcess)
+                        job._failed_cleanup_timeout_seconds = cleanup_timeout_seconds
+                        try:
+                            if not kernel.TerminateProcess(process_info.hProcess, 1):
+                                cleanup_errors.append("Windows child fallback termination failed")
+                        except BaseException as fallback_error:
+                            record(fallback_error, "Windows child fallback termination failed")
+                        try:
+                            job.close()
+                        except BaseException as fallback_error:
+                            record(fallback_error, "Windows child fallback Job close failed")
+                        if job._failed_process_handle is None:
+                            process_info.hProcess = None
         if process_info is not None:
             if process_info.hThread:
                 try:
@@ -1025,26 +1174,28 @@ def _spawn_windows_project_python(
                 os.close(descriptor)
             except BaseException as error:
                 record(error, "Windows child temporary descriptor did not close")
-        if not returned:
+        if not returned or (custody and cleanup_errors):
             for stream in parent_streams:
                 try:
                     stream.close()
                 except BaseException as error:
                     record(error, "Windows child parent pipe did not close")
         if cleanup_errors and returned and spawned_result is not None:
-            try:
-                spawned_result.close()
-            except BaseException as error:
-                record(error, "Windows returned child cleanup failed")
+            if not custody:
+                try:
+                    spawned_result.close()
+                except BaseException as error:
+                    record(error, "Windows returned child cleanup failed")
             if spawned_result._handle is not None:
                 job._failed_process_handle = spawned_result._handle
                 job._failed_cleanup_timeout_seconds = cleanup_timeout_seconds
                 spawned_result._handle = None
                 cleanup_errors.append("Windows returned child process handle retained")
-            try:
-                job.close()
-            except BaseException as error:
-                record(error, "Windows returned child Job cleanup failed")
+            if not custody:
+                try:
+                    job.close()
+                except BaseException as error:
+                    record(error, "Windows returned child Job cleanup failed")
         if interruption is not None:
             if cleanup_errors:
                 interruption.add_note(

@@ -9,6 +9,7 @@ Owner of the generation job stage machine, terminals, interruption policy, enhan
 - Only forward edges or an edge to a terminal are legal; a terminal row is immutable in SQLite (trigger).
 - `completed` is named by one function (`_terminal_for_verdict`). It needs a full generation pass (verdict bound to job, candidate bytes, ledger, original prompt and references digests, caps equal to the job caps) or a bound correction pass.
 - The manual-selection wait is outside the job deadline (`acceptance.selection_deadline_seconds`) and holds no GPU lease.
+- `generation_pipeline.deadlines.job_seconds` includes admission and the wait for a job slot. A queued job that expires settles without starting a stage.
 - Every prompt, tag-style included, goes through the VLM planner (R-244).
 
 ## Terminals
@@ -41,6 +42,8 @@ Caps (`CAP_*` in `generation_pipeline.py`): `deadline_exceeded`, `n_incomplete`,
 - Resumable stages (allowlist `RESUMABLE_STATES`): `accepted`, `planning`, `retrieving`, `enhancing`, `generating`, `verifying`.
 - One compare-and-set claim per restart; writes of a superseded run are fenced by the resume count. Two live processes on one store are unsupported.
 - Durable inputs: request, plan and prompt documents, a `progress` record written before each candidate artifact, the hosted dispatch marker. Every binding is re-checked (candidate bytes, bundle, references, ledger, generator identity, prompt digest, bundle expiry). A binding that does not re-verify ends the job `failed` with `resume_*` (`resume_request_unavailable`, `_plan_`, `_prompt_`, `_retrieval_unavailable|partial|expired`, `_candidate_unavailable|tampered`, `_progress_unreadable`, `_generator_identity_changed|unavailable`, `_cloud_rights_unavailable`, `_state_not_resumable`, `_failed`).
+- With `likeness.block_named_persons` enabled, the stored plan may include the planner's structured likeness intent. Resume verifies it against the original prompt. A legacy plan without intent still requires review.
+- Retention revokes artifact access before attempting deletion. The store retries pending deletions in bounded pages, including historical purges with bytes still present. Shared bytes remain available to active owners, and a path whose ownership cannot be verified stays pending.
 - Verified candidates are kept; only missing seeds are generated, continuing the seed sequence. A stored enhanced prompt is reused (the enhancer is not called again). A job in `verifying` is verified again; no earlier verdict is carried.
 - A hosted (Gemini) call is never sent again: uncovered seeds become failed seeds (`cloud_dispatch_interrupted`, `cloud_resume_not_redispatched`), so a resumed hosted job may end with fewer candidates.
 - Claude: a call in flight at the crash is exempt from the per-job cap (`claude_escalation_resumed` table) but still counts in the rolling day share.

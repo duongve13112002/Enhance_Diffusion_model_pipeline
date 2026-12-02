@@ -424,6 +424,7 @@ IMPLEMENTATION_FILES = (
     "ocr_contracts.py",
     "prompts.py",
     "qwen_requirement_provider.py",
+    "qwen_process_custody.py",
     "qwen_service.py",
     "reference_bundles.py",
     "reference_pipeline.py",

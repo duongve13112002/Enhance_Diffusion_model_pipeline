@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -50,6 +51,8 @@ from image_correction.safe_artifact_io import (
     NoClobberPublishUnsupportedError,
     publish_no_clobber,
     read_at_most,
+    read_bounded_project_file,
+    require_safe_project_artifact_path,
 )
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy
 from image_correction.wait_limits import (
@@ -79,6 +82,7 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _JOB_ID = re.compile(r"^gen-[0-9a-f]{24}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+logger = logging.getLogger(__name__)
 
 
 class GenerationJobState(StrEnum):
@@ -460,6 +464,7 @@ CREATE TABLE IF NOT EXISTS generation_artifacts (
     created_at TEXT NOT NULL,
     purge_at TEXT,
     purged_at TEXT,
+    deletion_completed_at TEXT,
     PRIMARY KEY (job_id, kind, ordinal)
 )""",
 )
@@ -610,6 +615,16 @@ class GenerationJobStore:
             connection.execute("DROP TRIGGER IF EXISTS generation_jobs_state_allowlist")
             for statement in (*_TABLES, *_trigger_statements()):
                 connection.execute(statement)
+            columns = connection.execute("PRAGMA table_info(generation_artifacts)").fetchall()
+            if not any(column[1] == "deletion_completed_at" for column in columns):
+                connection.execute(
+                    "ALTER TABLE generation_artifacts ADD COLUMN deletion_completed_at TEXT"
+                )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS generation_artifacts_pending_purge "
+                "ON generation_artifacts (job_id, kind, ordinal) "
+                "WHERE purge_at IS NOT NULL AND deletion_completed_at IS NULL"
+            )
             connection.execute(
                 "INSERT OR IGNORE INTO generation_store_meta"
                 "(id, schema_version, store_instance_id) VALUES (1, ?, ?)",
@@ -1255,7 +1270,9 @@ class GenerationJobStore:
 
         with suppress(Exception), self._write() as connection:
             used = connection.execute(
-                "SELECT 1 FROM generation_artifacts WHERE relative_path = ? LIMIT 1", (relative,)
+                "SELECT 1 FROM generation_artifacts "
+                "WHERE relative_path = ? AND purged_at IS NULL LIMIT 1",
+                (relative,),
             ).fetchone()
             if used is None:
                 with suppress(FileNotFoundError):
@@ -1279,13 +1296,15 @@ class GenerationJobStore:
         with self._write() as connection:
             self._refuse_stale_writer(self._load(connection, job_id), expected_resumes)
             existing = connection.execute(
-                "SELECT sha256 FROM generation_artifacts WHERE job_id = ? AND kind = ? "
+                "SELECT sha256, purged_at FROM generation_artifacts WHERE job_id = ? AND kind = ? "
                 "AND ordinal = ?",
                 (job_id, kind, ordinal),
             ).fetchone()
             if existing is not None:
                 if str(existing[0]) != digest:
                     raise GenerationJobConflictError("artifact_ordinal_taken")
+                if existing[1] is not None:
+                    raise GenerationJobConflictError("artifact_purged")
             else:
                 # A refused writer of the same bytes may have removed the file between this
                 # call's publish and now; both run under the write lock, so restore it here.
@@ -1434,34 +1453,84 @@ class GenerationJobStore:
         return hashlib.sha256(data).hexdigest() == sha256
 
     def sweep_expired(self, now: datetime) -> int:
-        """Delete the bytes of every artifact whose purge time passed; rows keep the digest."""
+        """Revoke expired rows and retry unfinished physical deletion, including legacy rows."""
 
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT job_id, kind, ordinal FROM generation_artifacts "
-                "WHERE purged_at IS NULL AND purge_at IS NOT NULL AND purge_at <= ?",
-                (_stamp(now),),
-            ).fetchall()
-            targets = [self._artifact(connection, str(r[0]), str(r[1]), int(r[2])) for r in rows]
-        purged = 0
-        for artifact in targets:
-            path = self._artifact_path(artifact)
+        stamp = _stamp(now)
+        cursor: tuple[str, str, int] = ("", "", 0)
+        completed = 0
+        while True:
             with self._write() as connection:
-                shared = connection.execute(
-                    "SELECT COUNT(*) FROM generation_artifacts WHERE relative_path = ? "
-                    "AND purged_at IS NULL AND NOT (kind = ? AND ordinal = ?)",
-                    (artifact.relative_path, artifact.kind, artifact.ordinal),
-                ).fetchone()
-                connection.execute(
-                    "UPDATE generation_artifacts SET purged_at = ? WHERE job_id = ? "
-                    "AND kind = ? AND ordinal = ?",
-                    (_stamp(now), artifact.job_id, artifact.kind, artifact.ordinal),
-                )
-            if int(shared[0]) == 0:
-                with suppress(FileNotFoundError):
-                    path.unlink()
-            purged += 1
-        return purged
+                rows = connection.execute(
+                    "SELECT job_id, kind, ordinal FROM generation_artifacts "
+                    "WHERE deletion_completed_at IS NULL AND purge_at IS NOT NULL "
+                    "AND purge_at <= ? AND (job_id, kind, ordinal) > (?, ?, ?) "
+                    "ORDER BY job_id, kind, ordinal LIMIT ?",
+                    (stamp, *cursor, self._limits.max_recovery_jobs),
+                ).fetchall()
+                targets = [(str(row[0]), str(row[1]), int(row[2])) for row in rows]
+                for key in targets:
+                    connection.execute(
+                        "UPDATE generation_artifacts SET purged_at = ? "
+                        "WHERE job_id = ? AND kind = ? AND ordinal = ? AND purged_at IS NULL",
+                        (stamp, *key),
+                    )
+            if not targets:
+                return completed
+            for key in targets:
+                try:
+                    completed += self._finish_purge(key, stamp)
+                except (OSError, ValueError, GenerationArtifactError) as error:
+                    logger.warning(
+                        "generation_artifact_purge_pending",
+                        extra={"purge_error_type": type(error).__name__},
+                    )
+            cursor = targets[-1]
+
+    def _finish_purge(self, key: tuple[str, str, int], stamp: str) -> int:
+        with self._write() as connection:
+            row = connection.execute(
+                "SELECT deletion_completed_at FROM generation_artifacts "
+                "WHERE job_id = ? AND kind = ? AND ordinal = ? AND purged_at IS NOT NULL",
+                key,
+            ).fetchone()
+            if row is None or row[0] is not None:
+                return 0
+            artifact = self._artifact(connection, *key)
+            shared = connection.execute(
+                "SELECT 1 FROM generation_artifacts WHERE relative_path = ? "
+                "AND purged_at IS NULL LIMIT 1",
+                (artifact.relative_path,),
+            ).fetchone()
+            if shared is None:
+                self._unlink_purged_bytes(artifact)
+            connection.execute(
+                "UPDATE generation_artifacts SET deletion_completed_at = ? "
+                "WHERE job_id = ? AND kind = ? AND ordinal = ?",
+                (stamp, *key),
+            )
+            return 1
+
+    def _unlink_purged_bytes(self, artifact: GenerationArtifact) -> None:
+        path = self._artifact_path(artifact)
+        expected_name = f"{artifact.kind}-{artifact.sha256}.bin"
+        if artifact.relative_path != f"{artifact.job_id}/{expected_name}":
+            raise GenerationArtifactError("artifact_path_binding_invalid")
+        require_safe_project_artifact_path(path, project_root=self._artifact_root, must_exist=False)
+        with suppress(FileNotFoundError):
+            original = path.lstat()
+            read_bounded_project_file(
+                path,
+                max_bytes=artifact.byte_size,
+                project_root=self._artifact_root,
+                expected_bytes=artifact.byte_size,
+                expected_sha256=artifact.sha256,
+            )
+            require_safe_project_artifact_path(
+                path, project_root=self._artifact_root, must_exist=True
+            )
+            if not os.path.samestat(original, path.lstat()):
+                raise GenerationArtifactError("artifact_purge_identity_changed")
+            path.unlink()
 
     def _artifact(
         self, connection: SqliteConnection, job_id: str, kind: str, ordinal: int

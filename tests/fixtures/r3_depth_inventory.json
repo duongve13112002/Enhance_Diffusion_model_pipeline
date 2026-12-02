@@ -2908,6 +2908,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "qwen_process_custody.py",
+    "function": "_receive",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=_FRAME_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Private custody pipe frame is byte-bounded before decoding; object nesting is limited to the lease GPU ID list."
+  },
+  {
     "file": "qwen_service.py",
     "function": "_default_readiness_probe",
     "parser": "loads_bounded",

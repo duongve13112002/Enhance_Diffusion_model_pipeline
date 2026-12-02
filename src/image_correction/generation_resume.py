@@ -24,6 +24,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 # Protocol-bound: schema names of the stored resume documents.
 PLAN_SCHEMA: Final = "generation_plan_v1"
+PLAN_INTENT_SCHEMA: Final = "generation_plan_v2"
 PROMPT_SCHEMA: Final = "generation_prompt_v1"
 REQUEST_SCHEMA: Final = "generation_request_v2"
 # Request schemas of a retired request contract (``generation-jobs/1``).
@@ -108,16 +109,19 @@ def historical_ledger_sha256(ledger_json: str) -> str:
     ).hexdigest()
 
 
-def decode_document(raw: bytes, *, schema: str, job_id: str, reason: str) -> dict[str, Any]:
+def decode_document(
+    raw: bytes, *, schema: str | tuple[str, ...], job_id: str, reason: str
+) -> dict[str, Any]:
     """One stored document: bounded JSON, an object of this schema written for this job."""
 
     try:
         document = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
     except (ValueError, RecursionError):
         raise ResumeRefusedError(reason) from None
+    schemas = (schema,) if isinstance(schema, str) else schema
     if (
         not isinstance(document, dict)
-        or document.get("schema") != schema
+        or document.get("schema") not in schemas
         or document.get("job_id") != job_id
     ):
         raise ResumeRefusedError(reason)
@@ -229,15 +233,23 @@ def parse_request(document: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def plan_document(
-    job_id: str, *, ledger_json: str, provider_id: str, model_id: str
+    job_id: str,
+    *,
+    ledger_json: str,
+    provider_id: str,
+    model_id: str,
+    likeness_intent: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
-        "schema": PLAN_SCHEMA,
+    document = {
+        "schema": PLAN_SCHEMA if likeness_intent is None else PLAN_INTENT_SCHEMA,
         "job_id": job_id,
         "ledger_json": ledger_json,
         "planner_provider_id": provider_id,
         "planner_model_id": model_id,
     }
+    if likeness_intent is not None:
+        return {**document, "likeness_intent": dict(likeness_intent)}
+    return document
 
 
 def parse_plan(document: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -246,9 +258,16 @@ def parse_plan(document: Mapping[str, Any]) -> tuple[str, str, str]:
     ledger = document.get("ledger_json")
     provider = document.get("planner_provider_id")
     model = document.get("planner_model_id")
+    fields = {"schema", "job_id", "ledger_json", "planner_provider_id", "planner_model_id"}
+    schema = document.get("schema")
+    if schema == PLAN_INTENT_SCHEMA:
+        fields.add("likeness_intent")
+        if not isinstance(document.get("likeness_intent"), Mapping):
+            raise ResumeRefusedError(PLAN_UNAVAILABLE)
+    elif schema != PLAN_SCHEMA:
+        raise ResumeRefusedError(PLAN_UNAVAILABLE)
     if (
-        set(document)
-        != {"schema", "job_id", "ledger_json", "planner_provider_id", "planner_model_id"}
+        set(document) != fields
         or not isinstance(ledger, str)
         or not isinstance(provider, str)
         or not isinstance(model, str)
@@ -434,6 +453,7 @@ __all__ = [
     "CLOUD_RIGHTS_UNAVAILABLE",
     "GENERATOR_CHANGED",
     "GENERATOR_UNAVAILABLE",
+    "PLAN_INTENT_SCHEMA",
     "PLAN_SCHEMA",
     "PLAN_UNAVAILABLE",
     "PROGRESS_UNREADABLE",

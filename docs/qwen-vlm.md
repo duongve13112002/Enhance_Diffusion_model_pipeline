@@ -59,6 +59,8 @@ For verification, send the frozen requirement ledger, before/after images and ap
 
 ## Storage and placement
 
+Managed launches pass `paths.cache_root` and `paths.temp_root` to the native child. A configured service ID scopes both roots. The launcher validates each derived cache and temp path before exporting it.
+
 Model, projector and caches follow [project model storage](model-storage.md). CPU placement is a development option if RAM permits; GPU placement requires explicit resource ownership. Do not keep Qwen, SAM and the local editor resident together on 8GB by default. A client-side semaphore does not unload a separate server process. See [development resources](dev-8gb.md).
 
 The tested Windows profile offloads all 25 model layers and the projector to `CUDA0`, uses exactly 1,024 image tokens, two parallel slots and no warm pool. The final two-image smoke observed about 2,328 MiB board VRAM and about 1.81 GB process working set at sampled peaks. Teardown returned observed board VRAM to 0 MiB and left no owned `llama-server` process. These are bounded smoke measurements, not production capacity or a Linux/H200 estimate. The R2 WP10 requalification (2026-09-26, `gpu_live`, thinking off) repeated the image-dependence, audit and concurrency smokes and ran the planner, audit and verifier stages through their production seams on one managed server; every run peaked at about 2,190-2,340 MiB board VRAM and returned to 0 MiB. A bounded thinking-on probe (budget 1,024 per stage) took 31.4 s against 20.1 s for the same three stages with thinking off, returned valid JSON on all four calls and used up to 1,159 completion tokens per call; it is one probe, not a quality or latency qualification. Evidence is under the ignored `runs/r2-wp10-live/`.

@@ -155,7 +155,12 @@ from .outbound_tls import (
     validate_ca_bundle_location,
     validate_ca_bundle_setting,
 )
-from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
+from .paths import (
+    APPROVED_PROJECT_DIRECTORIES,
+    ProjectPathError,
+    ProjectPaths,
+    is_managed_service_id,
+)
 from .placement_verification import normalized_model_id
 from .preservation_calibration import (
     CalibrationError,
@@ -1060,7 +1065,7 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     @field_validator("service_id")
     @classmethod
     def validate_service_id(cls, value: str) -> str:
-        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value) is None:
+        if not is_managed_service_id(value):
             raise ValueError("managed service ID is invalid")
         return value
 
@@ -1294,7 +1299,7 @@ class VisionServiceSettings(FrozenConfigModel):
     @field_validator("service_id")
     @classmethod
     def validate_service_id(cls, value: str) -> str:
-        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value) is None:
+        if not is_managed_service_id(value):
             raise ValueError("vision gateway service ID is invalid")
         return value
 
@@ -7553,7 +7558,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     @field_validator("service_id")
     @classmethod
     def validate_service_id(cls, value: str) -> str:
-        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value) is None:
+        if not is_managed_service_id(value):
             raise ValueError("correction service ID is invalid")
         return value
 

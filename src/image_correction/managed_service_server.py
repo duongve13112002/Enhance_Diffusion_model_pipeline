@@ -22,6 +22,7 @@ from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import GpuLeaseManager, slot_gpu_leases_from_settings
 from .image_generation import json_digest
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
+from .paths import ProjectPathError, managed_environment_paths
 from .private_flux_evaluation import (
     FluxRouteError,
     flux_service_from_settings,
@@ -519,27 +520,13 @@ def managed_runtime_environment(resolved: object, service_id: str) -> Iterator[N
     temp_root = managed_paths.get("temp_root")
     if not isinstance(cache_root, Path) or not isinstance(temp_root, Path):
         raise ManagedServiceServerError("managed cache or temporary path is invalid")
-    cache_directory = cache_root / service_id
-    temp_directory = temp_root / service_id
+    project_root = _required_attr(_required_attr(resolved, "project_paths"), "root")
+    if not isinstance(project_root, Path):
+        raise ManagedServiceServerError("managed project root is invalid")
     try:
-        cache_directory.mkdir(parents=True, exist_ok=True)
-        temp_directory.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
+        values = managed_environment_paths(project_root, cache_root, temp_root, service_id)
+    except (OSError, ProjectPathError) as error:
         raise ManagedServiceServerError("managed cache or temporary path is unavailable") from error
-    values = {
-        "TEMP": str(temp_directory),
-        "TMP": str(temp_directory),
-        "TMPDIR": str(temp_directory),
-        "HF_HOME": str(cache_directory / "huggingface"),
-        "HF_HUB_CACHE": str(cache_directory / "huggingface" / "hub"),
-        "HF_XET_CACHE": str(cache_directory / "huggingface" / "xet"),
-        "TORCH_HOME": str(cache_directory / "torch"),
-        "XDG_CACHE_HOME": str(cache_directory / "xdg"),
-        "CUDA_CACHE_PATH": str(cache_directory / "cuda"),
-        "PYTHONPYCACHEPREFIX": str(cache_directory / "pycache"),
-        "IMAGE_CORRECTION_MANAGED_CACHE_ROOT": str(cache_directory),
-        "IMAGE_CORRECTION_MANAGED_TEMP_ROOT": str(temp_directory),
-    }
     previous = {name: os.environ.get(name) for name in values}
     try:
         os.environ.update(values)

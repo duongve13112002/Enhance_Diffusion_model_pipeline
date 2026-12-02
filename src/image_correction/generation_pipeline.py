@@ -212,6 +212,7 @@ from image_correction.generation_resume import (
     CLOUD_RIGHTS_UNAVAILABLE,
     GENERATOR_CHANGED,
     GENERATOR_UNAVAILABLE,
+    PLAN_INTENT_SCHEMA,
     PLAN_SCHEMA,
     PLAN_UNAVAILABLE,
     PROGRESS_UNREADABLE,
@@ -274,6 +275,11 @@ from image_correction.licence_provenance import (
     merge_licence,
 )
 from image_correction.likeness_block import LIKENESS_UNVERIFIED_CODE, likeness_refusal
+from image_correction.merged_vlm_contract import (
+    IntentReading,
+    MergedReplyError,
+    validate_intent_reading,
+)
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
 from image_correction.model_memory_pass import LABEL as MODEL_MEMORY_LABEL
@@ -958,6 +964,7 @@ class PlanOutcome:
     # record; ``None``: retrieval judges as before) and the mixed-span repair evidence.
     keyword_judge_record: Mapping[str, Any] | None = None
     mixed_span_record: Mapping[str, Any] | None = None
+    restored_likeness_intent: IntentReading | None = None
 
     @property
     def ledger_trusted(self) -> bool:
@@ -2526,7 +2533,9 @@ class GenerationPipelineService:
         digest = resolved.sha256()
         admission = self._settings.admission
         capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
+        admitted_at = self._monotonic()
         now = self._clock()
+        budget = self._settings.deadlines.job_seconds
         try:
             async with self._admit_lock:
                 replay = await asyncio.to_thread(
@@ -2538,15 +2547,16 @@ class GenerationPipelineService:
                 )
                 if replay is not None:
                     return replay, False
+                try:
+                    deadline_at = now + timedelta(seconds=budget)
+                except OverflowError:
+                    raise GenerationPipelineError("job_deadline_unrepresentable") from None
                 # New-job admission only: a replay of an existing job never meets the budget.
                 await self._check_cloud_budget(resolved)
                 await self._reap_stranded()
                 open_jobs = await asyncio.to_thread(self._store.count_open)
                 if open_jobs - len(self._stranded) >= capacity:
                     raise GenerationPipelineError("generation_queue_full", 429)
-                deadline_at = now + timedelta(
-                    seconds=bounded_offset(self._settings.deadlines.job_seconds)
-                )
                 job, created = await asyncio.to_thread(
                     self._store.create_job,
                     actor_id=actor_id,
@@ -2564,8 +2574,7 @@ class GenerationPipelineService:
             run = _Run(
                 job_id=job.job_id,
                 submission=resolved,
-                deadline_monotonic=self._monotonic()
-                + bounded_wait(self._settings.deadlines.job_seconds),
+                deadline_monotonic=admitted_at + budget,
                 request_images=request_images,
             )
             if self._resume:
@@ -2962,6 +2971,12 @@ class GenerationPipelineService:
         names[kind] = {"ordinal": run.resumes, "sha256": artifact.sha256}
 
     async def _store_plan(self, run: _Run, plan: PlanOutcome) -> None:
+        reply = None if plan.merged is None else plan.merged.call.reply
+        intent = (
+            reply.intent
+            if self._settings.likeness.block_named_persons and reply is not None
+            else None
+        )
         await self._store_stage_document(
             run,
             "plan",
@@ -2970,6 +2985,7 @@ class GenerationPipelineService:
                 ledger_json=plan.ledger.model_dump_json(),
                 provider_id=plan.planner_provider_id,
                 model_id=plan.planner_model_id,
+                likeness_intent=None if intent is None else intent.model_dump(mode="json"),
             ),
         )
 
@@ -3129,11 +3145,12 @@ class GenerationPipelineService:
         recorded = record.get("generator_identity")
         if recorded is not None and recorded != dict(limits.identity):
             raise ResumeRefusedError(GENERATOR_CHANGED)
+        restored_at = self._monotonic()
         seconds = (job.deadline_at - self._clock()).total_seconds()
         run = _Run(
             job_id=job.job_id,
             submission=submission,
-            deadline_monotonic=self._monotonic() + seconds,
+            deadline_monotonic=restored_at + seconds,
             record=record,
             resumes=epoch,
             request_images=request_images,
@@ -3194,7 +3211,7 @@ class GenerationPipelineService:
         return resolved
 
     async def _stored_document(
-        self, job: GenerationJob, kind: str, *, schema: str, reason: str
+        self, job: GenerationJob, kind: str, *, schema: str | tuple[str, ...], reason: str
     ) -> dict[str, Any]:
         names = job.record.get("resume_artifacts")
         entry = names.get(kind) if isinstance(names, Mapping) else None
@@ -3257,7 +3274,7 @@ class GenerationPipelineService:
 
     async def _restore_plan(self, job: GenerationJob, run: _Run) -> tuple[PlanOutcome, str]:
         document = await self._stored_document(
-            job, "plan", schema=PLAN_SCHEMA, reason=PLAN_UNAVAILABLE
+            job, "plan", schema=(PLAN_SCHEMA, PLAN_INTENT_SCHEMA), reason=PLAN_UNAVAILABLE
         )
         ledger_json, provider, model = parse_plan(document)
         try:
@@ -3282,6 +3299,12 @@ class GenerationPipelineService:
             or ledger.enhanced_prompt_id is not None
         ):
             raise ResumeRefusedError(PLAN_UNAVAILABLE)
+        intent = None
+        if document["schema"] == PLAN_INTENT_SCHEMA:
+            try:
+                intent = validate_intent_reading(document["likeness_intent"], run.submission.prompt)
+            except MergedReplyError:
+                raise ResumeRefusedError(PLAN_UNAVAILABLE) from None
         # The keyword set only feeds retrieval, which is never re-run from here on.
         return (
             PlanOutcome(
@@ -3289,6 +3312,7 @@ class GenerationPipelineService:
                 keyword_set=None,
                 planner_provider_id=provider,
                 planner_model_id=model,
+                restored_likeness_intent=intent,
             ),
             ledger_digest,
         )
@@ -3448,6 +3472,29 @@ class GenerationPipelineService:
     def _remaining(self, run: _Run) -> float:
         return run.deadline_monotonic - self._monotonic()
 
+    @asynccontextmanager
+    async def _job_slot(self, run: _Run) -> AsyncIterator[None]:
+        remaining = self._remaining(run)
+        if remaining <= 0:
+            raise _DeadlineExceededError
+        acquired = False
+        try:
+            scope = asyncio.timeout(remaining)
+            try:
+                async with scope:
+                    await self._slots.acquire()
+                    acquired = True
+            except TimeoutError:
+                if scope.expired():
+                    raise _DeadlineExceededError from None
+                raise
+            if self._remaining(run) <= 0:
+                raise _DeadlineExceededError
+            yield
+        finally:
+            if acquired:
+                self._slots.release()
+
     async def _stage(
         self,
         run: _Run,
@@ -3494,7 +3541,7 @@ class GenerationPipelineService:
     @staticmethod
     async def _within_stage(name: str, seconds: float, call: Callable[[], Awaitable[T]]) -> T:
         try:
-            async with asyncio.timeout(bounded_wait(seconds)):
+            async with asyncio.timeout(seconds):
                 return await call()
         except TimeoutError:
             raise _StageOverrunError(name) from None
@@ -3534,7 +3581,7 @@ class GenerationPipelineService:
         cancelled = False
         superseded = False
         try:
-            async with self._slots:
+            async with self._job_slot(run):
                 from .model_text_reader import bound_model_text_job
 
                 with bound_model_text_job(
@@ -3544,7 +3591,7 @@ class GenerationPipelineService:
                     ).hexdigest(),
                     allow_cloud=run.submission.allow_cloud,
                     cancelled=run.cancel.is_set,
-                    remaining_seconds=lambda: run.deadline_monotonic - time.monotonic(),
+                    remaining_seconds=lambda: self._remaining(run),
                     replay=run.resumes > 0,
                 ):
                     await self._execute(run, resume)
@@ -4134,7 +4181,9 @@ class GenerationPipelineService:
         reply = None if plan.merged is None else plan.merged.call.reply
         refusal = likeness_refusal(
             enabled=self._settings.likeness.block_named_persons,
-            intent=None if reply is None else reply.intent,
+            intent=(
+                getattr(plan, "restored_likeness_intent", None) if reply is None else reply.intent
+            ),
         )
         if refusal is not None:
             raise StageReviewError(refusal)
@@ -4403,7 +4452,7 @@ class GenerationPipelineService:
         document: dict[str, Any] = {"seed_policy": reseed.seed_policy, "rounds": rounds}
         run.record["count_reseed"] = document
         round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
-        share_seconds = reseed.deadline_share * bounded_wait(deadlines.job_seconds)
+        share_seconds = reseed.deadline_share * deadlines.job_seconds
         planned = stages.plan_calls(submission.generator_id, submission.n, submission.seed)
         used = [(call.seed, call.n) for call in planned]
         stopped: str | None = None
