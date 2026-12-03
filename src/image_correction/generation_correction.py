@@ -62,7 +62,7 @@ from image_correction.generation_references import frozen_bundle_withheld, froze
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.licence_provenance import LicenceProvenanceError
-from image_correction.reference_dispatch import read_edit_dispatches
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, read_edit_dispatches
 from image_correction.user_supplied_references import (
     UserReferenceError,
     declare_user_references,
@@ -216,6 +216,14 @@ class InProcessGenerationCorrector:
             "bundle_id": bundle_id,
             "bundle_sha256": bundle_sha256,
         }
+        plan = handoff.edit_reference_plan
+        if plan is not None:
+            if (
+                plan.source_sha256 != handoff.candidate_sha256
+                or plan.bundle_sha256 != bundle_sha256
+            ):
+                raise GenerationCorrectionError("edit_reference_plan_mismatch")
+            metadata[EDIT_REFERENCE_PLAN_SHA256] = plan.sha256
         if handoff.frozen_bundle_withheld is not None:
             metadata["frozen_bundle_withheld"] = handoff.frozen_bundle_withheld
         try:
@@ -264,6 +272,7 @@ class InProcessGenerationCorrector:
             ledger=handoff.ledger,
             ledger_sha256=handoff.ledger.sha256,
             frozen_bundle=self._frozen(handoff),
+            edit_reference_plan=plan,
         )
         return envelope, prior
 

@@ -53,6 +53,7 @@ from .editor_contracts import (
     MaskTransport,
     reference_input_manifest,
 )
+from .editor_failure import EDITOR_FAILURE_STATUS
 from .editor_package_identity import (
     EditorPackageIdentity,
     PackageIdentityError,
@@ -69,7 +70,6 @@ from .editor_safetensors import (
 from .flux2_artifacts import verify_flux2_artifact_bundle
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
-    FLUX2_FINITE_FAILURE_CODES,
     FLUX2_PROVIDER_ID,
     Flux2BackendConfig,
 )
@@ -132,7 +132,6 @@ from .qwen21_artifacts import (
 )
 from .qwen21_editor import (
     QWEN21_BACKEND_ID,
-    QWEN21_FINITE_FAILURE_CODES,
     QWEN21_PROVIDER_ID,
     Qwen21BackendConfig,
 )
@@ -2597,20 +2596,10 @@ def _service_failure(error: Exception, *, invalid_status: int) -> tuple[int, str
     if isinstance(error, ServiceDeadlineError):
         return 504, "deadline_exceeded"
     if isinstance(error, LocalEditorError):
-        status = {
-            "condition_output_size_mismatch": 400,
-            "out_of_memory": 507,
-            "output_mode_unsupported": 502,
-            "setup_required": 503,
-            "resource_limited": 429,
-            "runtime_failed": 500,
-            "cleanup_failed": 500,
-            "deadline_exceeded": 504,
-        }.get(
-            error.code,
-            500 if error.code in FLUX2_FINITE_FAILURE_CODES | QWEN21_FINITE_FAILURE_CODES else 422,
-        )
-        return status, error.code
+        code = error.code
+        if type(code) is str and code in EDITOR_FAILURE_STATUS:
+            return EDITOR_FAILURE_STATUS[code], code
+        return 500, "runtime_failed"
     if isinstance(error, (ValidationError, ValueError)):
         return invalid_status, "invalid_request"
     if isinstance(error, TimeoutError):

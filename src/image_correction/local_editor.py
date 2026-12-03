@@ -38,7 +38,7 @@ from .editor_contracts import (
     TorchExecutionPrecision,
 )
 from .editor_progress import pipeline_step_total, report_denoise_step
-from .image_headers import require_single_frame_image
+from .image_headers import displayed_image, read_image_orientation, require_single_frame_image
 from .paths import resolve_project_path, resolve_project_root
 from .reference_prompt_compiler import (
     SDXL_CLIP_PROMPT_ID,
@@ -718,12 +718,17 @@ def _decode_image(payload: ImagePayload | AutomaticReferenceImage, mode: str) ->
     # An animated or multi-frame input is refused, never silently read as frame 0.
     require_single_frame_image(payload.data)
     with Image.open(io.BytesIO(payload.data)) as loaded:
-        loaded.load()
-        if loaded.size != (payload.descriptor.size.width, payload.descriptor.size.height):
-            raise ValueError("decoded image geometry does not match its descriptor")
-        if mode == "L" and loaded.mode not in {"1", "L", "RGB"}:
-            raise ValueError("native mask mode is ambiguous")
-        return loaded.convert(mode)
+        expected_size = payload.descriptor.size.width, payload.descriptor.size.height
+        if mode == "L":
+            if read_image_orientation(payload.data, loaded) != 1:
+                raise ValueError("native mask orientation must be identity")
+            if loaded.size != expected_size:
+                raise ValueError("decoded image geometry does not match its descriptor")
+            return loaded.convert(mode)
+        with displayed_image(payload.data, loaded) as display:
+            if display.size != expected_size:
+                raise ValueError("decoded image geometry does not match its descriptor")
+            return display.convert(mode)
 
 
 def batch_strength(overrides: Sequence[float | None], configured: float) -> float:

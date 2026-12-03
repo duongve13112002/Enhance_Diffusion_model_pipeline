@@ -15,6 +15,7 @@ import inspect
 import unicodedata
 from collections.abc import Iterable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -37,6 +38,26 @@ from tests.unit.generation_pipeline_doubles import (
 )
 
 ACTOR = "actor-1"
+
+
+@pytest.mark.parametrize("images", [{}, {"bound-blob": b"malformed bytes"}])
+def test_reference_items_malformed_or_missing_bytes_typed_refusal(images: dict[str, bytes]) -> None:
+    from tests.unit.edit_model_check_support import ledger_for
+
+    ledger = ledger_for("cat", [("cat", "entity")])
+    # Labelled boundary double for an assigned reference whose stored bytes disappeared.
+    bundle: Any = SimpleNamespace(
+        keywords=(
+            SimpleNamespace(
+                keyword_id="keyword",
+                source="original",
+                ledger_requirement_id=ledger.requirements[0].id,
+            ),
+        ),
+        references=(SimpleNamespace(blob_id="bound-blob", keyword_ids=("keyword",)),),
+    )
+    with pytest.raises(pipeline_module.StageFailureError, match="reference_evidence_invalid"):
+        pipeline_module.reference_items(bundle, images, ledger, max_image_pixels=1024)
 
 
 async def run_job(

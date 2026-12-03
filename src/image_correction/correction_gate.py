@@ -93,6 +93,7 @@ from image_correction.merged_vlm_edit import (
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.model_text_reader import bound_model_text_job
 from image_correction.reader_judges import ReaderIdentity, bound_reader_request_policy
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, EditReferencePlan
 from image_correction.region_replan import (
     MALFORMED_AUDIT_CODES,
     AttemptDetail,
@@ -205,6 +206,9 @@ class CorrectionReviewBundle(GateModel):
     # R3-A3: planning-time automatic reference evidence; absent (and omitted, so
     # the bundle bytes are unchanged) when references are off.
     auto_references: AutoReferenceEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    edit_reference_plan: EditReferencePlan | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # B4b: every attempt of the planning-gate region re-plan, bound into the bundle bytes (and so
@@ -390,6 +394,7 @@ class PriorGenerationMaterial:
     ledger: RequirementLedger
     ledger_sha256: Sha256Digest
     frozen_bundle: FrozenBundleInput
+    edit_reference_plan: EditReferencePlan | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ledger, RequirementLedger):
@@ -398,6 +403,13 @@ class PriorGenerationMaterial:
             raise ValueError("prior generation ledger digest does not match")
         if not isinstance(self.frozen_bundle, FrozenBundleInput):
             raise TypeError("prior generation bundle is invalid")
+        plan = self.edit_reference_plan
+        retrieved = self.frozen_bundle.retrieved
+        if plan is not None and (
+            plan.ledger_sha256 != self.ledger_sha256
+            or plan.bundle_sha256 != (None if retrieved is None else retrieved.bundle.bundle_sha256)
+        ):
+            raise ValueError("prior generation edit reference plan does not match")
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,6 +443,11 @@ class CorrectionGateInvocation:
             raise TypeError("gate prior generation material is invalid")
         if not isinstance(self.request, CorrectionRequest):
             raise TypeError("gate request is invalid")
+        plan = None if self.prior is None else self.prior.edit_reference_plan
+        if (self.request.upstream_metadata or {}).get(EDIT_REFERENCE_PLAN_SHA256) != (
+            None if plan is None else plan.sha256
+        ) or (plan is not None and plan.source_sha256 != self.request.source_sha256):
+            raise ValueError("gate edit reference plan does not match")
         if not isinstance(self.planning, RequirementPlanningInvocation):
             raise TypeError("gate planning invocation is invalid")
         if not isinstance(self.audit, AuditInvocation):
@@ -537,6 +554,15 @@ class RequirementAuditCoordinator:
             except asyncio.CancelledError:
                 cancellation.set()
                 raise
+        if (
+            invocation.prior is not None
+            and invocation.prior.edit_reference_plan is not None
+            and outcome.placement_proposal is not None
+        ):
+            # A child would need its own plan tied to the new review and request.
+            return _blocked(
+                invocation.request.request_id, "edit_reference_plan_mismatch", ledger=outcome.ledger
+            )
         update: dict[str, object] = {}
         honoured = None if outcome.ledger is None else self._honoured_clarification(outcome.ledger)
         if honoured is not None:
@@ -1299,6 +1325,9 @@ class RequirementAuditCoordinator:
             region_replan=region_replan,
             edit_rewrite=edit_rewrite,
             image_reading=image_reading,
+            edit_reference_plan=(
+                None if invocation.prior is None else invocation.prior.edit_reference_plan
+            ),
         )
         return PreEditorOutcome(
             status=PreEditorStatus.AWAITING_REVIEW,
@@ -1429,7 +1458,7 @@ class GatedReviewedCorrectionComposer:
             raise TypeError("gate support request is invalid")
         _validate_bundle_integrity(bundle)
         _validate_reviewed_request(bundle, request)
-        if bundle.auto_references is not None:
+        if bundle.auto_references is not None or bundle.edit_reference_plan is not None:
             # R3-A3: automatic references are allocated, sent and judged only by a
             # registered route attempt; this direct path would skip all three.
             raise ValueError("automatic references execute only through a route attempt")
@@ -1556,6 +1585,17 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         raise ValueError("review bundle requirement coverage is untrusted")
     if bundle.ledger.sha256 != bundle.ledger_sha256:
         raise ValueError("review bundle ledger hash does not match")
+    plan = bundle.edit_reference_plan
+    if plan is not None and (
+        plan.source_sha256 != bundle.source_sha256
+        or plan.ledger_sha256 != bundle.ledger_sha256
+        or (
+            bundle.auto_references is not None
+            and bundle.auto_references.bundle_sha256 is not None
+            and bundle.auto_references.bundle_sha256 != plan.bundle_sha256
+        )
+    ):
+        raise ValueError("review bundle edit reference plan does not match")
     if (
         bundle.ledger.original_prompt_id != bundle.original_prompt_id
         or bundle.ledger.original_prompt_sha256 != bundle.original_prompt_sha256
@@ -1610,9 +1650,20 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     # trusted ledger exactly once, under the kind it has there (the replies are digests only).
     check = None if rewrite is None else rewrite.model_check
     if check is not None:
-        kinds = {item.id: item.kind for item in bundle.ledger.requirements}
-        if len(check.pairs) != len(kinds) or any(
-            kinds.get(pair.original_id) is not pair.kind for pair in check.pairs
+        from image_correction.merged_vlm_equivalence import EQUIVALENCE_TEMPLATE_ID
+
+        rows = {item.id: item for item in bundle.ledger.requirements}
+        partners = {pair.original_id: pair.candidate_id for pair in check.pairs}
+        if len(check.pairs) != len(rows) or any(
+            (row := rows.get(pair.original_id)) is None
+            or row.kind is not pair.kind
+            or (
+                row.kind is RequirementKind.NEGATIVE
+                and check.equivalence.prompt_revision != EQUIVALENCE_TEMPLATE_ID
+            )
+            or partners.get(row.negative_target or "", row.negative_target)
+            != pair.candidate_negative_target
+            for pair in check.pairs
         ):
             raise ValueError("review bundle edit rewrite model check does not match the ledger")
     if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:

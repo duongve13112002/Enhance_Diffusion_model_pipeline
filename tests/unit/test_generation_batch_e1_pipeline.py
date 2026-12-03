@@ -24,12 +24,14 @@ from image_correction.config import (
     GenerationRequestImagesSettings,
     GenerationVariantSelectionSettings,
 )
+from image_correction.correction_pipeline import SourceGeometryBounds
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationSubmission,
     RequestImage,
 )
+from image_correction.generation_request_images import EditSourceEnvelope
 from image_correction.references import BindingStrength, ReferenceRole
 from image_correction.variant_selection import VariantReading
 from tests.unit.auto_reference_doubles import Ref
@@ -352,6 +354,62 @@ async def test_input_image_is_the_one_candidate_and_no_generator_call_is_made(
     assert [item.candidate_bytes for item in corrector.calls] == [INPUT]
     assert corrector.calls[0].candidate_sha256 == sha(INPUT)
     await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_edit_source_keeps_assigned_references_under_original_decode_bound(
+    tmp_path: Path,
+) -> None:
+    cat, hat = (item.requirement_id for item in _keyword_set(PAIR).keywords)
+    settings, stages, _ = retrieval_setup(
+        {
+            cat: [Ref("cat", raw=0.9, width=16, height=8)],
+            hat: [Ref("hat", raw=0.85, width=8, height=8)],
+        }
+    )
+    settings = settings.model_copy(update={"correction": edit_settings().correction})
+    stages.settings = settings
+    stages.reference_max_pixels = 64
+    corrector = StubCorrector()
+    envelope = EditSourceEnvelope(
+        route_id="primary",
+        geometry=SourceGeometryBounds(min_side=4, max_side=64, max_pixels=64**2, size_multiple=4),
+        max_aspect_error=0.02,
+        reference_family="flux2",
+        reference_settings=settings.reference_send.model_copy(
+            update={
+                "reference_long_side": 8,
+                "max_pixels": 64,
+                "size_multiple": 4,
+                "size_policy": "per_reference",
+            }
+        ),
+        max_reference_images=2,
+        max_total_reference_pixels=128,
+    )
+    service, _, _ = dated(
+        tmp_path, settings, stages, corrector=corrector, edit_source_envelope=envelope
+    )
+    try:
+        job = await finish(
+            service,
+            GenerationSubmission(PAIR, input_image=image(INPUT), n=1),
+            (INPUT,),
+        )
+        assert stages.calls.get("generate_args") is None
+        assert len(corrector.calls) == 1, job.record.get("failure")
+        refs = stages.calls["accept_args"][0]["references"]
+        assert [item.image.descriptor.size.width for item in refs] == [16, 8]
+        handoff = corrector.calls[0]
+        transport = handoff.edit_reference_plan
+        assert transport is not None
+        assert transport.source_sha256 == handoff.candidate_sha256
+        assert transport.ledger_sha256 == handoff.ledger.sha256
+        assert transport.sha256 == job.record["edit_reference_plan_sha256"]
+        assert [row.sent_width for row in transport.references] == [8, 8]
+        assert transport.references[0].original_sha256 != transport.references[0].sent_sha256
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.asyncio

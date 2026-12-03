@@ -24,6 +24,7 @@ from image_correction.deliverable_label import (
     REASON_USER_MASK_SOFT_GUIDE,
 )
 from image_correction.image_headers import (
+    AlternateOrientationError,
     ImageFrameError,
     read_exif_orientation,
     read_png_structure,
@@ -174,6 +175,8 @@ def validate_user_mask(
         structure = read_png_structure(data)
     except ImageFrameError:
         raise UserMaskError(MASK_MULTI_FRAME) from None
+    except AlternateOrientationError:
+        raise UserMaskError(MASK_ORIENTATION_NOT_IDENTITY) from None
     except ValueError:
         raise UserMaskError(MASK_NOT_AN_IMAGE) from None
     if structure.animated:

@@ -68,6 +68,7 @@ from image_correction.evaluation_replay import (
     canonical_plan_sha256,
     import_reviewed_plan_replay,
 )
+from image_correction.reference_dispatch import EditReferencePlan, PlannedEditReference
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     REFERENCE_DOWNSCALE_UNSUPPORTED,
@@ -505,7 +506,11 @@ def _reference_request(replay: Any, data: bytes, size: tuple[int, int]) -> EditR
 
 
 def _run(
-    data: bytes, size: tuple[int, int], cap: ReferenceCap | None
+    data: bytes,
+    size: tuple[int, int],
+    cap: ReferenceCap | None,
+    *,
+    plan: EditReferencePlan | None = None,
 ) -> tuple[CorrectionPipelineResult, list[EditRequest]]:
     replay = _reference_replay()
     request = _reference_request(replay, data, size)
@@ -536,6 +541,7 @@ def _run(
         requested_preservation_mode="semantic",
         preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
     )
+    work._edit_reference_plan = plan
     result = CorrectionPipeline(
         editor=editor,
         technical_verifier=lambda _request, _result: technical_report(),
@@ -586,6 +592,42 @@ def test_pipeline_sends_the_capped_reference_and_records_its_provenance() -> Non
     )
     with pytest.raises(ValueError, match="another compiled request"):
         _with_sent_references(stripped, (other,))
+
+
+@pytest.mark.parametrize("grid, matches", [(8, True), (16, True), (32, False)])
+def test_fallback_receives_the_planned_reference(grid: int, matches: bool) -> None:
+    image = _png((32, 32))
+    planned = downscale_reference_png(image, (16, 16), max_decode_pixels=1024)
+    source = _reference_request(_reference_replay(), image, (32, 32)).source
+    binding = EditReferencePlan(
+        source_sha256=source.descriptor.sha256,
+        ledger_sha256=CONFIG_SHA256,
+        bundle_sha256=None,
+        canvas_sha256=None,
+        route_id="primary",
+        references=(
+            PlannedEditReference(
+                reference_id=REFERENCE_ID,
+                automatic=False,
+                original_sha256=hashlib.sha256(image).hexdigest(),
+                requirement_ids=("q1",),
+                sent_sha256=hashlib.sha256(planned).hexdigest(),
+                sent_width=16,
+                sent_height=16,
+                sent_byte_count=len(planned),
+            ),
+        ),
+    )
+    result, received = _run(image, (32, 32), _cap(1024, multiple=grid), plan=binding)
+    if matches:
+        (request,) = received
+        (reference,) = request.references
+        assert reference.image.data == planned
+        assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    else:
+        assert not received, "the editor must not receive an image outside the planned roster"
+        assert result.status is PipelineStatus.UNSUPPORTED
+        assert result.reason_codes == ("edit_reference_plan_mismatch",)
 
 
 def test_a_non_default_cap_changes_what_is_sent() -> None:

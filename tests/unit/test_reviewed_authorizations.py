@@ -299,6 +299,24 @@ def test_stored_review_current_bundle_resolves_authority() -> None:
     assert registry.resolve_manifest(store.payloads["authorization"]) == authorization
 
 
+def test_stored_edit_reference_plan_needs_its_request_binding() -> None:
+    from image_correction.reference_dispatch import EditReferencePlan
+
+    store, registry, authorization, raw = _stored_review_probe()
+    plan = EditReferencePlan(
+        source_sha256=raw["source_sha256"],
+        ledger_sha256=raw["ledger_sha256"],
+        bundle_sha256=None,
+        canvas_sha256=None,
+        route_id="primary",
+        references=(),
+    )
+    raw["edit_reference_plan"] = plan.model_dump(mode="json")
+    authorization = store.bind(authorization, json.dumps(raw).encode())
+    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+        registry.resolve_authority(authorization)
+
+
 def test_recorded_qwen_local_authorization_is_refused_without_remapping() -> None:
     from image_correction.verification_contracts import verification_relation
 

@@ -78,7 +78,7 @@ def test_the_prompt_contract_mirrors_the_code_owned_template() -> None:
         f"{eq.EQUIVALENCE_TEMPLATE_ID}\0{eq.EQUIVALENCE_SYSTEM_TEXT}".encode()
     ).hexdigest()
     assert expected == eq.EQUIVALENCE_TEMPLATE_SHA256
-    assert "MERGED_VLM_EQUIVALENCE_V01" in (ROOT / "prompts" / "README.md").read_text(
+    assert "MERGED_VLM_EQUIVALENCE_V02" in (ROOT / "prompts" / "README.md").read_text(
         encoding="utf-8"
     )
 
@@ -175,6 +175,65 @@ UNSAFE = [chr(0), chr(0x1B), chr(0x7F), chr(0xD800), chr(0xE0041)]
 # Invisible format characters stay in the data: a user's prompt may hold joiners (Persian, Hindi)
 # and the rewrite was already checked for them before the model check; here they are JSON text.
 INVISIBLE = [chr(0x202E), chr(0x200B), chr(0x2028), chr(0xFEFF), chr(0x200D)]
+
+
+@pytest.mark.parametrize("target", [None, "text", "missing-entity"])
+def test_equivalence_refuses_negative_scope_change(target: str | None) -> None:
+    text = "cat without hat"
+    original = ledger_for(
+        text, [("cat", "entity"), ("hat", "entity"), ("without hat", "negative", (0, 1), 1)]
+    )
+    row = next(item for item in original.requirements if item.kind is RequirementKind.NEGATIVE)
+    assert row.negative_target is not None
+    changed = row.model_copy(update={"negative_target": target})
+    candidate = original.model_copy(
+        update={
+            "requirements": tuple(
+                changed if item.id == row.id else item for item in original.requirements
+            )
+        }
+    )
+    assert structure_refusal(original, candidate) == eq.CANDIDATE_STRUCTURE_DIFFERS
+
+
+@given(st.booleans())
+def test_pair_mapping_must_preserve_targets_and_dependencies(reverse: bool) -> None:
+    text = "cat without hat"
+    original = ledger_for(
+        text, [("cat", "entity"), ("hat", "entity"), ("without hat", "negative", (0, 1), 1)]
+    )
+    cat, hat, exclusion = original.requirements
+    candidate = original.model_copy(
+        update={"requirements": (hat, cat, exclusion) if reverse else (cat, hat, exclusion)}
+    )
+    request = build_equivalence_request(
+        text, text, original, candidate, max_reason_characters=REASON
+    )
+    for swapped in (False, True):
+        swap_codes = reverse != swapped
+        pairing = {1: 2, 2: 1, 3: 3} if swap_codes else {1: 1, 2: 2, 3: 3}
+        reply = parse_equivalence_reply(
+            reply_text(request, pairing=pairing), request, max_response_bytes=LIMIT
+        )
+        refusal, _ = judge_equivalence(request, reply)
+        assert refusal == (eq.EQUIVALENCE_PAIRING_INVALID if swapped else None)
+
+
+def test_text_target_compares_code_points_and_is_in_the_rendered_request() -> None:
+    text = "no café on the sign"
+    base = ledger_for("cat", [("cat", "entity")])
+    row = base.requirements[0].model_copy(
+        update={"kind": RequirementKind.NEGATIVE, "negative_target": "text", "text": text}
+    )
+    original = base.model_copy(update={"requirements": (row,)})
+    candidate = original.model_copy(
+        update={"requirements": (row.model_copy(update={"text": "no cafe\u0301 on the sign"}),)}
+    )
+    assert structure_refusal(original, candidate) == eq.CANDIDATE_STRUCTURE_DIFFERS
+    rendered = render_equivalence_request(
+        build_equivalence_request(text, text, original, original, max_reason_characters=REASON)
+    )
+    assert json.loads(rendered.user_text)["original_requirements"][0]["negative_target"] == "text"
 
 
 @pytest.mark.parametrize("bad", UNSAFE, ids=[f"U+{ord(item):04X}" for item in UNSAFE])

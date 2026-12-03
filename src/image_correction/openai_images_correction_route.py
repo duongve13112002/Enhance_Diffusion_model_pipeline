@@ -29,6 +29,7 @@ from image_correction.candidate_coordinator import (
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
+    LocalEditorSettings,
     ResolvedRuntimeSettings,
     placement_host_contact_fraction,
 )
@@ -47,7 +48,10 @@ from image_correction.correction_composition import (
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.count_source_counter import editor_count_source_references
-from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
+from image_correction.deterministic_composite import (
+    CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
+    EDITOR_ENVELOPE_UNPROVEN,
+)
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
 from image_correction.edit_rounds import run_edit_rounds
@@ -68,10 +72,10 @@ from image_correction.openai_images_editor import (
     openai_images_capabilities_from_config,
 )
 from image_correction.qwen_client import CredentialProvider
+from image_correction.qwen_condition_size import QwenSizingError, build_sizing_plan
 from image_correction.qwen_prompt_tokens import (
     QwenPromptCounter,
     QwenPromptError,
-    prompt_sizing_plan,
 )
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reference_pass_execution import run_reference_passes
@@ -107,6 +111,12 @@ _MIN_TRANSPORT_CAPACITY = 2
 
 class OpenAIImagesCorrectionRouteError(RuntimeError):
     """A reviewed Images Edit route lost an exact safety or lifecycle binding."""
+
+
+class EditorEnvelopeUnprovenError(CandidateRouteRefusalError):
+    """The bound endpoint lacks a proved receiving edit envelope."""
+
+    code = EDITOR_ENVELOPE_UNPROVEN
 
 
 class CapacityOneRouteRefusalError(OpenAIImagesCorrectionRouteError, CandidateRouteRefusalError):
@@ -245,6 +255,32 @@ def _editor_placed_add_plan(plan: AuditPlan) -> bool:
     )
 
 
+def listener_source_geometry(
+    listener: LocalEditorSettings | None,
+    *,
+    max_input_pixels: int,
+    max_raw_reference_pixels: int | None,
+) -> SourceGeometryBounds | None:
+    """Intersect the receiving edit listener's source envelope with its client limits."""
+    if (
+        listener is None
+        or listener.source_min_side is None
+        or listener.source_max_side is None
+        or listener.source_max_pixels is None
+        or listener.source_size_multiple is None
+    ):
+        return None
+    return SourceGeometryBounds(
+        min_side=listener.source_min_side,
+        max_side=listener.source_max_side,
+        max_pixels=min(listener.source_max_pixels, max_input_pixels),
+        size_multiple=listener.source_size_multiple,
+        max_reference_pixels=(
+            max_input_pixels if max_raw_reference_pixels is None else max_raw_reference_pixels
+        ),
+    )
+
+
 class OpenAIImagesCorrectionRouteExecutor:
     """Execute one evidence-bound Images Edit route and own its async call to completion."""
 
@@ -320,22 +356,11 @@ class OpenAIImagesCorrectionRouteExecutor:
                 "production Images Edit route lacks live endpoint qualification"
             )
         multiple = config.source_size_multiple
-        # The route's evidence-bound envelope: both sides a multiple of the runtime's rule,
-        # within the input pixel budget. A violating source is refused before any call.
-        self._source_geometry = SourceGeometryBounds(
-            min_side=multiple,
-            max_side=config.max_input_pixels // multiple,
-            max_pixels=config.max_input_pixels,
-            size_multiple=multiple,
-            # The adapter refuses any larger input image after it may already be
-            # committed to this route; refusing here keeps the policy advanceable.
-            # Decision 63: a capped route admits raw references up to its separate
-            # ceiling, because the pipeline downscales them to the cap before transport.
-            max_reference_pixels=(
-                config.max_input_pixels
-                if config.max_raw_reference_pixels is None
-                else config.max_raw_reference_pixels
-            ),
+        self._listener = editor.managed_listener_for(images)
+        self._source_geometry = listener_source_geometry(
+            self._listener,
+            max_input_pixels=config.max_input_pixels,
+            max_raw_reference_pixels=config.max_raw_reference_pixels,
         )
         # Decision 55: references above the route's cap are downscaled by the pipeline
         # before transport, so a managed or remote provider receives the same bytes.
@@ -483,7 +508,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             request.source.data,
             reviewed_source,
             self._technical_profile.preservation,
-            size_multiple=self._source_geometry.size_multiple,
+            size_multiple=self._config.source_size_multiple,
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit source changed")
 
@@ -517,7 +542,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             try:
                 counter = self._prompt_token_counter
                 if not isinstance(counter, QwenPromptCounter):
-                    raise ValueError("Qwen prompt counter is unavailable")
+                    raise OpenAIImagesCorrectionRouteError("Qwen prompt counter is unavailable")
                 sizes = [
                     (
                         request.source.descriptor.size.width,
@@ -531,23 +556,25 @@ class OpenAIImagesCorrectionRouteExecutor:
                         for reference in request.references
                     ),
                 ]
-                sizing = prompt_sizing_plan(
-                    counter.contract,
-                    condition_sizes=sizes,
-                    target_size=sizes[0],
-                    max_side=self._config.max_input_pixels,
-                    max_pixels=self._config.max_input_pixels,
-                    max_reference_pixels=self._config.max_input_pixels
-                    * self._config.max_reference_images,
+                listener = self._listener
+                if listener is None or listener.qwen_image is None:
+                    raise OpenAIImagesCorrectionRouteError("Qwen listener envelope is unavailable")
+                sizing = build_sizing_plan(
+                    listener.qwen_image.condition_size_policy,
+                    listener.qwen_image.condition_resolution,
+                    sizes,
+                    max_side=listener.source_max_side,
+                    max_pixels=listener.source_max_pixels,
+                    max_reference_pixels=listener.max_total_reference_pixels,
                 )
                 counter.check(
                     instruction.text,
                     condition_sizes=sizes,
                     target_size=sizes[0],
                     max_prompt_characters=self._config.max_prompt_characters,
-                    **({"sizing_plan": sizing} if sizing is not None else {}),
+                    sizing_plan=sizing,
                 )
-            except (QwenPromptError, ValueError):
+            except (QwenPromptError, QwenSizingError):
                 return EditorResult(
                     request_id=request.request_id,
                     capability_id=request.capabilities.capability_id,
@@ -577,6 +604,8 @@ class OpenAIImagesCorrectionRouteExecutor:
             or context.max_gpu_workers != execution.max_gpu_workers
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit candidate controls changed")
+        if self._source_geometry is None:
+            raise EditorEnvelopeUnprovenError(EDITOR_ENVELOPE_UNPROVEN)
         if self._editor_placed_only and not _editor_placed_add_plan(
             authorization.support_request.reviewed_plan.plan
         ):
@@ -645,6 +674,21 @@ class OpenAIImagesCorrectionRouteExecutor:
                     for region in request.regions
                 ):
                     raise CapacityOneRouteRefusalError(self._service_id, "request region")
+                assert self._listener is not None
+                if (
+                    sum(
+                        reference.image.descriptor.size.width
+                        * reference.image.descriptor.size.height
+                        for reference in request.references
+                    )
+                    > self._listener.max_total_reference_pixels
+                ):
+                    return EditorResult(
+                        request_id=request.request_id,
+                        capability_id=request.capabilities.capability_id,
+                        status=EditorResultStatus.UNSUPPORTED,
+                        reason_codes=("reference_pixel_budget_exceeded",),
+                    )
                 if not self._transport_slots.acquire(
                     deadline=context.deadline_monotonic, cancelled=cancelled
                 ):

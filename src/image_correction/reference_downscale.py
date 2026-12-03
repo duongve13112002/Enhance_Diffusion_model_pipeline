@@ -70,6 +70,12 @@ from image_correction.editor_contracts import (
     ImagePayload,
     ImageRole,
 )
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN_MISMATCH,
+    EditReferencePlanMismatchError,
+    PlannedEditReference,
+    validate_edit_reference_plan,
+)
 
 # Stable refusal codes (protocol-bound). The listener answers the geometry and the size
 # multiple codes with 422.
@@ -388,13 +394,14 @@ def sent_image_id(image_id: str) -> str:
 
 
 def cap_reference(
-    reference: EditorReferenceBinding, cap: ReferenceCap
+    reference: EditorReferenceBinding, cap: ReferenceCap, *, target: tuple[int, int] | None = None
 ) -> tuple[EditorReferenceBinding, SentReferenceRecord]:
     """Return the reference to send and its provenance record."""
 
     original = reference.image.descriptor
     size = original.size
-    target = _planned_bound_reference(reference, cap)
+    if target is None:
+        target = _planned_bound_reference(reference, cap)
     sent = reference
     if target != (size.width, size.height):
         replacement: ImagePayload | AutomaticReferenceImage
@@ -473,7 +480,10 @@ def _planned_bound_reference(
 
 
 def cap_request_references(
-    request: EditRequest, cap: ReferenceCap
+    request: EditRequest,
+    cap: ReferenceCap,
+    *,
+    planned: tuple[PlannedEditReference, ...] | None = None,
 ) -> tuple[EditRequest, tuple[SentReferenceRecord, ...]]:
     """Return the request with every reference under ``cap`` and one record per reference.
 
@@ -484,13 +494,45 @@ def cap_request_references(
 
     if not isinstance(cap, ReferenceCap):
         raise TypeError("reference cap is invalid")
+    required_ids = frozenset(
+        reference_id for edit in request.edits for reference_id in edit.reference_ids
+    )
+    planned = validate_edit_reference_plan(
+        request.references, planned, original=True, required_ids=required_ids
+    )
     if not request.references:
         return request, ()
-    planned = [_planned_bound_reference(reference, cap) for reference in request.references]
+    if planned is None:
+        targets = [_planned_bound_reference(reference, cap) for reference in request.references]
+    else:
+        targets = []
+        for reference, row in zip(request.references, planned, strict=True):
+            size = reference.image.descriptor.size
+            target = (row.sent_width, row.sent_height)
+            width, height = target
+            if (
+                width > size.width
+                or height > size.height
+                or width * height > cap.max_pixels
+                or width % cap.size_multiple
+                or height % cap.size_multiple
+                or (cap.long_side is not None and max(target) > cap.long_side)
+                or abs(width * size.height / (height * size.width) - 1) > cap.max_aspect_error
+                or (
+                    target != (size.width, size.height)
+                    and size.width * size.height > cap.max_decode_pixels
+                )
+            ):
+                raise EditReferencePlanMismatchError(EDIT_REFERENCE_PLAN_MISMATCH)
+            targets.append(target)
     if cap.size_policy == "one_size":
-        require_uniform_reference_sizes(planned)
-    pairs = [cap_reference(reference, cap) for reference in request.references]
+        require_uniform_reference_sizes(targets)
+    pairs = [
+        cap_reference(reference, cap, target=target)
+        for reference, target in zip(request.references, targets, strict=True)
+    ]
     records = tuple(record for _, record in pairs)
+    validate_edit_reference_plan(tuple(reference for reference, _ in pairs), planned, exact=True)
     if not any(record.downscaled for record in records):
         return request, records
     rebuilt = EditRequest.model_validate(

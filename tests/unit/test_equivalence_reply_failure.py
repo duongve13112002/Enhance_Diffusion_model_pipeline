@@ -211,4 +211,4 @@ def test_property_a_refused_reply_always_names_a_recordable_code(content: str) -
 
 def test_the_rendered_request_is_untouched() -> None:
     rendered = render_equivalence_request(_request())
-    assert rendered.prompt_revision == "merged_vlm_equivalence_v01"
+    assert rendered.prompt_revision == "merged_vlm_equivalence_v02"

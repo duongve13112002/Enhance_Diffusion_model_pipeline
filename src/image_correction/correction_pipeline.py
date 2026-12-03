@@ -91,7 +91,16 @@ from image_correction.global_structure_metrics import (
 )
 from image_correction.masking import combine_masks
 from image_correction.object_fit import ObjectFitEvidence
-from image_correction.reference_dispatch import EDIT_DISPATCH, EditDispatch
+from image_correction.reference_dispatch import (
+    EDIT_DISPATCH,
+    EDIT_REFERENCE_PLAN,
+    EDIT_REFERENCE_PLAN_MISMATCH,
+    EditDispatch,
+    EditReferencePlan,
+    EditReferencePlanMismatchError,
+    PlannedEditReference,
+    validate_edit_reference_plan,
+)
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     ReferenceAspectDistortedError,
@@ -237,6 +246,7 @@ class CorrectionPipelineInput(PipelineModel):
     # ``CorrectionPipeline._use`` reads it (a tracked structural test enforces this).
     _auto_reference_use: AutoReferenceUse | None = PrivateAttr(None)
     _reference_pass: ReferencePassExecution | None = PrivateAttr(None)
+    _edit_reference_plan: EditReferencePlan | None = PrivateAttr(None)
 
     job_id: RegistryId
     reviewed_plan: SkipValidation[ReviewedPlanReplay]
@@ -1335,7 +1345,7 @@ class CorrectionPipeline:
             )
         # Decision 35: a downscaling route is preflighted on the canvas it actually sends.
         defer_preflight = composite_route and self._preservation.max_resolution is not None
-        if not defer_preflight:
+        if not defer_preflight and work._edit_reference_plan is None:
             refused = self._preflight_result(work, request, base_key, disposition)
             if refused is not None:
                 return refused
@@ -1389,7 +1399,7 @@ class CorrectionPipeline:
         reviewed_request = request
         if sent is not None:
             request = sent.request
-        if defer_preflight:
+        if defer_preflight and work._edit_reference_plan is None:
             refused = self._preflight_result(work, request, base_key, disposition)
             if refused is not None:
                 return refused
@@ -1438,7 +1448,11 @@ class CorrectionPipeline:
             capped = self._cap_references(work, request, base_key, disposition)
         if isinstance(capped, CorrectionPipelineResult):
             return capped
-        edit_request, sent_references = capped
+        edit_request, sent_references, matched_references = capped
+        if work._edit_reference_plan is not None:
+            refused = self._preflight_result(work, edit_request, base_key, disposition)
+            if refused is not None:
+                return refused
         dispatched: list[EditDispatch] = []
         return _with_sent_references(
             self._run_edit(
@@ -1452,6 +1466,7 @@ class CorrectionPipeline:
                 disposition,
                 replay,
                 dispatched,
+                matched_references,
             ),
             sent_references,
             dispatched,
@@ -1463,13 +1478,44 @@ class CorrectionPipeline:
         request: EditRequest,
         key: PipelineReplayKey,
         disposition: ReplayDisposition,
-    ) -> tuple[EditRequest, tuple[SentReferenceRecord, ...]] | CorrectionPipelineResult:
+    ) -> (
+        tuple[EditRequest, tuple[SentReferenceRecord, ...], tuple[PlannedEditReference, ...] | None]
+        | CorrectionPipelineResult
+    ):
         """Bring every reference under the route's cap, or stop before the editor call."""
 
-        if self._reference_cap is None or not request.references:
-            return request, ()
+        plan = work._edit_reference_plan
+        references = None if plan is None else plan.references
         try:
-            return self._use(work, cap_request_references, request, self._reference_cap)
+            required_ids = frozenset(
+                reference_id for edit in request.edits for reference_id in edit.reference_ids
+            )
+            matched = validate_edit_reference_plan(
+                request.references, references, original=True, required_ids=required_ids
+            )
+            result: tuple[EditRequest, tuple[SentReferenceRecord, ...]] = (request, ())
+            if self._reference_cap is not None and request.references:
+                if matched is None:
+                    result = self._use(work, cap_request_references, request, self._reference_cap)
+                else:
+                    result = self._use(
+                        work,
+                        cap_request_references,
+                        request,
+                        self._reference_cap,
+                        planned=matched,
+                    )
+            validate_edit_reference_plan(result[0].references, matched, exact=True)
+            return (*result, matched)
+        except EditReferencePlanMismatchError:
+            return _result(
+                work,
+                PipelineStatus.UNSUPPORTED,
+                PipelineStage.PREFLIGHT,
+                (EDIT_REFERENCE_PLAN_MISMATCH,),
+                key,
+                disposition,
+            )
         except AutoReferenceRevokedError as error:
             return _revoked(work, PipelineStage.PREFLIGHT, key, disposition, error=error)
         except ReferenceDownscaleError as error:
@@ -1506,6 +1552,7 @@ class CorrectionPipeline:
         disposition: ReplayDisposition,
         replay: PipelineReplayRecord | None,
         dispatched: list[EditDispatch],
+        matched_references: tuple[PlannedEditReference, ...] | None,
     ) -> CorrectionPipelineResult:
         """Run the planned request from compilation to the result gate.
 
@@ -1556,6 +1603,7 @@ class CorrectionPipeline:
             return stop
 
         token = EDIT_DISPATCH.set((work.job_id, dispatched.append))
+        reference_token = EDIT_REFERENCE_PLAN.set(matched_references)
         try:
             with self._timed("editor"):
                 editor_result = self._use(work, self._editor, edit_request, compiled)
@@ -1584,6 +1632,7 @@ class CorrectionPipeline:
                 compiled=compiled,
             )
         finally:
+            EDIT_REFERENCE_PLAN.reset(reference_token)
             EDIT_DISPATCH.reset(token)
         if not isinstance(editor_result, EditorResult):
             return _result(

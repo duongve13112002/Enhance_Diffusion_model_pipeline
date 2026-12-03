@@ -109,6 +109,7 @@ from image_correction.placement_authority import (
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, EditReferencePlan
 from image_correction.reference_pipeline import (
     BoundReferenceContext,
     bind_schema_05_request,
@@ -309,6 +310,7 @@ _SupportWire = _dataclass_wire(
     # R3-MERGED-VLM M3b: the edit rewrite is read from the hash-bound bundle per route attempt,
     # never stored in an authorization.
     rewritten_intent=None,
+    edit_reference_plan=None,
 )
 
 
@@ -1833,8 +1835,13 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("authorization job binding is stale")
         if record.expires_at is not None and self._now() >= record.expires_at:
             raise ReviewedAuthorizationError("authorization destination rights have expired")
-        self._validate_review_binding(authorization)
-        return authorization
+        plan = self._validate_review_binding(authorization)
+        if plan is None:
+            return authorization
+        return replace(
+            authorization,
+            support_request=replace(authorization.support_request, edit_reference_plan=plan),
+        )
 
     def _validate(
         self,
@@ -1890,7 +1897,9 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("authorization audit context binding changed")
         _validate_destination_references(support, destination_references)
 
-    def _validate_review_binding(self, authorization: ReviewedExecutionAuthorization) -> None:
+    def _validate_review_binding(
+        self, authorization: ReviewedExecutionAuthorization
+    ) -> EditReferencePlan | None:
         """Check persisted authority on every load, independently of destination transport."""
         review_binding = self._stored_review_binding(
             authorization.job_id, authorization.audit_context
@@ -2015,6 +2024,10 @@ class ReviewedExecutionRegistry:
         ):
             raise ReviewedAuthorizationError("authorization visual binding changed")
         self._validate_support_evidence(authorization, review_binding)
+        plan = review_binding["edit_reference_plan"]
+        if plan is not None and not isinstance(plan, EditReferencePlan):
+            raise ReviewedAuthorizationError("stored edit reference plan is invalid")
+        return plan
 
     def _validate_support_evidence(
         self, authorization: ReviewedExecutionAuthorization, binding: dict[str, Any]
@@ -2559,6 +2572,16 @@ class ReviewedExecutionRegistry:
             ledger_lineage = self._verify_stored_ledger_lineage(job_id, bundle, result["request"])
             result["ledger_lineage"] = ledger_lineage
             request = result["request"]
+            plan_binding = bundle.edit_reference_plan
+            metadata = request.upstream_metadata or {}
+            if metadata.get(EDIT_REFERENCE_PLAN_SHA256) != (
+                None if plan_binding is None else plan_binding.sha256
+            ) or (
+                plan_binding is not None
+                and plan_binding.bundle_sha256 != metadata.get("bundle_sha256")
+            ):
+                raise ValueError("review bundle edit reference plan changed")
+            result["edit_reference_plan"] = plan_binding
             destination = (
                 bind_schema_06_request(
                     request,
@@ -2964,6 +2987,7 @@ def _encode_authorization(
         or authorization.support_request.dropped_edit_ids is not None
         or authorization.support_request.user_references is not None
         or authorization.support_request.rewritten_intent is not None
+        or authorization.support_request.edit_reference_plan is not None
     ):
         raise ReviewedAuthorizationError("an authorization cannot carry a route overlay")
     support = _SUPPORT_ADAPTER.dump_python(
@@ -2993,6 +3017,7 @@ def _encode_authorization(
     support.pop("dropped_edit_ids", None)
     support.pop("user_references", None)
     support.pop("rewritten_intent", None)
+    support.pop("edit_reference_plan", None)
     if not _object_fit_enabled(authorization.support_request):
         # R3-OBJECT-FIT: an off profile leaves the stored bytes unchanged.
         support.pop("object_fit_settings", None)

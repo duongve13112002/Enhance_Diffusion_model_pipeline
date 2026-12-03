@@ -82,7 +82,7 @@ from image_correction.json_depth import (
 )
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
-from image_correction.reference_dispatch import unique_edit_dispatches
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_MISMATCH, unique_edit_dispatches
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.requirement_ledger import CLARIFICATION_USABLE
 from image_correction.resources import run_non_abandonable_thread
@@ -4199,7 +4199,11 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
             and bool(result.reason_codes)
             and set(result.reason_codes).issubset(
                 {item.value for item in EditorSupportCode}
-                | {SOURCE_GEOMETRY_UNSUPPORTED, REFERENCE_GEOMETRY_UNSUPPORTED}
+                | {
+                    SOURCE_GEOMETRY_UNSUPPORTED,
+                    REFERENCE_GEOMETRY_UNSUPPORTED,
+                    EDIT_REFERENCE_PLAN_MISMATCH,
+                }
                 | COMPOSITE_PRECALL_REFUSALS
             )
         )
@@ -4359,9 +4363,14 @@ def _result_summary(
     dispatched = {item.image_id for receipt in receipts for item in receipt.automatic}
     dispatched_users = {item.image_id for receipt in receipts for item in receipt.user}
     if receipts:
-        summary["reference_dispatch_receipts"] = [
-            asdict(receipt) | {"event_id": receipt.event_id.hex} for receipt in receipts
-        ]
+        rows = []
+        for receipt in receipts:
+            row = asdict(receipt) | {"event_id": receipt.event_id.hex}
+            for binding in (*row["automatic"], *row["user"]):
+                if binding["sent_sha256"] is None:
+                    del binding["sent_sha256"]
+            rows.append(row)
+        summary["reference_dispatch_receipts"] = rows
     if result.auto_references is not None or receipts or legacy:
         from image_correction.auto_references import edit_reference_payload
 

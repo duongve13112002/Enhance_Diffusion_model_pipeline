@@ -74,6 +74,7 @@ from image_correction.json_depth import (
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.planner_attribution import attribute_ledger
 from image_correction.reference_bundles import FrozenReferenceBundle
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256
 from image_correction.requirement_ledger import (
     CLARIFICATION_NONE,
     CLARIFICATION_USABLE,
@@ -451,6 +452,8 @@ class DurableCorrectionDispatcher:
             raise ValueError("edit_job is set exactly by the Images Edit entry")
         if IN_PROCESS_JOB_ID.fullmatch(envelope.request.request_id) is not None:
             raise ValueError("correction job id is reserved for in-process submissions")
+        if EDIT_REFERENCE_PLAN_SHA256 in (envelope.request.upstream_metadata or {}):
+            raise ValueError("edit reference plans are supplied by in-process submissions")
         return await self._submit(envelope, source, actor_id, None, user_mask)
 
     async def submit_in_process(
@@ -482,6 +485,12 @@ class DurableCorrectionDispatcher:
             or request.explicit_reference_ids
         ):
             raise ValueError("in-process correction submission is not admissible")
+        plan = prior.edit_reference_plan
+        metadata = request.upstream_metadata or {}
+        if metadata.get(EDIT_REFERENCE_PLAN_SHA256) != (None if plan is None else plan.sha256) or (
+            plan is not None and plan.source_sha256 != request.source_sha256
+        ):
+            raise ValueError("in-process edit reference plan does not match")
         try:
             declared = declared_user_references(request.upstream_metadata)
         except UserReferenceError:

@@ -174,6 +174,7 @@ IMPLEMENTATION_FILES = (
     "editor_progress.py",
     "linux_process_ownership.py",
     "editor_worker.py",
+    "editor_failure.py",
     "editor_worker_protocol.py",
     "editor_concurrency_smoke.py",
     "concurrency.py",

@@ -15,7 +15,11 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.reference_dispatch import observe_edit_dispatch
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN,
+    observe_edit_dispatch,
+    validate_edit_reference_plan,
+)
 from image_correction.wait_limits import bounded_wait
 
 from .auto_reference_access import explicit_bytes
@@ -265,6 +269,7 @@ class EditorExternalClient:
             return self._edit_admitted(request)
 
     def _edit_admitted(self, request: EditRequest) -> EditorResult:
+        validate_edit_reference_plan(request.references, EDIT_REFERENCE_PLAN.get(), exact=True)
         if len(compile_edit_instruction(request).text) > self.config.max_prompt_characters:
             raise EditorClientError(
                 "request_too_large",

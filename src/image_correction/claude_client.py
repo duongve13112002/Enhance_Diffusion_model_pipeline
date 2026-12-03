@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
-from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageCms, UnidentifiedImageError
 from pydantic import ValidationError
 
 from image_correction.claude_call_ledger import (
@@ -55,6 +55,7 @@ from image_correction.claude_settings import (
     escalation_label_admitted,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall
+from image_correction.image_headers import ImageFrameError, displayed_image, read_image_orientation
 from image_correction.image_transfer import (
     IMAGE_TRANSFER_MULTIFRAME,
     IMAGE_TRANSFER_OVERSIZED,
@@ -488,15 +489,7 @@ def _normalise_image(
                 raise ClaudeSetupError(
                     "Claude image format or geometry does not match its manifest"
                 )
-            if getattr(opened, "n_frames", 1) != 1:
-                raise ClaudeImageTransferError(
-                    "Claude image has several frames and would be cut to the first",
-                    code=IMAGE_TRANSFER_MULTIFRAME,
-                )
-            exif = opened.getexif()
-            orientation = exif.get(274, 1)  # Protocol-bound EXIF orientation tag/default.
-            if type(orientation) is not int or orientation not in range(1, 9):
-                raise ClaudeSetupError("Claude EXIF orientation is invalid")
+            orientation = read_image_orientation(image.data, opened)
             if spatial_evidence and orientation != 1:
                 raise ClaudeSpatialEvidenceError()
             encoded_width, encoded_height = opened.size
@@ -508,7 +501,8 @@ def _normalise_image(
                 permitted_geometry.add(oriented_geometry)
             if (image.width, image.height) not in permitted_geometry:
                 raise ClaudeSetupError("Claude image geometry does not match its manifest")
-            with ImageOps.exif_transpose(opened) as oriented:
+            with displayed_image(image.data, opened) as oriented:
+                exif_present = 274 in opened.getexif()
                 # High-bit-depth samples are rescaled by value range (never clipped).
                 tone = tone_transform_of(oriented)
                 narrowed = to_eight_bit(oriented)
@@ -558,6 +552,10 @@ def _normalise_image(
         raise
     except ImageTransferError as error:
         raise ClaudeImageTransferError(f"Claude {error}", code=error.code) from None
+    except ImageFrameError:
+        raise ClaudeImageTransferError(
+            "Claude image must be a single still frame", code=IMAGE_TRANSFER_MULTIFRAME
+        ) from None
     except Image.DecompressionBombError:
         raise ClaudeImageTransferError(
             "Claude image declares more pixels than can be decoded", code=IMAGE_TRANSFER_OVERSIZED
@@ -595,7 +593,7 @@ def _normalise_image(
         "declared_width": image.width,
         "declared_height": image.height,
         "exif_orientation": orientation,
-        "exif_present": 274 in exif,
+        "exif_present": exif_present,
         "normalization_revision": "exif-srgb-png-v1",
         "transfer_media_type": "image/png",
         "bytes": len(data),

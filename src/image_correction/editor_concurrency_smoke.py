@@ -1006,6 +1006,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_service.py",
     "images_edit_endpoint.py",
     "editor_worker.py",
+    "editor_failure.py",
     "editor_worker_protocol.py",
     "local_editor.py",
     "json_depth.py",

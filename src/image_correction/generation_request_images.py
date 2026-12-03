@@ -16,24 +16,29 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import unicodedata
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from PIL import Image, ImageOps
+from PIL import Image
 
 from image_correction.config import (
     GenerationPlaceIdentitySettings,
+    GenerationReferenceSendSettings,
     GenerationRequestImagesSettings,
 )
+from image_correction.correction_pipeline import SourceGeometryBounds
 from image_correction.generation_keyword_gate import generation_subject_is_safe
 from image_correction.generation_references import GenerationReferenceRecord
 from image_correction.image_headers import (
     EncodedImageHeader,
     ImageFrameError,
+    displayed_image,
     read_encoded_image_header,
+    read_png_structure,
     require_single_frame_image,
 )
 from image_correction.reference_prompt_compiler import prompt_image_indexes
@@ -58,7 +63,9 @@ USER_REFERENCE_MEDIA_MISMATCH: Final = "user_reference_media_type_mismatch"
 INPUT_IMAGE_INVALID: Final = "input_image_invalid"
 INPUT_IMAGE_MEDIA_MISMATCH: Final = "input_image_media_type_mismatch"
 EDIT_SOURCE_TOO_LARGE: Final = "edit_source_too_large"
+EDIT_SOURCE_NOT_FITTABLE: Final = "edit_source_not_fittable"
 EDIT_SOURCE_ALPHA: Final = "edit_source_alpha_unsupported"
+EDIT_SOURCE_PIXEL_FORMAT: Final = "edit_source_pixel_format_unsupported"
 # Artifact-bound: the neutral roster noun of a user reference that carries no usable label.
 NEUTRAL_SUBJECT: Final = "reference provided with the request"
 # Safety-bound: the roster noun is at most as long as a record's ``subject`` field.
@@ -73,6 +80,46 @@ class RequestImageError(ValueError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class EditSourceEnvelope:
+    """The validated receiving route's geometry and aspect bounds."""
+
+    route_id: str
+    geometry: SourceGeometryBounds
+    max_aspect_error: float
+    reference_family: str | None = None
+    reference_settings: GenerationReferenceSendSettings | None = None
+    max_reference_images: int = 0
+    max_total_reference_pixels: int = 0
+
+    def fit(self, width: int, height: int, long_side: int, max_pixels: int) -> tuple[int, int]:
+        """Find the largest admissible long edge and the closest short edge on its grid."""
+        bounds = self.geometry
+        grid = bounds.size_multiple
+        landscape = width >= height
+        original_long, original_short = (width, height) if landscape else (height, width)
+        ratio = original_short / original_long
+        pixel_bound = min(max_pixels, bounds.max_pixels)
+        largest = min(long_side, bounds.max_side, pixel_bound // bounds.min_side)
+        for long in range(largest // grid * grid, bounds.min_side - 1, -grid):
+            exact = long * ratio / grid
+            upper = min(long, pixel_bound // long) // grid
+            edges = {min(upper, math.floor(exact)), min(upper, math.ceil(exact))}
+            targets = [
+                (long, short * grid) if landscape else (short * grid, long)
+                for short in edges
+                if short * grid >= bounds.min_side
+            ]
+            if not targets:
+                continue
+            target = min(
+                targets, key=lambda size: (abs(size[0] * height / (size[1] * width) - 1), size)
+            )
+            if abs(target[0] * height / (target[1] * width) - 1) <= self.max_aspect_error:
+                return target
+        raise RequestImageError(EDIT_SOURCE_NOT_FITTABLE)
 
 
 class DeclaredImage(Protocol):
@@ -204,6 +251,7 @@ def prepare_edit_source(
     *,
     max_decode_pixels: int,
     max_pixels: int,
+    envelope: EditSourceEnvelope | None = None,
 ) -> EditSource:
     """The bytes the correction stage edits (decision 346).
 
@@ -230,9 +278,13 @@ def prepare_edit_source(
         "original_byte_count": len(data),
         "long_side": long_side,
     }
+    if envelope is not None:
+        base["editor_route_id"] = envelope.route_id
     if long_side is None or max(width, height) == long_side:
         if width * height > max_pixels:
             raise RequestImageError(EDIT_SOURCE_TOO_LARGE)
+        if envelope is not None and not envelope.geometry.admits(width, height):
+            raise RequestImageError(EDIT_SOURCE_NOT_FITTABLE)
         document = {
             **base,
             "transform": "none",
@@ -243,7 +295,11 @@ def prepare_edit_source(
         }
         return EditSource(data, digest, document)
     scale = long_side / max(width, height)
-    target = (max(1, round(width * scale)), max(1, round(height * scale)))
+    target = (
+        (max(1, round(width * scale)), max(1, round(height * scale)))
+        if envelope is None
+        else envelope.fit(width, height, long_side, max_pixels)
+    )
     if target[0] * target[1] > max_pixels:
         raise RequestImageError(EDIT_SOURCE_TOO_LARGE)
     resized = _resize_png(data, target, max_decode_pixels)
@@ -273,12 +329,17 @@ def _resize_png(data: bytes, target: tuple[int, int], max_decode_pixels: int) ->
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(data)) as opened:
                 profile = opened.info.get("icc_profile")
-                oriented = ImageOps.exif_transpose(opened)
-                if oriented.width * oriented.height > max_decode_pixels:
+                if opened.width * opened.height > max_decode_pixels:
                     raise RequestImageError(INPUT_IMAGE_INVALID)
-                if oriented.has_transparency_data:
-                    raise RequestImageError(EDIT_SOURCE_ALPHA)
-                rgb = oriented.convert("RGB")
+                with displayed_image(data, opened) as oriented:
+                    if oriented.has_transparency_data:
+                        raise RequestImageError(EDIT_SOURCE_ALPHA)
+                    # Resizing encodes RGB. Refuse sample narrowing and profiles for other modes.
+                    if (opened.format == "PNG" and read_png_structure(data).bit_depth > 8) or (
+                        profile is not None and oriented.mode not in {"RGB", "P"}
+                    ):
+                        raise RequestImageError(EDIT_SOURCE_PIXEL_FORMAT)
+                    rgb = oriented.convert("RGB")
     except RequestImageError:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError):

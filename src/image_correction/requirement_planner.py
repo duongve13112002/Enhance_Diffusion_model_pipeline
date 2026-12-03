@@ -11,7 +11,7 @@ import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self, cast, get_args
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self, TypeGuard, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
@@ -65,7 +65,6 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     ABSENT_NEGATIVE_SCOPE,
-    LEDGER_CONTRACT_VERSION,
     NEGATIVE_REPAIR_SKIPPED,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     UNSAFE_NEGATIVE_SCOPE,
@@ -147,6 +146,15 @@ REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 REPAIR_CHANGED_NEGATIVE_SCOPE_CODE = "planner_repair_changed_negative_scope"
 # T-E2d: a repair added, moved, widened, re-polarised or dropped a text carrier of the first reply.
 REPAIR_CHANGED_TEXT_CODE = "planner_repair_changed_text"
+REPAIR_UNTRUSTED_CODE = "planner_repair_untrusted"
+_REPAIR_LINEAGE_CODES = frozenset(
+    {
+        REPAIR_DROPPED_REQUIREMENT_CODE,
+        REPAIR_CHANGED_NEGATIVE_SCOPE_CODE,
+        REPAIR_CHANGED_TEXT_CODE,
+        REPAIR_UNTRUSTED_CODE,
+    }
+)
 
 
 class PlannerModel(BaseModel):
@@ -943,6 +951,7 @@ class RequirementPlannerService:
                 candidate is not None
                 and candidate.status is LedgerStatus.COMPLETE
                 and (_trusted(candidate) or not per_request)
+                and (escalated is None or not escalated.unbound_text_items)
             )
 
         outcome, ledger, previous_content, feedback = await self._attempt(
@@ -975,13 +984,17 @@ class RequirementPlannerService:
             if repaired is not None:
                 outcome, ledger, previous_content, feedback = (
                     repair_outcome,
-                    repaired,
+                    _select_repair_ledger(ledger, repaired, tuple(attempts)),
                     repair_content,
                     repair_feedback,
                 )
             elif ledger is not None:
                 # The refused or unreadable repair is recorded on the standing ledger.
                 ledger = _with_attempts(ledger, tuple(attempts))
+            if _repair_lineage_held(ledger):
+                return RequirementPlanningResult(
+                    ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
+                )
         if accept_local(ledger):
             assert ledger is not None
             if escalation is not None and window_trigger is None:
@@ -1018,6 +1031,12 @@ class RequirementPlannerService:
             )
             if retry_ledger is not None:
                 ledger = retry_ledger
+                if _repair_lineage_held(ledger):
+                    return RequirementPlanningResult(
+                        ledger=ledger,
+                        decision=PlannerServiceDecision.NEEDS_REVIEW,
+                        fallback_used=False,
+                    )
             if accept_local(ledger):
                 assert ledger is not None
                 if escalation is not None and window_trigger is None:
@@ -1087,20 +1106,14 @@ class RequirementPlannerService:
                     )
                     if repaired is None and escalated is not None:
                         escalated = _with_attempts(escalated, tuple(attempts))
-                    elif repaired is not None and any(
-                        item.code
-                        in {REPAIR_DROPPED_REQUIREMENT_CODE, REPAIR_CHANGED_NEGATIVE_SCOPE_CODE}
-                        for item in repaired.diagnostics
-                    ):
-                        # Preserve the held ledger and its lineage diagnostic. Using a
-                        # local ledger here would conceal the escalation refusal.
+                    elif repaired is not None:
+                        escalated = _select_repair_ledger(escalated, repaired, tuple(attempts))
+                    if _repair_lineage_held(escalated):
                         return RequirementPlanningResult(
-                            ledger=repaired,
+                            ledger=escalated,
                             decision=PlannerServiceDecision.NEEDS_REVIEW,
                             fallback_used=True,
                         )
-                    else:
-                        escalated = repaired
                 # The same completeness rule as any local result; consumers still
                 # apply the trusted-coverage test, so schema validity never passes.
                 if escalated is not None and escalated.status is LedgerStatus.COMPLETE:
@@ -1117,6 +1130,17 @@ class RequirementPlannerService:
                         decision=PlannerServiceDecision.COMPLETE,
                         fallback_used=True,
                     )
+        if escalated is not None and escalated.unbound_text_items:
+            return RequirementPlanningResult(
+                ledger=_review_ledger(
+                    escalated,
+                    attempts=tuple(attempts),
+                    code="trusted_ledger_incomplete",
+                    message="The bounded planner sequence did not establish complete coverage.",
+                ),
+                decision=PlannerServiceDecision.NEEDS_REVIEW,
+                fallback_used=True,
+            )
         if ledger is None and escalated is not None:
             ledger = escalated
         if (
@@ -1209,9 +1233,16 @@ class RequirementPlannerService:
                     work_deadline=work_deadline,
                 )
                 if repaired is not None:
-                    outcome, ledger = repair_outcome, repaired
+                    outcome = repair_outcome
+                    ledger = _select_repair_ledger(ledger, repaired, tuple(attempts))
                 elif ledger is not None:
                     ledger = _with_attempts(ledger, tuple(attempts))
+                if _repair_lineage_held(ledger):
+                    return RequirementPlanningResult(
+                        ledger=ledger,
+                        decision=PlannerServiceDecision.NEEDS_REVIEW,
+                        fallback_used=False,
+                    )
             if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
                 return RequirementPlanningResult(
                     ledger=ledger,
@@ -1253,9 +1284,15 @@ class RequirementPlannerService:
                 )
                 if local_ledger is not None:
                     ledger = local_ledger
-                if local_ledger is not None and local_ledger.status is LedgerStatus.COMPLETE:
+                    if _repair_lineage_held(ledger):
+                        return RequirementPlanningResult(
+                            ledger=ledger,
+                            decision=PlannerServiceDecision.NEEDS_REVIEW,
+                            fallback_used=fallback_used,
+                        )
+                if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
                     return RequirementPlanningResult(
-                        ledger=local_ledger,
+                        ledger=ledger,
                         decision=PlannerServiceDecision.COMPLETE,
                         fallback_used=fallback_used,
                     )
@@ -2064,6 +2101,36 @@ def _with_attempts(
     )
 
 
+def _repair_lineage_held(ledger: RequirementLedger | None) -> TypeGuard[RequirementLedger]:
+    return (
+        ledger is not None
+        and ledger.status is LedgerStatus.NEEDS_REVIEW
+        and any(item.code in _REPAIR_LINEAGE_CODES for item in ledger.diagnostics)
+    )
+
+
+def _select_repair_ledger(
+    first: RequirementLedger | None,
+    repaired: RequirementLedger,
+    attempts: tuple[PlannerAttemptEvidence, ...],
+) -> RequirementLedger:
+    """Keep a readable first reply when a repair fails to establish trusted coverage."""
+    if first is None or _trusted(repaired) or _repair_lineage_held(repaired):
+        return repaired
+    if not first.unbound_text_items and not any(
+        row.negative_target is not None or row.requested_edit or row.change_kind is ChangeKind.TEXT
+        for row in first.requirements
+    ):
+        return repaired
+    return _review_ledger(
+        first,
+        attempts=attempts,
+        code=REPAIR_UNTRUSTED_CODE,
+        message="The repair did not establish trusted coverage of the first reply.",
+        coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
+    )
+
+
 # Worked examples as data, so a test can replay each one as a reply: every index in the
 # rendered text is derived from the item order and cannot drift from the items. Registered prompt
 # data ``REQUIREMENT_PLANNER_ILLUSTRATIONS_V01`` (prompts/README.md): an English and a Chinese
@@ -2578,19 +2645,12 @@ def _review_ledger(
 ) -> RequirementLedger:
     diagnostics = {item.code: item for item in base.diagnostics}
     diagnostics[code] = LedgerDiagnostic(code=code, message=message)
-    return RequirementLedger(
-        contract_version=LEDGER_CONTRACT_VERSION,
-        planner_payload_version=base.planner_payload_version,
-        upgraded_from_version=base.upgraded_from_version,
-        ledger_id=base.ledger_id,
-        original_prompt_id=base.original_prompt_id,
-        original_prompt_sha256=base.original_prompt_sha256,
-        enhanced_prompt_id=base.enhanced_prompt_id,
-        enhanced_prompt_sha256=base.enhanced_prompt_sha256,
-        status=LedgerStatus.NEEDS_REVIEW,
-        coverage_verdict=coverage_verdict or base.coverage_verdict,
-        requirements=base.requirements,
-        diagnostics=tuple(diagnostics.values()),
-        planner_attempts=attempts,
-        unbound_text_items=base.unbound_text_items,
+    return RequirementLedger.model_validate(
+        {
+            **base.model_dump(mode="python"),
+            "status": LedgerStatus.NEEDS_REVIEW,
+            "coverage_verdict": coverage_verdict or base.coverage_verdict,
+            "diagnostics": tuple(diagnostics.values()),
+            "planner_attempts": attempts,
+        }
     )

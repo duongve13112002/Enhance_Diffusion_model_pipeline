@@ -57,6 +57,7 @@ from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
     GenerationPipelineSettings,
+    GenerationReferenceSendSettings,
     RequirementPlannerSettings,
     ResolvedRuntimeSettings,
 )
@@ -152,6 +153,7 @@ from image_correction.generation_registry import (
     GeneratorSettings,
     plan_generation_calls,
 )
+from image_correction.generation_request_images import EditSourceEnvelope
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
     GenerationKeywordSet,
@@ -2712,6 +2714,72 @@ def generation_service_from_runtime(
         stages=build_production_stages(resolved, requirement_runtime=requirement_runtime),
         config_sha256=config_sha256,
         corrector=corrector,
+        edit_source_envelope=_edit_source_envelope(resolved),
+        require_edit_source_envelope=True,
+    )
+
+
+def _edit_source_envelope(resolved: ResolvedRuntimeSettings) -> EditSourceEnvelope | None:
+    """Select the first correction route's proved source envelope before making a derivative."""
+    from image_correction.openai_images_correction_route import listener_source_geometry
+
+    runtime = resolved.settings
+    correction = runtime.correction
+    if correction is None:
+        return None
+    route_id = correction.candidate_policy.route_chain[0]
+    editor = runtime.editor
+    binding = editor.openai_images_for_route(route_id)
+    if binding is not None:
+        listener = editor.managed_listener_for(binding)
+        max_pixels = binding.max_input_pixels
+        max_raw_reference_pixels = binding.max_raw_reference_pixels
+    elif editor.services[route_id].protocol == "project_editor_v1":
+        listener = editor.local_for_route(route_id)
+        if listener is None or listener.deployment_mode != "managed_local":
+            return None
+        max_pixels = listener.max_image_pixels
+        max_raw_reference_pixels = None
+    else:
+        return None
+    geometry = listener_source_geometry(
+        listener,
+        max_input_pixels=max_pixels,
+        max_raw_reference_pixels=max_raw_reference_pixels,
+    )
+    if geometry is None or listener is None:
+        return None
+    pipeline = runtime.generation_pipeline
+    assert pipeline is not None
+    refs = None
+    family = None
+    if binding is not None and binding.max_reference_images:
+        family = FAMILY_QWEN_IMAGE if binding.model_variant == "qwen-image-2.1" else FAMILY_FLUX2
+        refs = GenerationReferenceSendSettings(
+            max_pixels=binding.reference_max_pixels or listener.max_image_pixels,
+            size_multiple=(
+                binding.source_size_multiple if binding.reference_max_pixels is not None else 1
+            ),
+            max_decode_pixels=min(
+                pipeline.reference_send.max_decode_pixels,
+                binding.max_raw_reference_pixels or binding.max_input_pixels,
+            ),
+            max_aspect_error=binding.reference_max_aspect_error,
+            size_policy=(
+                "keep_first_size"
+                if binding.reference_size_policy == "one_size"
+                else "per_reference"
+            ),
+            reference_long_side=binding.reference_long_side,
+        )
+    return EditSourceEnvelope(
+        route_id=route_id,
+        geometry=geometry,
+        max_aspect_error=listener.reference_max_aspect_error,
+        reference_family=family,
+        reference_settings=refs,
+        max_reference_images=0 if binding is None else binding.max_reference_images,
+        max_total_reference_pixels=listener.max_total_reference_pixels,
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -56,6 +57,33 @@ from image_correction.resource_envelope import (
     ResourceInventory,
 )
 from tests.config_factories import make_editor_service_config
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("invalid_image", "invalid_image"), (["invalid_image"], "runtime_failed")],
+)
+def test_editor_worker_error_frame_keeps_only_typed_codes(
+    code: object, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import editor_worker
+    from image_correction.editor_worker_protocol import read_frame
+
+    class RefusalError(ValueError):
+        pass
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        error = RefusalError("synthetic worker refusal")
+        error.code = code  # type: ignore[attr-defined]
+        raise error
+
+    monkeypatch.setattr(editor_worker, "loads_bounded", refuse)
+    output = io.BytesIO()
+    assert editor_worker._run_generation("{}", 1, io.BytesIO(), output, io.StringIO()) == 1
+    output.seek(0)
+    frame = read_frame(output, 1024)
+    assert frame["kind"] == "error"
+    assert frame["code"] == expected
 
 
 def _ample_resource_probe(_timeout: float, include_gpus: bool) -> ResourceInventory:
@@ -288,7 +316,7 @@ async def test_editor_asgi_maps_bounded_service_errors_without_detail_leakage(
             500,
             "flux_non_finite_decode",
         ),
-        (LocalEditorError("unknown", "private"), 422, "unknown"),
+        (LocalEditorError("unknown", "private"), 500, "runtime_failed"),
         (TimeoutError("private"), 504, "deadline_exceeded"),
         (RuntimeError("private"), 500, "runtime_failed"),
     )

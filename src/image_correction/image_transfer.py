@@ -28,7 +28,7 @@ from threading import Lock
 from typing import Any, Final, Self
 
 import numpy as np
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -36,6 +36,13 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     model_validator,
+)
+
+from image_correction.image_headers import (
+    ImageFrameError,
+    ImageOrientationError,
+    displayed_image,
+    read_image_orientation,
 )
 
 # Closed refusal codes (protocol-bound vocabulary of a refused transfer).
@@ -413,7 +420,7 @@ def fit_encoded_image(
     cap = settings.max_edge_px if edge_cap is None else min(settings.max_edge_px, edge_cap)
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            original_size = oriented_size(opened.size, applied_orientation(opened.getexif()))
+            original_size = oriented_size(opened.size, read_image_orientation(data, opened))
             if len(data) <= settings.max_transfer_bytes and max(original_size) <= cap:
                 return TransferredImage(
                     data,
@@ -429,7 +436,7 @@ def fit_encoded_image(
                 )
             icc = opened.info.get("icc_profile")
             icc_profile = icc if isinstance(icc, bytes) else None
-            with ImageOps.exif_transpose(opened) as oriented:
+            with displayed_image(data, opened) as oriented:
                 tone = tone_transform_of(oriented)
                 narrowed = to_eight_bit(oriented)
                 try:
@@ -440,6 +447,14 @@ def fit_encoded_image(
                         narrowed.close()
     except ImageTransferError:
         raise
+    except ImageFrameError:
+        raise ImageTransferError(
+            "image must be a single still frame", code=IMAGE_TRANSFER_MULTIFRAME
+        ) from None
+    except ImageOrientationError:
+        raise ImageTransferError(
+            "image orientation is ambiguous", code=IMAGE_TRANSFER_UNDECODABLE
+        ) from None
     except Image.DecompressionBombError:
         # A header that declares this many pixels is never passed on unread (a 0x0 record).
         raise ImageTransferError(

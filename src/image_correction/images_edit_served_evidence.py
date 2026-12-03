@@ -204,6 +204,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "editor_progress.py",
     "linux_process_ownership.py",
     "editor_worker.py",
+    "editor_failure.py",
     "editor_worker_protocol.py",
     "concurrency.py",
     "local_editor.py",

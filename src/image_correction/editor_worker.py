@@ -167,6 +167,7 @@ def _run_generation(
 ) -> int:
     """Run one trusted generation with injectable streams for CPU contract tests."""
 
+    from .editor_failure import EDITOR_FAILURE_STATUS
     from .editor_process import EditorProcessConfig, project_editor_python
     from .editor_progress import step_reporting
     from .editor_worker_protocol import (
@@ -180,7 +181,6 @@ def _run_generation(
     )
     from .flux2_editor import (
         FLUX2_BACKEND_ID,
-        FLUX2_FINITE_FAILURE_CODES,
         Flux2BackendConfig,
         Flux2KleinNativeMaskBackend,
     )
@@ -193,9 +193,6 @@ def _run_generation(
     )
     from .qwen21_editor import (
         QWEN21_BACKEND_ID,
-        QWEN21_FINITE_FAILURE_CODES,
-        QWEN21_PROMPT_RESERVED_TOKEN,
-        QWEN21_PROMPT_TOO_LONG,
         Qwen21BackendConfig,
         Qwen21ReferenceEditBackend,
     )
@@ -411,28 +408,7 @@ def _run_generation(
         code = getattr(error, "code", "runtime_failed")
         if isinstance(error, MemoryError):
             code = "out_of_memory"
-        if (
-            code
-            not in {
-                "setup_required",
-                "unsupported_precision_baseline",
-                "unsupported_runtime",
-                "out_of_memory",
-                "output_mode_unsupported",
-                "deadline_exceeded",
-                QWEN21_PROMPT_TOO_LONG,
-                QWEN21_PROMPT_RESERVED_TOKEN,
-                "no_exact_condition_scalar",
-                "condition_output_size_mismatch",
-                "reference_geometry_exceeded",
-                "reference_pixel_budget_exceeded",
-                "condition_geometry_exceeded",
-                "observed_condition_mismatch",
-                "missing_geometry_observations",
-            }
-            | FLUX2_FINITE_FAILURE_CODES
-            | QWEN21_FINITE_FAILURE_CODES
-        ):
+        if type(code) is not str or code not in EDITOR_FAILURE_STATUS:
             code = "runtime_failed"
         with suppress(Exception):
             stream = sys.stderr if diagnostics is None else diagnostics

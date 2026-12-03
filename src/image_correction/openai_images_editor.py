@@ -115,7 +115,11 @@ from image_correction.qwen_prompt_tokens import (
     QwenPromptError,
     prompt_sizing_plan,
 )
-from image_correction.reference_dispatch import observe_edit_dispatch
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN,
+    observe_edit_dispatch,
+    validate_edit_reference_plan,
+)
 from image_correction.reference_prompt_compiler import (
     ReferencePromptError,
     ReferenceTagStyle,
@@ -1170,6 +1174,7 @@ class AsyncOpenAIImagesEditorAdapter:
     ) -> _PreparedEdit | str:
         """Return the exact multipart plan, or one fixed rejection code before transport."""
 
+        validate_edit_reference_plan(request.references, EDIT_REFERENCE_PLAN.get(), exact=True)
         evidence = self._config.capability_evidence
         capabilities = request.capabilities
         contract = self._config.qwen_prompt_contract

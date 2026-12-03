@@ -17,6 +17,11 @@ from image_correction.editor_client import (
     editor_client_config_from_settings,
     editor_response_body_limit,
 )
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN,
+    EditReferencePlanMismatchError,
+    PlannedEditReference,
+)
 from tests.config_factories import make_editor_external_client_config
 
 
@@ -85,6 +90,36 @@ def wire_result(request_id: str = "request-1") -> bytes:
     assert result.candidate is not None
     payload["candidate"]["data"] = base64.b64encode(result.candidate.data).decode("ascii")
     return json.dumps(payload, separators=(",", ":")).encode()
+
+
+def test_external_client_checks_the_planned_reference_roster() -> None:
+    request = make_request()
+    source = request.source.descriptor
+    row = PlannedEditReference(
+        reference_id="reference",
+        automatic=False,
+        requirement_ids=(),
+        original_sha256=source.sha256,
+        sent_sha256=source.sha256,
+        sent_width=source.size.width,
+        sent_height=source.size.height,
+        sent_byte_count=source.byte_count,
+    )
+    transport = Transport(MultipartResponse(200, "application/json", wire_result()))
+    client = EditorExternalClient(config(), transport=transport)
+    token = EDIT_REFERENCE_PLAN.set((row,))
+    try:
+        with pytest.raises(EditReferencePlanMismatchError, match="edit_reference_plan_mismatch"):
+            client.edit(request)
+        assert transport.calls == []
+    finally:
+        EDIT_REFERENCE_PLAN.reset(token)
+    token = EDIT_REFERENCE_PLAN.set(())
+    try:
+        client.edit(request)
+        assert len(transport.calls) == 1
+    finally:
+        EDIT_REFERENCE_PLAN.reset(token)
 
 
 def test_external_client_sends_exact_bounded_multipart_without_paths_or_retry() -> None:

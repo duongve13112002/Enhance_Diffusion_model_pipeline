@@ -23,6 +23,7 @@ from image_correction.wait_limits import bounded_wait
 from .auto_reference_access import AutomaticReferenceImage
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .editor_contracts import EditorResult, EditRequest, reference_input_manifest
+from .editor_failure import EDITOR_FAILURE_STATUS
 from .editor_worker_protocol import (
     MAX_BATCH_ITEMS,
     MAX_PROGRESS_FRAMES,
@@ -39,7 +40,6 @@ from .editor_worker_protocol import (
 )
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
-    FLUX2_FINITE_FAILURE_CODES,
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
 )
@@ -67,9 +67,6 @@ from .paths import managed_worker_environment_paths, resolve_project_path, resol
 from .process_origin import child_origin_environment
 from .qwen21_editor import (
     QWEN21_BACKEND_ID,
-    QWEN21_FINITE_FAILURE_CODES,
-    QWEN21_PROMPT_RESERVED_TOKEN,
-    QWEN21_PROMPT_TOO_LONG,
     Qwen21BackendConfig,
     Qwen21PositionBudget,
     Qwen21ReferenceEditBackend,
@@ -918,29 +915,7 @@ class EditorProcessAdapter:
                 if payload.get("kind") == "error":
                     check_envelope(payload, self._generation, "error", {"code"})
                     code = payload["code"]
-                    if (
-                        code
-                        not in {
-                            "out_of_memory",
-                            "setup_required",
-                            "unsupported_precision_baseline",
-                            "runtime_failed",
-                            "deadline_exceeded",
-                            "unsupported_runtime",
-                            "output_mode_unsupported",
-                            QWEN21_PROMPT_TOO_LONG,
-                            QWEN21_PROMPT_RESERVED_TOKEN,
-                            "no_exact_condition_scalar",
-                            "condition_output_size_mismatch",
-                            "reference_geometry_exceeded",
-                            "reference_pixel_budget_exceeded",
-                            "condition_geometry_exceeded",
-                            "observed_condition_mismatch",
-                            "missing_geometry_observations",
-                        }
-                        | FLUX2_FINITE_FAILURE_CODES
-                        | QWEN21_FINITE_FAILURE_CODES
-                    ):
+                    if type(code) is not str or code not in EDITOR_FAILURE_STATUS:
                         raise EditorWorkerProtocolError("editor worker error code is invalid")
                     reason = code
                     raise LocalEditorError(code, "Editor compute child failed.")

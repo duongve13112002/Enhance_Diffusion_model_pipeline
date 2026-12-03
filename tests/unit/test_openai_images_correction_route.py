@@ -810,6 +810,26 @@ class Visual:
         Visual.closed += 1
 
 
+def executor_with_listener_envelope(
+    monkeypatch: pytest.MonkeyPatch, **kwargs: Any
+) -> OpenAIImagesCorrectionRouteExecutor:
+    """Give the transport double the explicit geometry of the listener it simulates."""
+    resolved, config = kwargs["resolved"], kwargs["config"]
+    side = config.source_size_multiple
+    listener = SimpleNamespace(
+        deployment_mode="managed_local",
+        backend="sdxl_inpaint",
+        source_min_side=side,
+        source_max_side=config.max_input_pixels // side,
+        source_max_pixels=config.max_input_pixels,
+        source_size_multiple=side,
+        max_total_reference_pixels=config.max_input_pixels * config.max_reference_images,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(type(resolved.settings.editor), "managed_listener_for", lambda *_: listener)
+        return OpenAIImagesCorrectionRouteExecutor(**kwargs)
+
+
 def build_executor(
     project_tmp: Path,
     mock: ImagesEditMockServer,
@@ -831,15 +851,16 @@ def build_executor(
         route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
     )
     config = _openai_images_route_config(resolved, ROUTE)
-    executor = OpenAIImagesCorrectionRouteExecutor(
+    executor = executor_with_listener_envelope(
+        monkeypatch,
         resolved=resolved,
         service_id=ROUTE,
         capabilities=capabilities,
         config=config,
-        registry=registry,  # type: ignore[arg-type]
-        runtime_loader=lambda: runtime,  # type: ignore[arg-type,return-value]
+        registry=registry,
+        runtime_loader=lambda: runtime,
         technical_profile=technical_profiles_from_runtime(resolved)[ROUTE],
-        sam_client_factory=lambda: SimpleNamespace(  # type: ignore[arg-type,return-value]
+        sam_client_factory=lambda: SimpleNamespace(
             close=lambda: None,
             segment=lambda _work: pytest.fail("placement support must not call SAM"),
         ),

@@ -80,7 +80,11 @@ from image_correction.generation_registry import (
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
 )
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.reference_dispatch import observe_edit_dispatch
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN,
+    observe_edit_dispatch,
+    validate_edit_reference_plan,
+)
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
@@ -513,6 +517,9 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             # already released. No SQLite, await or hop before invocation.
                             if task.cancelling():
                                 raise asyncio.CancelledError()
+                            validate_edit_reference_plan(
+                                request.references, EDIT_REFERENCE_PLAN.get(), exact=True
+                            )
                             remaining = min(self._settings.timeout_seconds, deadline - loop.time())
                             if remaining <= 0:
                                 result = _failed(request, expiry_status, expiry_reason)

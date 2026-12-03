@@ -37,6 +37,7 @@ from test_openai_images_correction_route import (
     build_executor,
     coordinator_for,
     evidence_document,
+    executor_with_listener_envelope,
     profile_payload,
     resolved_for,
     run_job,
@@ -65,7 +66,6 @@ from image_correction.correction_pipeline import (
     REFERENCE_GEOMETRY_UNSUPPORTED,
     SOURCE_GEOMETRY_UNSUPPORTED,
     SourceGeometryBounds,
-    route_capability_preflight,
 )
 from image_correction.correction_production import (
     _load_route_capabilities,
@@ -272,7 +272,7 @@ def test_live_qualified_self_hosted_route_is_production_eligible_at_every_layer(
     (route,) = candidate_routes_from_runtime(resolved, _callbacks())
     assert route.production_eligible is True
     executor = OpenAIImagesCorrectionRouteExecutor(**_executor_kwargs(resolved))
-    assert executor._source_geometry.size_multiple == 8
+    assert executor._source_geometry is None
 
     monkeypatch.setattr(
         production_module,
@@ -390,7 +390,7 @@ def _probe_edit(
     monkeypatch.setattr(
         route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
     )
-    executor = OpenAIImagesCorrectionRouteExecutor(**kwargs)
+    executor = executor_with_listener_envelope(monkeypatch, **kwargs)
     capabilities = kwargs["capabilities"]
 
     class ProbeComposer:
@@ -865,12 +865,11 @@ async def test_source_above_the_pixel_cap_is_refused_and_the_next_route_runs(
     assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
 
 
-def test_vllm_omni_example_geometry_refuses_inputs_above_one_megapixel(
+def test_vllm_omni_example_geometry_needs_listener_envelope_evidence(
     project_tmp: Path,
 ) -> None:
-    # The executor built with the vLLM-Omni example geometry (multiple 32, 1,048,576
-    # pixels) admits 1024x1024 and refuses a larger source before transport. Decision 63:
-    # a reference is admitted up to the 16,777,216-pixel raw ceiling and then downscaled.
+    # The external evidence describes the client grid and pixel limit. A receiving
+    # source-side envelope needs independent evidence of the actual listener.
     resolved = resolved_for(
         project_tmp, LOOPBACK, source_size_multiple=32, max_input_pixels=1_048_576
     )
@@ -880,20 +879,33 @@ def test_vllm_omni_example_geometry_refuses_inputs_above_one_megapixel(
     assert example is not None
     assert (example.source_size_multiple, example.max_input_pixels) == (32, 1_048_576)
     executor = OpenAIImagesCorrectionRouteExecutor(**_executor_kwargs(resolved))
-    bounds = executor._source_geometry
-    assert bounds.admits(1024, 1024)
-    assert bounds.admits(2048, 512)
-    assert not bounds.admits(1056, 1024)
-    assert not bounds.admits(1024, 1000)
-    assert bounds.admits_reference(1024, 1024)
-    assert bounds.admits_reference(1536, 1024)
-    assert bounds.admits_reference(4096, 4096)
-    assert not bounds.admits_reference(4097, 4096)
+    assert executor._source_geometry is None
 
-    preflight = route_capability_preflight(bounds)
-    request = edit_request()
-    assert SOURCE_GEOMETRY_UNSUPPORTED in preflight(request)  # the 4x4 test source
-    assert REFERENCE_GEOMETRY_UNSUPPORTED not in preflight(request)
+
+def test_preflight_matches_listener_geometry_envelope(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    resolved = resolved_for(
+        project_tmp, LOOPBACK, source_size_multiple=32, max_input_pixels=16_777_216
+    )
+    kwargs = _executor_kwargs(resolved)
+    listener = SimpleNamespace(
+        deployment_mode="managed_local",
+        backend="sdxl_inpaint",
+        source_min_side=32,
+        source_max_side=1536,
+        source_max_pixels=16_777_216,
+        source_size_multiple=32,
+        max_total_reference_pixels=524_288,
+    )
+    monkeypatch.setattr(type(resolved.settings.editor), "managed_listener_for", lambda *_: listener)
+    executor = OpenAIImagesCorrectionRouteExecutor(**kwargs)
+    bounds = executor._source_geometry
+    assert bounds is not None
+    assert bounds.admits(1536, 1280)
+    assert not bounds.admits(1600, 1280)
 
 
 def test_nine_b_route_with_acknowledgement_and_live_evidence_is_production_eligible(

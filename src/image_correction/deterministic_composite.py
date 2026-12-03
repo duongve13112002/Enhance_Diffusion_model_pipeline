@@ -26,7 +26,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model
 
 from image_correction.contracts import Sha256Digest
 from image_correction.editor_contracts import MAX_MASK_IMAGE_BYTES
-from image_correction.image_headers import read_png_structure
+from image_correction.image_headers import (
+    ImageOrientationError,
+    read_image_orientation,
+    read_png_structure,
+)
 
 COMPOSITE_PROVENANCE_SCHEMA: Literal["deterministic_composite_v1"] = "deterministic_composite_v1"
 # Protocol identity emitted only after decoded-pixel verification, never by a default.
@@ -47,7 +51,6 @@ RESTORE_RESAMPLE_FILTERS: dict[str, Image.Resampling] = {
     "lanczos": Image.Resampling.LANCZOS,
 }
 # EXIF orientation tag (protocol-bound, EXIF 2.32 table 4).
-_EXIF_ORIENTATION_TAG = 0x0112
 # Only these decoded modes map to RGBA8 without an interpretation choice (safety-bound).
 _CANONICAL_MODES = frozenset({"RGB", "RGBA"})
 _DECODABLE_FORMATS = frozenset({"PNG", "JPEG", "WEBP"})
@@ -251,11 +254,13 @@ EDITOR_PLACED_ROUTE_MASK_BOUND = "editor_placed_route_mask_bound"
 CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY = "capacity_one_route_editor_placed_only"
 # Protocol-bound terminal reason of a chain no configured route can serve.
 CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
+EDITOR_ENVELOPE_UNPROVEN = "editor_envelope_unproven"
 ROUTE_ELIGIBILITY_REFUSALS = frozenset(
     {
         PIXEL_EXACT_UNSUPPORTED,
         EDITOR_PLACED_ROUTE_MASK_BOUND,
         CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
+        EDITOR_ENVELOPE_UNPROVEN,
     }
 )
 
@@ -514,10 +519,13 @@ def canonical_rgba8(
                     raise CompositeRefusalError(codes["format"])
                 png_chunks: tuple[tuple[bytes, bytes], ...] = ()
                 has_iccp = False
-                if opened.format == "PNG":
-                    if read_png_structure(data).animated:
+                png = read_png_structure(data) if opened.format == "PNG" else None
+                if png is not None:
+                    if png.animated:
                         # Any APNG chunk makes the default image ambiguous.
                         raise CompositeRefusalError(codes["frames"])
+                    if png.alternate_orientation:
+                        raise CompositeRefusalError(codes["exif"])
                     try:
                         png_chunks, has_iccp = _png_color_facts(data)
                     except _BitDepthError as error:
@@ -535,8 +543,10 @@ def canonical_rgba8(
                     raise CompositeRefusalError(codes["pixel_bound"])
                 if getattr(opened, "n_frames", 1) != 1:
                     raise CompositeRefusalError(codes["frames"])
-                orientation = opened.getexif().get(_EXIF_ORIENTATION_TAG)
-                if orientation not in (None, 1):
+                orientation = (
+                    png.orientation if png is not None else read_image_orientation(data, opened)
+                )
+                if orientation != 1:
                     raise CompositeRefusalError(codes["exif"])
                 if opened.mode not in _CANONICAL_MODES:
                     raise CompositeRefusalError(codes["format"])
@@ -545,6 +555,8 @@ def canonical_rgba8(
                 opened.load()
                 decoded_mode: Literal["RGB", "RGBA"] = "RGBA" if opened.mode == "RGBA" else "RGB"
                 rgba = opened.convert("RGBA")
+    except ImageOrientationError as error:
+        raise CompositeRefusalError(codes["exif"]) from error
     except CompositeRefusalError:
         raise
     except (

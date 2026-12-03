@@ -333,6 +333,7 @@ IMPLEMENTATION_FILES = (
     "editor_service.py",
     "editor_smoke.py",
     "editor_worker.py",
+    "editor_failure.py",
     "editor_worker_protocol.py",
     "embedding_live_smoke.py",
     "embedding_server.py",

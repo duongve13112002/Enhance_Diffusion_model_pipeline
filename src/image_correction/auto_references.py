@@ -501,6 +501,7 @@ def allocate_references(
     horizon: datetime,
     selected_edit_ids: frozenset[str] | None = None,
     selected_reference_ids: frozenset[str] | None = None,
+    canvas_blob_id: str | None = None,
     reserved_slots: int = 0,
     transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> PreparedAutoReferences:
@@ -546,13 +547,17 @@ def allocate_references(
         assert bundle is not None
         kept = material.evidence.catalogue_kept(outcome.requirement_id)
         entries = editor_entries(bundle, outcome.requirement_id, kept=kept)
+        canvas_only = False
+        if canvas_blob_id is not None and entries:
+            entries = tuple(pair for pair in entries if pair[0].blob.blob_id != canvas_blob_id)
+            canvas_only = not entries
         if selected_reference_ids is not None:
             entries = tuple(
                 (entry, projection)
                 for entry, projection in entries
                 if entry.binding.reference_asset_id in selected_reference_ids
             )
-        if not entries:
+        if not entries and not canvas_only:
             raise AutoReferenceIntegrityError("a reference edit lost its editor entries")
         entries_by_keyword[outcome.keyword_id] = entries
         target = positive_verifier_entry(bundle, outcome.requirement_id, kept=kept)
@@ -675,7 +680,12 @@ def allocate_references(
         return "sent"
 
     tops = sorted(
-        ((outcome, entries_by_keyword[outcome.keyword_id][0][0]) for outcome in edited), key=order
+        (
+            (outcome, entries[0][0])
+            for outcome in edited
+            if (entries := entries_by_keyword[outcome.keyword_id])
+        ),
+        key=order,
     )
     top_outcome: dict[str, str] = {}
     for outcome, entry in tops:
@@ -691,9 +701,7 @@ def allocate_references(
         key=order,
     )
     extra_counts: dict[str, int] = {}
-    top_entries = {
-        outcome.keyword_id: entries_by_keyword[outcome.keyword_id][0][0] for outcome in edited
-    }
+    top_entries = {outcome.keyword_id: entry for outcome, entry in tops}
     for outcome, entry in extras:
         keyword_id = outcome.keyword_id
         if top_outcome[keyword_id] != "sent":

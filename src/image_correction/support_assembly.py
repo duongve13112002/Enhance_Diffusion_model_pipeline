@@ -85,6 +85,7 @@ from .object_fit import (
     ObjectFitEvidence,
     fit_object,
 )
+from .reference_dispatch import EDIT_REFERENCE_PLAN_MISMATCH, EditReferencePlan
 from .reference_multipass import ReferencePass
 from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
@@ -390,6 +391,8 @@ class SupportAssemblyRequest:
     # from the hash-bound durable bundle. Set only on a route attempt, never stored in an
     # authorization; it is added to the editor request and changes no support or mask.
     rewritten_intent: RewrittenIntent | None = None
+    # Resolved from the durable review bundle when a route loads its authorization.
+    edit_reference_plan: EditReferencePlan | None = None
     # R3-OBJECT-FIT (decisions 473, 474): the profile's ``correction.object_fit``, set by the
     # review operator. ``None`` and a disabled block both leave every support untouched.
     object_fit_settings: ObjectFitSettings | None = None
@@ -1850,6 +1853,16 @@ def _reference_bindings(
                 "edits": tuple(edit for edit in plan.edits if edit.id in reference_pass.edit_ids)
             }
         )
+    if request.edit_reference_plan is not None:
+        selected = set(ordered_assets)
+        # Allocation decides membership; replay and transport share the frozen plan's order.
+        ordered_assets = tuple(
+            row.reference_id
+            for row in request.edit_reference_plan.references
+            if row.reference_id in selected
+        )
+        if len(ordered_assets) != len(selected):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, EDIT_REFERENCE_PLAN_MISMATCH)
     if not ordered_assets:
         if (
             reference_pass is None
@@ -2554,4 +2567,5 @@ def _pipeline_input(
         automatic_placement=any(item.placer_not_applicable for item in requirements),
     )
     work._auto_reference_use = request.auto_reference_use
+    work._edit_reference_plan = request.edit_reference_plan
     return work

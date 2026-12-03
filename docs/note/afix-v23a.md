@@ -1,0 +1,13 @@
+# Displayed image coordinates
+
+R-261 and R-267. Use the encoded digest to bind the original payload and the displayed dimensions to bind coordinates. The bounded header reader checks EXIF before pixel decoding, including PNG metadata after IDAT. Color decoding, editor payloads, segmentation, transfer, and verification use the same orientation transform. Single-frame animation containers and ambiguous orientation metadata are refused. Exact composite and native masks require identity orientation.
+
+The edit-source PNG resize refuses high-bit-depth PNG sample narrowing and ICC profiles whose input mode would change in the RGB derivative. This stricter outcome is pending user review under decision 821. The no-transform path preserves the encoded input.
+
+Pillow 12.3.0 source evidence comes from `PngImagePlugin.py` (`chunk_eXIf`, `getexif`), `Image.py` (`getexif`), `ImageOps.py` (`exif_transpose`), and `JpegImagePlugin.py` (APP marker handling). The regression cases use small CPU images. Live quality and performance are unmeasured.
+
+Correction preflight reads the managed listener's side, grid, area and aggregate reference limits. An external edit route whose available evidence lacks the listener envelope refuses before dispatch. This stricter outcome is pending user review. The generation edit flow plans the transformed source against the first configured correction route and preserves the authorized bytes on fallback. The reference preflight records the original and proposed transport digests. A cloud derivative requires separate rights evidence and the current grant leaves it refused.
+
+Edit rewrite equivalence V02 binds each typed negative target under the same bijection as its dependencies. Text target comparisons use exact code points, including NFC and NFD distinctions. This stricter outcome is pending user review. Prior model-check evidence with negative requirements requires V02. A planner repair that changes frozen lineage leaves its review disposition and diagnostics available to both correction and generation.
+
+Accepted limits and behaviour changes (reviews v23rev, v23rev2): the edit-source fit reuses `listener.reference_max_aspect_error` as its aspect tolerance (no separate source key). A generation flow without a reference send plan judges identity only on accepted reference records, matching the unreferenced-identity check. An optional reference that cannot be sent fails the whole job instead of being dropped. PNG and JPEG inputs carrying XMP metadata are refused with a typed code even when XMP orientation is identity; Pillow honours XMP orientation, so this is fail-closed (parsing the XMP orientation is a possible later improvement).

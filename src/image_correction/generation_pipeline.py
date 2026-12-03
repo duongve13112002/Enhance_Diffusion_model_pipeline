@@ -202,6 +202,7 @@ from image_correction.generation_request_images import (
     LABEL_PLACE_IDENTITY_UNVERIFIED,
     LABEL_REFERENCE_USED_AS_CANVAS,
     EditSource,
+    EditSourceEnvelope,
     RequestImageError,
     canvas_document,
     is_user_reference,
@@ -309,7 +310,11 @@ from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_pass import record_is_intact as model_memory_record_is_intact
 from image_correction.model_memory_stage import CandidateImage as ModelMemoryCandidate
 from image_correction.prompts import PromptRole
-from image_correction.reference_dispatch import GENERATION_DISPATCH
+from image_correction.reference_dispatch import (
+    GENERATION_DISPATCH,
+    EditReferencePlan,
+    PlannedEditReference,
+)
 from image_correction.reference_downscale import (
     REFERENCE_TOO_LARGE_FOR_HARDWARE,
     ReferenceTooLargeError,
@@ -1095,6 +1100,7 @@ class CorrectionHandoff:
     # E1c (decision 497): the user's references of an edit-flow job, class ``user_supplied``,
     # bound to the whole job. The corrector sends them to the editor before any other reference.
     user_references: tuple[UserSuppliedReference, ...] = ()
+    edit_reference_plan: EditReferencePlan | None = None
 
     @property
     def frozen_service_ids(self) -> tuple[str | None, str | None]:
@@ -1929,8 +1935,20 @@ def reference_items(
         if not owned:
             unassignable = True
             continue
-        data = images[record.blob_id]
-        header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+        data = images.get(record.blob_id)
+        if data is None or hashlib.sha256(data).hexdigest() != record.blob_id:
+            raise StageFailureError("reference_evidence_invalid")
+        try:
+            header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+        except ValueError:
+            raise StageFailureError("reference_evidence_invalid") from None
+        if (header.media_type, header.width, header.height, len(data)) != (
+            record.media_type,
+            record.width,
+            record.height,
+            record.byte_size,
+        ):
+            raise StageFailureError("reference_evidence_invalid")
         payload = build_image_payload(
             data,
             media=header.media_type,
@@ -2030,6 +2048,7 @@ class _EditFlow:
     kind: str
     data: bytes
     sha256: str
+    canvas_sha256: str | None = None
 
 
 @dataclass(slots=True)
@@ -2059,6 +2078,7 @@ class _Run:
     output_geometry: OutputGeometry | None = None
     # Decision 567: the rewritten prompt text, memory only; never copied into ``record``.
     prompt_texts: PromptTexts | None = field(default=None, repr=False)
+    edit_reference_plan: EditReferencePlan | None = None
 
     def context(self) -> StageContext:
         return StageContext(
@@ -2158,6 +2178,8 @@ class GenerationPipelineService:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         corrector: GenerationCorrector | None = None,
+        edit_source_envelope: EditSourceEnvelope | None = None,
+        require_edit_source_envelope: bool = False,
         request_capabilities: frozenset[str] = SUPPORTED_REQUEST_FIELDS,
     ) -> None:
         correction = settings.correction
@@ -2170,6 +2192,8 @@ class GenerationPipelineService:
             raise ValueError("request_capabilities names an unknown request field")
         self._capabilities = request_capabilities
         self._corrector = corrector
+        self._edit_source_envelope = edit_source_envelope
+        self._require_edit_source_envelope = require_edit_source_envelope
         self._settings = settings
         self._store = store
         self._stages = stages
@@ -4008,22 +4032,31 @@ class GenerationPipelineService:
         # Decision 351: the place label is a record annotation; it never changes a verdict.
         self._annotate_place_label(run, kb_references, context, plan)
         user_records: tuple[GenerationReferenceRecord, ...] = ()
+        edit_user_records: tuple[GenerationReferenceRecord, ...] = ()
         send_images: Mapping[str, bytes] = images
         if edit_source is None and submission.user_references:
             user_records, user_images = self._user_references(run, kb_references)
             send_images = {**images, **user_images}
             references = user_records + kb_references
         elif submission.user_references:
-            # E1c (decision 497): the edit flow hands the user's references to the correction
-            # stage, which sends them to the editor first; the generator never sees them. They
-            # are checked now so a bad one ends the job before any work; the handoff rebuilds
-            # them from the stored request images (`_correction_user_references`).
-            self._user_references(run, kb_references)
+            edit_user_records, user_images = self._user_references(run, kb_references)
+            send_images = {**images, **user_images}
         # R3-GEN-REF-DOWNSCALE: a self-hosted generator receives each reference brought to its
         # bound (the correction path's downscale), so the roster below names exactly what is sent.
         reference_plan: ReferenceSendPlan | None = None
         if edit_source is not None:
             references = ()
+            if self._edit_source_envelope is not None:
+                await self._validate_edit_reference_send(
+                    run,
+                    edit_source,
+                    plan.ledger,
+                    bundle,
+                    edit_user_records,
+                    kb_references,
+                    send_images,
+                    context,
+                )
         elif references and limits.reference_family is not None:
             reference_plan = await self._plan_reference_send(
                 run, limits.reference_family, references, send_images, resume
@@ -4146,6 +4179,28 @@ class GenerationPipelineService:
         if edit_source is None:
             await self._decide_output_size(run, sent_records, reference_plan, send_images, resume)
 
+        judged_records = tuple(item for item in accepted_records if not is_user_reference(item))
+        items: tuple[GenerationReferenceItem, ...] = ()
+        if edit_source is not None and judged_records:
+            run.record["acceptance_references"] = {
+                "source": "retrieved",
+                "count": len(judged_records),
+            }
+        if judged_records and trusted:
+            assert bundle is not None
+            items, unassignable = reference_items(
+                bundle.model_copy(update={"references": judged_records}),
+                images,
+                plan.ledger,
+                max_image_pixels=(
+                    settings.reference_send.max_decode_pixels
+                    if edit_source is not None or reference_plan is not None
+                    else limits.reference_max_pixels
+                ),
+            )
+            if unassignable:
+                run.caps.add(CAP_REFERENCE_NOT_ASSIGNABLE)
+
         if entry != "verifying":
             await self._advance(run, GenerationJobState.GENERATING)
             if edit_source is None:
@@ -4165,30 +4220,6 @@ class GenerationPipelineService:
             )
             for item in run.candidates
         )
-        items: tuple[GenerationReferenceItem, ...] = ()
-        # A user's reference is conditioning, not requirement evidence: acceptance never sees it.
-        judged_records = tuple(item for item in accepted_records if not is_user_reference(item))
-        if edit_source is not None and judged_records:
-            run.record["acceptance_references"] = {
-                "source": "retrieved",
-                "count": len(judged_records),
-            }
-        if judged_records and trusted:
-            assert bundle is not None
-            # Acceptance judges the ORIGINAL bytes of the references that were sent.
-            sent_bundle = (
-                bundle
-                if reference_plan is None
-                else bundle.model_copy(update={"references": judged_records})
-            )
-            items, unassignable = reference_items(
-                sent_bundle,
-                images,
-                plan.ledger,
-                max_image_pixels=limits.reference_max_pixels,
-            )
-            if unassignable:
-                run.caps.add(CAP_REFERENCE_NOT_ASSIGNABLE)
         # An untrusted ledger judges no reference: its segment keywords bind to no ledger
         # requirement, and acceptance cannot verify the job whatever it is shown (the
         # ``ledger_untrusted`` cap stands); ``reference_not_assignable`` would only mislabel it.
@@ -4291,6 +4322,8 @@ class GenerationPipelineService:
         settings = self._settings.request_images
         max_decode = self._settings.reference_send.max_decode_pixels
         if submission.input_image is not None:
+            if self._require_edit_source_envelope and self._edit_source_envelope is None:
+                raise StageFailureError("editor_envelope_unproven")
             try:
                 prepared = await asyncio.to_thread(
                     prepare_edit_source,
@@ -4299,6 +4332,7 @@ class GenerationPipelineService:
                     settings,
                     max_decode_pixels=max_decode,
                     max_pixels=limits.candidate_max_pixels,
+                    envelope=self._edit_source_envelope,
                 )
             except RequestImageError as error:
                 raise StageFailureError(error.code) from None
@@ -4311,6 +4345,8 @@ class GenerationPipelineService:
         data = images.get(canvas.blob_id)
         if submission.user_references:
             reason = "user_references_present"
+        elif self._require_edit_source_envelope and self._edit_source_envelope is None:
+            reason = "editor_envelope_unproven"
         elif self._resume:
             # An adopted candidate has no seed to resume from (the same rule that refuses an
             # ``input_image`` under ``interruption_policy: resume``).
@@ -4332,6 +4368,7 @@ class GenerationPipelineService:
                     settings,
                     max_decode_pixels=max_decode,
                     max_pixels=limits.candidate_max_pixels,
+                    envelope=self._edit_source_envelope,
                 )
             except RequestImageError as error:
                 reason = error.code
@@ -4344,7 +4381,9 @@ class GenerationPipelineService:
             "edit_source": prepared_canvas.document,
         }
         self._add_label(run, LABEL_REFERENCE_USED_AS_CANVAS)
-        return _EditFlow("reference_canvas", prepared_canvas.data, prepared_canvas.sha256)
+        return _EditFlow(
+            "reference_canvas", prepared_canvas.data, prepared_canvas.sha256, canvas.blob_id
+        )
 
     @staticmethod
     def _add_label(run: _Run, label: str) -> None:
@@ -4472,6 +4511,102 @@ class GenerationPipelineService:
         wanted = {item.reference_asset_id for item in user_records}
         if any(row["reference_asset_id"] in wanted for row in plan.dropped):
             raise StageFailureError("user_reference_unusable")
+
+    async def _validate_edit_reference_send(
+        self,
+        run: _Run,
+        source: _EditFlow,
+        ledger: RequirementLedger,
+        bundle: GenerationReferenceBundle | None,
+        user_records: tuple[GenerationReferenceRecord, ...],
+        retrieved: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        context: StageContext,
+    ) -> None:
+        """Check original rights and receiving geometry before adopting an edit source."""
+        envelope = self._edit_source_envelope
+        assert envelope is not None
+        settings = envelope.reference_settings
+        family = envelope.reference_family
+        if settings is None or family is None or envelope.max_reference_images == 0:
+            if user_records:
+                raise StageFailureError("edit_reference_envelope_exceeded")
+            retrieved = ()
+        active = {item.id for item in ledger.requirements} - ledger.negative_carrier_ids()
+        required = {item.blob_id for item in user_records} | {
+            item.blob_id for item in retrieved if active.intersection(item.requirement_ids)
+        }
+        canvas_digest = source.canvas_sha256
+        by_digest: dict[str, GenerationReferenceRecord] = {}
+        for item in (*user_records, *retrieved):
+            if item.blob_id == canvas_digest and not is_user_reference(item):
+                continue
+            if (
+                run.submission.allow_cloud
+                and not is_user_reference(item)
+                and self._stages.canvas_cloud_withhold_reason(context, item) is not None
+            ):
+                raise StageFailureError("edit_reference_rights_unproven")
+            if by_digest.setdefault(item.blob_id, item) != item:
+                raise StageFailureError("edit_reference_plan_incomplete")
+        if len(by_digest) > envelope.max_reference_images:
+            raise StageFailureError("edit_reference_envelope_exceeded")
+        references: tuple[PlannedEditReference, ...] = ()
+        if by_digest:
+            assert settings is not None and family is not None
+            try:
+                plan = await asyncio.to_thread(
+                    plan_reference_send,
+                    tuple(by_digest.values()),
+                    images,
+                    settings,
+                    family=family,
+                )
+            except ReferenceTooLargeError:
+                raise StageFailureError(REFERENCE_TOO_LARGE_FOR_HARDWARE) from None
+            except ReferenceSendBindingError:
+                raise StageFailureError("reference_send_binding_mismatch") from None
+            if required.intersection(row["original_sha256"] for row in plan.dropped):
+                raise StageFailureError("edit_mandatory_reference_unusable")
+            if plan.dropped:
+                raise StageFailureError("edit_reference_plan_incomplete")
+            if sum(row["sent_width"] * row["sent_height"] for row in plan.sent) > (
+                envelope.max_total_reference_pixels
+            ):
+                raise StageFailureError("edit_reference_envelope_exceeded")
+            if run.submission.allow_cloud and plan.downscaled:
+                raise StageFailureError("edit_reference_derivative_rights_unproven")
+            references = tuple(
+                PlannedEditReference(
+                    reference_id=record.reference_asset_id,
+                    automatic=not is_user_reference(record),
+                    original_sha256=record.blob_id,
+                    requirement_ids=tuple(key for key in record.requirement_ids if key in active)
+                    if not is_user_reference(record)
+                    else (),
+                    sent_sha256=row["sent_sha256"],
+                    sent_width=row["sent_width"],
+                    sent_height=row["sent_height"],
+                    sent_byte_count=row["sent_byte_count"],
+                )
+                for record, row in zip(plan.records, plan.sent, strict=True)
+            )
+            run.record["edit_reference_send"] = {"route_id": envelope.route_id, **plan.document}
+        try:
+            binding = EditReferencePlan(
+                source_sha256=source.sha256,
+                ledger_sha256=ledger.sha256,
+                bundle_sha256=None if bundle is None else bundle.service_bundle_sha256,
+                canvas_sha256=canvas_digest,
+                route_id=envelope.route_id,
+                references=references,
+            )
+        except ValueError:
+            raise StageFailureError("edit_reference_plan_incomplete") from None
+        if run.record.get("edit_reference_plan_sha256", binding.sha256) != binding.sha256:
+            raise StageFailureError("edit_reference_plan_mismatch")
+        run.record["edit_reference_plan_sha256"] = binding.sha256
+        run.edit_reference_plan = binding
 
     async def _adopt_edit_source(self, run: _Run, limits: GeneratorLimits, flow: _EditFlow) -> None:
         """The edit source is the job's one candidate (no seed, no generator call)."""
@@ -5930,6 +6065,12 @@ class GenerationPipelineService:
             return None, None
         policy = {"mode": config.mode, "correct_when": config.correct_when}
         run = pending.run
+        if run.edit_reference_plan is None and "edit_reference_plan_sha256" in run.record:
+            return {
+                "status": "refused",
+                "reason": "edit_reference_plan_mismatch",
+                "policy": policy,
+            }, None
         verdict = selection.verdict
         if decision.state is GenerationJobState.FAILED:
             reason = "generation_not_deliverable"
@@ -5975,6 +6116,12 @@ class GenerationPipelineService:
                 withheld = self._frozen_withheld(bundle, stored_service)
                 if withheld is None:
                     service_bytes = stored_service
+                elif run.edit_reference_plan is not None:
+                    return {
+                        "status": "refused",
+                        "reason": "edit_reference_plan_incomplete",
+                        "policy": policy,
+                    }, None
             job = await self._db(self._store.get_job, run.job_id)
             if job is None:
                 raise StageFailureError("job_missing")
@@ -6007,6 +6154,7 @@ class GenerationPipelineService:
             generator_identity=dict(run.record.get("generator_identity") or {}),
             frozen_bundle_withheld=withheld,
             user_references=user_references,
+            edit_reference_plan=run.edit_reference_plan,
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids

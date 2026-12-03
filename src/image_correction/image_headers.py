@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import warnings
+import zlib
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,6 +15,17 @@ MAX_EXIF_BYTES = 262_144
 # PNG wire constants (protocol-bound): the signature and the APNG chunk types.
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _APNG_CHUNKS = frozenset({b"acTL", b"fcTL", b"fdAT"})
+# Protocol-bound metadata carriers recognizable without loading pixels or inflating text chunks.
+_PNG_ALTERNATE_EXIF = (b"Raw profile type exif\0", b"XML:com.adobe.xmp\0")
+_EXIF_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
 # WebP RIFF wire constants (protocol-bound): the VP8X animation flag and the
 # animation chunk types.
 _WEBP_ANIMATION_FLAG = 0x02
@@ -27,6 +39,14 @@ class ImagePixelBoundError(ValueError):
 
 class ImageFrameError(ValueError):
     """A decodable image that is animated or holds more than one frame."""
+
+
+class ImageOrientationError(ValueError):
+    """The encoded bytes do not identify one valid displayed orientation."""
+
+
+class AlternateOrientationError(ImageOrientationError):
+    """A secondary metadata carrier can change how a decoder displays the image."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +86,8 @@ class PngStructure:
 
     bit_depth: int
     animated: bool
+    orientation: int
+    alternate_orientation: bool
 
 
 def read_png_structure(data: bytes) -> PngStructure:
@@ -81,6 +103,8 @@ def read_png_structure(data: bytes) -> PngStructure:
     offset = len(_PNG_SIGNATURE)
     bit_depth: int | None = None
     animated = False
+    orientation: int | None = None
+    alternate_orientation = False
     while True:
         if offset + 12 > len(data):
             raise ValueError("PNG chunk stream is truncated")
@@ -88,6 +112,8 @@ def read_png_structure(data: bytes) -> PngStructure:
         kind = data[offset + 4 : offset + 8]
         body_end = offset + 8 + length
         if body_end + 4 > len(data):
+            if kind == b"eXIf":
+                raise ImageOrientationError("PNG EXIF metadata is truncated")
             raise ValueError("PNG chunk body is truncated")
         if bit_depth is None:
             if kind != b"IHDR" or length != 13:
@@ -96,8 +122,31 @@ def read_png_structure(data: bytes) -> PngStructure:
             bit_depth = data[offset + 16]
         elif kind in _APNG_CHUNKS:
             animated = True
+        elif kind == b"eXIf":
+            body = offset + 8
+            if alternate_orientation:
+                raise AlternateOrientationError("PNG has multiple orientation carriers")
+            if (
+                orientation is not None
+                or length > MAX_EXIF_BYTES
+                or zlib.crc32(memoryview(data)[offset + 4 : body_end])
+                != int.from_bytes(data[body_end : body_end + 4], "big")
+            ):
+                raise ImageOrientationError("PNG EXIF metadata is invalid or duplicated")
+            orientation = _checked_exif(data[body:body_end])
+        elif kind in {b"tEXt", b"zTXt", b"iTXt"} and data.startswith(
+            _PNG_ALTERNATE_EXIF, offset + 8, body_end
+        ):
+            if orientation is not None or alternate_orientation:
+                raise AlternateOrientationError("PNG has multiple orientation carriers")
+            alternate_orientation = True
         elif kind == b"IEND":
-            return PngStructure(bit_depth=bit_depth, animated=animated)
+            return PngStructure(
+                bit_depth=bit_depth,
+                animated=animated,
+                orientation=orientation or 1,
+                alternate_orientation=alternate_orientation,
+            )
         offset = body_end + 4
 
 
@@ -108,6 +157,10 @@ def read_webp_animated(data: bytes) -> bool:
     so the declared container structure is read here instead.
     """
 
+    return _read_webp_metadata(data)[0]
+
+
+def _read_webp_metadata(data: bytes) -> tuple[bool, int]:
     if type(data) is not bytes or len(data) < 12 or data[:4] != b"RIFF":
         raise ValueError("WebP RIFF header is missing")
     if data[8:12] != b"WEBP":
@@ -117,6 +170,7 @@ def read_webp_animated(data: bytes) -> bool:
         raise ValueError("WebP RIFF stream is truncated")
     offset = 12
     animated = False
+    orientation: int | None = None
     while offset < end:
         if offset + 8 > end:
             raise ValueError("WebP chunk header is truncated")
@@ -131,11 +185,17 @@ def read_webp_animated(data: bytes) -> bool:
             animated = animated or bool(data[body] & _WEBP_ANIMATION_FLAG)
         elif kind in _WEBP_ANIMATION_CHUNKS:
             animated = True
+        elif kind == b"EXIF":
+            if orientation is not None or length > MAX_EXIF_BYTES:
+                raise ImageOrientationError("WebP EXIF metadata is invalid or duplicated")
+            orientation = _checked_exif(data[body : body + length])
+        elif kind == b"XMP " and data.find(b"tiff:Orientation", body, body + length) != -1:
+            raise ImageOrientationError("WebP XMP orientation is unsupported")
         # RIFF chunk bodies are padded to an even length.
         offset = body + length + (length & 1)
-    if offset == 12:
-        raise ValueError("WebP stream has no chunk")
-    return animated
+    if offset == 12 or offset != end:
+        raise ValueError("WebP chunk stream is invalid")
+    return animated, orientation or 1
 
 
 def require_single_frame_image(data: bytes) -> None:
@@ -179,13 +239,15 @@ def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedI
             with Image.open(io.BytesIO(data)) as opened:
                 image_format = opened.format
                 size = opened.size
-                exif_payload = opened.info.get("exif")
+                if size[0] * size[1] > max_image_pixels:
+                    raise ImagePixelBoundError("image pixel count exceeds its configured bound")
+                orientation = read_image_orientation(data, opened)
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
         raise ImagePixelBoundError("image pixel count exceeds its configured bound") from error
+    except (ImagePixelBoundError, ImageOrientationError, ImageFrameError):
+        raise
     except (OSError, ValueError) as error:
         raise ValueError("image could not be decoded") from error
-    if size[0] * size[1] > max_image_pixels:
-        raise ImagePixelBoundError("image pixel count exceeds its configured bound")
     media_type = {
         "PNG": "image/png",
         "JPEG": "image/jpeg",
@@ -193,10 +255,61 @@ def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedI
     }.get(image_format or "")
     if media_type is None:
         raise ValueError("image media type is unsupported")
-    orientation = read_exif_orientation(exif_payload)
     if orientation in {5, 6, 7, 8}:
         size = (size[1], size[0])
     return EncodedImageHeader(media_type=media_type, width=size[0], height=size[1])
+
+
+def _checked_exif(payload: object) -> int:
+    try:
+        return read_exif_orientation(payload)
+    except ValueError as error:
+        raise ImageOrientationError("image EXIF orientation metadata is invalid") from error
+
+
+def read_image_orientation(data: bytes, opened: Image.Image) -> int:
+    """Read one checked orientation in the exact encoded frame without loading pixels."""
+    if getattr(opened, "n_frames", 1) != 1:
+        raise ImageFrameError("image must be a single still frame")
+    if opened.format == "PNG":
+        png = read_png_structure(data)
+        if png.animated:
+            raise ImageFrameError("image must be a single still frame")
+        if png.alternate_orientation:
+            raise AlternateOrientationError("PNG alternate EXIF or XMP metadata is unsupported")
+        return png.orientation
+    if opened.format == "WEBP":
+        animated, orientation = _read_webp_metadata(data)
+        if animated:
+            raise ImageFrameError("image must be a single still frame")
+        return orientation
+    if opened.format == "JPEG":
+        blocks = (payload for marker, payload in getattr(opened, "applist", ()) if marker == "APP1")
+        seen_exif = False
+        for payload in blocks:
+            if payload.startswith(b"Exif\x00\x00"):
+                if seen_exif:
+                    raise ImageOrientationError("JPEG EXIF metadata is duplicated")
+                seen_exif = True
+            elif b"tiff:Orientation" in payload:
+                raise ImageOrientationError("JPEG XMP orientation is unsupported")
+    elif opened.format != "MPO":
+        # Other raster formats have no defined orientation in the encoded-image contract.
+        if opened.info.get("exif") is not None:
+            raise ImageOrientationError("image orientation format is unsupported")
+        return 1
+    return _checked_exif(opened.info.get("exif"))
+
+
+def displayed_image(data: bytes, opened: Image.Image) -> Image.Image:
+    """Decode the same displayed frame the header describes."""
+    method = _EXIF_TRANSPOSE.get(read_image_orientation(data, opened))
+    display = opened.copy() if method is None else opened.transpose(method)
+    if method is not None:
+        # A derivative is already in the displayed frame. Do not attach the old transform.
+        display.info.pop("exif", None)
+        display.info.pop("Raw profile type exif", None)
+    return display
 
 
 def read_exif_orientation(payload: object) -> int:
@@ -230,7 +343,8 @@ def read_exif_orientation(payload: object) -> int:
     directory_offset = unsigned(4, 4)
     entry_count = unsigned(directory_offset, 2)
     directory_end = directory_offset + 2 + entry_count * 12
-    if directory_offset < 8 or directory_end > len(view):
+    # A TIFF directory includes the u32 link to the next IFD. Orientation applies to IFD0.
+    if directory_offset < 8 or directory_end + 4 > len(view):
         raise ValueError("image EXIF directory is invalid")
 
     orientation: int | None = None

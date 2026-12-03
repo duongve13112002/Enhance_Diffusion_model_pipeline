@@ -8,7 +8,7 @@ import warnings
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from PIL import Image, ImageOps
+from PIL import Image
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 from image_correction.contracts import Sha256Digest
-from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_headers import displayed_image, read_encoded_image_header
 from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.preservation_metric import (
     PreservationMetricBinding,
@@ -755,8 +755,7 @@ def _decode_full_image(data: bytes, *, max_image_pixels: int) -> Image.Image:
             with Image.open(io.BytesIO(data)) as opened:
                 if opened.width * opened.height > max_image_pixels:
                     raise ValueError("image pixel count exceeds its configured bound")
-                opened.load()
-                return ImageOps.exif_transpose(opened).copy()
+                return displayed_image(data, opened)
     except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError) as error:
         raise ValueError("image could not be fully decoded") from error
 

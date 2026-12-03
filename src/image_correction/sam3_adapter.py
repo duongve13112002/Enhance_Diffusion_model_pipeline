@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar, cast
 
-from PIL import Image, ImageOps
+from PIL import Image
 
+from .image_headers import displayed_image, require_single_frame_image
 from .masking import encode_binary_mask, normalized_box_to_pixels, validate_mask_png
 from .resource_admission import AdmissionError, admit_free, allocator_fraction
 from .resource_envelope import HostMemory, ResourceProbeError, probe_host_memory
@@ -362,8 +363,12 @@ class Sam3Adapter:
         if digest != item.request.image_sha256:
             raise Sam3AdapterError("invalid_image", "SAM 3 image digest does not match metadata.")
         try:
-            with Image.open(io.BytesIO(item.image_bytes)) as opened:
-                image = ImageOps.exif_transpose(opened).convert("RGB")
+            require_single_frame_image(item.image_bytes)
+            with (
+                Image.open(io.BytesIO(item.image_bytes)) as opened,
+                displayed_image(item.image_bytes, opened) as display,
+            ):
+                image = display.convert("RGB")
         except (OSError, ValueError) as error:
             raise Sam3AdapterError("invalid_image", "SAM 3 image could not be decoded.") from error
         if image.size != (item.request.image_width, item.request.image_height):

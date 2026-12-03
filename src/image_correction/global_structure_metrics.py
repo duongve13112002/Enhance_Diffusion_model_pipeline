@@ -326,7 +326,9 @@ def _decode_rgb(data: bytes, max_image_pixels: int) -> NDArray[np.uint8]:
     """Decode fully, apply the EXIF orientation and composite alpha on the fixed matte."""
 
     import numpy as np
-    from PIL import Image, ImageOps
+    from PIL import Image
+
+    from image_correction.image_headers import displayed_image
 
     try:
         with Image.open(io.BytesIO(data)) as opened:
@@ -338,8 +340,7 @@ def _decode_rgb(data: bytes, max_image_pixels: int) -> NDArray[np.uint8]:
             ceiling = Image.MAX_IMAGE_PIXELS
             if pixels > max_image_pixels or (ceiling is not None and pixels > ceiling):
                 raise _UnmeasurableError(GlobalStructureReason.IMAGE_TOO_LARGE)
-            opened.load()
-            with ImageOps.exif_transpose(opened) as oriented:
+            with displayed_image(data, opened) as oriented:
                 rgba = np.asarray(oriented.convert("RGBA"), dtype=np.int32)
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
         raise _UnmeasurableError(GlobalStructureReason.IMAGE_TOO_LARGE) from error
