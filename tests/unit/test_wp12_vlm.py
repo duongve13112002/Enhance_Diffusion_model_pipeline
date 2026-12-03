@@ -975,18 +975,19 @@ def test_replica_post_reads_a_bounded_response_without_environment_proxies(
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"x" * 64)
 
-    original = httpx.Client
+    original = httpx.AsyncClient
 
-    def client(**kwargs: Any) -> httpx.Client:
+    def client(**kwargs: Any) -> httpx.AsyncClient:
         seen.append(kwargs)
         return original(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(gateway_module.httpx, "Client", client)
+    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", client)
     status, body = post_to_replica(
         "http://127.0.0.1:1/v1/chat/completions", b"{}", timeout_seconds=1.0, max_response_bytes=64
     )
     assert status == 200 and len(body) == 64
     assert seen[0]["trust_env"] is False
+    assert seen[0]["follow_redirects"] is False
     with pytest.raises(gateway_module._ResponseTooLargeError):
         post_to_replica(
             "http://127.0.0.1:1/v1/chat/completions",

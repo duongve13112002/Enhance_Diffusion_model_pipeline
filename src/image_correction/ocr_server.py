@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
 import os
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -50,8 +49,6 @@ from .service_signal_front import (
     is_signal_request,
     with_signal_front,
 )
-
-logger = logging.getLogger(__name__)
 
 
 def error_response(code: str) -> JSONResponse:
@@ -99,18 +96,6 @@ class OcrBoundary:
                 except ValueError:
                     return 0
         return 0
-
-    async def _stop_owned(self, task: asyncio.Task[None]) -> None:
-        task.cancel()
-        try:
-            await asyncio.wait_for(asyncio.shield(task), self._settings.api.cleanup_timeout_seconds)
-        except TimeoutError:
-            logger.warning("ocr_request_cleanup_deadline_exceeded")
-        except asyncio.CancelledError:
-            pass
-        # The owned task is never abandoned: its cancellation completes before we return.
-        with suppress(asyncio.CancelledError):
-            await task
 
     async def _serve(self, scope: Scope, receive: Receive, send: Send, request_id: str) -> None:
         api = self._settings.api
@@ -173,10 +158,18 @@ class OcrBoundary:
             return
         self._active.count += counted
         task = asyncio.create_task(self._serve(scope, receive, send, request_id))
+
+        def finished(owner: asyncio.Task[None]) -> None:
+            self._active.count -= counted
+            if not owner.cancelled():
+                owner.exception()
+
+        task.add_done_callback(finished)
         try:
             await asyncio.wait_for(asyncio.shield(task), self._settings.request_timeout_seconds)
         except TimeoutError:
-            await self._stop_owned(task)
+            # The response can time out while a decoder still owns the request slot.
+            task.cancel()
             await self._send_error(send, "request_timeout", request_id)
         except _TooLargeError:
             await self._send_error(send, "request_too_large", request_id)
@@ -185,10 +178,8 @@ class OcrBoundary:
         except _ResponseTooLargeError:
             await self._send_error(send, "response_too_large", request_id)
         except asyncio.CancelledError:
-            await self._stop_owned(task)
+            task.cancel()
             raise
-        finally:
-            self._active.count -= counted
 
 
 async def _no_receive() -> Message:

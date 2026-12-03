@@ -27,7 +27,9 @@ from .ocr_image import OcrImageLimits, PreparedImage, prepare_images
 from .ocr_results import paddle_image_result, surya_image_result, vlm_image_result
 from .ocr_settings import OcrSettings
 from .ocr_supervisor import StopEvidence
+from .resources import wait_non_abandonable_task
 from .service_cold_start import LoadReading
+from .wait_limits import bounded_wait
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,7 @@ class OcrService:
         self._limits = OcrImageLimits.from_settings(settings)
         self._identity = settings.identity_digest()
         self._pending: deque[_Job] = deque()
+        self._preparing: set[asyncio.Task[tuple[PreparedImage, ...]]] = set()
         self._running: set[asyncio.Task[None]] = set()
         self._dispatcher: asyncio.Task[None] | None = None
         self._closing: asyncio.Task[None] | None = None
@@ -211,11 +214,18 @@ class OcrService:
         reserved = len(uris)
         futures: list[asyncio.Future[OcrImageResult]] = []
         try:
-            images = await asyncio.to_thread(prepare_images, uris, self._limits)
+            preparing = asyncio.create_task(asyncio.to_thread(prepare_images, uris, self._limits))
+            self._preparing.add(preparing)
+            try:
+                images = await wait_non_abandonable_task(preparing)
+            finally:
+                self._preparing.remove(preparing)
             if self._fault is not None:
                 raise OcrError(self._fault)
             if self._closed or self._draining:
                 raise OcrError("service_closed")
+            if loop.time() >= deadline:
+                raise OcrError("request_timeout")
             futures = [loop.create_future() for _ in images]
             for index, (image, future) in enumerate(zip(images, futures, strict=True)):
                 self._pending.append(_Job(index, image, future, deadline))
@@ -419,12 +429,13 @@ class OcrService:
         self._draining = self._closed = True
         self._discard()
         self._wake.set()
+        preparing = tuple(self._preparing)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.settings.api.cleanup_timeout_seconds
         dispatcher = self._dispatcher
         if dispatcher is not None:
             try:
-                await asyncio.wait_for(
-                    asyncio.shield(dispatcher), timeout=self.settings.api.cleanup_timeout_seconds
-                )
+                await asyncio.wait_for(asyncio.shield(dispatcher), timeout=deadline - loop.time())
             except TimeoutError:
                 # Batches did not end in time: stopping the backend kills or cancels them. A
                 # reader still starting is cancelled (its start path kills a half-started
@@ -435,6 +446,12 @@ class OcrService:
                 await asyncio.gather(dispatcher, return_exceptions=True)
         else:
             await self._unload()
+        if preparing:
+            _, still_preparing = await asyncio.wait(
+                preparing, timeout=bounded_wait(max(0.0, deadline - loop.time()))
+            )
+            if still_preparing:
+                self._fault = "cleanup_failed"
         if self._fault == "cleanup_failed":
             raise OcrError("cleanup_failed")
 

@@ -538,11 +538,15 @@ async def test_a_drained_sam3_service_keeps_the_key_finishes_held_work_and_close
 
 
 @pytest.mark.asyncio
-async def test_sam3_admission_is_returned_by_every_ending_of_a_segment_request() -> None:
-    """S1 fix round 1 (class 13): a refusal, a failure and a deadline each free the one slot."""
+async def test_sam3_admission_is_returned_by_every_ending_of_a_segment_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timed-out request owns its slot until the synchronous offload exits."""
 
     gate = threading.Event()
+    entered = threading.Event()
     calls = 0
+    timed_out_item = work_item(2)
 
     class ScriptedAdapter(FakeAdapter):
         def process_batch(self, items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
@@ -558,6 +562,19 @@ async def test_sam3_admission_is_returned_by_every_ending_of_a_segment_request()
         config(), max_concurrent_requests=1, max_batch_size=1, request_deadline_seconds=20.0
     )
     service = Sam3ManagedService(capped, lambda _: ScriptedAdapter())
+    segment = service.segment
+
+    def held_segment(item: SamWorkItem, *, timeout_seconds: float) -> SamResponse:
+        is_timed_out_request = item.request.request_id == timed_out_item.request.request_id
+        if is_timed_out_request:
+            entered.set()
+        try:
+            return segment(item, timeout_seconds=timeout_seconds)
+        finally:
+            if is_timed_out_request:
+                assert gate.wait(timeout=10)
+
+    monkeypatch.setattr(service, "segment", held_segment)
     signals = SignalContext(SignalPolicy(13, False, False), Replication(True, ()))
     app = service_module.create_sam3_app(
         service,
@@ -585,10 +602,19 @@ async def test_sam3_admission_is_returned_by_every_ending_of_a_segment_request()
             )
             assert failed.status_code == 500 and await active(client) == 0
             late = await client.post(
-                "/v1/segment", files=_segment_files(work_item(2), 0.3), headers=auth
+                "/v1/segment", files=_segment_files(timed_out_item, 0.3), headers=auth
             )
-            assert late.status_code == 504 and await active(client) == 0
+            assert late.status_code == 504 and late.json()["error"]["code"] == "deadline_exceeded"
+            assert entered.is_set()
+            assert await active(client) == 1
+            busy = await client.post(
+                "/v1/segment", files=_segment_files(work_item(3)), headers=auth
+            )
+            assert busy.status_code == 429
             gate.set()
+            async with asyncio.timeout(5):
+                while await active(client) != 0:
+                    await asyncio.sleep(0.01)
             ok = await client.post("/v1/segment", files=_segment_files(work_item(3)), headers=auth)
             assert ok.status_code == 200 and await active(client) == 0
     finally:

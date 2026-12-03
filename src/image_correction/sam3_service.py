@@ -293,6 +293,7 @@ class Sam3ManagedService:
         self._unhealthy = False
         self._warm_policy = config.warm
         self._warm: dict[int, _WarmSlot] = {}
+        self._evicting: dict[int, WorkerResidencyReport] = {}
         self._warm_generation = 0
         self._warm_refusals: dict[str, int] = {}
         self._warm_evictions: dict[str, int] = {}
@@ -648,6 +649,27 @@ class Sam3ManagedService:
         with self._lifecycle_lock:
             counters[name] = counters.get(name, 0) + 1
 
+    def _warm_fits(self, slot: int, report: WorkerResidencyReport) -> bool:
+        """Check projected warm occupancy while the caller holds the lifecycle lock."""
+        policy = self._warm_policy
+        assert policy is not None
+        resident = [entry.report for other, entry in self._warm.items() if other != slot]
+        resident.extend(self._evicting.values())
+        resident.append(report)
+        if (
+            len(resident) > policy.max_resident_workers
+            or len(resident) * policy.worker_cpu_threads > policy.cpu_threads_budget
+            or sum(item.rss_bytes for item in resident) > policy.ram_budget_bytes
+        ):
+            return False
+        reserved = [item.cuda_reserved_bytes for item in resident]
+        if policy.vram_budget_bytes is None:
+            return all(value is None for value in reserved)
+        return (
+            all(value is not None for value in reserved)
+            and sum(value for value in reserved if value is not None) <= policy.vram_budget_bytes
+        )
+
     def _warm_refusal(
         self, slot: int, report: WorkerResidencyReport | None, *, release_proof: bool
     ) -> str | None:
@@ -661,22 +683,8 @@ class Sam3ManagedService:
         if report is None:
             return "warm_refused_budget"
         with self._lifecycle_lock:
-            others = [entry.report for other, entry in self._warm.items() if other != slot]
-        resident = [*others, report]
-        if len(resident) > policy.max_resident_workers:
-            return "warm_refused_budget"
-        if len(resident) * policy.worker_cpu_threads > policy.cpu_threads_budget:
-            return "warm_refused_budget"
-        if sum(item.rss_bytes for item in resident) > policy.ram_budget_bytes:
-            return "warm_refused_budget"
-        reserved = [item.cuda_reserved_bytes for item in resident]
-        if policy.vram_budget_bytes is None:
-            if any(value is not None for value in reserved):
+            if not self._warm_fits(slot, report):
                 return "warm_refused_budget"
-        elif any(value is None for value in reserved) or (
-            sum(value for value in reserved if value is not None) > policy.vram_budget_bytes
-        ):
-            return "warm_refused_budget"
         leases = self._gpu_leases
         if leases is not None and leases.manager.policy.mode == "host_lease":
             if policy.shared_gpu_residency != "allow":
@@ -712,8 +720,10 @@ class Sam3ManagedService:
             reason = "warm_refused_budget"
         if reason is None:
             with self._lifecycle_lock:
-                if self._closed or self._unhealthy or report is None:
+                if self._closed or self._unhealthy or report is None or slot in self._evicting:
                     reason = "warm_refused_closing"
+                elif not self._warm_fits(slot, report):
+                    reason = "warm_refused_budget"
                 else:
                     self._warm_generation += 1
                     self._warm[slot] = _WarmSlot(
@@ -800,6 +810,7 @@ class Sam3ManagedService:
                 # Arm-to-return window of a healthy batch: it re-appends the slot itself.
                 return False
             del self._warm[slot]
+            self._evicting[slot] = entry.report
             if not stranded:
                 self._available_slots.remove(slot)
         try:
@@ -811,6 +822,7 @@ class Sam3ManagedService:
         with self._lifecycle_lock:
             # An unhealthy service never re-offers a slot: unloading it here is the only
             # release of the worker and of the GPU lease it held.
+            self._evicting.pop(slot, None)
             key = "stranded" if stranded else reason
             self._warm_evictions[key] = self._warm_evictions.get(key, 0) + 1
             if not self._unhealthy:
@@ -1102,8 +1114,18 @@ def create_sam3_app(
                 detail={"code": "unauthorized", "message": "Authorization failed."},
             )
 
+    requests: set[asyncio.Future[None]] = set()
+
     async def close() -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + service.config.shutdown_timeout_seconds
         await run_in_threadpool(service.close)
+        if requests:
+            _, pending = await asyncio.wait(
+                tuple(requests), timeout=max(0.0, deadline - loop.time())
+            )
+            if pending:
+                raise RuntimeError("SAM request cleanup is unverified")
 
     @asynccontextmanager
     async def lifespan(_: Any) -> Any:
@@ -1205,6 +1227,23 @@ def create_sam3_app(
         authorize(request)
         if not request_admission.acquire():
             return _wire_error(JSONResponse, 429, "overloaded", "SAM 3 service is busy.")
+        finished = asyncio.get_running_loop().create_future()
+        requests.add(finished)
+        worker: asyncio.Task[Any] | None = None
+
+        async def offload[**P, T](function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+            nonlocal worker
+            task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+            worker = task
+            return await asyncio.shield(task)
+
+        def release_slot(completed: asyncio.Task[Any] | None) -> None:
+            request_admission.release()
+            requests.remove(finished)
+            finished.set_result(None)
+            if completed is not None and not completed.cancelled():
+                completed.exception()
+
         try:
             async with asyncio.timeout_at(endpoint_deadline) as deadline_scope:
                 metadata_bytes, image_bytes, image_content_type = await _read_multipart_request(
@@ -1216,7 +1255,7 @@ def create_sam3_app(
                     started_at + sam_request.timeout_seconds,
                 )
                 deadline_scope.reschedule(request_deadline)
-                await asyncio.to_thread(
+                await offload(
                     _validate_wire_image,
                     sam_request,
                     image_bytes,
@@ -1230,12 +1269,12 @@ def create_sam3_app(
                     _remaining_seconds(request_deadline),
                     service.config.end_to_end_deadline_seconds,
                 )
-                result = await asyncio.to_thread(
+                result = await offload(
                     service.segment,
                     SamWorkItem(request=sam_request, image_bytes=image_bytes),
                     timeout_seconds=remaining,
                 )
-                success_response = await asyncio.to_thread(
+                success_response = await offload(
                     _wire_success,
                     JSONResponse,
                     result,
@@ -1278,7 +1317,11 @@ def create_sam3_app(
             _log_runtime_failure("runtime_failed", error)
             return _wire_error(JSONResponse, 500, "runtime_failed", "SAM 3 runtime failed.")
         finally:
-            request_admission.release()
+            if worker is not None and not worker.done():
+                # A timed-out request transfers its slot to the still-running offload.
+                worker.add_done_callback(release_slot)
+            else:
+                release_slot(worker)
         return success_response
 
     return app

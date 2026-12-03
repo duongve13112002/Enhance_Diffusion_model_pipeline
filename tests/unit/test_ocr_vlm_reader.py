@@ -401,7 +401,10 @@ def test_a_cancelled_caller_frees_its_slot() -> None:
         await entered.wait()
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await pending
+            await asyncio.wait_for(pending, timeout=5)
+        async with asyncio.timeout(5):
+            while instance.snapshot()["slots_busy"] != 0:
+                await asyncio.sleep(0.01)
         return instance.snapshot()
 
     snapshot = asyncio.run(go())

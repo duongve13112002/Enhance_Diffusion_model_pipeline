@@ -320,7 +320,7 @@ from image_correction.reference_downscale import (
     ReferenceTooLargeError,
 )
 from image_correction.requirement_ledger import RequirementLedger
-from image_correction.resources import run_non_abandonable_thread
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 from image_correction.text_carriers import occurs_on_unit_boundary
@@ -3787,7 +3787,8 @@ class GenerationPipelineService:
             # Only our own await was cancelled; the thread's own exceptions propagate
             # unchanged and must not look like a cancel.
             stop.set()
-            await asyncio.wait({task})
+            with suppress(asyncio.CancelledError, Exception):
+                await wait_non_abandonable_task(task)
             raise
 
     async def _run(self, run: _Run, resume: _ResumePoint | None = None) -> None:
@@ -4325,7 +4326,7 @@ class GenerationPipelineService:
             if self._require_edit_source_envelope and self._edit_source_envelope is None:
                 raise StageFailureError("editor_envelope_unproven")
             try:
-                prepared = await asyncio.to_thread(
+                prepared = await run_non_abandonable_thread(
                     prepare_edit_source,
                     run.request_images[0],
                     submission.input_image,
@@ -4361,7 +4362,7 @@ class GenerationPipelineService:
         if reason is None and data is not None:
             # The canvas takes the same edit-source long side as a supplied input image (346).
             try:
-                prepared_canvas = await asyncio.to_thread(
+                prepared_canvas = await run_non_abandonable_thread(
                     prepare_edit_source,
                     data,
                     RequestImage(canvas.blob_id, canvas.media_type),
@@ -4555,7 +4556,7 @@ class GenerationPipelineService:
         if by_digest:
             assert settings is not None and family is not None
             try:
-                plan = await asyncio.to_thread(
+                plan = await run_non_abandonable_thread(
                     plan_reference_send,
                     tuple(by_digest.values()),
                     images,
@@ -4650,7 +4651,7 @@ class GenerationPipelineService:
         """
 
         try:
-            plan = await asyncio.to_thread(
+            plan = await run_non_abandonable_thread(
                 plan_reference_send,
                 references,
                 images,
@@ -4735,7 +4736,7 @@ class GenerationPipelineService:
             )
         generator = pipeline.select_generator(run.submission.generator_id)[1]
         try:
-            plan: OutputSizePlan = await asyncio.to_thread(
+            plan: OutputSizePlan = await run_non_abandonable_thread(
                 lambda: plan_output_size(
                     settings=settings, generator=generator, explicit=explicit, first=first
                 )

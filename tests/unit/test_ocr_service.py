@@ -143,8 +143,9 @@ async def test_a_request_past_its_deadline_times_out_and_its_queue_slots_return(
     backend = FakeBackend(settings, delay=0.5)
     service = OcrService(settings, backend)
     assert await code_of(service.read([uri()])) == "request_timeout"
-    await until(lambda: service.capacity()["queue_depth"] == 0)
-    assert service.capacity()["requests_active"] == 0
+    await until(
+        lambda: service.capacity()["queue_depth"] == service.capacity()["requests_active"] == 0
+    )
     await service.close()
 
 
@@ -302,15 +303,18 @@ async def test_a_cancelled_caller_frees_its_request_slot_but_not_the_running_bat
     service, backend = vlm_service()
     backend.gate = asyncio.Event()
     caller = asyncio.create_task(service.read([uri()]))
-    await until(lambda: backend.active == 1)
-    caller.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await caller
-    assert service.capacity()["requests_active"] == 0
-    assert service.capacity()["queue_depth"] == 1  # the batch still owns its image
-    backend.gate.set()
-    await until(lambda: service.capacity()["queue_depth"] == 0)
-    await service.close()
+    try:
+        await until(lambda: backend.active == 1)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        await until(lambda: service.capacity()["requests_active"] == 0)
+        assert service.capacity()["queue_depth"] == 1  # the batch still owns its image
+    finally:
+        backend.gate.set()
+        await asyncio.gather(caller, return_exceptions=True)
+        await service.close()
+    assert service.capacity()["queue_depth"] == 0
 
 
 # --- admission and capacity signals -----------------------------------------------------

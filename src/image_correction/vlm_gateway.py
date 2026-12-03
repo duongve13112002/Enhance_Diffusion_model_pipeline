@@ -20,7 +20,8 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack, asynccontextmanager
+from concurrent.futures import Future
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -201,15 +202,39 @@ class UpstreamPost(Protocol):
     ) -> tuple[int, bytes]: ...
 
 
+class _ForwardStop(threading.Event):
+    """Wake both synchronous lease acquisition and the forwarder's async transport."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.signal: Future[None] = Future()
+
+    def set(self) -> None:
+        if not self.is_set():
+            super().set()
+            self.signal.set_result(None)
+
+
 def post_to_replica(
     url: str, body: bytes, *, timeout_seconds: float, max_response_bytes: int
 ) -> tuple[int, bytes]:
     """POST one JSON body to a loopback replica and read a bounded response."""
 
-    # trust_env=False: a loopback hop never goes through an environment proxy.
-    with (
-        httpx.Client(
-            trust_env=False, timeout=httpx.Timeout(bounded_wait(timeout_seconds))
+    return asyncio.run(
+        _post_before_deadline(
+            url, body, time.monotonic() + timeout_seconds, time.monotonic, max_response_bytes, None
+        )
+    )
+
+
+async def _read_replica(
+    url: str, body: bytes, timeout_seconds: float, max_response_bytes: int
+) -> tuple[int, bytes]:
+    async with (
+        httpx.AsyncClient(
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(bounded_wait(timeout_seconds)),
         ) as client,
         client.stream(
             "POST", url, content=body, headers={"content-type": "application/json"}
@@ -217,12 +242,40 @@ def post_to_replica(
     ):
         chunks: list[bytes] = []
         total = 0
-        for chunk in response.iter_bytes():
+        async for chunk in response.aiter_bytes():
             total += len(chunk)
             if total > max_response_bytes:
                 raise _ResponseTooLargeError
             chunks.append(chunk)
         return response.status_code, b"".join(chunks)
+
+
+async def _post_before_deadline(
+    url: str,
+    body: bytes,
+    deadline: float,
+    clock: Callable[[], float],
+    max_response_bytes: int,
+    stop: _ForwardStop | None,
+) -> tuple[int, bytes]:
+    remaining = deadline - clock()
+    if remaining <= 0 or (stop is not None and stop.is_set()):
+        raise TimeoutError
+    exchange = asyncio.create_task(_read_replica(url, body, remaining, max_response_bytes))
+    stopped = asyncio.wrap_future(stop.signal) if stop is not None else None
+    watches = (exchange,) if stopped is None else (exchange, stopped)
+    await asyncio.wait(
+        watches,
+        timeout=bounded_wait(max(0.0, deadline - clock())),
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    if exchange.done() and clock() < deadline and not (stop is not None and stop.is_set()):
+        return exchange.result()
+    # Cancel once, then let the stream and client exit before the lease owner unwinds.
+    exchange.cancel()
+    with suppress(asyncio.CancelledError, httpx.HTTPError, _ResponseTooLargeError):
+        await exchange
+    raise TimeoutError
 
 
 def _error(status: int, code: str) -> JSONResponse:
@@ -379,7 +432,7 @@ def create_vlm_gateway_app(
         if active >= settings.max_concurrent_requests:
             return _error(429, "overloaded")
         deadline = clock() + settings.request_timeout_seconds
-        cancel = threading.Event()
+        cancel = _ForwardStop()
         # Taken last, directly before the ``try``: nothing between the count and its release
         # can raise.
         active += 1
@@ -456,16 +509,23 @@ def _forward(
     upstream_post: UpstreamPost,
     body: bytes,
     deadline: float,
-    cancel: threading.Event,
+    cancel: _ForwardStop,
     clock: Callable[[], float],
     settings: Any,
 ) -> tuple[int, bytes]:
     with pool.lease(deadline=deadline, cancel_event=cancel) as supervisor:
         remaining = deadline - clock()
-        if remaining <= 0:
+        if remaining <= 0 or cancel.is_set():
             raise TimeoutError
+        url = f"{supervisor.base_url}/chat/completions"
+        if upstream_post is post_to_replica:
+            return asyncio.run(
+                _post_before_deadline(
+                    url, body, deadline, clock, settings.max_response_bytes, cancel
+                )
+            )
         return upstream_post(
-            f"{supervisor.base_url}/chat/completions",
+            url,
             body,
             timeout_seconds=remaining,
             max_response_bytes=settings.max_response_bytes,

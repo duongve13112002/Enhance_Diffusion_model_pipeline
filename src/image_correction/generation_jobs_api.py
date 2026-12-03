@@ -51,7 +51,7 @@ from image_correction.image_headers import (
     require_single_frame_image,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
-from image_correction.resources import wait_non_abandonable_task
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_drain import DrainParticipant
 
 _LOGGER = logging.getLogger(__name__)
@@ -498,12 +498,15 @@ def create_generation_jobs_router(
                 submission = body.submission()
                 # Field and capability refusals come before any image header is read.
                 resolved = service.validate_submission(submission)
-                images = await asyncio.to_thread(
-                    request_image_parts,
-                    resolved,
-                    parts,
-                    media,
-                    max_image_pixels=limits.multipart.max_image_pixels,
+                images = await operations.run(
+                    run_non_abandonable_thread(
+                        request_image_parts,
+                        resolved,
+                        parts,
+                        media,
+                        max_image_pixels=limits.multipart.max_image_pixels,
+                    ),
+                    timeout_seconds=timeout,
                 )
             else:
                 body = await _json_body(

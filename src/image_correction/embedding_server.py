@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import functools
 import json
 import logging
 import struct
+import time
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -81,6 +81,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingSettings,
 )
 from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
+from image_correction.resources import wait_non_abandonable_task
 from image_correction.service_boundary import (
     InboundSecurity,
     ServiceBoundaryError,
@@ -390,10 +391,19 @@ def create_managed_embedding_app(
     # The role-aware wire (``messages``, base64) belongs to every family but the Qwen text one.
     gemma = family != QWEN3_EMBEDDING_FAMILY
     image_limits = _image_limits(settings)
+    decoders: set[asyncio.Task[tuple[Any, ...]]] = set()
 
     async def close() -> None:
+        started_at = time.monotonic()
         try:
             await service.close()
+            if decoders:
+                remaining = _required(api_settings.cleanup_timeout_seconds) - (
+                    time.monotonic() - started_at
+                )
+                _, pending = await asyncio.wait(tuple(decoders), timeout=max(0.0, remaining))
+                if pending:
+                    raise RuntimeError("embedding preprocessing cleanup is unverified")
         finally:
             if lease_declaration is not None:
                 lease_declaration.retract_protocol()
@@ -602,14 +612,19 @@ def create_managed_embedding_app(
                 assert image_limits is not None
                 try:
                     # The Qwen3-VL card composites alpha onto white; no other family does.
-                    images = await asyncio.to_thread(
-                        functools.partial(
+                    decoding = asyncio.create_task(
+                        asyncio.to_thread(
                             decode_embedding_images,
                             parsed.images,
                             image_limits,
                             alpha_on_white=family == QWEN3_VL_EMBEDDING_FAMILY,
                         )
                     )
+                    decoders.add(decoding)
+                    try:
+                        images = await wait_non_abandonable_task(decoding)
+                    finally:
+                        decoders.remove(decoding)
                 except EmbeddingInputError as error:
                     return _input_error_response(error)
             else:

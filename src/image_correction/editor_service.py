@@ -473,6 +473,7 @@ class EditorManagedService:
         self._slot_leases: dict[int, GpuLease] = {}
         self._warm_policy = config.warm
         self._warm: dict[int, _WarmSlot] = {}
+        self._evicting: dict[int, WorkerResidencyReport] = {}
         self._warm_generation = 0
         self._warm_refusals: dict[str, int] = {}
         self._warm_evictions: dict[str, int] = {}
@@ -1079,6 +1080,27 @@ class EditorManagedService:
         with self._lock:
             counters[name] = counters.get(name, 0) + 1
 
+    def _warm_fits(self, slot: int, report: WorkerResidencyReport) -> bool:
+        """Check projected warm occupancy while the caller holds the lifecycle lock."""
+        policy = self._warm_policy
+        assert policy is not None
+        resident = [entry.report for other, entry in self._warm.items() if other != slot]
+        resident.extend(self._evicting.values())
+        resident.append(report)
+        if (
+            len(resident) > policy.max_resident_workers
+            or len(resident) * policy.worker_cpu_threads > policy.cpu_threads_budget
+            or sum(item.rss_bytes for item in resident) > policy.ram_budget_bytes
+        ):
+            return False
+        reserved = [item.cuda_reserved_bytes for item in resident]
+        if policy.vram_budget_bytes is None:
+            return all(value is None for value in reserved)
+        return (
+            all(value is not None for value in reserved)
+            and sum(value for value in reserved if value is not None) <= policy.vram_budget_bytes
+        )
+
     def _warm_refusal(
         self, slot: int, report: WorkerResidencyReport | None, *, release_proof: bool
     ) -> str | None:
@@ -1092,22 +1114,8 @@ class EditorManagedService:
         if report is None:
             return "warm_refused_budget"
         with self._lock:
-            others = [entry.report for other, entry in self._warm.items() if other != slot]
-        resident = [*others, report]
-        if len(resident) > policy.max_resident_workers:
-            return "warm_refused_budget"
-        if len(resident) * policy.worker_cpu_threads > policy.cpu_threads_budget:
-            return "warm_refused_budget"
-        if sum(item.rss_bytes for item in resident) > policy.ram_budget_bytes:
-            return "warm_refused_budget"
-        reserved = [item.cuda_reserved_bytes for item in resident]
-        if policy.vram_budget_bytes is None:
-            if any(value is not None for value in reserved):
+            if not self._warm_fits(slot, report):
                 return "warm_refused_budget"
-        elif any(value is None for value in reserved) or (
-            sum(value for value in reserved if value is not None) > policy.vram_budget_bytes
-        ):
-            return "warm_refused_budget"
         leases = self._gpu_leases
         if leases is not None and leases.manager.policy.mode == "host_lease":
             if policy.shared_gpu_residency != "allow":
@@ -1144,8 +1152,10 @@ class EditorManagedService:
             reason = "warm_refused_budget"
         if reason is None:
             with self._lock:
-                if self._closed or self._unhealthy or report is None:
+                if self._closed or self._unhealthy or report is None or slot in self._evicting:
                     reason = "warm_refused_closing"
+                elif not self._warm_fits(slot, report):
+                    reason = "warm_refused_budget"
                 else:
                     self._warm_generation += 1
                     self._warm[slot] = _WarmSlot(
@@ -1232,6 +1242,7 @@ class EditorManagedService:
                 # Arm-to-return window of a healthy batch: it re-appends the slot itself.
                 return False
             del self._warm[slot]
+            self._evicting[slot] = entry.report
             if not stranded:
                 self._available_slots.remove(slot)
         try:
@@ -1244,6 +1255,7 @@ class EditorManagedService:
         with self._lock:
             # An unhealthy service never re-offers a slot: unloading it here is the only
             # release of the child and of the GPU lease it held.
+            self._evicting.pop(slot, None)
             key = "stranded" if stranded else reason
             self._warm_evictions[key] = self._warm_evictions.get(key, 0) + 1
             if not self._unhealthy:
@@ -2255,7 +2267,7 @@ def create_editor_app(
             try:
                 assert images_generations is not None and endpoint_config is not None
                 assert generation_root is not None and generation_deployment is not None
-                evidence = await run_in_threadpool(
+                evidence = await run_non_abandonable_thread(
                     recheck_generation_evidence,
                     generation_root,
                     images_generations,
@@ -2426,7 +2438,7 @@ def create_editor_app(
             try:
                 authorize(request, bearer=True)
                 assert generation_root is not None and generation_deployment is not None
-                evidence = await run_in_threadpool(
+                evidence = await run_non_abandonable_thread(
                     recheck_generation_evidence,
                     generation_root,
                     images_generations,
@@ -2471,7 +2483,7 @@ def create_editor_app(
                     if images_generations.mode == "disabled":
                         raise GenerationError("generation_disabled", 503)
                     assert generation_root is not None and generation_deployment is not None
-                    evidence = await run_in_threadpool(
+                    evidence = await run_non_abandonable_thread(
                         recheck_generation_evidence,
                         generation_root,
                         images_generations,

@@ -421,8 +421,7 @@ async def test_overload_cancellation_and_close_remain_bounded(project_tmp: Path)
     assert service.snapshot().active_requests == 2
     gate.set()
     assert (await second).vectors
-    await asyncio.sleep(0)
-    assert service.snapshot().active_requests == 0
+    await _wait_for_state(service, lambda state: state.active_requests == 0)
     await service.close()
     assert service.snapshot().closed
     with pytest.raises(ManagedEmbeddingError) as closed:
@@ -492,7 +491,8 @@ async def test_close_deadline_fails_pending_work_without_leaving_callers_waiting
         await asyncio.wait_for(pending, timeout=5.0)
     assert request_error.value.code == "managed_embedding_close_timeout"
     assert not close_task.done()
-    assert service.snapshot().active_requests == 0
+    await _wait_for_state(service, lambda state: state.active_requests == 0)
+    assert not close_task.done()
     gate.set()
     with pytest.raises(ManagedEmbeddingError) as close_error:
         await asyncio.wait_for(close_task, timeout=5.0)
