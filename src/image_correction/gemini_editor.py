@@ -82,6 +82,8 @@ from image_correction.generation_registry import (
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.reference_dispatch import (
     EDIT_REFERENCE_PLAN,
+    EDIT_REFERENCE_PLAN_MISMATCH,
+    EditReferencePlanMismatchError,
     observe_edit_dispatch,
     validate_edit_reference_plan,
 )
@@ -453,6 +455,9 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             if loop.time() >= deadline:
                                 result = _failed(request, expiry_status, expiry_reason)
                                 return None
+                            validate_edit_reference_plan(
+                                request.references, EDIT_REFERENCE_PLAN.get(), exact=True
+                            )
                             # H has succeeded and B/L are released. Pre-H refusal
                             # spends neither a role slot nor a transport attempt.
                             reservation = await self._call_ledger.reserve(
@@ -517,9 +522,6 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             # already released. No SQLite, await or hop before invocation.
                             if task.cancelling():
                                 raise asyncio.CancelledError()
-                            validate_edit_reference_plan(
-                                request.references, EDIT_REFERENCE_PLAN.get(), exact=True
-                            )
                             remaining = min(self._settings.timeout_seconds, deadline - loop.time())
                             if remaining <= 0:
                                 result = _failed(request, expiry_status, expiry_reason)
@@ -588,6 +590,8 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                     )
                     return result
                 return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
+            except EditReferencePlanMismatchError:
+                return _failed(request, EditorResultStatus.FAILED, EDIT_REFERENCE_PLAN_MISMATCH)
             except GeminiBudgetExhaustedError:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_call_budget_exhausted")
             except GeminiPreDispatchRejectedError:

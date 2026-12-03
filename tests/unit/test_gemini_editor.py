@@ -57,6 +57,7 @@ from image_correction.editor_contracts import (
 from image_correction.gemini_call_ledger import (
     GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiCallLedger,
+    GeminiCallReservation,
     GeminiCallRole,
 )
 from image_correction.gemini_editor import (
@@ -66,6 +67,7 @@ from image_correction.gemini_editor import (
     gemini_adapter_settings_from_runtime,
     gemini_editor_capabilities_from_settings,
 )
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN, PlannedEditReference
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.secrets import LoadedSecret
@@ -892,6 +894,53 @@ def _request_with_references(count: int) -> EditorRequest:
     payload["edits"][0]["reference_ids"] = tuple(item["reference_id"] for item in references)
     payload["capabilities"] = capabilities().model_copy(update={"max_reference_images": count})
     return EditorRequest.model_validate(payload)
+
+
+@pytest.mark.asyncio
+async def test_reference_plan_mismatch_precedes_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeInteractions(interaction())
+    instance, factory, _, ledger = adapter(fake)
+    request = edit_request()
+    ref = request.references[0]
+    descriptor = ref.image.descriptor
+    other = image_payload("other", ImageRole.REFERENCE, color="white").descriptor
+    assert other.sha256 != descriptor.sha256
+    row = PlannedEditReference(
+        reference_id=ref.reference_id,
+        automatic=False,
+        requirement_ids=ref.requirement_ids,
+        original_sha256=descriptor.sha256,
+        sent_sha256=other.sha256,
+        sent_width=descriptor.size.width,
+        sent_height=descriptor.size.height,
+        sent_byte_count=descriptor.byte_count,
+    )
+    reserve_calls: list[tuple[GeminiCallRole, str]] = []
+    reserve = ledger.reserve
+
+    async def record_reservation(
+        role: GeminiCallRole, logical_call_id: str, *, expected_sequence: int | None = None
+    ) -> GeminiCallReservation:
+        reserve_calls.append((role, logical_call_id))
+        return await reserve(role, logical_call_id, expected_sequence=expected_sequence)
+
+    monkeypatch.setattr(ledger, "reserve", record_reservation)
+    token = EDIT_REFERENCE_PLAN.set((row,))
+    try:
+        result = await instance.edit(request, compile_gemini_instruction(request))
+    finally:
+        EDIT_REFERENCE_PLAN.reset(token)
+
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0, (
+        "mismatched plan charged a transport attempt"
+    )
+    assert not reserve_calls, "mismatched plan reserved an attempt"
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("edit_reference_plan_mismatch",)
+    assert not factory.clients
+    assert not fake.calls
 
 
 def test_reference_ceiling_follows_the_documented_input_image_limit(project_root: Path) -> None:

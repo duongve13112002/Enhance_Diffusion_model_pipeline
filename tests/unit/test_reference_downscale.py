@@ -28,6 +28,7 @@ from test_correction_pipeline import (
     visual_report,
 )
 
+from image_correction import reference_downscale
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
 from image_correction.candidate_coordinator import _result_summary
 from image_correction.config import (
@@ -68,7 +69,11 @@ from image_correction.evaluation_replay import (
     canonical_plan_sha256,
     import_reviewed_plan_replay,
 )
-from image_correction.reference_dispatch import EditReferencePlan, PlannedEditReference
+from image_correction.reference_dispatch import (
+    EditReferencePlan,
+    EditReferencePlanMismatchError,
+    PlannedEditReference,
+)
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     REFERENCE_DOWNSCALE_UNSUPPORTED,
@@ -729,6 +734,59 @@ def _many_reference_request(sizes: Sequence[tuple[int, int]]) -> EditRequest:
         "max_reference_images": len(sizes),
     }
     return EditRequest.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("target", "max_pixels", "long_side", "max_aspect_error", "max_decode_pixels"),
+    [
+        pytest.param((112, 64), 10_000, None, 0.4, 10_000, id="width-upscale"),
+        pytest.param((96, 80), 10_000, None, 0.4, 10_000, id="height-upscale"),
+        pytest.param((96, 64), 6_000, None, 0.4, 10_000, id="pixel-limit"),
+        pytest.param((60, 48), 10_000, None, 0.4, 10_000, id="width-grid"),
+        pytest.param((64, 44), 10_000, None, 0.4, 10_000, id="height-grid"),
+        pytest.param((96, 64), 10_000, 80, 0.4, 10_000, id="long-side"),
+        pytest.param((64, 64), 10_000, None, 0.02, 10_000, id="aspect"),
+        pytest.param((48, 32), 10_000, None, 0.4, 6_000, id="decode-limit"),
+    ],
+)
+def test_planned_target_is_refused_before_image_preparation(
+    target: tuple[int, int],
+    max_pixels: int,
+    long_side: int | None,
+    max_aspect_error: float,
+    max_decode_pixels: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = _many_reference_request(((96, 64),))
+    reference = request.references[0]
+    original = reference.image.descriptor
+    plan = (
+        PlannedEditReference(
+            reference_id=reference.reference_id,
+            automatic=False,
+            requirement_ids=reference.requirement_ids,
+            original_sha256=original.sha256,
+            sent_sha256=original.sha256,
+            sent_width=target[0],
+            sent_height=target[1],
+            sent_byte_count=original.byte_count,
+        ),
+    )
+    cap = ReferenceCap(
+        max_pixels=max_pixels,
+        size_multiple=16,
+        max_decode_pixels=max_decode_pixels,
+        max_aspect_error=max_aspect_error,
+        size_policy="per_reference",
+        long_side=long_side,
+    )
+
+    def unexpected_preparation(*args: object, **kwargs: object) -> None:
+        raise AssertionError("inadmissible planned target reached image preparation")
+
+    monkeypatch.setattr(reference_downscale, "cap_reference", unexpected_preparation)
+    with pytest.raises(EditReferencePlanMismatchError, match=r"^edit_reference_plan_mismatch$"):
+        reference_downscale.cap_request_references(request, cap, planned=plan)
 
 
 def _two_reference_request(sizes: tuple[tuple[int, int], tuple[int, int]]) -> EditRequest:

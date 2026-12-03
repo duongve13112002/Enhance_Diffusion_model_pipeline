@@ -236,6 +236,35 @@ def test_edit_source_resize_fits_receiving_grid(
         assert not other_grid.admits(*image.size)
 
 
+@pytest.mark.parametrize(
+    ("original", "geometry_pixels", "request_pixels", "expected"),
+    [
+        ((96, 96), 4_096, 9_216, (64, 64)),
+        ((96, 64), 4_096, 9_216, (48, 32)),
+        ((64, 96), 4_096, 9_216, (32, 48)),
+        ((96, 96), 9_216, 4_096, (64, 64)),
+    ],
+)
+def test_edit_source_fit_respects_both_pixel_bounds(
+    original: tuple[int, int],
+    geometry_pixels: int,
+    request_pixels: int,
+    expected: tuple[int, int],
+) -> None:
+    geometry = SourceGeometryBounds(
+        min_side=16, max_side=96, max_pixels=geometry_pixels, size_multiple=16
+    )
+    envelope = EditSourceEnvelope("managed-editor", geometry, 0.02)
+
+    width, height = envelope.fit(*original, max(original), request_pixels)
+
+    assert width * height <= min(geometry_pixels, request_pixels), (
+        "fit exceeded the effective pixel bound"
+    )
+    assert geometry.admits(width, height)
+    assert (width, height) == expected
+
+
 @pytest.mark.parametrize("width", [64, 65])
 def test_equal_long_side_checks_preserved_bytes_against_receiving_grid(width: int) -> None:
     data = encoded(Image.new("RGB", (width, 96)), "PNG")
