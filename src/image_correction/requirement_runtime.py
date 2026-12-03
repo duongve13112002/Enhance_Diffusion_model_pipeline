@@ -379,6 +379,7 @@ def requirement_audit_runtime_from_settings(
             ),
             call_ledger=ledger,
             max_safe_transport_attempts=1 + planner_settings.gemini_fallback.transport_retries,
+            timeout_seconds=planner_settings.request_timeout_seconds,
         )
     claude_settings = getattr(settings, "claude", None)
     claude_ledger = None

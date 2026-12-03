@@ -67,6 +67,8 @@ from image_correction.gemini_editor import (
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
 
+_CANCELLATION_TEST_WATCHDOG_SECONDS = 30.0
+
 
 class _NoExteriorJudge:
     """Labelled visual double base: the mask-free Gemini route binds the exterior judge
@@ -431,8 +433,9 @@ def test_durable_route_changes_edit_id_and_owns_async_call(  # type: ignore[no-u
             pass
 
         async def edit(  # type: ignore[no-untyped-def]
-            self, request, _instruction, *, pre_dispatch_validate, pre_dispatch_prepare
+            self, request, _instruction, *, pre_dispatch_validate, pre_dispatch_prepare, deadline
         ):
+            assert deadline > 0
             await asyncio.to_thread(pre_dispatch_prepare)
             pre_dispatch_validate()
             seen.append(request.request_id)
@@ -627,8 +630,9 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             pass
 
         async def edit(  # type: ignore[no-untyped-def]
-            self, request, _instruction, *, pre_dispatch_validate, pre_dispatch_prepare
+            self, request, _instruction, *, pre_dispatch_validate, pre_dispatch_prepare, deadline
         ):
+            assert deadline > 0
             await asyncio.to_thread(pre_dispatch_prepare)
             pre_dispatch_validate()
             dispatched.append(request.source.descriptor.sha256)
@@ -708,21 +712,25 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
     started = threading.Event()
     settled = threading.Event()
     closed = threading.Event()
-    finished = threading.Event()
+    abort_start = threading.Event()
     results: list[object] = []
+    errors: list[Exception] = []
+    hang_timeout = _CANCELLATION_TEST_WATCHDOG_SECONDS
 
     class Adapter:
         def __init__(self, *_args) -> None:  # type: ignore[no-untyped-def]
             pass
 
         async def edit(  # type: ignore[no-untyped-def]
-            self, _request, _instruction, *, pre_dispatch_validate, pre_dispatch_prepare
+            self, _request, _instruction, *, pre_dispatch_validate, pre_dispatch_prepare, deadline
         ):
+            assert deadline > 0
             await asyncio.to_thread(pre_dispatch_prepare)
             pre_dispatch_validate()
             started.set()
             try:
-                await asyncio.Event().wait()
+                async with asyncio.timeout(hang_timeout):
+                    await asyncio.Event().wait()
             finally:
                 await asyncio.sleep(0.01)
                 settled.set()
@@ -782,15 +790,31 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
     def run() -> None:
         try:
             results.append(executor.execute(context))
-        finally:
-            finished.set()
+        except Exception as error:
+            errors.append(error)
 
+    deadline = time.monotonic() + hang_timeout
+    context = replace(
+        context,
+        deadline_monotonic=deadline,
+        support_deadline_monotonic=deadline,
+        cancel_requested=abort_start.is_set,
+        dispatch_cancel_requested=abort_start.is_set,
+    )
     worker = threading.Thread(target=copy_context().run, args=(run,))
     worker.start()
-    assert started.wait(timeout=1)
-    executor.cancel_and_cleanup("job-1")
-    assert finished.wait(timeout=2)
-    worker.join(timeout=1)
+    try:
+        assert started.wait(hang_timeout), errors
+    finally:
+        # Retain cancellation if the test worker has yet to register an owned call.
+        if not started.is_set():
+            abort_start.set()
+        try:
+            executor.cancel_and_cleanup(context.job_id)
+        finally:
+            worker.join(hang_timeout)
+            assert not worker.is_alive()
+    assert not errors
     assert settled.is_set() and closed.is_set()
     assert executor._calls == {}
     assert len(results) == 1
@@ -819,24 +843,33 @@ def test_cloud_route_id_and_source_hash_cannot_change(monkeypatch) -> None:
 
 def test_transport_gate_wakes_cancelled_waiter_and_bounds_overload() -> None:
     gate = _TransportGate(1)
-    assert gate.acquire(deadline=time.monotonic() + 2, cancelled=lambda: False)
+    hang_timeout = _CANCELLATION_TEST_WATCHDOG_SECONDS
+    assert gate.acquire(deadline=time.monotonic() + hang_timeout, cancelled=lambda: False)
     cancelled = threading.Event()
-    finished = threading.Event()
+    waiting = threading.Event()
     outcome: list[bool] = []
 
+    def check_cancelled() -> bool:
+        waiting.set()
+        return cancelled.is_set()
+
     def wait_for_slot() -> None:
-        outcome.append(gate.acquire(deadline=time.monotonic() + 2, cancelled=cancelled.is_set))
-        finished.set()
+        outcome.append(
+            gate.acquire(deadline=time.monotonic() + hang_timeout, cancelled=check_cancelled)
+        )
 
     worker = threading.Thread(target=wait_for_slot)
     worker.start()
-    cancelled.set()
-    gate.wake()
-    assert finished.wait(timeout=0.5)
-    worker.join(timeout=0.5)
+    try:
+        assert waiting.wait(hang_timeout)
+        assert not gate.acquire(deadline=time.monotonic(), cancelled=lambda: False)
+    finally:
+        cancelled.set()
+        gate.wake()
+        worker.join(hang_timeout)
+        gate.release()
+    assert not worker.is_alive()
     assert outcome == [False]
-    assert not gate.acquire(deadline=time.monotonic(), cancelled=lambda: False)
-    gate.release()
     assert gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: False)
     gate.release()
 
@@ -846,12 +879,14 @@ def test_owned_async_call_drains_after_threadsafe_cancellation() -> None:
     started = threading.Event()
     settled = threading.Event()
     closed: list[str] = []
+    hang_timeout = _CANCELLATION_TEST_WATCHDOG_SECONDS
     owned.own_cleanup(lambda: closed.append("request-client"))
 
     async def provider() -> EditorResult:
         started.set()
         try:
-            await asyncio.Event().wait()
+            async with asyncio.timeout(hang_timeout):
+                await asyncio.Event().wait()
         finally:
             await asyncio.sleep(0.01)
             settled.set()
@@ -872,10 +907,14 @@ def test_owned_async_call_drains_after_threadsafe_cancellation() -> None:
 
     worker = threading.Thread(target=run)
     worker.start()
-    assert started.wait(timeout=0.5)
-    owned.cancel()
-    worker.join(timeout=1)
-    assert not worker.is_alive()
+    try:
+        assert started.wait(hang_timeout)
+    finally:
+        try:
+            owned.cancel()
+        finally:
+            worker.join(hang_timeout)
+            assert not worker.is_alive()
     assert settled.is_set()
     owned.cancel()
     assert closed == ["request-client"]

@@ -51,7 +51,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Open question for the user
 
-Open: none. Q119 A / Q120 B answered 2026-12-03 (decision 825: old agy-probe removed; legacy gpu-lease declarations detected and cleaned in afix-v24). Q113-Q118 answered A on 2026-12-03 (decision 823; cifix12 committed `91dc0ea2`, CI 47029652719 running; afix-v23 turn B, perf0 and the Vast profile pending). agy: new agy build (2026-12-02) starts under the guard but its hook envelope is refused (`read_file:envelope`); measurement + guard fix next. Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
+Open: none. Q121 A / Q122 A done 2026-12-03 (decision 826: 2 old KB backups deleted, 13 untracked root files archived under `.tmp/pm-archive/`; user deletes ACL-locked worktree folders, PM prunes). Q119 A / Q120 B answered (decision 825: old agy-probe removed; a bare legacy gpu-lease declaration refuses warmth, never removed; afix-v24 verification pending). Q113-Q118 answered A (decision 823; cifix12 `91dc0ea2`; CI 47029652719: 11 baseline ratchet failures + 1 pin test fixed in `9ebd7497`). In flight: g7 verification (90%, no failure), afix-v23 root cause of 4 patched-only failures, afix-v24 verification queued, agy phase 1 (`read_file:envelope` refusal of the new agy build) coded, untested. agy is not yet at Codex/Claude level: review cells broke on the 2026-12-02 agy update; dev role not started. Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
 
 ## PM decisions pending user review
 

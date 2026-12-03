@@ -182,6 +182,7 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
             PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,
                 retry_safe=True,
+                retry_at=asyncio.get_running_loop().time(),
             ),
             valid_payload(),
         ],
@@ -190,6 +191,7 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
         provider=delegate,
         call_ledger=ledger,
         max_safe_transport_attempts=3,
+        timeout_seconds=30.0,
         position="fallback",
     )
     work = invocation("safe-planner-retry")
@@ -213,6 +215,57 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
     assert result.provider_id == "gemini-fallback"
     assert delegate.calls == [PlannerAttemptKind.FALLBACK, PlannerAttemptKind.FALLBACK]
     assert await ledger.attempts_used(reservation) == 2
+
+
+@pytest.mark.asyncio
+async def test_planner_retry_skips_wait_at_paid_cap(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = GeminiCallLedger(
+        project_tmp,
+        ".tmp/gemini-planner-paid-cap.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=1,
+        planner_limit=1,
+        busy_timeout_ms=5_000,
+    )
+    delegate = ScriptedProvider(
+        PlannerProviderKind.GEMINI,
+        [
+            PlannerProviderError(
+                PlannerAttemptOutcome.RATE_LIMITED,
+                retry_safe=True,
+                retry_at=asyncio.get_running_loop().time() + 3,
+            )
+        ],
+    )
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate,
+        call_ledger=ledger,
+        max_safe_transport_attempts=2,
+        timeout_seconds=30.0,
+        position="fallback",
+    )
+    work = invocation("paid-cap")
+    prompt = render_requirement_planner_prompt(
+        work,
+        attempt=PlannerAttemptKind.FALLBACK,
+        previous_content=None,
+        include_source_image=True,
+    )
+    waits = []
+
+    async def wait(retry_at: float | None, deadline: float) -> bool:
+        waits.append((retry_at, deadline))
+        return True
+
+    monkeypatch.setattr("image_correction.gemini_requirement_provider.wait_for_gemini_retry", wait)
+    with pytest.raises(PlannerProviderError) as error:
+        await provider.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+    assert error.value.outcome is PlannerAttemptOutcome.RATE_LIMITED
+    assert delegate.calls == [PlannerAttemptKind.FALLBACK]
+    assert await ledger.used(GeminiCallRole.PLANNER) == 1
+    assert waits == []
 
 
 @pytest.mark.asyncio

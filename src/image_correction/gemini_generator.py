@@ -55,7 +55,11 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
-from image_correction.gemini_client_pin import pinned_gemini_client_from_options
+from image_correction.gemini_client_pin import (
+    gemini_retry_at,
+    pinned_gemini_client_from_options,
+    wait_for_gemini_retry,
+)
 from image_correction.gemini_editor import (
     _NEXTGEN_ZERO_RETRY_ATTEMPTS,
     GEMINI_RUNTIME_REVISION,
@@ -83,7 +87,7 @@ from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import RightsAction, RightsDecision, RightsPolicy
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
-from image_correction.wait_limits import bounded_offset
+from image_correction.wait_limits import bounded_offset, bounded_wait
 
 # Artifact-bound identity of the hosted provider in delivery lineage (the editor's identity).
 GEMINI_GENERATOR_PROVIDER_ID: Literal["gemini"] = "gemini"
@@ -392,6 +396,8 @@ class GeminiGenerator:
         references: Sequence[GeminiReference] = (),
         progress: GeminiProgress | None = None,
         allow_partial: bool = False,
+        deadline: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Return ``n`` independent candidates (one provider call each) or raise.
 
@@ -487,7 +493,15 @@ class GeminiGenerator:
             results = await asyncio.gather(
                 *(
                     self._one_call(
-                        loaded.value, blocks, aspect_ratio, reservation, sent, dispatch, slot
+                        loaded.value,
+                        blocks,
+                        aspect_ratio,
+                        reservation,
+                        sent,
+                        dispatch,
+                        slot,
+                        deadline,
+                        cancelled,
                     )
                     for slot, reservation in enumerate(reservations)
                 ),
@@ -572,6 +586,8 @@ class GeminiGenerator:
         sent: Sequence[GeminiReference],
         dispatch: _Dispatch,
         slot: int,
+        deadline: float | None,
+        cancelled: Callable[[], bool] | None,
     ) -> tuple[bytes, str | None] | None:
         """One reserved logical call: claim, dispatch, settle (never twice).
 
@@ -580,17 +596,21 @@ class GeminiGenerator:
 
         settings = self._settings
         async with self._semaphore:
+            loop = asyncio.get_running_loop()
+            if deadline is None:
+                deadline = loop.time() + bounded_wait(settings.request_timeout_seconds)
             claimed = False
             dispatched = False
             outcome = "failed"
             try:
                 for attempt_index in range(settings.max_transport_attempts):
-                    # Checked after the semaphore wait and before each attempt, so a queued
-                    # call or a retry never starts after a failure or after rights ended.
                     if dispatch.stop.is_set():
                         return None
                     if sent and not self._rights_live(sent):
                         raise GeminiGeneratorError("gemini_reference_rights_expired")
+                    expiry_reason = "gemini_rate_limited" if attempt_index else "generation_timeout"
+                    if loop.time() >= deadline:
+                        raise GeminiGeneratorError(expiry_reason)
                     got = await self._ledger.claim_transport_attempt(
                         reservation, max_attempts=settings.max_transport_attempts
                     )
@@ -598,6 +618,7 @@ class GeminiGenerator:
                         raise GeminiGeneratorError("gemini_call_already_attempted")
                     claimed = True
                     client: _GeminiClient | None = None
+                    retry_at = None
                     try:
                         client = self._client_factory(
                             api_key=api_key,
@@ -616,11 +637,24 @@ class GeminiGenerator:
                                 },
                             ),
                         )
-                        pending = client.aio.interactions.create(
-                            **self._interaction_arguments(blocks, aspect_ratio)
-                        )
+                        # The claim may have suspended. Check live authority at the SDK boundary.
+                        if dispatch.stop.is_set():
+                            return None
+                        task = asyncio.current_task()
+                        if (task is not None and task.cancelling()) or (
+                            cancelled is not None and cancelled()
+                        ):
+                            raise asyncio.CancelledError
+                        if sent and not self._rights_live(sent):
+                            raise GeminiGeneratorError("gemini_reference_rights_expired")
+                        remaining = min(settings.request_timeout_seconds, deadline - loop.time())
+                        if remaining <= 0:
+                            raise GeminiGeneratorError(expiry_reason)
                         try:
-                            response = await pending
+                            async with asyncio.timeout(bounded_wait(remaining)):
+                                response = await client.aio.interactions.create(
+                                    **self._interaction_arguments(blocks, aspect_ratio, remaining)
+                                )
                         finally:
                             if not dispatched:
                                 dispatched = True
@@ -635,19 +669,24 @@ class GeminiGenerator:
                     except (genai_errors.APIError, nextgen_errors.APIError) as error:
                         reason = _gemini_api_failure_reason(error)
                         final = attempt_index + 1 >= settings.max_transport_attempts
-                        if (
-                            _is_safe_retry_status(error)
-                            and not final
-                            and await self._ledger.mark_retryable_failure(
-                                reservation, "rate_limited"
+                        if not final and _is_safe_retry_status(error):
+                            retry_at = gemini_retry_at(error)
+                        if retry_at is None:
+                            outcome = (
+                                "timed_out" if reason == "gemini_timeout_ambiguous" else "failed"
                             )
-                        ):
-                            continue
-                        outcome = "timed_out" if reason == "gemini_timeout_ambiguous" else "failed"
-                        raise GeminiGeneratorError(reason, status="failed") from None
+                            raise GeminiGeneratorError(reason, status="failed") from None
                     finally:
                         if client is not None:
                             await _close_client(client)
+                    if retry_at is not None and retry_at < deadline and not dispatch.stop.is_set():
+                        await self._ledger.require_transport_retry_budget(reservation.role)
+                    if not await wait_for_gemini_retry(retry_at, deadline, stop=dispatch.stop):
+                        if dispatch.stop.is_set():
+                            return None
+                        raise GeminiGeneratorError("gemini_rate_limited", status="failed")
+                    if not await self._ledger.mark_retryable_failure(reservation, "rate_limited"):
+                        raise GeminiGeneratorError("gemini_rate_limited", status="failed")
                 raise GeminiGeneratorError("gemini_request_failed", status="failed")
             except GeminiGeneratorError as stopped:
                 self._fail(dispatch, stopped)
@@ -683,7 +722,7 @@ class GeminiGenerator:
         dispatch.stop.set()
 
     def _interaction_arguments(
-        self, blocks: list[dict[str, Any]], aspect_ratio: str | None
+        self, blocks: list[dict[str, Any]], aspect_ratio: str | None, timeout: float
     ) -> dict[str, Any]:
         """Keyword arguments of ``client.aio.interactions.create`` (google-genai 2.23.0)."""
 
@@ -703,7 +742,7 @@ class GeminiGenerator:
             "background": False,
             "store": False,
             "stream": False,
-            "timeout": settings.request_timeout_seconds,
+            "timeout": bounded_wait(timeout),
         }
 
     def _parse_response(self, response: object) -> tuple[bytes, str | None]:

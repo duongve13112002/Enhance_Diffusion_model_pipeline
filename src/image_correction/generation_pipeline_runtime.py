@@ -1943,6 +1943,8 @@ class ProductionGenerationStages:
                 references=sent,
                 progress=progress,
                 allow_partial=True,
+                deadline=context.deadline_monotonic,
+                cancelled=context.cancelled,
             )
             outcome = "completed"
         except GeminiGeneratorError as error:

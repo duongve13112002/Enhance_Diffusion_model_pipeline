@@ -2,6 +2,12 @@
 
 Owner of the generation job stage machine, terminals, interruption policy, enhancement deadline, hosted (Gemini) route and Claude verification escalation for text-to-image jobs (R-165, R-219..R-223, R-232, R-233, R-241, R-243, R-244). Setting ranges and examples are in [configs/README.md](../configs/README.md). Per-task evidence, tests and residuals are in the linked `tasks/R3_GEN_*_TASK.md` files. Committed profiles keep `generation_pipeline.enabled: false`; nothing here is GPU-, cloud- or 8 GB-measured (`not_run`).
 
+## Gemini dispatch and counted retries
+
+The hosted generator reads cancellation, the shared stop flag and the reference rights horizon again after claiming an attempt in the ledger. A claimed attempt withheld at this gate remains counted. The dispatch receipt and reference lineage reflect SDK invocations, so completed siblings can still be delivered with accurate evidence for R-261 and R-267.
+
+The generator, editor, requirement planner and diagnostic can retry an explicit 429 when their configured attempt cap permits it and the response supplies valid `Retry-After` advice. Both delay-seconds and HTTP dates are supported. The adapter closes the attempt client and checks for remaining paid capacity before waiting. The next ledger claim rechecks the cap atomically. Missing, malformed or non-fitting advice preserves the rate-limit outcome. The caller's available work deadline governs where supplied. Otherwise the configured request timeout is the retry-group budget. Each attempt also respects its configured timeout. See [decision 319](../tasks/archive/DECISIONS_INDEX-311-330.md) and [the retry design](../tasks/R3_POLICY_CHOICES_TASK.md).
+
 ## Stage machine
 
 `accepted` → `planning` → `retrieving` → `enhancing` → `generating` → `verifying` → [`awaiting_selection`, manual selection only] → [`correcting`, only with `generation_pipeline.correction`] → one terminal. Source: `generation_jobs.py` (`GenerationJobState`, `NON_TERMINAL_ORDER`); orchestrator `generation_pipeline.py`; production stages `generation_pipeline_runtime.py`.

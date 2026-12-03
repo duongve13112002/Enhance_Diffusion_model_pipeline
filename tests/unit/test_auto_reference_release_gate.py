@@ -18,6 +18,7 @@ from dataclasses import replace
 from datetime import timedelta
 from threading import Barrier, Event
 
+import httpx
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -535,7 +536,9 @@ def test_gemini_retry_passes_the_gate_again_or_is_refused(tmp_path, expire):
             return await super().create(**kwargs)
 
     failure = gemini.genai_errors.APIError(
-        429, {"status": "RESOURCE_EXHAUSTED", "message": gemini.DUMMY_KEY}
+        429,
+        {"status": "RESOURCE_EXHAUSTED", "message": gemini.DUMMY_KEY},
+        httpx.Response(429, headers={"Retry-After": "0"}),
     )
     request = with_reference(gemini.edit_request(), image)
     adapter, factory, _, _ = gemini.adapter(

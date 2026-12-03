@@ -30,7 +30,10 @@ transport cannot be proven fails closed.
 from __future__ import annotations
 
 import asyncio
+import re
 import ssl
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Final
 
 import certifi
@@ -44,6 +47,68 @@ GEMINI_API_ORIGIN: Final = "https://generativelanguage.googleapis.com/"
 
 # Keys that choose where a request goes or which transport carries it; the pin owns all of them.
 _ROUTE_KEYS: Final = frozenset({"transport", "mounts", "proxy", "proxies", "base_url"})
+
+# Protocol-bound: allow one bounded HTTP field and the RFC 9110 HTTP-date forms.
+_RETRY_AFTER_MAX_CHARS = 128
+_HTTP_DAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
+_HTTP_LONG_DAY = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+_HTTP_TIME = r"[0-9]{2}:[0-9]{2}:[0-9]{2}"
+_HTTP_DATE = re.compile(
+    rf"(?:{_HTTP_DAY}, [0-9]{{2}} [A-Z][a-z]{{2}} [0-9]{{4}} {_HTTP_TIME} GMT"
+    rf"|{_HTTP_LONG_DAY}, [0-9]{{2}}-[A-Z][a-z]{{2}}-[0-9]{{2}} {_HTTP_TIME} GMT"
+    rf"|{_HTTP_DAY} [A-Z][a-z]{{2}} (?: [0-9]|[0-9]{{2}}) {_HTTP_TIME} [0-9]{{4}})"
+)
+
+
+def gemini_retry_at(error: object) -> float | None:
+    """Read one Retry-After header on a caller-classified explicit rate limit."""
+
+    response = getattr(error, "response", None)
+    if not isinstance(response, httpx.Response) or response.status_code != 429:
+        return None
+    headers = response.headers.get_list("retry-after")
+    if len(headers) != 1 or len(headers[0]) > _RETRY_AFTER_MAX_CHARS:
+        return None
+    value = headers[0].strip(" \t")
+    now = asyncio.get_running_loop().time()
+    if value.isascii() and value.isdecimal():
+        return now + int(value)
+    if not _HTTP_DATE.fullmatch(value):
+        return None
+    wall = datetime.now(UTC)
+    try:
+        date = parsedate_to_datetime(value)
+        if "-" in value:
+            # RFC 9110 interprets a two-digit year within 50 years of receipt.
+            year = wall.year + (date.year - wall.year + 49) % 100 - 49
+            date = date.replace(year=year)
+        return now + max(0.0, (date.replace(tzinfo=UTC) - wall).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+async def wait_for_gemini_retry(
+    retry_at: float | None, deadline: float, *, stop: asyncio.Event | None = None
+) -> bool:
+    """Wait after attempt cleanup, then admit a claim only while work can still start."""
+
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+    if retry_at is None or retry_at >= deadline:
+        return False
+    loop = asyncio.get_running_loop()
+    while (delay := retry_at - loop.time()) > 0:
+        if stop is None:
+            await asyncio.sleep(delay)
+        else:
+            try:
+                async with asyncio.timeout_at(retry_at):
+                    await stop.wait()
+                return False
+            except TimeoutError:
+                pass
+    return loop.time() < deadline and (stop is None or not stop.is_set())
 
 
 class GeminiClientPinError(ValueError):
@@ -222,7 +287,9 @@ __all__ = [
     "GEMINI_API_ORIGIN",
     "GeminiClientPinError",
     "declared_trust_env",
+    "gemini_retry_at",
     "pinned_gemini_client",
     "pinned_gemini_client_from_options",
     "pinned_http_options",
+    "wait_for_gemini_retry",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import os
@@ -23,7 +24,7 @@ from image_correction.commit_identity import (
     new_commit_token,
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
-from image_correction.resources import run_non_abandonable_thread
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.sqlite_driver import (
     SqliteConnection,
     SqliteDriver,
@@ -218,6 +219,12 @@ class GeminiCallLedger:
             self._validate_role(role),
         )
 
+    async def require_transport_retry_budget(self, role: GeminiCallRole) -> None:
+        """Skip a retry wait if no paid unit remains. The claim rechecks atomically."""
+
+        if await self.used(role) >= self.limit_for(role):
+            raise GeminiBudgetExhaustedError(f"Gemini {role.value} call budget is exhausted")
+
     async def reserve(
         self,
         role: GeminiCallRole,
@@ -283,11 +290,16 @@ class GeminiCallLedger:
             or not 1 <= max_attempts <= GEMINI_CALL_LIMIT_STORAGE_BOUND
         ):
             raise ValueError("Gemini transport attempt limit must be at least one")
-        return await run_non_abandonable_thread(
-            self._claim_transport_attempt_sync,
-            reservation,
-            max_attempts,
+        claim = asyncio.create_task(
+            asyncio.to_thread(self._claim_transport_attempt_sync, reservation, max_attempts)
         )
+        try:
+            return await wait_non_abandonable_task(claim)
+        except asyncio.CancelledError:
+            # The worker may have committed before its caller received ownership.
+            if not claim.cancelled() and claim.exception() is None and claim.result():
+                await self.settle(reservation, "cancelled")
+            raise
 
     async def mark_retryable_failure(
         self,

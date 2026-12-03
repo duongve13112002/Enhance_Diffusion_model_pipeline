@@ -398,6 +398,7 @@ class PlannerProviderError(RuntimeError):
         response_sha256: str | None = None,
         qwen_failure_code: PlannerQwenFailureCode | None = None,
         retry_safe: bool = False,
+        retry_at: float | None = None,
         escalation_failure_code: PlannerEscalationFailureCode | None = None,
         schema_classification: PlannerSchemaClassification | None = None,
         schema_capture: PlannerCaptureLabel | None = None,
@@ -446,6 +447,7 @@ class PlannerProviderError(RuntimeError):
         if type(retry_safe) is not bool:
             raise TypeError("provider retry safety must be boolean")
         self.retry_safe = retry_safe
+        self.retry_at = retry_at
 
 
 class PlannerProvider(Protocol):

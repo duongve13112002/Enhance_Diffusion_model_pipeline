@@ -1635,14 +1635,14 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
         seen["async_client_args"] = http_options.async_client_args
         return mock.factory(api_key=api_key, http_options=http_options)
 
-    real_wait_for = asyncio.wait_for
+    real_timeout = asyncio.timeout
 
-    async def wait_for(awaitable: Any, timeout: float | None) -> Any:
-        seen["deadline_seconds"] = timeout
-        return await real_wait_for(awaitable, timeout)
+    def timeout(delay: float | None) -> asyncio.Timeout:
+        seen["deadline_seconds"] = delay
+        return real_timeout(delay)
 
     monkeypatch.setattr(
-        diagnostic_module, "asyncio", ModuleView(diagnostic_module.asyncio, wait_for=wait_for)
+        diagnostic_module, "asyncio", ModuleView(diagnostic_module.asyncio, timeout=timeout)
     )
     diagnostic = settings(request_timeout_seconds=45.0, max_output_tokens=2048, trust_env=True)
     ledger = GeminiCallLedger(
@@ -1666,12 +1666,9 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
     )
     assert result.valid
     wire_args = {"follow_redirects": False, "trust_env": True}
-    assert seen == {
-        "http_timeout_ms": 45_000,
-        "deadline_seconds": 45.0,
-        "client_args": wire_args,
-        "async_client_args": wire_args,
-    }
+    assert 0 < seen["http_timeout_ms"] <= 45_000
+    assert 0 < seen["deadline_seconds"] <= 45.0
+    assert seen["client_args"] == seen["async_client_args"] == wire_args
     assert mock.body()["generationConfig"]["maxOutputTokens"] == 2048
     record = read_record(result.evidence_path)
     assert record["request_settings"]["request_timeout_seconds"] == 45.0
@@ -1967,7 +1964,7 @@ async def test_provenance_failure_translates_without_resettlement(
 
 
 def rate_limited_then(
-    ok: Callable[[httpx.Request], httpx.Response], *, limited: int = 1
+    ok: Callable[[httpx.Request], httpx.Response], *, limited: int = 1, advice: str | None = "0"
 ) -> Callable[[httpx.Request], httpx.Response]:
     """Answer the first ``limited`` requests with 429, then delegate to ``ok``."""
 
@@ -1977,17 +1974,23 @@ def rate_limited_then(
         seen["count"] += 1
         if seen["count"] <= limited:
             return httpx.Response(
-                429, json={"error": {"code": 429, "message": "slow down"}}, request=request
+                429,
+                json={"error": {"code": 429, "message": "slow down"}},
+                headers={} if advice is None else {"Retry-After": advice},
+                request=request,
             )
         return ok(request)
 
     return respond
 
 
-async def test_a_recorded_429_is_retried_as_a_counted_paid_attempt(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("advice", "calls"), [("0", 2), (None, 1), ("86400", 1)])
+async def test_a_recorded_429_is_retried_as_a_counted_paid_attempt(
+    tmp_path: Path, advice: str | None, calls: int
+) -> None:
     request, validator_for = planner_request()
     mock = MockGemini(
-        rate_limited_then(reply(gemini_body(valid_payload()))),
+        rate_limited_then(reply(gemini_body(valid_payload())), advice=advice),
     )
     client, ledger, _ = make_client(
         tmp_path, mock, diagnostic=settings(transport_retries=1, max_attempts_per_call=2)
@@ -1995,8 +1998,8 @@ async def test_a_recorded_429_is_retried_as_a_counted_paid_attempt(tmp_path: Pat
     result = await client.complete(
         request, case_id="fox", validator=validator_for("gemini_diagnostic")
     )
-    assert result.valid and len(mock.requests) == 2
-    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 2
+    assert result.valid if calls == 2 else result.outcome is DiagnosticOutcome.RATE_LIMITED
+    assert len(mock.requests) == await ledger.used(GeminiCallRole.DIAGNOSTIC) == calls
 
 
 async def test_rate_limit_retries_stop_at_the_configured_bound(tmp_path: Path) -> None:
@@ -2016,15 +2019,25 @@ async def test_rate_limit_retries_stop_at_the_configured_bound(tmp_path: Path) -
     assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 3
 
 
-async def test_zero_retries_never_repeat_a_rate_limited_call(tmp_path: Path) -> None:
+async def test_zero_retries_never_repeat_a_rate_limited_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     request, validator_for = planner_request()
-    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload()))))
+    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload())), advice="3"))
     client, ledger, _ = make_client(tmp_path, mock)
+    waits = []
+
+    async def wait(retry_at: float | None, deadline: float) -> bool:
+        waits.append((retry_at, deadline))
+        return True
+
+    monkeypatch.setattr(diagnostic_module, "wait_for_gemini_retry", wait)
     result = await client.complete(
         request, case_id="fox", validator=validator_for("gemini_diagnostic")
     )
     assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 1
     assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
+    assert waits == []
 
 
 @pytest.mark.parametrize("status", [500, 504])
@@ -2056,9 +2069,9 @@ async def test_a_timeout_is_never_retried_even_with_retries_configured(tmp_path:
     assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
 
 
-async def test_the_paid_cap_blocks_a_retry(tmp_path: Path) -> None:
+async def test_the_paid_cap_blocks_a_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     request, validator_for = planner_request()
-    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload()))))
+    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload())), advice="3"))
     client, ledger, _ = make_client(
         tmp_path,
         mock,
@@ -2066,8 +2079,58 @@ async def test_the_paid_cap_blocks_a_retry(tmp_path: Path) -> None:
     )
     # One earlier logical call leaves exactly one unit: the reservation, with no room to retry.
     await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "earlier")
+    waits = []
+
+    async def wait(retry_at: float | None, deadline: float) -> bool:
+        waits.append((retry_at, deadline))
+        return True
+
+    monkeypatch.setattr(diagnostic_module, "wait_for_gemini_retry", wait)
     result = await client.complete(
         request, case_id="fox", validator=validator_for("gemini_diagnostic")
     )
     assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 1
     assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 2
+    assert waits == []
+
+
+@pytest.mark.parametrize("competing_spend", [False, True])
+async def test_retry_wait_precedes_the_counted_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, competing_spend: bool
+) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload())), advice="3"))
+    role = GeminiCallRole.DIAGNOSTIC
+    client, ledger, _ = make_client(
+        tmp_path,
+        mock,
+        diagnostic=settings(transport_retries=1, max_attempts_per_call=2, max_paid_calls=2),
+    )
+    steps = []
+    mark_retryable = ledger.mark_retryable_failure
+
+    async def wait(retry_at: float | None, deadline: float) -> bool:
+        assert retry_at is not None and asyncio.get_running_loop().time() < retry_at < deadline
+        assert len(mock.requests) == await ledger.used(role) == 1
+        steps.append("wait")
+        if competing_spend:
+            await ledger.reserve(role, "competing")
+        return True
+
+    async def mark(*args):
+        steps.append("mark")
+        return await mark_retryable(*args)
+
+    monkeypatch.setattr(diagnostic_module, "wait_for_gemini_retry", wait)
+    monkeypatch.setattr(ledger, "mark_retryable_failure", mark)
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert steps == ["wait", "mark"]
+    assert await ledger.used(role) == 2
+    if competing_spend:
+        assert result.outcome is DiagnosticOutcome.RATE_LIMITED
+        assert len(mock.requests) == 1
+    else:
+        assert result.valid
+        assert len(mock.requests) == 2

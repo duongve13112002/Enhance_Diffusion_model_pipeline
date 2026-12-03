@@ -448,6 +448,9 @@ class GeminiCorrectionRouteExecutor:
                             instruction,
                             pre_dispatch_validate=validate_dispatch,
                             pre_dispatch_prepare=prepare_dispatch,
+                            deadline=min(
+                                context.deadline_monotonic, context.support_deadline_monotonic
+                            ),
                         )
                     )
                     owned.register(loop, task)

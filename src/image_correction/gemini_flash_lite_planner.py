@@ -29,7 +29,7 @@ from pydantic import (
     field_validator,
 )
 
-from image_correction.gemini_client_pin import pinned_gemini_client_from_options
+from image_correction.gemini_client_pin import gemini_retry_at, pinned_gemini_client_from_options
 from image_correction.gemini_models import (
     GEMINI_REVIEWED_MODELS,
     GeminiModelKind,
@@ -260,6 +260,7 @@ class GeminiFlashLitePlannerProvider:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
         except (genai_errors.APIError, nextgen_errors.APIError) as error:
             code = _api_error_status_code(error)
+            retry_at = gemini_retry_at(error) if code == 429 else None
             _LOGGER.warning(
                 "gemini_planner_http_failure http_status=%s schema_field=%s rejection_kind=%s",
                 code,
@@ -271,6 +272,7 @@ class GeminiFlashLitePlannerProvider:
                 # Provider 5xx responses may occur after dispatch; absent an
                 # idempotency contract they are ambiguous and cannot retry.
                 retry_safe=code == 429,
+                retry_at=retry_at,
             ) from None
         except NetworkError:
             _LOGGER.warning("gemini_planner_network_failure")

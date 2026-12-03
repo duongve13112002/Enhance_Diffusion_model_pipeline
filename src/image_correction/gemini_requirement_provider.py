@@ -12,6 +12,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
+from image_correction.gemini_client_pin import wait_for_gemini_retry
 from image_correction.gemini_flash_lite_planner import (
     GEMINI_POSITION_ATTEMPTS,
     GeminiPlannerPosition,
@@ -26,6 +27,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
 )
 from image_correction.resources import wait_non_abandonable_task
+from image_correction.wait_limits import bounded_wait
 
 
 class GeminiLedgerPlannerProvider:
@@ -38,6 +40,7 @@ class GeminiLedgerPlannerProvider:
         call_ledger: GeminiCallLedger,
         position: GeminiPlannerPosition,
         max_safe_transport_attempts: int = 1,
+        timeout_seconds: float | None = None,
     ) -> None:
         if position not in GEMINI_POSITION_ATTEMPTS:
             raise ValueError("Gemini planner position must be primary or fallback")
@@ -51,6 +54,7 @@ class GeminiLedgerPlannerProvider:
         if type(max_safe_transport_attempts) is not int or max_safe_transport_attempts < 1:
             raise ValueError("Gemini planner attempt count must be at least one")
         self._max_safe_transport_attempts = max_safe_transport_attempts
+        self._timeout_seconds = timeout_seconds
 
     def _reservation_key(
         self, invocation: RequirementPlanningInvocation, attempt: PlannerAttemptKind
@@ -71,16 +75,26 @@ class GeminiLedgerPlannerProvider:
     ) -> PlannerProviderCompletion:
         if attempt not in GEMINI_POSITION_ATTEMPTS[self._position]:
             raise ValueError(f"Gemini planner does not accept {attempt.value} as {self._position}")
+        loop = asyncio.get_running_loop()
+        if deadline is not None:
+            work_deadline = deadline if work_deadline is None else min(deadline, work_deadline)
+        elif work_deadline is None and self._timeout_seconds is not None:
+            work_deadline = loop.time() + bounded_wait(self._timeout_seconds)
         reservation: GeminiCallReservation | None = None
         transport_claimed = False
         ledger_outcome = "failed"
+        rate_limit: PlannerProviderError | None = None
         try:
             reservation = await self._call_ledger.reserve(
                 GeminiCallRole.PLANNER,
                 self._reservation_key(invocation, attempt),
             )
             for attempt_index in range(self._max_safe_transport_attempts):
-                transport_claimed = (
+                if work_deadline is not None and loop.time() >= work_deadline:
+                    raise rate_limit or PlannerProviderError(
+                        PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                    )
+                claimed = (
                     await self._call_ledger.claim_transport_attempt(reservation)
                     if self._max_safe_transport_attempts == 1
                     else await self._call_ledger.claim_transport_attempt(
@@ -88,8 +102,14 @@ class GeminiLedgerPlannerProvider:
                         max_attempts=self._max_safe_transport_attempts,
                     )
                 )
-                if not transport_claimed:
+                if not claimed:
+                    transport_claimed = False
                     raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+                transport_claimed = True
+                if work_deadline is not None and loop.time() >= work_deadline:
+                    raise rate_limit or PlannerProviderError(
+                        PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                    )
                 try:
                     completion = await self._provider.complete(
                         invocation=invocation,
@@ -104,12 +124,17 @@ class GeminiLedgerPlannerProvider:
                         error.retry_safe
                         and error.outcome is PlannerAttemptOutcome.RATE_LIMITED
                         and not final_attempt
+                        and work_deadline is not None
+                        and error.retry_at is not None
+                        and error.retry_at < work_deadline
                     ):
-                        retryable = await self._call_ledger.mark_retryable_failure(
-                            reservation,
-                            "rate_limited",
-                        )
-                        if retryable:
+                        await self._call_ledger.require_transport_retry_budget(reservation.role)
+                        if await wait_for_gemini_retry(error.retry_at, work_deadline) and (
+                            await self._call_ledger.mark_retryable_failure(
+                                reservation, "rate_limited"
+                            )
+                        ):
+                            rate_limit = error
                             continue
                     if error.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
                         ledger_outcome = "timed_out"

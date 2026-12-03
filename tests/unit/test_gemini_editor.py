@@ -1124,6 +1124,7 @@ async def test_editor_retries_only_explicit_safe_status_and_counts_each_attempt(
     failure = genai_errors.APIError(
         429,
         {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY},
+        httpx.Response(429, headers={"Retry-After": "0"}),
     )
     interactions_client = ScriptedInteractions([failure, interaction()])
     instance, factory, _, ledger = adapter(
@@ -1512,7 +1513,9 @@ async def test_cancel_during_preparation_drains_without_dispatch():
 async def test_safe_retry_repeats_preparation_and_final_admission():
     import threading
 
-    failure = genai_errors.APIError(429, {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY})
+    failure = genai_errors.APIError(
+        429, {"status": "RESOURCE_EXHAUSTED"}, httpx.Response(429, headers={"Retry-After": "0"})
+    )
     transport = ScriptedInteractions([failure, interaction()])
     instance, factory, _, ledger = adapter(
         transport, settings=make_gemini_editor_settings(max_safe_transport_attempts=3)
@@ -1545,8 +1548,63 @@ async def test_safe_retry_repeats_preparation_and_final_admission():
     assert len(transport.calls) == 1
     assert len(factory.clients) == 2
     assert all(client.closed and client.aio.closed for client in factory.clients)
-    # The recorded 429 and its retry are two paid dispatches: two units of the role limit.
+    # The retry was claimed before final admission refused its send. The claim stays counted.
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 2
+
+
+@pytest.mark.asyncio
+async def test_editor_retry_after_outside_deadline_retains_rate_limit() -> None:
+    failure = genai_errors.APIError(
+        429, {"status": "RESOURCE_EXHAUSTED"}, httpx.Response(429, headers={"Retry-After": "60"})
+    )
+    transport = ScriptedInteractions([failure, interaction()])
+    instance, factory, _, ledger = adapter(
+        transport, settings=make_gemini_editor_settings(max_safe_transport_attempts=2)
+    )
+    request = edit_request()
+    result = await instance.edit(
+        request,
+        compile_gemini_instruction(request),
+        deadline=asyncio.get_running_loop().time() + 30,
+    )
+    assert result.reason_codes == ("gemini_rate_limited",)
+    assert len(transport.calls) == await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+    assert factory.clients[0].closed
+
+
+@pytest.mark.asyncio
+async def test_editor_retry_skips_wait_at_paid_cap(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failure = genai_errors.APIError(
+        429, {"status": "RESOURCE_EXHAUSTED"}, httpx.Response(429, headers={"Retry-After": "3"})
+    )
+    ledger = GeminiCallLedger(
+        project_tmp,
+        ".tmp/gemini-edit-paid-cap.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=1,
+        planner_limit=1,
+        busy_timeout_ms=5_000,
+    )
+    transport = ScriptedInteractions([failure])
+    instance, _, _, _ = adapter(
+        transport,
+        ledger=ledger,
+        settings=make_gemini_editor_settings(max_safe_transport_attempts=2),
+    )
+    waits = []
+
+    async def wait(retry_at: float | None, deadline: float) -> bool:
+        waits.append((retry_at, deadline))
+        return True
+
+    monkeypatch.setattr("image_correction.gemini_editor.wait_for_gemini_retry", wait)
+    request = edit_request()
+    result = await instance.edit(request, compile_gemini_instruction(request))
+    assert result.reason_codes == ("gemini_call_budget_exhausted",)
+    assert len(transport.calls) == await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+    assert waits == []
 
 
 def test_unsupported_editor_logical_calls_are_refused_by_settings_builder(

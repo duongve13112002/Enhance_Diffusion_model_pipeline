@@ -20,12 +20,14 @@ owned dummy key; ``no_network`` fails any socket.
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import shutil
 import ssl
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import certifi
@@ -33,16 +35,21 @@ import httpx
 import pytest
 from google import genai
 from google.genai import _api_client as api_client
+from google.genai import errors as genai_errors
 from google.genai import types
+from hypothesis import given
+from hypothesis import strategies as st
 
 from image_correction import gemini_client_pin
 from image_correction.gemini_client_pin import (
     GEMINI_API_ORIGIN,
     GeminiClientPinError,
     declared_trust_env,
+    gemini_retry_at,
     pinned_gemini_client,
     pinned_gemini_client_from_options,
     pinned_http_options,
+    wait_for_gemini_retry,
 )
 from tests.support.network_guard import no_network  # noqa: F401
 
@@ -52,6 +59,48 @@ DUMMY_KEY = "dummy-pin-test-key-0123456789"
 HOSTILE = "https://attacker.invalid/"
 PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
 SRC = Path(__file__).resolve().parents[2] / "src" / "image_correction"
+
+
+@given(st.integers(min_value=0, max_value=10**12))
+async def test_retry_after_delay_uses_monotonic_receipt(delay: int) -> None:
+    response = httpx.Response(429, headers={"Retry-After": str(delay)})
+    error = genai_errors.APIError(429, {}, response)
+    loop = asyncio.get_running_loop()
+    before = loop.time()
+    retry_at = gemini_retry_at(error)
+    assert retry_at is not None and before + delay <= retry_at <= loop.time() + delay
+
+
+@pytest.mark.parametrize(
+    ("http_date", "expected"),
+    [
+        ("Friday, 01-Jan-49 00:00:00 GMT", datetime(2049, 1, 1, tzinfo=UTC)),
+        ("Saturday, 01-Jan-50 00:00:00 GMT", datetime(2050, 1, 1, tzinfo=UTC)),
+        ("Monday, 01-Jan-51 00:00:00 GMT", datetime(1951, 1, 1, tzinfo=UTC)),
+    ],
+)
+async def test_retry_after_two_digit_year_window(
+    monkeypatch: pytest.MonkeyPatch, http_date: str, expected: datetime
+) -> None:
+    received = datetime(2000, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(gemini_client_pin, "datetime", SimpleNamespace(now=lambda _tz: received))
+    response = httpx.Response(429, headers={"Retry-After": http_date})
+    error = genai_errors.APIError(429, {}, response)
+    loop = asyncio.get_running_loop()
+    delay = max(0.0, (expected - received).total_seconds())
+    before = loop.time()
+    retry_at = gemini_retry_at(error)
+    assert retry_at is not None and before + delay <= retry_at <= loop.time() + delay
+
+
+async def test_sibling_stop_interrupts_retry_wait() -> None:
+    stop = asyncio.Event()
+    retry_at = asyncio.get_running_loop().time() + 90.0
+    wait = asyncio.create_task(wait_for_gemini_retry(retry_at, retry_at + 30.0, stop=stop))
+    stop.set()
+    assert not await asyncio.wait_for(wait, timeout=30.0)
+
+
 # Site -> the helper it builds its client with. The Gemini VLM provider passes its profile's
 # ``gemini_vlm.transport.trust_env`` directly; every other site writes the ``trust_env`` of the
 # profile block it reads into its ``HttpOptions`` and builds the client with the options variant.

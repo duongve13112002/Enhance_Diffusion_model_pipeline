@@ -64,7 +64,11 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
-from image_correction.gemini_client_pin import pinned_gemini_client_from_options
+from image_correction.gemini_client_pin import (
+    gemini_retry_at,
+    pinned_gemini_client_from_options,
+    wait_for_gemini_retry,
+)
 from image_correction.gemini_models import (
     GEMINI_REVIEWED_MODELS,
     GeminiModelKind,
@@ -230,7 +234,7 @@ class GeminiEditorPreflight:
         admission = self._admission_rejection(request, instruction)
         return None if admission is None else admission[1]
 
-    def _interaction_call(self, client: Any) -> Callable[[Any], Awaitable[Any]]:
+    def _interaction_call(self, client: Any, timeout: float) -> Callable[[Any], Awaitable[Any]]:
         """The transport invocation the release gate hands the complete input list to."""
 
         def create(wire_blocks: Any) -> Awaitable[Any]:
@@ -246,7 +250,7 @@ class GeminiEditorPreflight:
                 background=False,
                 store=False,
                 stream=False,
-                timeout=bounded_wait(self._settings.timeout_seconds),
+                timeout=bounded_wait(timeout),
             )
             return result
 
@@ -369,6 +373,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         *,
         pre_dispatch_validate: Callable[[], None] | None = None,
         pre_dispatch_prepare: Callable[[], None] | None = None,
+        deadline: float | None = None,
     ) -> EditorResult:
         """Send ordered inline image blocks and retain exactly one raw image output."""
 
@@ -386,7 +391,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         # One admission covers the whole operation, every attempt included.
         with self._operations.operation():
             return await self._admitted_edit(
-                request, instruction, pre_dispatch_validate, pre_dispatch_prepare
+                request, instruction, pre_dispatch_validate, pre_dispatch_prepare, deadline
             )
 
     async def _admitted_edit(
@@ -395,10 +400,14 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         instruction: CompiledEditorInstruction,
         pre_dispatch_validate: Callable[[], None] | None,
         pre_dispatch_prepare: Callable[[], None] | None,
+        deadline: float | None,
     ) -> EditorResult:
         async with self._semaphore:
+            loop = asyncio.get_running_loop()
+            if deadline is None:
+                deadline = loop.time() + bounded_wait(self._settings.timeout_seconds)
             reservation: GeminiCallReservation | None = None
-            transport_claimed = False
+            claimed = False
             ledger_outcome = "failed"
             result: EditorResult | None = None
             try:
@@ -411,6 +420,15 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                         )
                     client: _GeminiClient | None = None
                     result = None
+                    retry_at = None
+                    expiry_reason = (
+                        "gemini_rate_limited" if attempt_index else "gemini_deadline_exceeded"
+                    )
+                    expiry_status = (
+                        EditorResultStatus.FAILED if attempt_index else EditorResultStatus.TIMED_OUT
+                    )
+                    if loop.time() >= deadline:
+                        return _failed(request, expiry_status, expiry_reason)
                     try:
                         input_blocks = _input_blocks(request, instruction)
                         if _unsafe_reference_logging(request):
@@ -420,19 +438,33 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 "gemini_reference_logging_unsafe",
                             )
 
-                        async def invoke(blocks: Any) -> Any:
-                            nonlocal reservation, transport_claimed, client, result
+                        async def invoke(
+                            blocks: Any,
+                            *,
+                            expiry_status: EditorResultStatus = expiry_status,
+                            expiry_reason: str = expiry_reason,
+                        ) -> Any:
+                            nonlocal reservation, transport_claimed, claimed, client, result
+                            assert deadline is not None
+                            if loop.time() >= deadline:
+                                result = _failed(request, expiry_status, expiry_reason)
+                                return None
                             # H has succeeded and B/L are released. Pre-H refusal
                             # spends neither a role slot nor a transport attempt.
                             reservation = await self._call_ledger.reserve(
                                 self._call_role, request.request_id
                             )
+                            if loop.time() >= deadline:
+                                result = _failed(request, expiry_status, expiry_reason)
+                                return None
                             transport_claimed = await self._call_ledger.claim_transport_attempt(
                                 reservation,
                                 max_attempts=self._settings.max_safe_transport_attempts,
                             )
                             if not transport_claimed:
+                                claimed = False
                                 return None
+                            claimed = True
                             if _unsafe_reference_logging(request):
                                 result = _failed(
                                     request,
@@ -453,7 +485,6 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                     "gemini_reference_logging_unsafe",
                                 )
                                 return None
-                            call = self._interaction_call(client)
                             task = asyncio.current_task()
                             if task is None or task.cancelling():
                                 raise asyncio.CancelledError()
@@ -482,9 +513,14 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             # already released. No SQLite, await or hop before invocation.
                             if task.cancelling():
                                 raise asyncio.CancelledError()
-                            pending = call(blocks)
+                            remaining = min(self._settings.timeout_seconds, deadline - loop.time())
+                            if remaining <= 0:
+                                result = _failed(request, expiry_status, expiry_reason)
+                                return None
+                            call = self._interaction_call(client, remaining)
                             try:
-                                return await pending
+                                async with asyncio.timeout(bounded_wait(remaining)):
+                                    return await call(blocks)
                             finally:
                                 observe_edit_dispatch(request.references)
 
@@ -511,28 +547,34 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             attempt_index + 1 >= self._settings.max_safe_transport_attempts
                         )
                         if _is_safe_retry_status(error) and not final_attempt:
-                            assert reservation is not None
-                            retryable = await self._call_ledger.mark_retryable_failure(
-                                reservation,
-                                "rate_limited",
+                            retry_at = gemini_retry_at(error)
+                        if retry_at is None:
+                            ledger_outcome = (
+                                "timed_out" if reason == "gemini_timeout_ambiguous" else "failed"
                             )
-                            if retryable:
-                                continue
-                        ledger_outcome = (
-                            "timed_out" if reason == "gemini_timeout_ambiguous" else "failed"
-                        )
-                        return _failed(
-                            request,
-                            (
-                                EditorResultStatus.TIMED_OUT
-                                if reason == "gemini_timeout_ambiguous"
-                                else EditorResultStatus.FAILED
-                            ),
-                            reason,
-                        )
+                            return _failed(
+                                request,
+                                (
+                                    EditorResultStatus.TIMED_OUT
+                                    if reason == "gemini_timeout_ambiguous"
+                                    else EditorResultStatus.FAILED
+                                ),
+                                reason,
+                            )
                     finally:
                         if client is not None:
                             await _close_client(client)
+                    if retry_at is not None:
+                        assert reservation is not None
+                        if retry_at < deadline:
+                            await self._call_ledger.require_transport_retry_budget(reservation.role)
+                        if await wait_for_gemini_retry(retry_at, deadline) and (
+                            await self._call_ledger.mark_retryable_failure(
+                                reservation, "rate_limited"
+                            )
+                        ):
+                            continue
+                        return _failed(request, EditorResultStatus.FAILED, "gemini_rate_limited")
                     assert result is not None
                     ledger_outcome = (
                         "completed" if result.status is EditorResultStatus.COMPLETED else "failed"
@@ -561,7 +603,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                     raise
                 return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
             finally:
-                if reservation is not None and transport_claimed:
+                if reservation is not None and claimed:
                     settlement = asyncio.create_task(
                         self._call_ledger.settle(reservation, ledger_outcome)
                     )

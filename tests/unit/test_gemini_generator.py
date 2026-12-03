@@ -25,6 +25,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import threading
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -55,8 +56,10 @@ from image_correction.gemini_call_ledger import (
     GeminiCallAlreadyReservedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
+    GeminiCallReservation,
     GeminiCallRole,
 )
+from image_correction.gemini_client_pin import gemini_retry_at
 from image_correction.gemini_generator import (
     GeminiGenerator,
     GeminiGeneratorError,
@@ -604,7 +607,8 @@ async def test_text_only_call_uses_the_verified_interactions_shape(ledger_path: 
     generator, factory, loader, ledger = build(ledger_path=ledger_path)
     result = await generator.generate("a red cube on a table", job_id="job-1")
     (call,) = factory.transport.calls
-    assert call == {
+    assert 0 < call["timeout"] <= 180.0
+    assert {key: value for key, value in call.items() if key != "timeout"} == {
         "model": "gemini-3.1-flash-lite-image",
         "input": [{"type": "text", "text": "a red cube on a table"}],
         "response_format": {"type": "image", "image_size": "1K", "mime_type": "image/jpeg"},
@@ -612,7 +616,6 @@ async def test_text_only_call_uses_the_verified_interactions_shape(ledger_path: 
         "background": False,
         "store": False,
         "stream": False,
-        "timeout": 180.0,
     }
     assert factory.keys == [DUMMY_KEY] and loader.calls == 1
     options = factory.http_options[0]
@@ -652,7 +655,8 @@ async def test_configured_size_ratio_and_thinking_reach_the_request(ledger_path:
         "mime_type": "image/jpeg",
         "aspect_ratio": "16:9",
     }
-    assert call["generation_config"] == {"thinking_level": "high"} and call["timeout"] == 42.5
+    assert call["generation_config"] == {"thinking_level": "high"}
+    assert 0 < call["timeout"] <= 42.5
 
 
 async def test_a_request_aspect_ratio_reaches_the_call_only_when_allowed(
@@ -1356,17 +1360,55 @@ async def test_remaining_calls_is_the_unspent_total_budget(ledger_path: Path) ->
     assert await generator.remaining_calls() == 1
 
 
+def rate_limit(advice: str = "0") -> genai_errors.APIError:
+    return genai_errors.APIError(
+        429, {"status": "RESOURCE_EXHAUSTED"}, httpx.Response(429, headers={"Retry-After": advice})
+    )
+
+
 async def test_rate_limit_retry_is_bounded_and_one_logical_call(ledger_path: Path) -> None:
-    limited = genai_errors.APIError(429, {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY})
-    transport = FakeInteractions(script=[limited, interaction()])
+    sent_at: list[float] = []
+
+    class TimedInteractions(FakeInteractions):
+        async def create(self, **kwargs: Any) -> object:
+            sent_at.append(asyncio.get_running_loop().time())
+            return await super().create(**kwargs)
+
+    transport = TimedInteractions(script=[rate_limit("1"), interaction()])
     generator, factory, _, ledger = build(
         transport, ledger_path=ledger_path, max_transport_attempts=2
     )
     result = await generator.generate("a cat", job_id="job-t1")
     assert len(result["images"]) == 1 and len(transport.calls) == 2
+    assert sent_at[1] - sent_at[0] >= 1.0
     assert len(factory.clients) == 2 and all(client.closed for client in factory.clients)
     # One logical call, two counted dispatches (decision 319(7)).
     assert await ledger.used(GeminiCallRole.GENERATION) == 2
+
+
+async def test_generator_retry_skips_wait_at_paid_cap(
+    ledger_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = FakeInteractions(script=[rate_limit("3")])
+    generator, _, _, ledger = build(
+        transport,
+        ledger_path=ledger_path,
+        max_transport_attempts=2,
+        max_calls_per_job=1,
+        max_calls_total=1,
+    )
+    waits = []
+
+    async def wait(retry_at: float | None, deadline: float, **_kwargs: Any) -> bool:
+        waits.append((retry_at, deadline))
+        return True
+
+    monkeypatch.setattr("image_correction.gemini_generator.wait_for_gemini_retry", wait)
+    with pytest.raises(GeminiGeneratorError) as refused:
+        await generator.generate("a cat", job_id="job-paid-cap")
+    assert refused.value.reason == "gemini_request_failed"
+    assert len(transport.calls) == await ledger.used(GeminiCallRole.GENERATION) == 1
+    assert waits == []
 
 
 @pytest.mark.parametrize(
@@ -1381,7 +1423,7 @@ async def test_rate_limit_retry_is_bounded_and_one_logical_call(ledger_path: Pat
 async def test_retries_follow_the_configured_attempts_and_safe_statuses_only(
     ledger_path: Path, status: int, attempts: int, reason: str, calls: int
 ) -> None:
-    error = genai_errors.APIError(status, {"status": "X", "message": DUMMY_KEY})
+    error = rate_limit() if status == 429 else genai_errors.APIError(status, {"status": "X"})
     transport = FakeInteractions(script=[error] * 3)
     generator, _, _, _ = build(transport, ledger_path=ledger_path, max_transport_attempts=attempts)
     with pytest.raises(GeminiGeneratorError) as failed:
@@ -1579,7 +1621,7 @@ async def test_rights_are_judged_again_before_each_queued_call(ledger_path: Path
 
 async def test_rights_are_judged_again_before_a_retry(ledger_path: Path) -> None:
     tick = [0.0]
-    limited = genai_errors.APIError(429, {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY})
+    limited = rate_limit()
     transport = ClockedInteractions(tick, 100.0, script=[limited, interaction()])
     ref = reference("ref-short", expires_at=NOW + timedelta(seconds=230))
     generator, _, _, ledger = build(
@@ -1673,6 +1715,153 @@ async def test_a_failure_with_calls_in_flight_still_records_the_request(ledger_p
     assert failed.value.status == "failed" and failed.value.record is not None
     assert failed.value.record["dispatched_calls"] == 2 and len(transport.calls) == 2
     assert await ledger.used(GeminiCallRole.GENERATION) == 2
+
+
+async def test_first_failure_during_sibling_claim_prevents_dispatch(
+    ledger_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    peer_claiming = asyncio.Event()
+    first_settled = asyncio.Event()
+
+    class FailingFirst(FakeInteractions):
+        async def create(self, **kwargs: Any) -> object:
+            await asyncio.wait_for(peer_claiming.wait(), timeout=30.0)
+            return await super().create(**kwargs)
+
+    failed = genai_errors.APIError(500, {"status": "INTERNAL"})
+    transport = FailingFirst(script=[failed, interaction()])
+    generator, _, _, ledger = build(
+        transport, ledger_path=ledger_path, max_concurrent_requests=2, max_calls_per_job=2
+    )
+    claim = ledger.claim_transport_attempt
+    settle = ledger.settle
+    settled: list[tuple[int, str]] = []
+
+    async def claim_in_order(reservation: GeminiCallReservation, *, max_attempts: int) -> bool:
+        if reservation.sequence_number == 2:
+            peer_claiming.set()
+            await asyncio.wait_for(first_settled.wait(), timeout=30.0)
+        return await claim(reservation, max_attempts=max_attempts)
+
+    async def record_settlement(reservation: GeminiCallReservation, outcome: str) -> None:
+        await settle(reservation, outcome)
+        settled.append((reservation.sequence_number, outcome))
+        if reservation.sequence_number == 1:
+            first_settled.set()
+
+    monkeypatch.setattr(ledger, "claim_transport_attempt", claim_in_order)
+    monkeypatch.setattr(ledger, "settle", record_settlement)
+    with pytest.raises(GeminiGeneratorError) as failure:
+        await generator.generate("a cat", job_id="claim-stop", n=2, allow_partial=True)
+    assert failure.value.reason == "gemini_provider_unavailable"
+    assert failure.value.record is not None and failure.value.record["dispatched_calls"] == 1
+    assert len(transport.calls) == 1
+    assert settled == [(1, "failed"), (2, "failed")]
+    assert await ledger.used(GeminiCallRole.GENERATION) == 2
+
+
+async def test_rights_horizon_lost_during_claim_prevents_dispatch(
+    ledger_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tick = [0.0]
+    ref = reference("ref-short", expires_at=NOW + timedelta(seconds=10.1))
+    generator, factory, _, ledger = build(
+        ledger_path=ledger_path,
+        clock=moving_clock(tick),
+        cloud_references="rights_checked",
+        request_timeout_seconds=10.0,
+    )
+    claim = ledger.claim_transport_attempt
+
+    async def delayed_claim(reservation: GeminiCallReservation, *, max_attempts: int) -> bool:
+        claimed = await claim(reservation, max_attempts=max_attempts)
+        tick[0] += 0.2
+        return claimed
+
+    monkeypatch.setattr(ledger, "claim_transport_attempt", delayed_claim)
+    with pytest.raises(GeminiGeneratorError) as failure:
+        await generator.generate("a cat", job_id="claim-rights", references=(ref,))
+    assert failure.value.reason == "gemini_reference_rights_expired"
+    assert failure.value.record is not None and failure.value.record["dispatched_calls"] == 0
+    assert failure.value.record["cloud_references"]["sent"] == ()
+    assert factory.transport.calls == []
+    assert await ledger.used(GeminiCallRole.GENERATION) == 1
+
+
+async def test_retry_after_beyond_call_budget_keeps_rate_limit(ledger_path: Path) -> None:
+    transport = FakeInteractions(script=[rate_limit("86400"), interaction()])
+    generator, _, _, ledger = build(transport, ledger_path=ledger_path, max_transport_attempts=2)
+    with pytest.raises(GeminiGeneratorError) as failure:
+        await generator.generate("a cat", job_id="retry-advice")
+    assert failure.value.reason == "gemini_rate_limited"
+    assert len(transport.calls) == 1
+    assert await ledger.used(GeminiCallRole.GENERATION) == 1
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [("Retry-After", "-1")],
+        [("Retry-After", "1.2")],
+        [("Retry-After", "6" * 129)],
+        [("Retry-After", "1"), ("retry-after", "2")],
+        [("Retry-After", "Tue, 30 Feb 2021 12:00:00 GMT")],
+    ],
+)
+async def test_invalid_retry_advice_keeps_rate_limit(
+    ledger_path: Path, headers: list[tuple[str, str]]
+) -> None:
+    limited = genai_errors.APIError(429, {}, httpx.Response(429, headers=headers))
+    transport = FakeInteractions(script=[limited, interaction()])
+    generator, _, _, ledger = build(transport, ledger_path=ledger_path, max_transport_attempts=2)
+    with pytest.raises(GeminiGeneratorError) as failure:
+        await generator.generate("a cat", job_id="retry-bad-advice")
+    assert failure.value.reason == "gemini_rate_limited"
+    assert len(transport.calls) == await ledger.used(GeminiCallRole.GENERATION) == 1
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"],
+)
+async def test_elapsed_retry_date_is_valid(header: str) -> None:
+    loop = asyncio.get_running_loop()
+    before = loop.time()
+    retry_at = gemini_retry_at(rate_limit(header))
+    assert retry_at is not None and before <= retry_at <= loop.time()
+
+
+async def test_cancellation_after_claim_commit_settles_unsent_attempt(
+    ledger_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generator, factory, _, ledger = build(ledger_path=ledger_path)
+    loop = asyncio.get_running_loop()
+    committed = asyncio.Event()
+    release = threading.Event()
+    claim = ledger._claim_transport_attempt_sync
+
+    def hold_committed_claim(reservation: GeminiCallReservation, max_attempts: int) -> bool:
+        claimed = claim(reservation, max_attempts)
+        loop.call_soon_threadsafe(committed.set)
+        assert release.wait(30.0)
+        return claimed
+
+    monkeypatch.setattr(ledger, "_claim_transport_attempt_sync", hold_committed_claim)
+    task = asyncio.create_task(generator.generate("a cat", job_id="cancel-claim"))
+    try:
+        await asyncio.wait_for(committed.wait(), timeout=30.0)
+        task.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert factory.transport.calls == []
+    reservation = await ledger.reserve(
+        GeminiCallRole.GENERATION, "gemini-generation:cancel-claim:0"
+    )
+    assert reservation.state == "cancelled"
+    assert await ledger.attempts_used(reservation) == 1
 
 
 async def test_budget_exhaustion_is_found_before_anything_is_sent(ledger_path: Path) -> None:

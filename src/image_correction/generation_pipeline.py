@@ -5458,6 +5458,12 @@ class GenerationPipelineService:
             if not limits.cloud and width > 1:
                 await windowed(width)
                 return
+            cloud_deadline = (
+                asyncio.get_running_loop().time()
+                + min(self._remaining(run), self._settings.deadlines.generation_seconds)
+                if limits.cloud
+                else None
+            )
             for call in calls:
                 if run.cancel.is_set():
                     raise asyncio.CancelledError
@@ -5469,7 +5475,9 @@ class GenerationPipelineService:
                         {"seed": call.seed, "n": call.n, "status": CLOUD_DISPATCHING}
                     )
                     await self._save_progress(run, failed_seeds, last_failure)
-                chunk = await self._call_with_retry(run, call, prompt, references, admission)
+                chunk = await self._call_with_retry(
+                    run, call, prompt, references, admission, cloud_deadline=cloud_deadline
+                )
                 await settle(call, chunk)
                 inflight.clear()
                 if self._resume:
@@ -5533,12 +5541,16 @@ class GenerationPipelineService:
         prompt: str,
         references: tuple[bytes, ...],
         admission: Any,
+        *,
+        cloud_deadline: float | None = None,
     ) -> GeneratedChunk | str:
         """One generator call; ``overloaded`` is retried a bounded number of times inside
         the stage deadline. Returns the failure code on a chunk failure (other chunks still
         run); a different generator is never tried."""
 
         context = run.context()
+        if cloud_deadline is not None:
+            context = replace(context, deadline_monotonic=cloud_deadline)
         payload = run.record.get("reference_payload")
 
         def dispatched(positions: tuple[int, ...]) -> None:
