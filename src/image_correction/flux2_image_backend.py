@@ -96,6 +96,13 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
     _regular: bool = field(default=False, init=False, repr=False)
 
     def generation_identity(self) -> dict[str, str]:
+        package_json = self.config.safetensors_package_json
+        if package_json is not None:
+            from .editor_package_identity import safetensors_generation_identity
+
+            return safetensors_generation_identity(
+                self.config.project_root, self.backend_id, package_json
+            )
         provider, model, runtime = self._runtime_identity()
         return {
             "provider_id": provider,
@@ -177,6 +184,7 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
         policy = self.generation_settings()
         if policy.encoding is None:
             raise GenerationError("generation_encoder_not_configured", 503)
+        identity = self.generation_identity()
         references = [_decode_image(payload, "RGB") for payload in item.references]
         outputs = self._regular_call(
             prompts=[request.prompt] * request.n,
@@ -192,7 +200,7 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
                 request,
                 outputs,
                 policy=policy,
-                identity=self.generation_identity(),
+                identity=identity,
                 max_output_bytes=self.config.max_output_bytes,
                 effective_seeds=True,
             ),
@@ -380,6 +388,7 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
         policy = self.generation_settings()
         if policy.encoding is None:
             raise GenerationError("generation_encoder_not_configured", 503)
+        identity = self.generation_identity()
         requests = tuple(item.request for item in items)
         outputs = self._regular_call(
             prompts=[request.prompt for request in requests for _ in range(request.n)],
@@ -410,7 +419,7 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
                     effective_seeds=tuple(request.seed + i for i in range(request.n)),
                     request_id=request.request_id,
                     request_sha256=request.digest,
-                    identity=self.generation_identity(),
+                    identity=identity,
                     images=tuple(base64.b64encode(data).decode("ascii") for data in encoded),
                     image_sha256s=tuple(hashlib.sha256(data).hexdigest() for data in encoded),
                     output_format=request.output_format,

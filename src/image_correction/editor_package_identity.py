@@ -16,10 +16,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
 from .config import (
     FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
@@ -39,7 +41,9 @@ from .config import (
 from .editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
     SAFETENSORS_RUNTIME_REVISION,
+    SAFETENSORS_WEIGHT_SUFFIX,
     package_model_id,
+    safetensors_member_suffix,
 )
 from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
 from .model_artifacts import (
@@ -183,7 +187,11 @@ def configured_package_identity(paths: ProjectPaths, local: Any) -> EditorPackag
             manifest = load_artifact_manifest(paths, manifest_path)
             if manifest.sha256 != gguf[4][1]:
                 raise PackageIdentityError("GGUF transformer manifest differs from the bundle")
-            records = [item for item in manifest.files if item.filename.endswith(".gguf")]
+            records = [
+                item
+                for item in manifest.files
+                if PurePosixPath(item.filename).suffix.casefold() == ".gguf"
+            ]
             return EditorPackageIdentity(
                 schema_version=PACKAGE_IDENTITY_SCHEMA,
                 backend_id=backend,
@@ -229,9 +237,10 @@ def safetensors_package_identity(
         records = _safetensors_transformer(manifest, selection)
         transformer_digest = _transformer_digest(records)
         if not any(
-            PurePosixPath(item.filename).suffix == ".safetensors" for item in records
+            PurePosixPath(item.filename).suffix.casefold() == SAFETENSORS_WEIGHT_SUFFIX
+            for item in records
         ) or any(
-            PurePosixPath(item.filename).suffix.casefold() in {".gguf", ".bin", ".pt", ".pth"}
+            safetensors_member_suffix(PurePosixPath(item.filename)) is None
             for item in manifest.files
         ):
             raise PackageIdentityError("safetensors manifest has an incompatible weight layout")
@@ -255,6 +264,26 @@ def safetensors_package_identity(
         raise
     except (ArtifactManifestError, ProjectPathError, OSError, ValueError) as error:
         raise PackageIdentityError("configured editor package identity is unavailable") from error
+
+
+def safetensors_generation_identity(root: Path, backend: str, package_json: str) -> dict[str, str]:
+    """Resolve a generation worker selection to its verified public labels."""
+
+    from .image_generation import GenerationError
+
+    try:
+        selection = validate_json_bounded(
+            SafetensorsEditorPackageSettings, package_json, max_depth=MAX_STORED_JSON_DEPTH
+        )
+        identity = safetensors_package_identity(ProjectPaths(root), backend, selection)
+    except (ValueError, OSError) as error:
+        raise GenerationError("setup_required", 503) from error
+    return {
+        "provider_id": identity.provider_id,
+        "model": identity.model_id,
+        "model_revision": identity.model_revision,
+        "runtime_revision": identity.runtime_revision,
+    }
 
 
 def require_package_identity(

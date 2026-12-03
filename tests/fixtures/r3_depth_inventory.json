@@ -1115,6 +1115,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "editor_package_identity.py",
+    "function": "safetensors_generation_identity",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(SafetensorsEditorPackageSettings, package_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Worker package selection is depth-bounded before model validation; the caller maps parse failures to setup_required."
+  },
+  {
     "file": "editor_placed_exterior.py",
     "function": "parse_exterior_reply",
     "parser": "loads_bounded",

@@ -10,7 +10,7 @@ import struct
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
@@ -219,6 +219,22 @@ def _json(path: Path) -> dict[str, Any]:
         ) from error
 
 
+# Artifact-bound formats in the reviewed FLUX and Qwen Diffusers package closures.
+SAFETENSORS_WEIGHT_SUFFIX = ".safetensors"
+_PACKAGE_METADATA_SUFFIXES = frozenset({".json", ".jinja", ".txt"})
+
+
+def safetensors_member_suffix(path: PurePath) -> str | None:
+    """Classify a reviewed package member, returning None for unrecognized formats."""
+
+    suffix = path.suffix.casefold()
+    if suffix == SAFETENSORS_WEIGHT_SUFFIX or suffix in _PACKAGE_METADATA_SUFFIXES:
+        return suffix
+    if not suffix and path.name.casefold() == "license":
+        return suffix
+    return None
+
+
 def _safe_tree(directory: Path) -> list[Path]:
     """Inspect links before descending, including Windows junctions."""
     result = []
@@ -319,7 +335,7 @@ def _headers(path: Path) -> dict[str, TensorHeader]:
         raise EditorModelPackageError(
             PreflightCode.LAYOUT_FORMAT_UNSUPPORTED, "Invalid safetensors bytes."
         ) from error
-    if path.suffix != ".safetensors":
+    if path.suffix.casefold() != SAFETENSORS_WEIGHT_SUFFIX:
         raise EditorModelPackageError(
             PreflightCode.LAYOUT_FORMAT_UNSUPPORTED, "Safetensors extension is mislabelled."
         )
@@ -710,7 +726,7 @@ def preflight_safetensors_package(
     # Do not follow links/junctions or permit remote-code metadata in the companion tree.
     tree = _safe_tree(snapshot)
     for path in tree:
-        if path.suffix == ".json" and not path.name.endswith(".index.json"):
+        if path.suffix.casefold() == ".json" and not path.name.casefold().endswith(".index.json"):
             _json(path)
     pipeline_name, transformer_name, vae_name, text_name = _CLASSES[backend]
     index = _json(snapshot / "model_index.json")
@@ -757,11 +773,17 @@ def preflight_safetensors_package(
         if transformer is not None
         else _component_sources(snapshot / "transformer", "transformer")
     )
-    actual_weights = {
-        path
-        for path in tree
-        if path.suffix.casefold() in {".safetensors", ".gguf", ".bin", ".pt", ".pth"}
-    }
+    actual_weights = set()
+    for path in tree:
+        if not path.is_file():
+            continue
+        suffix = safetensors_member_suffix(path)
+        if suffix is None:
+            raise EditorModelPackageError(
+                PreflightCode.EXTRA_ARTIFACT, "Package contains an unrecognized artifact format."
+            )
+        if suffix == SAFETENSORS_WEIGHT_SUFFIX:
+            actual_weights.add(path)
     if actual_weights != selected_weights:
         raise EditorModelPackageError(
             PreflightCode.EXTRA_ARTIFACT, "Package contains unselected weights."

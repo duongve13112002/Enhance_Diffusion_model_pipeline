@@ -12,6 +12,7 @@ from .config import (
     SDXL_INPAINT_REVISION,
 )
 from .model_artifacts import (
+    _MANIFEST_FILENAME,
     ArtifactBootstrapper,
     ArtifactDownloader,
     ArtifactDownloadRequest,
@@ -104,9 +105,7 @@ def verify_sdxl_inpaint_snapshot(
                 for item in expected_directory.rglob("*")
                 if item.is_file()
             }
-            if not expected_names <= actual_names or {
-                name for name in actual_names if name.endswith(".safetensors")
-            } != {name for name in expected_names if name.endswith(".safetensors")}:
+            if not expected_names <= actual_names <= expected_names | {_MANIFEST_FILENAME}:
                 raise ArtifactVerificationError("SDXL variant disk closure/casing differs")
         verifier = bootstrapper or ArtifactBootstrapper(
             paths,

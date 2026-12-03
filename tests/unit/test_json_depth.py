@@ -665,13 +665,27 @@ def test_standalone_composite_depth_refusal_keeps_its_integrity_type(
 
 
 @pytest.mark.parametrize("provider", ["claude", "gemini"])
-def test_stored_review_bundle_with_audit_receipt_depth(provider: str, tmp_path: Path) -> None:
+def test_stored_review_bundle_with_audit_receipt_depth(
+    provider: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Decision 555: a stored v2 receipt nests far below the bound; a deep one is refused first."""
 
     from test_audit_receipt_binding import made
 
     from image_correction.audit_receipt import AuditReceiptError, parse_audit_receipt
     from image_correction.correction_review_operator import OperatorReviewError, _strict_json
+
+    if provider == "gemini":
+        from image_correction.secrets import LoadedSecret
+        from tests.unit import gemini_edit_rig
+
+        # This parser test uses a provider double. Supply its dummy credential in memory.
+        monkeypatch.setattr(gemini_edit_rig, "write_key", lambda *_args: None)
+        monkeypatch.setattr(
+            gemini_edit_rig.SpyLoader,
+            "load",
+            lambda *_args: LoadedSecret(gemini_edit_rig.DUMMY_KEY),
+        )
 
     stored = made(provider, tmp_path).receipt.model_dump(mode="json")
     bundle = {"audit_receipt": stored, "pad": [{"pad": [{"pad": []}]}]}

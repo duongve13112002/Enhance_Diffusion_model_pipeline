@@ -255,6 +255,29 @@ def test_offline_verification_accepts_complete_snapshot_without_downloading(
     )
 
 
+@pytest.mark.parametrize("name", ["unet/extra.ONNX", "unet/extra.SAFETENSORS"])
+def test_offline_verification_checks_disk_members_before_verifying_bytes(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    root = _root(project_tmp, "sdxl-disk-members")
+    manifest, payloads = _fixture_manifest()
+    _patch_manifest(monkeypatch, manifest)
+    directory = _install_fixture(root, manifest, payloads)
+    (directory / name).write_bytes(b"fixture")
+    monkeypatch.setattr(
+        model_artifacts.ArtifactBootstrapper,
+        "verify",
+        lambda *_args: pytest.fail("unexpected disk member reached artifact verification"),
+    )
+    with pytest.raises(SdxlArtifactError):
+        verify_sdxl_inpaint_snapshot(
+            ProjectPaths(root),
+            weights_variant="fp16",
+            manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+            manifest_sha256=manifest.sha256,
+        )
+
+
 @pytest.mark.parametrize("failure", ["missing", "unexpected", "hash"])
 def test_offline_verification_rejects_incomplete_or_changed_snapshot(
     project_tmp: Path,

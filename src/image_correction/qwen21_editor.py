@@ -952,26 +952,11 @@ class Qwen21ReferenceEditBackend:
                 "model_revision": QWEN21_REVISION,
                 "runtime_revision": QWEN21_RUNTIME_REVISION,
             }
-        from .config import SafetensorsEditorPackageSettings
-        from .editor_package_identity import safetensors_package_identity
-        from .image_generation import GenerationError
-        from .paths import ProjectPaths
+        from .editor_package_identity import safetensors_generation_identity
 
-        try:
-            selection = validate_json_bounded(
-                SafetensorsEditorPackageSettings, package_json, max_depth=MAX_STORED_JSON_DEPTH
-            )
-            identity = safetensors_package_identity(
-                ProjectPaths(self.config.project_root), self.backend_id, selection
-            )
-        except (ValueError, OSError) as error:
-            raise GenerationError("setup_required", 503) from error
-        return {
-            "provider_id": identity.provider_id,
-            "model": identity.model_id,
-            "model_revision": identity.model_revision,
-            "runtime_revision": identity.runtime_revision,
-        }
+        return safetensors_generation_identity(
+            self.config.project_root, self.backend_id, package_json
+        )
 
     def _runtime_identity(self) -> tuple[str, str, str]:
         if self.config.safetensors_package_json is None:

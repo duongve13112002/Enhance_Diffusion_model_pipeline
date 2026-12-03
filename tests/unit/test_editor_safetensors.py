@@ -248,6 +248,34 @@ def test_layout_preflight_matrix(
 
 
 @pytest.mark.parametrize("backend", ["flux2_klein_native_mask", "qwen_image_2_1"])
+@pytest.mark.parametrize(
+    "filename_suffix",
+    [
+        filename_suffix
+        for suffix in (".bin", ".pt", ".pth", ".ckpt", ".onnx", ".msgpack", ".gguf")
+        for filename_suffix in (suffix, suffix.upper())
+    ],
+)
+def test_package_preflight_refuses_an_unrecognized_manifest_member(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, backend: str, filename_suffix: str
+) -> None:
+    selection = _package(project_tmp, backend, "complete_diffusers_snapshot", monkeypatch)
+    snapshot = project_tmp / selection.snapshot_path
+    (snapshot / f"transformer/extra{filename_suffix}").write_bytes(b"fixture")
+    manifest = _manifest(project_tmp, snapshot, backend == "flux2_klein_native_mask")
+    selected = selection.model_copy(update={"manifest_sha256": manifest.sha256})
+    with pytest.raises(EditorModelPackageError) as error:
+        loaders.preflight_safetensors_package(project_tmp, selected, backend, dtype="bfloat16")
+    assert error.value.code == "extra_artifact"
+
+
+def test_safetensors_header_uses_casefolded_suffix(project_tmp: Path) -> None:
+    path = project_tmp / "tensor.SAFETENSORS"
+    _save(path, {"weight": (2, 2)})
+    assert loaders._headers(path)["weight"].shape == (2, 2)
+
+
+@pytest.mark.parametrize("backend", ["flux2_klein_native_mask", "qwen_image_2_1"])
 @pytest.mark.parametrize("layout", ["complete_diffusers_snapshot", "architecture_components"])
 def test_loader_consumes_selected_layout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, layout: str

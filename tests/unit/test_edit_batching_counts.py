@@ -31,6 +31,7 @@ from image_correction.candidate_coordinator import (
     PLACEMENT_FINAL_COUNT_REQUIRED,
     CandidateCoordinator,
     CandidateReviewMode,
+    _frozen_count_inapplicable,
 )
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
@@ -154,7 +155,7 @@ async def run(
     readings: dict[str, CountReading],
     plan: dict[str, Any] | None = None,
     evidence: Any = None,
-    plan_provenance: dict[str, str] | None = None,
+    plan_provenance: dict[str, str | bool] | None = None,
 ) -> tuple[Any, Any]:
     store = job_store(project_tmp)
     selected = replace(
@@ -278,6 +279,14 @@ async def test_a_whole_verified_chain_attests_its_typed_count(
         "count_on_carrier",
         "optional_failed",
         "preservation_failed",
+        "preservation_registry_mismatch",
+        "duplicate_preservation",
+        "duplicate_frozen_row",
+        "duplicate_planned_row",
+        "closed_satisfied",
+        "registry_absent",
+        "unreviewed",
+        "unfrozen",
         "count_mismatch",
     ],
 )
@@ -301,12 +310,14 @@ async def test_count_on_the_whole_report_with_a_carrier(
             },
         )
     )
+    if case == "duplicate_planned_row":
+        plan["requirements"].append(plan["requirements"][-1])
     plan_sha256 = hashlib.sha256(
         json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     requirements = tuple(
-        row.model_copy(update={"mandatory": False})
-        if row.requirement_id == KEEP and case == "optional_failed"
+        row.model_copy(update={"mandatory": False, "applicable": case == "optional_failed"})
+        if row.requirement_id == KEEP and case in {"optional_failed", "closed_satisfied"}
         else row
         for row in registry.requirements
     )
@@ -317,6 +328,8 @@ async def test_count_on_the_whole_report_with_a_carrier(
         placer_not_applicable=case == "placer_open",
     )
     if case != "incomplete_registry":
+        requirements = (*requirements, carrier)
+    if case == "duplicate_frozen_row":
         requirements = (*requirements, carrier)
     checks = tuple(
         check.model_copy(update={"status": RequirementStatus.VIOLATED})
@@ -336,6 +349,13 @@ async def test_count_on_the_whole_report_with_a_carrier(
     if case == "duplicate_check":
         checks = (*checks, carrier_check)
     preservation = report.payload.preservation_checks
+    goals = registry.preservation_goals
+    if case == "preservation_registry_mismatch":
+        assert goals
+        goals = goals[1:]
+    if case == "duplicate_preservation":
+        assert preservation
+        preservation = (*preservation, preservation[0])
     if case == "preservation_failed":
         assert preservation
         preservation = (
@@ -354,23 +374,33 @@ async def test_count_on_the_whole_report_with_a_carrier(
     )
     result = whole(result, report).model_copy(
         update={
-            "frozen_registries": registry.model_copy(update={"requirements": requirements}),
+            "frozen_registries": None
+            if case == "registry_absent"
+            else registry.model_copy(
+                update={"requirements": requirements, "preservation_goals": goals}
+            ),
             "replay_key": result.replay_key.model_copy(update={"plan_sha256": plan_sha256}),
         }
     )
+    provenance = {
+        "plan_sha256": "0" * 64 if case == "stale_plan" else plan_sha256,
+        "source_sha256": "0" * 64 if case == "stale_source" else result.replay_key.source_sha256,
+        "frozen": case != "unfrozen",
+        "reviewed": case != "unreviewed",
+    }
+    # At the non-chained count boundary, an open placer answer remains for decision 502.
+    # An applicable row with no placer flag may never reach that adjudication as N/A.
+    if case in {"applicable", "placer_open"}:
+        eligible = _frozen_count_inapplicable(
+            result, report, {"plan": plan, "provenance": provenance}, chained=False
+        )
+        assert eligible == (frozenset() if case == "placer_open" else None)
     store, final = await run(
         project_tmp,
         result,
         readings={"q1": APPLES_TOTAL},
         plan=plan,
-        plan_provenance={
-            "plan_sha256": "0" * 64 if case == "stale_plan" else plan_sha256,
-            "source_sha256": "0" * 64
-            if case == "stale_source"
-            else result.replay_key.source_sha256,
-            "frozen": True,
-            "reviewed": True,
-        },
+        plan_provenance=provenance,
     )
     if case == "frozen_carrier":
         assert_attested(store, final)
