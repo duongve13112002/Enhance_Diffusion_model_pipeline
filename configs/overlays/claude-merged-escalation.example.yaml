@@ -11,7 +11,7 @@
 # The merged step replaces the planner call, the prompt-rewrite call and the keyword negation
 # judge, so its escalation replaces the planner and prompt_enhancement escalation roles (a
 # profile that enables both is refused). Verification escalation stays independent and shares
-# the per-job cap: the merged call and its repair take at most two of the three calls of a job.
+# the per-job cap. Decision 823 gives the merged call, repair and rewrite checks room to run.
 # The role escalates only when policy.allow_cloud, claude.enabled, claude.escalation.enabled
 # and the role switch are on, the request itself allows the cloud and the ledger admits the
 # call. Every escalated result is labelled (claude, claude-haiku-5-5, trigger) and keeps
@@ -118,7 +118,7 @@ claude:
     # per rolling 24 h is per API key, not per host; the 8 GB host carries 15, the H200 host 10
     # (the shares sum to at most 25).
     budget:
-      max_calls_per_job: 3
+      max_calls_per_job: 4
       max_calls_per_key_per_day: 25
       max_calls_per_day: 15
       max_api_errors: 20

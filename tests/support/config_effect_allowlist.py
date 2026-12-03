@@ -592,8 +592,8 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "the artifact-acquisition policy the cli download commands pass to the acquisition code",
     ),
     Derivation(
-        "image_correction.generation_registry.GenerationPipelineSettings.resolve_count",
-        "image count a generation request resolves to (generation_pipeline)",
+        "image_correction.config.GenerationPipelineSettings.resolve_count",
+        "bounds the requested count on the named Claude profile before generation plans calls",
     ),
     Derivation(
         "image_correction.generation_registry.GenerationPipelineSettings.select_generator",
@@ -683,6 +683,13 @@ def _mapping(
 
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
+    *_mapping(
+        "generation_registry.py",
+        "GenerationPipelineSettings.resolve_count",
+        "Generation admission calls the config subclass, which delegates count parsing and "
+        "default selection to this base method through super().",
+        ("generation_registry.GenerationPipelineSettings.n",),
+    ),
     *_mapping(
         "correction_composition.py",
         "ReviewedCorrectionComposer.compose",

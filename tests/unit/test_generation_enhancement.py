@@ -1042,11 +1042,30 @@ def test_enabling_enhancement_in_the_dev_profile_loads_and_enters_the_dump() -> 
     assert "generation_pipeline" in settings.model_dump(mode="json")
 
 
+def enhancer_slot_overflow_payload() -> tuple[dict[str, Any], dict[str, Any], int]:
+    raw = enabled_payload(max_reference_images=0)
+    settings = RuntimeSettings.model_validate(raw)
+    assert settings.vlm is not None
+    role = settings.vlm.descriptor("prompt_enhancer")
+    vision = (
+        raw["vision"] if role.connection == "vision" else raw["vlm"]["connections"][role.connection]
+    )
+    slots = vision["server_parallel_slots"]
+    per_image = vision["image_max_tokens"]
+    budget = settings.vlm.enhancement
+    rewrite_tokens = budget.rewrite_max_output_tokens or budget.max_output_tokens
+    per_slot = vision["context_size"] // slots
+    count = -(-(per_slot - rewrite_tokens) // per_image)
+    assert count > 0
+    raw["generation_pipeline"]["enhancement"]["max_reference_images"] = count
+    return raw, vision, (count * per_image + rewrite_tokens + 1) * slots
+
+
 def test_references_must_fit_the_enhancer_roles_slot_context() -> None:
+    raw, vision, admitting_context = enhancer_slot_overflow_payload()
     with pytest.raises(ValueError, match="does not fit the enhancer role"):
-        RuntimeSettings.model_validate(enabled_payload(max_reference_images=6))
-    raw = enabled_payload(max_reference_images=6)
-    raw["vision"]["context_size"] = 32768  # a larger slot admits the same request
+        RuntimeSettings.model_validate(raw)
+    vision["context_size"] = admitting_context
     assert RuntimeSettings.model_validate(raw).generation_pipeline is not None
     # Zero references need no context and an off block is not checked.
     RuntimeSettings.model_validate(enabled_payload(max_reference_images=0))

@@ -587,12 +587,13 @@ BASE_LEDGER_STACK: Final = {
     # tests below and ``test_claude_window_ceiling_raise.py``.
     # Decisions 755/760 add named-window reads. Decision 787 adds a read-only capacity preview.
     # Decision 798 binds named edit receipts to reserved slots and counts resumed attempts.
+    # V2-2 adds read-only window capacity and named rewrite demand checks (AUD-025/027).
     # The ordinary receipt and table-row assertions below still cover the pre-existing ledger.
     "src/image_correction/claude_call_ledger.py": (
-        "e6cf67b42c42a9cec8f5ccf036e220ad43a593e280d39b054118bd84f66cd5fc"
+        "42fdd0fb4d513c71d7d0901993d0c185a7be0a7c27a1d8348449042e5eb9aebd"
     ),
     "src/image_correction/arm_window_store.py": (
-        "c6057a03efe06733131ab9dc22e5ce56276aea8223845b3740c84181c682de65"
+        "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"
     ),
     # Decisions 755/760 extend the manifest for the new named rewrite routes.
     "src/image_correction/claude_arm_manifest.py": (

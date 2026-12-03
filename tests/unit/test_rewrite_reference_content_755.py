@@ -33,6 +33,7 @@ from tests.unit.test_generation_enhancement import (
     GenHarness,
     attachment,
     enabled_payload,
+    enhancer_slot_overflow_payload,
 )
 from tests.unit.test_prompt_enhancement_modes import (
     FOX_ITEMS,
@@ -212,8 +213,9 @@ def test_local_rewrite_image_parts_unchanged(tmp_path: Path) -> None:
 # (``config.py`` "managed-local vision deployment requires pinned artifacts"), so a text-only
 # managed profile cannot load; more references than the role's slot holds are refused at load.
 def test_local_rewrite_images_over_the_profile_slot_refused_at_load() -> None:
+    raw, _, _ = enhancer_slot_overflow_payload()
     with pytest.raises(ValidationError, match="does not fit the enhancer role"):
-        RuntimeSettings.model_validate(enabled_payload(max_reference_images=6))
+        RuntimeSettings.model_validate(raw)
 
 
 def test_local_text_only_managed_profile_refused_at_load() -> None:

@@ -132,7 +132,9 @@ from .image_generation import (
     GEOMETRY_MULTIPLE,
     MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
+    GenerationError,
     GenerationSettings,
+    limit_detail,
     strict_generation_json,
 )
 from .image_generation_client import GenerationClientSettings
@@ -10924,6 +10926,11 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     named_claude_verification: VerificationSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 823: a named verification window may explicitly limit its requested n.
+    # Omission keeps the full backend-feasible forecast and preserves existing profile digests.
+    named_claude_verification_max_n: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -10937,6 +10944,7 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             "place_identity",
             "variant_selection",
             "named_claude_verification",
+            "named_claude_verification_max_n",
         }
         if set(cls.model_fields) - set(value) - optional:
             raise ValueError("generation pipeline must declare every section explicitly")
@@ -10954,6 +10962,29 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
                 "candidates would be unconfirmed"
             )
         return self
+
+    @model_validator(mode="after")
+    def validate_named_verification_max_n(self) -> Self:
+        ceiling = self.named_claude_verification_max_n
+        if ceiling is None:
+            return self
+        if self.named_claude_verification is None:
+            raise ValueError("named_claude_verification_max_n requires named_claude_verification")
+        super().resolve_count(ceiling)
+        if self.n.default > ceiling:
+            raise ValueError("named_claude_verification_max_n must admit n.default")
+        return self
+
+    def resolve_count(self, n: object = None) -> int:
+        count = super().resolve_count(n)
+        ceiling = self.named_claude_verification_max_n
+        if ceiling is not None and count > ceiling:
+            raise GenerationError(
+                "named_generation_n_limit",
+                param="n",
+                detail=limit_detail("n", count, ceiling, what="named Claude verification limit"),
+            )
+        return count
 
     def verification_candidates(self, n: int) -> int:
         reseed = self.count_reseed
@@ -10993,6 +11024,9 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
                             lower = candidate
                     n = lower
             largest = max(largest, min(n, MAX_CANDIDATES_PER_JOB))
+        ceiling = self.named_claude_verification_max_n
+        if ceiling is not None:
+            largest = min(largest, ceiling)
         return self.verification_candidates(largest) if largest else 0
 
     @model_validator(mode="after")

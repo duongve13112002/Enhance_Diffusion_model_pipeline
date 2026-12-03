@@ -37,7 +37,7 @@
       "action": "keep",
       "owner": "",
       "reason": "One-entry mapping from the FLUX.2 Klein 9B variant id to its license identity (flux-non-commercial-license), OPENAI_IMAGES_RESTRICTED_LICENSES, which an Images Edit route validator reads to require the operator's acknowledgement of exactly that license; the license is a fact of the pinned weights and the variant stays a profile value.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/flux_prompt_tokens.py::<module>::name-table::flux2-klein-4b",
@@ -181,7 +181,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (local_vlm, claude) tuple in PLANNER_CHAIN_COMBINATIONS: a local primary planner with a Claude fallback, an ordering the executor implements; the entry grants no budget and a deployment uses it only if its profile chain says so.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude#2",
@@ -189,7 +189,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The one-member (claude,) tuple in PLANNER_CHAIN_COMBINATIONS, a Claude-only planner chain the executor implements; it is an allowed shape, not a selection, and the call budget still comes from the profile's claude block.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude#3",
@@ -197,7 +197,7 @@
       "action": "keep",
       "owner": "",
       "reason": "AgreementMemberKind, the Literal of counters an agreement route may pair (vlm, claude, sam); its comment keeps gemini out because a metered cloud counter agreement is a separate qualification, and the profile picks the two members.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude#4",
@@ -205,7 +205,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The knowledge service's optional section names (claude, policy) in the per-service standalone-section map; these are profile section keys of that service and choose no provider or model.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::_planner_member_identity::name-set::claude",
@@ -213,7 +213,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Maps a planner chain member kind (the schema's own member names local_vlm, claude, claude_escalation, gemini) to the (provider, model) pair that member writes into a ledger; the model and the chain membership come from validated configuration, so the table picks no provider and no model (PM ruling, CI 1125 Q1).",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini",
@@ -221,7 +221,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (claude, gemini) tuple in PLANNER_CHAIN_COMBINATIONS: a Claude primary with a Gemini fallback, an ordering the executor implements; chain choice and both budgets stay profile values.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#2",
@@ -229,7 +229,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CountRouteKind, the Literal of count verification route kinds the code can execute (vlm, claude, sam, gemini, agreement, none); CountVerificationSettings.route is a profile value from this closed set and decision 659 left the Literal unchanged.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#3",
@@ -237,7 +237,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CountCounterKind, the Literal of single-reader counters (vlm, claude, sam, gemini) that an agreement member or a method-B source counter may name; a profile names the counter and the Literal only closes the vocabulary.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#4",
@@ -245,7 +245,7 @@
       "action": "keep",
       "owner": "",
       "reason": "COUNT_COUNTER_KINDS, the tuple twin of the CountCounterKind Literal; a grep over src, scripts, tests and tools finds no reader of it, so it is an unused mirror that chooses nothing (a P3 cleanup would delete the constant together with this row).",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#5",
@@ -253,7 +253,7 @@
       "action": "keep",
       "owner": "",
       "reason": "COUNT_ATTEST_READER_ROUTES, the route kinds (vlm, claude, sam, gemini, agreement) whose production reading can attest a count, that is every route but none; a membership check on the configured route, not a route selection.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#6",
@@ -261,7 +261,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The optional section names (placement_planning, merged_vlm, claude, gemini, generation_pipeline, text_verification, qualification and others) a standalone correction profile may omit; a schema vocabulary of config keys, not a provider choice.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b",
@@ -269,7 +269,7 @@
       "action": "keep",
       "owner": "",
       "reason": "FLUX_IMAGES_MODEL_VARIANTS, the two Images Edit variant ids that name a FLUX.2 Klein pipeline; route validation tests a declared variant against it to decide which FLUX guards (token budget, reference cap) apply, so it recognises an approved identity and picks no model.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b,qwen-image-2.1,sdxl-inpaint-0.1",
@@ -277,7 +277,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The Literal of Images Edit model variants a route profile may declare (FLUX.2 Klein 4B and 9B, Qwen-Image-2.1, SDXL inpainting, operator-declared); the route's variant is a profile value and the Literal only closes the schema vocabulary so an unknown variant is refused.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini",
@@ -285,7 +285,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (local_vlm, gemini) tuple, one entry of the PLANNER_CHAIN_COMBINATIONS allowlist of member orderings the planner executor implements; it bounds capability and a profile chooses whether to use the ordering.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini#2",
@@ -293,7 +293,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The one-member (gemini,) tuple in PLANNER_CHAIN_COMBINATIONS, a Gemini-only planner chain the executor implements; it permits that shape for a profile that asks for it and selects nothing for any deployment.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini#3",
@@ -301,7 +301,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (gemini, local_vlm) tuple in PLANNER_CHAIN_COMBINATIONS: a Gemini primary with a local fallback; the last entry of the allowlist, and any chain not listed in the set is refused by name at validation.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini#4",
@@ -309,7 +309,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The editor service's optional section names (gemini, qualification) in the per-service standalone-section map; config key vocabulary that lets an editor profile omit the Gemini block, and a present block is still validated.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini,claude",
@@ -317,7 +317,7 @@
       "action": "keep",
       "owner": "",
       "reason": "PlannerChainMemberKind, the Literal of requirement-planner chain member kinds (local_vlm, gemini, claude, claude_escalation) the planner service can run; a profile chain is a list of these values and a kind outside the Literal fails validation.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini,claude#2",
@@ -325,7 +325,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CLOUD_PLANNER_MEMBERS: the chain member kinds (gemini, claude, claude_escalation) that call a metered cloud provider; the chain validator refuses a chain holding any of them when policy.allow_cloud is off, so it guards a policy and chooses no provider.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::CountVerificationSettings.validate_route::name-set::claude,gemini",
@@ -333,7 +333,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The loop over (claude, sam, gemini) in CountVerificationSettings.validate_route that requires each optional block to exist exactly when a route, agreement member or source counter uses that kind; it enforces presence and selects nothing (decision 659's local_vlm block has its own presence check beside it).",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::EditorServiceSelectionSettings::name-set::gemini",
@@ -341,7 +341,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The Literal of editor service backend kinds on EditorServiceSelectionSettings (sdxl_inpainting, flux2_klein_native_mask, qwen_image_2_1, gemini, external); the profile names the kind and the Literal only bounds which adapters exist, so an unknown backend is refused.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::LocalEditorSettings.validate_deployment_and_limits::name-set::flux2-klein-4b-distilled-native-mask-gguf-v1,flux2",
@@ -349,7 +349,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The exact identity tuple (package id, family, variant, task, layout, format, quantization, license family, support status) that validate_deployment_and_limits compares a native-mask FLUX.2 GGUF binding against; it checks that the bound artifact is the approved one and leaves the choice of package to the profile.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::LocalEditorSettings::name-set::flux2-klein-4b-distilled-native-mask-gguf-v1,qwen-image-2.1-weellm-components-v1",
@@ -357,7 +357,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The six approved model package ids listed in the Literal of LocalEditorSettings.model_package_id (two FLUX.2 Klein 4B packages, two Qwen-Image-2.1 snapshots and components, and the two GGUF/WeeLLM ones); each is an immutable reviewed artifact set, the profile picks one and an unlisted id fails validation.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::PlannerChainMember.provider_id::name-set::claude",
@@ -365,7 +365,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The {claude, claude_escalation} membership test in PlannerChainMember.provider_id that maps both member kinds to PROVIDER_CLAUDE; the two kinds are one provider by definition, and which members a chain holds is a profile value.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::claude",
@@ -373,7 +373,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, claude) credential role of the claude block's api_key_file in key_file_bindings, which keeps one key file from serving two roles; the path comes from the profile and gemini_vlm has its own role entry (decision 456).",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::gemini",
@@ -381,7 +381,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, gemini) credential role under which key_file_bindings registers the Gemini editor's api_key_file, so its file is checked for ownership and for not being shared across roles; the file path itself is a profile value.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::gemini#2",
@@ -389,7 +389,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, gemini) credential role under which key_file_bindings registers the api_key_file of each enabled Gemini generator; generators share the Gemini role by design and each path is a profile value.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::gemini#3",
@@ -397,7 +397,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, gemini) credential role of the VLM diagnostic's api_key_file in key_file_bindings (R2 WP9); the diagnostic reuses the Gemini editor role, and the path is a profile value.",
-      "source_sha256": "6f8fb8626fb7949bcf0508a6495b1a92853ec342c723263ac103754b117a144f"
+      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
     },
     {
       "key": "image_correction/correction_production.py::_merged_edit_target::name-set::flux2",
@@ -805,7 +805,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed arm discriminators in the named edit receipt format; the receipt is checked against the reservation already authorized by the manifest.",
-      "source_sha256": "e6cf67b42c42a9cec8f5ccf036e220ad43a593e280d39b054118bd84f66cd5fc"
+      "source_sha256": "42fdd0fb4d513c71d7d0901993d0c185a7be0a7c27a1d8348449042e5eb9aebd"
     },
     {
       "key": "image_correction/named_edit_manifest.py::<module>::name-set::flux",

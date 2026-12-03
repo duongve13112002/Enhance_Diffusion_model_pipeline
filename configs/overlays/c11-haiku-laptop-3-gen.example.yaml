@@ -2,6 +2,7 @@
 # or configs/evaluation/r3-test-ui-haiku-gen.local.yaml for the laptop round.
 # Fill the laptop-2 closure budget SHA-256 before loading the composed profile.
 generation_pipeline:
+  named_claude_verification_max_n: 2  # decision 823: requested candidates before any reseeds
   named_claude_verification:
     provider_id: claude
     attesting_providers:

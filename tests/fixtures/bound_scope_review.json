@@ -1514,9 +1514,9 @@
       "call_sha256": "b567d337a95bc40cdcf1b19bd28e77adda1bd04e01d9338724a3b2638626f85f"
     },
     {
-      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_real_route_timeout_rewrite_reaches_real_composer_without_sam::payload::max_bytes=1000000",
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::_exercise_route_support_budget::payload::max_bytes=1000000",
       "class": "test-only",
-      "reason": "In test_real_route_timeout_rewrite_reaches_real_composer_without_sam, create_support_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=1000000.",
+      "reason": "The route-support test helper sets the preview wire budget for its synthetic masks and cancellation cases. The reviewed call still passes max_bytes=1000000.",
       "call_sha256": "b03594d8318c59ec2a95f9e70e1509910b8a042fa33190854dc484bc4288c5e6"
     },
     {

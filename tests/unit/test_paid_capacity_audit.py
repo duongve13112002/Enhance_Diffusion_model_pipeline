@@ -28,7 +28,7 @@ from image_correction.claude_merged_escalation import ClaudeMergedEscalation
 from image_correction.claude_settings import ArmLimits, ClaudeSettings
 from image_correction.claude_usd_budget import ClaudeUsdCall, price_for, worst_case_cost
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
-from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
+from image_correction.image_generation import MAX_CANDIDATES_PER_JOB, GenerationError
 from image_correction.merged_vlm_service import MergedCheckContext
 from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError, WindowReading
 from image_correction.test_ui.paid_surfaces import runtime_paid_providers
@@ -553,10 +553,15 @@ def test_aud040_gemini_enhancement_still_requires_configured_vision() -> None:
         ("linux-h200.yaml", "merged-concepts.h200.example.yaml"),
     ],
 )
-def test_published_merged_fallback_refusal(base: str, concepts: str) -> None:
+def test_published_merged_fallback_admits_only_a_sufficient_job_cap(
+    base: str, concepts: str
+) -> None:
     raw = yaml.safe_load((ROOT / "configs" / base).read_text(encoding="utf-8"))
     for name in (concepts, "claude-merged-escalation.example.yaml"):
         merge_overlay(raw, yaml.safe_load((EXAMPLES / name).read_text(encoding="utf-8")))
+    loaded = RuntimeSettings.model_validate(raw)
+    assert loaded.claude is not None and loaded.claude.escalation.budget.max_calls_per_job == 4
+    raw["claude"]["escalation"]["budget"]["max_calls_per_job"] = 3
     with pytest.raises(ValidationError) as refused:
         RuntimeSettings.model_validate(raw)
     assert refused.value.errors()[0]["msg"] == (
@@ -565,16 +570,59 @@ def test_published_merged_fallback_refusal(base: str, concepts: str) -> None:
     )
 
 
-def test_published_laptop_three_refusal() -> None:
+def _laptop_three_document() -> dict[str, Any]:
     raw = r6e_document()
     overlay = EXAMPLES / "c11-haiku-laptop-3-gen.example.yaml"
     merge_overlay(raw, yaml.safe_load(overlay.read_text(encoding="utf-8")))
+    return raw
+
+
+@pytest.mark.parametrize("ceiling", [2, 3])
+def test_laptop_three_count_ceiling_controls_admission_and_forecast(ceiling: int) -> None:
+    raw = _laptop_three_document()
+    count_key = "named_claude_verification_max_n"
+    assert raw["generation_pipeline"][count_key] == 2
+    raw["generation_pipeline"][count_key] = ceiling
+    settings = RuntimeSettings.model_validate(raw)
+    pipeline = settings.generation_pipeline
+    assert pipeline is not None and pipeline.resolve_count() == 2
+    assert settings.named_generation_call_demand(max_candidates=True)[
+        "evaluation", "verification"
+    ] == pipeline.verification_candidates(ceiling)
+    assert pipeline.resolve_count(ceiling) == ceiling
+    with pytest.raises(GenerationError) as refused:
+        pipeline.resolve_count(ceiling + 1)
+    assert refused.value.code == "named_generation_n_limit"
+    assert (
+        refused.value.detail
+        == f"n: {ceiling + 1} requested, named Claude verification limit {ceiling}"
+    )
+
+
+def test_laptop_three_refuses_a_missing_count_ceiling() -> None:
+    raw = _laptop_three_document()
+    del raw["generation_pipeline"]["named_claude_verification_max_n"]
     with pytest.raises(ValidationError) as refused:
         RuntimeSettings.model_validate(raw)
     assert refused.value.errors()[0]["msg"] == (
         "Value error, generation_claude_verifier: verification ceiling cannot hold "
         "one legal generation job and its configured reseeds"
     )
+
+
+@pytest.mark.parametrize("ceiling", [0, 1, True, "2", MAX_CANDIDATES_PER_JOB + 1])
+def test_laptop_three_refuses_an_invalid_count_ceiling(ceiling: object) -> None:
+    raw = _laptop_three_document()
+    raw["generation_pipeline"]["named_claude_verification_max_n"] = ceiling
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_count_ceiling_requires_named_verification() -> None:
+    raw = _laptop_three_document()
+    del raw["generation_pipeline"]["named_claude_verification"]
+    with pytest.raises(ValidationError, match="requires named_claude_verification"):
+        RuntimeSettings.model_validate(raw)
 
 
 @given(st.lists(st.sampled_from(("hold", "release")), min_size=1, max_size=12))

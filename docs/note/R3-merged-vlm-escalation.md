@@ -31,6 +31,9 @@ CPU tests with labelled doubles only (`tests/unit/test_merged_vlm_escalation_*.p
 
 ## Known limits
 
+- Decision 823 uses a four-call job cap in the shared Claude merged fallback overlay for dev and Linux H200. The capacity check refuses the same composition at three calls.
+- The laptop-3 named Claude generation verifier uses `generation_pipeline.named_claude_verification_max_n`. The ceiling limits requested candidates at admission. Capacity still includes configured reseeds and attempt weights. Omitting the ceiling uses the largest backend-feasible request, so the laptop-3 window refuses that composition at load.
+
 - The independent enhancer and its configured check are separate from the merged author route.
 - A prompt rejected by later code checks is not a window failure in M4 (reason for M5).
 - A repair after an unreadable first reply has no verdict baseline: it is admitted only through the same parse, plan binding and survival checks as a first reply, never more, and the label records `repaired: true` with `repair_baseline: none`.
