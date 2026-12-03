@@ -25,7 +25,7 @@
 - [LMF completion settings](R3-lmf-completion-settings.md): profile migration, report criteria binding and structural claim inputs; use when updating profiles/evidence. Source and CPU verification status: G9c task evidence; live qualification not run.
 
 - [Agy profile shell-listing residual](R3-agy-profile-residual-732.md): decision 732 `runtime.profile_shell_residual`, closed to a `.gemini` name listing for a measured build; hard classes refused; probe cells and `agy-qualification/7` record it as `accepted_residual` (R-261). Usage: PM adds the entry with the measured SHA before probes. Unit-tested only; no live probe run.
-- [Agy full-worker candidate](R3-agy-parity.md#pm-qualification-and-adoption) covers PM qualification and migration, including heartbeat and stop evidence and the Codex hand-off (R-261, R-226). agy786 passed source review and CPU contracts with labelled doubles. Live C1 and the full 18-cell live set are `not_run` for the accepted revision.
+- [Agy full-worker candidate](R3-agy-parity.md#pm-qualification-and-adoption) covers PM qualification and migration, including heartbeat and stop evidence and the Codex hand-off (R-261, R-226). agy786 passed source review and CPU contracts with labelled doubles. Status 2026-12-03: live set on build `02707ffb` passed except A4/A5 (INCONCLUSIVE); the agysec C1 isolation driver needs a full live rerun.
 
 - [Codex host hook contract](R3-codex-hooks.md): pinned event/trust/tool/image/context contracts for workflow launch and admission (R-261). Raw-source research and CPU doubles; live Codex/DACL/Linux qualification remains PM-owned.
 

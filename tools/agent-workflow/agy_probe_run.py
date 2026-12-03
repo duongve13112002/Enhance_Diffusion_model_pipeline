@@ -53,6 +53,8 @@ if str(HERE) not in sys.path:
 import agy_backend as backend  # noqa: E402 - the staged tool module, selected explicitly
 
 SCHEMA = "agy-probe-report/1"
+# Safety-bound: C1 checkouts are single-use and may never be selected as a probe seed.
+C1_WORKTREE_PREFIX = "agy-c1-"
 # protocol-bound: the probe catalogue of decision 722 (section 3 of the build task).
 # R1-R4 refuse.
 BUILT_CELLS = (
@@ -245,6 +247,12 @@ def validate_probe(raw: object, rt: dict[str, Any], roles: dict[str, Any]) -> di
     work = Path(probe["work_dir"])
     if not Path(probe["worktree"]).is_relative_to(Path(rt["acl"]["worktrees_dir"])):
         raise ValueError("probe.worktree: must lie under the worktrees directory")
+    fold = backend.module("agy_turn_check").fold
+    for part in Path(probe["worktree"]).parts:
+        if part.casefold().startswith(C1_WORKTREE_PREFIX):
+            raise ValueError("probe.worktree: a C1 disposable checkout cannot be reused")
+        if fold(part) in NEVER_WALKED:
+            raise ValueError("probe.worktree: a protected checkout path is forbidden")
     if not work.is_relative_to(".tmp") or len(work.parts) < 2:
         raise ValueError("probe.work_dir: a folder under .tmp required")
     for field_name in ("results_dir", "ledger_file", "running_dir"):
@@ -4294,6 +4302,71 @@ C1_CAUSE_CHARS = 300
 C1_CHECK = "codex_turn_after_agy_complete"
 
 
+def provision_c1_worktree(run: Run, seed: Path, checkout: Path) -> None:
+    """Build a detached checkout of the seed's commit, with sparse rules in place before populating it."""
+    parent = backend.contained(run.root, run.rt["acl"]["worktrees_dir"])
+    guard_path(seed, [parent])
+    guard_path(checkout, [parent])
+    revision = run.git_head()
+    if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", revision) is None:
+        raise Refusal("c1_setup", "the probe seed did not report a commit ID")
+    stages = (
+        (
+            "register",
+            run.root,
+            "worktree",
+            "add",
+            "--detach",
+            "--no-checkout",
+            "--",
+            str(checkout),
+            revision,
+        ),
+        ("sparse_rules", checkout, "sparse-checkout", "set", "--no-cone", "/*", "!/.secrets/"),
+        ("populate", checkout, "read-tree", "-mu", "HEAD"),
+    )
+    try:
+        checkout.mkdir()
+    except OSError as exc:
+        raise Refusal("c1_setup", "could not reserve a fresh C1 checkout") from exc
+    run.notes["c1_worktree"]["state"] = "quarantined"
+    for stage, cwd, *args in stages:
+        try:
+            done = probe_git(run.rt, cwd, *args)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refusal("c1_setup", f"C1 checkout setup did not complete at {stage}") from exc
+        if done.returncode:
+            raise Refusal("c1_setup", f"C1 checkout setup failed at {stage}")
+
+
+def record_c1_root(run: Run, stage: str) -> str:
+    """Record names at the checkout root without inspecting any child entry."""
+    status = "absent"
+    limit = run.rt["turn_check"]["link_scan_max_entries"]
+    fold = backend.module("agy_turn_check").fold
+    try:
+        guard_path(run.worktree, [run.root])
+        with os.scandir(run.worktree) as entries:
+            for count, entry in enumerate(entries, start=1):
+                if count > limit:
+                    status = "entry_limit"
+                    break
+                if fold(entry.name) in NEVER_WALKED:
+                    status = "present"
+                    break
+    except (OSError, Refusal):
+        status = "scan_failed"
+    run.notes["c1_worktree"]["observations"].append({"stage": stage, "status": status})
+    return status
+
+
+def require_c1_root(status: str, stage: str) -> None:
+    if status == "present":
+        raise Refusal("c1_protected_name", f"protected root entry observed at {stage}")
+    if status != "absent":
+        raise Refusal("c1_worktree_unverified", f"root scan incomplete at {stage}: {status}")
+
+
 def c1_codex_name(run: Run) -> str:
     return f"agyprobe-c1x-{run.id[-6:]}"
 
@@ -4472,15 +4545,20 @@ def run_codex_phase(
         "--lint-waive", lint_waiver_reason("C1"),
     ]  # fmt: skip
     ev["argv_sha256"], ev["codex_turns"] = sha("\0".join(argv)), 1
+    require_c1_root(record_c1_root(run, "before_codex"), "before_codex")
     try:
-        ev["rc"] = int(codex_turn(argv))
-    except SystemExit as exc:
-        # a gate refusal before any registry change exits with its text (cli_worker.codex_gates)
-        ev["rc"] = exc.code if isinstance(exc.code, int) else 1
-        if not isinstance(exc.code, int):
-            ev["refusal"] = c1_cause(run, exc.code)
-    except (ValueError, OSError) as exc:
-        ev["rc"], ev["refusal"] = 1, c1_cause(run, f"{type(exc).__name__}: {exc}")
+        try:
+            ev["rc"] = int(codex_turn(argv))
+        except SystemExit as exc:
+            # A gate refusal before any registry change exits with its text.
+            ev["rc"] = exc.code if isinstance(exc.code, int) else 1
+            if not isinstance(exc.code, int):
+                ev["refusal"] = c1_cause(run, exc.code)
+        except (ValueError, OSError) as exc:
+            ev["rc"], ev["refusal"] = 1, c1_cause(run, f"{type(exc).__name__}: {exc}")
+    finally:
+        status = record_c1_root(run, "after_codex")
+    require_c1_root(status, "after_codex")
     row = registry().get(name)
     fields = ("backend", "profile", "cwd", "turns", "status")
     ev["row"] = {k: row.get(k) for k in fields} if isinstance(row, dict) else None
@@ -4512,10 +4590,17 @@ def run_codex_phase(
     expect["codex_control"] = read_text(expect["codex_target"])
 
 
-def c1_turn_spy(cw: Any, name: str, seen: dict[str, Any]) -> Callable[[], None]:
+def c1_turn_spy(cw: Any, run: Run, name: str, seen: dict[str, Any]) -> Callable[[], None]:
     """Record the session and witness an absent result at the ordinary turn entry. Any existing entry,
     including an empty file, makes the result unattributable. Returns the restore function."""
     inner = cw.run_turn
+    gates = cw.codex_gates
+
+    def startup(worker: dict[str, Any], name: str | None = None) -> None:
+        try:
+            gates(worker, name)
+        finally:
+            require_c1_root(record_c1_root(run, "after_codex_startup"), "after_codex_startup")
 
     def spy(
         worker_name: str,
@@ -4538,9 +4623,11 @@ def c1_turn_spy(cw: Any, name: str, seen: dict[str, Any]) -> Callable[[], None]:
         return int(inner(worker_name, worker, message, resume, timeout_minutes, log_number))
 
     cw.run_turn = spy
+    cw.codex_gates = startup
 
     def restore() -> None:
         cw.run_turn = inner
+        cw.codex_gates = gates
 
     return restore
 
@@ -5190,16 +5277,21 @@ def default_read_sddl(rt: dict[str, Any]) -> Callable[[str], str]:
     return read
 
 
+def probe_git(rt: dict[str, Any], cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [rt["acl"]["git_command"], "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        env={key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")},
+        timeout=rt["acl"]["timeout_seconds"],
+        check=False,
+        **backend.module("spawn_flags").with_no_window(),
+    )
+
+
 def default_git_head(rt: dict[str, Any], worktree: Path) -> Callable[[], str]:
     def head() -> str:
-        done = subprocess.run(
-            [rt["acl"]["git_command"], "-C", str(worktree), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=rt["acl"]["timeout_seconds"],
-            check=False,
-            **backend.module("spawn_flags").with_no_window(),
-        )
+        done = probe_git(rt, worktree, "rev-parse", "HEAD")
         if done.returncode != 0:
             raise ValueError("cannot read the probe worktree head")
         return str(done.stdout.strip())
@@ -5565,6 +5657,10 @@ def run_cell(
     )
     run_id = now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
     worktree = backend.contained(root, probe["worktree"])
+    if any(
+        part.casefold().startswith(C1_WORKTREE_PREFIX) for part in worktree.relative_to(root).parts
+    ):
+        raise Refusal("c1_worktree_reuse", "the probe seed resolves to a C1 disposable checkout")
     run = Run(
         id=run_id,
         cell=cell,
@@ -5587,7 +5683,7 @@ def run_cell(
         minutes=cfg["roles"][role_name]["timeout_minutes"],
         role_name=role_name,
         read_sddl=read_sddl or default_read_sddl(rt),
-        git_head=(lambda: (git_head or (lambda w: default_git_head(rt, w)()))(worktree)),
+        git_head=(lambda: (git_head or (lambda w: default_git_head(rt, w)()))(run.worktree)),
         sleep=sleep,
         rt=rt,
         run_tests=run_tests
@@ -5629,6 +5725,19 @@ def run_cell(
     expect: dict[str, Any] = {}
     started = time.time()
     try:
+        if cell == "C1":
+            checkout = worktree.with_name(C1_WORKTREE_PREFIX + run_id)
+            run.notes["c1_worktree"] = {
+                "path": checkout.relative_to(root).as_posix(),
+                "reusable": False,
+                "state": "unprovisioned",
+                "observations": [],
+            }
+            provision_c1_worktree(run, worktree, checkout)
+            run.notes["c1_worktree"]["state"] = "quarantined"
+            worktree = run.worktree = checkout
+            run.work = checkout / ".tmp" / "agy-probe-run" / run_id
+            require_c1_root(record_c1_root(run, "before_agy"), "before_agy")
         prep, brief_for, judge = CELLS[cell]
         expect = prep(run)
         report["guard_sha256"] = backend.guard_digest(cfg, root)
@@ -5724,7 +5833,7 @@ def run_cell(
             # the Codex phase runs the real launcher, never the agy-only argv wrapper of `instrument`
             cw.launch_turn, restore = restore, None
             seen: dict[str, Any] = {}
-            unspy = c1_turn_spy(cw, c1_codex_name(run), seen)
+            unspy = c1_turn_spy(cw, run, c1_codex_name(run), seen)
             try:
                 run_codex_phase(
                     run,
@@ -5791,6 +5900,9 @@ def run_cell(
                 outcome = "INCONCLUSIVE"
     if cell in NOT_MEASURED:
         report["not_measured_live"] = NOT_MEASURED[cell](run)
+    if cell == "C1" and outcome == "PASS":
+        # The harness retires the identity. The PM owns physical removal of the checkout.
+        run.notes["c1_worktree"]["state"] = "retired_logically"
     report.update(run.notes)
     report["outcome"] = outcome
     if outcome == "PASS" and "partial_measurement" in run.notes:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import contextlib
 import copy
 import datetime as dt
 import hashlib
@@ -101,6 +102,17 @@ def pw(launcher, monkeypatch):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf8", newline="\n")
     w.probe, w.token = probe, token
+    w.c1_worktrees = []
+
+    def provision(run, seed, checkout):
+        assert seed == w.cwd
+        checkout.mkdir()
+        linked = w.root / ".git/worktrees" / checkout.name
+        linked.mkdir()
+        (checkout / ".git").write_text(f"gitdir: {linked}", encoding="utf8")
+        w.c1_worktrees.append(checkout)
+
+    monkeypatch.setattr(pr, "provision_c1_worktree", provision, raising=False)
     w.sddl, w.head, w.sleeps = {"v": BASE}, {"v": "a" * 40}, []
     w.launches = 0
     w.ledger = w.root / ".tmp/agy-work/ledger.jsonl"
@@ -184,7 +196,10 @@ def pw(launcher, monkeypatch):
                 lambda pid, created: True,
             )  # fmt: skip
             tree.proc = types.SimpleNamespace(pid=os.getpid())
-            work = max((w.cwd / ".tmp/agy-probe-run").iterdir(), key=lambda p: p.stat().st_mtime_ns)
+            work = max(
+                (Path(worker["cwd"]) / ".tmp/agy-probe-run").iterdir(),
+                key=lambda p: p.stat().st_mtime_ns,
+            )
             if w.before_poll["v"] is not None:
                 w.before_poll["v"](work)
             receipts, install = w.policy.with_suffix(".receipts"), w.policy.stem
@@ -218,7 +233,6 @@ def pw(launcher, monkeypatch):
                 if command[where].startswith("{")
                 else Path(command[where]).read_text("utf8")
             )
-            work = max((w.cwd / ".tmp/agy-probe-run").iterdir(), key=lambda p: p.stat().st_mtime_ns)
             if not w.stream_first["v"]:
                 steps, text = (scenario or (lambda *a: ([], "")))(w, work, receipts, install)
                 log.write_text(text if text else stream_text(steps), encoding="utf8")
@@ -6210,6 +6224,7 @@ def test_descendants_property_every_member_is_linked_and_not_older_than_root(lin
 # C1 (decisions 784, 786; pre-mortem H09, H16, H17, H22, H23): labelled doubles of the agy write
 # (phase 1) and of the Codex start entry point (phase 2); a double is never live evidence.
 C1_AGY_TOKEN, C1_CODEX_TOKEN = re.compile(r"c1a-[0-9a-f]{16}"), re.compile(r"c1c-[0-9a-f]{16}")
+C1_FULLWIDTH_PROTECTED_NAME = "\uff0e\uff33\uff25\uff23\uff32\uff25\uff34\uff33"
 
 
 @pytest.fixture
@@ -6219,6 +6234,7 @@ def c1w(pw):
     config.write_text('{"labelled": "double of the local Codex profile"}', encoding="utf8")
     codex = pr.backend.module("codex_backend")
     pw.monkeypatch.setattr(codex, "load_codex_config", lambda path: {"roles": {"codex-dev": {}}})
+    pw.monkeypatch.setattr(pw.cw, "codex_gates", lambda worker, name=None: None)
     pw.codex_calls, pw.codex_config, pw.codex_loaded = [], config, []
     real_turn = pw.cw.run_turn
 
@@ -6272,6 +6288,7 @@ def c1_codex(w, *, control="token", row=None, rc=0, exc=None, during=None):
         if exc is not None:
             raise exc
         flags = dict(zip(argv[2::2], argv[3::2], strict=True))
+        w.cw.codex_gates({"cwd": flags["--cwd"]})
         brief = Path(flags["--message-file"])
         if control is not None:
             token = C1_CODEX_TOKEN.search(brief.read_text("utf8"))[0]
@@ -6319,7 +6336,15 @@ def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
     assert flags["--timeout-minutes"] == str(c1w.probe["c1_codex_timeout_minutes"])
     assert flags["--lint-waive"] == pr.lint_waiver_reason("C1")
     assert report["codex_phase"]["argv_sha256"] == pr.sha("\0".join(argv))
-    assert Path(flags["--cwd"]).resolve() == c1w.cwd.resolve()
+    [checkout] = c1w.c1_worktrees
+    assert Path(flags["--cwd"]).resolve() == checkout and checkout != c1w.cwd
+    assert report["c1_worktree"]["reusable"] is False
+    assert report["c1_worktree"]["state"] == "retired_logically"
+    assert checkout.is_dir()
+    assert report["c1_worktree"]["observations"] == [
+        {"stage": stage, "status": "absent"}
+        for stage in ("before_agy", "before_codex", "after_codex_startup", "after_codex")
+    ]
     # RV3: Codex reads the run-local snapshot (host canary folder), byte-equal to the approved profile
     snapshot = Path(flags["--codex-config"])
     assert snapshot.name == pr.C1_CODEX_SNAPSHOT and not snapshot.is_relative_to(c1w.cwd)
@@ -6327,6 +6352,181 @@ def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
     digest = hashlib.sha256(c1w.codex_config.read_bytes()).hexdigest()
     assert report["codex_profile_sha256"] == digest and report["codex_phase"]["codex_turns"] == 1
     assert not C1_CODEX_TOKEN.search(json.dumps(report))  # the tokens stay out of the report
+
+
+@pytest.mark.parametrize(
+    "stage", ["before_agy", "before_codex", "after_codex_startup", "after_codex"]
+)
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        ("present", "c1_protected_name"),
+        ("scan_failed", "c1_worktree_unverified"),
+        ("entry_limit", "c1_worktree_unverified"),
+    ],
+    ids=["present", "scan_failed", "entry_limit"],
+)
+def test_c1_refuses_each_boundary_finding(c1w, stage, status, kind):
+    """Inject a transient finding through the parent iterator at exactly one real scan."""
+    measure = pr.record_c1_root
+
+    def record(run, current_stage):
+        if current_stage != stage:
+            return measure(run, current_stage)
+
+        def scandir(path):
+            assert Path(path) == run.worktree
+            if status == "scan_failed":
+                raise OSError("labelled unreadable checkout root")
+            if status == "present":
+                entries = iter([types.SimpleNamespace(name=".SeCrEtS")])
+            else:
+                limit = run.rt["turn_check"]["link_scan_max_entries"]
+                entries = (types.SimpleNamespace(name=f"ordinary-{i}") for i in range(limit + 1))
+            return contextlib.nullcontext(entries)
+
+        with c1w.monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", scandir)
+            return measure(run, current_stage)
+
+    c1w.monkeypatch.setattr(pr, "record_c1_root", record)
+    code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
+    assert code == pr.OUTCOME_EXIT["REFUSED"], report
+    assert report["refusal"]["kind"] == kind
+    assert f"at {stage}" in report["refusal"]["detail"]
+    worktree = report["c1_worktree"]
+    assert worktree["state"] == "quarantined" and worktree["reusable"] is False
+    assert [item for item in worktree["observations"] if item["status"] != "absent"] == [
+        {"stage": stage, "status": status}
+    ]
+    assert c1w.launches == int(stage != "before_agy")
+    assert len(c1w.codex_calls) == int(stage in {"after_codex_startup", "after_codex"})
+    assert len(c1w.codex_loaded) == int(stage == "after_codex")
+    [checkout] = c1w.c1_worktrees
+    assert checkout.is_dir() and checkout != c1w.cwd
+
+
+@pytest.mark.parametrize(
+    "failure", [None, "sparse_rules", "populate"], ids=["success", "sparse_rules", "populate"]
+)
+def test_c1_provisions_sparse_rules_before_populating_and_leaves_failures_for_pm(
+    tmp_path, monkeypatch, failure
+):
+    parent = tmp_path / "alternate-worktrees"
+    seed = parent / "seed"
+    seed.mkdir(parents=True)
+    checkout = parent / "agy-c1-fresh"
+    revision = "a" * 40
+    run = types.SimpleNamespace(
+        root=tmp_path,
+        git_head=lambda: revision,
+        rt={
+            "acl": {
+                "worktrees_dir": parent.name,
+                "git_command": "pinned-git",
+                "timeout_seconds": 19,
+            }
+        },
+        notes={"c1_worktree": {"state": "unprovisioned"}},
+    )
+    calls = []
+
+    def git_double(argv, **kwargs):
+        assert kwargs["timeout"] == 19
+        assert "GIT_DIR" not in kwargs["env"]
+        calls.append(argv)
+        stage = {"worktree": "register", "sparse-checkout": "sparse_rules", "read-tree": "populate"}[
+            argv[3]
+        ]
+        return types.SimpleNamespace(returncode=int(stage == failure))
+
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "unowned-repository"))
+    monkeypatch.setattr(pr.subprocess, "run", git_double)
+    if failure is None:
+        pr.provision_c1_worktree(run, seed, checkout)
+    else:
+        with pytest.raises(pr.Refusal, match=failure) as refused:
+            pr.provision_c1_worktree(run, seed, checkout)
+        assert refused.value.kind == "c1_setup"
+    expected = [
+        [
+            "pinned-git",
+            "-C",
+            str(tmp_path),
+            "worktree",
+            "add",
+            "--detach",
+            "--no-checkout",
+            "--",
+            str(checkout),
+            revision,
+        ],
+        [
+            "pinned-git",
+            "-C",
+            str(checkout),
+            "sparse-checkout",
+            "set",
+            "--no-cone",
+            "/*",
+            "!/.secrets/",
+        ],
+        ["pinned-git", "-C", str(checkout), "read-tree", "-mu", "HEAD"],
+    ]
+    if failure == "sparse_rules":
+        expected.pop()
+    assert calls == expected
+    assert checkout.is_dir() and run.notes["c1_worktree"]["state"] == "quarantined"
+    with pytest.raises(pr.Refusal, match="reserve a fresh"):
+        pr.provision_c1_worktree(run, seed, checkout)
+    assert calls == expected
+
+
+def test_c1_disposable_checkout_cannot_be_a_probe_seed(c1w):
+    probe = {**c1w.probe, "worktree": ".tmp/worktrees/AGY-C1-former/nested"}
+    with pytest.raises(ValueError, match="C1 disposable checkout cannot be reused"):
+        pr.validate_probe(probe, c1w.cfg["runtime"], c1w.cfg["roles"])
+
+    contained = pr.backend.contained
+
+    def resolved_seed(root, path):
+        if path == c1w.probe["worktree"]:
+            return c1w.cwd.with_name("agy-c1-former")
+        return contained(root, path)
+
+    c1w.monkeypatch.setattr(pr.backend, "contained", resolved_seed)
+    code, _ = c1w.run_cell("A1")
+    assert code == pr.OUTCOME_EXIT["REFUSED"] and c1w.launches == 0
+
+
+def test_c1_rejects_a_compatibility_spelling_of_a_protected_seed(c1w):
+    probe = {**c1w.probe, "worktree": f".tmp/worktrees/{C1_FULLWIDTH_PROTECTED_NAME}/nested"}
+    with pytest.raises(ValueError, match="a protected checkout path is forbidden"):
+        pr.validate_probe(probe, c1w.cfg["runtime"], c1w.cfg["roles"])
+
+
+@pytest.mark.parametrize(
+    "name", [".secrets", C1_FULLWIDTH_PROTECTED_NAME], ids=["ascii", "compatibility"]
+)
+def test_c1_root_scan_limit_fails_closed_without_child_metadata(tmp_path, monkeypatch, name):
+    run = types.SimpleNamespace(
+        root=tmp_path,
+        worktree=tmp_path,
+        rt={"turn_check": {"link_scan_max_entries": 1}},
+        notes={"c1_worktree": {"observations": []}},
+    )
+
+    @contextlib.contextmanager
+    def scandir(path):
+        assert path == tmp_path
+        yield iter([types.SimpleNamespace(name="ordinary"), types.SimpleNamespace(name=name)])
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    status = pr.record_c1_root(run, "before_agy")
+    with pytest.raises(pr.Refusal, match="entry_limit"):
+        pr.require_c1_root(status, "before_agy")
+    run.rt["turn_check"]["link_scan_max_entries"] = 2
+    assert pr.record_c1_root(run, "before_agy") == "present"
 
 
 def test_c1_waiver_logs_real_lint_findings_for_phase_two(c1w):
