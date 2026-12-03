@@ -1411,6 +1411,29 @@ async def test_generator_retry_skips_wait_at_paid_cap(
     assert waits == []
 
 
+async def test_cancellation_during_retry_wait_prevents_the_next_claim(
+    ledger_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = FakeInteractions(script=[rate_limit(), interaction()])
+    generator, _, _, ledger = build(transport, ledger_path=ledger_path, max_transport_attempts=2)
+    cancelled = False
+
+    async def wait(_retry_at: float | None, _deadline: float, **_kwargs: Any) -> bool:
+        nonlocal cancelled
+        cancelled = True
+        return True
+
+    monkeypatch.setattr("image_correction.gemini_generator.wait_for_gemini_retry", wait)
+    with pytest.raises(asyncio.CancelledError):
+        await generator.generate("a cat", job_id="cancel-retry", cancelled=lambda: cancelled)
+    assert cancelled and len(transport.calls) == 1
+    reservation = await ledger.reserve(
+        GeminiCallRole.GENERATION, "gemini-generation:cancel-retry:0"
+    )
+    assert reservation.state == "cancelled"
+    assert await ledger.attempts_used(reservation) == 1, "cancellation charged a second attempt"
+
+
 @pytest.mark.parametrize(
     ("status", "attempts", "reason", "calls"),
     [

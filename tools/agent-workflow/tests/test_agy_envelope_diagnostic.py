@@ -75,6 +75,19 @@ def test_root_conversation_id(event):
         assert guard.envelope_problem(payload, event, POLICY) == "unexpected_keys"
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["RootConversationId", "rootConversationID", "root_conversation_id", "rootConversationId "],
+)
+def test_strict_envelope_refuses_near_miss_root_keys(key):
+    payload = envelope(rootConversationId="root", **{key: "near-miss"})
+    assert guard.envelope_problem(payload, guard.PRE, POLICY) == "unexpected_keys", (
+        "strict envelope admitted a near-miss root key"
+    )
+    payload["toolCall"][key] = payload.pop(key)
+    assert guard.envelope_problem(payload, guard.PRE, POLICY) == "tool_call_keys"
+
+
 def previous_envelope_allows(payload, event, strict_keys):
     """Decision surface of the previous hook, including its PostToolUse outer-key exception."""
     if not isinstance(payload, dict):

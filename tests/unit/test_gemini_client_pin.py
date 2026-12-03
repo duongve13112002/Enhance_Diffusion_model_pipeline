@@ -93,6 +93,32 @@ async def test_retry_after_two_digit_year_window(
     assert retry_at is not None and before + delay <= retry_at <= loop.time() + delay
 
 
+@pytest.mark.parametrize(
+    ("http_date", "expected"),
+    [
+        ("Thursday, 03-Dec-76 00:00:00 GMT", datetime(2076, 12, 3, tzinfo=UTC)),
+        ("Thursday, 03-Dec-76 00:00:01 GMT", datetime(1976, 12, 3, 0, 0, 1, tzinfo=UTC)),
+        ("Friday, 31-Dec-76 00:00:00 GMT", datetime(1976, 12, 31, tzinfo=UTC)),
+    ],
+)
+def test_retry_after_rfc850_compares_the_full_anniversary(
+    monkeypatch: pytest.MonkeyPatch, http_date: str, expected: datetime
+) -> None:
+    received = datetime(2026, 12, 3, tzinfo=UTC)
+    monkeypatch.setattr(gemini_client_pin, "datetime", SimpleNamespace(now=lambda _tz: received))
+    monotonic = 100.0
+    loop = SimpleNamespace(time=lambda: monotonic)
+    monkeypatch.setattr(
+        gemini_client_pin, "asyncio", SimpleNamespace(get_running_loop=lambda: loop)
+    )
+    response = httpx.Response(429, headers={"Retry-After": http_date})
+    error = genai_errors.APIError(429, {}, response)
+    delay = max(0.0, (expected - received).total_seconds())
+    assert gemini_retry_at(error) == monotonic + delay, (
+        "RFC 850 date crossed the exact 50-year horizon"
+    )
+
+
 async def test_sibling_stop_interrupts_retry_wait() -> None:
     stop = asyncio.Event()
     retry_at = asyncio.get_running_loop().time() + 90.0

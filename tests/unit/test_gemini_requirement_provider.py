@@ -269,6 +269,56 @@ async def test_planner_retry_skips_wait_at_paid_cap(
 
 
 @pytest.mark.asyncio
+async def test_planner_does_not_enter_provider_when_claim_exhausts_deadline(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = GeminiCallLedger(
+        project_tmp,
+        ".tmp/gemini-claim-deadline.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=1,
+        planner_limit=1,
+        busy_timeout_ms=5_000,
+    )
+    deadline_error = PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+    delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [deadline_error])
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate, call_ledger=ledger, position="fallback"
+    )
+    work = invocation("post-claim-deadline")
+    prompt = render_requirement_planner_prompt(
+        work,
+        attempt=PlannerAttemptKind.FALLBACK,
+        previous_content=None,
+        include_source_image=True,
+    )
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    offset = 0.0
+    monkeypatch.setattr(loop, "time", lambda: now() + offset)
+    original_claim = ledger.claim_transport_attempt
+
+    async def claim(reservation: GeminiCallReservation) -> bool:
+        nonlocal offset
+        claimed = await original_claim(reservation)
+        offset = 120.0
+        return claimed
+
+    monkeypatch.setattr(ledger, "claim_transport_attempt", claim)
+    with pytest.raises(PlannerProviderError) as error:
+        await provider.complete(
+            invocation=work,
+            prompt=prompt,
+            attempt=PlannerAttemptKind.FALLBACK,
+            work_deadline=loop.time() + 60.0,
+        )
+    assert delegate.calls == [], "provider entered after the claim deadline"
+    assert error.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
+    assert error.value.request_sent is False
+    assert await ledger.used(GeminiCallRole.PLANNER) == 1
+
+
+@pytest.mark.asyncio
 async def test_gemini_planner_does_not_retry_ambiguous_deadline(
     project_tmp: Path,
 ) -> None:

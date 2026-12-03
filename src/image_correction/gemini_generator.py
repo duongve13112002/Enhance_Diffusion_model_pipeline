@@ -507,9 +507,9 @@ class GeminiGenerator:
                 ),
                 return_exceptions=True,
             )
-        except asyncio.CancelledError as cancelled:
+        except asyncio.CancelledError as cancellation:
             # A cancellation cannot carry a payload; the note keeps the egress record.
-            cancelled.add_note(
+            cancellation.add_note(
                 "gemini_generation_record "
                 + json.dumps(_record(lineage, len(reservations), dispatch), sort_keys=True)
             )
@@ -606,6 +606,8 @@ class GeminiGenerator:
                 for attempt_index in range(settings.max_transport_attempts):
                     if dispatch.stop.is_set():
                         return None
+                    if cancelled is not None and cancelled():
+                        raise asyncio.CancelledError
                     if sent and not self._rights_live(sent):
                         raise GeminiGeneratorError("gemini_reference_rights_expired")
                     expiry_reason = "gemini_rate_limited" if attempt_index else "generation_timeout"

@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import re
 import ssl
+from calendar import monthrange
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Final
@@ -50,6 +51,7 @@ _ROUTE_KEYS: Final = frozenset({"transport", "mounts", "proxy", "proxies", "base
 
 # Protocol-bound: allow one bounded HTTP field and the RFC 9110 HTTP-date forms.
 _RETRY_AFTER_MAX_CHARS = 128
+_RFC850_FUTURE_YEARS = 50
 _HTTP_DAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
 _HTTP_LONG_DAY = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
 _HTTP_TIME = r"[0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -79,8 +81,17 @@ def gemini_retry_at(error: object) -> float | None:
     try:
         date = parsedate_to_datetime(value)
         if "-" in value:
-            # RFC 9110 interprets a two-digit year within 50 years of receipt.
-            year = wall.year + (date.year - wall.year + 49) % 100 - 49
+            # RFC 9110 rolls dates more than 50 years ahead back by a century.
+            year = wall.year + (date.year - wall.year) % 100
+            horizon_year = wall.year + _RFC850_FUTURE_YEARS
+            horizon_day = min(wall.day, monthrange(horizon_year, wall.month)[1])
+            if (year, date.month, date.day, date.time()) > (
+                horizon_year,
+                wall.month,
+                horizon_day,
+                wall.time(),
+            ):
+                year -= 100
             date = date.replace(year=year)
         return now + max(0.0, (date.replace(tzinfo=UTC) - wall).total_seconds())
     except (TypeError, ValueError, OverflowError):
