@@ -18,7 +18,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Self
 
 import PIL
 from PIL import Image, ImageChops, ImageFilter, PngImagePlugin
@@ -31,6 +31,10 @@ from image_correction.image_headers import (
     read_image_orientation,
     read_png_structure,
 )
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
 
 COMPOSITE_PROVENANCE_SCHEMA: Literal["deterministic_composite_v1"] = "deterministic_composite_v1"
 # Protocol identity emitted only after decoded-pixel verification, never by a default.
@@ -55,9 +59,8 @@ RESTORE_RESAMPLE_FILTERS: dict[str, Image.Resampling] = {
 _CANONICAL_MODES = frozenset({"RGB", "RGBA"})
 _DECODABLE_FORMATS = frozenset({"PNG", "JPEG", "WEBP"})
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-# Pillow ``point`` lookup tables: any nonzero value becomes 255 or 1.
+# Pillow ``point`` lookup table: any nonzero value becomes 255.
 _BINARY_TABLE = [0] + [255] * 255
-_ONE_TABLE = [0] + [1] * 255
 # PNG wire facts (protocol-bound, PNG 3rd edition): signature, IHDR bit-depth offset and
 # the colour-interpretation chunks. Canonical RGBA8 needs 8-bit samples; Pillow would
 # otherwise silently keep only the high byte of a 16-bit sample.
@@ -631,12 +634,8 @@ def band_weights(
 
     A mask pixel whose 8-connected (chessboard) distance to the nearest outside pixel
     is ``d`` receives ``round(255 * min(d, f + 1) / (f + 1))`` for ``f`` band pixels.
-    The image border is not a seam: the erosion replicates edge pixels. Integer lookup
-    tables keep the result identical on every platform with the same Pillow build.
-
-    Cost: one 3x3 erosion pass per band pixel, measured at about 17 ns per image pixel
-    per pass on the development host (R2 WP11, N035). ``should_stop`` is checked
-    before every pass so cancellation and the candidate deadline bound the loop.
+    Only in-frame outside pixels contribute to the distance. Integer half-up rounding
+    preserves the original ramp. Both distance scans check ``should_stop`` on each row.
     """
 
     if type(inner_feather_px) is not int or inner_feather_px < 0:
@@ -644,19 +643,76 @@ def band_weights(
     binary = mask.point(_BINARY_TABLE)
     if inner_feather_px == 0:
         return binary
-    # ``depth`` counts the erosions a pixel survives: 0 next to the outside, f in the core.
-    depth = Image.new("L", binary.size, 0)
-    current = binary
-    for _ in range(inner_feather_px):
+    return _chessboard_band(binary, inner_feather_px + 1, should_stop)
+
+
+def _chessboard_band(
+    binary: Image.Image, denominator: int, should_stop: StopPredicate | None
+) -> Image.Image:
+    """Apply the exact integer ramp after two in-frame chessboard scans."""
+
+    _check_stop(should_stop)
+    width, height = binary.size
+    if not width or not height:
+        return binary
+    low, high = binary.getextrema()
+    if low == high:
+        return binary
+
+    import numpy as np
+
+    # Finite distances are smaller than this geometric sentinel. If even the
+    # largest distance rounds to zero, there is no candidate contribution.
+    extent = max(width, height)
+    if denominator > 510 * (extent - 1):
+        return Image.new("L", binary.size)
+
+    pixels = np.asarray(binary)
+    columns = np.arange(width, dtype=np.int64)
+    distance_dtype = np.int32 if extent <= np.iinfo(np.int32).max else np.int64
+    distances = np.empty((height, width), dtype=distance_dtype)
+    weights = np.empty((height, width), dtype=np.uint8)
+
+    def extend(
+        row: NDArray[np.signedinteger[Any]], neighbor: NDArray[np.signedinteger[Any]]
+    ) -> None:
+        # One vertical or diagonal step from the adjacent row.
+        steps = neighbor.astype(np.int64) + 1
+        np.minimum(row, steps, out=row)
+        np.minimum(row[1:], steps[:-1], out=row[1:])
+        np.minimum(row[:-1], steps[1:], out=row[:-1])
+
+    # A shortest route to an outside pixel can move monotonically between rows,
+    # then finish horizontally on that pixel's row. Seed each row's horizontal
+    # distances and propagate the three adjacent positions in each direction.
+    for y in range(height):
         _check_stop(should_stop)
-        current = current.filter(ImageFilter.MinFilter(3))
-        depth = ImageChops.add(depth, current.point(_ONE_TABLE))
-    denominator = inner_feather_px + 1
-    table = [
-        min(255, ((value + 1) * 510 + denominator) // (2 * denominator)) for value in range(256)
-    ]
-    # ``multiply`` with a 0/255 mask is exact: 255 keeps the weight and 0 clears it.
-    return ImageChops.multiply(depth.point(table), binary)
+        outside = pixels[y] == 0
+        left = columns - np.maximum.accumulate(np.where(outside, columns, -extent))
+        right = np.minimum.accumulate(np.where(outside, columns, extent + width)[::-1])[::-1]
+        row = distances[y]
+        row[:] = np.minimum(np.minimum(left, right - columns), extent)
+        if y:
+            extend(row, distances[y - 1])
+
+    # The array path uses widened integers. Python integers preserve the
+    # quantizer if a raster's numeric range exceeds the array arithmetic.
+    fits_int64 = 510 * (extent - 1) + 2 * denominator <= np.iinfo(np.int64).max
+    for y in range(height - 1, -1, -1):
+        _check_stop(should_stop)
+        row = distances[y]
+        if y + 1 < height:
+            extend(row, distances[y + 1])
+        if fits_int64:
+            numerator = 510 * np.minimum(row, denominator, dtype=np.int64)
+            weights[y] = (numerator + denominator) // (2 * denominator)
+        else:
+            weights[y] = [
+                (510 * min(int(distance), denominator) + denominator) // (2 * denominator)
+                for distance in row
+            ]
+    _check_stop(should_stop)
+    return Image.fromarray(weights)
 
 
 def dilate_mask(

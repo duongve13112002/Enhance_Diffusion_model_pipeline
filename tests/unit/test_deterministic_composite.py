@@ -14,7 +14,9 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
-from PIL import Image
+from hypothesis import given
+from hypothesis import strategies as st
+from PIL import Image, ImageChops
 
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
@@ -194,6 +196,76 @@ def test_band_weights_ramp_and_do_not_treat_the_canvas_border_as_a_seam() -> Non
         band_weights(image, -1)
     # No source ceiling: a width past the former 64-pixel limit is a valid band (all-opaque here).
     assert band_weights(image, 65).getpixel((7, 3)) in range(256)
+
+
+def _weight_at_distance(distance: int, feather: int) -> int:
+    divisor = feather + 1
+    whole, remainder = divmod(255 * min(distance, divisor), divisor)
+    return whole + int(2 * remainder >= divisor)
+
+
+@pytest.mark.parametrize("feather", [255, 256, 300])
+def test_wide_feather_core_and_outside_exact_pinned_raster(feather: int) -> None:
+    size = (607, 607)
+    mask = Image.new("L", size)
+    mask.paste(255, (1, 1, 606, 606))
+    source = Image.new("RGB", size, (0, 255, 0))
+    candidate = Image.new("RGB", size, (255, 0, 255))
+    images = _inputs(_encode(source), _encode(candidate), _encode(mask))
+    strategy = replace(_strategy(feather), max_image_pixels=size[0] * size[1])
+    outcome = deterministic_composite(images, strategy)
+    final = _rgba(outcome.final_png)
+    center = (303, 303)
+    assert final.getpixel(center) == (255, 0, 255, 255), "The geometric core is all candidate"
+    outside = ImageChops.invert(mask)
+    assert Image.composite(final, source.convert("RGBA"), outside).tobytes() == (
+        source.convert("RGBA").tobytes()
+    ), "Every outside pixel is the source"
+    measured = verify_composite_outcome(images, outcome, max_image_pixels=size[0] * size[1])
+    assert measured.core_mismatch_pixels == measured.outside_mismatch_pixels == 0
+
+
+def test_wide_feather_full_mask_has_no_outer_frame() -> None:
+    assert band_weights(Image.new("L", (5, 3), 255), 300).tobytes() == bytes([255] * 15)
+
+
+def test_feather_width_larger_than_array_integers_uses_the_requested_ramp() -> None:
+    mask = Image.new("L", (5, 3), 255)
+    mask.putpixel((0, 0), 0)
+    assert band_weights(mask, 1 << 80).tobytes() == bytes(15)
+
+
+def test_narrow_feather_quantizer_domain_is_exact() -> None:
+    # With the only zero at x=0, x is the exact in-frame chessboard distance.
+    mask = Image.new("L", (257, 1), 255)
+    mask.putpixel((0, 0), 0)
+    for feather in range(256):
+        assert band_weights(mask, feather).tobytes() == bytes(
+            _weight_at_distance(x, feather) for x in range(257)
+        ), feather
+
+
+@given(
+    size=st.tuples(st.integers(1, 7), st.integers(1, 7)),
+    feather=st.integers(0, 320),
+    data=st.data(),
+)
+def test_feather_matches_brute_force_chebyshev(
+    size: tuple[int, int], feather: int, data: st.DataObject
+) -> None:
+    width, height = size
+    samples = data.draw(st.lists(st.booleans(), min_size=width * height, max_size=width * height))
+    mask = Image.frombytes("L", size, bytes(255 * flag for flag in samples))
+    outside = [(i % width, i // width) for i, inside in enumerate(samples) if not inside]
+    expected = bytes(
+        _weight_at_distance(
+            min((max(abs(x - u), abs(y - v)) for u, v in outside), default=feather + 1),
+            feather,
+        )
+        for y in range(height)
+        for x in range(width)
+    )
+    assert band_weights(mask, feather).tobytes() == expected
 
 
 def test_jpeg_source_and_rgba_source_are_compared_on_canonical_rgba8() -> None:
