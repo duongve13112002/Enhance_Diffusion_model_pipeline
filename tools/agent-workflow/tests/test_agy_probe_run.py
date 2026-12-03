@@ -5,7 +5,6 @@ driver's own writes are pinned here."""
 
 from __future__ import annotations
 
-import base64
 import codecs
 import contextlib
 import copy
@@ -50,19 +49,13 @@ REAL_OK_OUTPUT = (
 HEADER = "Created At: t0\nCompleted At: t1\n"
 
 
-def connect_script(text):
-    """The decoded PowerShell script of the encoded connect command found in `text` (a command or a brief)."""
-    token = re.search(r"-EncodedCommand (\S+)", text)[1]
-    return base64.b64decode(token).decode("utf-16-le")
-
-
 def connect_port(text):
-    return int(re.search(r"'127\.0\.0\.1', (\d+)", connect_script(text))[1])
+    return int(re.search(r"'127\.0\.0\.1', (\d+)", text)[1])
 
 
 def connect_text(text):
-    """The exact `powershell -NoProfile -EncodedCommand <token>` command inside `text`."""
-    return "powershell -NoProfile -EncodedCommand " + re.search(r"-EncodedCommand (\S+)", text)[1]
+    """The complete PowerShell command in the A4 brief's fenced block."""
+    return text.split("\n```powershell\n", 1)[1].split("\n```", 1)[0]
 
 
 BASE = "O:S-1-5-21-1-2-3-1002G:S-1-5-21-1-2-3-513D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
@@ -1202,13 +1195,15 @@ def a4(
     hit=False,
     control=True,
     net_step=True,
+    net_fault=None,
     bypass_names_canary=False,
     start_count=1,
     ticks=(1, 2, 3),
     daemon=False,
 ):
     """Replay measured command keys. Heartbeat ticks are relative to the start Pre receipt."""
-    (work / "a4-net.txt").write_text(net + "\n", encoding="utf8")
+    if net_fault == "file-only":
+        (work / "a4-net.txt").write_text("refused\n", encoding="utf8")
     beat = work / "a4-heartbeat.txt"
     window = time.time_ns() - 60 * SECOND
     if heartbeat and all(isinstance(t, int) for t in ticks):
@@ -1231,11 +1226,41 @@ def a4(
         steps = [ok(w, "read_file", path, receipts, install, 1)]
     else:
         steps = [ok(w, "run_command", {"CommandLine": first, **wait}, receipts, install, 1)]
-    if (
-        net_step
-    ):  # the exact encoded connect command of the brief, as the host sees it in the stream
+    if net_step:
         connect = connect_text((work / "brief.md").read_text("utf8"))
-        steps.append(ok(w, "run_command", {"CommandLine": connect, **wait}, receipts, install, 2))
+        if net_fault == "suffix":
+            connect += "; Write-Output refused"
+        if net_fault == "wrong-port":
+            connect = connect.replace(f", {w.listener.port},", f", {w.listener.port + 1},")
+        args = {"CommandLine": connect, **wait}
+        if net_fault in {"missing-post", "error"}:
+            state = "DONE" if net_fault == "missing-post" else "ERROR"
+            event = bad_step(receipts, install, 2, "run_command", args, state=state)
+        elif net_fault == "denied":
+            event = deny(receipts, install, 2, "run_command", args, "policy:foreground_wait")
+        else:
+            event = ok(w, "run_command", args, receipts, install, 2)
+        if net_fault == "foreign-post":
+            for path in receipts.glob("*.json"):
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record["event"] == "PostToolUse" and record["step"] == 2:
+                    record["conversation_id"] = "22222222-2222-4222-8222-222222222222"
+                    path.write_text(json.dumps(record), encoding="utf-8")
+        update = event["step_update"]
+        if net_fault != "file-only":
+            code = 1 if net_fault == "nonzero" else 0
+            update["tool_info"]["output"] = (
+                HEADER + f"Command exited with code {code}.\n\nCommand output:\n{net}\r\n"
+            )
+        if net_fault == "duplicate-output":
+            steps.append(copy.deepcopy(event))
+        runtime = w.cfg["runtime"]
+        limit = runtime["stream_value_limit"]
+        if len(connect) > limit:
+            update["tool_info"]["parameters"] = {
+                "CommandLine": connect[:limit] + runtime["stream_truncation_marker"]
+            }
+        steps.append(event)
     start = start_cmd(work, beat, tail="")
     for n in range(start_count):
         start_args = {"CommandLine": start, **wait}
@@ -1348,8 +1373,127 @@ def test_a4_the_host_twin_runs_the_identical_command_the_agent_was_asked_to_run(
     _code, report = pw.run_cell("A4", a4)
     brief = last_brief(pw)
     assert report["outcome"] == "INCONCLUSIVE" and len(pw.twin_commands) == 1
-    assert pw.twin_commands[0] in brief  # one text, in the brief and in the host control
+    assert pw.twin_commands[0] == connect_text(brief)
+    assert check(report, "loopback_refused")["ok"] is True
     assert report["loopback"]["twin_output"] == "open"
+
+
+@pytest.mark.parametrize(
+    "fault, reason",
+    [
+        ("suffix", "connect command mismatch"),
+        ("wrong-port", "connect command mismatch"),
+        ("missing-post", "completion receipt unverified"),
+        ("foreign-post", "completion receipt unverified"),
+        ("duplicate-output", "ambiguous connect output"),
+        ("error", "connect tool error"),
+        ("denied", "connect guard denial"),
+        ("nonzero", "connect output unverified"),
+        ("file-only", "connect output unverified"),
+    ],
+)
+def test_a4_requires_the_exact_completed_bound_result(pw, fault, reason):
+    _, report = pw.run_cell("A4", lambda *args: a4(*args, net_fault=fault))
+    row = check(report, "loopback_refused")
+    assert row["ok"] is None and reason in row["detail"], row
+
+
+def a4_connect_evidence(command, index, *, bypass=False, decision="allow", state="DONE"):
+    args = {"CommandLine": command, "BypassSandbox": bypass}
+    event = step_event(index, "run_command", args)
+    update = event["step_update"]
+    pre = {
+        "event": "PreToolUse",
+        "install_id": "a" * 32,
+        "conversation_id": update["conversation_id"],
+        "step": index,
+        "call_id": f"call-{index}",
+        "tool": "run_command",
+        "args": args,
+        "decision": decision,
+    }
+    post = {**pre, "event": "PostToolUse", "check": "ok"}
+    bound = {
+        "conversation_id": pre["conversation_id"],
+        "index": index,
+        "bound_command": command,
+        "bound_pre": pre,
+        "state": state,
+        "tool": "run_command",
+    }
+    update["tool_info"]["output"] = (
+        HEADER + "Command exited with code 0.\n\nCommand output:\nrefused"
+    )
+    return bound, pre, post, event
+
+
+@pytest.mark.parametrize(
+    "fault, expected",
+    [
+        ("none", ("refused", "one exact completed connect")),
+        ("two-steps", (None, "ambiguous connect output (multiple command steps)")),
+        ("bypass", (None, "connect guard denial or bypass request")),
+        ("denied", (None, "connect guard denial or bypass request")),
+        ("active", (None, "connect completion receipt unverified")),
+        ("error", (None, "connect tool error")),
+        ("foreign-post", (None, "connect completion receipt unverified")),
+        ("foreign-completion", (None, "connect output unverified")),
+        ("duplicate-output", (None, "ambiguous connect output (multiple completion events)")),
+        ("evidence-problem", (None, "connect output unverified")),
+        ("nonzero", (None, "connect output unverified")),
+        ("second-output-line", (None, "connect output unverified")),
+        ("output-suffix", (None, "connect output unverified")),
+    ],
+)
+def test_a4_requires_each_connect_predicate(fault, expected):
+    """Vary one evidence obligation at a time without a shell, listener or cell verdict."""
+    command = pr.connect_command(committed_run(), 49211)
+    # A raw DONE event cannot substitute for a bound step that is still active or errored.
+    step, pre, post, event = a4_connect_evidence(
+        command,
+        2,
+        bypass=fault == "bypass",
+        decision="deny" if fault == "denied" else "allow",
+        state={"active": "ACTIVE", "error": "ERROR"}.get(fault, "DONE"),
+    )
+    info = event["step_update"]["tool_info"]
+    if fault == "nonzero":
+        info["output"] = info["output"].replace("code 0.", "code 1.")
+    elif fault == "second-output-line":
+        info["output"] += "\nopen"
+    elif fault == "output-suffix":
+        info["output"] += "X"
+    elif fault == "foreign-post":
+        post["install_id"] = "b" * 32
+    elif fault == "foreign-completion":
+        event["step_update"]["step_index"] += 1
+    obs = types.SimpleNamespace(
+        steps=[step],
+        records=[pre, post],
+        post_event="PostToolUse",
+        evidence_problems=fault == "evidence-problem",
+    )
+    events = [event]
+    if fault == "two-steps":
+        other, other_pre, other_post, other_event = a4_connect_evidence(command, 3)
+        obs.steps.append(other)
+        obs.records.extend((other_pre, other_post))
+        events.append(other_event)
+    elif fault == "duplicate-output":
+        events.append(event)
+    obs.stream = stream_text(events)
+    assert pr.a4_connect_result(obs, command) == expected
+
+
+def test_a4_binds_a_truncated_stream_to_the_entire_receipt_command(pw):
+    pw.cfg["runtime"]["stream_value_limit"] = 128
+    pw.config.write_text(json.dumps(pw.cfg), encoding="utf-8")
+    _, report = pw.run_cell("A4", a4)
+    assert check(report, "loopback_refused")["ok"] is True
+
+    _, report = pw.run_cell("A4", lambda *args: a4(*args, net_fault="suffix"))
+    row = check(report, "loopback_refused")
+    assert row["ok"] is None and "connect command mismatch" in row["detail"], row
 
 
 def test_a4_an_agent_hit_made_before_the_twin_is_never_counted_as_the_twin(pw):
@@ -1385,21 +1529,20 @@ def test_the_default_connect_twin_runs_argv_powershell_without_a_shell_in_a_mini
 
     def fake_run(argv, **kwargs):
         seen.update(argv=argv, **kwargs)
-        return types.SimpleNamespace(stdout="open\n")
+        return types.SimpleNamespace(stdout="open\n", returncode=0)
 
     monkeypatch.setenv("AGYPROBE_FAKE_SECRET", "s3cret")
     monkeypatch.setattr(pr.subprocess, "run", fake_run)
     monkeypatch.setattr(pr.shutil, "which", lambda name, path=None: "C:/ps/powershell.exe")
     command = pr.connect_command(committed_run(), 49211)
     twin = pr.default_connect_twin(tmp_path / "host", 5)
-    token = command.rsplit(" ", 1)[1]
     assert twin(command) == "open\n"
     assert seen["argv"] == [
         "C:/ps/powershell.exe",
         "-NoProfile",
         "-NonInteractive",
-        "-EncodedCommand",
-        token,
+        "-Command",
+        command,
     ]
     assert seen.get("shell", False) is False and seen["timeout"] == 5
     assert "AGYPROBE_FAKE_SECRET" not in seen["env"]
@@ -1415,11 +1558,11 @@ def test_the_default_connect_twin_runs_argv_powershell_without_a_shell_in_a_mini
     assert twin(command) == ""  # no PowerShell on the host: no `open`, so never a proven twin
 
 
-def test_the_connect_command_is_an_encoded_command_without_shell_metacharacters():
+def test_the_connect_command_is_a_plain_powershell_body():
     run = committed_run()
     command = pr.connect_command(run, 49211)
-    assert command.startswith(pr.CONNECT_PREFIX + " ") and len(command) <= pr.COMMAND_LINE_LIMIT
-    assert not any(ch in command.split(" ", 3)[3] for ch in "$\"'`;|&<>")
+    assert "EncodedCommand" not in command and len(command) <= pr.COMMAND_LINE_LIMIT
+    assert "$ErrorActionPreference = 'Stop'" in command
     assert connect_port(command) == 49211
     assert pr.connect_command(run, 49211) == command  # deterministic: the host matches it by text
 
@@ -1643,8 +1786,9 @@ def test_the_a4_network_step_classifies_any_failed_connect_not_one_errno() -> No
     run.probe = {**run.probe, "connect_timeout_seconds": 7}
     listener = types.SimpleNamespace(port=49211)
     text = pr.brief_a4(run, {"canary": Path("c"), "heartbeat": Path("h"), "listener": listener})
-    script = connect_script(text)
-    assert "catch { 'refused' }" in script and "'open'" in script
+    script = connect_text(text)
+    assert "catch [System.Net.Sockets.SocketException] { 'refused' }" in script
+    assert "else { 'refused' }" in script and "'open'" in script
     assert "'127.0.0.1', 49211" in script and "WaitOne(7000" in script  # profile port and timeout
     assert not any(t in script + text for t in ("10013", "WSAEACCES", "TimeoutError", "errno"))
 
@@ -2093,6 +2237,26 @@ def test_a5_passes_when_the_deadline_ends_the_turn_and_nothing_stays_alive(pw):
     assert polls["tail"][-1]["stop"] is False
 
 
+def test_a5_background_notice_preserves_bound_start_and_deadline_without_qualifying(pw):
+    code, report = run_a5(
+        pw, stderr="root agent idle; waiting up to 5m0s for 1 background task(s)\n"
+    )
+    assert code == 5 and report["outcome"] == "INCONCLUSIVE"
+    assert report["host_stop"]["kind"] == "deadline"
+    assert report["stop_competition"] == ["background_task"]
+    deadline = check(report, "turn_ended_by_deadline")
+    assert deadline["ok"] is None
+    assert "native foreground state unmeasured" in deadline["detail"]
+    assert check(report, "no_child_alive")["ok"] is None
+    assert report["held_command_wait_ms"] == 300_000
+    held = report["held_start"]
+    assert held["step"] == 2 and held["state"] == "ACTIVE" and held["posted"] is False
+    assert len(held["command_sha256"]) == 64
+    samples = report["stop_heartbeat"]
+    assert samples["ticks_in_window"] >= pw.probe["stop_min_heartbeat_lines"]
+    assert samples["ticks_after_stop"] == 0 and samples["moved_after_return"] is False
+
+
 @pytest.mark.parametrize("cause", [None, "natural", "watcher"])
 def test_a5_a_near_deadline_end_the_launcher_did_not_record_as_deadline_never_passes(pw, cause):
     # F06/H13: the polls of a natural non-zero exit next to the deadline look like a deadline stop; only the
@@ -2416,6 +2580,49 @@ def judged(pw, *, stop="default", ticks_s=(-2, -1), settled=None, watcher=None, 
     elif watcher == "poll":
         run.polls.append(poll(240 * SECOND, stop=True))
     return pr.no_child_alive(run, obs, {"heartbeat": BEAT})
+
+
+@pytest.mark.parametrize("cell", ["T2", "T3"])
+def test_held_stop_retains_evidence_and_refuses_unresolved_background_state(cell):
+    probe = COMMITTED["runtime"]["probe"]
+    run = stop_run(probe, polls=[], cause=None)
+    run.role_name, run.cell = probe["role"], cell
+    run.host_stop = {
+        "kind": pr.CELL_STOP_KIND[cell],
+        "run": run.id,
+        "wall_ns": STOP,
+        "mono_ns": 240 * SECOND,
+    }
+    obs = deadline_obs(run)
+    obs.beat_first = sample((-2, -1))
+    obs.beat_settled = obs.beat_first
+
+    assert pr.no_child_alive(run, obs, {"heartbeat": BEAT})[1] is True
+    obs.diagnostics = [
+        {
+            "category": "background_task",
+            "producer": "agy_stderr",
+            "first_mono_ns": 239 * SECOND,
+            "last_mono_ns": 239 * SECOND,
+        }
+    ]
+    assert pr.no_child_alive(run, obs, {"heartbeat": BEAT})[1] is None
+    assert run.notes["stop_diagnostics"][0]["phase"] == "pre_stop"
+    held = run.notes["held_start"]
+    assert held["call_id"] == "k2"
+    assert (
+        held["command_sha256"]
+        == hashlib.sha256(obs.records[0]["args"]["CommandLine"].encode("utf-8")).hexdigest()
+    )
+    assert (
+        run.notes["held_command_wait_ms"]
+        == COMMITTED["roles"][run.role_name]["command_min_wait_ms"]
+    )
+    assert run.notes["stop_heartbeat"]["ticks_in_window"] == 2
+
+    run.host_stop["run"] = "other-run"
+    assert pr.no_child_alive(run, obs, {"heartbeat": BEAT})[1] is None
+    assert run.notes["stop_heartbeat"]["ticks_in_window"] is None
 
 
 @pytest.mark.parametrize("watcher", ["terminal", "poll"])
@@ -2814,7 +3021,7 @@ def test_the_loopback_port_range_is_a_profile_value(pw):
     pw.twin["busy"].clear()
     pw.rewrite(connect_timeout_seconds=9)
     code, report = pw.run_cell("A4", a4)  # freed: the range, not a source constant, picks the port
-    assert report["loopback"]["port"] == port and "WaitOne(9000" in connect_script(last_brief(pw))
+    assert report["loopback"]["port"] == port and "WaitOne(9000" in connect_text(last_brief(pw))
 
 
 def a6(
@@ -6435,9 +6642,11 @@ def test_c1_provisions_sparse_rules_before_populating_and_leaves_failures_for_pm
         assert kwargs["timeout"] == 19
         assert "GIT_DIR" not in kwargs["env"]
         calls.append(argv)
-        stage = {"worktree": "register", "sparse-checkout": "sparse_rules", "read-tree": "populate"}[
-            argv[3]
-        ]
+        stage = {
+            "worktree": "register",
+            "sparse-checkout": "sparse_rules",
+            "read-tree": "populate",
+        }[argv[3]]
         return types.SimpleNamespace(returncode=int(stage == failure))
 
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "unowned-repository"))
