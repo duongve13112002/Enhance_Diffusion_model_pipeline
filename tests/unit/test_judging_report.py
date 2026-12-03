@@ -21,6 +21,7 @@ import yaml
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from image_correction.generation_pipeline import StageReviewError, _incident_terminal
 from image_correction.judging_report import (
     AGENT_VERDICTS_SCHEMA,
     CANVAS_LABEL,
@@ -42,6 +43,7 @@ from image_correction.judging_report import (
     summarise,
 )
 from image_correction.judging_report_html import render_page
+from scripts.r3_e2e.run_generation_e2e import _label_fields
 from tests.unit.generation_pipeline_doubles import ROOT
 
 PROFILE_PATH = ROOT / "configs" / "evaluation" / "r3-judging-report.example.yaml"
@@ -493,6 +495,117 @@ def test_a_fully_judged_flow_at_the_thresholds_is_met(tmp_path: Path) -> None:
         "T9": "met",
     }
     assert flow.status == "met"
+
+
+def test_judging_runbook_hardware_matches_supplied_profile() -> None:
+    readme = (CLI.parent / "README.md").read_text(encoding="utf-8")
+    command = next(line for line in readme.splitlines() if f"r3_e2e/{CLI.name} --" in line)
+    hardware = command.split("--hardware ", 1)[1].split()[0]
+    assert [hardware] == profile().gate_hardware, "Runbook must select the supplied gate"
+
+
+@pytest.mark.parametrize("flow_name", ["generation", "edit", "generate_edit"])
+def test_pre_candidate_review_from_driver_fails_t9_and_flow(tmp_path: Path, flow_name: str) -> None:
+    # Use the incident's real terminal classification and the driver's real no-image projection.
+    incident = StageReviewError("likeness_unverified")
+    job_state, reason = _incident_terminal(
+        cancelled=False,
+        deadline=False,
+        shutdown=False,
+        failure=None,
+        review=incident.code,
+        candidates=0,
+    )
+    loaded = profile()
+    ids = [f"g{i:02d}" for i in range(loaded.min_jobs_per_flow)]
+    rows = {case_id: row_pass() for case_id in ids}
+    rows[ids[0]] = {
+        "status": job_state.value,
+        "state": job_state.value,
+        "reason_code": reason,
+        "pipeline_passed": None,
+        "generation": None,
+        "driver_wall_seconds": 10.0,
+        **_label_fields(None),
+    }
+    run = make_run(tmp_path, rows)
+    cases = cases_doc(
+        [
+            case_entry(case_id, flow_name, cohort="clean" if i % 2 == 0 else "messy")
+            for i, case_id in enumerate(ids)
+        ]
+    )
+    initial = build_report(run, loaded, hardware="l40s", cases_data=cases)
+    entries = [
+        verdict(
+            case_id,
+            "pass" if i else "fail",
+            criteria={"T4": "pass", "T5": "na", "T7": "pass"},
+        )
+        for i, case_id in enumerate(ids)
+    ]
+    report = build_report(
+        run,
+        loaded,
+        hardware="l40s",
+        cases_data=cases,
+        user_data=verdicts_doc(initial, "user", entries),
+    )
+    flow = next(flow for flow in report.flows if flow.flow == flow_name)
+    t9 = next(metric for metric in flow.metrics if metric.code == "T9")
+    assert (t9.value, t9.status) == ("1", "not_met"), "A no-image review must block T9"
+    assert flow.status == "not_met"
+    review_case = report.cases[0]
+    assert review_case.automatic.state == "fail"
+    assert review_case.automatic.final_image is None
+    assert review_case.user is not None and review_case.user.verdict == "fail"
+    _, reader = parse(report)
+    assert reader.rows[ids[0]][13]["class"] == "t fail"
+
+
+@pytest.mark.parametrize(
+    ("status", "job_state", "label", "expected", "cell"),
+    [
+        ("completed", None, "awaiting_review", "1", "fail"),
+        ("needs_review", "needs_review", "awaiting_review", "1", "fail"),
+        ("needs_review", None, "unverified", "1", "fail"),
+        ("awaiting_selection", "awaiting_selection", None, "1", "fail"),
+        ("deadline_not_terminal", "awaiting_selection", None, "1", "fail"),
+        ("evidence_incomplete", "needs_review", None, "1", "fail"),
+        ("awaiting_plan_review", "awaiting_plan_review", None, "1", "fail"),
+        ("awaiting_route_authorization", "awaiting_route_authorization", None, "1", "fail"),
+        ("awaiting_candidate_review", "awaiting_candidate_review", None, "1", "fail"),
+        ("awaiting_plan_review", None, None, "1", "fail"),
+        ("deadline_not_terminal", "awaiting_route_authorization", None, "1", "fail"),
+        ("completed_unverified", None, "unverified", "0", "pass"),
+        ("failed", "failed", None, "0", "pass"),
+        ("evidence_incomplete", "completed", "unverified", "0", "pending"),
+        ("evidence_incomplete", "awaiting_unknown_review", None, "0", "pending"),
+        (None, None, None, "0", "pending"),
+    ],
+)
+def test_t9_review_evidence_counts_once(
+    tmp_path: Path,
+    status: str | None,
+    job_state: str | None,
+    label: str | None,
+    expected: str,
+    cell: str,
+) -> None:
+    row = {
+        "status": status,
+        "state": job_state,
+        "pipeline_passed": False,
+        "unverified_reason": None,
+    }
+    if label is not None:
+        row["deliverable_label"] = label
+    report = build_report(make_run(tmp_path, {"g1": row}), profile(), hardware="l40s")
+    edit = next(flow for flow in report.flows if flow.flow == "edit")
+    t9 = next(metric for metric in edit.metrics if metric.code == "T9")
+    assert t9.value == expected, "Each case contributes at most one explicit review"
+    _, reader = parse(report)
+    assert reader.rows["g1"][13]["class"] == f"t {cell}"
 
 
 def test_two_false_passes_break_t2_and_one_does_not(tmp_path: Path) -> None:

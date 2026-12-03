@@ -41,6 +41,8 @@ import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from image_correction.config import load_profile_yaml
+from image_correction.correction_jobs import CorrectionJobState
+from image_correction.generation_jobs import GenerationJobState
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.model_memory_pass import LABEL
 from image_correction.safe_artifact_io import read_at_most
@@ -57,6 +59,12 @@ MODEL_MEMORY_LABEL: Final = LABEL
 FLOWS: Final = ("generation", "edit", "generate_edit")
 CRITERIA: Final = ("T4", "T5", "T7")
 UNCLASSIFIED: Final = "unclassified"
+_REVIEW_JOB_STATES: Final = frozenset(
+    state.value
+    for owner in (CorrectionJobState, GenerationJobState)
+    for state in owner
+    if state.is_review_pause or state is owner.NEEDS_REVIEW
+)
 # Parser bounds (real limits): one run document, one note, one case id.
 MAX_DOCUMENT_BYTES: Final = 16_777_216
 MAX_NOTE_CHARACTERS: Final = 4_000
@@ -373,6 +381,14 @@ def automatic_verdict(run_dir: Path, case_id: str, row: object) -> Automatic:
         )
     status = row.get("status") if isinstance(row.get("status"), str) else None
     label = row.get("deliverable_label") if isinstance(row.get("deliverable_label"), str) else None
+    # The driver may override status when collection fails or times out. A recorded
+    # review state still proves a manual step even when the image verdict is pending.
+    job_state = row.get("state")
+    review_required = (
+        (isinstance(job_state, str) and job_state in _REVIEW_JOB_STATES)
+        or status in _REVIEW_JOB_STATES
+        or label == "awaiting_review"
+    )
     reasons = list(_strings(row.get("deliverable_reason_codes")))
     reasons += list(_strings(row.get("caps")))
     for key in ("reason_code", "unverified_reason"):
@@ -413,7 +429,7 @@ def automatic_verdict(run_dir: Path, case_id: str, row: object) -> Automatic:
         reasons=tuple(dict.fromkeys(reasons)),
         wall_seconds=_number(row.get("driver_wall_seconds")),
         deadline_exceeded=deadline,
-        review_required=label == "awaiting_review",
+        review_required=review_required,
         final_image=final,
         candidate_images=candidates,
     )
@@ -636,9 +652,11 @@ def cell_t8(case: Case, profile: JudgingProfile, hardware: str) -> CellState:
 
 
 def cell_t9(case: Case) -> CellState:
+    if case.automatic.review_required:
+        return "fail"
     if case.automatic.state == "no_result":
         return "pending"
-    return "fail" if case.automatic.review_required else "pass"
+    return "pass"
 
 
 def _percent(numerator: int, denominator: int) -> str:

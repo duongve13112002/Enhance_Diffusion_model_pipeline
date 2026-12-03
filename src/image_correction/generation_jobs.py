@@ -103,6 +103,10 @@ class GenerationJobState(StrEnum):
     CANCELLED = "cancelled"
     TIMED_OUT = "timed_out"
 
+    @property
+    def is_review_pause(self) -> bool:
+        return self is GenerationJobState.AWAITING_SELECTION
+
 
 # Non-terminal states in their only legal order (forward edges only).
 NON_TERMINAL_ORDER: Final[tuple[GenerationJobState, ...]] = (
