@@ -21,6 +21,7 @@ from hypothesis import strategies as st
 
 from image_correction.audit_plan import EditOperationKind
 from image_correction.auto_reference_evidence import AutoReferenceRecord
+from image_correction.auto_references import editor_reference_image_id
 from image_correction.config import GenerationCorrectionSettings
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_licence import delivered_licence
@@ -441,7 +442,10 @@ def test_a_duty_reference_the_route_dropped_is_not_listed() -> None:
 
 def test_the_attempt_record_carries_the_licence_and_omits_it_when_empty() -> None:
     prepared = prepared_for(mixed_edit_bundle())
-    final = _finalize(_passed(), prepared, ScriptedJudge(default="match"))
+    candidate = _passed().model_copy(
+        update={"dispatched_reference_ids": (editor_reference_image_id("asset-cat-1"),)}
+    )
+    final = _finalize(candidate, prepared, ScriptedJudge(default="match"))
     record = final.auto_references
     assert record is not None and record.licence == prepared.licence
     assert record.model_dump(mode="json")["licence"][0]["uses"] == ["editor"]
@@ -451,7 +455,7 @@ def test_the_attempt_record_carries_the_licence_and_omits_it_when_empty() -> Non
             ("req-cat", "cat", Ref("cat-1", raw=0.85, license_id="CC0-1.0")),
         )
     )
-    bare = _finalize(_passed(), plain, ScriptedJudge(default="match")).auto_references
+    bare = _finalize(candidate, plain, ScriptedJudge(default="match")).auto_references
     assert bare is not None and "licence" not in bare.model_dump(mode="json")
 
 

@@ -171,7 +171,7 @@ def _import_limits() -> KnowledgeImportLimits:
     )
 
 
-def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
+def _store(project_root: Path, project_tmp: Path, *, max_read_records: int = 17) -> KnowledgeStore:
     return KnowledgeStore(
         project_root,
         project_tmp / "knowledge-api.sqlite3",
@@ -179,7 +179,7 @@ def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
         KnowledgeStoreLimits(
             busy_timeout_ms=1_111,
             max_records_per_transaction=9,
-            max_read_records=17,
+            max_read_records=max_read_records,
             max_read_connections=3,
             max_write_connections=2,
             sqlite_policy=TEST_SQLITE_POLICY,
@@ -336,8 +336,9 @@ def test_stored_json_depth_integrity_is_422_not_store_500(
 
     store = _store(project_root, project_tmp)
 
-    def refused(_limit: int) -> None:
+    def refused(_limit: int, *, require_complete: bool) -> None:
         # Labelled fault injection uses the real bounded stored-row decoder.
+        assert require_complete
         _verified_record(("[" * 65 + "0" + "]" * 65, "irrelevant-etag"))
 
     monkeypatch.setattr(store, "list_audit_events", refused)
@@ -459,6 +460,32 @@ def test_public_payload_limit_cannot_exceed_server_response_boundary(
             record_scan_limit=17,
             authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
         )
+
+
+def test_keyed_runtime_document_is_available_through_authenticated_gateway(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from image_correction.service_boundary import InboundKeyMiddleware
+
+    with _client(_store(project_root, project_tmp)) as inner:
+        plain = inner.get("/runtime-config.json")
+        assert plain.status_code == 200
+        bearer = "Bearer fixture-v25-only"
+        with TestClient(
+            InboundKeyMiddleware(inner.app, expected_authorization=bearer.encode())
+        ) as keyed:
+            assert keyed.get("/runtime-config.json").status_code == 401
+            assert keyed.get("/knowledge-v1/dashboard").status_code == 401
+            gateway = keyed.get("/runtime-config.json", headers={"Authorization": bearer})
+            assert gateway.status_code == 200
+            assert gateway.json() == plain.json()
+            preflight = {
+                "Origin": "http://127.0.0.1:5173",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization",
+            }
+            assert keyed.options("/runtime-config.json", headers=preflight).status_code == 401
+            assert inner.options("/runtime-config.json", headers=preflight).status_code == 400
 
 
 def test_public_features_fail_closed_when_backend_capability_is_unavailable(
@@ -1323,6 +1350,14 @@ def test_rights_revisions_are_immutable_and_identity_bound(
             "cloud_retention_allowed": False,
         },
     }
+    old_nested_version = current["record"]["payload"]["rights_policy"]["version_id"]
+    stale_nested = client.put(
+        "/knowledge-v1/records/rights-1/rights/rights-1",
+        json={**body, "rights_policy": {**body["rights_policy"], "version_id": old_nested_version}},
+        headers={"If-Match": current["etag"]},
+    )
+    assert stale_nested.status_code == 409
+    assert stale_nested.json()["error"]["code"] == "knowledge_conflict"
     revised = client.put(
         "/knowledge-v1/records/rights-1/rights/rights-1",
         json=body,
@@ -1348,6 +1383,49 @@ def test_rights_revisions_are_immutable_and_identity_bound(
     assert wrong_kind.json()["error"]["code"] == "wrong_record_kind"
     assert wrong_identity.status_code == 422
     assert wrong_identity.json()["error"]["code"] == "rights_identity_changed"
+
+
+@pytest.mark.parametrize("resource", ["assets", "rights", "reviews"])
+def test_curator_lists_honor_cursor_and_limit(
+    project_root: Path, project_tmp: Path, resource: str
+) -> None:
+    store = _store(project_root, project_tmp)
+    if resource == "assets":
+        _seed_asset(store)
+        _seed_asset(store, suffix="2")
+    else:
+        state = ReviewState.PENDING_REVIEW if resource == "reviews" else ReviewState.DRAFT
+        for record_id in ("rights-one", "rights-two"):
+            _seed(store, _rights_record(record_id, state=state), f"seed-{record_id}")
+    with _client(store) as client:
+        path = f"/knowledge-v1/{resource}"
+        first = client.get(path, params={"limit": 1})
+        assert first.status_code == 200, first.text
+        first_page = first.json()
+        assert first_page["nextCursor"] == "1", first_page
+        second = client.get(path, params={"limit": 1, "cursor": first_page["nextCursor"]})
+        assert second.status_code == 200, second.text
+        second_page = second.json()
+        assert second_page["nextCursor"] is None
+        assert first_page["total"] == second_page["total"] == 2
+        first_record = first_page["items"][0]["record"]["record_id"]
+        assert first_record != second_page["items"][0]["record"]["record_id"]
+        assert client.get(path, params={"cursor": "no"}).json()["error"]["code"] == "invalid_cursor"
+        assert client.get(path, params={"limit": 18}).status_code == 422
+
+
+def test_paginated_lists_refuse_an_incomplete_store_scan(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp, max_read_records=20)
+    for offset in range(18):
+        record_id = f"rights-{offset}"
+        _seed(store, _rights_record(record_id, state=ReviewState.PENDING_REVIEW), record_id)
+    with _client(store) as client:
+        for resource in ("records", "assets", "rights", "reviews", "audit-events"):
+            result = client.get(f"/knowledge-v1/{resource}")
+            assert result.status_code == 503, (resource, result.text)
+            assert result.json()["error"]["code"] == "store_capacity_exhausted"
 
 
 def test_pending_review_rights_cannot_be_implicitly_withdrawn(
@@ -1497,45 +1575,50 @@ def _curation_record(owner: KnowledgeRecord, payload: KnowledgePayload) -> Knowl
     )
 
 
-def _seed_asset(store: KnowledgeStore) -> KnowledgeRecord:
+def _seed_asset(store: KnowledgeStore, *, suffix: str = "1") -> KnowledgeRecord:
     from image_correction.knowledge_contracts import FacetValue
     from image_correction.references import TransferPolicy
 
-    owner = _record("asset-1", name="asset")
+    asset_id = f"asset-{suffix}"
+    owner = _record(asset_id, name="asset")
     payloads = (
         ApplicabilityPayload(
-            applicability_id="app-1",
-            subject_id="asset-1",
+            applicability_id=f"app-{suffix}",
+            subject_id=asset_id,
             facets={"context": FacetValue(state="unknown")},
         ),
         TransferPolicyPayload(
-            transfer_policy_id="transfer-1", subject_id="asset-1", transfer_policy=TransferPolicy()
+            transfer_policy_id=f"transfer-{suffix}",
+            subject_id=asset_id,
+            transfer_policy=TransferPolicy(),
         ),
         RightsPolicyPayload(
             rights_policy=RightsPolicy(
-                policy_id="rights-1", version_id="rights-v1", permissions={"index_text": "denied"}
+                policy_id=f"rights-{suffix}",
+                version_id=f"rights-v{suffix}",
+                permissions={"index_text": "denied"},
             )
         ),
         AssetPayload(
             asset=ReferenceAsset(
-                asset_id="asset-1",
-                version_id="asset-reference-v1",
+                asset_id=asset_id,
+                version_id=f"asset-reference-v{suffix}",
                 sha256="a" * 64,
                 content_type="image/png",
                 roles=("component_evidence",),
                 assertion_ids=(),
-                rights_policy_id="rights-1",
+                rights_policy_id=f"rights-{suffix}",
             ),
             bundle_path="assets/test.png",
-            applicability_id="app-1",
-            transfer_policy_id="transfer-1",
+            applicability_id=f"app-{suffix}",
+            transfer_policy_id=f"transfer-{suffix}",
         ),
     )
     records = tuple(_curation_record(owner, p) for p in payloads)
     store.create_versions(
         records,
         actor_id="seed-curator",
-        idempotency_key="seed-asset",
+        idempotency_key=f"seed-asset-{suffix}",
         expected_heads={r.record_id: None for r in records},
     )
     return records[-1]
@@ -2163,9 +2246,7 @@ def test_curation_complete_scan_enforces_nondefault_api_bound(
         assert len(store.list_current(17)) == 8
 
 
-def test_region_list_staleness_uses_asset_head_outside_scan(
-    project_root: Path, project_tmp: Path
-) -> None:
+def test_region_list_staleness_and_scan_overflow(project_root: Path, project_tmp: Path) -> None:
     store = _store(project_root, project_tmp)
     asset = _seed_asset(store)
     settings = _api_settings(enable_asset_regions=True, record_scan_limit=7, public_page_size=7)
@@ -2185,18 +2266,40 @@ def test_region_list_staleness_uses_asset_head_outside_scan(
         )
         assert created.status_code == 200, created.text
         region_id = created.json()["record"]["record_id"]
-        for i in range(6):
+        for i in range(2):
             _seed(store, _record(f"000-{i}", name="Earlier"), f"earlier-{i}")
-        assert "asset-1" not in {r.record_id for r in store.list_current(7)}
-        direct = client.get(f"/knowledge-v1/records/{region_id}")
-        listed = client.get("/knowledge-v1/records", params={"search": region_id})
+
+        record_path = f"/knowledge-v1/records/{region_id}"
+        filters = {"search": region_id}
+        direct = client.get(record_path)
+        listed = client.get("/knowledge-v1/records", params=filters)
         assert direct.status_code == listed.status_code == 200
         assert listed.json()["total"] == 1
-        assert listed.json()["items"][0]["stale"] is direct.json()["stale"] is False
-        assert store.get_current("asset-1") == asset
-        overflow = client.get("/knowledge-v1/dashboard")
-        assert overflow.status_code == 503
-        assert overflow.json()["error"]["code"] == "store_capacity_exhausted"
+        region = listed.json()["items"][0]
+        assert region["record"]["record_id"] == region_id
+        assert region["stale"] is direct.json()["stale"] is False
+
+        revised = knowledge_api_module._revised_record(
+            asset, asset.payload, "seed-curator", ReviewDecision(state=ReviewState.DRAFT)
+        )
+        store.create_version(
+            revised,
+            actor_id="seed-curator",
+            idempotency_key="revise-staleness-asset",
+            expected_version_id=asset.version_id,
+        )
+        direct = client.get(record_path)
+        listed = client.get("/knowledge-v1/records", params=filters)
+        assert direct.status_code == listed.status_code == 200
+        assert listed.json()["items"][0]["stale"] is direct.json()["stale"] is True
+
+        _seed(store, _record("000-2", name="Earlier"), "earlier-2")
+        for overflow in (
+            client.get("/knowledge-v1/records", params=filters),
+            client.get("/knowledge-v1/dashboard"),
+        ):
+            assert overflow.status_code == 503
+            assert overflow.json()["error"]["code"] == "store_capacity_exhausted"
 
 
 def test_region_create_key_squat_returns_fixed_409_without_write(

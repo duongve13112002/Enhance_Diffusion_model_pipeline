@@ -638,6 +638,7 @@ def _run_reference_passes(
             judge=identity_judge if prepared is not None else None,
             owner_run_id=f"{support.job_id}.multipass-final-{ordinal}",
             deadline_monotonic=verify_deadline,
+            verification_only=True,
         )
         final_verifications.append(checked)
         _persist_pass(registry, checked, ordinal, phase="identity", partition=partition)

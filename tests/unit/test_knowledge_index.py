@@ -918,6 +918,87 @@ async def _wait_until_ready(service: ConcreteKnowledgeProductionService) -> Inde
 
 
 @pytest.mark.asyncio
+async def test_curator_wire_requires_authority_on_the_concrete_backend(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from image_correction.knowledge_api import create_knowledge_app
+    from tests.unit.test_knowledge_api import (
+        FixedAuthorizer,
+        GatewayPrincipal,
+        _api_settings,
+        _import_limits,
+        _public_runtime,
+    )
+
+    runtime = _production_runtime(project_root, project_tmp)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus())
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    app = create_knowledge_app(
+        store=store,
+        import_limits=_import_limits(),
+        api_settings=_api_settings(
+            enable_index=True, enable_retrieval=True, enable_bundles=True, max_request_bytes=100_000
+        ),
+        public_runtime=_public_runtime(production_enabled=True),
+        record_scan_limit=17,
+        authorizer=FixedAuthorizer(GatewayPrincipal("curator-1")),
+        production_service=service,
+    )
+    ledger = _ledger()
+    requirement = ledger.requirements[0]
+    wire = {
+        "requirementId": requirement.id,
+        "query": requirement.text,
+        "language": "en",
+        "domain": "vietnamese_uniform",
+        "limit": 2,
+    }
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://fixture"
+        ) as client:
+            idle = await client.post("/knowledge-v1/retrieval", json=wire)
+            assert idle.status_code == 409 and idle.json()["error"]["code"] == "index_not_active"
+            await service.start_index_build(actor_id="curator-1", idempotency_key="build")
+            ready = await _wait_until_ready(service)
+            assert ready.state == "ready" and ready.build_id is not None
+            await service.activate_index(
+                build_id=ready.build_id, actor_id="curator-1", expected_etag=ready.etag
+            )
+            unbound = await client.post("/knowledge-v1/retrieval", json=wire)
+            assert unbound.status_code == 422
+            assert unbound.json()["error"]["code"] == "trusted_retrieval_context_required"
+
+            # Control: seed the freeze input from the real retrieval service with a test-owned
+            # valid context; the browser does not receive an authority source in this release.
+            trusted = RetrievalRequest.model_validate(
+                {**wire, "ledger": ledger, "applicabilityContext": _context()}
+            )
+            result = await service.retrieve(trusted)
+            assert result.candidates[0].binding.decision is BindingDecision.ACCEPTED
+            response = await client.post(
+                "/knowledge-v1/bundles",
+                json={
+                    "mapping_version": "curator-mapping-v1",
+                    "retrieval_result": result.model_dump(mode="json"),
+                    "selected_record_ids": [result.candidates[0].record_id],
+                },
+                headers={"Idempotency-Key": "unbound-freeze"},
+            )
+            assert response.status_code == 422
+            assert response.json()["error"]["code"] == "trusted_bundle_context_required"
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_concrete_production_service_build_activate_retrieve_bundle_and_restart(
     project_root: Path,
     project_tmp: Path,

@@ -16,7 +16,9 @@ export function useAsyncResource<T>(load: (signal: AbortSignal) => Promise<T>, d
     const controller = new AbortController();
     setState((current) => ({ ...current, error: null, loading: true }));
     void load(controller.signal).then(
-      (data) => setState({ data, error: null, loading: false }),
+      (data) => {
+        if (!controller.signal.aborted) setState({ data, error: null, loading: false });
+      },
       (error: unknown) => {
         if (!controller.signal.aborted) {
           setState({ data: null, error: error instanceof Error ? error : new Error("Unexpected request failure."), loading: false });

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -779,7 +779,7 @@ def allocate_references(
 
 
 def _sent_licence(sent: Mapping[str, _Sent]) -> tuple[LicenceEntry, ...]:
-    """The duty-carrying references among the ones this attempt sends (R-238), once each."""
+    """Prepare duty records for allocated assets; finalization checks actual dispatch."""
 
     entries = (
         licence_entry(
@@ -795,6 +795,66 @@ def _sent_licence(sent: Mapping[str, _Sent]) -> tuple[LicenceEntry, ...]:
         for asset_id, item in sent.items()
     )
     return tuple(LicenceEntry.model_validate(item) for item in entries if item is not None)
+
+
+def _dispatched_allocations(
+    evidence: AutoReferenceEvidence,
+    allocations: Iterable[AutoReferenceAllocation],
+    dispatched: Collection[str],
+    sent_bindings: Collection[tuple[str, str, str, str]] | None,
+) -> tuple[AutoReferenceAllocation, ...]:
+    image_ids = set(dispatched)
+    ledger_ids = {item.requirement_id: item.ledger_id for item in evidence.keywords}
+    return tuple(
+        item
+        for item in allocations
+        if item.outcome == "sent"
+        and (image_id := editor_reference_image_id(item.reference_asset_id)) in image_ids
+        and (
+            sent_bindings is None
+            or (
+                image_id,
+                ledger_ids.get(item.requirement_id, item.requirement_id),
+                item.record_id,
+                item.blob_id,
+            )
+            in sent_bindings
+        )
+    )
+
+
+def _candidate_licence(
+    result: CorrectionPipelineResult, prepared: PreparedAutoReferences
+) -> tuple[LicenceEntry, ...]:
+    # A verifier-only result or an attempt that returned no candidate adds no editor duties.
+    if (
+        not prepared.licence
+        or not result.dispatched_reference_ids
+        or result.final_candidate is None
+    ):
+        return ()
+    receipts = result.editor_receipts
+    bindings = (
+        {
+            (item.image_id, requirement_id, item.store_record_id, item.blob_sha256)
+            for receipt in receipts
+            for item in receipt.automatic
+            if item.store_record_id is not None
+            for requirement_id in item.requirement_ids
+        }
+        if receipts
+        else None
+    )
+    assets = {
+        item.reference_asset_id
+        for item in _dispatched_allocations(
+            prepared.evidence,
+            prepared.overlay.allocations,
+            result.dispatched_reference_ids,
+            bindings,
+        )
+    }
+    return tuple(entry for entry in prepared.licence if entry.reference_asset_id in assets)
 
 
 def edit_reference_payload(
@@ -826,22 +886,9 @@ def edit_reference_payload(
         }
     evidence = record.evidence
     allocations = record.overlay.allocations
-    ledger_ids = {item.requirement_id: item.ledger_id for item in evidence.keywords}
     sent = {
         (item.requirement_id, item.record_id): item
-        for item in allocations
-        if item.outcome == "sent"
-        and editor_reference_image_id(item.reference_asset_id) in sent_ids
-        and (
-            sent_bindings is None
-            or (
-                editor_reference_image_id(item.reference_asset_id),
-                ledger_ids.get(item.requirement_id, item.requirement_id),
-                item.record_id,
-                item.blob_id,
-            )
-            in sent_bindings
-        )
+        for item in _dispatched_allocations(evidence, allocations, sent_ids, sent_bindings)
     }
     catalogue = evidence.catalogue_references
     drops: Counter[str] = Counter(row.disposition for row in catalogue or () if not row.verified)
@@ -896,6 +943,7 @@ def finalize_result(
     owner_run_id: str,
     remaining_seconds: Callable[[], float],
     record_replies: Callable[[tuple[JudgeReply, ...]], None],
+    verification_only: bool = False,
 ) -> CorrectionPipelineResult:
     """Attach the route record; judge identity on a PASSED candidate; cap gaps.
 
@@ -967,7 +1015,7 @@ def finalize_result(
         identity_response_sha256s=digests,
         identity=identity,
         cap_reasons=tuple(sorted(caps)),
-        licence=prepared.licence,
+        licence=() if verification_only else _candidate_licence(result, prepared),
     )
     fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
     fields["auto_references"] = record

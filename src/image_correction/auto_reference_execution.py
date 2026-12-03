@@ -205,6 +205,7 @@ def finalize_auto_reference_result(
     deadline_monotonic: float,
     monotonic: Callable[[], float] = time.monotonic,
     timing_clock: Callable[[], float] = time.monotonic,
+    verification_only: bool = False,
 ) -> CorrectionPipelineResult:
     """Attach the route record, judge identity and cap gaps; identity when off.
 
@@ -291,6 +292,7 @@ def finalize_auto_reference_result(
         owner_run_id=owner_run_id,
         remaining_seconds=lambda: deadline_monotonic - monotonic(),
         record_replies=record_replies,
+        verification_only=verification_only,
     )
     durations = [seconds for seconds, _ in calls if seconds is not None]
     if not calls or len(durations) != len(calls):

@@ -925,6 +925,105 @@ def test_a_confirmed_identity_keeps_the_pass_and_binds_the_record() -> None:
 
 
 @pytest.mark.parametrize(
+    ("dispatched", "scenario", "duties"),
+    [
+        ((), "edit", ()),
+        (("asset-hat-1",), "edit", ("asset-hat-1",)),
+        (("asset-hat-1", "asset-cat-1"), "edit", ("asset-hat-1", "asset-cat-1")),
+        (("asset-hat-1", "asset-cat-1"), "post-verification", ()),
+        (("asset-hat-1",), "missing-candidate", ()),
+        (("asset-hat-1",), "matched-receipt", ("asset-hat-1",)),
+        (("asset-hat-1",), "wrong-receipt", ()),
+    ],
+)
+def test_licence_follows_candidate_editor_dispatch(
+    dispatched: tuple[str, ...], scenario: str, duties: tuple[str, ...]
+) -> None:
+    from dataclasses import replace
+    from uuid import uuid4
+
+    from image_correction.auto_references import edit_reference_payload
+    from image_correction.licence_provenance import LicenceEntry, licence_from_summary
+    from image_correction.reference_dispatch import EditDispatch, EditDispatchBinding
+
+    plan, evidence = _edited()
+    allocated = _allocate(_material(evidence), plan)
+    entries = (
+        LicenceEntry(
+            reference_asset_id="asset-hat-1",
+            use="editor",
+            uses=("editor",),
+            license_id="CC-BY-4.0",
+            rights_holder="Hat holder",
+            attribution_duties=("attribution",),
+            rights_policy_id="hat-rights",
+            rights_version_id="hat-rights-v1",
+            rights_payload_sha256="a" * 64,
+        ),
+        LicenceEntry(
+            reference_asset_id="asset-cat-1",
+            use="editor",
+            uses=("editor",),
+            license_id="CC-BY-SA-4.0",
+            rights_holder="Cat holder",
+            attribution_duties=("attribution", "share_alike"),
+            rights_policy_id="cat-rights",
+            rights_version_id="cat-rights-v1",
+            rights_payload_sha256="b" * 64,
+        ),
+    )
+    prepared = replace(allocated, licence=entries)
+    ids = tuple(map(editor_reference_image_id, dispatched))
+    raw = _passed().model_copy(update={"dispatched_reference_ids": ids})
+    if scenario == "missing-candidate":
+        raw = raw.model_copy(
+            update={
+                "status": PipelineStatus.UNSUPPORTED,
+                "editor_result": None,
+                "technical_report": None,
+                "visual_report": None,
+                "final_decision": None,
+            }
+        )
+    if scenario.endswith("-receipt"):
+        item = next(item for item in prepared.overlay.allocations if item.record_id == "hat-1")
+        requirement = next(
+            row for row in prepared.evidence.keywords if row.requirement_id == item.requirement_id
+        )
+        binding = EditDispatchBinding(
+            reference_id=ids[0],
+            image_id=ids[0],
+            requirement_ids=(requirement.ledger_id,),
+            edit_ids=(),
+            region_ids=(),
+            store_record_id=item.record_id,
+            blob_sha256=item.blob_id if scenario == "matched-receipt" else "0" * 64,
+        )
+        receipt = EditDispatch(job_id=raw.job_id, event_id=uuid4(), automatic=(binding,), user=())
+        raw = raw.model_copy(update={"editor_dispatches": 1, "editor_receipts": (receipt,)})
+    final = _finalize(
+        raw,
+        prepared,
+        ScriptedJudge(default="match"),
+        verification_only=scenario == "post-verification",
+    )
+    record = final.auto_references
+    assert record is not None
+    assert edit_reference_payload(record, ids)["sent"] == len(ids)
+    expected = [entry.record() for entry in entries if entry.reference_asset_id in duties]
+    assert licence_from_summary({"auto_references": record.model_dump(mode="json")}) == expected
+    if scenario == "post-verification":
+        produced = _finalize(raw, prepared, ScriptedJudge(default="match"))
+        assert produced.auto_references is not None
+        earlier = {"auto_references": produced.auto_references.model_dump(mode="json")}
+        terminal = {"auto_references": record.model_dump(mode="json"), "multipass": [earlier]}
+        expected_lineage = [
+            entry.record() for entry in entries if entry.reference_asset_id in dispatched
+        ]
+        assert licence_from_summary(terminal) == expected_lineage
+
+
+@pytest.mark.parametrize(
     ("judge", "kwargs"),
     [
         (ScriptedJudge(verdicts={"K1": "match", "K2": "mismatch"}), {}),

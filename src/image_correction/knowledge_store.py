@@ -1066,7 +1066,9 @@ class KnowledgeStore:
         with self.read_snapshot() as snapshot:
             return snapshot.list_current(limit, require_complete=require_complete)
 
-    def list_audit_events(self, limit: int) -> tuple[KnowledgeAuditEvent, ...]:
+    def list_audit_events(
+        self, limit: int, *, require_complete: bool = False
+    ) -> tuple[KnowledgeAuditEvent, ...]:
         validated_limit = _validate_read_limit(limit, self._limits.max_read_records)
         with self._connection_slot(self._read_slots, "read"), self._connection() as connection:
             self._validate_database_binding(connection)
@@ -1076,9 +1078,13 @@ class KnowledgeStore:
                 ORDER BY sequence_number
                 LIMIT ?
                 """,
-                (validated_limit,),
+                (validated_limit + 1 if require_complete else validated_limit,),
             ).fetchall()
             self._validate_database_binding(connection)
+        if require_complete and len(rows) > validated_limit:
+            raise KnowledgeStoreLimitError(
+                "knowledge audit history exceeds the complete scan bound"
+            )
         try:
             return tuple(
                 validate_json_bounded(

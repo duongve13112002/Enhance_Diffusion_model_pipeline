@@ -39,7 +39,7 @@ The tracked `configs/dev.yaml`, `configs/linux-h200.yaml` and the two `configs/e
 
 The development profile binds only to `127.0.0.1` and mints the explicitly configured `local-curator` identity only for numeric loopback clients. A trusted-gateway profile requires a deployment-owned `TrustedGatewayAuthorizer`; the standalone command fails startup rather than trusting identity headers. Public authentication and gateway deployment certification remain Sprint 7.
 
-The service exposes `/runtime-config.json` from validated `knowledge.api.public_*` and capability settings. It never serves a secret or accepts a browser-built API endpoint. Uvicorn uses one asynchronous process because future in-memory snapshot activation must be coherent; request concurrency is still bounded and non-sequential through the ASGI layer and configured store admission. Multi-process or distributed snapshot coordination requires a later durable adapter rather than enabling divergent workers.
+The service exposes `/runtime-config.json` from validated `knowledge.api.public_*` and capability settings. The browser must use the same-origin gateway. The gateway serves the SPA and forwards the runtime document and API requests with upstream authentication. The keyed listener also requires its credential for the runtime document. The SPA uses same-origin credentials and stores no service bearer. Uvicorn uses one asynchronous process because in-memory snapshot activation must be coherent. The ASGI layer and store admission bound concurrent requests.
 
 ## Running managed embeddings
 
@@ -171,6 +171,9 @@ The required `vlm_prescreen_enabled` setting defaults to `false` in the example.
 - Mandatory unknown applicability yields review. Verification-only/context/negative references cannot enter editor projections. Missing `send_to_cloud` permission excludes a reference from the Gemini projection.
 - Snapshot activation is atomic and existing requests keep their old immutable snapshot.
 - Submitted `pending_review` records, including rights policies, cannot be revised implicitly. A later withdraw-and-revise operation would require its own explicit auditable contract.
+- For a persisted draft, the SPA exposes **Submit for review** separately from **Create revision**. Submission uses the current record ETag and an idempotency key. It makes an immutable pending revision; approval or rejection is a separate decision. Ordinary review includes regions, whose record link is in the asset's region list.
+- Record, asset, region, rights, review, conflict and audit lists support cursor navigation within the configured scan bound. A scan that exceeds the bound returns a capacity refusal. Rights totals count policies; each visible policy expands to its permission rows.
+- The concrete retrieval and freeze routes require a trusted requirement ledger and applicability context. The SPA can show the typed context and inactive-index refusals. A server-owned source for browser-selected requirements requires approval before this workflow can freeze a production bundle.
 - CPU tests prove contracts, scheduling and simulated topology only. They do not prove Vietnamese semantic quality, real model/GPU memory, Linux/H200 or physical multi-GPU behavior.
 
 Sprint 6 may move to `DONE` only after the reviewed active corpus count, retrieval metric thresholds, live embedding lifecycle/concurrency and remaining API/SPA capabilities meet the recorded plan. Until then its correct state is `TESTING`, with completed components and open certification gates reported separately.

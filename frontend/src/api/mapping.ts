@@ -34,6 +34,27 @@ function object(value: unknown, label: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new CuratorMappingError(`${label} must be an object.`);
   return value as Record<string, unknown>;
 }
+
+const VERSIONED_PAYLOADS = new Set(["concept", "edge", "assertion", "asset", "rights_policy"]);
+
+function orderedJson(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key, child: unknown) => {
+    if (!child || typeof child !== "object" || Array.isArray(child)) return child;
+    const fields = child as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(fields).sort().map((key) => [key, fields[key]]));
+  });
+}
+
+export function prepareDraftPayload(current: KnowledgePayload, proposed: KnowledgePayload): KnowledgePayload {
+  const kind = proposed.kind;
+  if (kind !== current.kind || !VERSIONED_PAYLOADS.has(kind)) return proposed;
+  const previous = object(current[kind], kind);
+  const next = object(proposed[kind], kind);
+  if (next.version_id !== previous.version_id || orderedJson(current) === orderedJson(proposed)) {
+    return proposed;
+  }
+  return { ...proposed, [kind]: { ...next, version_id: crypto.randomUUID() } };
+}
 function string(value: unknown, label: string): string {
   if (typeof value !== "string" || !value) throw new CuratorMappingError(`${label} must be a non-empty string.`);
   return value;

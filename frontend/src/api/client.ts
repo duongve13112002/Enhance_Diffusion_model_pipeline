@@ -202,6 +202,19 @@ export class HttpKnowledgeClient implements KnowledgeClient {
     return this.request(`/records/${encoded(recordId)}`, this.json("PUT", { mapping_version: "curator-mapping-v1", payload: update.payload }, { "If-Match": etag }), mapRecord);
   }
 
+  submitReview(recordId: string, etag: string, idempotencyKey: string): Promise<KnowledgeRecord> {
+    return this.request(`/records/${encoded(recordId)}/submit-review`, {
+      method: "POST", headers: { "If-Match": etag, "Idempotency-Key": idempotencyKey },
+    }, (value) => {
+      const submitted = mapRecord(value);
+      if (submitted.recordId !== recordId || submitted.lifecycleState !== "draft"
+        || submitted.reviewState !== "pending_review") {
+        throw new KnowledgeApiError("The review response did not confirm submission.", 502, "invalid_response");
+      }
+      return submitted;
+    });
+  }
+
   validateImport(content: string): Promise<ImportValidation> {
     return this.request("/imports/validate", this.json("POST", { content }), (value) => requireFields(value, "Import validation", ["valid", "recordCount", "assetCount", "errors"]));
   }
@@ -214,8 +227,8 @@ export class HttpKnowledgeClient implements KnowledgeClient {
     return this.request("/graph", { signal: signal ?? null }, (value) => requireFields(value, "Graph", ["nodes", "edges"]));
   }
 
-  listAssets(signal?: AbortSignal): Promise<Page<KnowledgeAsset>> {
-    return this.request("/assets", { signal: signal ?? null }, (value) => mapPage(value, "Asset list", mapAsset));
+  listAssets(signal?: AbortSignal, cursor?: string): Promise<Page<KnowledgeAsset>> {
+    return this.request(`/assets${this.pageQuery(cursor)}`, { signal: signal ?? null }, (value) => mapPage(value, "Asset list", mapAsset));
   }
 
   listRegions(assetId: string, signal?: AbortSignal, cursor?: string): Promise<Page<AssetRegion>> {
@@ -226,10 +239,10 @@ export class HttpKnowledgeClient implements KnowledgeClient {
     return this.request(`/assets/${encoded(assetId)}/regions`, this.json("POST", { mapping_version: "curator-mapping-v1", ...region }, { "If-Match": etag, "Idempotency-Key": idempotencyKey }), mapRegion);
   }
 
-  listRights(signal?: AbortSignal): Promise<Page<RightsMatrixRow>> {
-    return this.request("/rights", { signal: signal ?? null }, (value) => {
+  listRights(signal?: AbortSignal, cursor?: string): Promise<Page<RightsMatrixRow>> {
+    return this.request(`/rights${this.pageQuery(cursor)}`, { signal: signal ?? null }, (value) => {
       const page = requirePage<unknown>(value, "Rights list");
-      try { const items = page.items.flatMap(rightsMatrixRows); return { items, nextCursor: page.nextCursor, total: items.length }; }
+      try { const items = page.items.flatMap(rightsMatrixRows); return { items, nextCursor: page.nextCursor, total: page.total }; }
       catch (error) { throw new KnowledgeApiError("Rights list violates the curator mapping contract.", 502, "invalid_response", null, { cause: error }); }
     });
   }
@@ -238,8 +251,8 @@ export class HttpKnowledgeClient implements KnowledgeClient {
     return this.request(`/records/${encoded(recordId)}/rights/${encoded(rights.rightsId)}`, this.json("PUT", serializeRightsPolicy(rights), { "If-Match": etag }), mapRightsPolicy);
   }
 
-  listReviews(signal?: AbortSignal): Promise<Page<ReviewQueueItem>> {
-    return this.request("/reviews", { signal: signal ?? null }, (value) => mapPage(value, "Review list", mapPendingReview));
+  listReviews(signal?: AbortSignal, cursor?: string): Promise<Page<ReviewQueueItem>> {
+    return this.request(`/reviews${this.pageQuery(cursor)}`, { signal: signal ?? null }, (value) => mapPage(value, "Review list", mapPendingReview));
   }
 
   decideReview(reviewId: string, decision: "approved" | "rejected", etag: string, note: string): Promise<KnowledgeRecordSummary> {

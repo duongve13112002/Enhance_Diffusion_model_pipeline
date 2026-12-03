@@ -1118,7 +1118,9 @@ def create_knowledge_app(
             default=public_runtime.page_size, ge=_MIN_PAGE_SIZE, le=record_scan_limit
         ),
     ) -> dict[str, object]:
-        records = await _run_owned_thread(store.list_current, record_scan_limit)
+        records = await _run_owned_thread(
+            store.list_current, record_scan_limit, require_complete=True
+        )
         lowered = search.casefold().strip()
         filtered = tuple(
             record
@@ -1273,12 +1275,19 @@ def create_knowledge_app(
         }
 
     @router.get("/assets")
-    async def list_assets() -> dict[str, object]:
-        records = await _run_owned_thread(store.list_current, record_scan_limit)
+    async def list_assets(
+        cursor: Annotated[str | None, Query(max_length=32)] = None,
+        limit: int = Query(
+            default=public_runtime.page_size, ge=_MIN_PAGE_SIZE, le=record_scan_limit
+        ),
+    ) -> dict[str, object]:
+        records = await _run_owned_thread(
+            store.list_current, record_scan_limit, require_complete=True
+        )
         assets = (
             _resource(record) for record in records if isinstance(record.payload, AssetPayload)
         )
-        return _page(assets, None, public_runtime.page_size)
+        return _page(assets, cursor, limit)
 
     @regions.get("/assets/{asset_id}/regions")
     async def list_regions(
@@ -1424,14 +1433,21 @@ def create_knowledge_app(
             return _region_resource(record, asset)
 
     @router.get("/rights")
-    async def list_rights() -> dict[str, object]:
-        records = await _run_owned_thread(store.list_current, record_scan_limit)
+    async def list_rights(
+        cursor: Annotated[str | None, Query(max_length=32)] = None,
+        limit: int = Query(
+            default=public_runtime.page_size, ge=_MIN_PAGE_SIZE, le=record_scan_limit
+        ),
+    ) -> dict[str, object]:
+        records = await _run_owned_thread(
+            store.list_current, record_scan_limit, require_complete=True
+        )
         rights = (
             _resource(record)
             for record in records
             if isinstance(record.payload, RightsPolicyPayload)
         )
-        return _page(rights, None, public_runtime.page_size)
+        return _page(rights, cursor, limit)
 
     @router.put("/records/{record_id}/rights/{rights_id}")
     async def update_rights(
@@ -1482,14 +1498,21 @@ def create_knowledge_app(
         return _resource(record)
 
     @router.get("/reviews")
-    async def list_reviews() -> dict[str, object]:
-        records = await _run_owned_thread(store.list_current, record_scan_limit)
+    async def list_reviews(
+        cursor: Annotated[str | None, Query(max_length=32)] = None,
+        limit: int = Query(
+            default=public_runtime.page_size, ge=_MIN_PAGE_SIZE, le=record_scan_limit
+        ),
+    ) -> dict[str, object]:
+        records = await _run_owned_thread(
+            store.list_current, record_scan_limit, require_complete=True
+        )
         reviews = (
             _resource(record)
             for record in records
             if record.review.state is ReviewState.PENDING_REVIEW
         )
-        return _page(reviews, None, public_runtime.page_size)
+        return _page(reviews, cursor, limit)
 
     @router.post("/records/{record_id}/submit-review")
     async def submit_review(
@@ -1860,7 +1883,9 @@ def create_knowledge_app(
     ) -> dict[str, object]:
         if not api_settings.enable_audit_history:
             raise KnowledgeApiError(404, "not_found", "Requested resource was not found.")
-        events = await _run_owned_thread(store.list_audit_events, record_scan_limit)
+        events = await _run_owned_thread(
+            store.list_audit_events, record_scan_limit, require_complete=True
+        )
         return _page(
             (event.model_dump(mode="json") for event in events),
             cursor,

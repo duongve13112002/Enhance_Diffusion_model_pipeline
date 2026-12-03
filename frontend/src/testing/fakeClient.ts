@@ -16,6 +16,7 @@ export function createFakeClient(overrides: Partial<KnowledgeClient> = {}): Know
     getDashboard: async () => ({ recordsByState: { draft: 2, active: 4, rejected: 0, superseded: 1, withdrawn: 0 }, pendingReviews: 1, unresolvedConflicts: conflicts.filter((item) => item.status === "open").length, activeIndexRevision: "index-7", lastAuditAt: "2026-09-18T12:00:00Z" }),
     listRecords: async () => ({ items: [record], nextCursor: null, total: 1 }), getRecord: async (id) => members.get(id) ?? (id === "asset-1" ? { ...record, recordId: id, versionId: "asset-head-v1", etag: '"asset-1"' } : record),
     updateRecord: async (_id, update) => ({ ...record, payload: update.payload, revisionNumber: record.revisionNumber + 1, versionId: "source-1-v4", etag: '"record-4"' }),
+    submitReview: async (id) => ({ ...record, recordId: id, versionId: "source-1-v4", etag: '"record-4"' }),
     validateImport: async () => ({ valid: true, recordCount: 1, assetCount: 0, errors: [] }), importRecords: async () => ({ importId: "import-1", createdRecords: 1, draftRecords: 1 }),
     getGraph: async () => ({ nodes: [{ recordId: "source-1", label: record.title, reviewState: "approved" }], edges: [] }),
     listAssets: async () => ({ items: [{ assetId: "asset-1", versionId: "asset-1-v1", bundlePath: "assets/reference.webp", mediaType: "image/webp", sha256: "b".repeat(64), roles: ["illustration"], rightsPolicyId: "rights-1", lifecycleState: "active", regions: [], etag: '"asset-1"' }], nextCursor: null, total: 1 }),
