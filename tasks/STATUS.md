@@ -51,7 +51,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Open question for the user
 
-Open: none. Q113-Q118 answered A on 2026-12-03 (decision 823; applying in cifix12, afix-v23 turn B, perf0 and the Vast profile). Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
+Open: none. Q119 A / Q120 B answered 2026-12-03 (decision 825: old agy-probe removed; legacy gpu-lease declarations detected and cleaned in afix-v24). Q113-Q118 answered A on 2026-12-03 (decision 823; cifix12 committed `91dc0ea2`, CI 47029652719 running; afix-v23 turn B, perf0 and the Vast profile pending). agy: new agy build (2026-12-02) starts under the guard but its hook envelope is refused (`read_file:envelope`); measurement + guard fix next. Decision 747: the PM tells the user when the L40S workflow is ready; the user rents. Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
 
 ## PM decisions pending user review
 
