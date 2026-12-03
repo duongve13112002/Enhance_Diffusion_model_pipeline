@@ -43,7 +43,7 @@ SAM3 = "sam3-segmentation"
 VLM = "qwen-vlm-gateway"
 EMBEDDING = "managed-embedding"
 DINO = "dino"
-EDITOR = "local-editor"
+CORRECTION = "correction"
 EMBEDDING_URL = "https://embeddings.internal.example:8443/v1"
 VLM_URL = "http://127.0.0.1:8080/v1"
 
@@ -132,7 +132,7 @@ PRODUCTION_POOLS = [
     pytest.param(build_sam3, SAM3, id="sam3-without-dispatch-block"),
     pytest.param(build_sam3_with_dispatch, SAM3, id="sam3-with-dispatch-block"),
     pytest.param(build_dino, DINO, id="dino"),
-    pytest.param(build_generation, EDITOR, id="generation"),
+    pytest.param(build_generation, CORRECTION, id="generation"),
     pytest.param(build_embedding, EMBEDDING, id="embedding"),
     pytest.param(build_vlm, VLM, id="vlm"),
 ]
@@ -199,16 +199,18 @@ async def test_a_cancelled_dino_pause_closes_the_run_and_ends_the_count() -> Non
 async def test_a_cancelled_generation_pause_closes_the_run_and_ends_the_count() -> None:
     http = build_generation()
     gauge = DemandGauge()
-    gauge.declare(EDITOR)
+    gauge.declare(CORRECTION)
     http._pool._demand = gauge
     refuse_once(http._pool, http._monotonic)
 
     async def interrupted(seconds: float) -> None:
-        assert gauge.snapshot() == {EDITOR: 1}
+        assert gauge.snapshot() == {CORRECTION: 1}
         raise Cancelled
 
     http._sleep = interrupted
-    with pytest.raises(Cancelled):
-        await http.start()
-    assert gauge.snapshot() == {EDITOR: 0}
-    await http.aclose()
+    try:
+        with pytest.raises(Cancelled):
+            await http.start()
+        assert gauge.snapshot() == {CORRECTION: 0}
+    finally:
+        await http.aclose()

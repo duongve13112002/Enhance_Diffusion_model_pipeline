@@ -480,6 +480,10 @@ async def test_error_statuses_map_to_fixed_redacted_reason_codes(
     assert len(mock.requests) == 1
 
 
+# Give wire faults time to reach the decoder on shared CI runners.
+_WIRE_FAULT_HANG_GUARD_SECONDS = 30.0
+
+
 @pytest.mark.parametrize(
     ("fault", "status", "reason"),
     [
@@ -502,6 +506,7 @@ async def test_slow_truncated_malformed_and_oversized_responses_fail_closed(
     fault: MockFault, status: str, reason: str
 ) -> None:
     spec = RUNTIMES["vllm_omni"]
+    timeout = 0.4 if fault.kind == "delay" else _WIRE_FAULT_HANG_GUARD_SECONDS
     with running_mock(
         VLLM_OMNI_FLUX2_KLEIN, served_model=spec["model"], expected_api_key=DUMMY_KEY
     ) as mock:
@@ -509,7 +514,7 @@ async def test_slow_truncated_malformed_and_oversized_responses_fail_closed(
         config = route_config(
             "vllm_omni",
             mock.base_url,
-            request_timeout_seconds=0.4,
+            request_timeout_seconds=timeout,
             max_response_bytes=200_000,
         )
         request = request_for(openai_images_capabilities_from_config(config))

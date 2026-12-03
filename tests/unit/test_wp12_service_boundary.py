@@ -586,21 +586,20 @@ def keyed_listener(section: dict[str, Any], key_file: str, actor: str | None) ->
         )
 
 
-def assert_bearer_contract(app: Any, path: str, health: str = "/health") -> None:
-    with TestClient(app) as client:
-        assert client.get(health).status_code == 200
-        for headers in ({}, {"Authorization": f"Bearer {WRONG_KEY}"}, {"Authorization": DUMMY_KEY}):
-            denied = client.get(path, headers=headers)
-            assert denied.status_code == 401 and DUMMY_KEY not in denied.text
-        for raw in NON_ASCII_AUTHORIZATION:
-            denied = client.get(path, headers={"Authorization": raw})  # type: ignore[dict-item]
-            assert denied.status_code == 401, denied.text
-        accepted = client.get(path, headers={"Authorization": f"Bearer {DUMMY_KEY}"})
-        assert accepted.status_code == 200, accepted.text
-        for docs in DOC_PATHS:
-            assert client.get(docs).status_code == 401
-            bearer = {"Authorization": f"Bearer {DUMMY_KEY}"}
-            assert client.get(docs, headers=bearer).status_code == 404
+def assert_bearer_contract(client: TestClient, path: str, health: str = "/health") -> None:
+    assert client.get(health).status_code == 200
+    for headers in ({}, {"Authorization": f"Bearer {WRONG_KEY}"}, {"Authorization": DUMMY_KEY}):
+        denied = client.get(path, headers=headers)
+        assert denied.status_code == 401 and DUMMY_KEY not in denied.text
+    for raw in NON_ASCII_AUTHORIZATION:
+        denied = client.get(path, headers={"Authorization": raw})  # type: ignore[dict-item]
+        assert denied.status_code == 401, denied.text
+    accepted = client.get(path, headers={"Authorization": f"Bearer {DUMMY_KEY}"})
+    assert accepted.status_code == 200, accepted.text
+    for docs in DOC_PATHS:
+        assert client.get(docs).status_code == 401
+        bearer = {"Authorization": f"Bearer {DUMMY_KEY}"}
+        assert client.get(docs, headers=bearer).status_code == 404
 
 
 def test_knowledge_key_maps_to_the_configured_gateway_actor(
@@ -614,7 +613,8 @@ def test_knowledge_key_maps_to_the_configured_gateway_actor(
     composition = compose_curator_service(
         resolved, managed_embedding_backend_factory=never_loaded_embedding
     )
-    assert_bearer_contract(composition.app, "/knowledge-v1/dashboard")
+    with TestClient(composition.app) as client:
+        assert_bearer_contract(client, "/knowledge-v1/dashboard")
 
 
 def test_knowledge_and_embedding_fail_closed_without_their_key_file(
@@ -644,9 +644,12 @@ def test_embedding_requires_its_key_and_keeps_health_public(
     payload = profile_payload(project_root, EMBEDDING_PROFILE)
     keyed_listener(payload["embedding"]["api"], key_file, None)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
-    composition = compose_managed_embedding_service(resolved)
-    assert_bearer_contract(composition.app, "/v1/service-info")
+    composition = compose_managed_embedding_service(
+        resolved, backend_factory=never_loaded_embedding
+    )
+    # The listener publishes and retracts its lease within one serving lifespan.
     with TestClient(composition.app) as client:
+        assert_bearer_contract(client, "/v1/service-info")
         info = client.get(
             "/v1/service-info", headers={"Authorization": f"Bearer {DUMMY_KEY}"}
         ).json()
@@ -695,13 +698,12 @@ def test_correction_serve_requires_the_key_and_maps_it_to_the_gateway_actor(
         resolved,  # type: ignore[arg-type]
         run_server=lambda app, **_kwargs: apps.append(app),
     )
-    assert_bearer_contract(apps[0], "/v1/correction-jobs/probe", health="/health/live")
     with TestClient(apps[0]) as client:
+        assert_bearer_contract(client, "/v1/correction-jobs/probe", health="/health/live")
         # Liveness (/health/live and the S1 /health) is public; the keyed /ready is not
         # (``inner`` has no /health route, so the public path reaches a 404, never a 401).
         assert client.get("/health").status_code == 404
         assert client.get("/ready").status_code == 401
-    with TestClient(apps[0]) as client:
         body = client.get(
             "/v1/correction-jobs/probe", headers={"Authorization": f"Bearer {DUMMY_KEY}"}
         ).json()
