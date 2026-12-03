@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -6498,6 +6500,7 @@ class OcrVlmSettings(FrozenConfigModel):
     api_key_file: str | None
     tls_ca_bundle_file: str | None
     model_alias: str = Field(min_length=1)
+    expected_upstream_model: Annotated[StrictStr, StringConstraints(strip_whitespace=False)]
     prompt: str = Field(min_length=1)
     # Sent on every request so a server launch default can never decide it.
     thinking: StrictBool
@@ -6518,6 +6521,10 @@ class OcrVlmSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_client(self) -> Self:
+        from image_correction.ocr_identity import OCR_MODEL_ID_PATTERN
+
+        if re.fullmatch(OCR_MODEL_ID_PATTERN, self.expected_upstream_model) is None:
+            raise ValueError("OCR expected_upstream_model is invalid")
         normalized = validate_knowledge_client_url(
             self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label="OCR VLM"
         )
@@ -6548,6 +6555,48 @@ OCR_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+class OcrCloudReaderSettings(FrozenConfigModel):
+    """An explicit, finite OCR-only grant for one paid reader."""
+
+    authorize_ocr_verification: StrictBool
+    api_key_file: str = Field(min_length=1)
+    expected_upstream_model: Annotated[StrictStr, StringConstraints(strip_whitespace=False)]
+    prompt: str = Field(min_length=1)
+    temperature: StrictFloat | None = Field(ge=0.0, allow_inf_nan=False)
+    max_output_tokens: StrictInt = Field(ge=1)
+    coordinate_scale: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_response_bytes: StrictInt = Field(ge=1)
+    ledger_path: str = Field(min_length=1)
+    window_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
+    window_start: AwareDatetime
+    window_end: AwareDatetime
+    max_calls: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)
+
+    @model_validator(mode="after")
+    def validate_grant(self) -> Self:
+        from image_correction.ocr_identity import OCR_MODEL_ID_PATTERN
+
+        _require_direct_secret_child(self.api_key_file, "OCR cloud API key file")
+        if re.fullmatch(OCR_MODEL_ID_PATTERN, self.expected_upstream_model) is None:
+            raise ValueError("OCR expected_upstream_model is invalid")
+        if (
+            self.window_start.utcoffset() != timedelta(0)
+            or self.window_end.utcoffset() != timedelta(0)
+            or self.window_start >= self.window_end
+        ):
+            raise ValueError("OCR call window must have increasing UTC bounds")
+        path = PurePosixPath(self.ledger_path.replace("\\", "/"))
+        if (
+            path.parts[:1] != ("runs",)
+            or len(path.parts) < 2
+            or ".." in path.parts
+            or ":" in self.ledger_path
+        ):
+            raise ValueError("OCR call ledger requires a project-local runs path")
+        return self
+
+
 class _OcrThreadCountError(ValueError):
     """Invalid OCR thread count for the native worker interface."""
 
@@ -6561,7 +6610,7 @@ class OcrSettings(FrozenConfigModel):
     loader refuses any mix.
     """
 
-    reader: Literal["surya", "paddleocr_vl", "vlm"]
+    reader: Literal["surya", "paddleocr_vl", "vlm", "gemini", "claude"]
     model: str = Field(min_length=1)
     revision: str = Field(min_length=1)
     weights_path: str | None = Field(min_length=1)
@@ -6571,6 +6620,7 @@ class OcrSettings(FrozenConfigModel):
     surya: OcrSuryaSettings | None
     paddle: OcrPaddleSettings | None
     vlm: OcrVlmSettings | None
+    cloud: OcrCloudReaderSettings | None = Field(default=None, exclude_if=lambda v: v is None)
     # Per-worker budget and reserve (decision 373, F-S1); the lease placement is the shared
     # ``gpu_lease`` block (F-S2), read through the ``gpu_sharing`` view.
     resources: ResourceSettings

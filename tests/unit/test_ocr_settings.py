@@ -503,6 +503,7 @@ def test_vlm_values_are_effective() -> None:
         {"vlm__prompt": "Read the text."},
         {"vlm__coordinate_scale": 1.0},
         {"vlm__model_alias": "alias-b"},
+        {"vlm__expected_upstream_model": "observed-b"},
         {"vlm__temperature": 0.25},
         {"vlm__max_output_tokens": 512},
         {"vlm__runtime": "vllm"},

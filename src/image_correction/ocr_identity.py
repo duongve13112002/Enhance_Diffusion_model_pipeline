@@ -12,7 +12,13 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
+
+if TYPE_CHECKING:
+    from .config import OcrCloudReaderSettings
+
+# Protocol-bound model identifiers, never arbitrary upstream text.
+OCR_MODEL_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$"
 
 OcrReaderName = Literal["surya", "paddleocr_vl", "vlm"]
 PaddleTask = Literal["ocr", "spotting", "table", "formula", "chart", "seal"]
@@ -284,6 +290,7 @@ def vlm_identity_sha256(
     revision: str,
     runtime: str,
     model_alias: str,
+    expected_upstream_model: str,
     prompt: str,
     thinking: bool,
     temperature: float,
@@ -303,6 +310,7 @@ def vlm_identity_sha256(
             "revision": revision,
             "runtime": runtime,
             "model_alias": model_alias,
+            "expected_upstream_model": expected_upstream_model,
             "prompt": prompt,
             "thinking": thinking,
             "temperature": temperature,
@@ -314,6 +322,25 @@ def vlm_identity_sha256(
         ensure_ascii=True,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def cloud_identity_sha256(
+    reader: str, model: str, revision: str, cloud: OcrCloudReaderSettings
+) -> str:
+    """Declared cloud OCR identity. Credentials, budgets and observed IDs are separate."""
+    profile = cloud.model_dump(
+        include={
+            "expected_upstream_model",
+            "prompt",
+            "temperature",
+            "max_output_tokens",
+            "coordinate_scale",
+        }
+    )
+    raw = json.dumps(
+        [reader, model, revision, profile], ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def line_boxes_status(reader: str, task: str | None) -> BoxStatus:
@@ -328,6 +355,6 @@ def line_boxes_status(reader: str, task: str | None) -> BoxStatus:
         return "supported"
     if reader == "paddleocr_vl":
         return "unverified" if task == "spotting" else "none"
-    if reader == "vlm":
+    if reader in {"vlm", "gemini", "claude"}:
         return "unverified"
     raise ValueError("unsupported OCR reader")

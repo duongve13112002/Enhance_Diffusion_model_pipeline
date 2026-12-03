@@ -25,7 +25,11 @@ from .config import ResolvedRuntimeSettings
 from .gpu_lease import OCR_LEASE_LABEL, gpu_lease_manager_from_settings
 from .host_service_set import budgeted_lease_claim
 from .ocr_contracts import (
+    CLOUD_OCR_READERS,
     ERROR_STATUS,
+    EVIDENCE_REQUEST_HEADER,
+    EVIDENCE_WIRE_VERSION,
+    OBSERVED_READERS,
     WIRE_VERSION,
     OcrError,
     OcrResponse,
@@ -190,7 +194,7 @@ def line_features(settings: OcrSettings) -> dict[str, Any]:
     """What a client may rely on in ``lines`` for the configured reader and task."""
     task = settings.paddle.task if settings.paddle is not None else None
     boxes = line_boxes_status(settings.reader, task)
-    if settings.vlm is not None:
+    if settings.reader in OBSERVED_READERS:
         return {"boxes": boxes, "polygon": False, "confidence": False}
     identity = reader_identity(settings.reader)
     return {
@@ -278,7 +282,7 @@ def create_ocr_app(service: OcrService, *, signals: SignalContext) -> FastAPI:
 
     @app.get("/v1/service-info")
     async def info() -> dict[str, Any]:
-        identity = None if settings.vlm is not None else reader_identity(settings.reader)
+        identity = None if settings.reader in OBSERVED_READERS else reader_identity(settings.reader)
         return {
             "schema": WIRE_VERSION,
             "reader": settings.reader,
@@ -312,14 +316,26 @@ def create_ocr_app(service: OcrService, *, signals: SignalContext) -> FastAPI:
     @app.post("/v1/ocr")
     async def read(raw_request: Request) -> Response:
         try:
+            requested_evidence = raw_request.headers.get(EVIDENCE_REQUEST_HEADER)
+            if requested_evidence not in (None, EVIDENCE_WIRE_VERSION):
+                raise OcrError("invalid_request")
+            if settings.cloud is not None and requested_evidence is None:
+                raise OcrError("invalid_request")
+            version = (
+                EVIDENCE_WIRE_VERSION
+                if requested_evidence is not None and settings.reader in OBSERVED_READERS
+                else WIRE_VERSION
+            )
             request = parse_ocr_request(await raw_request.body())
             if request.model != settings.model:
                 raise OcrError("invalid_request")
             results = await service.read(request.images)
+            if version == WIRE_VERSION:
+                results = [item.model_copy(update={"observation": None}) for item in results]
             body = response_bytes(
                 OcrResponse.model_validate(
                     {
-                        "schema": WIRE_VERSION,
+                        "schema": version,
                         "model": settings.model,
                         "reader": settings.reader,
                         "identity_sha256": service.identity_sha256,
@@ -334,7 +350,7 @@ def create_ocr_app(service: OcrService, *, signals: SignalContext) -> FastAPI:
         return Response(
             body,
             media_type="application/json",
-            headers={"X-Ocr-Protocol": WIRE_VERSION, "X-Ocr-Identity": service.identity_sha256},
+            headers={"X-Ocr-Protocol": version, "X-Ocr-Identity": service.identity_sha256},
         )
 
     return app
@@ -344,6 +360,10 @@ def build_backend(resolved: ResolvedRuntimeSettings, settings: OcrSettings) -> O
     """The reader backend of a profile: bounded VLM calls, or the worker supervisor."""
     if settings.reader == "vlm":
         return vlm_backend_from_settings(resolved, settings)
+    if settings.reader in CLOUD_OCR_READERS:
+        from .ocr_cloud_reader import cloud_backend_from_settings
+
+        return cloud_backend_from_settings(resolved, settings)
     # The declared host set is checked (membership, exclusivity, byte admission); a budgeted
     # share also takes its ledger claim from it.
     claim = budgeted_lease_claim(resolved, "ocr")

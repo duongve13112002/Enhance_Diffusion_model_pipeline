@@ -430,8 +430,8 @@ def _verify_ocr_reader(resolved: ResolvedRuntimeSettings, _hashed: bool) -> str:
     ocr = resolved.settings.ocr
     if ocr is None:
         raise ConfigurationError("the runtime profile configures no OCR reader")
-    if ocr.reader == "vlm" or ocr.weights_path is None:
-        raise NotCheckedError("the VLM reader has no local weights; its model is a remote service")
+    if ocr.weights_path is None:
+        raise NotCheckedError("this OCR reader has no local weights; its model is a remote service")
     weights = resolved.project_paths.resolve(ocr.weights_path, approved_directories={"models"})
     verify_reader_weights(weights, reader_identity(ocr.reader))
     # The OCR verifier always hashes every pinned file, whatever the preflight's check mode.

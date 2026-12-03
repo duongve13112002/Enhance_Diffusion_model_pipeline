@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [OCR upstream observation and paid readers](R3-ocr-readers.md#ocr-upstream-observation-and-cloud-verification-readers) covers the versioned proof, caller authorization and durable call windows for disabled-by-default Gemini and Claude profiles. Verified with CPU and synthetic provider contracts. Live OCR quality and spending are unmeasured.
+
 - [Gemini dispatch and counted retries](../generation-pipeline.md#gemini-dispatch-and-counted-retries) covers live rights checks, counted claims and Retry-After handling for AUD-016 and AUD-019. Source and offline contract evidence cover dispatch and ledger state. Live provider timing is unmeasured.
 - [Displayed image coordinates](afix-v23a.md) describes encoded identity, displayed geometry, and metadata refusals for image consumers. Pillow source and CPU regression cases cover the contract. Live quality and performance are unmeasured.
 

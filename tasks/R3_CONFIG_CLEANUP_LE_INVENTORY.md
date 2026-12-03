@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **350** in 69 files. Classes: protocol-bound 272, artifact-bound 66, safety-bound 12.
+Total caps: **351** in 69 files. Classes: protocol-bound 272, artifact-bound 67, safety-bound 12.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -369,6 +369,7 @@ Total caps: **350** in 69 files. Classes: protocol-bound 272, artifact-bound 66,
 | 348 | `named_edit_manifest.py` | `NamedEditSettings` | `approvals` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
 | 349 | `named_edit_manifest.py` | `NamedEditManifest` | `jobs` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
 | 350 | `codex_edit_verification.py` | `CodexIntakeIndex` | `rows` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
+| 351 | `config.py` | `OcrCloudReaderSettings` | `max_calls` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R5 |
 
 ## Reasons
 
@@ -378,7 +379,7 @@ Total caps: **350** in 69 files. Classes: protocol-bound 272, artifact-bound 66,
 | R2 | protocol-bound | 17 | index or count field of an evidence record fixed by the qualification protocol |
 | R3 | protocol-bound | 18 | seed range of the sampler or provider wire (signed 32/64-bit integer) |
 | R4 | protocol-bound | 8 | TCP/UDP port range of the socket API (16-bit) |
-| R5 | artifact-bound | 44 | SQLite INTEGER storage limit (signed 64-bit): the largest value the ledger column, count parameter or evidence integer can hold; not a deployment ceiling |
+| R5 | artifact-bound | 45 | SQLite INTEGER storage limit (signed 64-bit): the largest value the ledger column, count parameter or evidence integer can hold; not a deployment ceiling |
 | R6 | protocol-bound | 6 | implementation capability stated in the source: the stage implements no more repair or retry than this, a larger value would be ignored |
 | R7 | protocol-bound | 87 | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
 | R8 | protocol-bound | 15 | documented parameter range of the OpenAI-compatible, Gemini or Anthropic API |

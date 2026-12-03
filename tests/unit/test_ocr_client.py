@@ -313,6 +313,24 @@ async def test_a_request_that_is_not_bytes_is_refused_before_any_request(image: 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 429])
+async def test_exhausted_reader_budget_is_terminal_even_on_legacy_status(status: int) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url)
+        return _resp(status, json={"error": {"code": "reader_budget_exhausted"}})
+
+    client = _client(
+        _mock(handler), monotonic=lambda: 1000.0, max_attempts=3, retry_backoff_seconds=0.25
+    )
+    with pytest.raises(OcrClientError, match="reader_budget_exhausted"):
+        await client.read(png_bytes())
+    assert len(calls) == 1
+    assert client.slept == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [429, 503])
 async def test_refusals_before_start_are_retried_within_max_attempts(status: int) -> None:
     calls = {"n": 0}

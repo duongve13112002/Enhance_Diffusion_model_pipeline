@@ -28,6 +28,7 @@ A match unit is a contiguous run of whole OCR lines, so ``STOPS`` is not ``STOP`
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
@@ -35,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
-from image_correction.ocr_contracts import OcrResponse
+from image_correction.ocr_contracts import EVIDENCE_WIRE_VERSION, OBSERVED_READERS, OcrResponse
 from image_correction.unicode_folding import fold_composed_letters
 
 TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
@@ -54,6 +55,7 @@ TEXT_MISSING: Final = "text_missing"
 TEXT_UNEXPECTED: Final = "text_unexpected"
 TEXT_READER_UNAVAILABLE: Final = "text_reader_unavailable"
 TEXT_READER_INCOMPLETE: Final = "text_reader_incomplete"
+TEXT_READER_IDENTITY_UNVERIFIED: Final = "text_reader_identity_unverified"
 TEXT_READER_DISSENT: Final = "text_reader_dissent"
 TEXT_QUORUM_NOT_MET: Final = "text_quorum_not_met"
 TEXT_READERS_DISAGREE: Final = "text_readers_disagree"
@@ -210,18 +212,33 @@ def not_checked(reason: str, *, mode: str = "off") -> TextCheckResult:
     return _result("not_checked", mode, (reason,))
 
 
-def reading_from_response(reader_id: str, response: OcrResponse) -> ReaderReading | ReaderFailure:
-    """One ``ocr-v1`` reply for one image; anything but exactly one result is a failure."""
+def reading_from_response(
+    reader_id: str, response: OcrResponse, *, source_sha256: str | None = None
+) -> ReaderReading | ReaderFailure:
+    """Read one image. VLM votes require a byte-bound, matched upstream model observation."""
 
     if len(response.results) != 1 or response.results[0].index != 0:
         return ReaderFailure(reader_id, TEXT_READER_INCOMPLETE)
     item = response.results[0]
+    identity = response.identity_sha256
+    if reader_id in OBSERVED_READERS or response.reader in OBSERVED_READERS:
+        observed = item.observation
+        if (
+            response.schema_ != EVIDENCE_WIRE_VERSION
+            or observed is None
+            or observed.status != "matched"
+            or observed.model is None
+            or observed.source_sha256 != source_sha256
+        ):
+            return ReaderFailure(reader_id, TEXT_READER_IDENTITY_UNVERIFIED)
+        # The same upstream model cannot vote twice through different declaring profiles.
+        identity = hashlib.sha256(f"{response.reader}\0{observed.model}".encode()).hexdigest()
     lines = tuple(line.plain_text for line in item.lines)
     if not lines and item.plain_text.strip():
         lines = tuple(item.plain_text.split("\n"))
     return ReaderReading(
         reader_id=reader_id,
-        identity_sha256=response.identity_sha256,
+        identity_sha256=identity,
         lines=lines,
         complete=item.complete,
         truncated=item.truncated,
@@ -488,9 +505,13 @@ def verify_text(
     if not readers:
         return probe
 
+    source_sha256 = hashlib.sha256(image_bytes).hexdigest()
+
     def ask(reader: TextReader) -> ReaderReading | ReaderFailure:
         try:
-            return reading_from_response(reader.reader_id, reader.read(image_bytes))
+            return reading_from_response(
+                reader.reader_id, reader.read(image_bytes), source_sha256=source_sha256
+            )
         except Exception:
             return ReaderFailure(reader.reader_id)
 

@@ -11,6 +11,7 @@ never enters a record; the caller records hashes and counts.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Sequence
 from typing import Final
 
@@ -58,7 +59,9 @@ class ReferenceImageTextReader:
             response = await asyncio.to_thread(reader.read, data)
         except Exception:
             raise ReferenceTextUnreadableError(reader.reader_id) from None
-        reading = reading_from_response(reader.reader_id, response)
+        reading = reading_from_response(
+            reader.reader_id, response, source_sha256=hashlib.sha256(data).hexdigest()
+        )
         if isinstance(reading, ReaderFailure) or not reading.is_complete:
             raise ReferenceTextUnreadableError(reader.reader_id)
         return "\n".join(reading.lines)

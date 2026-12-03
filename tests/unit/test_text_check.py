@@ -26,7 +26,17 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from image_correction.ocr_contracts import OcrImageResult, OcrLine, OcrResponse, OcrSize
+from image_correction.ocr_contracts import (
+    OcrImageResult,
+    OcrLine,
+    OcrModelObservation,
+    OcrResponse,
+    OcrSize,
+)
+from image_correction.reference_image_text import (
+    ReferenceImageTextReader,
+    ReferenceTextUnreadableError,
+)
 from image_correction.text_check import (
     LABEL_TEXT_NOT_CHECKED,
     TEXT_CHECK_MODES,
@@ -543,10 +553,23 @@ def test_a_reply_becomes_a_reading_from_the_markup_free_line_text() -> None:
 
 
 def test_without_lines_the_plain_text_is_split_on_newlines() -> None:
-    response = ocr_response("vlm", lines=(), text="PHỞ\nBÒ", plain_text="PHỞ\nBÒ")
-    parsed = reading_from_response("vlm", response)
+    digest = "a" * 64
+    observation = OcrModelObservation(status="matched", model="ocr-model", source_sha256=digest)
+
+    def response(text: str) -> OcrResponse:
+        base = ocr_response("vlm", lines=(), text=text, plain_text=text)
+        result = base.results[0].model_copy(update={"observation": observation})
+        return OcrResponse(
+            schema="ocr-v2",
+            model=base.model,
+            reader="vlm",
+            identity_sha256=base.identity_sha256,
+            results=(result,),
+        )
+
+    parsed = reading_from_response("vlm", response("PHỞ\nBÒ"), source_sha256=digest)
     assert isinstance(parsed, ReaderReading) and parsed.lines == ("PHỞ", "BÒ")
-    empty = reading_from_response("vlm", ocr_response("vlm", lines=(), text="", plain_text=""))
+    empty = reading_from_response("vlm", response(""), source_sha256=digest)
     assert isinstance(empty, ReaderReading) and empty.lines == ()
 
 
@@ -557,6 +580,58 @@ def test_without_lines_the_plain_text_is_split_on_newlines() -> None:
 def test_a_clean_stop_is_required_for_a_complete_reading(flags: dict[str, Any]) -> None:
     parsed = reading_from_response("surya", ocr_response("surya", **flags))
     assert isinstance(parsed, ReaderReading) and not parsed.is_complete
+
+
+def observed_ocr_response(digest: str, *, declared_identity: str = "a" * 64) -> OcrResponse:
+    observation = OcrModelObservation(status="matched", model="ocr-model", source_sha256=digest)
+    result = ocr_result(lines=(ocr_line("SALE"),), observation=observation)
+    return OcrResponse(
+        schema="ocr-v2",
+        model="served-ocr",
+        reader="vlm",
+        identity_sha256=declared_identity,
+        results=(result,),
+    )
+
+
+def test_matched_ocr_observation_bound_to_other_bytes_is_refused() -> None:
+    digest = hashlib.sha256(b"original bytes").hexdigest()
+    response = observed_ocr_response(digest)
+    assert isinstance(reading_from_response("vlm", response, source_sha256=digest), ReaderReading)
+
+    other = hashlib.sha256(b"other bytes").hexdigest()
+    assert reading_from_response("vlm", response, source_sha256=other) == ReaderFailure(
+        "vlm", "text_reader_identity_unverified"
+    )
+
+
+@pytest.mark.asyncio
+async def test_reference_reader_binds_evidence_to_the_bytes_it_reads() -> None:
+    original = b"reference bytes"
+    digest = hashlib.sha256(original).hexdigest()
+
+    class Reader:
+        reader_id = "vlm"
+
+        def read(self, image_bytes: bytes) -> OcrResponse:
+            return observed_ocr_response(digest)
+
+    reader = ReferenceImageTextReader([Reader()])
+    assert await reader.texts(digest, original, {}) == ("SALE",)
+    other = b"other reference bytes"
+    with pytest.raises(ReferenceTextUnreadableError, match="vlm"):
+        await reader.texts(hashlib.sha256(other).hexdigest(), other, {})
+
+
+def test_observed_model_identity_deduplicates_distinct_service_declarations() -> None:
+    digest = hashlib.sha256(b"original bytes").hexdigest()
+    one = reading_from_response("first", observed_ocr_response(digest), source_sha256=digest)
+    two = reading_from_response(
+        "second", observed_ocr_response(digest, declared_identity="b" * 64), source_sha256=digest
+    )
+    assert isinstance(one, ReaderReading) and isinstance(two, ReaderReading)
+    outcome = judge_text((present("SALE"),), (one, two), mode="strict", min_agreeing_readers=2)
+    assert outcome.status == "unverified" and "text_duplicate_reader" in outcome.reason_codes
 
 
 def test_a_reply_without_exactly_one_result_is_a_failure() -> None:

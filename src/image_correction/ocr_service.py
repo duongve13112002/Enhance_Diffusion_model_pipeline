@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
 
-from .ocr_contracts import OcrError, OcrImageResult
+from .ocr_contracts import OcrError, OcrImageResult, OcrModelObservation
+from .ocr_identity import OCR_MODEL_ID_PATTERN
 from .ocr_image import OcrImageLimits, PreparedImage, prepare_images
 from .ocr_results import paddle_image_result, surya_image_result, vlm_image_result
 from .ocr_settings import OcrSettings
@@ -58,6 +60,30 @@ class _Job:
     image: PreparedImage
     future: asyncio.Future[OcrImageResult]
     deadline: float
+
+
+def _map_observed(
+    job: _Job, raw: Mapping[str, Any], expected: str, scale: float, common: dict[str, Any]
+) -> OcrImageResult:
+    content = dict(raw)
+    reported = content.pop("model", None)
+    model = None
+    status: Literal["matched", "missing", "malformed", "mismatch"]
+    if "model" not in raw:
+        status = "missing"
+    elif not isinstance(reported, str) or re.fullmatch(OCR_MODEL_ID_PATTERN, reported) is None:
+        status = "malformed"
+    else:
+        model = reported
+        status = "matched" if model == expected else "mismatch"
+    result = vlm_image_result(job.index, raw=content, coordinate_scale=scale, **common)
+    return result.model_copy(
+        update={
+            "observation": OcrModelObservation(
+                status=status, model=model, source_sha256=job.image.sha256
+            )
+        }
+    )
 
 
 class OcrService:
@@ -353,6 +379,8 @@ class OcrService:
         self._pending.clear()
 
     def _map(self, job: _Job, raw: object) -> OcrImageResult:
+        if isinstance(raw, OcrError):
+            raise raw
         if not isinstance(raw, Mapping):
             raise OcrError("reader_output_invalid")
         settings, image = self.settings, job.image
@@ -362,9 +390,10 @@ class OcrService:
             "frame": image.frame,
             "max_lines": settings.max_lines_per_image,
         }
-        if settings.vlm is not None:
-            return vlm_image_result(
-                job.index, raw=raw, coordinate_scale=settings.vlm.coordinate_scale, **common
+        remote = settings.vlm or settings.cloud
+        if remote is not None:
+            return _map_observed(
+                job, raw, remote.expected_upstream_model, remote.coordinate_scale, common
             )
         if settings.paddle is not None:
             return paddle_image_result(job.index, task=settings.paddle.task, raw=raw, **common)

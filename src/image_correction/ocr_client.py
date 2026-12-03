@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import math
 import re
@@ -49,7 +50,15 @@ from image_correction.config import (
 from image_correction.endpoint_identity import ocr_identity_of
 from image_correction.endpoint_settings import build_pool
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
-from image_correction.ocr_contracts import WIRE_VERSION, OcrResponse
+from image_correction.ocr_contracts import (
+    CLOUD_OCR_READERS,
+    EVIDENCE_REQUEST_HEADER,
+    EVIDENCE_WIRE_VERSION,
+    OBSERVED_READERS,
+    READER_BUDGET_EXHAUSTED,
+    WIRE_VERSION,
+    OcrResponse,
+)
 from image_correction.outbound_tls import OutboundTlsError, client_verify, resolve_ca_bundle
 from image_correction.secrets import SecretLoadError
 from image_correction.service_dispatch import AttemptOutcome
@@ -184,14 +193,19 @@ class OcrReaderClient:
             except OutboundTlsError:
                 raise OcrClientError("tls_configuration_invalid") from None
         async with httpx.AsyncClient(**client_kwargs) as client:
-            raw, identity_sha256 = await self._exchange(client, body, deadline)
+            raw, identity_sha256, protocol = await self._exchange(client, body, deadline)
         return _parse_response(
-            raw, model=settings.model, reader=settings.reader_id, identity=identity_sha256
+            raw,
+            model=settings.model,
+            reader=settings.reader_id,
+            identity=identity_sha256,
+            protocol=protocol,
+            source_sha256=hashlib.sha256(image_bytes).hexdigest(),
         )
 
     async def _exchange(
         self, client: httpx.AsyncClient, body: bytes, deadline: float
-    ) -> tuple[bytes, str]:
+    ) -> tuple[bytes, str, str]:
         settings = self._settings
         headers = {
             "Authorization": self._authorization.decode("ascii"),
@@ -200,6 +214,8 @@ class OcrReaderClient:
             # Identity encoding keeps the decoded byte count equal to the wire count.
             "Accept-Encoding": "identity",
         }
+        if settings.reader_id in OBSERVED_READERS:
+            headers[EVIDENCE_REQUEST_HEADER] = EVIDENCE_WIRE_VERSION
         run = self._pool.run(deadline)
         last_code = "ocr_unavailable"
         failed_at: float | None = None
@@ -256,11 +272,18 @@ class OcrReaderClient:
                         timeout=timeout,
                     ) as response:
                         if response.status_code == 200:
-                            result = await _read_success(response, settings.max_response_bytes)
+                            result = await _read_success(
+                                response,
+                                settings.max_response_bytes,
+                                evidence_requested=settings.reader_id in OBSERVED_READERS,
+                            )
                             outcome = "completed"
                             return result
                         code = await _read_error_code(response)
-                        if response.status_code not in _RETRYABLE_STATUSES:
+                        if (
+                            code == READER_BUDGET_EXHAUSTED
+                            or response.status_code not in _RETRYABLE_STATUSES
+                        ):
                             outcome = "completed"
                             raise OcrClientError(code)
                         last_code = code
@@ -359,6 +382,12 @@ def text_readers_from_settings(
     if block is None:
         return ()
     readers: list[OcrTextReader] = []
+    if any(
+        reader.reader_id in CLOUD_OCR_READERS
+        and reader.reader_id not in resolved.settings.verification.attesting_providers
+        for reader in block.readers
+    ):
+        raise OcrClientError("reader_authorization_required")
     for reader in block.readers:
         try:
             if read_service_key is None:
@@ -405,8 +434,11 @@ async def _read_bounded(response: httpx.Response, limit: int) -> bytes:
     return bytes(data)
 
 
-async def _read_success(response: httpx.Response, limit: int) -> tuple[bytes, str]:
-    if response.headers.get(OCR_PROTOCOL_HEADER) != WIRE_VERSION:
+async def _read_success(
+    response: httpx.Response, limit: int, *, evidence_requested: bool
+) -> tuple[bytes, str, str]:
+    protocol = response.headers.get(OCR_PROTOCOL_HEADER, "")
+    if protocol != WIRE_VERSION and not (evidence_requested and protocol == EVIDENCE_WIRE_VERSION):
         raise OcrClientError("protocol_mismatch")
     declared = response.headers.get("content-length")
     if declared is not None and (not declared.isdigit() or int(declared) > limit):
@@ -414,7 +446,7 @@ async def _read_success(response: httpx.Response, limit: int) -> tuple[bytes, st
     identity = response.headers.get(OCR_IDENTITY_HEADER, "")
     if re.fullmatch(r"[0-9a-f]{64}", identity) is None:
         raise OcrClientError("protocol_mismatch")
-    return await _read_bounded(response, limit), identity
+    return await _read_bounded(response, limit), identity, protocol
 
 
 async def _read_error_code(response: httpx.Response) -> str:
@@ -436,8 +468,10 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _parse_response(raw: bytes, *, model: str, reader: str, identity: str) -> OcrResponse:
-    """A strict ``ocr-v1`` document for exactly this request, or ``response_invalid``."""
+def _parse_response(
+    raw: bytes, *, model: str, reader: str, identity: str, protocol: str, source_sha256: str
+) -> OcrResponse:
+    """Validate the negotiated response and bind model observations to the input bytes."""
 
     try:
         text = raw.decode("utf-8")
@@ -454,11 +488,15 @@ def _parse_response(raw: bytes, *, model: str, reader: str, identity: str) -> Oc
         raise OcrClientError("response_invalid") from None
     if (
         response.model != model
+        or response.schema_ != protocol
         or response.reader != reader
         or response.identity_sha256 != identity
         or len(response.results) != 1
         or response.results[0].index != 0
     ):
+        raise OcrClientError("response_invalid")
+    observation = response.results[0].observation
+    if observation is not None and observation.source_sha256 != source_sha256:
         raise OcrClientError("response_invalid")
     return response
 

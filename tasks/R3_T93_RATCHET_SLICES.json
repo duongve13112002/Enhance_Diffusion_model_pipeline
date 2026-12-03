@@ -224,6 +224,7 @@
       ["image_correction/config.py::MergedVlmSettings::local_attempts::PLANNER_LOCAL_MAX_ATTEMPTS",1,11192,null,"52f05d526bbc26a107cee50bb66579a75d838fcec7651e0b52da6ac8ffeefdd7","unchanged",10],
       ["image_correction/config.py::ModelMemoryConfirmerSettings::provider_id::max_length=64",1,10677,null,"8bc86d7e54dd39df06752c0d8dbbdf8262e7111df0d25f2f1c06331bc5189762","unchanged",84],
       ["image_correction/config.py::OcrApiSettings::port::65535",1,6407,null,"ca9f7164b358f84eec832aa6bff7eb062ca2a37ce7eed677b1f988905758580e","unchanged",46],
+      ["image_correction/config.py::OcrCloudReaderSettings::max_calls::SQLITE_COUNT_LIMIT_MAX",1,6574,null,"dd2deb77c230f5f72591f8cf5f36b39653018bd99cc75b6ef230bc7d11dc4a21","unchanged",7],
       ["image_correction/config.py::OcrSettings::worker_frame_max_bytes::WORKER_MAX_FRAME_BYTES",1,6572,null,"091cf731a2a50973116235b77f6e0216c086139a62f557ae9b320da92eaca94a","unchanged",82],
       ["image_correction/config.py::OpenAIImagesEditorSettings.reject_unsafe_raw_model_identity::-::max_length=128",1,4133,null,"6c7faddbde6be08cfa4ec1e0d46152ab32b587946b64afc1beb16d5d75a5bd8b","unchanged",31],
       ["image_correction/config.py::OpenAIImagesEditorSettings::extension_fields::max_length=8",1,4015,null,"1c04a2a0bfae842a03bb57c4cff2d8400e1dbeca27017886b77628fe99fb0db6","unchanged",51],

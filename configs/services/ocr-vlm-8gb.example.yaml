@@ -50,6 +50,7 @@ ocr:
     api_key_file: null
     tls_ca_bundle_file: null
     model_alias: qwen35-2b
+    expected_upstream_model: qwen35-2b
     prompt: 'Spotting all the text in the image with line-level, and output in JSON format as [{"bbox_2d": [x1, y1, x2, y2], "text_content": "text"}, ...].'
     thinking: false
     temperature: 0.0

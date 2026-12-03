@@ -26,8 +26,14 @@ from pydantic import (
 )
 
 from .json_depth import JsonDepthError, loads_bounded
+from .ocr_identity import OCR_MODEL_ID_PATTERN
 
 WIRE_VERSION: Final = "ocr-v1"
+EVIDENCE_WIRE_VERSION: Final = "ocr-v2"
+EVIDENCE_REQUEST_HEADER: Final = "X-Ocr-Evidence"
+CLOUD_OCR_READERS: Final = frozenset({"gemini", "claude"})
+OBSERVED_READERS: Final = CLOUD_OCR_READERS | {"vlm"}
+READER_BUDGET_EXHAUSTED: Final = "reader_budget_exhausted"
 # Protocol-bound: the request grammar is an object holding a string and a list of strings.
 MAX_OCR_REQUEST_JSON_DEPTH: Final = 4
 CoordinateFrame = Literal["stored_pixels", "oriented_pixels"]
@@ -51,6 +57,7 @@ ERROR_STATUS: Final[dict[str, int]] = {
     "request_timeout": 504,
     "reader_failed": 502,
     "reader_output_invalid": 502,
+    READER_BUDGET_EXHAUSTED: 403,
     "worker_protocol_error": 502,
     "response_too_large": 502,
 }
@@ -77,7 +84,7 @@ class OcrRequest(_Wire):
     images: list[StrictStr] = Field(min_length=1)
 
 
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def unique_ocr_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
@@ -97,7 +104,7 @@ def parse_ocr_request(raw: bytes) -> OcrRequest:
         value = loads_bounded(
             text,
             max_depth=MAX_OCR_REQUEST_JSON_DEPTH,
-            object_pairs_hook=_unique_pairs,
+            object_pairs_hook=unique_ocr_pairs,
             parse_constant=_reject_constant,
         )
         return OcrRequest.model_validate(value)
@@ -140,6 +147,18 @@ class OcrLine(_Wire):
         return self
 
 
+class OcrModelObservation(_Wire):
+    status: Literal["matched", "missing", "malformed", "mismatch"]
+    model: StrictStr | None = Field(pattern=OCR_MODEL_ID_PATTERN)
+    source_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def check_status(self) -> OcrModelObservation:
+        if (self.model is not None) != (self.status in {"matched", "mismatch"}):
+            raise ValueError("OCR model observation status and model disagree")
+        return self
+
+
 class OcrImageResult(_Wire):
     index: StrictInt = Field(ge=0)
     image_size: OcrSize
@@ -152,6 +171,7 @@ class OcrImageResult(_Wire):
     complete: StrictBool
     truncated: StrictBool
     malformed_rows: StrictInt = Field(ge=0)
+    observation: OcrModelObservation | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def boxes_inside_image(self) -> OcrImageResult:
@@ -164,7 +184,7 @@ class OcrImageResult(_Wire):
 
 
 class OcrResponse(_Wire):
-    schema_: Literal["ocr-v1"] = Field(alias="schema")
+    schema_: Literal["ocr-v1", "ocr-v2"] = Field(alias="schema")
     model: StrictStr
     reader: StrictStr
     identity_sha256: StrictStr
@@ -173,6 +193,15 @@ class OcrResponse(_Wire):
     model_config = ConfigDict(
         extra="forbid", strict=True, frozen=True, populate_by_name=True, hide_input_in_errors=True
     )
+
+    @model_validator(mode="after")
+    def check_evidence_version(self) -> OcrResponse:
+        evidence = self.schema_ == EVIDENCE_WIRE_VERSION
+        if evidence and self.reader not in OBSERVED_READERS:
+            raise ValueError("OCR model observations require a VLM reader")
+        if any((item.observation is not None) != evidence for item in self.results):
+            raise ValueError("OCR observations do not match the response version")
+        return self
 
 
 def response_bytes(response: OcrResponse) -> bytes:

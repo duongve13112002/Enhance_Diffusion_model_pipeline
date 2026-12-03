@@ -20,7 +20,13 @@ from .config import (
     validate_resource_lease,
 )
 from .config import OcrSettings as OcrProfileShape
-from .ocr_identity import ReaderIdentity, identity_sha256, reader_identity, vlm_identity_sha256
+from .ocr_identity import (
+    ReaderIdentity,
+    cloud_identity_sha256,
+    identity_sha256,
+    reader_identity,
+    vlm_identity_sha256,
+)
 from .resource_settings import ResourceCapabilities, check_capabilities
 
 # What the OCR service can honour today (decisions 364, 366): the worker caps the CUDA
@@ -92,10 +98,18 @@ class OcrSettings(OcrProfileShape):
             (self.surya is None) != (self.reader != "surya")
             or (self.paddle is None) != (self.reader != "paddleocr_vl")
             or (self.vlm is None) != (self.reader != "vlm")
+            or (self.cloud is None) != (self.reader not in {"gemini", "claude"})
         ):
             raise ValueError("OCR profile must hold exactly the settings block of its reader")
-        if self.reader == "vlm":
-            self._validate_vlm_reader()
+        remote = self.vlm or self.cloud
+        if remote is not None:
+            self._validate_remote_reader(remote.call_timeout_seconds)
+            if self.cloud is not None and (self.cloud.temperature is None) != (
+                self.reader == "claude"
+            ):
+                raise ValueError(
+                    "OCR Gemini requires temperature and OCR Claude requires null temperature"
+                )
         else:
             self._validate_local_reader()
         if not self.allowed_image_media_types or len(set(self.allowed_image_media_types)) != len(
@@ -172,10 +186,8 @@ class OcrSettings(OcrProfileShape):
         ):
             raise ValueError("OCR venv_path requires a project-local interpreter directory")
 
-    def _validate_vlm_reader(self) -> None:
-        """The VLM reader is a client: no weights, worker, GPU, cache or temp tree here."""
-        vlm = self.vlm
-        assert vlm is not None
+    def _validate_remote_reader(self, call_timeout_seconds: float) -> None:
+        """Remote readers run as CPU clients with a finite upstream request budget."""
         if any(
             value is not None
             for value in (
@@ -193,14 +205,9 @@ class OcrSettings(OcrProfileShape):
             # The VLM service owns its GPU; this client uses none.
             raise ValueError("the OCR vlm reader runs on the cpu resource block with no GPU lease")
         check_capabilities(self.resources, OCR_CAPABILITIES)
-        if vlm.thinking:
+        if self.vlm is not None and self.vlm.thinking:
             raise ValueError("OCR with VLM thinking is not qualified; grounding is measured off")
-        if not all(
-            math.isfinite(value)
-            for value in (vlm.temperature, vlm.connect_timeout_seconds, vlm.call_timeout_seconds)
-        ):
-            raise ValueError("OCR deadlines must be finite")
-        if vlm.call_timeout_seconds >= self.request_timeout_seconds:
+        if call_timeout_seconds >= self.request_timeout_seconds:
             raise ValueError("OCR VLM call timeout must fit inside the request deadline")
 
     def local(self) -> LocalReaderFields:
@@ -234,6 +241,8 @@ class OcrSettings(OcrProfileShape):
 
     def identity_digest(self) -> str:
         """Digest returned with every answer: the approved artifact set, or the VLM binding."""
+        if self.cloud is not None:
+            return cloud_identity_sha256(self.reader, self.model, self.revision, self.cloud)
         if self.vlm is None:
             return identity_sha256(self.identity)
         return vlm_identity_sha256(
@@ -241,6 +250,7 @@ class OcrSettings(OcrProfileShape):
             revision=self.revision,
             runtime=self.vlm.runtime,
             model_alias=self.vlm.model_alias,
+            expected_upstream_model=self.vlm.expected_upstream_model,
             prompt=self.vlm.prompt,
             thinking=self.vlm.thinking,
             temperature=self.vlm.temperature,
@@ -255,7 +265,7 @@ class OcrSettings(OcrProfileShape):
 
     def required_frame_bytes(self) -> int:
         """Worst-case ``run`` frame: a full batch of base64 PNGs plus envelope text."""
-        if self.vlm is not None:
+        if self.vlm is not None or self.cloud is not None:
             return 0
         per_image = (
             self.png_worst_case_bytes() * _BASE64_NUMERATOR + _BASE64_DENOMINATOR - 1
@@ -264,7 +274,7 @@ class OcrSettings(OcrProfileShape):
 
     def weights_bytes(self) -> int:
         """Safetensors bytes one worker maps; activations are measured in the live round."""
-        if self.vlm is not None:
+        if self.vlm is not None or self.cloud is not None:
             return 0
         return sum(
             size
@@ -281,9 +291,10 @@ class OcrSettings(OcrProfileShape):
             self.max_queue_depth + self.max_images_per_request * api.max_concurrent_requests
         ) * self.png_worst_case_bytes()
         buffers = api.max_concurrent_requests * (2 * api.max_request_bytes + api.max_response_bytes)
-        if self.vlm is not None:
+        remote = self.vlm or self.cloud
+        if remote is not None:
             # One in-flight reply per slot replaces the worker frames; no weights are mapped.
-            frames = self.resources.worker_count * self.vlm.max_response_bytes
+            frames = self.resources.worker_count * remote.max_response_bytes
         else:
             frames = self.resources.worker_count * 2 * self.local().worker_frame_max_bytes
         return (

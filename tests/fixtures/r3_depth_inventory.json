@@ -2314,11 +2314,21 @@
     "upstream": "_parse_response: loads_bounded(text, max_depth=MAX_REQUEST_JSON_DEPTH, ...) runs on the same text first; max_response_bytes caps it before that."
   },
   {
+    "file": "ocr_cloud_reader.py",
+    "function": "_bounded_chunks",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(body, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique_ocr_pairs)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "The provider response hook bounds body bytes and validates nesting and unique keys before the SDK consumes the same bytes. The relative import is not recognized as bounded by the static resolver."
+  },
+  {
     "file": "ocr_contracts.py",
     "function": "parse_ocr_request",
     "parser": "json_depth.loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(text, max_depth=MAX_OCR_REQUEST_JSON_DEPTH, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)",
+    "call": "loads_bounded(text, max_depth=MAX_OCR_REQUEST_JSON_DEPTH, object_pairs_hook=unique_ocr_pairs, parse_constant=_reject_constant)",
     "bounded": false,
     "class": "BOUNDED",
     "reason": "OCR request decoder: explicit per-family depth ceiling; the server boundary reads the body bounded by api.max_request_bytes before the parser runs. The relative json_depth spelling is not claimed as bounded=True by the static resolver."
@@ -2348,7 +2358,7 @@
     "function": "parse_chat_reply",
     "parser": "json_depth.loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(raw.decode('utf-8'), max_depth=_REPLY_JSON_DEPTH)",
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=_REPLY_JSON_DEPTH, object_pairs_hook=unique_ocr_pairs)",
     "bounded": false,
     "class": "BOUNDED",
     "reason": "VLM chat reply decoder: explicit depth ceiling; the reply is read under the configured vlm.max_response_bytes cap before it is decoded. The relative json_depth spelling is not claimed as bounded=True by the static resolver."

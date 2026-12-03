@@ -17,6 +17,7 @@ import contextlib
 import json
 import re
 import time
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Final
@@ -33,13 +34,15 @@ from .config import (
     project_service_secret_loader,
 )
 from .json_depth import JsonDepthError, loads_bounded
-from .ocr_contracts import OcrError
+from .ocr_contracts import OcrError, unique_ocr_pairs
 from .ocr_image import PreparedImage
 from .ocr_settings import OcrSettings
 from .ocr_supervisor import StopEvidence
 from .outbound_tls import OutboundTlsError, client_verify, resolve_ca_bundle
 from .secrets import SecretLoadError
 from .vlm_runtime import runtime_adapter
+
+type OcrRemoteResult = dict[str, object] | OcrError
 
 # Protocol-bound: the OpenAI-compatible chat route that llama.cpp, vLLM, SGLang and the
 # project's own VLM gateway serve.
@@ -98,10 +101,12 @@ async def _read_bounded(response: httpx.Response, limit: int) -> bytes:
     return bytes(data)
 
 
-def parse_chat_reply(raw: bytes) -> dict[str, str]:
-    """``{"text", "finish_reason"}`` of the one choice of a chat completion."""
+def parse_chat_reply(raw: bytes) -> dict[str, object]:
+    """Keep the reported model alongside the one OCR choice until service validation."""
     try:
-        payload = loads_bounded(raw.decode("utf-8"), max_depth=_REPLY_JSON_DEPTH)
+        payload = loads_bounded(
+            raw.decode("utf-8"), max_depth=_REPLY_JSON_DEPTH, object_pairs_hook=unique_ocr_pairs
+        )
         choices = payload["choices"]
         if not isinstance(choices, list) or len(choices) != 1:
             raise ValueError("one choice expected")
@@ -111,41 +116,24 @@ def parse_chat_reply(raw: bytes) -> dict[str, str]:
         raise OcrError("reader_output_invalid") from None
     if not isinstance(text, str) or not isinstance(finish, str):
         raise OcrError("reader_output_invalid")
-    return {"text": text, "finish_reason": finish}
+    reply: dict[str, object] = {"text": text, "finish_reason": finish}
+    if "model" in payload:
+        reply["model"] = payload["model"]
+    return reply
 
 
-class VlmReaderBackend:
-    """Slots, deadlines and error mapping of the VLM reader; one instance per service."""
+class RemoteOcrBackend(ABC):
+    """Common admission slots and drain for reader backends without a local model."""
 
-    def __init__(
-        self,
-        settings: OcrSettings,
-        *,
-        authorization: bytes | None,
-        ca_bundle: Path | None,
-        transport: httpx.AsyncBaseTransport | None = None,
-        monotonic: Callable[[], float] = time.monotonic,
-    ) -> None:
-        """``transport`` and ``monotonic`` are seams for labelled tests."""
-        if settings.vlm is None:
-            raise ValueError("the VLM reader backend requires the vlm reader profile")
-        if authorization is not None and not authorization.startswith(b"Bearer "):
-            raise ValueError("VLM client authorization must be a Bearer value")
+    def __init__(self, settings: OcrSettings, monotonic: Callable[[], float]) -> None:
         self._settings = settings
-        self._vlm = settings.vlm
-        self._authorization = authorization
-        self._ca_bundle = ca_bundle
-        self._transport = transport
         self._monotonic = monotonic
         self._idle: asyncio.Queue[int] = asyncio.Queue()
         self._busy: set[int] = set()
-        self._inflight: set[asyncio.Future[list[dict[str, str]]]] = set()
+        self._inflight: set[asyncio.Future[list[OcrRemoteResult]]] = set()
         self._started = False
         self._calls = 0
         self._failed_calls = 0
-
-    def __repr__(self) -> str:
-        return "VlmReaderBackend(base_url=<configured>, authorization=<redacted>)"
 
     @property
     def started(self) -> bool:
@@ -176,7 +164,7 @@ class VlmReaderBackend:
 
     async def run(
         self, images: Sequence[PreparedImage], *, timeout: float, wait_seconds: float
-    ) -> list[dict[str, str]]:
+    ) -> list[OcrRemoteResult]:
         """Read ``images`` on the first idle slot, in order; any failed image fails the batch."""
         if not self._started:
             raise OcrError("service_closed")
@@ -201,9 +189,53 @@ class VlmReaderBackend:
             if self._started:
                 self._idle.put_nowait(slot)
 
+    @abstractmethod
     async def _read_batch(
         self, images: Sequence[PreparedImage], deadline: float
-    ) -> list[dict[str, str]]:
+    ) -> list[OcrRemoteResult]: ...
+
+    async def stop(self) -> StopEvidence:
+        """Cancel what is in flight and close the slots; there is no process or lease to prove."""
+        self._started = False
+        pending = list(self._inflight)
+        for work in pending:
+            work.cancel()
+        for work in pending:
+            with contextlib.suppress(BaseException):
+                await work
+        while not self._idle.empty():
+            self._idle.get_nowait()
+        return StopEvidence()
+
+
+class VlmReaderBackend(RemoteOcrBackend):
+    """The OpenAI-compatible upstream reader."""
+
+    def __init__(
+        self,
+        settings: OcrSettings,
+        *,
+        authorization: bytes | None,
+        ca_bundle: Path | None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if settings.vlm is None:
+            raise ValueError("the VLM reader backend requires the vlm reader profile")
+        if authorization is not None and not authorization.startswith(b"Bearer "):
+            raise ValueError("VLM client authorization must be a Bearer value")
+        super().__init__(settings, monotonic)
+        self._vlm = settings.vlm
+        self._authorization = authorization
+        self._ca_bundle = ca_bundle
+        self._transport = transport
+
+    def __repr__(self) -> str:
+        return "VlmReaderBackend(base_url=<configured>, authorization=<redacted>)"
+
+    async def _read_batch(
+        self, images: Sequence[PreparedImage], deadline: float
+    ) -> list[OcrRemoteResult]:
         vlm = self._vlm
         client_kwargs: dict[str, Any] = {
             "base_url": vlm.base_url,
@@ -217,7 +249,7 @@ class VlmReaderBackend:
                 client_kwargs["verify"] = client_verify(self._ca_bundle)
             except OutboundTlsError:
                 raise OcrError("setup_refused") from None
-        replies: list[dict[str, str]] = []
+        replies: list[OcrRemoteResult] = []
         async with httpx.AsyncClient(**client_kwargs) as client:
             for image in images:
                 remaining = deadline - self._monotonic()
@@ -230,7 +262,7 @@ class VlmReaderBackend:
 
     async def _call(
         self, client: httpx.AsyncClient, image: PreparedImage, seconds: float
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         vlm = self._vlm
         headers = {
             "Accept": "application/json",
@@ -277,19 +309,6 @@ class VlmReaderBackend:
         except OcrError:
             self._failed_calls += 1
             raise
-
-    async def stop(self) -> StopEvidence:
-        """Cancel what is in flight and close the slots; there is no process or lease to prove."""
-        self._started = False
-        pending = list(self._inflight)
-        for work in pending:
-            work.cancel()
-        for work in pending:
-            with contextlib.suppress(BaseException):
-                await work
-        while not self._idle.empty():
-            self._idle.get_nowait()
-        return StopEvidence()
 
 
 def _status_code(status: int) -> str:
