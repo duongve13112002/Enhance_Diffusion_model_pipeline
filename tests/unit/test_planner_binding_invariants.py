@@ -246,7 +246,15 @@ def test_a_repair_cannot_flag_a_span_broader_than_the_first_replys(provider: str
     wider = flag_last(typed_wire(both), 2)
     result = plan_with_raw_repair(first, wider, provider)
     assert not _trusted(result.ledger)
-    assert "planner_binding_negative_scope" in {d.code for d in result.ledger.diagnostics}
+    if provider == "claude":
+        first_attempt, repair = result.ledger.planner_attempts
+        assert first_attempt.detail is not None and repair.detail is not None
+        assert "binding_negative_scope" in {issue.code for issue in repair.detail.issues}
+        assert "planner_repair_untrusted" in {d.code for d in result.ledger.diagnostics}
+        assert sum(item.requested_edit for item in first_attempt.detail.items) == 1
+        assert sum(item.requested_edit for item in repair.detail.items) == 2
+    else:
+        assert "planner_binding_negative_scope" in {d.code for d in result.ledger.diagnostics}
     kept = flag_last(typed_wire(first_items), 1)
     assert _trusted(plan_with_raw_repair(first, kept, provider).ledger)
 

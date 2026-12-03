@@ -131,9 +131,12 @@ async def test_the_escalation_repair_replaces_the_fallback_reason(tmp_path: Path
         PlannerAttemptKind.REPAIR,
     ]
     assert (record["untrusted_reason"], record["deciding_attempt"]) == (
-        "planner_segment_not_atomic",
+        "planner_repair_untrusted",
         3,
     )
+    assert attempts[-2].detail is not None and attempts[-1].detail is not None
+    assert "segment_uncovered" in {item.code for item in attempts[-2].detail.issues}
+    assert "segment_not_atomic" in {item.code for item in attempts[-1].detail.issues}
     assert [item["label"] for item in planner_evidence(result.ledger)["attempts"]][-2:] == [
         "escalation",
         "escalation_repair",

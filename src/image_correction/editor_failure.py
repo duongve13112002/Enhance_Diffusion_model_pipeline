@@ -20,6 +20,7 @@ EDITOR_FAILURE_STATUS = MappingProxyType(
         "reference_geometry_exceeded": 422,
         "reference_geometry_mismatch": 422,
         "reference_size_not_multiple": 422,
+        "reference_too_large": 422,
         "reference_pixel_budget_exceeded": 422,
         "condition_geometry_exceeded": 422,
         "condition_output_size_mismatch": 400,

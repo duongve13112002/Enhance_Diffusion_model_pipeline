@@ -448,19 +448,19 @@ def test_a_multi_frame_image_is_refused_on_both_routes_when_it_would_be_cut(
         if getattr(probe, "n_frames", 1) < 2:
             pytest.skip("animated encoder produced one frame")
     media = f"image/{format_name.lower()}"
-    with pytest.raises(ImageTransferError) as caught:
-        fit_encoded_image(data, media, transfer(max_transfer_bytes=len(data) - 1, min_edge_px=8))
-    assert caught.value.code == IMAGE_TRANSFER_MULTIFRAME
-    # In bound: the bytes go through untouched, so nothing is cut by the fit.
-    assert fit_encoded_image(data, media, transfer()).data == data
     stage, _, _ = client(tmp_path)
     model = load_capabilities(stage._paths, stage.settings)
     frames = ClaudeImage(
         "REFERENCE:ref", "ref", media, 160, 120, hashlib.sha256(data).hexdigest(), data
     )
-    with pytest.raises(ClaudeImageTransferError) as claude_caught:
-        _normalise_image(frames, model, stage.settings.image_transfer, 1)
-    assert claude_caught.value.code == IMAGE_TRANSFER_MULTIFRAME
+    # Frame admission precedes both a byte-preserving send and a resize.
+    for limits in (transfer(), transfer(max_transfer_bytes=len(data) - 1, min_edge_px=8)):
+        with pytest.raises(ImageTransferError) as caught:
+            fit_encoded_image(data, media, limits)
+        assert caught.value.code == IMAGE_TRANSFER_MULTIFRAME
+        with pytest.raises(ClaudeImageTransferError) as claude_caught:
+            _normalise_image(frames, model, limits, 1)
+        assert claude_caught.value.code == IMAGE_TRANSFER_MULTIFRAME
 
 
 # --- a decompression-bomb header is refused before any decode ----------------------------------

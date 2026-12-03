@@ -62,6 +62,7 @@ from .editor_contracts import (
 )
 from .image_generation import limit_detail
 from .image_headers import (
+    ImageFrameError,
     read_encoded_image_header,
     read_png_structure,
     require_single_frame_image,
@@ -710,6 +711,8 @@ def _image_payload(
 ) -> ImagePayload:
     try:
         header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+    except ImageFrameError:
+        raise ImagesEditInputError("image_not_single_frame") from None
     except ValueError:
         raise ImagesEditInputError("invalid_image") from None
     if header.media_type != media:

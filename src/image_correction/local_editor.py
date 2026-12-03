@@ -720,6 +720,8 @@ def _decode_image(payload: ImagePayload | AutomaticReferenceImage, mode: str) ->
     with Image.open(io.BytesIO(payload.data)) as loaded:
         expected_size = payload.descriptor.size.width, payload.descriptor.size.height
         if mode == "L":
+            if "A" in loaded.getbands() or "transparency" in loaded.info:
+                raise ValueError("native mask must not carry transparency")
             if read_image_orientation(payload.data, loaded) != 1:
                 raise ValueError("native mask orientation must be identity")
             if loaded.size != expected_size:

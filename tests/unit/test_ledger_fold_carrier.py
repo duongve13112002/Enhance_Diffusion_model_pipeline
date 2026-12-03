@@ -821,7 +821,9 @@ class _Probe:
 def _envelope(edit_job: str | None) -> Any:
     from types import SimpleNamespace
 
-    return SimpleNamespace(request=SimpleNamespace(edit_job=edit_job, request_id="job-1"))
+    return SimpleNamespace(
+        request=SimpleNamespace(edit_job=edit_job, request_id="job-1", upstream_metadata={})
+    )
 
 
 @pytest.mark.parametrize(

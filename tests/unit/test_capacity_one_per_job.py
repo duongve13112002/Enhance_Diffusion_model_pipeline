@@ -40,6 +40,7 @@ from test_openai_images_correction_route import (
     ROUTE,
     Registry,
     build_executor,
+    executor_with_listener_envelope,
     resolved_for,
 )
 
@@ -395,7 +396,7 @@ def test_the_executor_refuses_a_non_add_plan_before_any_resource(
     }
     assert not OpenAIImagesCorrectionRouteExecutor(**kwargs)._editor_placed_only
     _editor_placed_only(monkeypatch)
-    executor = OpenAIImagesCorrectionRouteExecutor(**kwargs)
+    executor = executor_with_listener_envelope(monkeypatch, **kwargs)
     assert executor._editor_placed_only
     context = _context("c1-plan", resolved_value, capabilities.capability_id, seconds=10)
     # The registry double's plan is a reviewed relation edit, not an editor-placed ADD.

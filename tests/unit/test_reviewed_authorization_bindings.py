@@ -890,6 +890,8 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # from the job's own digest-checked artifacts and never serialized into authorization
         # bytes (tests/unit/test_user_supplied_references.py).
         "user_references",
+        # AUD-036: restored per attempt from the request-bound review bundle.
+        "edit_reference_plan",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",

@@ -854,9 +854,12 @@ def test_rep_one_repair_cannot_replace_prior_obligations_without_a_model_mapping
     # The repair can restore a bound negative because the first reply declared none.
     # It still drops the first reply's global obligation.
     assert {item.code for item in result.ledger.diagnostics} == {
-        "planner_repair_dropped_requirement",
-        "trusted_ledger_incomplete",
+        "planner_repair_dropped_requirement"
     }
+    first, repair = result.ledger.planner_attempts
+    assert first.detail is not None and repair.detail is not None
+    assert any(item.kind.value == "global" for item in first.detail.items)
+    assert all(item.kind.value != "global" for item in repair.detail.items)
     assert [a.attempt for a in result.ledger.planner_attempts] == [
         PlannerAttemptKind.NORMAL,
         PlannerAttemptKind.REPAIR,

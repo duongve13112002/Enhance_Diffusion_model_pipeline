@@ -548,10 +548,12 @@ def test_sdxl_preserves_binary_mask_polarity_and_rejects_alpha_or_gray_values(
         _source, decoded = backend._decode_inputs(make_request(mask_bytes=mask))
         assert set(decoded.get_flattened_data()).issubset({0, 255})
 
-    alpha = image_bytes(Image.new("RGBA", (8, 6), (255, 255, 255, 0)))
-    with pytest.raises(LocalEditorError) as captured:
-        backend._decode_inputs(make_request(mask_bytes=alpha))
-    assert captured.value.code == "invalid_image"
+    palette = Image.new("P", (8, 6), 0)
+    palette.info["transparency"] = 0
+    for image in (Image.new("RGBA", (8, 6), (255, 255, 255, 0)), palette):
+        with pytest.raises(LocalEditorError) as captured:
+            backend._decode_inputs(make_request(mask_bytes=image_bytes(image)))
+        assert captured.value.code == "invalid_image"
 
     gray = png(color=128)
     with pytest.raises(LocalEditorError) as captured:

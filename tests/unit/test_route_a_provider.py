@@ -201,7 +201,11 @@ async def test_a_local_pick_is_recorded_as_a_vlm_role_record_without_an_arm() ->
 
 
 @pytest.mark.asyncio
-async def test_the_local_request_is_text_only_on_the_configured_role_with_the_schema() -> None:
+async def test_the_local_request_is_text_only_on_the_configured_role_with_the_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The CI clock value can round 60 s upward when represented as an absolute deadline.
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: 1999.9999999999998)
     client = VlmClientDouble(owned(good("C1")))
     lease = Lease(client)
     stage, _ = local_stage(lease)
@@ -215,6 +219,21 @@ async def test_the_local_request_is_text_only_on_the_configured_role_with_the_sc
     assert 0 < call["timeout_seconds"] <= 60.0
     # One lease per job's calls: opened before the first call, released after the last.
     assert len(lease.entered) == 1 and lease.left == 1
+
+
+@pytest.mark.asyncio
+async def test_the_local_request_respects_a_non_default_call_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: 1999.9999999999998)
+    client = VlmClientDouble(owned(good("C1")))
+    timeout = 79.0
+    stage, _ = local_stage(Lease(client), call_timeout_seconds=timeout)
+
+    await run(stage)
+
+    (call,) = client.calls
+    assert 0 < call["timeout_seconds"] <= timeout
 
 
 @pytest.mark.asyncio

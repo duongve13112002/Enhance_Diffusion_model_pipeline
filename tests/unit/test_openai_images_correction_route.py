@@ -65,6 +65,7 @@ from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteExecutor,
     _OwnedImagesCall,
     _TransportGate,
+    listener_source_geometry,
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
 from image_correction.qwen_prompt_tokens import QwenPromptCounter
@@ -130,6 +131,7 @@ def qwen_dispatch(
         auto_references: Any = None
         auto_reference_use: Any = None
         rewritten_intent: Any = None
+        edit_reference_plan: Any = None
 
     support = SupportDouble(
         SimpleNamespace(
@@ -219,7 +221,22 @@ def qwen_dispatch(
         max_image_pixels=2048**2,
         preservation=NATIVE_ONLY_PRESERVATION,
     )
-    executor._source_geometry = executor._reference_cap = None
+    # Model the receiving listener independently of any actual deployment.
+    executor._listener = SimpleNamespace(
+        source_min_side=16,
+        source_max_side=2048,
+        source_max_pixels=executor._config.max_input_pixels,
+        source_size_multiple=16,
+        max_total_reference_pixels=2048**2,
+        qwen_image=counter.contract,
+    )
+    executor._source_geometry = listener_source_geometry(
+        executor._listener,
+        max_input_pixels=executor._config.max_input_pixels,
+        max_raw_reference_pixels=executor._config.max_raw_reference_pixels,
+    )
+    assert executor._source_geometry is not None
+    executor._reference_cap = None
 
     def revalidate(
         *_args: Any,
@@ -465,10 +482,7 @@ def test_qwen_executor_dispatches_with_request_bound_plan_and_preserves_default_
     sizes = [(1536, 1024), *((512, 768), (768, 512))] if references else [(1536, 1024)]
     assert recorded[0]["condition_sizes"] == sizes
     assert recorded[0]["target_size"] == sizes[0]
-    if policy == "match_output":
-        assert recorded[0]["sizing_plan"] == plan(sizes=tuple(sizes))
-    else:
-        assert "sizing_plan" not in recorded[0]
+    assert recorded[0]["sizing_plan"] == plan(policy, tuple(sizes))
 
 
 def test_qwen_executor_refuses_dynamic_rope_overflow_before_transport(
@@ -1391,7 +1405,7 @@ def test_executor_refuses_identity_drift_and_changed_controls(
         )
 
     kwargs["prompt_token_counter"] = counter
-    executor = OpenAIImagesCorrectionRouteExecutor(**kwargs)
+    executor = executor_with_listener_envelope(monkeypatch, **kwargs)
     assert executor.supports("job-a")
     now = time.monotonic()
     context = CandidateExecutionContext(

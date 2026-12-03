@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -747,11 +748,16 @@ class ConceptSelectionStage:
                 user_text=user_text,
                 schema=prompt.schema(ids, max_reason),
             )
+            now = asyncio.get_running_loop().time()
+            deadline = now + settings.call_timeout_seconds
+            # A rounded-up deadline can give the receiver more than the configured interval.
+            if deadline - now > settings.call_timeout_seconds:
+                deadline = math.nextafter(deadline, now)
             completion = await self._provider.complete(
                 request,
                 validated,
                 job_id=job_id,
-                deadline=asyncio.get_running_loop().time() + settings.call_timeout_seconds,
+                deadline=deadline,
                 role_cap=settings.max_calls_per_job,
                 seen=seen,
             )

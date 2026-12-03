@@ -201,10 +201,13 @@ def seed(
     )
 
 
-def payload_for(plan: dict[str, Any]):
+def payload_for(plan: dict[str, Any], *, provenance: dict[str, Any] | None = None):
     def build(service_id: str) -> bytes:
+        reviewed = {"plan": plan}
+        if provenance is not None:
+            reviewed["provenance"] = provenance
         request = {
-            "reviewed_plan": {"plan": plan},
+            "reviewed_plan": reviewed,
             "evidence": fixture_carrier_fields(
                 plan,
                 ("en",),
@@ -232,12 +235,27 @@ async def run(
     plan = stored_plan(led)
     if plan_changes is not None:
         plan_changes(plan)
+    result = result_for(led, **(provenance or {}))
+    plan_sha256 = hashlib.sha256(
+        json.dumps(
+            plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+    ).hexdigest()
+    plan_provenance = {
+        "reviewed": True,
+        "frozen": True,
+        "plan_sha256": plan_sha256,
+        "source_sha256": result.replay_key.source_sha256,
+    }
+    result = result.model_copy(
+        update={"replay_key": result.replay_key.model_copy(update={"plan_sha256": plan_sha256})}
+    )
     store = job_store(project_tmp)
     job = queue_candidate(
         store,
         job_id,
         SERVICE,
-        authorization_payload=payload_for(plan),
+        authorization_payload=payload_for(plan, provenance=plan_provenance),
         candidate_review_mode="automatic",
     )
     if allow_partial:
@@ -249,7 +267,6 @@ async def run(
         )
     if seeded:
         seed(store, job, led, planning_bytes(led, answerers=answerers))
-    result = result_for(led, **(provenance or {}))
     if mutate_result is not None:
         result = mutate_result(result)
 

@@ -18,9 +18,15 @@ from image_correction.requirement_ledger import (
     CoverageVerdict,
     NegativeScopeBaseline,
     PlannerAttemptKind,
+    RequirementKind,
     repair_supplied_negative_targets,
 )
-from image_correction.requirement_planner import PlannerProviderKind, _reply_negative_scopes
+from image_correction.requirement_planner import (
+    REPAIR_CHANGED_NEGATIVE_SCOPE_CODE,
+    PlannerProviderKind,
+    PlannerServiceDecision,
+    _reply_negative_scopes,
+)
 from tests.config_factories import make_requirement_planner_service
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import message
@@ -174,7 +180,16 @@ def test_first_reply_negative_scope_controls_recovery(tmp_path, case, baseline, 
 
 
 def run_scope_route(
-    tmp_path, route, prompt, first, candidate, *, trusted=False, blocked=False, oversized=False
+    tmp_path,
+    route,
+    prompt,
+    first,
+    candidate,
+    *,
+    trusted=False,
+    blocked=False,
+    oversized=False,
+    held=False,
 ):
     """Exercise Qwen repair with and without decision 236, and merged Claude repair."""
     if route == "merged_repair":
@@ -217,7 +232,8 @@ def run_scope_route(
     work = invocation(raw=prompt, allow_cloud=escalated).model_copy(
         update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
     )
-    ledger = asyncio.run(service.plan(work)).ledger
+    outcome = asyncio.run(service.plan(work))
+    ledger = outcome.ledger
     expected = [PlannerAttemptKind.NORMAL]
     if oversized:
         expected.append(PlannerAttemptKind.REEVALUATION)
@@ -225,10 +241,18 @@ def run_scope_route(
         expected.append(PlannerAttemptKind.REPAIR)
     assert provider.calls == expected
     if factory is not None:
-        escalates = not trusted and (not blocked or oversized)
+        escalates = not trusted and not held and (not blocked or oversized)
         assert len(factory.client.calls) == int(escalates)
         if escalates:
             assert ledger.planner_attempts[-1].escalation_trigger == "per_request"
+        if held:
+            assert outcome.decision is PlannerServiceDecision.NEEDS_REVIEW
+            assert not outcome.fallback_used
+            assert REPAIR_CHANGED_NEGATIVE_SCOPE_CODE in {item.code for item in ledger.diagnostics}
+            normal, repair = ledger.planner_attempts
+            assert [normal.attempt, repair.attempt] == expected
+            assert normal.response_sha256 == hashlib.sha256(encode(first).encode()).hexdigest()
+            assert repair.response_sha256 == hashlib.sha256(encode(candidate).encode()).hexdigest()
     return ledger
 
 
@@ -252,12 +276,20 @@ def test_repair_admits_only_a_prompt_bound_fresh_negative(tmp_path, route, first
     elif outcome == "still_omitted":
         candidate["requirements"] = candidate["requirements"][:1]
     trusted = outcome in {"restore", "still_omitted"}
-    ledger = run_scope_route(tmp_path, route, "no hat", first, candidate, trusted=trusted)
+    ledger = run_scope_route(
+        tmp_path, route, "no hat", first, candidate, trusted=trusted, held=outcome == "flagged"
+    )
     (repair,) = [a for a in ledger.planner_attempts if a.attempt is PlannerAttemptKind.REPAIR]
     assert repair.negative_repair_baseline == (
         "absent" if first_kind == "absent" else "recoverable"
     )
     assert (ledger.coverage_verdict is CoverageVerdict.TRUSTED) == trusted, ledger.diagnostics
+    if outcome == "flagged" and route == "standalone_escalation":
+        assert repair.detail is not None
+        (new_negative,) = (
+            item for item in repair.detail.items if item.kind is RequirementKind.NEGATIVE
+        )
+        assert new_negative.requested_edit and new_negative.change_kind is ChangeKind.OBJECT_REMOVE
     if outcome == "restore":
         (bound,) = [item for item in ledger.requirements if item.kind.value == "negative"]
         assert bound.text == "no hat" and bound.negative_target == bound.depends_on[0]
@@ -273,10 +305,23 @@ def test_repair_must_keep_a_declared_negative(tmp_path, route, outcome):
         candidate["requirements"].pop()
     else:
         candidate["requirements"][-1].update(requested_edit=True, change_kind="object_remove")
-    ledger = run_scope_route(tmp_path, route, "no hat", first, candidate)
+    ledger = run_scope_route(tmp_path, route, "no hat", first, candidate, held=True)
     assert ledger.coverage_verdict is not CoverageVerdict.TRUSTED
     (repair,) = [a for a in ledger.planner_attempts if a.attempt is PlannerAttemptKind.REPAIR]
     assert repair.negative_repair_baseline == "recoverable"
+    if route == "standalone_escalation":
+        normal = ledger.planner_attempts[0]
+        assert normal.detail is not None and repair.detail is not None
+        (original,) = (
+            item for item in normal.detail.items if item.kind is RequirementKind.NEGATIVE
+        )
+        assert not original.requested_edit and original.negative_target is not None
+        repaired = [item for item in repair.detail.items if item.kind is RequirementKind.NEGATIVE]
+        if outcome == "drop":
+            assert repaired == []
+        else:
+            (changed,) = repaired
+            assert changed.requested_edit and changed.change_kind is ChangeKind.OBJECT_REMOVE
 
 
 @pytest.mark.parametrize("route", ROUTES)

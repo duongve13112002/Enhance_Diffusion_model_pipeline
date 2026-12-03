@@ -80,10 +80,58 @@ from tests.unit.test_claude_escalation import (
     reserve,
 )
 from tests.unit.test_generation_pipeline_failures import PAIR, dated, finished, retrieval_setup
-from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
+from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 GEN_8GB = ("evaluation/r3-gen-8gb.example", "evaluation/r3-gen-8gb-correction.example")
 LOCAL_PROVIDER = "qwen-requirement-planner"
+
+
+@pytest.mark.asyncio
+async def test_per_request_repair_preserves_text_lineage_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.edit_model_check_support import ledger_for
+    from tests.unit.test_text_binding import (
+        DOOR,
+        HEAD,
+        NO_ENTITY,
+        SIGN,
+        TEXT,
+        entry,
+        reply_json,
+        stray,
+    )
+
+    first = reply_json(
+        [*HEAD, stray("ĐANG MỞ", "identity", TEXT, depends_on=NO_ENTITY)], complete=False
+    )
+    repair = reply_json([*HEAD, entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY), DOOR])
+    controller, _, factory = repair_controller(
+        tmp_path, message(json.dumps(first)), message(json.dumps(repair))
+    )
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [])
+    service = planner_service(controller, provider)
+    original_attempt = service._attempt
+    local = ledger_for("fox", [("fox", "entity")]).model_copy(
+        update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW}
+    )
+
+    async def attempt(**kwargs: Any) -> Any:
+        # Only the standing local result is doubled. Claude repair uses the real hold path.
+        if kwargs["provider"] is provider:
+            return PlannerAttemptOutcome.SUCCEEDED, local, None, ()
+        return await original_attempt(**kwargs)
+
+    monkeypatch.setattr(service, "_attempt", attempt)
+    work = invocation(raw=SIGN, allow_cloud=True).model_copy(
+        update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
+    )
+    result = await service.plan(work)
+    assert len(factory.client.calls) == 2
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert result.fallback_used
+    assert result.ledger.unbound_text_items == 1
+    assert "planner_repair_changed_text" in {item.code for item in result.ledger.diagnostics}
 
 
 def repair_settings(*, repair_attempts: int = 1, **budget: int) -> ClaudeSettings:

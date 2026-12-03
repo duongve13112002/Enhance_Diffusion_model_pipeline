@@ -22,6 +22,7 @@ from test_openai_images_correction_route import (
     Registry,
     Runtime,
     Visual,
+    executor_with_listener_envelope,
     resolved_for,
 )
 
@@ -42,7 +43,6 @@ from image_correction.correction_production import (
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import EditorResult, EditRequest
-from image_correction.openai_images_correction_route import OpenAIImagesCorrectionRouteExecutor
 from image_correction.support_assembly import SupportAssemblyRequest
 from image_correction.technical_verifier import TechnicalVerificationReport
 from image_correction.verification_contracts import VerificationReport
@@ -73,7 +73,8 @@ def _route_fixture(
         registry = Registry(capabilities)
         runtime = Runtime(registry)
         config = _openai_images_route_config(resolved, ROUTE)
-        executor = OpenAIImagesCorrectionRouteExecutor(
+        executor = executor_with_listener_envelope(
+            monkeypatch,
             resolved=resolved,
             service_id=ROUTE,
             capabilities=capabilities,

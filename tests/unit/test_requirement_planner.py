@@ -40,58 +40,6 @@ from tests.sqlite_support import TEST_SQLITE_POLICY
 PNG = b"\x89PNG\r\n\x1a\nplanner-image"
 
 
-@pytest.mark.asyncio
-async def test_per_request_repair_preserves_text_lineage_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from image_correction.requirement_ledger import CoverageVerdict
-    from tests.unit.claude_fixtures import message
-    from tests.unit.edit_model_check_support import ledger_for
-    from tests.unit.test_claude_escalation import PLAN_JOB, planner_service
-    from tests.unit.test_haiku_escalation import repair_controller
-    from tests.unit.test_text_binding import (
-        DOOR,
-        HEAD,
-        NO_ENTITY,
-        SIGN,
-        TEXT,
-        entry,
-        reply_json,
-        stray,
-    )
-
-    first = reply_json(
-        [*HEAD, stray("ĐANG MỞ", "identity", TEXT, depends_on=NO_ENTITY)], complete=False
-    )
-    repair = reply_json([*HEAD, entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY), DOOR])
-    controller, _, factory = repair_controller(
-        tmp_path, message(json.dumps(first)), message(json.dumps(repair))
-    )
-    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [])
-    service = planner_service(controller, provider)
-    original_attempt = service._attempt
-    local = ledger_for("fox", [("fox", "entity")]).model_copy(
-        update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW}
-    )
-
-    async def attempt(**kwargs: Any) -> Any:
-        # Only the standing local result is doubled. Claude repair uses the real hold path.
-        if kwargs["provider"] is provider:
-            return PlannerAttemptOutcome.SUCCEEDED, local, None, ()
-        return await original_attempt(**kwargs)
-
-    monkeypatch.setattr(service, "_attempt", attempt)
-    work = invocation(raw=SIGN, allow_cloud=True).model_copy(
-        update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
-    )
-    result = await service.plan(work)
-    assert len(factory.client.calls) == 2
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert result.fallback_used
-    assert result.ledger.unbound_text_items == 1
-    assert "planner_repair_changed_text" in {item.code for item in result.ledger.diagnostics}
-
-
 def invocation(
     request_id: str = "planner-1",
     *,

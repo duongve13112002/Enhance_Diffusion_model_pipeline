@@ -517,6 +517,7 @@ def _editor_references(result: Any, service: Service) -> Any:
     prepared = _allocate(_material(result.evidence, service.built), result.plan)
     request = SimpleNamespace(
         reviewed_plan=SimpleNamespace(plan=result.plan),
+        edit_reference_plan=None,
         auto_references=prepared.overlay,
         user_references=(),
         capabilities=capabilities_double(4),
