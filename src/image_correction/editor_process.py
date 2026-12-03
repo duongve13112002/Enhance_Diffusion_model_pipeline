@@ -702,27 +702,15 @@ class EditorProcessAdapter:
             raw = payload["generation_results"]
             if not isinstance(raw, list) or len(raw) != len(requests):
                 raise GenerationError("invalid_output", 502)
-            from .config import QWEN21_REVISION
-            from .qwen21_editor import (
-                QWEN21_MODEL_ID,
-                QWEN21_PROVIDER_ID,
-                QWEN21_RUNTIME_REVISION,
-            )
-
-            identity = {
-                "model": QWEN21_MODEL_ID,
-                "provider_id": QWEN21_PROVIDER_ID,
-                "model_revision": QWEN21_REVISION,
-                "runtime_revision": QWEN21_RUNTIME_REVISION,
-            }
-            if isinstance(self._admission, Flux2ImageBackend):
-                identity = self._admission.generation_identity()
             generated = tuple(
                 validate_json_bounded(
                     GenerationResult, json.dumps(value), max_depth=MAX_STORED_JSON_DEPTH
                 )
                 for value in raw
             )
+            if not isinstance(self._admission, (Flux2ImageBackend, Qwen21ReferenceEditBackend)):
+                raise GenerationError("unsupported_runtime", 503)
+            identity = self._admission.generation_identity()
             for request, result in zip(requests, generated, strict=True):
                 generation_request = cast(GenerationRequest, request)
                 if isinstance(

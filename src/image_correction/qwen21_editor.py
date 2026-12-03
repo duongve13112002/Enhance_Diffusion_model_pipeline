@@ -523,6 +523,7 @@ class Qwen21ReferenceEditBackend:
             self.validate_generation(item.request)
             if item.deadline_monotonic <= time.monotonic():
                 raise GenerationError("deadline_exceeded", 504)
+        identity = self.generation_identity()
         requests = tuple(item.request for item in items)
         first = requests[0]
         prompts = [request.prompt for request in requests for _ in range(request.n)]
@@ -573,12 +574,6 @@ class Qwen21ReferenceEditBackend:
             raise GenerationError("generation_encoder_not_configured", 503)
         results = []
         offset = 0
-        identity = {
-            "provider_id": QWEN21_PROVIDER_ID,
-            "model": QWEN21_MODEL_ID,
-            "model_revision": QWEN21_REVISION,
-            "runtime_revision": QWEN21_RUNTIME_REVISION,
-        }
         for request in requests:
             encoded = []
             for image in images[offset : offset + request.n]:
@@ -666,6 +661,7 @@ class Qwen21ReferenceEditBackend:
         self.validate_reference_generation(request)
         if item.deadline_monotonic <= time.monotonic():
             raise GenerationError("deadline_exceeded", 504)
+        identity = self.generation_identity()
         settings = self.generation_settings()
         if settings.encoding is None:
             raise GenerationError("generation_encoder_not_configured", 503)
@@ -726,12 +722,7 @@ class Qwen21ReferenceEditBackend:
                 request,
                 flattened,
                 policy=settings,
-                identity={
-                    "provider_id": QWEN21_PROVIDER_ID,
-                    "model": QWEN21_MODEL_ID,
-                    "model_revision": QWEN21_REVISION,
-                    "runtime_revision": QWEN21_RUNTIME_REVISION,
-                },
+                identity=identity,
                 max_output_bytes=self.config.max_output_bytes,
                 effective_seeds=False,
             ),
@@ -949,6 +940,38 @@ class Qwen21ReferenceEditBackend:
                 "Qwen instruction and condition images exceed the position budget.",
             )
         return budget
+
+    def generation_identity(self) -> dict[str, str]:
+        """Labels for this generation worker's selected and manifest-bound package."""
+
+        package_json = self.config.safetensors_package_json
+        if package_json is None:
+            return {
+                "provider_id": QWEN21_PROVIDER_ID,
+                "model": QWEN21_MODEL_ID,
+                "model_revision": QWEN21_REVISION,
+                "runtime_revision": QWEN21_RUNTIME_REVISION,
+            }
+        from .config import SafetensorsEditorPackageSettings
+        from .editor_package_identity import safetensors_package_identity
+        from .image_generation import GenerationError
+        from .paths import ProjectPaths
+
+        try:
+            selection = validate_json_bounded(
+                SafetensorsEditorPackageSettings, package_json, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            identity = safetensors_package_identity(
+                ProjectPaths(self.config.project_root), self.backend_id, selection
+            )
+        except (ValueError, OSError) as error:
+            raise GenerationError("setup_required", 503) from error
+        return {
+            "provider_id": identity.provider_id,
+            "model": identity.model_id,
+            "model_revision": identity.model_revision,
+            "runtime_revision": identity.runtime_revision,
+        }
 
     def _runtime_identity(self) -> tuple[str, str, str]:
         if self.config.safetensors_package_json is None:

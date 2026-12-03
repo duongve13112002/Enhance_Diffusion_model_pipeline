@@ -1914,9 +1914,13 @@ class CandidateCoordinator:
                 object_pairs_hook=_reject_duplicate_keys,
                 max_depth=MAX_STORED_JSON_DEPTH,
             )
-            plan = raw["support_request"]["reviewed_plan"]["plan"]
+            reviewed = raw["support_request"]["reviewed_plan"]
+            plan = reviewed["plan"]
             evidence = raw["support_request"].get("evidence")
             facts = payload_edit_facts(plan)
+            inapplicable = _frozen_count_inapplicable(result, visual, reviewed, chained=chained)
+            if inapplicable is None:
+                return None
             # T-LANG-MODEL-FIRST G2d: the checked readings and language tags come from the
             # authorization's evidence (digest-bound at mint time), never from the plan, which a
             # model replied with. Absent fields keep the word grammar until the cutover; fields
@@ -1963,7 +1967,7 @@ class CandidateCoordinator:
             relatives: dict[str, str] = {}
             bound: dict[str, tuple[str, ...]] = {}
             for item in requirements:
-                if item["kind"] == RequirementKind.COUNT.value:
+                if item["kind"] == RequirementKind.COUNT.value and item["id"] not in inapplicable:
                     targets = item["depends_on"]
                     if not isinstance(item["id"], str) or not isinstance(item["text"], str):
                         return None
@@ -2054,6 +2058,7 @@ class CandidateCoordinator:
             removal_texts=removal_texts,
             readings=readings,
             languages=carrier.languages,
+            inapplicable=inapplicable,
         )
 
     @staticmethod
@@ -2127,7 +2132,8 @@ class CandidateCoordinator:
         set). Decision 303a: a batched chain attests
         only through its whole verification against the original source
         (``_whole_verified_chain``), and only when every other stored requirement (the
-        must-keep items) is satisfied and every preservation check passed there.
+        must-keep items) is satisfied or legitimately frozen inapplicable, and every
+        preservation check passed there.
         """
 
         plan = self._final_count_plan(route, job_id, result)
@@ -2532,7 +2538,9 @@ class CandidateCoordinator:
             if check.status is RequirementStatus.SATISFIED
         }
         return all(
-            isinstance(item["id"], str) and item["id"] in satisfied for item in plan.requirements
+            isinstance(item["id"], str)
+            and (item["id"] in satisfied or item["id"] in plan.inapplicable)
+            for item in plan.requirements
         ) and all(
             check.status is PreservationStatus.PASSED
             for check in visual.payload.preservation_checks
@@ -3819,6 +3827,58 @@ class _FinalCountPlan:
     # read from words) and the planner's language tags of the prompt they were read from.
     readings: Mapping[str, FieldCountReading] | None = None
     languages: tuple[str, ...] = ()
+    inapplicable: frozenset[str] = frozenset()
+
+
+def _frozen_count_inapplicable(
+    result: CorrectionPipelineResult,
+    visual: VerificationReport,
+    reviewed: Mapping[str, Any],
+    *,
+    chained: bool,
+) -> frozenset[str] | None:
+    """Bind N/A answers to the same reviewed plan, source, and complete frozen coverage."""
+
+    checks = {check.requirement_id: check for check in visual.payload.checks}
+    answered_na = {
+        key for key, check in checks.items() if check.status is RequirementStatus.NOT_APPLICABLE
+    }
+    if not answered_na:
+        return frozenset()
+    frozen = result.frozen_registries
+    if frozen is None:
+        return None
+    plan, provenance = reviewed["plan"], reviewed["provenance"]
+    plan_sha256 = hashlib.sha256(
+        json.dumps(
+            plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+    ).hexdigest()
+    key = result.replay_key
+    planned = [item["id"] for item in plan["requirements"]]
+    frozen_ids = {item.requirement_id for item in frozen.requirements}
+    closed = {item.requirement_id for item in frozen.requirements if not item.applicable}
+    open_ids = {item.requirement_id for item in frozen.requirements if item.placer_not_applicable}
+    preservation_ids = {item.preservation_id for item in visual.payload.preservation_checks}
+    if (
+        provenance["reviewed"] is not True
+        or provenance["frozen"] is not True
+        or not plan_sha256 == provenance["plan_sha256"] == key.plan_sha256
+        or not visual.provenance.source_sha256 == provenance["source_sha256"] == key.source_sha256
+        or len(planned) != len(frozen_ids)
+        or len(frozen.requirements) != len(frozen_ids)
+        or len(visual.payload.checks) != len(checks)
+        or set(planned) != frozen_ids
+        or checks.keys() != frozen_ids
+        or len(preservation_ids) != len(visual.payload.preservation_checks)
+        or preservation_ids != {goal.preservation_id for goal in frozen.preservation_goals}
+        or not closed <= answered_na
+        or not answered_na <= closed | (set() if chained else open_ids)
+        or any(checks[identifier].count is not None for identifier in closed)
+    ):
+        return None
+    # An open placer answer never consumes the exemption; decision 502 handles it separately.
+    return frozenset(closed)
 
 
 def _answered_open_not_applicable(result: CorrectionPipelineResult) -> bool:

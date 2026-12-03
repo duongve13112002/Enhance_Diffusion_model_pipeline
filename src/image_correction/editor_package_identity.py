@@ -17,21 +17,24 @@ import hashlib
 import json
 import re
 from pathlib import PurePosixPath
-from typing import Any, Final, Literal, Self
+from typing import Any, Final, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import (
     FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
+    FLUX2_KLEIN_REPOSITORY,
     FLUX2_KLEIN_REVISION,
     FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_SHA256,
     FLUX2_KLEIN_TRANSFORMER_MANIFEST_SHA256,
     QWEN21_METADATA_MANIFEST_SHA256,
     QWEN21_PACKAGE_ID,
+    QWEN21_REPOSITORY,
     QWEN21_REVISION,
     QWEN21_TEXT_ENCODER_MANIFEST_SHA256,
     QWEN21_TRANSFORMER_MANIFEST_SHA256,
     QWEN21_VAE_MANIFEST_SHA256,
+    SafetensorsEditorPackageSettings,
 )
 from .editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
@@ -39,7 +42,12 @@ from .editor_safetensors import (
     package_model_id,
 )
 from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
-from .model_artifacts import ArtifactManifest, ArtifactManifestError, load_artifact_manifest
+from .model_artifacts import (
+    ArtifactManifest,
+    ArtifactManifestError,
+    ArtifactSource,
+    load_artifact_manifest,
+)
 from .paths import ProjectPathError, ProjectPaths
 from .qwen21_editor import QWEN21_MODEL_ID
 
@@ -86,6 +94,8 @@ _GGUF_IDENTITIES: dict[str, tuple[Any, ...]] = {
     ),
 }
 _MODEL_REVISIONS = {_FLUX: FLUX2_KLEIN_REVISION, _QWEN: QWEN21_REVISION}
+_MODEL_REPOSITORIES = {_FLUX: FLUX2_KLEIN_REPOSITORY, _QWEN: QWEN21_REPOSITORY}
+_PackageBackend = Literal["flux2_klein_native_mask", "qwen_image_2_1"]
 # Bounded identifier lengths of the report schema (parser bound).
 _MAX_ID = 128
 
@@ -100,7 +110,7 @@ class EditorPackageIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     schema_version: Literal["editor_package_identity_v1"]
-    backend_id: Literal["flux2_klein_native_mask", "qwen_image_2_1"]
+    backend_id: _PackageBackend
     package_id: str = Field(min_length=1, max_length=_MAX_ID)
     layout: Literal["architecture_components", "complete_diffusers_snapshot"]
     weight_format: Literal["gguf", "safetensors"]
@@ -189,20 +199,53 @@ def configured_package_identity(paths: ProjectPaths, local: Any) -> EditorPackag
                 model_revision=gguf[7],
                 runtime_revision=gguf[8],
             )
+        return safetensors_package_identity(paths, backend, selection)
+    except PackageIdentityError:
+        raise
+    except (ArtifactManifestError, ProjectPathError, OSError, ValueError) as error:
+        raise PackageIdentityError("configured editor package identity is unavailable") from error
+
+
+def safetensors_package_identity(
+    paths: ProjectPaths, backend: str, selection: SafetensorsEditorPackageSettings
+) -> EditorPackageIdentity:
+    """Resolve delivery labels from the reviewed manifest of the selected bundle."""
+
+    if backend not in _MODEL_REVISIONS:
+        raise PackageIdentityError("unsupported safetensors editor package")
+    try:
         manifest = load_artifact_manifest(paths, selection.manifest_path)
         if manifest.sha256 != selection.manifest_sha256:
             raise PackageIdentityError("safetensors manifest differs from its reviewed digest")
+        snapshot = PurePosixPath(selection.snapshot_path.replace("\\", "/"))
+        if (
+            manifest.source is not ArtifactSource.HUGGING_FACE
+            or manifest.repository != _MODEL_REPOSITORIES[backend]
+            or manifest.revision != _MODEL_REVISIONS[backend]
+            or PurePosixPath(manifest.destination) != snapshot
+            or manifest.archives
+        ):
+            raise PackageIdentityError("safetensors manifest differs from the selected bundle")
+        records = _safetensors_transformer(manifest, selection)
+        transformer_digest = _transformer_digest(records)
+        if not any(
+            PurePosixPath(item.filename).suffix == ".safetensors" for item in records
+        ) or any(
+            PurePosixPath(item.filename).suffix.casefold() in {".gguf", ".bin", ".pt", ".pth"}
+            for item in manifest.files
+        ):
+            raise PackageIdentityError("safetensors manifest has an incompatible weight layout")
         model_id = package_model_id(backend, selection)
         return EditorPackageIdentity(
             schema_version=PACKAGE_IDENTITY_SCHEMA,
-            backend_id=backend,
+            backend_id=cast(_PackageBackend, backend),
             package_id=model_id,
             layout=selection.layout,
             weight_format="safetensors",
             quantization_profile="bfloat16",
             source_key_convention=selection.source_key_convention,
             manifest_sha256s=(manifest.sha256,),
-            transformer_digest=_transformer_digest(_safetensors_transformer(manifest, selection)),
+            transformer_digest=transformer_digest,
             provider_id=SAFETENSORS_PROVIDER_ID,
             model_id=model_id,
             model_revision=_MODEL_REVISIONS[backend],

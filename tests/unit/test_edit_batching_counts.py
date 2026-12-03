@@ -11,6 +11,7 @@ on the whole check against SAM's stored M, and a relative COUNT never attests (F
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -36,7 +37,7 @@ from image_correction.correction_pipeline import CorrectionPipelineResult, Pipel
 from image_correction.count_observation import CountBound, CountObservation
 from image_correction.count_reading_carrier import CountReadingApproval, readings_digest
 from image_correction.language_fields import CountReading
-from image_correction.verification_contracts import PreservationStatus
+from image_correction.verification_contracts import FrozenRequirement, PreservationStatus
 from tests.support.field_readings import change_reading, observe_count, total_reading
 from tests.unit.test_reference_pass_execution import execute
 from tests.unit.test_support_assembly import SOURCE
@@ -153,6 +154,7 @@ async def run(
     readings: dict[str, CountReading],
     plan: dict[str, Any] | None = None,
     evidence: Any = None,
+    plan_provenance: dict[str, str] | None = None,
 ) -> tuple[Any, Any]:
     store = job_store(project_tmp)
     selected = replace(
@@ -183,7 +185,10 @@ async def run(
             {
                 "service": service_id,
                 "support_request": {
-                    "reviewed_plan": {"plan": count_plan() if plan is None else plan},
+                    "reviewed_plan": {
+                        "plan": count_plan() if plan is None else plan,
+                        **({} if plan_provenance is None else {"provenance": plan_provenance}),
+                    },
                     "evidence": explicit_evidence,
                 },
             }
@@ -256,6 +261,121 @@ async def test_a_whole_verified_chain_attests_its_typed_count(
     base = chain(monkeypatch) if shape == "plain" else re_edited_chain(monkeypatch)
     store, final = await run(project_tmp, counted_chain(base), readings={"q1": APPLES_TOTAL})
     assert_attested(store, final)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "frozen_carrier",
+        "applicable",
+        "placer_open",
+        "stale_plan",
+        "stale_source",
+        "incomplete_registry",
+        "missing_check",
+        "duplicate_check",
+        "count_on_carrier",
+        "optional_failed",
+        "preservation_failed",
+        "count_mismatch",
+    ],
+)
+async def test_count_on_the_whole_report_with_a_carrier(
+    project_tmp: Any, monkeypatch: Any, case: str
+) -> None:
+    # The authorized plan and post-edit count observation are labelled doubles, as in
+    # test_a_whole_verified_chain_attests_its_typed_count. The entire coordinator exit is real.
+    result = counted_chain(chain(monkeypatch), observed=1 if case == "count_mismatch" else 2)
+    registry, report = result.frozen_registries, result.visual_report
+    assert registry is not None and report is not None
+    carrier_id = "q4"
+    plan = count_plan(
+        extra=(
+            {
+                "id": carrier_id,
+                "kind": "entity",
+                "text": "hat",
+                "status": "not_applicable",
+                "depends_on": [],
+            },
+        )
+    )
+    plan_sha256 = hashlib.sha256(
+        json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    requirements = tuple(
+        row.model_copy(update={"mandatory": False})
+        if row.requirement_id == KEEP and case == "optional_failed"
+        else row
+        for row in registry.requirements
+    )
+    carrier = FrozenRequirement(
+        requirement_id=carrier_id,
+        mandatory=True,
+        applicable=case in {"applicable", "placer_open"},
+        placer_not_applicable=case == "placer_open",
+    )
+    if case != "incomplete_registry":
+        requirements = (*requirements, carrier)
+    checks = tuple(
+        check.model_copy(update={"status": RequirementStatus.VIOLATED})
+        if check.requirement_id == KEEP and case == "optional_failed"
+        else check
+        for check in report.payload.checks
+    )
+    carrier_check = checks[0].model_copy(
+        update={
+            "requirement_id": carrier_id,
+            "status": RequirementStatus.NOT_APPLICABLE,
+            "count": count_reading() if case == "count_on_carrier" else None,
+        }
+    )
+    if case != "missing_check":
+        checks = (*checks, carrier_check)
+    if case == "duplicate_check":
+        checks = (*checks, carrier_check)
+    preservation = report.payload.preservation_checks
+    if case == "preservation_failed":
+        assert preservation
+        preservation = (
+            preservation[0].model_copy(update={"status": PreservationStatus.FAILED}),
+            *preservation[1:],
+        )
+    report = report.model_copy(
+        update={
+            "payload": report.payload.model_copy(
+                update={
+                    "checks": checks,
+                    "preservation_checks": preservation,
+                }
+            )
+        }
+    )
+    result = whole(result, report).model_copy(
+        update={
+            "frozen_registries": registry.model_copy(update={"requirements": requirements}),
+            "replay_key": result.replay_key.model_copy(update={"plan_sha256": plan_sha256}),
+        }
+    )
+    store, final = await run(
+        project_tmp,
+        result,
+        readings={"q1": APPLES_TOTAL},
+        plan=plan,
+        plan_provenance={
+            "plan_sha256": "0" * 64 if case == "stale_plan" else plan_sha256,
+            "source_sha256": "0" * 64
+            if case == "stale_source"
+            else result.replay_key.source_sha256,
+            "frozen": True,
+            "reviewed": True,
+        },
+    )
+    if case == "frozen_carrier":
+        assert_attested(store, final)
+    else:
+        assert_g17(store, final)
 
 
 def _pass_status(result: CorrectionPipelineResult, index: int, status: PipelineStatus) -> Any:
