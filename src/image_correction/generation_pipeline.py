@@ -2214,6 +2214,27 @@ class GenerationPipelineService:
 
     # --- lifecycle -------------------------------------------------------------------
 
+    @property
+    def has_owned_work(self) -> bool:
+        """Report active work to the listener. An idle manual choice holds no worker."""
+        return bool(self._concluding) or any(
+            not task.done()
+            for task in self._operations | self._runners | self._selection_settlements
+        )
+
+    @property
+    def released(self) -> bool:
+        close = self._close_task
+        return (
+            close is not None
+            and close.done()
+            and not close.cancelled()
+            and close.exception() is None
+            and not self.has_owned_work
+            and not any(not timer.done() for timer in self._selection_timers)
+            and (self._instance is None or not self._instance.held)
+        )
+
     def _require_open(self) -> None:
         if self._closing:
             raise GenerationPipelineError("service_closing", 503)

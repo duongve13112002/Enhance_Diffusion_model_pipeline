@@ -77,6 +77,74 @@ def test_the_committed_dev_host_validates_for_every_member(root: Path) -> None:
         assert budgeted_lease_claim(resolved(root, relative, kind), kind) is None  # time_shared
 
 
+def test_warm_peers_bind_each_overlapping_editor_route(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import host_service_set
+    from image_correction.config import GpuSharingSettings
+    from image_correction.gpu_lease import GpuLeaseManager, GpuLeasePolicy
+
+    profile = "configs/services/editor.example.yaml"
+    editor_ids = ("editor-a", "editor-b", "editor-c")
+    editor_gpus = dict(zip(editor_ids, (0, 0, 1), strict=True))
+    sharing = GpuSharingSettings(
+        mode="host_lease",
+        lease_timeout_seconds=2.0,
+        host_service_set=HOST,
+        lease_directory=".tmp/v4-test-leases",
+    )
+
+    def editors(payload: dict[str, Any]) -> None:
+        payload.update(
+            lease_directory=sharing.lease_directory,
+            gpus=[{"id": index, "vram_total_bytes": MEASURED_TOTAL} for index in (0, 1)],
+            members=[
+                *[
+                    {"profile": profile, "kind": "editor", "service_id": route}
+                    for route in editor_ids
+                ],
+                {"profile": DINO, "kind": "dino", "service_id": None},
+            ],
+        )
+
+    edit(root, HOST, editors)
+
+    # Double only loaded profile resources. Host parsing and peer projection are production.
+    def member_claim(_root: Path, member: host_service_set.HostServiceMember):
+        if member.kind == "dino":
+            return sharing, frozenset({1}), None
+        return sharing, frozenset({editor_gpus[member.service_id]}), None
+
+    monkeypatch.setattr(host_service_set, "_load_member_claim", member_claim)
+    a, b, c = (
+        host_service_set.lease_participant_label(root, root / profile, "editor", route)
+        for route in editor_ids
+    )
+    assert len({a, b, c}) == 3
+    labels = host_service_set.peer_lease_labels(root, sharing, own_label=a, gpu_ids=(0,))
+    assert labels == (b,), "a same-kind overlapping editor was lost from the peer set"
+    peers = host_service_set.peer_lease_protocols(root, sharing, own_label=a, gpu_ids=(0,))
+    assert peers is not None
+    assert peers.participants == (b,) and peers.legacy_labels == ("editor",)
+
+    policy = GpuLeasePolicy("host_lease", root / sharing.lease_directory, 2.0, label="editor")
+    own, peer = (GpuLeaseManager(policy, participant=label) for label in (a, b))
+    try:
+        own.publish_protocol()
+        assert own.missing_protocol(labels) == (b,)
+        peer.publish_protocol()
+        assert own.missing_protocol(labels) == ()
+        (policy.directory / "protocol-dino").write_bytes(b"gpu-lease/2\n")
+        assert (
+            own.warm_protocol_refusal(peers.participants, legacy_labels=peers.legacy_labels) is None
+        )
+        own.retract_protocol()
+        assert own.missing_protocol(labels) == ()
+    finally:
+        own.retract_protocol()
+        peer.retract_protocol()
+
+
 def test_a_budgeted_member_gets_its_need_and_the_gpu_capacity(root: Path) -> None:
     edit(root, DINO, share("dino", "budgeted"))
     claim = budgeted_lease_claim(resolved(root, DINO, "dino"), "dino")

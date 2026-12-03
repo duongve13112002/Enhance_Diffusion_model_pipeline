@@ -5886,7 +5886,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
     @property
     def gpu_sharing(self) -> GpuSharingSettings | None:
-        """The ``gpu-lease/2`` view of ``resources`` + ``gpu_lease`` (``None`` for CPU/external)."""
+        """The host lease view of ``resources`` + ``gpu_lease`` (``None`` for CPU/external)."""
         if self.resources is None:
             return None
         return gpu_sharing_view(self.resources, self.gpu_lease)

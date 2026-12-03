@@ -119,7 +119,7 @@ class DispatchStep:
 
     * ``send``: attempt ``url`` now; the slot is reserved and :meth:`DispatchRun.finish` must be
       called exactly once for it.
-    * ``probe``: GET ``probe`` of ``url`` within ``timeout`` seconds and report it with
+    * ``probe``: GET ``probe`` of ``url`` within ``timeout`` seconds and return this step to
       :meth:`DispatchRun.probe_done` or :meth:`DispatchRun.probe_failed`.
     * ``wait``: sleep until ``until`` (monotonic, at most the deadline) and call ``step`` again.
     * ``stop``: end the call with ``reason``.
@@ -152,7 +152,11 @@ class _Slot:
     last_ready_at: float | None = None
     last_info_at: float | None = None
     probe_started_at: float | None = None
-    probing: bool = False
+    probe_step: DispatchStep | None = None
+
+    @property
+    def probing(self) -> bool:
+        return self.probe_step is not None
 
     def state(self) -> EndpointState:
         return EndpointState(
@@ -263,6 +267,7 @@ class DispatchRun:
         self._excluded_urls: set[str] = set()
         self._last_url: str | None = None
         self._open_sends = 0
+        self._probe: DispatchStep | None = None
 
     @property
     def excluded_for_call(self) -> tuple[str, ...]:
@@ -283,9 +288,9 @@ class DispatchRun:
 
     def step(self) -> DispatchStep:
         pool = self._pool
-        if self._open_sends:
-            raise DispatchError("finish the open attempt before the next step")
         with pool._lock:
+            if self._open_sends or self._probe is not None:
+                raise DispatchError("finish the open attempt or probe before the next step")
             try:
                 result = self._next_step(pool._clock())
             except BaseException:
@@ -325,7 +330,10 @@ class DispatchRun:
 
     def close(self) -> None:
         """End the call without another step (a cancelled pause); it stops counting as waiting."""
-        self._end_demand()
+        with self._pool._lock:
+            if self._probe is not None:
+                self._discard_probe(self._probe)
+            self._end_demand()
 
     def _stop_reason(self, now: float) -> StopReason | None:
         pool = self._pool
@@ -427,18 +435,19 @@ class DispatchRun:
                 slot.last_ready_at = now
             else:
                 continue
-            slot.probing = True
-            slot.probe_started_at = now
-            return DispatchStep(
+            step = DispatchStep(
                 "probe", url=slot.url, probe=kind, timeout=min(pool.poll, self._deadline - now)
             )
+            slot.probe_started_at = now
+            slot.probe_step = self._probe = step
+            return step
         return None
 
     def _probing(self, slot: _Slot, now: float) -> bool:
         # A probe whose caller vanished stops blocking the next poll after one ttl.
         started = slot.probe_started_at
         if slot.probing and started is not None and now - started >= self._pool.ttl:
-            slot.probing = False
+            slot.probe_step = None
         return slot.probing
 
     def _due(self, last: float | None, now: float) -> bool:
@@ -533,21 +542,50 @@ class DispatchRun:
             slot.sent_since_reading = max(slot.sent_since_reading - 1, 0)
             self._open_sends = 0
 
-    def abandon_probe(self, url: str) -> None:
+    def abandon_probe(self, step: DispatchStep) -> None:
         """Release the probe a ``probe`` step opened when the caller was cancelled mid-read.
 
         A cancelled caller proves nothing about the endpoint, so only the in-flight mark is
         cleared (the next probe is due again at once instead of after one ttl).
         """
-        pool = self._pool
-        with pool._lock:
-            pool._slots[url].probing = False
-        self._end_demand()
+        with self._pool._lock:
+            if self._probe is step:
+                self._discard_probe(step)
+                self._end_demand()
+
+    def _discard_probe(self, step: DispatchStep) -> None:
+        slot = self._take_probe(step)
+        if slot is not None:
+            if step.probe == "ready":
+                slot.last_ready_at = None
+            else:
+                slot.last_info_at = None
+
+    def _take_probe(self, step: DispatchStep) -> _Slot | None:
+        """Settle this run's reservation under the pool lock, if the slot still owns it."""
+        if self._probe is not step:
+            return None
+        self._probe = None
+        assert step.url is not None
+        slot = self._pool._slots[step.url]
+        if slot.probe_step is not step:
+            return None
+        slot.probe_step = None
+        return slot
+
+    def _live_probe(self, step: DispatchStep, now: float) -> _Slot | None:
+        slot = self._take_probe(step)
+        if slot is None:
+            return None
+        started = slot.probe_started_at
+        assert started is not None
+        if now >= self._deadline or now - started >= self._pool.ttl:
+            return None
+        return slot
 
     def probe_done(
         self,
-        url: str,
-        kind: ProbeKind,
+        step: DispatchStep,
         status_code: int,
         body: object,
         retry_after: str | None = None,
@@ -555,21 +593,23 @@ class DispatchRun:
         """Report one probe answer; a body that cannot be checked leaves the reading unknown."""
         pool = self._pool
         with pool._lock:
-            slot = pool._slots[url]
             now = pool._clock()
-            slot.probing = False
-            if kind == "ready":
+            slot = self._live_probe(step, now)
+            if slot is None:
+                return
+            if step.probe == "ready":
                 self._ready_answer(slot, now, status_code, body, retry_after)
             else:
                 self._info_answer(slot, now, status_code, body)
 
-    def probe_failed(self, url: str) -> None:
+    def probe_failed(self, step: DispatchStep) -> None:
         """The probe got no HTTP answer (connect failure, timeout): cool the endpoint down."""
         pool = self._pool
         with pool._lock:
-            slot = pool._slots[url]
             now = pool._clock()
-            slot.probing = False
+            slot = self._live_probe(step, now)
+            if slot is None:
+                return
             slot.reading = None
             slot.read_at = None
             slot.verified = False

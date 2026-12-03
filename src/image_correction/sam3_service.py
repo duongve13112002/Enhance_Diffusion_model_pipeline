@@ -35,6 +35,7 @@ from .gpu_lease import (
     GPU_LEASE_CONFLICT_STATUS,
     GpuLease,
     GpuLeaseConflictError,
+    LeasePeerProtocols,
     SlotGpuLeases,
     earliest_deadline,
 )
@@ -58,7 +59,7 @@ from .service_signal_front import (
 logger = logging.getLogger(__name__)
 
 # Protocol-bound: the lease label this service publishes and waits under.
-SAM3_LEASE_LABEL = "sam3"
+SAM3_LEASE_LABEL: Literal["sam3"] = "sam3"
 # Protocol-bound: how long the warm monitor waits before it retries an eviction that was
 # deferred because a finishing batch still owns the slot (an internal hand-off window).
 _EVICT_RETRY_SECONDS = 0.05
@@ -150,6 +151,7 @@ class Sam3WarmPolicy:
     # Lease labels of the other services on the host; ``None`` when the profile names no
     # host service set, which leaves a shared GPU unprovable and so never warm.
     peer_labels: tuple[str, ...] | None = None
+    legacy_peer_labels: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         integers = (
@@ -679,8 +681,11 @@ class Sam3ManagedService:
         if leases is not None and leases.manager.policy.mode == "host_lease":
             if policy.shared_gpu_residency != "allow":
                 return "warm_refused_shared_gpu"
-            if policy.peer_labels is None or leases.manager.missing_protocol(policy.peer_labels):
-                return "warm_refused_peer_protocol"
+            refusal = leases.manager.warm_protocol_refusal(
+                policy.peer_labels, legacy_labels=policy.legacy_peer_labels
+            )
+            if refusal is not None:
+                return refusal
             if leases.waiting_peers(slot):
                 return "warm_refused_contention"
         elif policy.shared_gpu_residency == "allow":
@@ -761,7 +766,10 @@ class Sam3ManagedService:
                         continue
                     wake_at.append(entry.deadline)
                     if poll is not None and leases is not None:
-                        if leases.waiting_peers(slot):
+                        refusal = leases.manager.warm_protocol_refusal(
+                            policy.peer_labels, legacy_labels=policy.legacy_peer_labels
+                        )
+                        if refusal is not None or leases.waiting_peers(slot):
                             # An idle holder yields its GPU: unload, then release the lease.
                             due.append((slot, entry, "contention"))
                         else:
@@ -952,6 +960,7 @@ def _warm_policy_from_settings(resolved: object, settings: Any) -> Sam3WarmPolic
     pool = settings.warm_pool
     if settings.resource_residency != "warm_pool" or pool is None:
         return None
+    peers = _peer_lease_protocols(resolved, settings)
     return Sam3WarmPolicy(
         idle_grace_seconds=float(settings.idle_grace_seconds),
         max_resident_workers=pool.max_resident_workers,
@@ -963,19 +972,22 @@ def _warm_policy_from_settings(resolved: object, settings: Any) -> Sam3WarmPolic
         contention_poll_seconds=pool.contention_poll_seconds,
         approval_decision=pool.approval_decision,
         profile_label=pool.profile_label,
-        peer_labels=_peer_lease_labels(resolved, settings),
+        peer_labels=None if peers is None else peers.participants,
+        legacy_peer_labels=None if peers is None else peers.legacy_labels,
     )
 
 
-def _peer_lease_labels(resolved: object, settings: Any) -> tuple[str, ...] | None:
-    """Return the lease labels of the other members of the declared host service set."""
+def _peer_lease_protocols(resolved: object, settings: Any) -> LeasePeerProtocols | None:
+    """Return peer declaration requirements from the declared host service set."""
 
-    from .host_service_set import peer_lease_labels
+    from .host_service_set import lease_participant_label, peer_lease_protocols
 
-    return peer_lease_labels(
-        resolved.project_paths.root,  # type: ignore[attr-defined]
+    root = resolved.project_paths.root  # type: ignore[attr-defined]
+    return peer_lease_protocols(
+        root,
         settings.gpu_sharing,
-        own_label=SAM3_LEASE_LABEL,
+        own_label=lease_participant_label(root, getattr(resolved, "config_path", None), "sam3"),
+        gpu_ids=settings.gpu_ids,
     )
 
 

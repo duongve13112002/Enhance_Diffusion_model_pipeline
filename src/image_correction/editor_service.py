@@ -275,6 +275,7 @@ class EditorWarmPolicy:
     # Lease labels of the other services on the host; ``None`` when the profile names no
     # host service set, which leaves a shared GPU unprovable and so never warm.
     peer_labels: tuple[str, ...] | None = None
+    legacy_peer_labels: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         integers = (
@@ -1112,8 +1113,11 @@ class EditorManagedService:
         if leases is not None and leases.manager.policy.mode == "host_lease":
             if policy.shared_gpu_residency != "allow":
                 return "warm_refused_shared_gpu"
-            if policy.peer_labels is None or leases.manager.missing_protocol(policy.peer_labels):
-                return "warm_refused_peer_protocol"
+            refusal = leases.manager.warm_protocol_refusal(
+                policy.peer_labels, legacy_labels=policy.legacy_peer_labels
+            )
+            if refusal is not None:
+                return refusal
             if leases.waiting_peers(slot):
                 return "warm_refused_contention"
         elif policy.shared_gpu_residency == "allow":
@@ -1195,7 +1199,10 @@ class EditorManagedService:
                         continue
                     wake_at.append(entry.deadline)
                     if poll is not None and leases is not None:
-                        if leases.waiting_peers(slot):
+                        refusal = leases.manager.warm_protocol_refusal(
+                            policy.peer_labels, legacy_labels=policy.legacy_peer_labels
+                        )
+                        if refusal is not None or leases.waiting_peers(slot):
                             # An idle holder yields its GPU: unload, then release the lease.
                             due.append((slot, entry, "contention"))
                         else:
@@ -1262,14 +1269,29 @@ def editor_capacity_wire(config: EditorServiceConfig) -> dict[str, Any]:
     return {key: value for key, value in asdict(config).items() if key != "warm"}
 
 
-def _warm_policy_from_settings(resolved: object, settings: Any) -> EditorWarmPolicy | None:
+def _warm_policy_from_settings(resolved: Any, settings: Any) -> EditorWarmPolicy | None:
     """Build the warm-pool policy; ``None`` keeps the unload-when-idle choice."""
 
-    from .host_service_set import peer_lease_labels
+    from .host_service_set import lease_participant_label, peer_lease_protocols
 
     pool = settings.warm_pool
     if settings.resource_residency != "warm_pool" or pool is None:
         return None
+    routes = [
+        route_id
+        for route_id, local in getattr(resolved.settings.editor, "local_services", {}).items()
+        if local is settings
+    ]
+    root = resolved.project_paths.root
+    participant = lease_participant_label(
+        root,
+        getattr(resolved, "config_path", None),
+        "editor",
+        routes[0] if len(routes) == 1 else None,
+    )
+    peers = peer_lease_protocols(
+        root, settings.gpu_sharing, own_label=participant, gpu_ids=settings.gpu_ids
+    )
     return EditorWarmPolicy(
         idle_grace_seconds=float(settings.idle_grace_seconds),
         max_resident_workers=pool.max_resident_workers,
@@ -1281,11 +1303,8 @@ def _warm_policy_from_settings(resolved: object, settings: Any) -> EditorWarmPol
         contention_poll_seconds=pool.contention_poll_seconds,
         approval_decision=pool.approval_decision,
         profile_label=pool.profile_label,
-        peer_labels=peer_lease_labels(
-            resolved.project_paths.root,  # type: ignore[attr-defined]
-            settings.gpu_sharing,
-            own_label=EDITOR_LEASE_LABEL,
-        ),
+        peer_labels=None if peers is None else peers.participants,
+        legacy_peer_labels=None if peers is None else peers.legacy_labels,
     )
 
 

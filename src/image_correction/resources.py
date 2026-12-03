@@ -163,8 +163,9 @@ class SharedGpu:
 
     leases: SharedGpuLeases
     poll_seconds: float
-    # Runs once when the pool closes with every resource stopped (retracts ``gpu-lease/2``).
+    # The active pool owns the protocol declaration until every resource stops.
     on_close: Callable[[], None] | None = None
+    on_start: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -245,7 +246,7 @@ def _shared_gpu_contended(shared: SharedGpu | None) -> bool:
     if shared is None:
         return False
     try:
-        return shared.leases.contended()
+        return not shared.leases.peers_ready() or shared.leases.contended()
     except Exception:
         logging.getLogger(__name__).exception("Shared GPU contention probe failed")
         return True
@@ -457,6 +458,12 @@ class ResourceManager:
             raise start_error
         self._settle(record, ResourceState.RUNNING, lease=True)
 
+    def start(self) -> None:
+        """Activate the shared-GPU declaration without acquiring a model."""
+        with self._lock:
+            if self._shared is not None and self._shared.on_start is not None:
+                self._shared.on_start()
+
     def _hold_gpu_lease(self, deadline: float | None) -> None:
         # A ``STARTING`` record keeps ``_drop_gpu_lease`` from releasing a lease taken here.
         assert self._shared is not None
@@ -467,6 +474,7 @@ class ResourceManager:
             with self._lock:
                 if self._gpu_lease is not None:
                     return
+            self.start()
             acquire = self._acquire_shared_gpu
             lease = (
                 self._shared.leases.acquire(deadline=deadline)
@@ -810,6 +818,8 @@ class AsyncResourceManager:
         assert self._shared is not None
         async with self._gpu_gate:
             if self._gpu_lease is None:
+                if self._shared.on_start is not None:
+                    self._shared.on_start()
                 self._gpu_lease = await self._shared.leases.acquire_async()
 
     async def _finish_stop(self, record: _ResourceRecord) -> None:
@@ -854,8 +864,8 @@ class AsyncResourceManager:
         """Release the host lease once no pooled resource may still hold GPU memory."""
 
         if self._gpu_lease is not None and _all_stopped(self._records):
-            lease, self._gpu_lease = self._gpu_lease, None
-            lease.release()
+            self._gpu_lease.release()
+            self._gpu_lease = None
 
     async def release(self, name: str) -> None:
         async with self._lock:
@@ -1018,6 +1028,10 @@ class AsyncResourceManager:
         async with self._lock:
             return {name: (item.state, item.leases) for name, item in self._records.items()}
 
+    def lifecycle_state(self) -> tuple[tuple[ResourceState, ...], bool]:
+        """Read member states and host-lease ownership on this manager's event loop."""
+        return tuple(item.state for item in self._records.values()), self._gpu_lease is not None
+
     def _record(self, name: str) -> _ResourceRecord:
         try:
             return self._records[name]
@@ -1031,7 +1045,9 @@ class AsyncResourceManager:
         await self.aclose()
 
 
-def residency_from_execution(execution: Any, project_paths: object = None) -> dict[str, Any]:
+def residency_from_execution(
+    execution: Any, project_paths: object = None, *, participant: str | None = None
+) -> dict[str, Any]:
     """Manager keyword arguments for one validated ``ExecutionSettings`` residency choice.
 
     ``execution.warm_pool`` is the user-approved block: its budgets and the profile's
@@ -1048,27 +1064,33 @@ def residency_from_execution(execution: Any, project_paths: object = None) -> di
             ExecutionGpuLeases,
             gpu_lease_manager_from_settings,
         )
-        from .host_service_set import peer_lease_labels
+        from .host_service_set import peer_lease_protocols
         from .paths import ProjectPaths
 
         if not isinstance(project_paths, ProjectPaths) or pool.contention_poll_seconds is None:
             raise ResourceLifecycleError("A shared-GPU warm pool needs resolved project paths.")
         manager = gpu_lease_manager_from_settings(
-            project_paths, execution.gpu_sharing, label=EXECUTION_LEASE_LABEL
+            project_paths,
+            execution.gpu_sharing,
+            label=EXECUTION_LEASE_LABEL,
+            participant=participant,
         )
         if manager is None:
             raise ResourceLifecycleError("A shared-GPU warm pool needs host-lease settings.")
-        manager.publish_protocol()
         shared_gpu = SharedGpu(
             ExecutionGpuLeases(
                 manager,
                 execution.gpu_ids,
-                peer_lease_labels(
-                    project_paths.root, execution.gpu_sharing, own_label=EXECUTION_LEASE_LABEL
+                peer_lease_protocols(
+                    project_paths.root,
+                    execution.gpu_sharing,
+                    own_label=manager.participant,
+                    gpu_ids=execution.gpu_ids,
                 ),
             ),
             pool.contention_poll_seconds,
             on_close=manager.retract_protocol,
+            on_start=manager.publish_protocol,
         )
     return {
         "shared_gpu": shared_gpu,

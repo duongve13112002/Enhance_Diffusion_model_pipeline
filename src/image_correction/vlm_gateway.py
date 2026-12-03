@@ -305,7 +305,7 @@ def create_vlm_gateway_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:
         try:
-            if isinstance(pool, AttachedBackendPool):
+            if isinstance(pool, (AttachedBackendPool, QwenSupervisorPool)):
                 pool.start()
             yield
         finally:

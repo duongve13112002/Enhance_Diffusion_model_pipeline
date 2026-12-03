@@ -999,6 +999,16 @@ class QwenSupervisorPool:
 
         return max(item.maximum_stop_seconds for item in self._supervisors)
 
+    def start(self) -> None:
+        """Activate the owned declarations without starting a replica."""
+        with self._lock:
+            if self._closed:
+                raise QwenServiceError("Managed Qwen supervisor pool is closed")
+            if self._declaration is not None:
+                self._declaration.publish_protocol()
+            if self._residency is not None:
+                self._residency.start()
+
     @contextmanager
     def lease(
         self,
@@ -1012,8 +1022,7 @@ class QwenSupervisorPool:
         context = None
         selected = -1
         with self._lock:
-            if self._closed:
-                raise QwenServiceError("Managed Qwen supervisor pool is closed")
+            self.start()
             now = self._clock()
             candidates = [
                 (
@@ -1078,7 +1087,7 @@ class QwenSupervisorPool:
             except BaseException as error:
                 errors.append(error)
         if self._declaration is not None and not errors:
-            # The stopped VLM no longer waits on the GPU: withdraw its ``gpu-lease/2`` declaration.
+            # The stopped VLM no longer waits on the GPU.
             self._declaration.retract_protocol()
         if errors:
             raise QwenServiceError("One or more Qwen replicas could not be stopped") from errors[0]
@@ -1144,24 +1153,30 @@ def managed_qwen_supervisor_pool(
     configs = managed_qwen_server_configs(resolved)
     execution = getattr(settings, "execution", None)
     pooled = execution is not None and execution.resource_residency == "warm_pool"
-    # With a warm pool the pool owns the one host lease of the replicas it keeps loaded
-    # (``execution`` label); a replica then takes no lease of its own.
+    from .host_service_set import lease_participant_label
+
+    sharing = getattr(vision, "gpu_sharing", None)
+    config_path = getattr(resolved, "config_path", None)
+    participant = (
+        lease_participant_label(paths.root, config_path, "vlm")
+        if config_path is not None and getattr(sharing, "host_service_set", None) is not None
+        else None
+    )
+    # A pooled replica uses the pool's lease. The pool publishes its VLM member
+    # identity when one is loaded, or its own execution identity otherwise.
     manager = (
         None
         if pooled
         else gpu_lease_manager_from_settings(
-            paths, getattr(vision, "gpu_sharing", None), label=VLM_LEASE_LABEL
+            paths, sharing, label=VLM_LEASE_LABEL, participant=participant
         )
     )
-    if manager is not None:
-        # The VLM writes ``gpu-lease/2`` waiter markers, so a warm peer may stay beside it.
-        manager.publish_protocol()
     residency: ResourceManager | None = None
     footprint = None
     if pooled:
         # The validated profile requires a managed vision profile, its footprint and a
         # single host lease owner (``validate_execution_warm_pool_consumer``).
-        options = residency_from_execution(execution, paths)
+        options = residency_from_execution(execution, paths, participant=participant)
         shared = options["shared_gpu"]
         if shared is not None and sys.platform == "win32" and process_factory is None:
             leases = shared.leases

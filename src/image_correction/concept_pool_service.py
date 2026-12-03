@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from image_correction.concept_catalog import ConceptCatalogue, build_concept_catalogue
+from image_correction.concept_model_pool import ConceptModelPool
 from image_correction.concept_pool_binding import PoolBinding, PoolBindingRegistry
 from image_correction.concept_pool_contracts import (
     RESTORATION_NOT_ELIGIBLE,
@@ -46,6 +47,7 @@ from image_correction.concept_pool_contracts import (
     ok_pool_response,
     query_sha256,
 )
+from image_correction.concept_pool_loaders import PoolModelLender
 from image_correction.concept_pool_scoring import (
     concept_texts,
     pool_of,
@@ -374,6 +376,10 @@ class ConceptPoolService:
                 for concept_id, group in texts.items()
             }
         self._active = _Active(revision, catalogue, identity, shorts, vectors)
+
+    @property
+    def model_pool(self) -> ConceptModelPool | None:
+        return self._models.model_pool if isinstance(self._models, PoolModelLender) else None
 
     async def close(self) -> None:
         """Stop the build; the lender closes only when this service owns it."""

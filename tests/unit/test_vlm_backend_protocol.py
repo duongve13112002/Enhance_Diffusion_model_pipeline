@@ -542,6 +542,35 @@ def test_a_swapped_backend_flips_readiness_between_polls_and_back(kind: str) -> 
     assert attached.poll_once().ready
 
 
+def test_a_late_attached_probe_cannot_replace_a_newer_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attached, _, _ = backend()
+    ready = attached.poll_once()
+    entered = threading.Event()
+    release = threading.Event()
+    old = dataclasses.replace(ready, ready=False, reason="backend_unreachable")
+
+    def probe(_started: float) -> Any:
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5), "older attached probe was not released"
+            return old
+        return ready
+
+    monkeypatch.setattr(attached, "_probe", probe)
+    worker = threading.Thread(target=attached.poll_once)
+    worker.start()
+    try:
+        assert entered.wait(5), "older attached probe did not enter"
+        assert attached.poll_once() is ready
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert attached.latest() is ready, "late attached probe replaced the newer reading"
+
+
 def test_a_reading_expires_after_one_poll_gap_plus_two_probe_cycles() -> None:
     attached, _, clock = backend("vllm")
     assert attached.fresh() is None and attached.latest() is None
@@ -685,8 +714,12 @@ def test_a_poller_that_will_not_stop_is_reported() -> None:
     try:
         with pytest.raises(AttachedPoolError, match="did not stop"):
             attached.stop()
+        assert attached._thread is not None
     finally:
         gate.set()
+        if attached._thread is not None:
+            attached._thread.join(5)
+        attached.stop()
 
 
 # ---- the pool ----

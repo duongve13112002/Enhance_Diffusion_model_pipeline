@@ -3,7 +3,7 @@
 Every lock covers byte 0 of a lock file and is taken without blocking:
 
 * **Exclusive** (Windows ``msvcrt.locking(fd, LK_NBLCK, 1)``, Linux ``flock(LOCK_EX | LOCK_NB)``)
-  is the ``gpu-lease/2`` primitive, unchanged, so holders of either protocol exclude each other.
+  uses the same per-GPU file across marker versions, so all exclusive holders exclude each other.
 * **Shared** (Windows ``LockFileEx`` without ``LOCKFILE_EXCLUSIVE_LOCK``, Linux
   ``flock(LOCK_SH | LOCK_NB)``) lets several holders coexist while refusing any exclusive
   holder. ``msvcrt`` has no shared mode (Microsoft ``_locking``: "``_LK_NBRLCK`` Same as

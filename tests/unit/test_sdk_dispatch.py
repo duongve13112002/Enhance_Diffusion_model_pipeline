@@ -26,6 +26,7 @@ import pytest
 
 from image_correction import openai_embeddings as embeddings_module
 from image_correction import qwen_client as qwen_module
+from image_correction import sdk_dispatch
 from image_correction.client_dispatch import DispatchError
 from image_correction.config import load_runtime_settings
 from image_correction.endpoint_settings import DispatchSettings
@@ -524,6 +525,36 @@ def test_a_cancelled_probe_frees_the_probe_slot_without_judging_the_endpoint() -
         dispatcher._probe(run, step)
     slot = pool._slots[step.url]
     assert not slot.probing and slot.cooldown_until == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatcher_cls", [SyncSdkDispatcher, AsyncSdkDispatcher])
+@pytest.mark.parametrize("setup", ["verify", "constructor"])
+async def test_probe_setup_failure_does_not_own_the_slot(
+    monkeypatch: pytest.MonkeyPatch, dispatcher_cls: Any, setup: str
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("probe setup failed")
+
+    clock = Clock()
+    pool, auth = pool_and_auth(clock)
+    dispatcher = dispatcher_cls(pool, ca_bundle=None, auth_headers=auth, clock=clock)
+    if setup == "verify":
+        monkeypatch.setattr(sdk_dispatch, "client_verify", fail)
+    else:
+        constructor = "Client" if dispatcher_cls is SyncSdkDispatcher else "AsyncClient"
+        monkeypatch.setattr(httpx, constructor, fail)
+    run = pool.run(clock.t + 30, pin=A)
+    step = run.step()
+    assert step.kind == "probe" and step.url == A
+    with pytest.raises(ValueError, match="probe setup failed"):
+        if isinstance(dispatcher, AsyncSdkDispatcher):
+            await dispatcher._probe(run, step)
+        else:
+            dispatcher._probe(run, step)
+    assert not pool._slots[A].probing, "probe setup failure left the slot owned"
+    assert pool._slots[A].cooldown_until == 0
+    assert pool.run(clock.t + 30, pin=A).step().kind == "probe"
 
 
 def test_a_definite_answer_is_surfaced_once_and_never_retried(replicas: Replicas) -> None:

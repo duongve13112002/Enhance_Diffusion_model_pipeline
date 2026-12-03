@@ -71,7 +71,10 @@ def test_lease_is_exclusive_across_managers_and_released_idempotently(project_tm
     assert lease.released and first.snapshot()["held_gpu_ids"] == []
     with second.acquire((0,)) as again:
         assert again.gpu_ids == (0,)
-    assert not (set(os.listdir(project_tmp)) - {"gpu-0.lock"})
+    expected = {"gpu-0.lock"}
+    if sys.platform == "win32":
+        expected.add("v4-gpu-0.waiter-lock")
+    assert set(os.listdir(project_tmp)) == expected
 
 
 def test_dedicated_mode_never_waits_and_reports_a_conflict(project_tmp: Path) -> None:
@@ -379,11 +382,10 @@ def test_embedding_factory_wrapper_follows_the_configured_sharing(project_tmp: P
     wrapped = leased_embedding_backend_factory(resolved, sentinel)
     assert isinstance(wrapped, LeasedBackendFactory)
     assert wrapped.manager.policy.timeout_seconds == 60.0
-    # R3 POLICY (320): the embedding service names itself and publishes gpu-lease/2, so a
-    # warm SAM beside it (peer label "embedding") may share the GPU through the host lease.
+    # The wrapping factory carries the same participant identity the listener will publish.
     assert wrapped.manager.policy.label == EMBEDDING_LEASE_LABEL == "embedding"
     peer = host_lease(project_tmp / ".tmp" / "gpu-leases")
-    assert peer.missing_protocol(["embedding", "vlm"]) == ("vlm",)
+    assert peer.missing_protocol(["embedding", "vlm"]) == ("embedding", "vlm")
 
 
 def test_sam_service_holds_the_slot_lease_only_while_the_model_is_resident(

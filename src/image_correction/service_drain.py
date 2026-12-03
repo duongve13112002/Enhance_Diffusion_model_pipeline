@@ -136,7 +136,7 @@ class DrainHooks:
     show a release. ``reads_admitted`` lets ``GET``/``HEAD`` requests through during a drain
     (correction and knowledge job and record reads, PM decision on S2 Q2).
     ``admitted_while_draining`` admits a request by its effect, not its method: only requests
-    that stop or withdraw work (correction cancel and automatic-reference revoke), and only
+    that stop or withdraw work (job cancel and automatic-reference revoke), and only
     while ``draining`` (never in ``closing``). A request it does not name is refused like any
     other work. ``error_shape`` is
     the service's error body (correction answers ``{"error": "<code>"}``). ``authorized`` is
@@ -157,6 +157,16 @@ class DrainHooks:
     authorized: Callable[[Scope], bool] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class DrainParticipant:
+    """An additional route owner on the listener, closed before the primary owner."""
+
+    busy: Callable[[], bool]
+    close: Callable[[], Awaitable[None]]
+    released: Callable[[], bool]
+    stops_work: Callable[[Scope], bool]
+
+
 class DrainController:
     """The drain of one service process; one controller per listener.
 
@@ -168,6 +178,7 @@ class DrainController:
     def __init__(self, *, deadline_seconds: int, clock: Callable[[], float] = time.monotonic):
         if type(deadline_seconds) is not int or deadline_seconds < 0:
             raise DrainError("drain deadline must be a non-negative integer")
+        self._participant: DrainParticipant | None = None
         self.deadline_seconds = deadline_seconds
         self._clock = clock
         self._state: DrainState = "serving"
@@ -201,6 +212,19 @@ class DrainController:
     @property
     def hooks(self) -> DrainHooks | None:
         return self._hooks
+
+    def attach_participant(self, participant: DrainParticipant) -> None:
+        if (
+            self._participant is not None
+            or self.state != "serving"
+            or self._hooks is None
+            or self._hooks.resident
+        ):
+            raise DrainError("an additional drain participant cannot be attached")
+        self._participant = participant
+
+    def participant_stops_work(self, scope: Scope) -> bool:
+        return self._participant is not None and self._participant.stops_work(scope)
 
     @property
     def state(self) -> DrainState:
@@ -329,11 +353,12 @@ class DrainController:
     def _idle(self) -> bool:
         if any(task not in self._reads for task in self._requests):
             return False
-        source = self._source
-        if source is None:
-            return True
         try:
-            return not counters_busy(source.counters())
+            # Drain only needs the union of live work. A correction child owned by
+            # generation can appear in both owners without inflating an admission count.
+            if self._participant is not None and self._participant.busy():
+                return False
+            return self._source is None or not counters_busy(self._source.counters())
         except Exception:
             # A reading that fails proves nothing; the deadline path closes the service.
             return False
@@ -384,8 +409,13 @@ class DrainController:
             self._fail(DRAIN_CLOSE_FAILED)
             raise DrainError("no service is bound to this drain")
         self._state = "closing"
+        participant = self._participant
         try:
-            await hooks.close()
+            try:
+                if participant is not None:
+                    await participant.close()
+            finally:
+                await hooks.close()
         except BaseException:
             self._fail(DRAIN_CLOSE_FAILED)
             raise
@@ -399,6 +429,8 @@ class DrainController:
                 # Only a service that both declares itself resident (hook) and reports release
                 # proof ``none`` (counters) can end here; never a managed service.
                 stopped_resident = hooks.resident and counters_stopped_resident(counters)
+            if participant is not None:
+                released = released and participant.released() is True
         except Exception:
             released = stopped_resident = False
         if released:
@@ -496,6 +528,7 @@ __all__ = [
     "DrainController",
     "DrainError",
     "DrainHooks",
+    "DrainParticipant",
     "DrainState",
     "DrainTrigger",
     "DrainingServer",

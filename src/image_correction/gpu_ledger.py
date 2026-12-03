@@ -3,7 +3,7 @@
 Files in the host's lease directory (task file, B2 Step 0):
 
 * ``gpu-<i>.lock``: the phase lock. ``budgeted`` members hold it **shared**; a ``time_shared``
-  or ``exclusive`` holder holds it exclusively (the ``gpu-lease/2`` primitive), so the OS
+  or ``exclusive`` holder holds it exclusively, so the OS
   makes the GPU run either one such holder or the budgeted group (PM answer Q4).
 * ``ledger.lock``: the ledger mutex, held exclusively for one admission only.
 * ``ledger.json``: ``{"protocol": "gpu-lease/3", "gpus": {"<i>": {"vram_total_bytes",
@@ -46,8 +46,7 @@ from image_correction.json_depth import loads_bounded
 
 from .os_file_locks import lock_file, same_file, unlock_file
 
-# Wire-bound: the version of the ledger document (the waiter-marker protocol that services
-# publish stays ``gpu-lease/2``, ``gpu_lease.GPU_LEASE_PROTOCOL``).
+# Wire-bound: the ledger document version, independent of the waiter-marker protocol.
 LEDGER_PROTOCOL = "gpu-lease/3"
 # Protocol-bound: file names inside the lease directory.
 LEDGER_NAME = "ledger.json"
@@ -57,7 +56,7 @@ _HOLDER_TOKEN = re.compile(r"[0-9a-f]{32}")
 # Protocol-bound: a lease label as written in ledger entries and file names.
 LABEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 # Protocol-bound: CUDA indices of the lease file grammar (``gpu-<i>`` and the ledger keys are
-# one or two decimal digits, as in the ``gpu-lease/2`` marker names).
+# one or two decimal digits, as in the waiter-marker names).
 MAX_GPU_INDEX = 99
 _GPU_KEY = re.compile(r"0|[1-9][0-9]?")
 # Protocol-bound: parser bound of the ledger document. An entry is under 100 bytes, so this

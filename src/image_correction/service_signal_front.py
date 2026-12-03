@@ -119,6 +119,8 @@ TRANSIENT_503_CODES = frozenset(
         "gpu_lease_conflict",
         "upstream_unavailable",
         "managed_embedding_overloaded",
+        "embedding_overloaded",
+        "embedding_unavailable",
     }
 )
 # Protocol-bound: a 429 code that no wait changes (the editor answers an over-limit output with
@@ -513,10 +515,11 @@ class DrainGate:
         if self._hooks.reads_admitted and scope.get("method") in {"GET", "HEAD"}:
             return "read"
         effect = self._hooks.admitted_while_draining
-        if effect is None:
-            return None
         try:
-            return "stop" if effect(scope) is True else None
+            stops = (effect is not None and effect(scope) is True) or (
+                self._drain.participant_stops_work(scope)
+            )
+            return "stop" if stops else None
         except Exception:
             # An allowlist that fails admits nothing.
             return None

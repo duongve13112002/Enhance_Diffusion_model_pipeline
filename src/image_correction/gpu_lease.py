@@ -19,13 +19,10 @@ lease is one exclusive lock on ``<lease_directory>/gpu-<index>.lock`` per CUDA i
 A lease is taken when a model is about to become resident and released after its owner
 has unloaded; a failed unload keeps the lease held (fail closed) until process exit.
 
-Waiter markers (R3 POLICY (b), decision 320) let a warm holder yield: while a waiter polls
-for a GPU it holds an OS-locked marker ``gpu-<i>.want-<label>-<pid>`` in the same directory
-and deletes it on exit. A warm holder test-locks the markers of its GPUs: a lockable marker
-belongs to a dead waiter (stale, ignored), a locked one to a live waiter. Every service
-publishes ``protocol-<label>`` (``gpu-lease/2``, the marker protocol, which B2 leaves
-unchanged; budgeted waiters write the same markers) so a holder can refuse warmth beside a
-peer that writes no markers. The ledger document carries its own ``gpu-lease/3`` version.
+Waiter markers (decision 320) let a warm holder yield. The waiter locks its own named
+file while polling for a GPU. A holder test-locks the markers for its GPUs to find live
+waiters. Under ``gpu-lease/4`` both markers and lifetime-locked declarations have a separate
+namespace from legacy scanners. The GPU lock and ``gpu-lease/3`` ledger are shared unchanged.
 
 The lease directory must be provably local on every platform (``local_filesystem``).
 """
@@ -34,16 +31,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import math
 import os
 import re
+import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import uuid
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 from . import gpu_ledger, os_file_locks
 from .concurrency import ServiceBusyError
@@ -59,14 +59,13 @@ _MAX_GPU_INDEX = gpu_ledger.MAX_GPU_INDEX
 
 GpuSharingMode = Literal["dedicated", "host_lease", "budgeted"]
 
-# Wire-bound: the waiter-marker protocol a service publishes in ``protocol-<label>``.
-GPU_LEASE_PROTOCOL = "gpu-lease/2"
+# Protocol-bound: marker and declaration namespace, distinct from the lease ledger version.
+GPU_LEASE_PROTOCOL = "gpu-lease/4"
 # Wire-bound: a service label as written in marker, protocol and ledger entries.
 _LABEL_PATTERN = gpu_ledger.LABEL_PATTERN
 # Protocol-bound: label of a service that does not name itself.
 DEFAULT_LEASE_LABEL = "gpu-service"
-# Protocol-bound: the label of a host-service-set member kind (``host_service_set``); a warm
-# peer looks for ``protocol-<kind>`` of each other member.
+# Protocol-bound: diagnostic and ledger labels. Host membership is bound separately.
 VLM_LEASE_LABEL = "vlm"
 EMBEDDING_LEASE_LABEL = "embedding"
 DINO_LEASE_LABEL = "dino"
@@ -77,15 +76,30 @@ CONCEPT_POOL_LEASE_LABEL = "concept-models"
 # Protocol-bound: the in-process resource manager of a correction or evaluation run. It
 # is a lease holder, not a standalone service, so it is no host-service-set member kind.
 EXECUTION_LEASE_LABEL = "execution"
-# Protocol-bound: how often a waiter retries creating its marker while a holder's stale-marker
-# probe briefly owns the lock, and the pause between tries (bounded so a start never stalls).
+# Protocol-bound: bounded pathname/lock attempts per acquisition poll.
 _MARKER_ATTEMPTS = 8
-_WANT_MARKER = re.compile(r"gpu-(\d{1,2})\.want-(.+)-(\d+)")
+_WANT_MARKER = re.compile(
+    rf"v4-gpu-([0-9]{{1,2}})\.want-({_LABEL_PATTERN.pattern})-[0-9]+-[0-9a-f]{{32}}"
+)
+_INSTANCE_TOKEN = re.compile(r"[0-9a-f]{32}")
+_SIGNAL_OPEN = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 # Wire-bound (QA P3-5): every service maps ``GpuLeaseConflictError`` to this documented
 # HTTP status and error code. A lease timeout stays the busy 429/503 of each service.
 GPU_LEASE_CONFLICT_STATUS = 503
 GPU_LEASE_CONFLICT_CODE = "gpu_lease_conflict"
+
+# Protocol-bound: a legacy declaration names a kind and supplies no owner proof.
+WARM_REFUSED_LEGACY_DECLARATION = "warm_refused_legacy_declaration"
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class LeasePeerProtocols:
+    """Current participant identities and legacy publisher labels on overlapping GPUs."""
+
+    participants: tuple[str, ...]
+    legacy_labels: tuple[str, ...]
 
 
 class GpuLeaseError(RuntimeError):
@@ -254,6 +268,7 @@ class GpuLeaseManager:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         poll_seconds: float = _LEASE_POLL_SECONDS,
+        participant: str | None = None,
     ) -> None:
         if not 0 < poll_seconds <= 1.0:
             raise ValueError("GPU lease poll interval is invalid")
@@ -262,6 +277,11 @@ class GpuLeaseManager:
             # here too so no construction path can place a ledger on a share.
             require_local_lease_directory(policy.directory)
         self.policy = policy
+        self.participant = policy.label if participant is None else participant
+        if _LABEL_PATTERN.fullmatch(self.participant) is None:
+            raise ValueError("GPU lease participant is invalid")
+        self._marker_instance = uuid.uuid4().hex
+        self._declaration: tuple[Path, BinaryIO] | None = None
         self._clock = clock
         self._sleep = sleep
         self._poll = poll_seconds
@@ -271,8 +291,9 @@ class GpuLeaseManager:
         self._timeouts = 0
         self._conflicts = 0
         self._waiting = 0
-        # gpu index -> [marker descriptor or None, waiters in this process]
-        self._markers: dict[int, list[Any]] = {}
+        # gpu index -> (locked descriptor, waiters in this manager)
+        self._marker_state = threading.Lock()
+        self._markers: dict[int, tuple[int, int]] = {}
 
     def acquire(self, gpu_ids: Sequence[int], *, deadline: float | None = None) -> GpuLease:
         """Block for a bounded time until every requested GPU is leased."""
@@ -281,46 +302,60 @@ class GpuLeaseManager:
         limit = self._limit(deadline)
         with self._state:
             self._waiting += 1
-        marked = False
+        marked: list[int] = []
         try:
             while True:
                 lease = self._try(ordered)
                 if lease is not None:
                     return lease
                 self._raise_if_exhausted(limit)
-                if not marked:
-                    marked = self._marker_enter(ordered)
+                self._marker_enter(ordered, marked)
+                self._raise_if_exhausted(limit)
                 self._sleep(min(self._poll, max(0.0, limit - self._clock())))
         finally:
-            if marked:
-                self._marker_exit(ordered)
-            with self._state:
-                self._waiting -= 1
+            try:
+                if marked:
+                    self._marker_exit(marked)
+            finally:
+                with self._state:
+                    self._waiting -= 1
 
     async def acquire_async(
         self, gpu_ids: Sequence[int], *, deadline: float | None = None
     ) -> GpuLease:
         """Cancellation-safe asynchronous variant: each poll is an atomic try."""
 
+        from .resources import run_non_abandonable_thread
+
         ordered = self._validated(gpu_ids)
         limit = self._limit(deadline)
         with self._state:
             self._waiting += 1
-        marked = False
+        marked: list[int] = []
+        lease: GpuLease | None = None
         try:
             while True:
                 lease = self._try(ordered)
                 if lease is not None:
                     return lease
                 self._raise_if_exhausted(limit)
-                if not marked:
-                    marked = self._marker_enter(ordered)
+                if len(marked) != len(ordered):
+                    # The worker records successful enrollments even if the caller is cancelled.
+                    await run_non_abandonable_thread(self._marker_enter, ordered, marked)
+                self._raise_if_exhausted(limit)
                 await asyncio.sleep(min(self._poll, max(0.0, limit - self._clock())))
         finally:
-            if marked:
-                self._marker_exit(ordered)
-            with self._state:
-                self._waiting -= 1
+            try:
+                if marked:
+                    await run_non_abandonable_thread(self._marker_exit, marked)
+            except BaseException:
+                # Cancellation while removing markers can interrupt the return of a new lease.
+                if lease is not None:
+                    lease.release()
+                raise
+            finally:
+                with self._state:
+                    self._waiting -= 1
 
     def observe_custodied_acquire[Lease](
         self, gpu_ids: Sequence[int], acquire: Callable[[], Lease]
@@ -357,36 +392,58 @@ class GpuLeaseManager:
 
     def _marker_path(self, gpu: int) -> Path:
         label, pid = self.policy.label, os.getpid()
-        return self.policy.directory / f"gpu-{gpu}.want-{label}-{pid}"
+        return self.policy.directory / f"v4-gpu-{gpu}.want-{label}-{pid}-{self._marker_instance}"
 
-    def _marker_enter(self, ordered: tuple[int, ...]) -> bool:
+    @contextlib.contextmanager
+    def _marker_gate(self, gpu: int) -> Iterator[bool]:
+        """Windows serializes name changes across the close-before-unlink interval."""
+        if sys.platform != "win32":
+            yield True
+            return
+        gate = self.policy.directory / f"v4-gpu-{gpu}.waiter-lock"
+        descriptor: int | None = None
+        try:
+            descriptor = os.open(gate, _SIGNAL_OPEN | os.O_CREAT, 0o600)
+            locked = os_file_locks.lock_file(descriptor)
+        except OSError:
+            locked = False
+        try:
+            yield locked
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+
+    def _marker_enter(self, ordered: tuple[int, ...], owned: list[int] | None = None) -> None:
         """Publish an OS-locked waiter marker per requested GPU (reference counted).
 
-        A marker that cannot be created or locked leaves the waiter unannounced: the
-        holder then keeps its lease until its own idle deadline, never a wrong release.
+        An unsuccessful enrollment leaves no reference, so the next poll can retry it.
         """
-
+        owned = [] if owned is None else owned
         self.policy.directory.mkdir(parents=True, exist_ok=True)
         for gpu in ordered:
-            # Check, create and register under one lock: two waiters of one label must share
-            # one marker, never lock it twice or overwrite each other's entry.
-            with self._state:
+            if gpu in owned:
+                continue
+            with self._marker_state:
                 entry = self._markers.get(gpu)
-                if entry is not None:
-                    entry[1] += 1
-                    continue
-                self._markers[gpu] = [self._open_locked_marker(self._marker_path(gpu)), 1]
-        return True
+                if entry is None:
+                    with self._marker_gate(gpu) as permitted:
+                        descriptor = (
+                            self._open_locked_marker(self._marker_path(gpu)) if permitted else None
+                        )
+                    if descriptor is None:
+                        continue
+                    entry = (descriptor, 0)
+                self._markers[gpu] = (entry[0], entry[1] + 1)
+                owned.append(gpu)
 
     def _open_locked_marker(self, path: Path) -> int | None:
         """Create the marker, lock it, then prove the name still reaches the locked file.
 
-        A holder scanning between create and lock can take the unlocked file's lock, judge it a
-        dead waiter's and unlink it; the waiter would then lock an orphan nobody can see. The
-        same sequence runs on every platform: lock, then verify the identity, else retry.
+        On POSIX the scanner can remove the name before this waiter locks the file.
+        After locking, rediscover a pathname whose inode changed.
         """
 
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+        flags = _SIGNAL_OPEN | os.O_CREAT
         for _ in range(_MARKER_ATTEMPTS):
             descriptor: int | None = None
             locked = False
@@ -403,97 +460,123 @@ class GpuLeaseManager:
                         _unlock_file(descriptor)
                 with contextlib.suppress(OSError):
                     os.close(descriptor)
-            # A holder's probe keeps the lock for an instant; let it finish, then retry.
-            self._sleep(self._poll)
         return None
 
-    def _marker_exit(self, ordered: tuple[int, ...]) -> None:
+    def _marker_exit(self, ordered: Sequence[int]) -> None:
         for gpu in ordered:
-            with self._state:
+            with self._marker_state:
                 entry = self._markers.get(gpu)
                 if entry is None:
                     continue
-                entry[1] -= 1
-                if entry[1] > 0:
+                descriptor, count = entry
+                if count > 1:
+                    self._markers[gpu] = (descriptor, count - 1)
                     continue
                 del self._markers[gpu]
-                descriptor = entry[0]
-                if descriptor is None:
-                    continue
-                # Under the same lock as enter, so a new waiter never meets a half-removed
-                # marker. The lock is dropped first: Windows refuses to delete an open locked file.
-                with contextlib.suppress(OSError):
-                    _unlock_file(descriptor)
-                with contextlib.suppress(OSError):
-                    os.close(descriptor)
-                with contextlib.suppress(OSError):
-                    self._marker_path(gpu).unlink()
+                with self._marker_gate(gpu) as permitted:
+                    self._finish_marker(self._marker_path(gpu), descriptor, remove=permitted)
+
+    @staticmethod
+    def _finish_marker(path: Path, descriptor: int, *, remove: bool) -> None:
+        same = remove and _same_file(descriptor, path)
+        if same and sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                path.unlink()
+        try:
+            with contextlib.suppress(OSError):
+                _unlock_file(descriptor)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+        if same and sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                path.unlink()
 
     def waiting_peers(self, gpu_ids: Sequence[int]) -> tuple[str, ...]:
         """Return labels of live waiters from other services on any of ``gpu_ids``.
 
         A marker whose lock can be taken belongs to a dead waiter: it is removed and
-        ignored. A marker of this very (label, process) is the caller's own.
+        ignored. Only this manager's marker is its own.
         """
 
         ordered = self._validated(gpu_ids)
         directory = self.policy.directory
         if not directory.is_dir():
             return ()
-        own = (self.policy.label, os.getpid())
         labels: list[str] = []
         for gpu in ordered:
-            for path in sorted(directory.glob(f"gpu-{gpu}.want-*")):
-                matched = _WANT_MARKER.fullmatch(path.name)
-                if matched is None or int(matched.group(1)) != gpu:
-                    continue
-                label, pid = matched.group(2), int(matched.group(3))
-                if (label, pid) == own:
-                    continue
-                try:
-                    descriptor = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
-                except OSError:
-                    continue
-                try:
-                    stale = _lock_file(descriptor)
-                    if stale:
-                        _unlock_file(descriptor)
-                except OSError:
-                    stale = False
-                finally:
-                    with contextlib.suppress(OSError):
-                        os.close(descriptor)
-                if stale:
-                    with contextlib.suppress(OSError):
-                        path.unlink()
-                elif label not in labels:
-                    labels.append(label)
+            own = self._marker_path(gpu)
+            with self._marker_gate(gpu) as permitted:
+                for path in sorted(directory.glob(f"v4-gpu-{gpu}.want-*")):
+                    matched = _WANT_MARKER.fullmatch(path.name)
+                    if matched is None or path == own:
+                        continue
+                    label = matched.group(2)
+                    if self._live_marker(path, remove=permitted) and label not in labels:
+                        labels.append(label)
         return tuple(labels)
 
-    def publish_protocol(self) -> None:
-        """Declare that this service writes ``gpu-lease/2`` waiter markers."""
+    def _live_marker(self, path: Path, *, remove: bool) -> bool:
+        try:
+            descriptor = os.open(path, _SIGNAL_OPEN)
+        except FileNotFoundError:
+            return False
+        stale = False
+        try:
+            stale = _lock_file(descriptor)
+            return not stale and _same_file(descriptor, path)
+        finally:
+            if stale:
+                self._finish_marker(path, descriptor, remove=remove)
+            else:
+                os.close(descriptor)
 
-        directory = self.policy.directory
-        directory.mkdir(parents=True, exist_ok=True)
-        target = directory / f"protocol-{self.policy.label}"
-        staging = directory / f"protocol-{self.policy.label}.{os.getpid()}.tmp"
-        staging.write_text(GPU_LEASE_PROTOCOL + "\n", encoding="ascii")
-        os.replace(staging, target)
+    def publish_protocol(self) -> None:
+        """Publish an instance-owned declaration with a lock held for its lifetime."""
+        with self._state:
+            if self._declaration is not None:
+                return
+            directory = self.policy.directory
+            directory.mkdir(parents=True, exist_ok=True)
+            for _ in range(_MARKER_ATTEMPTS):
+                path = directory / f"protocol-v4-{self.participant}.{uuid.uuid4().hex}"
+                handle = path.open("x+b", buffering=0)
+                try:
+                    # A peer may reclaim this name between creation and locking.
+                    if not _lock_file(handle.fileno()) or not _same_file(handle.fileno(), path):
+                        continue
+                    # Byte zero is locked on Windows. The version and identity sit after it.
+                    record = self._protocol_record(path)
+                    handle.seek(1)
+                    if handle.write(record) != len(record):
+                        raise GpuLeaseError("GPU lease declaration was not written")
+                    self._declaration = (path, handle)
+                    return
+                finally:
+                    if self._declaration is None:
+                        self._finish_protocol(path, handle)
+            raise GpuLeaseError("GPU lease declaration could not be locked")
 
     def retract_protocol(self) -> None:
-        """Remove this label's ``gpu-lease/2`` declaration when the service stops.
+        """Close and withdraw only the declaration created by this manager."""
+        with self._state:
+            if self._declaration is not None:
+                path, handle = self._declaration
+                self._declaration = None
+                self._finish_protocol(path, handle)
 
-        Without it a decommissioned peer would stay "protocol-ready" forever. Only a file
-        holding the current protocol is removed; a missing or foreign file is left alone.
-        """
+    @staticmethod
+    def _finish_protocol(path: Path, handle: BinaryIO) -> None:
+        owned = _same_file(handle.fileno(), path)
+        handle.close()
+        if owned:
+            # This instance name is never reused, including after an explicit re-publish.
+            with contextlib.suppress(OSError):
+                path.unlink()
 
-        target = self.policy.directory / f"protocol-{self.policy.label}"
-        try:
-            if target.read_text(encoding="ascii").strip() != GPU_LEASE_PROTOCOL:
-                return
-            target.unlink()
-        except (OSError, UnicodeError):
-            return
+    @staticmethod
+    def _protocol_record(path: Path) -> bytes:
+        return f"{GPU_LEASE_PROTOCOL} {path.name}\n".encode("ascii")
 
     def ledger_view(self) -> dict[str, Any]:
         """A read-only view of the budgeted ledger for the keyed service-info (blocking).
@@ -566,22 +649,76 @@ class GpuLeaseManager:
         finally:
             os.close(mutex)
 
-    def missing_protocol(self, labels: Iterable[str]) -> tuple[str, ...]:
-        """Return the labels that have not published ``gpu-lease/2`` in this directory."""
-
-        missing: list[str] = []
-        for label in labels:
+    def warm_protocol_refusal(
+        self, labels: Sequence[str] | None, *, legacy_labels: Sequence[str] | None = None
+    ) -> str | None:
+        """Require compatible peers and hold cold beside any relevant legacy declaration."""
+        if legacy_labels is None:
+            legacy_labels = labels or ()
+        for label in dict.fromkeys((*legacy_labels, self.policy.label)):
             if _LABEL_PATTERN.fullmatch(label) is None:
-                missing.append(label)
                 continue
+            path = self.policy.directory / f"protocol-{label}"
             try:
-                content = (self.policy.directory / f"protocol-{label}").read_text(encoding="ascii")
-            except (OSError, UnicodeError):
-                missing.append(label)
+                path.lstat()
+            except FileNotFoundError:
                 continue
-            if content.strip() != GPU_LEASE_PROTOCOL:
-                missing.append(label)
-        return tuple(missing)
+            except OSError:
+                # An unreadable entry offers no proof of absence.
+                pass
+            logger.warning("reason=%s declaration=%s", WARM_REFUSED_LEGACY_DECLARATION, path.name)
+            return WARM_REFUSED_LEGACY_DECLARATION
+        if labels is None or self.missing_protocol(labels):
+            return "warm_refused_peer_protocol"
+        return None
+
+    def missing_protocol(self, labels: Iterable[str]) -> tuple[str, ...]:
+        """Return participants without exactly one live, verified declaration."""
+        return tuple(label for label in labels if not self._has_live_protocol(label))
+
+    def _has_live_protocol(self, label: str) -> bool:
+        if _LABEL_PATTERN.fullmatch(label) is None:
+            return False
+        stem = f"protocol-v4-{label}"
+        live = 0
+        try:
+            for path in self.policy.directory.glob(stem + ".*"):
+                name, _, token = path.name.rpartition(".")
+                if name != stem:
+                    continue
+                if not _INSTANCE_TOKEN.fullmatch(token):
+                    return False
+                live += self._read_protocol(path)
+        except OSError:
+            return False
+        return live == 1
+
+    def _read_protocol(self, path: Path) -> bool:
+        if path.is_symlink():
+            raise OSError("GPU lease declaration is a link")
+        descriptor = os.open(path, _SIGNAL_OPEN)
+        remove = False
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise OSError("GPU lease declaration is not a regular file")
+            if not _same_file(descriptor, path):
+                raise OSError("GPU lease declaration does not match its owner")
+            # The scanner can prove a publisher is gone even if it left an incomplete record.
+            remove = _lock_file(descriptor)
+            if remove:
+                return False
+            expected = self._protocol_record(path)
+            os.lseek(descriptor, 1, os.SEEK_SET)
+            if os.read(descriptor, len(expected) + 1) != expected or not _same_file(
+                descriptor, path
+            ):
+                raise OSError("GPU lease declaration does not match its owner")
+            return True
+        finally:
+            if remove:
+                self._finish_marker(path, descriptor, remove=True)
+            else:
+                os.close(descriptor)
 
     def snapshot(self) -> dict[str, Any]:
         """Return non-sensitive lease state for ``service-info`` (no paths)."""
@@ -722,7 +859,7 @@ class ExecutionGpuLeases:
     """The host-lease view of one execution warm pool (decision 320(2)).
 
     One lease covers every configured execution GPU while any pooled resource is loaded.
-    ``peers_ready`` is false until every declared peer publishes ``gpu-lease/2``, because
+    ``peers_ready`` is false until every declared peer publishes its current declaration, because
     a peer that writes no waiter marker could starve behind a warm holder unobserved.
     """
 
@@ -730,11 +867,15 @@ class ExecutionGpuLeases:
         self,
         manager: GpuLeaseManager,
         gpu_ids: Sequence[int],
-        peer_labels: Sequence[str] | None,
+        peer_labels: LeasePeerProtocols | Sequence[str] | None,
     ) -> None:
         manager._validated(gpu_ids)
         self.manager = manager
         self.gpu_ids = tuple(gpu_ids)
+        self.legacy_labels: tuple[str, ...] | None = None
+        if isinstance(peer_labels, LeasePeerProtocols):
+            self.legacy_labels = peer_labels.legacy_labels
+            peer_labels = peer_labels.participants
         self.peer_labels = None if peer_labels is None else tuple(peer_labels)
 
     def acquire(self, *, deadline: float | None = None) -> GpuLease:
@@ -744,9 +885,10 @@ class ExecutionGpuLeases:
         return await self.manager.acquire_async(self.gpu_ids)
 
     def peers_ready(self) -> bool:
-        if self.peer_labels is None:
-            return False
-        return not self.manager.missing_protocol(self.peer_labels)
+        return (
+            self.manager.warm_protocol_refusal(self.peer_labels, legacy_labels=self.legacy_labels)
+            is None
+        )
 
     def contended(self) -> bool:
         return bool(self.manager.waiting_peers(self.gpu_ids))
@@ -775,6 +917,7 @@ def gpu_lease_manager_from_settings(
     *,
     label: str = DEFAULT_LEASE_LABEL,
     budget: BudgetedClaim | None = None,
+    participant: str | None = None,
 ) -> GpuLeaseManager | None:
     """Build the manager for one validated ``gpu_sharing`` block (``None`` when absent).
 
@@ -799,7 +942,8 @@ def gpu_lease_manager_from_settings(
             timeout_seconds=sharing.lease_timeout_seconds,
             label=label,
             budget=budget,
-        )
+        ),
+        participant=participant,
     )
 
 
@@ -905,13 +1049,17 @@ def leased_embedding_backend_factory(resolved: Any, factory: Any) -> Any:
         else (None if knowledge is None else knowledge.embedding)
     )
     sharing = None if binding is None else binding.gpu_sharing
+    paths = getattr(resolved, "project_paths", None)
+    participant = None
+    if paths is not None and service is not None and getattr(sharing, "host_service_set", None):
+        from .host_service_set import lease_participant_label
+
+        participant = lease_participant_label(paths.root, resolved.config_path, "embedding")
     manager = gpu_lease_manager_from_settings(
-        getattr(resolved, "project_paths", None), sharing, label=EMBEDDING_LEASE_LABEL
+        paths, sharing, label=EMBEDDING_LEASE_LABEL, participant=participant
     )
     if manager is None:
         return factory
-    # The service writes ``gpu-lease/2`` waiter markers, so a warm peer may stay beside it.
-    manager.publish_protocol()
     return LeasedBackendFactory(factory, manager)
 
 
@@ -922,10 +1070,13 @@ def slot_gpu_leases_from_settings(
     gpu_ids: Sequence[int] | None,
     worker_count: int,
     label: str = DEFAULT_LEASE_LABEL,
+    participant: str | None = None,
 ) -> SlotGpuLeases | None:
     """Bind worker slot ``i`` to configured GPU ``gpu_ids[i]`` (the adapters' mapping)."""
 
-    manager = gpu_lease_manager_from_settings(project_paths, sharing, label=label)
+    manager = gpu_lease_manager_from_settings(
+        project_paths, sharing, label=label, participant=participant
+    )
     if manager is None:
         return None
     if gpu_ids is None or not 0 < worker_count <= len(gpu_ids):

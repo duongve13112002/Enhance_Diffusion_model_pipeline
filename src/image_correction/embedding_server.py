@@ -228,7 +228,7 @@ class ManagedEmbeddingComposition:
     service: ManagedEmbeddingService
     api_settings: ManagedEmbeddingApiSettings
     security: InboundSecurity
-    # The ``gpu-lease/2`` declaration to withdraw when the listener stops (None: no lease).
+    # The listener's lease declaration (None when the binding does not share a GPU).
     declaration: GpuLeaseManager | None = None
     # The listener's drain (S2); None only for an in-memory profile without the deadline.
     drain: DrainController | None = None
@@ -356,6 +356,7 @@ def create_managed_embedding_app(
     dimensions: int,
     gpu_lease_snapshot: Callable[[], dict[str, Any] | None] = lambda: None,
     gpu_ledger_view: Callable[[], dict[str, Any]] | None = None,
+    lease_declaration: GpuLeaseManager | None = None,
     healthy: Callable[[], bool] = lambda: True,
     prompts: EmbeddingGemma2Prompts | None = None,
     signals: SignalContext | None = None,
@@ -390,9 +391,18 @@ def create_managed_embedding_app(
     gemma = family != QWEN3_EMBEDDING_FAMILY
     image_limits = _image_limits(settings)
 
+    async def close() -> None:
+        try:
+            await service.close()
+        finally:
+            if lease_declaration is not None:
+                lease_declaration.retract_protocol()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:
         try:
+            if lease_declaration is not None:
+                lease_declaration.publish_protocol()
             if startup_priming_timeout_seconds is not None:
                 # R3-EMBED-PRIME: the listener answers /health only after the self-test; a
                 # failure aborts the start-up (uvicorn exits non-zero), no lazy fallback.
@@ -418,7 +428,7 @@ def create_managed_embedding_app(
                     raise
             yield
         finally:
-            await close_service(front, service.close)
+            await close_service(front, close)
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
@@ -441,7 +451,7 @@ def create_managed_embedding_app(
     if front is not None:
         # Release proof: the counters say closed, no live worker (each released its lease
         # after its unload), no cleanup fault and no stranded lease.
-        with_signal_front(app, front, drain=DrainHooks(close=service.close))
+        with_signal_front(app, front, drain=DrainHooks(close=close))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
@@ -775,6 +785,7 @@ def compose_managed_embedding_service(
         dimensions=settings.dimensions,
         gpu_lease_snapshot=(lambda: None) if lease_manager is None else lease_manager.snapshot,
         gpu_ledger_view=None if lease_manager is None else lease_manager.ledger_view,
+        lease_declaration=lease_manager,
         healthy=(
             (lambda: factory.healthy)
             if isinstance(factory, LeasedBackendFactory)

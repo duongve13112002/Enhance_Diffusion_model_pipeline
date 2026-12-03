@@ -315,9 +315,15 @@ async def test_the_external_runtime_answers_the_services_specific_code(path: str
     [
         (503, UNAVAILABLE, RAM, (503, RAM)),
         (503, UNAVAILABLE, None, (503, UNAVAILABLE)),
-        (500, "managed_embedding_failed", None, (503, "managed_embedding_failed")),
+        (500, "managed_embedding_failed", None, None),
+        (500, UNAVAILABLE, "embedding_overloaded", (503, "embedding_overloaded")),
+        (501, UNAVAILABLE, "embedding_timeout", (504, "embedding_timeout")),
+        (505, UNAVAILABLE, "embedding_identity_mismatch", None),
+        (507, UNAVAILABLE, "embedding_overloaded illegal", None),
+        (400, UNAVAILABLE, "embedding_overloaded", None),
         (504, "managed_embedding_timeout", None, (504, "managed_embedding_timeout")),
-        (503, None, None, None),
+        (503, None, None, (503, "embedding_unavailable")),
+        (503, UNAVAILABLE, "private cause", (503, UNAVAILABLE)),
         (400, "managed_embedding_invalid_input", None, None),
         (None, None, None, None),
     ],
@@ -334,6 +340,34 @@ def test_refusal_mapping_covers_status_and_missing_codes(
     mapped = _embedding_refusal(error)
     assert (None if mapped is None else (mapped.status_code, mapped.code)) == expected
     assert _embedding_refusal(RuntimeError("x")) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "expected"),
+    [
+        ("embedding_timeout", None, (504, "embedding_timeout")),
+        ("embedding_overloaded", None, (503, "embedding_overloaded")),
+        ("embedding_request_failed", 502, (503, "embedding_unavailable")),
+        ("embedding_request_failed", 503, (503, "embedding_unavailable")),
+        ("embedding_request_failed", 504, (504, "embedding_timeout")),
+        ("embedding_identity_mismatch", None, None),
+        ("embedding_request_failed", None, None),
+    ],
+)
+def test_external_embedding_refusal_maps_only_proven_transients(
+    code: str, status: int | None, expected: tuple[int, str] | None
+) -> None:
+    mapped = _embedding_refusal(OpenAIEmbeddingError(code, "private detail", status_code=status))
+    observed = None if mapped is None else (mapped.status_code, mapped.code)
+    assert observed == expected, "knowledge discarded a typed transient embedding refusal"
+    if mapped is not None:
+        assert "private detail" not in str(mapped)
+
+
+@pytest.mark.parametrize("status", [500, 501, 505, 507])
+def test_bare_non_transient_embedding_statuses_stay_unclassified(status: int) -> None:
+    error = OpenAIEmbeddingError("embedding_request_failed", "private", status_code=status)
+    assert _embedding_refusal(error) is None, "a bare upstream status got transient retry advice"
 
 
 # Test 5: the retry branch of the auto-reference client keeps the service's code.

@@ -160,9 +160,9 @@ def drive(
             log.events.append(("probe", step.url, step.probe))
             answer = probe_answer(nodes[step.url], step.probe)
             if answer is None:
-                run.probe_failed(step.url)
+                run.probe_failed(step)
             else:
-                run.probe_done(step.url, step.probe, answer[0], answer[1], None)
+                run.probe_done(step, answer[0], answer[1], None)
         elif step.kind == "send":
             assert step.url is not None
             node = nodes[step.url]
@@ -315,7 +315,7 @@ def test_requests_in_flight_locally_are_subtracted_from_a_reading() -> None:
             step = run.step()
             if step.kind == "probe":
                 answer = probe_answer(nodes[step.url], step.probe)
-                run.probe_done(step.url, step.probe, answer[0], answer[1], None)
+                run.probe_done(step, answer[0], answer[1], None)
             else:
                 return step
         raise AssertionError
@@ -361,7 +361,7 @@ def test_a_freed_slot_is_noticed_within_one_poll() -> None:
             if clock.t >= freed_at:
                 nodes[B].free(limit=2, active=0)
             answer = probe_answer(nodes[step.url], step.probe)
-            run.probe_done(step.url, step.probe, answer[0], answer[1], None)
+            run.probe_done(step, answer[0], answer[1], None)
         elif step.kind == "send":
             sent_at = clock.t
             assert step.url == B
@@ -452,7 +452,7 @@ def test_the_stop_reason_after_the_deadline_depends_on_whether_a_request_may_hav
                 assert step.url is not None and step.probe is not None
                 answer = probe_answer(nodes[step.url], step.probe)
                 assert answer is not None
-                run.probe_done(step.url, step.probe, answer[0], answer[1], None)
+                run.probe_done(step, answer[0], answer[1], None)
             elif step.kind == "send":
                 assert step.url is not None
                 run.finish(step.url, outcome, None)
@@ -523,8 +523,9 @@ def test_a_pinned_run_verifies_the_identity_of_its_endpoint_before_any_send() ->
     nodes = {B: Node(), A: Node(info=info_doc("other-model"))}
     pool = make_pool((B, A), clock=clock, retry_class="job_submission")
     first = pool.run(clock.t + 60.0)
-    assert first.step().kind == "probe"
-    first.probe_done(B, "info", 200, info_doc("m"), None)
+    step = first.step()
+    assert (step.kind, step.url) == ("probe", B)
+    first.probe_done(step, 200, info_doc("m"), None)
     log = drive(pool, nodes, clock, pin=A, deadline_in=60.0)
     assert ("probe", A, "info") in log.events and nodes[A].received == 0
     assert log.stop() == "no_endpoint"
@@ -720,7 +721,7 @@ def test_an_abandoned_probe_frees_the_probe_slot_at_once() -> None:
     step = run.step()
     assert step.kind == "probe" and step.url is not None
     assert pool._slots[step.url].probing
-    run.abandon_probe(step.url)
+    run.abandon_probe(step)
     assert not pool._slots[step.url].probing
 
 
@@ -884,7 +885,7 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
             if step.probe == "ready":
                 read_at[step.url] = clock.t
                 sent_since[step.url] = 0
-            run.probe_done(step.url, step.probe, answer[0], answer[1], None)
+            run.probe_done(step, answer[0], answer[1], None)
         elif step.kind == "send":
             assert step.url is not None
             url = step.url
@@ -952,3 +953,64 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
         # total's business alone (``len(sends) <= attempts`` above); the preference for
         # untried endpoints was checked at every send.
     assert clock.t <= deadline + 1e-9
+
+
+@pytest.mark.parametrize("late", ["answer", "failure", "abandon"])
+def test_expired_probe_cannot_complete_the_replacement(late: str) -> None:
+    clock = Clock()
+    pool = make_pool(clock=clock)
+    first = pool.run(clock.t + 60, pin=A)
+    old = first.step()
+    assert (old.kind, old.url, old.probe) == ("probe", A, "info")
+    clock.t += TTL
+    second = pool.run(clock.t + 60, pin=A)
+    replacement = second.step()
+    assert (replacement.kind, replacement.url, replacement.probe) == ("probe", A, "info")
+
+    if late == "answer":
+        first.probe_done(old, 200, info_doc("stale"))
+    elif late == "failure":
+        first.probe_failed(old)
+    else:
+        first.abandon_probe(old)
+
+    assert pool._slots[A].probing, "late probe completion released the replacement's slot"
+    assert not pool._slots[A].verified and pool._slots[A].cooldown_until == 0
+    second.probe_done(replacement, 200, info_doc())
+    send = second.step()
+    assert (send.kind, send.url) == ("send", A)
+    second.finish(A, "completed")
+
+
+def test_late_ready_probe_without_replacement_preserves_the_prior_reading() -> None:
+    clock = Clock()
+    pool = make_pool(clock=clock)
+    node = Node()
+    seed = pool.run(clock.t + 60)
+    info = seed.step()
+    assert (info.kind, info.url, info.probe) == ("probe", A, "info")
+    seed.probe_done(info, 200, info_doc())
+    other = seed.step()
+    assert (other.kind, other.url, other.probe) == ("probe", B, "info")
+    seed.probe_done(other, 200, info_doc())
+    ready = seed.step()
+    assert (ready.kind, ready.url, ready.probe) == ("probe", A, "ready")
+    answer = probe_answer(node, "ready")
+    assert answer is not None
+    seed.probe_done(ready, *answer)
+    slot = pool._slots[A]
+    prior = (slot.reading, slot.read_at)
+    assert prior[0] is not None
+
+    clock.t += POLL
+    run = pool.run(clock.t + 60)
+    late = run.step()
+    assert (late.kind, late.url, late.probe) == ("probe", A, "ready")
+    clock.t += TTL
+    node.free(active=3)
+    answer = probe_answer(node, "ready")
+    assert answer is not None
+    run.probe_done(late, *answer)
+
+    assert (slot.reading, slot.read_at) == prior, "expired readiness replaced the reading"
+    assert not slot.probing

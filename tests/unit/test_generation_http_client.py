@@ -52,6 +52,7 @@ from image_correction.generation_pipeline import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
+from image_correction.service_demand import DemandGauge
 from tests.config_factories import endpoint_dispatch_payload
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service
@@ -812,6 +813,41 @@ async def test_the_request_deadline_bounds_a_call_including_its_retries() -> Non
         assert clock[0] <= 10.0
     finally:
         await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_job_driver_waiting_demand_targets_the_correction_listener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gauge = DemandGauge()
+    monkeypatch.setattr("image_correction.client_dispatch.PROCESS_DEMAND", gauge)
+    clock = [0.0]
+    during: list[dict[str, int]] = []
+
+    async def sleep(seconds: float) -> None:
+        during.append(gauge.snapshot())
+        clock[0] += seconds
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "2"})
+
+    transport = httpx.MockTransport(refuse)
+    http = HttpGenerationService(
+        client_settings(max_attempts=2),
+        authorization=f"Bearer {KEY}",
+        ca_bundle=None,
+        transport=transport,
+        sleep=sleep,
+        monotonic=lambda: clock[0],
+    )
+    http._client = httpx.AsyncClient(base_url="http://127.0.0.1:8070", transport=transport)
+    try:
+        with pytest.raises(GenerationPipelineError):
+            await http.get("x", JOB)
+    finally:
+        await http.aclose()
+    assert {"correction": 1} in during, "job driver attributed waiting to the wrong listener"
+    assert gauge.snapshot() == {"correction": 0}
 
 
 @pytest.mark.asyncio

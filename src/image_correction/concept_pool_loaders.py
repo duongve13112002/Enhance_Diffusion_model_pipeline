@@ -192,6 +192,10 @@ class PoolModelLender:
     def __init__(self, pool: ConceptModelPool) -> None:
         self._pool = pool
 
+    @property
+    def model_pool(self) -> ConceptModelPool:
+        return self._pool
+
     @asynccontextmanager
     async def restorer(self) -> AsyncIterator[Any]:
         async with self._pool.use("restorer") as bounded:

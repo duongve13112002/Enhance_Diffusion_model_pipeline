@@ -25,6 +25,10 @@ never holds credentials. The ``0.1`` schema (no GPU totals) is refused by name.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -39,7 +43,7 @@ from .config import (
     RuntimeSettings,
     load_service_settings,
 )
-from .gpu_lease import CONCEPT_POOL_LEASE_LABEL
+from .gpu_lease import CONCEPT_POOL_LEASE_LABEL, EXECUTION_LEASE_LABEL, LeasePeerProtocols
 from .gpu_ledger import BudgetedClaim, GpuCapacity
 from .paths import ProjectPathError
 from .resource_admission import (
@@ -196,10 +200,41 @@ def load_host_service_set(project_root: Path, configured: str) -> HostResourcePr
         raise HostServiceSetError("host service set is invalid") from error
 
 
+def lease_participant_label(
+    project_root: Path, profile: Path | None, kind: GpuServiceKind, service_id: str | None = None
+) -> str:
+    """A path-safe identity for the same profile and route the host validator selects."""
+    if kind in POOL_MEMBER_KINDS:
+        return CONCEPT_POOL_LEASE_LABEL
+    if profile is None:
+        return kind  # A standalone manager without a host-member identity.
+    relative = profile.resolve().relative_to(project_root.resolve()).as_posix()
+    if os.name == "nt":
+        relative = relative.lower()  # Match WindowsPath comparison in host validation.
+    payload = json.dumps((kind, relative, service_id), ensure_ascii=True).encode("ascii")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def peer_lease_labels(
-    project_root: Path, sharing: Any | None, *, own_label: str
+    project_root: Path,
+    sharing: Any | None,
+    *,
+    own_label: str,
+    gpu_ids: Sequence[int] | None = None,
 ) -> tuple[str, ...] | None:
-    """Return the lease labels of the other members of the declared host service set.
+    """Return distinct v4 participants on overlapping GPUs in the declared host service set."""
+    peers = peer_lease_protocols(project_root, sharing, own_label=own_label, gpu_ids=gpu_ids)
+    return None if peers is None else peers.participants
+
+
+def peer_lease_protocols(
+    project_root: Path,
+    sharing: Any | None,
+    *,
+    own_label: str,
+    gpu_ids: Sequence[int] | None = None,
+) -> LeasePeerProtocols | None:
+    """Return v4 peers and legacy publishers on overlapping GPUs.
 
     ``None`` means the peers are unknown (no declared set, or it cannot be loaded), which
     a warm holder must treat as a refusal rather than a promise of no contention. The pool
@@ -211,13 +246,42 @@ def peer_lease_labels(
         return None
     try:
         host = load_host_service_set(project_root, sharing.host_service_set)
-    except HostServiceSetError:
+        claims = _member_claims(project_root, host, sharing.host_service_set)
+        participants: dict[str, frozenset[int]] = {}
+        legacy_labels: set[str] = set()
+        pool_kinds: set[GpuServiceKind] = set()
+        for profile, claim in claims:
+            member = claim.member
+            label = lease_participant_label(project_root, profile, member.kind, member.service_id)
+            if gpu_ids is None or not claim.gpu_ids.isdisjoint(gpu_ids):
+                legacy_label = (
+                    CONCEPT_POOL_LEASE_LABEL if member.kind in POOL_MEMBER_KINDS else member.kind
+                )
+                legacy_labels.add(legacy_label)
+                if member.kind == "vlm":
+                    # Older managed Qwen warm pools declared their execution manager.
+                    legacy_labels.add(EXECUTION_LEASE_LABEL)
+            if label == CONCEPT_POOL_LEASE_LABEL:
+                if member.kind in pool_kinds:
+                    return None
+                pool_kinds.add(member.kind)
+                participants[label] = participants.get(label, frozenset()) | claim.gpu_ids
+            else:
+                if label in participants:
+                    return None
+                participants[label] = claim.gpu_ids
+    except (ConfigurationError, OSError, ValueError):
         return None
-    labels = {
-        CONCEPT_POOL_LEASE_LABEL if member.kind in POOL_MEMBER_KINDS else member.kind
-        for member in host.members
-    }
-    return tuple(sorted(labels - {own_label}))
+    return LeasePeerProtocols(
+        participants=tuple(
+            sorted(
+                label
+                for label, claim_gpus in participants.items()
+                if label != own_label and (gpu_ids is None or not claim_gpus.isdisjoint(gpu_ids))
+            )
+        ),
+        legacy_labels=tuple(sorted(legacy_labels)),
+    )
 
 
 def validate_host_service_set(

@@ -204,17 +204,25 @@ class SyncSdkDispatcher:
         import httpx
 
         assert step.url is not None and step.probe is not None and step.timeout is not None
-        with self._probe_lock:
-            # One client for all threads: two probes must not each build one and leak a pool.
-            if self._probe_client is None:
-                self._probe_client = httpx.Client(
-                    follow_redirects=False, trust_env=False, verify=client_verify(self._ca_bundle)
-                )
+        try:
+            with self._probe_lock:
+                # One client for all threads: two probes must not each build one and leak a pool.
+                if self._probe_client is None:
+                    self._probe_client = httpx.Client(
+                        follow_redirects=False,
+                        trust_env=False,
+                        verify=client_verify(self._ca_bundle),
+                    )
+            target = _probe_target(step)
+            headers = self._auth_headers()
+        except BaseException:
+            run.abandon_probe(step)
+            raise
         try:
             with self._probe_client.stream(
                 "GET",
-                _probe_target(step),
-                headers=self._auth_headers(),
+                target,
+                headers=headers,
                 timeout=bounded_wait(step.timeout),
             ) as response:
                 raw = bytearray()
@@ -222,18 +230,18 @@ class SyncSdkDispatcher:
                     raw.extend(chunk)
                     if len(raw) > PROBE_BODY_MAX_BYTES:
                         break
-                run.probe_done(
-                    step.url,
-                    step.probe,
+                answer = (
                     response.status_code,
                     probe_body(bytes(raw)),
                     response.headers.get("retry-after"),
                 )
         except httpx.HTTPError:
-            run.probe_failed(step.url)
+            run.probe_failed(step)
         except BaseException:
-            run.abandon_probe(step.url)
+            run.abandon_probe(step)
             raise
+        else:
+            run.probe_done(step, *answer)
 
     def close(self) -> None:
         if self._probe_client is not None:
@@ -310,15 +318,21 @@ class AsyncSdkDispatcher:
         import httpx
 
         assert step.url is not None and step.probe is not None and step.timeout is not None
-        if self._probe_client is None:
-            self._probe_client = httpx.AsyncClient(
-                follow_redirects=False, trust_env=False, verify=client_verify(self._ca_bundle)
-            )
+        try:
+            if self._probe_client is None:
+                self._probe_client = httpx.AsyncClient(
+                    follow_redirects=False, trust_env=False, verify=client_verify(self._ca_bundle)
+                )
+            target = _probe_target(step)
+            headers = self._auth_headers()
+        except BaseException:
+            run.abandon_probe(step)
+            raise
         try:
             async with self._probe_client.stream(
                 "GET",
-                _probe_target(step),
-                headers=self._auth_headers(),
+                target,
+                headers=headers,
                 timeout=bounded_wait(step.timeout),
             ) as response:
                 raw = bytearray()
@@ -326,19 +340,19 @@ class AsyncSdkDispatcher:
                     raw.extend(chunk)
                     if len(raw) > PROBE_BODY_MAX_BYTES:
                         break
-                run.probe_done(
-                    step.url,
-                    step.probe,
+                answer = (
                     response.status_code,
                     probe_body(bytes(raw)),
                     response.headers.get("retry-after"),
                 )
         except httpx.HTTPError:
-            run.probe_failed(step.url)
+            run.probe_failed(step)
         except BaseException:
             # A cancelled caller proves nothing about the endpoint; free the probe slot.
-            run.abandon_probe(step.url)
+            run.abandon_probe(step)
             raise
+        else:
+            run.probe_done(step, *answer)
 
     async def close(self) -> None:
         if self._probe_client is not None:

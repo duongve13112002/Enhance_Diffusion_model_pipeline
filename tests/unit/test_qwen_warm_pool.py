@@ -102,6 +102,7 @@ class _Host:
     def __init__(self) -> None:
         self.launches = 0
         self.stopped = threading.Event()
+        self.peer: GpuLeaseManager | None = None
 
     def factory(self, command: tuple[str, ...], **_: object) -> _Process:
         self.launches += 1
@@ -275,29 +276,47 @@ def test_closing_the_pool_stops_a_warm_replica_and_cancels_the_timer(
     pool.stop()
 
 
-def _shared_pool(
+@pytest.fixture
+def shared_pool(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
-    host: _Host,
-    grace: float = 30,
-    readiness_probe: Any = None,
-    **pool: Any,
-) -> QwenSupervisorPool:
+    request: pytest.FixtureRequest,
+) -> Callable[..., QwenSupervisorPool]:
+    from image_correction import host_service_set
+    from image_correction.config import GpuSharingSettings
+
     root = project_tmp / "root"
     (root / "configs" / "hosts").mkdir(parents=True, exist_ok=True)
     (root / "configs" / "hosts" / "h.yaml").write_text(HOST_SET, encoding="utf-8")
-    peer = GpuLeaseManager(
-        GpuLeasePolicy("host_lease", root / ".tmp" / "leases", 5.0, label="sam3")
+    monkeypatch.setattr(
+        host_service_set,
+        "_load_member_claim",
+        lambda root, member: (GpuSharingSettings(**SHARING), frozenset({0}), None),
     )
-    peer.publish_protocol()
-    return _pool(project_tmp, monkeypatch, host, *_shared(grace, **pool), readiness_probe)
+
+    def create(
+        host: _Host, grace: float = 30, readiness_probe: Any = None, **options: Any
+    ) -> QwenSupervisorPool:
+        host.peer = GpuLeaseManager(
+            GpuLeasePolicy("host_lease", root / ".tmp" / "leases", 5.0, label="sam3"),
+            participant=host_service_set.lease_participant_label(
+                root, root / "configs/a.yaml", "sam3"
+            ),
+        )
+        request.addfinalizer(host.peer.retract_protocol)
+        host.peer.publish_protocol()
+        pool = _pool(project_tmp, monkeypatch, host, *_shared(grace, **options), readiness_probe)
+        request.addfinalizer(pool.stop)
+        return pool
+
+    return create
 
 
 def test_the_resident_cap_keeps_only_the_approved_number_of_replicas(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    shared_pool: Callable[..., QwenSupervisorPool],
 ) -> None:
     host = _Host()
-    pool = _shared_pool(project_tmp, monkeypatch, host, max_resident_workers=1)
+    pool = shared_pool(host, max_resident_workers=1)
     first, second = pool.supervisors
     try:
         assert pool._residency is not None
@@ -311,11 +330,11 @@ def test_the_resident_cap_keeps_only_the_approved_number_of_replicas(
 
 
 def test_the_pool_vram_budget_decides_whether_a_drained_replica_stays(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    shared_pool: Callable[..., QwenSupervisorPool],
 ) -> None:
     host = _Host()
     # Two replicas of 3 GiB VRAM do not fit a 4 GiB budget together: only one may stay warm.
-    pool = _shared_pool(project_tmp, monkeypatch, host, vram_budget_bytes=4 * GIB)
+    pool = shared_pool(host, vram_budget_bytes=4 * GIB)
     try:
         assert pool._residency is not None
         with pool._residency.use("qwen-replica-0"), pool._residency.use("qwen-replica-1"):
@@ -326,18 +345,23 @@ def test_the_pool_vram_budget_decides_whether_a_drained_replica_stays(
 
 
 def test_a_shared_pool_owns_the_host_lease_and_publishes_its_own_label(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    project_tmp: Path, shared_pool: Callable[..., QwenSupervisorPool]
 ) -> None:
     host = _Host()
-    pool = _shared_pool(project_tmp, monkeypatch, host)
-    root = project_tmp / "root"
+    pool = shared_pool(host)
+    directory = project_tmp / "root" / ".tmp" / "leases"
     try:
-        # The replicas take no lease of their own; the pool's ``execution`` label is published.
+        assert host.peer is not None
+        (peer_marker,) = directory.glob(f"protocol-v4-{host.peer.participant}.*")
+        assert set(directory.glob("protocol-v4-*")) == {peer_marker}
+        pool.start()
+        # The pool publishes its own declaration while the replicas take no leases.
         assert all(item.gpu_lease_snapshot() is None for item in pool.supervisors)
-        assert (root / ".tmp" / "leases" / "protocol-execution").exists()
-        assert not (root / ".tmp" / "leases" / "protocol-vlm").exists()
+        (pool_marker,) = directory.glob("protocol-v4-execution.*")
+        assert set(directory.glob("protocol-v4-*")) == {peer_marker, pool_marker}
     finally:
         pool.stop()
+    assert set(directory.glob("protocol-v4-*")) == {peer_marker}
 
 
 @pytest.mark.parametrize(
@@ -401,7 +425,7 @@ def test_a_warm_pool_without_a_managed_vlm_is_refused_at_load() -> None:
 def test_a_stopped_unpooled_vlm_withdraws_its_lease_protocol_declaration(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Review P3: without a pool the VLM label writes ``protocol-vlm``; stop retracts it."""
+    """The unpooled VLM withdraws its listener declaration on stop."""
 
     host = _Host()
     execution, vision = _shared()
@@ -411,18 +435,22 @@ def test_a_stopped_unpooled_vlm_withdraws_its_lease_protocol_declaration(
     }
     vision = {**vision, "resources": _vlm_resources((0, 1), None), "warm_footprint": None}
     pool = _pool(project_tmp, monkeypatch, host, execution, vision)
-    marker = project_tmp / "root" / ".tmp" / "leases" / "protocol-vlm"
-    assert marker.exists()
-    pool.stop()
+    directory = project_tmp / "root" / ".tmp" / "leases"
+    try:
+        assert not tuple(directory.glob("protocol-v4-vlm.*"))
+        pool.start()
+        (marker,) = directory.glob("protocol-v4-vlm.*")
+    finally:
+        pool.stop()
     assert not marker.exists()
 
 
 def test_the_pool_cpu_budget_decides_whether_a_drained_replica_stays(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    shared_pool: Callable[..., QwenSupervisorPool],
 ) -> None:
     host = _Host()
     # Two replicas of 2 threads do not fit a 3-thread budget together: only one stays warm.
-    pool = _shared_pool(project_tmp, monkeypatch, host, cpu_threads_budget=3)
+    pool = shared_pool(host, cpu_threads_budget=3)
     try:
         assert pool._residency is not None
         with pool._residency.use("qwen-replica-0"), pool._residency.use("qwen-replica-1"):
@@ -528,10 +556,10 @@ def test_an_idle_stop_after_the_request_deadline_uses_the_configured_budget(
 
 
 def test_a_shared_idle_stop_after_the_request_deadline_releases_the_host_lease(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    project_tmp: Path, shared_pool: Callable[..., QwenSupervisorPool]
 ) -> None:
     host = _LateHost()
-    pool = _shared_pool(project_tmp, monkeypatch, host, grace=0.2)
+    pool = shared_pool(host, grace=0.2)
     try:
         now = time.monotonic()
         with pool.lease(deadline=now + 5, shutdown_deadline=now + 0.05):
@@ -545,18 +573,21 @@ def test_a_shared_idle_stop_after_the_request_deadline_releases_the_host_lease(
 
 
 def test_stopping_a_shared_pool_releases_its_host_lease_and_withdraws_its_label(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    project_tmp: Path, shared_pool: Callable[..., QwenSupervisorPool]
 ) -> None:
     """Review test gap (mutant MA): ``stop`` must close the manager, not only the replicas."""
 
-    pool = _shared_pool(project_tmp, monkeypatch, _Host())
+    pool = shared_pool(_Host())
     residency = pool._residency
     assert residency is not None
-    marker = project_tmp / "root" / ".tmp" / "leases" / "protocol-execution"
-    with pool.lease() as supervisor:
-        pass
-    assert supervisor.running and residency._gpu_lease is not None and marker.exists()
-    pool.stop()
+    directory = project_tmp / "root" / ".tmp" / "leases"
+    try:
+        assert not tuple(directory.glob("protocol-v4-execution.*"))
+        with pool.lease() as supervisor:
+            (marker,) = directory.glob("protocol-v4-execution.*")
+        assert supervisor.running and residency._gpu_lease is not None and marker.exists()
+    finally:
+        pool.stop()
     assert residency._gpu_lease is None and not marker.exists() and not supervisor.running
     _peer(project_tmp).acquire((0, 1), deadline=time.monotonic() + 0.5).release()
 
@@ -615,15 +646,13 @@ def test_a_waiting_lease_starts_with_its_own_arguments_after_the_starter_is_canc
 
 
 def test_a_warm_replica_serves_while_another_replica_starts(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    shared_pool: Callable[..., QwenSupervisorPool],
 ) -> None:
     """Review N2: a replica start no longer holds the manager lock."""
 
     gates: dict[str, threading.Event] = {}
     host = _Host()
-    pool = _shared_pool(
-        project_tmp,
-        monkeypatch,
+    pool = shared_pool(
         host,
         readiness_probe=lambda url, _alias, _timeout: gates[url].is_set(),
     )

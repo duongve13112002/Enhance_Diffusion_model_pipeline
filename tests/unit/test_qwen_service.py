@@ -462,7 +462,7 @@ def test_managed_vlm_publishes_the_lease_protocol_under_its_own_label(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R3 POLICY (320): a warm SAM beside the VLM finds ``protocol-vlm`` and may share."""
+    """A warm SAM sees the declaration only while the VLM pool is active."""
 
     root = project_tmp / "managed-vlm-lease"
     root.mkdir(exist_ok=True)
@@ -487,10 +487,16 @@ def test_managed_vlm_publishes_the_lease_protocol_under_its_own_label(
     )
     assert peer.missing_protocol([VLM_LEASE_LABEL]) == (VLM_LEASE_LABEL,)
 
-    managed_qwen_supervisor_pool(resolved)
-
-    assert VLM_LEASE_LABEL == "vlm"
-    assert peer.missing_protocol([VLM_LEASE_LABEL]) == ()
+    pool = managed_qwen_supervisor_pool(resolved)
+    try:
+        assert VLM_LEASE_LABEL == "vlm"
+        assert peer.missing_protocol([VLM_LEASE_LABEL]) == (VLM_LEASE_LABEL,)
+        pool.start()
+        assert peer.missing_protocol([VLM_LEASE_LABEL]) == ()
+        assert not any(item.running for item in pool.supervisors)
+    finally:
+        pool.stop()
+    assert peer.missing_protocol([VLM_LEASE_LABEL]) == (VLM_LEASE_LABEL,)
 
 
 def test_managed_factory_honors_cpu_placement(

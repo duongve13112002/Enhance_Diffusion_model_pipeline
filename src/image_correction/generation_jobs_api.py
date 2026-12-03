@@ -21,6 +21,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, FastAPI, Request
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
 from starlette.responses import Response
+from starlette.types import Scope
 
 from image_correction.correction_api import (
     CorrectionApiLimits,
@@ -50,6 +51,8 @@ from image_correction.image_headers import (
     require_single_frame_image,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.resources import wait_non_abandonable_task
+from image_correction.service_drain import DrainParticipant
 
 _LOGGER = logging.getLogger(__name__)
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -192,6 +195,10 @@ class _OwnedOperations:
         self._tasks.discard(task)
         if not task.cancelled():
             task.exception()
+
+    @property
+    def busy(self) -> bool:
+        return any(not task.done() for task in self._tasks)
 
     async def close(self) -> None:
         pending = tuple(self._tasks)
@@ -635,6 +642,40 @@ def mount_generation_routes(
     )
     app.include_router(router)
     inner = app.router.lifespan_context
+    close_task: asyncio.Task[None] | None = None
+
+    async def close() -> None:
+        try:
+            await operations.close()
+        finally:
+            await service.aclose()
+
+    async def close_once() -> None:
+        nonlocal close_task
+        if close_task is None:
+            close_task = asyncio.create_task(close(), name="generation-listener-close")
+        await wait_non_abandonable_task(close_task)
+
+    def released() -> bool:
+        return (
+            close_task is not None
+            and close_task.done()
+            and not close_task.cancelled()
+            and close_task.exception() is None
+            and not operations.busy
+            and service.released
+        )
+
+    drain = getattr(app.state, "correction_drain", None)
+    if drain is not None:
+        drain.attach_participant(
+            DrainParticipant(
+                busy=lambda: operations.busy or service.has_owned_work,
+                close=close_once,
+                released=released,
+                stops_work=_stops_work,
+            )
+        )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -644,19 +685,28 @@ def mount_generation_routes(
             except BaseException:
                 # A refused or failed startup stops what it started and releases the
                 # store's instance lock now, not at garbage collection (review S4 F8).
-                await service.aclose()
+                await close_once()
                 raise
             if recovered:
                 _LOGGER.warning("generation_jobs_recovered", extra={"count": len(recovered)})
             try:
                 yield
             finally:
-                try:
-                    await operations.close()
-                finally:
-                    await service.aclose()
+                await close_once()
 
     app.router.lifespan_context = lifespan
+
+
+def _stops_work(scope: Scope) -> bool:
+    path = scope.get("path")
+    if scope.get("method") != "POST" or not isinstance(path, str):
+        return False
+    prefix, suffix = ROUTE_PREFIX + "/", "/cancel"
+    return (
+        path.startswith(prefix)
+        and path.endswith(suffix)
+        and _JOB_ID_PATH.fullmatch(path[len(prefix) : -len(suffix)]) is not None
+    )
 
 
 __all__ = [

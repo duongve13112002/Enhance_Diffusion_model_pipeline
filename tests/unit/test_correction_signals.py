@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +18,16 @@ from test_correction_runtime import composed_runtime, gate_invocation, png_bytes
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_jobs_api import create_correction_jobs_app
 from image_correction.correction_production import CORRECTION_PUBLIC_PATHS
+from image_correction.generation_jobs_api import ROUTE_PREFIX, mount_generation_routes
+from image_correction.generation_jobs_api import _stops_work as generation_stops_work
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
-from image_correction.service_drain import DrainController
+from image_correction.service_drain import DRAIN_CLOSE_FAILED, DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
+from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
+from tests.unit.generation_pipeline_doubles import make_service
+from tests.unit.test_generation_jobs_api import actor_from_header, limits, post
 
 DUMMY_KEY = "test-owned-dummy-key-" + "k" * 24
 KEY = {"Authorization": f"Bearer {DUMMY_KEY}", "x-actor": "actor-1"}
@@ -215,6 +221,103 @@ async def test_ready_is_keyed_and_health_and_health_live_stay_public(project_tmp
 async def _finished(drain: DrainController) -> None:
     while not drain.finished:
         await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_shared_listener_drains_a_generation_runner_before_closing(project_tmp: Path) -> None:
+    runtime = composed_runtime(project_tmp)
+    drain = DrainController(deadline_seconds=2)
+    app, context = _app(project_tmp, runtime, drain=drain)
+    generation, stages, _ = make_service(project_tmp / "generation")
+    entered = asyncio.Event()
+
+    async def hold_plan(_context: object) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    stages.on_plan = hold_plan
+    mount_generation_routes(
+        app, service=generation, limits=limits(), authorize_request=actor_from_header, identity={}
+    )
+    headers = {**KEY, "x-test-actor": "owner"}
+    async with app.router.lifespan_context(app), _client(_keyed(app, context)) as client:
+        accepted = await post(client, {"prompt": PROMPT_TAGS}, headers=headers)
+        assert accepted.status_code == 202, accepted.text
+        await asyncio.wait_for(entered.wait(), 5)
+        assert (await client.post("/v1/drain", headers=headers)).status_code == 202
+        await asyncio.sleep(0)
+        assert drain.state == "draining", "drain ignored the admitted generation runner"
+        refused = await post(client, {"prompt": PROMPT_TAGS}, headers=headers)
+        assert refused.status_code == 503
+        assert refused.json() == {"error": "service_draining"}
+        cancel_path = f"{ROUTE_PREFIX}/{accepted.json()['job_id']}/cancel"
+        for invalid_path in (
+            f"{ROUTE_PREFIX}/invalid!/cancel",
+            f"{ROUTE_PREFIX}/{accepted.json()['job_id']}/extra/cancel",
+            f"{cancel_path}/",
+        ):
+            rejected = await client.post(invalid_path, headers=headers, follow_redirects=False)
+            assert rejected.status_code == 503, invalid_path
+            assert rejected.json() == {"error": "service_draining"}
+        # Reads are admitted by the listener, but GET cannot use the cancel route.
+        assert not generation_stops_work({"method": "GET", "path": cancel_path})
+        assert (await client.get(cancel_path, headers=headers)).status_code == 405
+        assert drain.state == "draining"
+        assert (await client.post(cancel_path)).status_code == 401
+        cancelled = await client.post(cancel_path, headers=headers)
+        assert cancelled.status_code == 200, cancelled.text
+        await asyncio.wait_for(_finished(drain), 5)
+        assert drain.state == "closed" and stages.closed
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_generation_close_at_the_drain_deadline_preserves_ownership(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, close_fails: bool
+) -> None:
+    runtime = composed_runtime(project_tmp)
+    drain = DrainController(deadline_seconds=0)
+    app, context = _app(project_tmp, runtime, drain=drain)
+    generation, stages, store = make_service(project_tmp / "generation")
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+    close_calls = 0
+
+    async def hold(_context: object) -> None:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    async def close() -> None:
+        nonlocal close_calls
+        close_calls += 1
+        assert cancelled.is_set()
+        assert not app.state.correction_dispatcher.released
+        if close_fails:
+            raise RuntimeError("generation close test failure")
+
+    stages.on_plan = hold
+    monkeypatch.setattr(stages, "aclose", close)
+    mount_generation_routes(
+        app, service=generation, limits=limits(), authorize_request=actor_from_header, identity={}
+    )
+    headers = {**KEY, "x-test-actor": "owner"}
+    expected = pytest.raises(RuntimeError, match="generation close test failure")
+    with expected if close_fails else nullcontext():
+        async with app.router.lifespan_context(app), _client(_keyed(app, context)) as client:
+            accepted = await post(client, {"prompt": PROMPT_TAGS}, headers=headers)
+            assert accepted.status_code == 202
+            job_id = accepted.json()["job_id"]
+            await asyncio.wait_for(entered.wait(), 5)
+            assert (await client.post("/v1/drain", headers=headers)).status_code == 202
+            await asyncio.wait_for(_finished(drain), 5)
+            assert drain.state == ("failed" if close_fails else "closed")
+            assert drain.failure_code == (DRAIN_CLOSE_FAILED if close_fails else None)
+    assert close_calls == 1
+    assert app.state.correction_dispatcher.released
+    assert generation.released is not close_fails
+    settled = store.get_job(job_id)
+    assert settled is not None and settled.state.value == "failed"
 
 
 @pytest.mark.asyncio

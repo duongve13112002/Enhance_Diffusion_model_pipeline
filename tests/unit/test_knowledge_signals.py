@@ -18,6 +18,11 @@ from test_knowledge_api import (
     _store,
 )
 
+from image_correction.concept_model_pool import (
+    ConceptModelPool,
+    ConceptModelPoolError,
+    ConceptModelPoolSettings,
+)
 from image_correction.knowledge_api import (
     GatewayPrincipal,
     IndexStatus,
@@ -25,12 +30,15 @@ from image_correction.knowledge_api import (
     _KnowledgeSignals,
     create_knowledge_app,
 )
+from image_correction.knowledge_production import _embedding_refusal
+from image_correction.openai_embeddings import OpenAIEmbeddingError
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
 from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import ActiveRequests, SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
 from tests.support.drain_checks import assert_draining_refusal, drain_finished
+from tests.unit.test_concept_model_pool import _cpu_block
 
 DUMMY_KEY = "test-owned-dummy-key-" + "k" * 24
 AUTH = {"Authorization": f"Bearer {DUMMY_KEY}"}
@@ -52,11 +60,17 @@ class GatedService(IndexOnlyService):
         return await super().get_index_status()
 
 
-def _context(*, ready_public: bool = False, drain: DrainController | None = None) -> SignalContext:
+def _context(
+    *,
+    ready_public: bool = False,
+    drain: DrainController | None = None,
+    profile_sha256: str | None = None,
+) -> SignalContext:
     return SignalContext(
         SignalPolicy(RETRY_AFTER_SECONDS, False, ready_public),
         Replication(False, ("KnowledgeStore",)),
         drain,
+        profile_sha256,
     )
 
 
@@ -69,10 +83,12 @@ def _app(
     health_reason: Any = lambda: None,
     keyed: bool = True,
     drain: DrainController | None = None,
+    concept_pool_service: Any = None,
+    profile_sha256: str | None = None,
     **settings: object,
 ) -> Any:
     api_settings = _api_settings(**settings)
-    context = _context(ready_public=ready_public, drain=drain)
+    context = _context(ready_public=ready_public, drain=drain, profile_sha256=profile_sha256)
     app = create_knowledge_app(
         store=_store(project_root, project_tmp),
         import_limits=_import_limits(),
@@ -82,6 +98,7 @@ def _app(
         authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
         production_service=service,
         health_reason=health_reason,
+        concept_pool_service=concept_pool_service,
         signals=context,
     )
     if not keyed:
@@ -205,6 +222,203 @@ async def test_an_owned_resource_fault_fails_health_and_readiness(
         assert ready.json()["ready"] is False and ready.json()["reason"] == "service_failed"
         health = await client.get("/health")
         assert health.status_code == 503 and health.json()["reason"] == "gpu_lease_stranded"
+
+
+class _ConceptPort:
+    """Labelled route double with a real model pool and an injectable close boundary."""
+
+    def __init__(self, pool: ConceptModelPool, *, release: bool) -> None:
+        self.model_pool = pool
+        self.release = release
+
+    async def close(self) -> None:
+        if self.release:
+            await self.model_pool.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concept_stop_failure_fails_knowledge_signals(
+    project_root: Path, project_tmp: Path
+) -> None:
+    fail_close = True
+
+    class Backend:
+        async def aclose(self) -> None:
+            if fail_close:
+                raise RuntimeError("private backend failure")
+
+    async def load() -> Backend:
+        return Backend()
+
+    pool = ConceptModelPool(
+        ConceptModelPoolSettings.model_validate(_cpu_block()), None, {"reranker": load}
+    )
+    try:
+        with pytest.raises(ConceptModelPoolError, match="did not close"):
+            async with pool.use("reranker"):
+                pass
+        assert (await pool.snapshot())["reranker"] == "stop_failed"
+        app = _app(
+            project_root,
+            project_tmp,
+            service=IndexOnlyService(),
+            concept_pool_service=_ConceptPort(pool, release=True),
+        )
+        async with _client(app) as client:
+            health = await client.get("/health")
+            ready = await client.get("/ready", headers=AUTH)
+            assert (health.status_code, ready.status_code) == (503, 503), (
+                "failed concept cleanup was reported healthy and ready"
+            )
+            assert health.json()["reason"] == "backend_cleanup_failed"
+            assert ready.json()["loaded"] is True
+            fail_close = False
+            await pool.aclose()
+            after = await client.get("/ready", headers=AUTH)
+            assert after.status_code == 200 and after.json()["loaded"] is False
+    finally:
+        fail_close = False
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release", [False, True])
+async def test_knowledge_drain_requires_concept_release_with_no_http_work(
+    project_root: Path, project_tmp: Path, release: bool
+) -> None:
+    class Backend:
+        async def aclose(self) -> None:
+            pass
+
+    async def load() -> Backend:
+        return Backend()
+
+    pool = ConceptModelPool(
+        ConceptModelPoolSettings.model_validate(_cpu_block()), None, {"reranker": load}
+    )
+    drain = DrainController(deadline_seconds=5)
+    app = _app(
+        project_root,
+        project_tmp,
+        service=IndexOnlyService(),
+        drain=drain,
+        concept_pool_service=_ConceptPort(pool, release=release),
+    )
+    borrower = pool.use("reranker")
+    await borrower.__aenter__()
+    try:
+        async with _client(app) as client:
+            assert (await client.get("/ready", headers=AUTH)).json()["requests_active"] == 0
+            assert (await client.post("/v1/drain", headers=AUTH)).status_code == 202
+            await drain_finished(drain)
+            assert drain.state == "failed", "knowledge drain claimed release with a live borrower"
+    finally:
+        try:
+            if release:
+                with pytest.raises(ConceptModelPoolError, match="closed while it was in use"):
+                    await borrower.__aexit__(None, None, None)
+            else:
+                await borrower.__aexit__(None, None, None)
+        finally:
+            await pool.aclose()
+    assert pool.lifecycle().released
+
+
+@pytest.mark.asyncio
+async def test_knowledge_counts_owned_model_loads_and_proves_a_completed_close(
+    project_root: Path, project_tmp: Path
+) -> None:
+    class Backend:
+        async def aclose(self) -> None:
+            pass
+
+    async def load() -> Backend:
+        return Backend()
+
+    pool = ConceptModelPool(
+        ConceptModelPoolSettings.model_validate(_cpu_block()), None, {"reranker": load}
+    )
+    source = _KnowledgeSignals(ActiveRequests(), _api_settings(), lambda: None, (pool,))
+    before = source.counters()
+    assert not before.loaded and before.load is not None
+    assert before.load.loads_total == 0 and before.load.seconds_last is None
+    async with pool.use("reranker"):
+        reading = source.counters()
+        assert reading.loaded and reading.load is not None
+        assert reading.load.loads_total == 1 and reading.load.seconds_last is not None
+        assert not source.released()
+    await pool.aclose()
+    after = source.counters()
+    assert not after.loaded and after.load == reading.load and source.released()
+
+    cold_pool = ConceptModelPool(
+        ConceptModelPoolSettings.model_validate(_cpu_block()), None, {"reranker": load}
+    )
+
+    class UsesModel(IndexOnlyService):
+        async def get_index_status(self) -> IndexStatus:
+            async with cold_pool.use("reranker"):
+                return await super().get_index_status()
+
+    app = _app(
+        project_root,
+        project_tmp,
+        service=UsesModel(),
+        concept_pool_service=_ConceptPort(cold_pool, release=True),
+        profile_sha256="a" * 64,
+    )
+    try:
+        async with _client(app) as client:
+            before = (await client.get("/ready", headers=AUTH)).json()
+            assert before["cold_start_seconds_last"] is None
+            assert (await client.get(STATUS_PATH, headers=AUTH)).status_code == 200
+            after_wire = (await client.get("/ready", headers=AUTH)).json()
+            assert isinstance(after_wire["cold_start_seconds_last"], float)
+            assert after_wire["cold_start_seconds_last"] >= 0
+    finally:
+        await cold_pool.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "status", "remote", "result", "retry"),
+    [
+        ("embedding_overloaded", None, None, (503, "embedding_overloaded"), "9"),
+        ("embedding_timeout", None, None, (504, "embedding_timeout"), None),
+        ("embedding_request_failed", 503, None, (503, "embedding_unavailable"), "9"),
+        (
+            "embedding_request_failed",
+            502,
+            "backend_identity_mismatch",
+            (503, "backend_identity_mismatch"),
+            None,
+        ),
+    ],
+)
+async def test_knowledge_exposes_only_fixed_dependency_codes_and_scoped_retry_advice(
+    project_root: Path,
+    project_tmp: Path,
+    code: str,
+    status: int | None,
+    remote: str | None,
+    result: tuple[int, str],
+    retry: str | None,
+) -> None:
+    class Refuses(IndexOnlyService):
+        async def get_index_status(self) -> IndexStatus:
+            error = _embedding_refusal(
+                OpenAIEmbeddingError(
+                    code, "private dependency details", status_code=status, remote_code=remote
+                )
+            )
+            assert error is not None
+            raise error
+
+    async with _client(_app(project_root, project_tmp, service=Refuses())) as client:
+        response = await client.get(STATUS_PATH, headers=AUTH)
+    assert (response.status_code, response.json()["error"]["code"]) == result
+    assert "private dependency details" not in response.text
+    assert response.headers.get("retry-after") == retry
 
 
 def _scope(path: str, method: str = "GET") -> Scope:

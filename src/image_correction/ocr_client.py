@@ -287,8 +287,8 @@ class OcrReaderClient:
     async def _probe(self, client: httpx.AsyncClient, run: DispatchRun, step: DispatchStep) -> None:
         """One bounded ``/ready`` or service-info read; anything unreadable is unknown."""
         assert step.url is not None and step.probe is not None and step.timeout is not None
-        target = ready_url(step.url) if step.probe == "ready" else service_info_url(step.url)
         try:
+            target = ready_url(step.url) if step.probe == "ready" else service_info_url(step.url)
             async with asyncio.timeout(step.timeout):
                 async with client.stream(
                     "GET",
@@ -301,21 +301,21 @@ class OcrReaderClient:
                     timeout=httpx.Timeout(bounded_wait(step.timeout)),
                 ) as response:
                     raw = await _read_bounded(response, PROBE_BODY_MAX_BYTES)
-                    run.probe_done(
-                        step.url,
-                        step.probe,
+                    answer = (
                         response.status_code,
                         probe_body(raw),
                         response.headers.get("retry-after"),
                     )
         except (TimeoutError, httpx.TimeoutException, httpx.TransportError):
-            run.probe_failed(step.url)
+            run.probe_failed(step)
         except OcrClientError:
-            run.probe_done(step.url, step.probe, 0, None)
+            run.probe_done(step, 0, None)
         except BaseException:
             # A cancelled caller proves nothing about the endpoint; free the probe slot.
-            run.abandon_probe(step.url)
+            run.abandon_probe(step)
             raise
+        else:
+            run.probe_done(step, *answer)
 
 
 class OcrTextReader:

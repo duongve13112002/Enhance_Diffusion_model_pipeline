@@ -31,6 +31,7 @@ from pydantic import (
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from image_correction.concept_model_pool import ConceptModelPool
 from image_correction.concept_pool_contracts import (
     ConceptPoolRequest,
     ConceptPoolResponse,
@@ -43,6 +44,7 @@ from image_correction.concept_retrieval_contracts import (
 )
 from image_correction.config import KnowledgeApiSettings
 from image_correction.contracts import RegistryId
+from image_correction.gpu_lease import GpuLeaseManager
 from image_correction.json_depth import (
     MAX_REQUEST_JSON_DEPTH,
     MAX_STORED_JSON_DEPTH,
@@ -120,6 +122,7 @@ from image_correction.references import (
     RightsPolicy,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.service_cold_start import LoadReading, combine_loads
 from image_correction.service_drain import DrainHooks
 from image_correction.service_signal_front import (
     ActiveRequests,
@@ -733,18 +736,46 @@ class _KnowledgeSignals:
         active: ActiveRequests,
         settings: KnowledgeApiSettings,
         health_reason: Callable[[], str | None],
+        pools: tuple[ConceptModelPool, ...] = (),
     ) -> None:
         self._active = active
         self._settings = settings
         self._health_reason = health_reason
+        self._pools = pools
+
+    def health_failure(self) -> str | None:
+        reason = self._health_reason()
+        if reason is not None:
+            return reason
+        for pool in self._pools:
+            reason = pool.lifecycle().fault_code
+            if reason is not None:
+                return reason
+        return None
+
+    def released(self) -> bool:
+        return (
+            self._active.count == 0
+            and self._health_reason() is None
+            and all(pool.lifecycle().released for pool in self._pools)
+        )
 
     def counters(self) -> SignalCounters:
-        reason = self._health_reason()
+        pools = tuple(pool.lifecycle() for pool in self._pools)
+        reason = self._health_reason() or next(
+            (pool.fault_code for pool in pools if pool.fault_code is not None), None
+        )
         state: Literal["serving", "draining", "failed"] = "serving"
         if reason is not None:
             state = "failed"
         elif self._active.closing:
             state = "draining"
+        load = combine_loads(
+            (timing for pool in pools for timing in pool.load_timings), scope="model_load"
+        )
+        if load is None and pools:
+            # The count is observed from startup. The duration needs a completed load.
+            load = LoadReading(0, None, "model_load")
         return SignalCounters(
             state=state,
             requests_limit=self._settings.max_concurrent_requests,
@@ -753,9 +784,12 @@ class _KnowledgeSignals:
             queue_depth=0,
             slots_total=self._settings.max_concurrent_requests,
             slots_busy=self._active.count,
-            loaded=True,
+            loaded=any(pool.loaded for pool in pools),
             unit="requests",
+            loading=any(pool.loading for pool in pools),
+            stranded=any(pool.stranded for pool in pools),
             fault_code=reason,
+            load=load,
         )
 
 
@@ -768,6 +802,7 @@ def create_knowledge_app(
     record_scan_limit: int,
     authorizer: TrustedGatewayAuthorizer | None,
     production_service: KnowledgeProductionService | None = None,
+    lease_declaration: GpuLeaseManager | None = None,
     health_reason: Callable[[], str | None] = lambda: None,
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
     concept_retrieval_service: ConceptRetrievalPort | None = None,
@@ -839,14 +874,22 @@ def create_knowledge_app(
                 if concept_retrieval_service is not None:
                     await concept_retrieval_service.close()
         finally:
-            if production_service is not None:
-                close = getattr(production_service, "close", None)
-                if close is not None:
-                    await close()
+            try:
+                if production_service is not None:
+                    close = getattr(production_service, "close", None)
+                    if close is not None:
+                        await close()
+            finally:
+                if lease_declaration is not None:
+                    lease_declaration.retract_protocol()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
+            if lease_declaration is not None:
+                lease_declaration.publish_protocol()
+            for pool in pools:
+                pool.start()
             if concept_retrieval_service is not None:
                 await concept_retrieval_service.start()
             if concept_pool_service is not None:
@@ -874,22 +917,22 @@ def create_knowledge_app(
     )
     active = ActiveRequests()
     app.add_middleware(_KnowledgeBoundaryMiddleware, settings=api_settings, load=active)
-    front = (
-        None
-        if signals is None
-        else signals.front(
-            "knowledge-curator", _KnowledgeSignals(active, api_settings, health_reason)
+    pools = tuple(
+        dict.fromkeys(
+            pool
+            for service in (concept_retrieval_service, concept_pool_service)
+            if isinstance(pool := getattr(service, "model_pool", None), ConceptModelPool)
         )
     )
+    source = _KnowledgeSignals(active, api_settings, health_reason, pools)
+    front = None if signals is None else signals.front("knowledge-curator", source)
     if front is not None:
         with_signal_front(
             app,
             front,
             drain=DrainHooks(
                 close=close_services,
-                # No model in a standalone knowledge profile (364(3)): released when the
-                # services closed and no admitted request (or timed-out remainder) holds work.
-                release_proof=lambda: active.count == 0,
+                release_proof=source.released,
                 # Record, review, bundle and audit reads stay served (PM decision on S2 Q2).
                 reads_admitted=True,
             ),
@@ -984,9 +1027,8 @@ def create_knowledge_app(
     @app.get("/health", response_model=None)
     async def health() -> dict[str, object] | JSONResponse:
         # Public liveness plus SQLite engine provenance; database-instance details stay private.
-        # An owned embedding whose failed unload stranded a GPU lease, or whose backend
-        # close failed, needs a restart, so liveness fails as on ``embed-serve``.
-        reason = health_reason()
+        # Owned model cleanup failures are visible even when the SQLite engine is healthy.
+        reason = source.health_failure()
         if reason is not None:
             return JSONResponse(
                 status_code=503,

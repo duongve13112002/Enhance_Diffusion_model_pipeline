@@ -139,7 +139,7 @@ class CuratorServiceComposition:
     public_runtime: KnowledgePublicRuntimeConfig
     api_settings: KnowledgeApiSettings
     security: InboundSecurity
-    # The ``gpu-lease/2`` declaration to withdraw when the listener stops (None: no lease).
+    # The listener's in-process embedding declaration (None for an external binding).
     declaration: GpuLeaseManager | None = None
     # The listener's drain (S2); None only for an in-memory profile without the deadline.
     drain: DrainController | None = None
@@ -366,6 +366,7 @@ def compose_curator_service(
         record_scan_limit=api.record_scan_limit,
         authorizer=authorizer,
         production_service=production_service,
+        lease_declaration=declaration,
         # QA round 2: an owned in-process embedding reports a stranded lease or a
         # failed backend close on /health, as ``embed-serve`` does.
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
@@ -685,8 +686,8 @@ def serve_curator_service(
     ``run_server`` is a test seam; the default is the draining listener (S2).
     """
 
-    # The listener never owns a model (decision 364(3)): an in-process managed embedding is
-    # reachable only through a test-injected backend factory.
+    # Decision 364(3) keeps production embeddings external. A test factory can inject an
+    # in-process embedding. Optional concept routes own their separate model pool.
     runtime = assemble_knowledge_runtime_settings(resolved)
     if (
         runtime.managed_embedding is not None

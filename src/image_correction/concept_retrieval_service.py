@@ -37,6 +37,8 @@ from image_correction.concept_catalog import (
     build_concept_catalogue,
     stage_catalogue_snapshot,
 )
+from image_correction.concept_model_pool import ConceptModelPool
+from image_correction.concept_pool_loaders import PoolModelLender
 from image_correction.concept_retrieval_contracts import (
     CONCEPT_RETRIEVAL_CONTRACT_VERSION,
     ConceptEvidenceWire,
@@ -441,6 +443,10 @@ class ConceptRetrievalService:
             concepts=concepts,
             seconds=self._monotonic() - started,
         )
+
+    @property
+    def model_pool(self) -> ConceptModelPool | None:
+        return self._models.model_pool if isinstance(self._models, PoolModelLender) else None
 
     async def close(self) -> None:
         """Stop the build, close the scorer and the pool; failures surface by name."""

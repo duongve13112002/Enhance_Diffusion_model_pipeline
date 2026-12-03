@@ -323,24 +323,30 @@ def test_curation_member_limit_cannot_exceed_atomic_store_capacity(project_root:
 def test_a_stopped_curator_withdraws_the_embedding_lease_declaration(
     project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Review P3: the in-process embedding writes ``gpu-lease/2``; stopping retracts it."""
+    """The in-process embedding's live lease declaration is withdrawn on stop."""
 
     composition, captured = _composition_with_captured_lease_factory(
         project_root, project_tmp, monkeypatch
     )
     manager = captured[0].manager
     assert composition.declaration is manager
-    marker = manager.policy.directory / f"protocol-{manager.policy.label}"
-    assert marker.exists()
+    pattern = f"protocol-v4-{manager.participant}.*"
+    assert not tuple(manager.policy.directory.glob(pattern))
+
+    def run_listener(_app: object, **_kwargs: Any) -> None:
+        with TestClient(composition.app):
+            (marker,) = manager.policy.directory.glob(pattern)
+            assert manager.missing_protocol((manager.participant,)) == ()
+        assert not marker.exists(), "knowledge lifespan left its declaration locked"
+
     monkeypatch.setattr(
         knowledge_server_module, "compose_curator_service", lambda *_a, **_k: composition
     )
     knowledge_server_module.serve_curator_service(
         _resolved(project_root, project_tmp),
-        run_server=lambda *_args, **_kwargs: None,
+        run_server=run_listener,
         managed_embedding_backend_factory=_never_loaded,
     )
-    assert not marker.exists()
 
 
 def test_knowledge_serve_refuses_an_in_process_managed_embedding(

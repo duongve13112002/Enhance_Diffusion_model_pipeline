@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
@@ -64,7 +65,7 @@ from .config import (
     _validate_warm_residency,
     _validate_worker_warm_pool,
 )
-from .gpu_lease import CONCEPT_POOL_LEASE_LABEL, cuda_index_of
+from .gpu_lease import CONCEPT_POOL_LEASE_LABEL, GpuLeaseManager, cuda_index_of
 from .resource_settings import ResourceSettings
 from .resources import (
     AsyncResourceLease,
@@ -406,6 +407,16 @@ class _OwnedLoad:
         self.lease: AsyncResourceLease | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ConceptPoolLifecycle:
+    loaded: bool
+    loading: bool
+    stranded: bool
+    fault_code: str | None
+    released: bool
+    load_timings: tuple[tuple[int, float], ...]
+
+
 class ConceptModelPool:
     """Own the members' lifecycle; ``use(name)`` lends a loaded backend.
 
@@ -460,6 +471,8 @@ class ConceptModelPool:
         # The pool-owned load of each cold member of a warm pool (single flight), and whether the
         # pool still accepts work.
         self._loads: dict[str, _OwnedLoad] = {}
+        self._load_timings: dict[str, tuple[int, float]] = {}
+        self._borrowers = 0
         self._closed = False
         # Least-recently-used order of the members (a counter, not a clock) and the eviction log.
         self._clock = 0
@@ -467,10 +480,11 @@ class ConceptModelPool:
         self._events: deque[PoolEvent] = deque(maxlen=_EVENT_LOG_LIMIT)
         index = settings.gpu_index
         self._lease_manager: Any | None = None
+        self._declaration: GpuLeaseManager | None = None
         shared: SharedGpu | None = None
         if index is not None:
             from .gpu_lease import ExecutionGpuLeases, gpu_lease_manager_from_settings
-            from .host_service_set import peer_lease_labels
+            from .host_service_set import peer_lease_protocols
 
             def manager_from_settings() -> Any:
                 return lease_manager or gpu_lease_manager_from_settings(
@@ -483,24 +497,23 @@ class ConceptModelPool:
                 assert root is not None
                 if shared_leases is None:
                     manager = manager_from_settings()
-                    manager.publish_protocol()
+                    if isinstance(manager, GpuLeaseManager):
+                        self._declaration = manager
                     shared_leases = ExecutionGpuLeases(
                         manager,
                         (index,),
-                        peer_lease_labels(
+                        peer_lease_protocols(
                             root,
                             settings.gpu_sharing,
                             own_label=CONCEPT_POOL_LEASE_LABEL,
+                            gpu_ids=(index,),
                         ),
                     )
-                    on_close: Callable[[], None] | None = manager.retract_protocol
-                else:
-                    on_close = None
-                shared = SharedGpu(
-                    shared_leases, settings.warm_pool.contention_poll_seconds, on_close=on_close
-                )
+                shared = SharedGpu(shared_leases, settings.warm_pool.contention_poll_seconds)
             else:
                 self._lease_manager = manager_from_settings()
+                if isinstance(self._lease_manager, GpuLeaseManager):
+                    self._declaration = self._lease_manager
         self._manager = AsyncResourceManager(
             allow_warm_pool=settings.warm,
             idle_grace_seconds=settings.idle_grace_seconds,
@@ -511,6 +524,12 @@ class ConceptModelPool:
     @property
     def settings(self) -> ConceptModelPoolSettings:
         return self._settings
+
+    def start(self) -> None:
+        """Activate the pool's host declaration without loading any model."""
+        self._require_open()
+        if self._declaration is not None:
+            self._declaration.publish_protocol()
 
     async def _register(self) -> None:
         if self._registered:
@@ -535,7 +554,10 @@ class ConceptModelPool:
                 # out) may have put bytes on the GPU, so the manager's cleanup stop proves the
                 # allocator before this lease goes back to a peer.
                 self._held[name] = await self._lease_manager.acquire_async((index,))
+            started = time.monotonic()
             self._backends[name] = await self._loaders[name]()
+            total, _ = self._load_timings.get(name, (0, 0.0))
+            self._load_timings[name] = total + 1, time.monotonic() - started
 
         return start
 
@@ -556,9 +578,10 @@ class ConceptModelPool:
                     ) from error
                 del self._backends[name]
             self._prove_allocator_zero(name)
-            lease = self._held.pop(name, None)
+            lease = self._held.get(name)
             if lease is not None:
                 lease.release()
+                del self._held[name]
 
         return stop
 
@@ -597,11 +620,12 @@ class ConceptModelPool:
 
         if name not in MEMBERS or name not in self._loaders:
             raise ConceptModelPoolError(f"pool member {name!r} has no loader")
-        self._require_open()
+        self.start()
         await self._register()
         lease = await self._lease(name)
         self._touch(name)
         backend = self._backends[name]
+        self._borrowers += 1
         try:
             yield backend
             # ``aclose`` stops a member even under a lease; the use is then not a result to
@@ -609,8 +633,11 @@ class ConceptModelPool:
             if self._backends.get(name) is not backend:
                 raise ConceptModelPoolError(f"pool member {name!r} was closed while it was in use")
         finally:
-            await lease.release()
-            self._touch(name)
+            try:
+                await lease.release()
+                self._touch(name)
+            finally:
+                self._borrowers -= 1
 
     async def _lease(self, name: str) -> AsyncResourceLease:
         """Lease ``name``; a load is admitted under the lock but runs outside it.
@@ -744,6 +771,7 @@ class ConceptModelPool:
         self._require_open()
         if not self._settings.warm:
             return
+        self.start()
         await self._register()
         for name in names:
             if name not in MEMBERS or name not in self._loaders:
@@ -878,6 +906,32 @@ class ConceptModelPool:
         await self._register()
         return {name: str(state) for name, (state, _) in (await self._manager.snapshot()).items()}
 
+    def lifecycle(self) -> ConceptPoolLifecycle:
+        """Read actual local ownership and measured loads on the pool's event loop."""
+        states, shared_lease = self._manager.lifecycle_state()
+        loading = (
+            ResourceState.STARTING in states
+            or bool(self._reserved)
+            or any(not load.task.done() for load in self._loads.values())
+        )
+        owned_lease = shared_lease or bool(self._held)
+        stopped = all(state is ResourceState.STOPPED for state in states)
+        failed = ResourceState.STOP_FAILED in states or (stopped and owned_lease and not loading)
+        stranded = failed and owned_lease
+        fault = "gpu_lease_stranded" if stranded else "backend_cleanup_failed" if failed else None
+        return ConceptPoolLifecycle(
+            loaded=bool(self._backends),
+            loading=loading,
+            stranded=stranded,
+            fault_code=fault,
+            released=(
+                self._closed
+                and stopped
+                and not (owned_lease or loading or self._backends or self._borrowers)
+            ),
+            load_timings=tuple(self._load_timings.values()),
+        )
+
     async def aclose(self) -> None:
         """Cancel the owned loads, then unload every member (also resident ones) and release
         every lease. The pool stays closed.
@@ -918,8 +972,11 @@ class ConceptModelPool:
             # close can be retried (the manager's own contract).
             self._closed = False
             raise
+        if self._declaration is not None:
+            self._declaration.retract_protocol()
 
     async def __aenter__(self) -> ConceptModelPool:
+        self.start()
         return self
 
     async def __aexit__(self, *_: object) -> None:

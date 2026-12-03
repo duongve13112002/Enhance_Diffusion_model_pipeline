@@ -23,7 +23,12 @@ from test_sam3_service import FakeAdapter, config, response, work_item
 import image_correction.sam3_service as service_module
 from image_correction.concurrency import ServiceBusyError
 from image_correction.config import resolve_runtime_settings
-from image_correction.gpu_lease import GpuLeaseManager, GpuLeasePolicy, SlotGpuLeases
+from image_correction.gpu_lease import (
+    WARM_REFUSED_LEGACY_DECLARATION,
+    GpuLeaseManager,
+    GpuLeasePolicy,
+    SlotGpuLeases,
+)
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.sam3_service import (
     Sam3ManagedService,
@@ -301,6 +306,14 @@ def shared_service(adapter: WarmAdapter, leases: _Leases, **overrides: Any) -> S
     return service
 
 
+@pytest.fixture
+def declared_peer(project_tmp: Path, request: pytest.FixtureRequest) -> _Leases:
+    leases = _Leases(project_tmp)
+    request.addfinalizer(leases.peer.retract_protocol)
+    leases.peer.publish_protocol()
+    return leases
+
+
 def start_peer(leases: _Leases) -> tuple[threading.Thread, list[float], list[BaseException]]:
     acquired: list[float] = []
     errors: list[BaseException] = []
@@ -318,9 +331,8 @@ def start_peer(leases: _Leases) -> tuple[threading.Thread, list[float], list[Bas
     return thread, acquired, errors
 
 
-def test_an_idle_warm_worker_yields_the_gpu_to_a_waiting_peer(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+def test_an_idle_warm_worker_yields_the_gpu_to_a_waiting_peer(declared_peer: _Leases) -> None:
+    leases = declared_peer
     adapter = WarmAdapter(report=report())
     held_at_unload: list[list[int]] = []
     adapter.on_unload = lambda: held_at_unload.append(leases.service.snapshot()["held_gpu_ids"])
@@ -343,10 +355,9 @@ def test_an_idle_warm_worker_yields_the_gpu_to_a_waiting_peer(project_tmp: Path)
 
 
 def test_a_busy_worker_never_yields_mid_batch_and_does_not_stay_warm_after(
-    project_tmp: Path,
+    declared_peer: _Leases,
 ) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+    leases = declared_peer
     adapter = WarmAdapter(report=report())
     adapter.hold = threading.Event()
     service = shared_service(adapter, leases)
@@ -367,10 +378,11 @@ def test_a_busy_worker_never_yields_mid_batch_and_does_not_stay_warm_after(
         service.close()
 
 
-def test_a_dead_waiters_marker_is_not_contention(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
-    (project_tmp / "gpu-6.want-editor-999999").write_bytes(b"")
+def test_a_dead_waiters_marker_is_not_contention(project_tmp: Path, declared_peer: _Leases) -> None:
+    leases = declared_peer
+    GpuLeaseManager(GpuLeasePolicy("host_lease", project_tmp, 1.0, label="editor"))._marker_path(
+        6
+    ).touch()
     adapter = WarmAdapter(report=report())
     service = shared_service(adapter, leases)
     try:
@@ -384,13 +396,15 @@ def test_a_dead_waiters_marker_is_not_contention(project_tmp: Path) -> None:
 
 def test_a_peer_without_the_lease_protocol_keeps_the_gpu_cold(project_tmp: Path) -> None:
     leases = _Leases(project_tmp)
-    (project_tmp / "protocol-editor").write_text("gpu-lease/1\n", encoding="ascii")
+    legacy = project_tmp / "protocol-editor"
+    legacy.write_bytes(b"gpu-lease/1\n")
     adapter = WarmAdapter(report=report())
     service = shared_service(adapter, leases)
     try:
         service.segment(work_item(1))
         assert adapter.unloads == 1
-        assert residency(service)["refusals"] == {"warm_refused_peer_protocol": 1}
+        assert residency(service)["refusals"] == {WARM_REFUSED_LEGACY_DECLARATION: 1}
+        assert legacy.read_bytes() == b"gpu-lease/1\n"
         assert leases.service.snapshot()["held_gpu_ids"] == []
     finally:
         service.close()
@@ -435,9 +449,10 @@ def test_refuse_with_a_shared_lease_is_never_warm(project_tmp: Path) -> None:
         service.close()
 
 
-def test_close_with_a_waiting_peer_releases_the_lease_after_the_unload(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+def test_close_with_a_waiting_peer_releases_the_lease_after_the_unload(
+    declared_peer: _Leases,
+) -> None:
+    leases = declared_peer
     adapter = WarmAdapter(report=report())
     service = shared_service(adapter, leases, contention_poll_seconds=30.0)
     service.segment(work_item(1))
@@ -579,7 +594,12 @@ def test_the_committed_choice_has_no_warm_policy(project_tmp: Path) -> None:
 
 def test_peer_labels_come_from_the_other_members_of_the_host_service_set(
     project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from dataclasses import replace
+
+    from image_correction import host_service_set
+
     root = project_tmp / "warm-root"
     hosts = root / "configs" / "hosts"
     hosts.mkdir(parents=True)
@@ -599,9 +619,20 @@ def test_peer_labels_come_from_the_other_members_of_the_host_service_set(
             "host_service_set": "configs/hosts/h.yaml",
         }
     )
-    resolved = _resolved(project_tmp, settings)
+    resolved = replace(_resolved(project_tmp, settings), config_path=root / "configs/a.yaml")
+    sharing = settings.gpu_sharing
+    assert sharing is not None
+    monkeypatch.setattr(
+        host_service_set,
+        "_load_member_claim",
+        lambda _root, _member: (sharing, frozenset({0}), None),
+    )
     warm = sam3_service_config_from_settings(resolved).warm
-    assert warm is not None and warm.peer_labels == ("editor", "vlm")
+    editor = host_service_set.lease_participant_label(
+        root, root / "configs/b.yaml", "editor", "sdxl"
+    )
+    vlm = host_service_set.lease_participant_label(root, root / "configs/c.yaml", "vlm")
+    assert warm is not None and warm.peer_labels == tuple(sorted((editor, vlm)))
 
 
 def test_the_factory_runs_a_persistent_worker_only_for_a_warm_profile(
@@ -629,9 +660,10 @@ def test_the_factory_runs_a_persistent_worker_only_for_a_warm_profile(
     assert seen == [False, True]
 
 
-def test_the_marker_directory_is_empty_after_a_warm_service_closes(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+def test_the_marker_directory_is_empty_after_a_warm_service_closes(
+    project_tmp: Path, declared_peer: _Leases
+) -> None:
+    leases = declared_peer
     adapter = WarmAdapter(report=report())
     service = shared_service(adapter, leases)
     service.segment(work_item(1))

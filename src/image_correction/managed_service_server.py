@@ -7,7 +7,7 @@ import os
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -20,6 +20,7 @@ from .editor_service import (
 )
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import GpuLeaseManager, slot_gpu_leases_from_settings
+from .host_service_set import GpuServiceKind, lease_participant_label
 from .image_generation import json_digest
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .paths import ProjectPathError, managed_environment_paths
@@ -123,9 +124,11 @@ def serve_sam3_service(
                 security=security,
                 drain=signals.drain,
             )
-        except Exception:
-            service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
-            _retract_declaration(declared)
+        except BaseException:
+            try:
+                service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
+            finally:
+                _retract_declaration(declared)
             raise
         try:
             _run_composition(composition, run_server)
@@ -140,7 +143,7 @@ def _signal_context(resolved: object) -> SignalContext:
 
 
 def _retract_declaration(manager: GpuLeaseManager | None) -> None:
-    """Withdraw the ``gpu-lease/2`` declaration of a service that has stopped."""
+    """Withdraw the declaration of a service that has stopped."""
 
     if manager is not None:
         manager.retract_protocol()
@@ -151,28 +154,38 @@ def _attach_gpu_leases(
     section: object,
     service: Sam3ManagedService | EditorManagedService,
     *,
-    label: str,
+    label: GpuServiceKind,
+    member_id: str | None = None,
 ) -> GpuLeaseManager | None:
     """Bind worker slot ``i`` to ``gpu_ids[i]`` under the host GPU lease of ``section``.
 
-    The service also publishes ``gpu-lease/2``, so a warm peer may stay resident beside it;
+    The service also publishes its participant declaration so a warm peer may stay beside it;
     the returned manager retracts that declaration when the service stops.
     """
 
     sharing = getattr(section, "gpu_sharing", None)
     if sharing is None:
         return None
+    project_paths = _required_attr(resolved, "project_paths")
     leases = slot_gpu_leases_from_settings(
-        _required_attr(resolved, "project_paths"),
+        project_paths,
         sharing,
         gpu_ids=getattr(section, "gpu_ids", None),
         worker_count=service.config.worker_count,
         label=label,
+        participant=lease_participant_label(
+            project_paths.root,
+            getattr(resolved, "config_path", None)
+            if getattr(sharing, "host_service_set", None)
+            else None,
+            label,
+            member_id,
+        ),
     )
     if leases is None:
         return None
-    leases.manager.publish_protocol()
     service.attach_gpu_leases(leases)
+    leases.manager.publish_protocol()
     return leases.manager
 
 
@@ -240,8 +253,11 @@ def serve_editor_service(
         route_settings = settings.model_copy(
             update={"editor": editor.model_copy(update={"local": local})}
         )
-        resolved = resolve_runtime_settings(
-            route_settings, _required_attr(resolved, "project_paths").root
+        resolved = replace(
+            resolve_runtime_settings(
+                route_settings, _required_attr(resolved, "project_paths").root
+            ),
+            config_path=getattr(resolved, "config_path", None),
         )
     elif local_services:
         raise ManagedServiceServerError("requested editor service has no named binding")
@@ -318,7 +334,9 @@ def serve_editor_service(
             service = editor_service_from_settings(resolved, capabilities=capabilities)
         declared: GpuLeaseManager | None = None
         try:
-            declared = _attach_gpu_leases(resolved, local, service, label="editor")
+            declared = _attach_gpu_leases(
+                resolved, local, service, label="editor", member_id=selected_route_id
+            )
             generation_options: dict[str, Any] = {}
             generation_settings = getattr(local, "images_generations", None)
             if (
@@ -364,9 +382,11 @@ def serve_editor_service(
                 security=security,
                 drain=signals.drain,
             )
-        except Exception:
-            service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
-            _retract_declaration(declared)
+        except BaseException:
+            try:
+                service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
+            finally:
+                _retract_declaration(declared)
             raise
         try:
             _run_composition(composition, run_server)

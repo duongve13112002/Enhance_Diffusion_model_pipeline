@@ -380,7 +380,7 @@ def test_a_stopped_sam3_service_withdraws_its_lease_protocol_declaration(
     monkeypatch.setattr(server_module, "_attach_gpu_leases", _publishing_attach(directory))
 
     def run(_app: FastAPI, **_kwargs: object) -> None:
-        assert (directory / "protocol-sam3").exists()
+        assert len(tuple(directory.glob("protocol-v4-sam3.*"))) == 1
         if fail:
             raise OSError("runner failed")
 
@@ -389,4 +389,4 @@ def test_a_stopped_sam3_service_withdraws_its_lease_protocol_declaration(
             serve_sam3_service(_leased_sam_resolved(tmp_path), run_server=run)
     else:
         serve_sam3_service(_leased_sam_resolved(tmp_path), run_server=run)
-    assert not (directory / "protocol-sam3").exists()
+    assert not tuple(directory.glob("protocol-v4-sam3.*"))

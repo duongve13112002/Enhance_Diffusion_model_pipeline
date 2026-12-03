@@ -542,13 +542,13 @@ def test_the_host_member_and_peer_checks_share_one_root(
     other = tmp_path / "elsewhere"
     other.mkdir()
     seen: list[Path] = []
-    real = host_service_set.peer_lease_labels
+    real = host_service_set.peer_lease_protocols
 
     def spy(code_root: Path, *args: Any, **kwargs: Any) -> Any:
         seen.append(code_root)
         return real(code_root, *args, **kwargs)
 
-    monkeypatch.setattr(host_service_set, "peer_lease_labels", spy)
+    monkeypatch.setattr(host_service_set, "peer_lease_protocols", spy)
     settings = ConceptModelPoolSettings.model_validate(_block(H200))
     pool = ConceptModelPool(settings, ProjectPaths(other), {}, code_root=root)
     asyncio.run(pool.aclose())
@@ -719,23 +719,24 @@ def test_closing_the_pool_unloads_resident_members(tmp_path: Path) -> None:
 
 
 def test_a_warm_gpu_pool_without_declared_peers_never_stays_resident(tmp_path: Path) -> None:
-    # The real host-lease view: no peer has published gpu-lease/2 in this lease directory,
+    # The real host-lease view: no peer has published a declaration in this directory,
     # so contention cannot be observed and the pool unloads at once (fail closed).
     settings = _warm(900.0, 0.05)
     paths = _paths(tmp_path)
-    declaration = paths.root / ".tmp" / "gpu-leases" / f"protocol-{CONCEPT_POOL_LEASE_LABEL}"
+    lease_dir = paths.root / ".tmp" / "gpu-leases"
+    declaration = f"protocol-v4-{CONCEPT_POOL_LEASE_LABEL}.*"
     log: list[str] = []
 
     async def scenario() -> None:
         async with ConceptModelPool(settings, paths, _loaders(log)) as pool:
             async with pool.use("reranker"):
-                assert declaration.exists()
+                assert len(tuple(lease_dir.glob(declaration))) == 1
             assert (await pool.snapshot())["reranker"] == "stopped"
 
     asyncio.run(scenario())
     assert log == ["load:reranker", "close:reranker"]
     # The protocol declaration is withdrawn when the pool closes.
-    assert not declaration.exists()
+    assert not tuple(lease_dir.glob(declaration))
 
 
 def test_a_slow_unload_fails_and_keeps_its_state() -> None:
@@ -900,15 +901,14 @@ def test_a_peer_waits_for_the_gpu_while_a_close_has_failed(tmp_path: Path, warm:
     log: list[str] = []
 
     async def scenario() -> None:
-        pool = ConceptModelPool(settings, paths, _flaky(log, 1))
-        with pytest.raises(ConceptModelPoolError, match=r"reranker.*did not close"):
-            async with pool.use("reranker"):
-                pass
-        # The backend that failed to close still holds the GPU: the peer is refused.
-        with pytest.raises(GpuLeaseTimeoutError):
-            peer.acquire((0,)).release()
+        async with ConceptModelPool(settings, paths, _flaky(log, 1)) as pool:
+            with pytest.raises(ConceptModelPoolError, match=r"reranker.*did not close"):
+                async with pool.use("reranker"):
+                    pass
+            # The backend that failed to close still holds the GPU: the peer is refused.
+            with pytest.raises(GpuLeaseTimeoutError):
+                peer.acquire((0,)).release()
         # The retry closes it for real, and only then may the peer take the GPU.
-        await pool.aclose()
         peer.acquire((0,)).release()
 
     asyncio.run(scenario())

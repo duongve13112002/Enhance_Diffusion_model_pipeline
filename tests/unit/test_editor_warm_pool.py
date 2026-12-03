@@ -300,6 +300,14 @@ def shared_service(backend: WarmBackend, leases: _Leases, **overrides: Any) -> E
     return service
 
 
+@pytest.fixture
+def declared_peer(project_tmp: Path, request: pytest.FixtureRequest) -> _Leases:
+    leases = _Leases(project_tmp)
+    request.addfinalizer(leases.peer.retract_protocol)
+    leases.peer.publish_protocol()
+    return leases
+
+
 def start_peer(leases: _Leases) -> tuple[threading.Thread, list[float], list[BaseException]]:
     acquired: list[float] = []
     errors: list[BaseException] = []
@@ -317,9 +325,8 @@ def start_peer(leases: _Leases) -> tuple[threading.Thread, list[float], list[Bas
     return thread, acquired, errors
 
 
-def test_an_idle_warm_child_yields_the_gpu_to_a_waiting_peer(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+def test_an_idle_warm_child_yields_the_gpu_to_a_waiting_peer(declared_peer: _Leases) -> None:
+    leases = declared_peer
     backend = WarmBackend(report())
     held_at_unload: list[list[int]] = []
     backend.on_unload = lambda: held_at_unload.append(leases.service.snapshot()["held_gpu_ids"])
@@ -341,9 +348,8 @@ def test_an_idle_warm_child_yields_the_gpu_to_a_waiting_peer(project_tmp: Path) 
         service.close()
 
 
-def test_a_protocol_peer_that_does_not_wait_is_not_contention(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+def test_a_protocol_peer_that_does_not_wait_is_not_contention(declared_peer: _Leases) -> None:
+    leases = declared_peer
     backend = WarmBackend(report())
     service = shared_service(backend, leases)
     try:
@@ -379,9 +385,8 @@ def test_an_unknown_peer_set_keeps_a_shared_gpu_cold(project_tmp: Path) -> None:
         service.close()
 
 
-def test_refuse_with_a_shared_lease_is_never_warm(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+def test_refuse_with_a_shared_lease_is_never_warm(declared_peer: _Leases) -> None:
+    leases = declared_peer
     backend = WarmBackend(report())
     service = shared_service(
         backend, leases, shared_gpu_residency="refuse", contention_poll_seconds=None
@@ -408,9 +413,10 @@ def test_allow_without_an_attached_lease_is_never_warm() -> None:
         service.close()
 
 
-def test_close_with_a_waiting_peer_releases_the_lease_after_the_unload(project_tmp: Path) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+def test_close_with_a_waiting_peer_releases_the_lease_after_the_unload(
+    declared_peer: _Leases,
+) -> None:
+    leases = declared_peer
     backend = WarmBackend(report())
     service = shared_service(backend, leases)
     edit(service, "complete-1")
@@ -585,10 +591,9 @@ def test_the_factory_runs_a_persistent_child_only_for_a_warm_profile(
 
 
 def test_a_warm_child_keeps_its_lease_and_serves_the_next_batch_without_reacquiring(
-    project_tmp: Path,
+    declared_peer: _Leases,
 ) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+    leases = declared_peer
     backend = WarmBackend(report())
     service = shared_service(backend, leases)
     try:
@@ -604,10 +609,9 @@ def test_a_warm_child_keeps_its_lease_and_serves_the_next_batch_without_reacquir
 
 
 def test_a_busy_child_never_yields_mid_batch_and_does_not_stay_warm_after(
-    project_tmp: Path,
+    declared_peer: _Leases,
 ) -> None:
-    leases = _Leases(project_tmp)
-    leases.peer.publish_protocol()
+    leases = declared_peer
     backend = WarmBackend(report())
     entered, release = threading.Event(), threading.Event()
     original = backend.edit_batch

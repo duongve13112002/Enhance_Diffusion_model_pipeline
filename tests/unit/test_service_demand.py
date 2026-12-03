@@ -45,6 +45,7 @@ VLM = "qwen-vlm-gateway"
 EMBEDDING = "managed-embedding"
 DINO = "dino"
 EDITOR = "local-editor"
+CORRECTION = "correction"
 
 
 class Clock:
@@ -105,7 +106,14 @@ def test_the_service_set_is_closed_and_a_typo_is_refused() -> None:
 
 def test_each_demand_label_is_the_label_its_target_service_publishes() -> None:
     """The gauge counts demand on a target; a scraper joins it to the target's own series."""
-    assert DEMAND_SERVICES == (SAM3_SERVICE, VLM_SERVICE, EMBEDDING_SERVICE, DINO, EDITOR)
+    assert DEMAND_SERVICES == (
+        SAM3_SERVICE,
+        VLM_SERVICE,
+        EMBEDDING_SERVICE,
+        DINO,
+        EDITOR,
+        CORRECTION,
+    )
     root = pathlib.Path(__file__).resolve().parents[2] / "src" / "image_correction"
     publishers = {
         SAM3_SERVICE: "sam3_service.py",
@@ -113,6 +121,7 @@ def test_each_demand_label_is_the_label_its_target_service_publishes() -> None:
         EMBEDDING_SERVICE: "embedding_server.py",
         DINO: "dino_server.py",
         EDITOR: "editor_service.py",
+        CORRECTION: "correction_jobs_api.py",
     }
     for label, module in publishers.items():
         text = (root / module).read_text(encoding="utf-8")
@@ -187,7 +196,7 @@ def test_a_call_still_probing_for_an_endpoint_counts_as_waiting() -> None:
     step = run.step()
     assert step.kind == "probe" and step.url is not None
     assert gauge.snapshot() == {VLM: 1}
-    run.abandon_probe(step.url)
+    run.abandon_probe(step)
     assert gauge.snapshot() == {VLM: 0}
 
 
@@ -227,13 +236,13 @@ def test_a_step_that_raises_leaves_no_registration() -> None:
     assert gauge.snapshot() == {SAM3: 0}
 
 
-def test_an_abandoned_probe_stops_counting_and_an_abandoned_attempt_never_counted() -> None:
+def test_a_closed_waiter_stops_counting_and_an_abandoned_attempt_never_counted() -> None:
     clock, gauge = Clock(), DemandGauge()
     pool = make_pool(clock, gauge)
     waiting = cooling_run(pool, clock.t + 100)
     waiting.step()
     assert gauge.snapshot() == {SAM3: 1}
-    waiting.abandon_probe(URL)
+    waiting.close()
     assert gauge.snapshot() == {SAM3: 0}
     clock.t += 31
     waiting2 = pool.run(clock.t + 100)

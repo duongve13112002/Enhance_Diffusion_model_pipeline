@@ -444,29 +444,24 @@ class Sam3ExternalClient:
     def _probe(self, run: DispatchRun, step: DispatchStep, headers: Mapping[str, str]) -> None:
         """One bounded ``/ready`` or service-info read; anything unreadable is unknown."""
         assert step.url is not None and step.probe is not None and step.timeout is not None
-        target = ready_url(step.url) if step.probe == "ready" else service_info_url(step.url)
-        probe_headers = {key: value for key, value in headers.items() if key == "Authorization"}
-        probe_headers["Accept"] = "application/json"
         try:
+            target = ready_url(step.url) if step.probe == "ready" else service_info_url(step.url)
+            probe_headers = {key: value for key, value in headers.items() if key == "Authorization"}
+            probe_headers["Accept"] = "application/json"
             response = self._transport.get(
                 url=target,
                 headers=probe_headers,
                 timeout_seconds=step.timeout,
                 max_response_bytes=PROBE_BODY_MAX_BYTES,
             )
+            body = probe_body(response.body)
         except Sam3ClientError:
-            run.probe_failed(step.url)
+            run.probe_failed(step)
             return
         except BaseException:
-            run.abandon_probe(step.url)
+            run.abandon_probe(step)
             raise
-        run.probe_done(
-            step.url,
-            step.probe,
-            response.status_code,
-            probe_body(response.body),
-            response.retry_after,
-        )
+        run.probe_done(step, response.status_code, body, response.retry_after)
 
     def close(self) -> None:
         """Release the owned connection pool."""

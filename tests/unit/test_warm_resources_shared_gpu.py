@@ -2,7 +2,7 @@
 
 Requirements: R-255, R-061. A pool that shares its GPUs through ``host_lease`` is allowed
 only with ``shared_gpu_residency: allow``; it holds the host lease while a pooled resource is
-loaded, stays warm only beside peers that write ``gpu-lease/2`` waiter markers, and stops the
+loaded, stays warm only beside peers that write ``gpu-lease/4`` waiter markers, and stops the
 resource (then releases the lease) as soon as another holder waits. Bug classes: a lease
 held after the stop, a lease released before the unload, a peer starving behind a warm holder,
 a probe failure read as "no contention", an allow profile without a lease.
@@ -48,7 +48,7 @@ HOST_SET = (
     "- {profile: ./configs/b.yaml, kind: editor, service_id: sdxl}\n"
     "- {profile: ./configs/c.yaml, kind: vlm, service_id: null}\n"
 )
-PEERS = ("editor", "sam3", "vlm")
+PEERS = (("editor", "b.yaml", "sdxl"), ("sam3", "a.yaml", None), ("vlm", "c.yaml", None))
 
 
 def _wait_until(predicate: Callable[[], object], seconds: float = 10.0) -> None:
@@ -103,9 +103,33 @@ def _peer(root: Path, label: str, timeout: float = 5.0) -> GpuLeaseManager:
     return GpuLeaseManager(GpuLeasePolicy("host_lease", directory, timeout, label=label))
 
 
-def _publish_peers(root: Path) -> None:
-    for label in PEERS:
-        _peer(root, label).publish_protocol()
+def _peer_labels(root: Path) -> tuple[str, ...]:
+    from image_correction.host_service_set import lease_participant_label
+
+    return tuple(
+        lease_participant_label(root, root / "configs" / name, kind, route)
+        for kind, name, route in PEERS
+    )
+
+
+@pytest.fixture(autouse=True)
+def _fake_host_claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    from image_correction import host_service_set
+
+    monkeypatch.setattr(
+        host_service_set,
+        "_load_member_claim",
+        lambda _root, _member: (_sharing(), frozenset({0}), None),
+    )
+
+
+def _publish_peers(
+    root: Path, request: pytest.FixtureRequest, *, labels: tuple[str, ...] | None = None
+) -> None:
+    for label in _peer_labels(root) if labels is None else labels:
+        peer = _peer(root, label)
+        request.addfinalizer(peer.retract_protocol)
+        peer.publish_protocol()
 
 
 def _footprint() -> ResourceFootprint:
@@ -205,10 +229,16 @@ def test_config_refuses_sharing_without_a_warm_pool_or_dedicated_mode() -> None:
 
 def test_a_non_default_poll_reaches_the_shared_policy(project_tmp: Path) -> None:
     root = _root(project_tmp)
-    _, shared = _build(root, contention_poll_seconds=0.25)
+    kwargs, shared = _build(root, contention_poll_seconds=0.25)
     assert shared.poll_seconds == 0.25
-    assert shared.leases.peer_labels == PEERS  # type: ignore[attr-defined]
-    assert (root / ".tmp" / "leases" / f"protocol-{EXECUTION_LEASE_LABEL}").is_file()
+    assert shared.leases.peer_labels == tuple(sorted(_peer_labels(root)))
+    pattern = f"protocol-v4-{EXECUTION_LEASE_LABEL}.*"
+    directory = root / ".tmp" / "leases"
+    assert not tuple(directory.glob(pattern))
+    with ResourceManager(**kwargs) as manager:
+        manager.start()
+        (marker,) = directory.glob(pattern)
+    assert not marker.exists()
 
 
 def test_an_allow_pool_needs_project_paths_and_a_shared_manager_needs_a_warm_pool() -> None:
@@ -221,9 +251,11 @@ def test_an_allow_pool_needs_project_paths_and_a_shared_manager_needs_a_warm_poo
         SharedGpu(leases=_NeverContended(), poll_seconds=0)
 
 
-def test_an_idle_warm_resource_yields_the_gpu_to_a_waiting_peer(project_tmp: Path) -> None:
+def test_an_idle_warm_resource_yields_the_gpu_to_a_waiting_peer(
+    project_tmp: Path, request: pytest.FixtureRequest
+) -> None:
     root = _root(project_tmp)
-    _publish_peers(root)
+    _publish_peers(root, request)
     kwargs, shared = _build(root)
     events = _Events()
     held_at_stop: list[list[int]] = []
@@ -252,9 +284,11 @@ def test_an_idle_warm_resource_yields_the_gpu_to_a_waiting_peer(project_tmp: Pat
     assert _held(shared) == []
 
 
-def test_an_async_idle_warm_resource_yields_the_gpu_to_a_waiting_peer(project_tmp: Path) -> None:
+def test_an_async_idle_warm_resource_yields_the_gpu_to_a_waiting_peer(
+    project_tmp: Path, request: pytest.FixtureRequest
+) -> None:
     root = _root(project_tmp)
-    _publish_peers(root)
+    _publish_peers(root, request)
     kwargs, shared = _build(root)
     events = _Events()
 
@@ -278,9 +312,11 @@ def test_an_async_idle_warm_resource_yields_the_gpu_to_a_waiting_peer(project_tm
     assert events.log == ["start", "stop"] and _held(shared) == []
 
 
-def test_a_busy_resource_keeps_the_gpu_and_yields_when_it_drains(project_tmp: Path) -> None:
+def test_a_busy_resource_keeps_the_gpu_and_yields_when_it_drains(
+    project_tmp: Path, request: pytest.FixtureRequest
+) -> None:
     root = _root(project_tmp)
-    _publish_peers(root)
+    _publish_peers(root, request)
     kwargs, shared = _build(root)
     events = _Events()
     manager = ResourceManager(**kwargs)
@@ -299,28 +335,50 @@ def test_a_busy_resource_keeps_the_gpu_and_yields_when_it_drains(project_tmp: Pa
         manager.close()
 
 
-def test_a_peer_without_the_marker_protocol_refuses_warmth(project_tmp: Path) -> None:
+def test_a_peer_without_the_marker_protocol_refuses_warmth(
+    project_tmp: Path, request: pytest.FixtureRequest
+) -> None:
     root = _root(project_tmp)
-    for label in ("editor", "sam3"):
-        _peer(root, label).publish_protocol()
+    _publish_peers(root, request, labels=("editor", "sam3"))
     kwargs, shared = _build(root)
     events = _Events()
     manager = ResourceManager(**kwargs)
     manager.register("model", start=events.start, stop=events.stop, footprint=_footprint())
     try:
         manager.acquire("model").release()
-        # The vlm peer never published gpu-lease/2: stop at once and free the GPU.
+        # The vlm peer never published a declaration: stop at once and free the GPU.
         assert manager.snapshot()["model"] == (ResourceState.STOPPED, 0)
         assert _held(shared) == [] and events.log == ["start", "stop"]
     finally:
         manager.close()
 
 
-def test_a_warm_pool_stays_loaded_without_contention_until_the_grace_ends(
-    project_tmp: Path,
+def test_legacy_peer_keeps_a_shared_resource_cold(
+    project_tmp: Path, request: pytest.FixtureRequest, caplog: pytest.LogCaptureFixture
 ) -> None:
     root = _root(project_tmp)
-    _publish_peers(root)
+    _publish_peers(root, request)
+    kwargs, shared = _build(root)
+    legacy = shared.leases.manager.policy.directory / "protocol-editor"
+    legacy.write_bytes(b"gpu-lease/2\n")
+    events = _Events()
+    manager = ResourceManager(**kwargs)
+    manager.register("model", start=events.start, stop=events.stop, footprint=_footprint())
+    try:
+        manager.acquire("model").release()
+        assert manager.snapshot()["model"] == (ResourceState.STOPPED, 0)
+        assert _held(shared) == [] and events.log == ["start", "stop"]
+        assert "reason=warm_refused_legacy_declaration declaration=protocol-editor" in caplog.text
+        assert legacy.read_bytes() == b"gpu-lease/2\n"
+    finally:
+        manager.close()
+
+
+def test_a_warm_pool_stays_loaded_without_contention_until_the_grace_ends(
+    project_tmp: Path, request: pytest.FixtureRequest
+) -> None:
+    root = _root(project_tmp)
+    _publish_peers(root, request)
     kwargs, shared = _build(root)
     kwargs["idle_grace_seconds"] = 0.3
     events = _Events()
@@ -416,58 +474,68 @@ def test_a_failed_start_and_close_release_the_lease() -> None:
     assert leases.held.released == 1 and good.log == ["start", "stop"]
 
 
-def test_the_wait_for_a_held_gpu_is_bounded_by_the_lease_timeout(project_tmp: Path) -> None:
+def test_the_wait_for_a_held_gpu_is_bounded_by_the_lease_timeout(
+    project_tmp: Path, request: pytest.FixtureRequest
+) -> None:
     root = _root(project_tmp)
-    _publish_peers(root)
+    _publish_peers(root, request)
     holder = _peer(root, "editor").acquire((0,))
     try:
         kwargs = residency_from_execution(
             _execution(_sharing(lease_timeout_seconds=0.3), contention_poll_seconds=0.02),
             ProjectPaths(root),
         )
-        manager = ResourceManager(**kwargs)
         events = _Events()
-        manager.register("model", start=events.start, stop=events.stop, footprint=_footprint())
-        with pytest.raises(GpuLeaseTimeoutError):
-            manager.acquire("model")
-        assert events.log == []
-        assert manager.snapshot()["model"] == (ResourceState.STOPPED, 0)
+        with ResourceManager(**kwargs) as manager:
+            manager.register("model", start=events.start, stop=events.stop, footprint=_footprint())
+            with pytest.raises(GpuLeaseTimeoutError):
+                manager.acquire("model")
+            assert events.log == []
+            assert manager.snapshot()["model"] == (ResourceState.STOPPED, 0)
     finally:
         holder.release()
 
 
-def test_closing_a_shared_pool_withdraws_its_protocol_declaration(project_tmp: Path) -> None:
-    """Review P3: ``protocol-execution`` must not outlive the pool that wrote it."""
+def test_closing_a_shared_pool_withdraws_its_protocol_declaration(
+    project_tmp: Path, request: pytest.FixtureRequest
+) -> None:
+    """The execution declaration is withdrawn when its owning pool closes."""
 
     root = project_tmp
-    _publish_peers(root)
-    marker = root / ".tmp" / "leases" / "protocol-execution"
+    _publish_peers(root, request)
     kwargs = residency_from_execution(_execution(_sharing()), ProjectPaths(root))
-    manager = ResourceManager(**kwargs)
     events = _Events()
-    manager.register("r", start=events.start, stop=events.stop, footprint=_footprint())
-    assert marker.exists()
-    with manager.use("r"):
-        pass
-    manager.close()
+    directory = root / ".tmp" / "leases"
+    with ResourceManager(**kwargs) as manager:
+        manager.register("r", start=events.start, stop=events.stop, footprint=_footprint())
+        assert not tuple(directory.glob("protocol-v4-execution.*"))
+        manager.start()
+        (marker,) = directory.glob("protocol-v4-execution.*")
+        with manager.use("r"):
+            pass
     assert not marker.exists()
 
 
 def test_closing_an_async_shared_pool_withdraws_its_protocol_declaration(
-    project_tmp: Path,
+    project_tmp: Path, request: pytest.FixtureRequest
 ) -> None:
     root = project_tmp
-    _publish_peers(root)
-    marker = root / ".tmp" / "leases" / "protocol-execution"
+    _publish_peers(root, request)
     manager = AsyncResourceManager(
         **residency_from_execution(_execution(_sharing()), ProjectPaths(root))
     )
     events = _Events()
 
     async def scenario() -> None:
-        await manager.register("r", start=events.start, stop=events.stop, footprint=_footprint())
-        assert marker.exists()
-        await manager.aclose()
+        directory = root / ".tmp" / "leases"
+        async with manager:
+            await manager.register(
+                "r", start=events.start, stop=events.stop, footprint=_footprint()
+            )
+            assert not tuple(directory.glob("protocol-v4-execution.*"))
+            async with manager.use("r"):
+                pass
+            (marker,) = directory.glob("protocol-v4-execution.*")
+        assert not marker.exists()
 
     asyncio.run(scenario())
-    assert not marker.exists()

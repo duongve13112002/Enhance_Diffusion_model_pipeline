@@ -109,6 +109,26 @@ def _resolved(
     return embedding_service_resolved(project_root, runtime_root, api=api, scaling=scaling)
 
 
+def test_embedding_declaration_lives_only_inside_the_listener_lifespan(
+    project_root: Path, project_tmp: Path
+) -> None:
+    composition = compose_managed_embedding_service(
+        _resolved(project_root, project_tmp), backend_factory=RecordingFactory()
+    )
+    declaration = composition.declaration
+    assert declaration is not None
+    directory = declaration.policy.directory
+    pattern = f"protocol-v4-{declaration.participant}.*"
+    try:
+        assert not tuple(directory.glob(pattern)), "building an embedding app published a lease"
+        with TestClient(composition.app):
+            (marker,) = directory.glob(pattern)
+            assert declaration.missing_protocol((declaration.participant,)) == ()
+        assert not marker.exists(), "embedding lifespan left its declaration locked"
+    finally:
+        declaration.retract_protocol()
+
+
 def test_embedding_body_depth_is_422_before_jiter_or_backend(
     project_root: Path,
     project_tmp: Path,

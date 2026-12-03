@@ -144,6 +144,7 @@ from image_correction.openai_embeddings import (
     EmbeddingBatchResult,
     EmbeddingRoleProbeEvidence,
     OpenAIEmbeddingError,
+    embedding_error_code,
 )
 from image_correction.qwen_embedding_backend import (
     TransformersQwenEmbeddingBackendFactory,
@@ -188,6 +189,7 @@ from image_correction.safe_artifact_io import (
     require_safe_project_artifact_path,
 )
 from image_correction.secrets import LoadedSecret
+from image_correction.service_signal_front import TRANSIENT_503_CODES
 from image_correction.wait_limits import bounded_offset, milliseconds_to_seconds
 
 _STATE_VERSION: Literal["knowledge-production-state-v1"] = "knowledge-production-state-v1"
@@ -233,6 +235,8 @@ def _timeout_at_monotonic(deadline: float) -> asyncio.Timeout:
 
 
 logger = logging.getLogger(__name__)
+# Protocol-bound: explicit timeout causes can be relayed even if the upstream status differs.
+_EMBEDDING_TIMEOUT_CODES = frozenset({"embedding_timeout", "managed_embedding_timeout"})
 # Protocol-bound: the managed worker codes that mean the embedding service could not serve
 # (the same set the embedding server answers with 503).
 _UNAVAILABLE_EMBEDDING_CODES = frozenset(
@@ -249,17 +253,40 @@ _UNAVAILABLE_EMBEDDING_CODES = frozenset(
 def _embedding_refusal(error: Exception) -> KnowledgeApiError | None:
     """The specific knowledge failure of a refused embedding, or ``None`` (leave it as raised).
 
-    The code is the backend refusal cause when the service named one, else the service's own
-    code; both are fixed-grammar codes (an out-of-grammar value was already dropped upstream).
-    An upstream 4xx or a client-side failure is not an unavailable service and stays unchanged.
+    Gateway and availability statuses have a fixed fallback. Other server failures
+    need an explicit transient cause.
+    Without a reply, only the client's explicit timeout and admission refusal are mapped.
     """
 
     if isinstance(error, OpenAIEmbeddingError):
         status = error.status_code
-        code = error.specific_code
-        if status is None or status < 500 or code is None:
+        if status is None:
+            if error.code == "embedding_timeout":
+                mapped, code = 504, "embedding_timeout"
+            elif error.code == "embedding_overloaded":
+                mapped, code = 503, "embedding_overloaded"
+            else:
+                return None
+        elif status in (502, 503, 504):
+            mapped = 504 if status == 504 else 503
+            fallback = "embedding_timeout" if mapped == 504 else "embedding_unavailable"
+            code = (
+                embedding_error_code(error.cause)
+                or embedding_error_code(error.remote_code)
+                or fallback
+            )
+        elif 500 <= status < 600:
+            cause = embedding_error_code(error.cause)
+            if cause is None:
+                return None
+            if cause in _EMBEDDING_TIMEOUT_CODES:
+                mapped, code = 504, cause
+            elif cause in TRANSIENT_503_CODES:
+                mapped, code = 503, cause
+            else:
+                return None
+        else:
             return None
-        mapped = 504 if status == 504 else 503
     elif isinstance(error, ManagedEmbeddingError):
         if error.code == "managed_embedding_timeout":
             mapped = 504

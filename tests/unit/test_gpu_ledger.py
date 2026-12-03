@@ -483,8 +483,7 @@ def test_the_ledger_document_holds_no_process_identity(project_tmp: Path) -> Non
         assert str(os.getpid()) not in (project_tmp / LEDGER_NAME).read_text("ascii")
     finally:
         lease.release()
-    # The waiter-marker protocol a service publishes is unchanged.
-    assert GPU_LEASE_PROTOCOL == "gpu-lease/2"
+    assert GPU_LEASE_PROTOCOL == "gpu-lease/4"
 
 
 @pytest.mark.parametrize("refusable", [True, False])

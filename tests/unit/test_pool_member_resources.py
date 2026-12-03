@@ -16,6 +16,7 @@ import copy
 import shutil
 import sys
 from collections.abc import Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +41,7 @@ from image_correction.host_service_set import (
     POOL_MEMBER_KINDS,
     HostServiceSetError,
     load_host_service_set,
-    peer_lease_labels,
+    peer_lease_protocols,
     validate_host_service_set,
     validate_pool_host_members,
 )
@@ -706,8 +707,10 @@ def run_pool(
     scenario: Callable[[ConceptModelPool], Any],
 ) -> None:
     async def main() -> None:
-        pool = ConceptModelPool(settings, paths, loaders(log), allocator_probe=probe)
-        await scenario(pool)
+        async with aclosing(
+            ConceptModelPool(settings, paths, loaders(log), allocator_probe=probe)
+        ) as pool:
+            await scenario(pool)
 
     asyncio.run(main())
 
@@ -954,14 +957,15 @@ def test_a_failed_on_demand_load_keeps_the_lease_until_the_allocator_reads_zero(
     probe = Probe(log, answer, 0)
 
     async def main() -> None:
-        pool = ConceptModelPool(settings, paths, failing_loaders(log, error), allocator_probe=probe)
-        with pytest.raises(ResourceLifecycleError):
-            async with pool.use("reranker"):
-                pass
-        # The load died holding bytes the allocator still counts: no peer may take the GPU.
-        with pytest.raises(GpuLeaseTimeoutError):
-            peer.acquire((0,)).release()
-        await pool.aclose()
+        async with aclosing(
+            ConceptModelPool(settings, paths, failing_loaders(log, error), allocator_probe=probe)
+        ) as pool:
+            with pytest.raises(ResourceLifecycleError):
+                async with pool.use("reranker"):
+                    pass
+            # The load died holding bytes the allocator still counts: no peer may take the GPU.
+            with pytest.raises(GpuLeaseTimeoutError):
+                peer.acquire((0,)).release()
         peer.acquire((0,)).release()
 
     asyncio.run(main())
@@ -978,13 +982,15 @@ def test_a_failed_on_demand_load_that_left_nothing_releases_the_lease(
     probe = Probe(log, 0)
 
     async def main() -> None:
-        pool = ConceptModelPool(
-            settings, paths, failing_loaders(log, RuntimeError("load")), allocator_probe=probe
-        )
-        with pytest.raises(RuntimeError):
-            async with pool.use("reranker"):
-                pass
-        peer.acquire((0,)).release()
+        async with aclosing(
+            ConceptModelPool(
+                settings, paths, failing_loaders(log, RuntimeError("load")), allocator_probe=probe
+            )
+        ) as pool:
+            with pytest.raises(RuntimeError, match="load"):
+                async with pool.use("reranker"):
+                    pass
+            peer.acquire((0,)).release()
 
     asyncio.run(main())
     assert probe.calls == 1
@@ -1000,14 +1006,16 @@ def test_a_lease_that_was_never_taken_is_not_probed_or_blamed(paths: ProjectPath
     probe = Probe(log, 7)
 
     async def main() -> None:
-        pool = ConceptModelPool(settings, paths, loaders(log), allocator_probe=probe)
-        held = peer.acquire((0,))
-        try:
-            with pytest.raises(GpuLeaseTimeoutError):
-                async with pool.use("reranker"):
-                    pass
-        finally:
-            held.release()
+        async with aclosing(
+            ConceptModelPool(settings, paths, loaders(log), allocator_probe=probe)
+        ) as pool:
+            held = peer.acquire((0,))
+            try:
+                with pytest.raises(GpuLeaseTimeoutError):
+                    async with pool.use("reranker"):
+                        pass
+            finally:
+                held.release()
 
     asyncio.run(main())
     assert probe.calls == 0 and "load:reranker" not in log
@@ -1033,19 +1041,20 @@ def test_a_cancelled_on_demand_load_keeps_the_lease_while_bytes_remain(
             raise AssertionError("unreachable")
 
         members["reranker"] = hang
-        pool = ConceptModelPool(settings, paths, members, allocator_probe=probe)
+        async with aclosing(
+            ConceptModelPool(settings, paths, members, allocator_probe=probe)
+        ) as pool:
 
-        async def use() -> None:
-            async with pool.use("reranker"):
-                pass
+            async def use() -> None:
+                async with pool.use("reranker"):
+                    pass
 
-        task = asyncio.create_task(use())
-        await started.wait()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        with pytest.raises(GpuLeaseTimeoutError):
-            peer.acquire((0,)).release()
-        await pool.aclose()
+            task = asyncio.create_task(use())
+            await started.wait()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            with pytest.raises(GpuLeaseTimeoutError):
+                peer.acquire((0,)).release()
         peer.acquire((0,)).release()
 
     asyncio.run(main())
@@ -1200,19 +1209,20 @@ def test_a_member_stranded_by_an_unproven_release_blocks_its_peer_by_name(
     probe = Probe(log, 7, 0)
 
     async def main() -> None:
-        pool = ConceptModelPool(settings, paths, loaders(log), allocator_probe=probe)
-        with pytest.raises(ConceptModelPoolError, match="did not return to zero"):
+        async with aclosing(
+            ConceptModelPool(settings, paths, loaders(log), allocator_probe=probe)
+        ) as pool:
+            with pytest.raises(ConceptModelPoolError, match="did not return to zero"):
+                async with pool.use("restorer"):
+                    pass
+            with pytest.raises(ConceptModelPoolError, match=r"'restorer'.*keeps its GPU lease"):
+                async with pool.use("reranker"):
+                    pass
+            assert "load:reranker" not in log
             async with pool.use("restorer"):
                 pass
-        with pytest.raises(ConceptModelPoolError, match=r"'restorer'.*keeps its GPU lease"):
             async with pool.use("reranker"):
                 pass
-        assert "load:reranker" not in log
-        async with pool.use("restorer"):
-            pass
-        async with pool.use("reranker"):
-            pass
-        await pool.aclose()
 
     asyncio.run(main())
     assert log.count("load:reranker") == 1 and log.count("load:restorer") == 2
@@ -1225,9 +1235,12 @@ def test_pool_members_listed_by_a_host_are_not_lease_peers(paths: ProjectPaths) 
     pool_host(paths.root)
     sharing = SimpleNamespace(host_service_set=POOL_HOST)
     # No process serves the reranker or the restorer: the pool is the one lease participant.
-    assert peer_lease_labels(paths.root, sharing, own_label=CONCEPT_POOL_LEASE_LABEL) == ()
+    own = peer_lease_protocols(paths.root, sharing, own_label=CONCEPT_POOL_LEASE_LABEL)
+    assert own is not None and own.participants == ()
     # Another service on that host sees the pool, under the label the pool publishes.
-    assert peer_lease_labels(paths.root, sharing, own_label="sam3") == (CONCEPT_POOL_LEASE_LABEL,)
+    peer = peer_lease_protocols(paths.root, sharing, own_label="sam3")
+    assert peer is not None and peer.participants == (CONCEPT_POOL_LEASE_LABEL,)
+    assert peer.legacy_labels == (CONCEPT_POOL_LEASE_LABEL,)
 
 
 def test_a_warm_pool_stays_warm_on_a_host_that_lists_its_members(paths: ProjectPaths) -> None:

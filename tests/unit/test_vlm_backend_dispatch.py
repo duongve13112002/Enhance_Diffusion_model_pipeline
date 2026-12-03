@@ -29,7 +29,7 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from image_correction.client_dispatch import DispatchRun
+from image_correction.client_dispatch import DispatchRun, DispatchStep
 from image_correction.endpoint_identity import vlm_identity_of
 from image_correction.endpoint_settings import DispatchSettings
 from image_correction.sdk_dispatch import AsyncSdkDispatcher, SyncSdkDispatcher, build_sdk_pool
@@ -134,14 +134,14 @@ def network(monkeypatch: pytest.MonkeyPatch) -> Iterator[Network]:
 
     def recording(
         self: DispatchRun,
-        url: str,
-        kind: Any,
+        step: DispatchStep,
         status_code: int,
         body: object,
         retry_after: str | None = None,
     ) -> None:
-        net.probed.append((url, kind, status_code, body))
-        original(self, url, kind, status_code, body, retry_after)
+        assert step.url is not None and step.probe is not None
+        net.probed.append((step.url, step.probe, status_code, body))
+        original(self, step, status_code, body, retry_after)
 
     monkeypatch.setattr(DispatchRun, "probe_done", recording)
     try:

@@ -373,6 +373,7 @@ class AttachedBackend:
         self._clock = clock
         self._lock = threading.Lock()
         self._latest: BackendReading | None = None
+        self._poll: object | None = None
         # The mismatch reason already logged in the current episode (``None`` between episodes).
         self._announced: str | None = None
         self._stop = threading.Event()
@@ -385,7 +386,11 @@ class AttachedBackend:
         earliest probe it contains.
         """
 
-        started = self._clock()
+        poll = object()
+        with self._lock:
+            started = self._clock()
+            if not self._stop.is_set():
+                self._poll = poll
         try:
             reading = self._probe(started)
         except Exception:
@@ -393,6 +398,9 @@ class AttachedBackend:
             reading = self._unready(started, REASON_PROTOCOL)
         mismatch = reading.reason if reading.reason in _FAULT_REASONS else None
         with self._lock:
+            if self._poll is not poll:
+                return reading
+            self._poll = None
             self._latest = reading
             announce = mismatch is not None and mismatch != self._announced
             self._announced = mismatch
@@ -489,11 +497,13 @@ class AttachedBackend:
         return reading
 
     def start(self) -> None:
-        if self._thread is not None:
-            raise RuntimeError("attached backend poller is already started")
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="vlm-backend-poller", daemon=True)
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None:
+                raise RuntimeError("attached backend poller is already started")
+            self._stop.clear()
+            thread = threading.Thread(target=self._run, name="vlm-backend-poller", daemon=True)
+            thread.start()
+            self._thread = thread
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -503,8 +513,10 @@ class AttachedBackend:
     def stop(self) -> None:
         """Stop the poller; a probe in flight ends within its own timeout."""
 
-        self._stop.set()
-        thread, self._thread = self._thread, None
+        with self._lock:
+            self._stop.set()
+            self._poll = None
+            thread = self._thread
         if thread is None:
             return
         # The platform wait limit (``threading.TIMEOUT_MAX``) caps a huge but finite window; a
@@ -512,6 +524,9 @@ class AttachedBackend:
         thread.join(timeout=min(self.spec.freshness_seconds, threading.TIMEOUT_MAX))
         if thread.is_alive():
             raise AttachedPoolError("attached backend poller did not stop")
+        with self._lock:
+            if self._thread is thread:
+                self._thread = None
 
 
 class _HttpTransport:

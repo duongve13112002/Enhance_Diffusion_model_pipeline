@@ -119,7 +119,7 @@ if entrypoint in ("embedding_server", "cli"):
 
         # The real composition dataclass, so a field added to it fails here at construction
         # instead of as an AttributeError in the entrypoint. declaration=None: the double
-        # holds no gpu-lease/2 declaration to retract. The drain is a real controller (the
+        # holds no GPU lease declaration to retract. The drain is a real controller (the
         # listener double never serves, so its deadline is never used).
         server.compose_managed_embedding_service = lambda *args: server.ManagedEmbeddingComposition(
             app=None,
