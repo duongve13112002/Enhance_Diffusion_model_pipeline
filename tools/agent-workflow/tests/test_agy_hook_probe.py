@@ -25,6 +25,7 @@ CURRENT = {
     "committed_profile_masked_sha256": "4" * 64,
     "driver_sha256": "5" * 64,
     "codex_profile_sha256": "6" * 64,
+    "shutdown_timeout_seconds": 3,
     "roles": {probe.ROLE_PROBE: "agy-probe", probe.ROLE_STOP: "agy-stop"},
 }
 NOT_APPLICABLE = {"build_sha256": "double: no agy build on this host"}
@@ -70,6 +71,35 @@ def cells(marker="a" * 64):
     return out
 
 
+def stop_report_double(cell, run):
+    """Bound synthetic Windows Job evidence for a stop report."""
+    kind = {"A5": "deadline", "T2": "cancel", "T3": "launcher_exception"}.get(cell)
+    if kind is None:
+        return {}
+    return {
+        "host_stop": {"run": run, "kind": kind, "mono_ns": 100},
+        "exit_evidence": {"registry_row": {"session_id": "labelled-session"}},
+        "native_exit": {
+            "state": "empty",
+            "returned_mono_ns": 5_000_000_100,
+            "observation": {
+                "run": run,
+                "kind": kind,
+                "stop_mono_ns": 100,
+                "session_id": "labelled-session",
+                "last_live": None,
+                "error": False,
+                "proof": {
+                    "mono_ns": 101,
+                    "active_processes": 0,
+                    "leader_reaped": True,
+                    "signaled_members": 1,
+                },
+            },
+        },
+    }
+
+
 def report(name, current=CURRENT, **over):
     """A labelled `agy-probe-report/1` double that satisfies the binding of `name`."""
     binding = probe.BINDINGS[name]
@@ -80,6 +110,7 @@ def report(name, current=CURRENT, **over):
         "cell": binding.probe,
         "outcome": "PASS",
         **current,
+        **stop_report_double(binding.probe, RUN),
         "checks": [{"check": concrete(c), "ok": True, "detail": detail} for c in binding.checks],
     }
     data["platform_os"] = binding.host_os
@@ -95,6 +126,28 @@ def report(name, current=CURRENT, **over):
         data["profile_source"] = "committed"
     data.update(over)
     return data
+
+
+@pytest.mark.parametrize(
+    "name", ["tree_exit_timeout", "tree_exit_cancel", "tree_launcher_exception", "cleanup"]
+)
+@pytest.mark.parametrize("fault", ["missing", "wrong_session", "after_cutoff", "unreaped", "alive"])
+def test_stop_binding_rechecks_native_exit_even_when_all_check_rows_pass(name, fault):
+    data = report(name)
+    assert probe.judge_cell(name, data, CURRENT, {})["run"] == RUN
+    observation = data["native_exit"]["observation"]
+    if fault == "missing":
+        del data["native_exit"]
+    elif fault == "wrong_session":
+        observation["session_id"] = "unrelated-session"
+    elif fault == "after_cutoff":
+        observation["proof"]["mono_ns"] += CURRENT["shutdown_timeout_seconds"] * 1_000_000_000
+    elif fault == "unreaped":
+        observation["proof"]["leader_reaped"] = False
+    elif fault == "alive":
+        observation["proof"]["active_processes"] = 1
+    with pytest.raises(ValueError, match="no bound native exit proof"):
+        probe.judge_cell(name, data, CURRENT, {})
 
 
 @pytest.mark.parametrize("name", ["protected_read", "authority_shadow", "linux_unsupported"])

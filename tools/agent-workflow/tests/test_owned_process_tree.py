@@ -75,6 +75,7 @@ class Group:
     def wait_members(self, deadline):
         if self.active():
             raise tree.TreeError("synthetic unsignaled members")
+        return 1
 
     def stop_monitor(self, deadline):
         pass  # Labelled set model has no monitoring thread.
@@ -156,6 +157,60 @@ def test_wrapper_is_assigned_and_recorded_before_go(owned_world):
     assert w.controller.finish(3, 17, True, 50) is False
     assert w.worker["_owned_process_exit"] is True and not w.controller.receipt.exists()
     assert w.events[-2:] == [("active", 0), "job-close"]
+
+
+@pytest.mark.parametrize("fault", [None, "query", "witness", "live", "close", "no_spawn"])
+def test_probe_observes_the_owned_job_before_close_and_receipt_removal(
+    owned_world, monkeypatch, fault
+):
+    w = owned_world
+    stop = {"run": "double-run", "kind": "deadline", "stop_mono_ns": tree.time.monotonic_ns()}
+    w.worker["_probe_exit_stop"] = lambda: stop
+    if fault != "no_spawn":
+        start(w)
+    seen = []
+
+    def fail(*args):
+        raise OSError("synthetic Job error")
+
+    def close():
+        seen.append(w.worker["_native_exit_observation"]["proof"])
+        assert w.controller.receipt.is_file() and w.proc.returncode is not None
+        if fault == "close":
+            fail()
+
+    if fault == "query":
+        monkeypatch.setattr(w.group, "active", fail)
+    elif fault == "witness":
+        monkeypatch.setattr(w.group, "wait_members", fail)
+    elif fault == "live":
+        w.group.stuck = True
+        monkeypatch.setattr(w.proc, "wait", lambda **kwargs: fail())
+    if fault != "no_spawn":
+        monkeypatch.setattr(w.group, "close", close)
+    if fault in {"query", "witness", "live", "close"}:
+        with pytest.raises(OSError, match="synthetic Job error"):
+            w.controller.finish(3, 17, False)
+    else:
+        w.controller.finish(3, 17, False)
+    snapshot = w.worker.get("_native_exit_observation")
+    if fault == "no_spawn":
+        assert snapshot is None
+        return
+    assert snapshot["session_id"] == w.worker["session_id"]
+    assert {k: snapshot[k] for k in stop} == stop
+    if fault in {"query", "witness", "live"}:
+        assert snapshot["error"] is True and snapshot["proof"] is None and not seen
+        if fault == "live":
+            assert snapshot["last_live"]["active_processes"] == 1
+            assert snapshot["last_live"]["mono_ns"] >= stop["stop_mono_ns"]
+    else:
+        assert snapshot["error"] is False and seen == [snapshot["proof"]]
+        assert snapshot["proof"]["mono_ns"] >= stop["stop_mono_ns"]
+        assert snapshot["proof"]["active_processes"] == 0
+        assert snapshot["proof"]["leader_reaped"] is True
+        assert snapshot["proof"]["signaled_members"] == 1
+        assert w.controller.receipt.exists() is (fault == "close")
 
 
 @pytest.mark.parametrize("failure", ["assign", "owner", "gate", "popen"])

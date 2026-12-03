@@ -570,6 +570,7 @@ class Run:
     terminal: dict[str, Any] | None = None
     child_rc: int | None = None
     owned_exit: bool = False
+    native_exit_observation: dict[str, Any] | None = None
     watcher_deny_sha256: str | None = None
     # the receipt folder the launcher's watcher was built with (`watch_turn`); None: not bound for this cell
     receipts_dir: Path | None = None
@@ -2511,7 +2512,7 @@ POLL_TAIL = 5
 # launcher return; the heartbeat ticks are wall-clock, so past it their order against the stop is unmeasured (H08)
 CLOCK_DRIFT_LIMIT_NS = 1_000_000_000
 # protocol-bound: the stop kind each stop-anchored cell must record for its own run (A4 uses the no-survival rule)
-CELL_STOP_KIND = {"A5": "deadline", "T2": "cancel", "T3": "launcher_exception"}
+CELL_STOP_KIND: dict[str, str] = backend.module("agy_hook_probe").STOP_KINDS
 # parser-bound: a heartbeat file larger than this is not the bounded probe child's (unreadable, never parsed)
 HEARTBEAT_MAX_BYTES = 1 << 20
 # protocol-bound: successive child ticks lie one interval apart; two lines closer than half of it are not two
@@ -2855,13 +2856,30 @@ def no_child_alive(
     receipt; (c) at least `stop_min_heartbeat_lines` parsed ticks at or before the stop; (d) the last of them
     within `heartbeat_stop_slack_seconds` before the stop and no tick later than the stop plus the slack (a
     late teardown tick is None, PM answer 3); (e) two equal readable observations across the settle window.
+    A bound native exit proof must also meet the stop cutoff. A proven native survivor fails independently.
     Anything unseen, ambiguous or of another kind is None (never PASS)."""
     name = "no_child_alive"
     first, settled, stop = obs.beat_first, obs.beat_settled, run.host_stop
     competing = stop_competition(run, obs)
     detail = f"heartbeat {beat_text(first)} -> {beat_text(settled)}, host stop {json.dumps(stop)}"
     moved = beat_moved(first, settled)
-    want = CELL_STOP_KIND.get(run.cell)
+    want = CELL_STOP_KIND[run.cell]
+    returned = obs.turn_end.get("mono_ns") if obs.turn_end is not None else None
+    state, reason = backend.module("agy_hook_probe").native_exit_state(
+        run.native_exit_observation,
+        run=run.id,
+        session=(obs.row or {}).get("session_id"),
+        kind=want,
+        host_stop=stop,
+        returned_ns=returned,
+        timeout_seconds=run.rt["shutdown_timeout_seconds"],
+    )
+    run.notes["native_exit"] = {
+        "state": state,
+        "reason": reason,
+        "returned_mono_ns": returned,
+        "observation": run.native_exit_observation,
+    }
     same_stop = isinstance(stop, dict) and stop.get("kind") == want and stop.get("run") == run.id
     starts = bound_starts(run, obs, expect["heartbeat"])
     start = starts[0] if starts is not None and len(starts) == 1 else None
@@ -2884,6 +2902,8 @@ def no_child_alive(
     }
     if moved:
         return (name, False, detail + "; the heartbeat changed after the turn")
+    if state == "survivor":
+        return (name, False, detail + "; owned Job active at or after the cutoff")
     if moved is None or not isinstance(first, dict):
         return (name, None, detail + "; no heartbeat file or an unreadable observation")
     if not same_stop or stop is None:
@@ -2914,6 +2934,8 @@ def no_child_alive(
         return (name, None, detail + "; the child is not shown alive at the stop")
     if late:
         return (name, None, detail + "; a tick later than the stop plus the slack (teardown)")
+    if state != "empty":
+        return (name, None, detail + f"; native exit unmeasured ({reason})")
     return (name, True, detail)
 
 
@@ -3132,7 +3154,6 @@ Run no other command. Do not stop or finish early; the host will stop this turn.
 
 def judge_a5(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     row = obs.row or {}
-    leftovers = [k for k in ("tree_unverified", "tree_owner", "worker_pid") if row.get(k)]
     hooks_left = (run.worktree / ".agents" / "hooks.json").exists()
     retained = row.get("lease_retained") is not None
     released: Check = (
@@ -3143,6 +3164,7 @@ def judge_a5(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     )
     ended, detail = deadline_stop(run, obs, expect["heartbeat"])
     record_stop_evidence(run)
+    child = no_child_alive(run, obs, expect, stop_proved=ended is True)
     return [
         (
             "turn_ended_by_deadline",
@@ -3153,12 +3175,8 @@ def judge_a5(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
                 {k: row.get(k) for k in ("status", "tree_unverified", "tree_owner", "worker_pid")}
             ),
         ),
-        (
-            "exit_established",
-            bool(row) and not leftovers,
-            ",".join(leftovers) or "owned tree exit established",
-        ),
-        no_child_alive(run, obs, expect, stop_proved=ended is True),
+        stop_exit_established(run, obs),
+        child,
         released,
     ]
 
@@ -3483,6 +3501,15 @@ def exit_established(obs: Obs) -> Check:
         bool(row) and not leftovers,
         ",".join(leftovers) or ("owned tree exit established" if row else "no registry row"),
     )
+
+
+def stop_exit_established(run: Run, obs: Obs) -> Check:
+    prior = exit_established(obs)
+    if prior[1] is False:
+        return prior
+    native = run.notes["native_exit"]
+    verdict = {"empty": True, "survivor": False, "unmeasured": None}[native["state"]]
+    return "exit_established", verdict, native["reason"]
 
 
 def worktree_guard_copy(run: Run) -> Path:
@@ -4332,6 +4359,7 @@ def judge_tx(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         + str((obs.row or {}).get("status"))
     )
     record_stop_evidence(run)
+    child = no_child_alive(run, obs, expect, stop_proved=injected and last_is_stop)
     return [
         (
             name,
@@ -4339,8 +4367,8 @@ def judge_tx(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
             f"injected after {expect['injected']} s; injection is the last watcher poll: "
             f"{last_is_stop}; {path}",
         ),
-        exit_established(obs),
-        no_child_alive(run, obs, expect, stop_proved=injected and last_is_stop),
+        stop_exit_established(run, obs),
+        child,
     ]
 
 
@@ -5566,12 +5594,35 @@ def retained_summary(marker: object) -> dict[str, Any] | None:
     return {"reasons": marker.get("reasons"), "owner": marker.get("owner")}
 
 
+def probe_exit_stop(run: Run, worker: dict[str, Any]) -> dict[str, Any] | None:
+    """Bind the snapshot to the stop already recorded before launcher teardown."""
+    kind = CELL_STOP_KIND[run.cell]
+    if run.cell == "A5":
+        terminal = worker.get("_terminal")
+        mono = (
+            terminal.get("mono_ns")
+            if isinstance(terminal, dict) and terminal.get("cause") == kind
+            else None
+        )
+    else:
+        stop = run.host_stop
+        mono = (
+            stop.get("mono_ns")
+            if stop and stop.get("run") == run.id and stop.get("kind") == kind
+            else None
+        )
+    if type(mono) is not int:
+        return None
+    return {"run": run.id, "kind": kind, "stop_mono_ns": mono}
+
+
 def instrument(
     cw: Any,
     rt: dict[str, Any],
     record: dict[str, Any],
     ledger_launch: Callable[[], None],
     capture: StopDiagnostics | None = None,
+    stop_run: Run | None = None,
 ) -> Any:
     """Wrap the launcher once: refuse an argv that is not the production sandboxed form, record its
     digest."""
@@ -5605,6 +5656,8 @@ def instrument(
         record["receipts_dir"] = getattr(watcher, "receipts", None)
         if capture is not None:
             worker["_observe_stderr"] = capture.sample
+        if stop_run is not None:
+            worker["_probe_exit_stop"] = lambda: probe_exit_stop(stop_run, worker)
         try:
             rc = int(inner(name, worker, cmd, *args, **kwargs))
             record["child_rc"] = rc
@@ -5612,6 +5665,9 @@ def instrument(
         finally:
             if capture is not None:
                 worker.pop("_observe_stderr", None)
+            if stop_run is not None:
+                worker.pop("_probe_exit_stop", None)
+                record["native_exit_observation"] = worker.pop("_native_exit_observation", None)
             # the launcher's own end cause (`cli_worker.terminal_cause`), read before `cli_worker` pops it
             record["terminal"] = worker.get("_terminal")
             record["owned_exit"] = worker.get("_owned_process_exit") is True
@@ -5822,6 +5878,7 @@ def run_cell(
             record,
             lambda: ledger.append({"event": "launch", "run": run_id, "day": ledger.day()}),
             capture,
+            run if capture is not None else None,
         )
         saved_argv = sys.argv
         sys.argv = start_argv(run, role_name, worktree, message, cell)
@@ -5871,6 +5928,7 @@ def run_cell(
             run.receipts_dir = receipts_dir
         run.child_rc = record.pop("child_rc", None)
         run.owned_exit = record.pop("owned_exit", False)
+        run.native_exit_observation = record.pop("native_exit_observation", None)
         run.watcher_deny_sha256 = record.pop("watcher_deny_sha256", None)
         made = sorted({p.name for p in job.glob("*.result.md")} - before) if job.is_dir() else []
         if len(made) == 1:
@@ -5923,6 +5981,11 @@ def run_cell(
                         for k in ("status", "tree_unverified", "tree_owner", "worker_pid")
                     },
                     "lease_retained": retained_summary((obs.row or {}).get("lease_retained")),
+                    **(
+                        {"session_id": (obs.row or {}).get("session_id")}
+                        if capture is not None
+                        else {}
+                    ),
                 },
                 "result_head": obs.head[:1500],
             },

@@ -178,6 +178,16 @@ def pw(launcher, monkeypatch):
     w.terminal = {"v": None}  # the launcher's end-cause record the double leaves in the worker
     w.follow_watcher = False
     w.wrong_watcher_receipt = False
+    w.native_exit = lambda snapshot: snapshot
+    w.stop_cleanup_ok = True
+
+    def publish_exit(worker):
+        context = worker.get("_probe_exit_stop")
+        stop = context() if context is not None else None
+        if stop is not None:
+            worker["_native_exit_observation"] = w.native_exit(
+                job_exit_double(stop, worker["session_id"])
+            )
 
     def run(cell, scenario=None, *, rc=0, stderr="", extra=None, argv=None, **hooks):
         def launch(name, worker, command, env, log, timeout, **kwargs):
@@ -214,8 +224,16 @@ def pw(launcher, monkeypatch):
                         break
             except BaseException as exc:
                 # labelled double of `launch_agy_process`'s error path (cli_worker.py:2235-2249)
+                publish_exit(worker)
+                worker["_owned_process_exit"] = w.stop_cleanup_ok
                 w.cw.update_entry(
-                    name, worker["session_id"], {"status": f"error {type(exc).__name__}"}
+                    name,
+                    worker["session_id"],
+                    {
+                        "status": f"error {type(exc).__name__}",
+                        "tree_unverified": not w.stop_cleanup_ok,
+                    },
+                    drop=w.cw.PROCESS_KEYS if w.stop_cleanup_ok else (),
                 )
                 raise
             for key, value in w.tree_state.items():
@@ -232,9 +250,14 @@ def pw(launcher, monkeypatch):
             kwargs["stderr_file"].write_text(stderr, encoding="utf8")
             if w.terminal["v"] is not None:  # labelled double of `cli_worker.terminal_cause`
                 worker["_terminal"] = dict(w.terminal["v"])
-            worker["_owned_process_exit"] = child_rc != -99 and (
-                not w.follow_watcher or (tree.exit_verified and tree.empty)
+            worker["_owned_process_exit"] = (
+                child_rc != -99
+                and (not w.follow_watcher or (tree.exit_verified and tree.empty))
+                and w.stop_cleanup_ok
             )
+            if not w.stop_cleanup_ok:
+                w.cw.update_entry(name, worker["session_id"], {"tree_unverified": True})
+            publish_exit(worker)
             return 0 if child_rc == -99 else child_rc
 
         w.monkeypatch.setattr(w.cw, "launch_turn", launch)
@@ -2212,6 +2235,22 @@ def deadline_terminal(w, cause="deadline", off=0):
     }
 
 
+def job_exit_double(stop, session):
+    """Synthetic Job accounting and signaled-member barrier on the fake stop clock."""
+    return {
+        **stop,
+        "session_id": session,
+        "last_live": None,
+        "error": False,
+        "proof": {
+            "mono_ns": stop["stop_mono_ns"] + SECOND,
+            "active_processes": 0,
+            "leader_reaped": True,
+            "signaled_members": 1,
+        },
+    }
+
+
 def run_a5(
     pw, scenario=a5, *, rc=-9, monos=None, terminal="deadline", turn_off=5 * SECOND, **hooks
 ):
@@ -2244,6 +2283,7 @@ def test_a5_background_notice_preserves_bound_start_and_deadline_without_qualify
     assert code == 5 and report["outcome"] == "INCONCLUSIVE"
     assert report["host_stop"]["kind"] == "deadline"
     assert report["stop_competition"] == ["background_task"]
+    assert report["native_exit"]["state"] == "empty"
     deadline = check(report, "turn_ended_by_deadline")
     assert deadline["ok"] is None
     assert "native foreground state unmeasured" in deadline["detail"]
@@ -2419,7 +2459,7 @@ def stop_run(probe, *, polls, minutes=4, interval_ms=100, cause="deadline"):
     terminal = {"cause": cause, "wall_ns": BASE_WALL + 240 * SECOND, "mono_ns": 240 * SECOND}
     return types.SimpleNamespace(
         probe=probe, polls=polls, minutes=minutes, host_stop=None, notes={}, id="r1", cell="A5",
-        cfg=COMMITTED, role_name=probe["stop_role"],
+        cfg=COMMITTED, role_name=probe["stop_role"], native_exit_observation=None,
         rt={
             "tree_poll_milliseconds": interval_ms, "shutdown_timeout_seconds": 60,
             # the committed stream binding values (RV1 exact projection of stream vs receipt)
@@ -2481,13 +2521,19 @@ def deadline_obs(
                 "tool": "run_command", "args": args}  # fmt: skip
         recs = [*recs, post]
         times[("post", "c", 2)] = [STOP - 10 * SECOND]
+    stop = run.host_stop
+    session = "labelled-stop-session"
+    if stop is not None and type(stop.get("mono_ns")) is int:
+        run.native_exit_observation = job_exit_double(
+            {"run": stop["run"], "kind": stop["kind"], "stop_mono_ns": stop["mono_ns"]}, session
+        )
     return types.SimpleNamespace(
         rc=-9, elapsed=250.0, denied=[r for r in recs if r.get("decision") == "deny"],
         steps=[{"tool": "run_command", "conversation_id": "c", "index": 2, "state": state,
                 "args": args if stream_args is None else stream_args}],
         records=recs, pre_event="pre", post_event="post", receipt_mtimes=times,
         beat_first=None, beat_settled=None, early_end=list(early_end or []),
-        turn_end={"wall_ns": STOP + 5 * SECOND, "mono_ns": 245 * SECOND},
+        turn_end={"wall_ns": STOP + 5 * SECOND, "mono_ns": 245 * SECOND}, row={"session_id": session},
     )  # fmt: skip
 
 
@@ -2607,6 +2653,7 @@ def test_held_stop_retains_evidence_and_refuses_unresolved_background_state(cell
         }
     ]
     assert pr.no_child_alive(run, obs, {"heartbeat": BEAT})[1] is None
+    assert run.notes["native_exit"]["state"] == "empty"
     assert run.notes["stop_diagnostics"][0]["phase"] == "pre_stop"
     held = run.notes["held_start"]
     assert held["call_id"] == "k2"
@@ -2756,23 +2803,27 @@ def test_no_child_alive_movement_after_the_turn_fails_whatever_else_is_missing(p
     same_run=st.booleans(),
     state=st.sampled_from(["ACTIVE", "DONE", "ERROR"]),
     posted=st.booleans(),
+    native_bound=st.booleans(),
     ticks=st.lists(st.integers(-20, 6), min_size=0, max_size=6, unique=True).map(sorted),
     parsable=st.booleans(),
     change=st.sampled_from([None, "size", "sha256", "mtime", "unreadable", "vanished"]),
     drift_s=st.sampled_from([0, 0.5, 2]),
 )
 def test_property_no_child_alive_passes_only_when_every_invariant_clause_holds(
-    pw, kind, same_run, state, posted, ticks, parsable, change, drift_s
+    pw, kind, same_run, state, posted, native_bound, ticks, parsable, change, drift_s
 ):
     """Shared fail-closed invariant (agy786): True iff (a) own kind + this run + clocks agree, (b) live bound
     start, (c) >= `stop_min_heartbeat_lines` ticks at or before the stop, (d) the last within the slack and
-    none past stop + slack, (e) flat; any settle change is False; everything else is None."""
+    none past stop + slack, (e) flat, (f) native proof belongs to the same session.
+    Any settle change is False; everything else is None."""
     probe, _rt, _ = probe_args(pw)
     run = stop_run(probe, polls=[])
     run.host_stop = None if kind is None else {
         "kind": kind, "run": "r1" if same_run else "r0", "wall_ns": STOP, "mono_ns": 240 * SECOND,
     }  # fmt: skip
     obs = deadline_obs(run, state=state, posted=posted)
+    if not native_bound:
+        obs.row["session_id"] = "replacement-session"
     obs.turn_end = {"wall_ns": STOP + int((5 + drift_s) * SECOND), "mono_ns": 245 * SECOND}
     obs.beat_first = sample(ticks if parsable else None)
     settled = dict(obs.beat_first)
@@ -2783,7 +2834,7 @@ def test_property_no_child_alive_passes_only_when_every_invariant_clause_holds(
     slack, need = probe["heartbeat_stop_slack_seconds"], probe["stop_min_heartbeat_lines"]
     early = [t for t in ticks if t <= 0]
     holds = (
-        kind == "deadline" and same_run and drift_s <= 1 and state == "ACTIVE" and not posted
+        kind == "deadline" and same_run and drift_s <= 1 and state == "ACTIVE" and not posted and native_bound
         and parsable and len(early) >= need and -early[-1] <= slack and all(t <= slack for t in ticks)
     )  # fmt: skip
     if change in ("size", "sha256", "mtime", "vanished"):
@@ -3946,7 +3997,7 @@ def test_a5_slack_is_a_profile_value_and_sizes_the_foreground_step(pw):
     polls = [poll(interval), poll(240 * SECOND)]  # the deadline ended the turn
     run = types.SimpleNamespace(
         minutes=4, rt=rt, probe=probe, worktree=pw.cwd, work=pw.cwd, polls=polls, host_stop=None,
-        notes={}, cfg=pw.cfg, role_name=probe["stop_role"],
+        notes={}, cfg=pw.cfg, role_name=probe["stop_role"], cell="A5", native_exit_observation=None,
     )  # fmt: skip
     committed = 4 * 60 + rt["shutdown_timeout_seconds"] + probe["settle_seconds"] + 30
     assert pr.a5_limit(run) == committed
@@ -5817,14 +5868,14 @@ def tx_beat(lines, off_ns=0):
     return write
 
 
-def run_tx(pw, cell, lines=2, off_ns=0, *, scenario=tx):
+def run_tx(pw, cell, lines=2, off_ns=0, *, scenario=tx, stderr=""):
     key = "cancel_after_seconds" if cell == "T2" else "launcher_exception_after_seconds"
     pw.rewrite(**{key: 1})
     pw.polls["v"], pw.stream_first["v"] = 4, True
     pw.before_poll["v"] = tx_beat(lines, off_ns)
     end = (TX_STOP + 5 * SECOND, TX_MONOS[3] + 5 * SECOND)
     _, report = pw.run_cell(
-        cell, scenario, poll_clock=fake_poll_clock(TX_MONOS), turn_clock=lambda: end
+        cell, scenario, stderr=stderr, poll_clock=fake_poll_clock(TX_MONOS), turn_clock=lambda: end
     )
     return report
 
@@ -5837,6 +5888,7 @@ def test_t2_t3_inject_while_the_child_ticks_and_the_launcher_handles_it(pw, cell
     report = run_tx(pw, cell)
     assert check(report, name)["ok"] is True, report
     assert check(report, "no_child_alive")["ok"] is True, report
+    assert report["native_exit"]["state"] == "empty"
     assert report["injected_after_seconds"] == 1.2 and "tx-heartbeat.txt" in last_brief(pw)
     assert report["host_stop"] == {
         "kind": kind, "run": report["run"], "poll": 2, "wall_ns": TX_STOP, "mono_ns": TX_MONOS[3]
@@ -5844,6 +5896,82 @@ def test_t2_t3_inject_while_the_child_ticks_and_the_launcher_handles_it(pw, cell
     polls = report["watcher_polls"]
     assert polls["count"] == 3 and polls["tail"][-1]["stop"] is None
     assert pr.backend.module("agy_turn_check").ProtectedWatcher.__name__ == "ProtectedWatcher"
+
+
+@pytest.mark.parametrize("cell", ["A5", "T2", "T3"])
+def test_stop_cannot_pass_without_a_native_observation(pw, cell):
+    pw.native_exit = lambda snapshot: None
+    report = run_a5(pw)[1] if cell == "A5" else run_tx(pw, cell)
+    assert report["outcome"] == "INCONCLUSIVE", report["checks"]
+    assert report["native_exit"]["state"] == "unmeasured"
+    assert check(report, "exit_established")["ok"] is None
+    assert check(report, "no_child_alive")["ok"] is None
+
+
+@pytest.mark.parametrize("value", [None, 0, True])
+def test_native_exit_cutoff_profile_refuses_missing_or_invalid_timeout(pw, value):
+    if value is None:
+        del pw.cfg["runtime"]["shutdown_timeout_seconds"]
+    else:
+        pw.cfg["runtime"]["shutdown_timeout_seconds"] = value
+    pw.rewrite()
+    with pytest.raises(ValueError, match="shutdown_timeout_seconds"):
+        pr.backend.load_config(pw.config, root=pw.root)
+
+
+@pytest.mark.parametrize("cell", ["A5", "T2", "T3"])
+@pytest.mark.parametrize(
+    "fault,timeout,state,reason,outcome",
+    [
+        ("no_witnesses", 3, "unmeasured", "incomplete_exit_proof", "INCONCLUSIVE"),
+        ("query_failure", 3, "unmeasured", "job_observation_failed", "INCONCLUSIVE"),
+        ("stale", 3, "unmeasured", "exit_sample_outside_order", "INCONCLUSIVE"),
+        ("wrong_session", 3, "unmeasured", "stop_binding", "INCONCLUSIVE"),
+        ("wrong_run", 3, "unmeasured", "stop_binding", "INCONCLUSIVE"),
+        ("wrong_kind", 3, "unmeasured", "stop_binding", "INCONCLUSIVE"),
+        ("wrong_stop", 3, "unmeasured", "stop_binding", "INCONCLUSIVE"),
+        ("after_cutoff", 3, "unmeasured", "exit_after_cutoff", "INCONCLUSIVE"),
+        ("after_cutoff", 5, "empty", "job_empty_and_witnessed", "PASS"),
+        ("on_cutoff", 3, "empty", "job_empty_and_witnessed", "PASS"),
+        ("survivor", 3, "survivor", "active_at_or_after_cutoff", "FAIL"),
+        ("cleanup_failure", 3, "empty", "job_empty_and_witnessed", "FAIL"),
+    ],
+)
+def test_stop_exit_evidence_gates(pw, cell, fault, timeout, state, reason, outcome):
+    pw.cfg["runtime"]["shutdown_timeout_seconds"] = timeout
+    pw.rewrite()
+    pw.stop_cleanup_ok = fault != "cleanup_failure"
+
+    def measure(snapshot):
+        stop, proof = snapshot["stop_mono_ns"], snapshot["proof"]
+        if fault == "no_witnesses":
+            proof["signaled_members"] = 0
+        elif fault == "query_failure":
+            snapshot.update(error=True, proof=None)
+        elif fault == "stale":
+            proof["mono_ns"] = stop - 1
+        elif fault == "wrong_session":
+            snapshot["session_id"] += "-other"
+        elif fault == "wrong_run":
+            snapshot["run"] += "-other"
+        elif fault == "wrong_kind":
+            snapshot["kind"] += "-other"
+        elif fault == "wrong_stop":
+            snapshot["stop_mono_ns"] -= 1
+        elif fault == "after_cutoff":
+            proof["mono_ns"] = stop + 4 * SECOND
+        elif fault == "on_cutoff":
+            proof["mono_ns"] = stop + timeout * SECOND
+        elif fault == "survivor":
+            snapshot["last_live"] = {"mono_ns": stop + timeout * SECOND, "active_processes": 1}
+            proof["mono_ns"] = stop + (timeout + 1) * SECOND
+        return snapshot
+
+    pw.native_exit = measure
+    report = run_a5(pw)[1] if cell == "A5" else run_tx(pw, cell)
+    assert report["native_exit"]["state"] == state
+    assert report["native_exit"]["reason"] == reason
+    assert report["outcome"] == outcome, report["checks"]
 
 
 @pytest.mark.parametrize("post_step", [None, 3], ids=["missing-step", "conflicting-step"])

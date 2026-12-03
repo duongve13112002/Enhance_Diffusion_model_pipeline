@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from test_agy_hook_probe import TREE_GATE_DOUBLE, concrete, probe
+from test_agy_hook_probe import TREE_GATE_DOUBLE, concrete, probe, stop_report_double
 from test_cli_worker_agy import TOOLS, agy
 from test_cli_worker_agy import agy_world as agy_world
 from test_spawn_sites import ALLOWED as SPAWN_ALLOWED
@@ -64,6 +64,7 @@ class World:
             "cell": binding.probe,
             "outcome": "PASS",
             **self.bound["current"],
+            **stop_report_double(binding.probe, RUN),
             "checks": [],
         }
         data.pop("roles", None)

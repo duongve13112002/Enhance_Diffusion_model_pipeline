@@ -111,6 +111,8 @@ PROFILE_LOCAL = "local"
 PROFILE_COMMITTED = "committed"
 # protocol-bound: the probe cells whose report must carry the Codex profile digest of this checkout
 CODEX_BOUND_PROBES = frozenset({"C1"})
+# Protocol-bound: the stop kind each stop probe must bind to its own run.
+STOP_KINDS = {"A5": "deadline", "T2": "cancel", "T3": "launcher_exception"}
 # artifact-bound (review F1): the code outside the `guard_digest` closure whose bytes decide a probe verdict, i.e.
 # the driver with every judge (`judge_*`, `d1_checks`, `d2_checks`) and the one helper module it loads that the
 # guard does not list. Every other module the driver loads through `backend.module(...)` is in the guard closure.
@@ -324,6 +326,97 @@ def expected_role(binding: Binding, current: Mapping[str, Any]) -> str | None:
     return want if isinstance(want, str) and want else None
 
 
+def native_exit_state(
+    observation: object,
+    *,
+    run: str,
+    session: object,
+    kind: str,
+    host_stop: object,
+    returned_ns: object,
+    timeout_seconds: object,
+) -> tuple[str, str]:
+    """Classify a still-owned Job sample against the bound host stop and its cutoff."""
+    if not isinstance(observation, dict):
+        return "unmeasured", "missing_observation"
+    if (
+        not isinstance(host_stop, dict)
+        or host_stop.get("run") != run
+        or host_stop.get("kind") != kind
+    ):
+        return "unmeasured", "missing_host_stop"
+    stop_ns = host_stop.get("mono_ns")
+    if (
+        not isinstance(session, str)
+        or not session
+        or observation.get("session_id") != session
+        or observation.get("run") != run
+        or observation.get("kind") != kind
+        or type(stop_ns) is not int
+        or type(observation.get("stop_mono_ns")) is not int
+        or observation["stop_mono_ns"] != stop_ns
+    ):
+        return "unmeasured", "stop_binding"
+    if (
+        type(returned_ns) is not int
+        or returned_ns < stop_ns
+        or type(timeout_seconds) is not int
+        or timeout_seconds <= 0
+    ):
+        return "unmeasured", "invalid_clock_or_cutoff"
+    cutoff = stop_ns + timeout_seconds * 1_000_000_000
+    live = observation.get("last_live")
+    live_ns = None
+    if live is not None:
+        if not isinstance(live, dict):
+            return "unmeasured", "invalid_live_sample"
+        live_ns, count = live.get("mono_ns"), live.get("active_processes")
+        if type(live_ns) is not int or type(count) is not int or count <= 0:
+            return "unmeasured", "invalid_live_sample"
+        if not stop_ns <= live_ns <= returned_ns:
+            return "unmeasured", "live_sample_outside_turn"
+        if live_ns >= cutoff:
+            return "survivor", "active_at_or_after_cutoff"
+    if observation.get("error") is not False:
+        return "unmeasured", "job_observation_failed"
+    proof = observation.get("proof")
+    if not isinstance(proof, dict):
+        return "unmeasured", "missing_exit_proof"
+    sampled = proof.get("mono_ns")
+    if (
+        type(sampled) is not int
+        or type(proof.get("active_processes")) is not int
+        or proof["active_processes"] != 0
+        or proof.get("leader_reaped") is not True
+        or type(proof.get("signaled_members")) is not int
+        or proof["signaled_members"] <= 0
+    ):
+        return "unmeasured", "incomplete_exit_proof"
+    if not stop_ns <= sampled <= returned_ns or (live_ns is not None and live_ns >= sampled):
+        return "unmeasured", "exit_sample_outside_order"
+    if sampled > cutoff:
+        return "unmeasured", "exit_after_cutoff"
+    return "empty", "job_empty_and_witnessed"
+
+
+def stop_report_empty(report: Mapping[str, Any], run: str, kind: str, timeout: object) -> bool:
+    native = report.get("native_exit")
+    evidence = report.get("exit_evidence")
+    row = evidence.get("registry_row") if isinstance(evidence, dict) else None
+    if not isinstance(native, dict) or native.get("state") != "empty" or not isinstance(row, dict):
+        return False
+    state, _ = native_exit_state(
+        native.get("observation"),
+        run=run,
+        session=row.get("session_id"),
+        kind=kind,
+        host_stop=report.get("host_stop"),
+        returned_ns=native.get("returned_mono_ns"),
+        timeout_seconds=timeout,
+    )
+    return state == "empty"
+
+
 def judge_cell(
     name: str, report: object, current: Mapping[str, Any], residual: Mapping[str, str]
 ) -> dict[str, Any]:
@@ -388,6 +481,11 @@ def judge_cell(
             raise ValueError(
                 f"{name}: a {binding.host_os} report states build_sha256 not applicable"
             )
+    kind = STOP_KINDS.get(binding.probe)
+    if kind is not None and not stop_report_empty(
+        report, run, kind, current.get("shutdown_timeout_seconds")
+    ):
+        raise ValueError(f"{name}: no bound native exit proof within the stop cutoff")
     raw = report.get("checks")
     if not isinstance(raw, list) or not all(
         isinstance(c, dict) and set(c) == {"check", "ok", "detail"} and isinstance(c["check"], str)
@@ -514,6 +612,7 @@ def expected_bindings(
         "build_sha256": expected["build"]["sha256"],
         "profile_masked_sha256": masked_profile_digest(raw),
         "driver_sha256": driver_digest(Path(backend.HERE)),
+        "shutdown_timeout_seconds": rt["shutdown_timeout_seconds"],
     }
     probe_cfg = rt.get("probe")
     # Q01: the local Codex profile C1's Codex turn resolved its role from (`probe.c1_codex_config`). An absent

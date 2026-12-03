@@ -402,7 +402,7 @@ class WindowsJob:
             if self.monitor.is_alive():
                 raise TreeError("job witness collector exceeded exit deadline")
 
-    def wait_members(self, deadline: float) -> None:
+    def wait_members(self, deadline: float) -> int:
         """Exit authority: kernel accounting of the still-held job, then every witness.
 
         The job handle is open, unnamed and non-inheritable, the job has no
@@ -429,6 +429,7 @@ class WindowsJob:
             final = self.accounting()
             if final.ActiveProcesses or int(final.TotalProcesses) != int(info.TotalProcesses):
                 raise TreeError("job membership changed after exit witnesses")
+            return len(self.members)
 
     def resume(self, process: Any) -> None:
         """Release only the primary thread of a suspended, already owned process."""
@@ -556,11 +557,14 @@ def wait_empty(
     poll_milliseconds: int,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-) -> None:
+    *,
+    sample: Callable[[], int] | None = None,
+) -> int:
+    active = group.active if sample is None else sample
     while True:
-        if group.active() == 0:
-            group.wait_members(deadline)
-            return
+        if active() == 0:
+            witnesses: int = group.wait_members(deadline)
+            return witnesses
         remaining = deadline - clock()
         if remaining <= 0:
             raise TreeError("owned process tree still has members at exit deadline")
@@ -736,7 +740,36 @@ class OwnedTree:
         pending = str(self.receipt)
         PENDING[pending] = self
         termination_attempted = False
+        observation: dict[str, Any] | None = None
+
+        def active() -> int:
+            # A live sample only attests the cutoff if the query started at or after it.
+            sampled = time.monotonic_ns() if observation is not None else None
+            count: int = self.group.active()
+            if observation is not None and count > 0:
+                observation["last_live"] = {"mono_ns": sampled, "active_processes": count}
+            return count
+
         try:
+            stop_context = self.worker.get("_probe_exit_stop")
+            if (
+                callable(stop_context)
+                and self.assigned
+                and self.released
+                and self.proc is not None
+                and self.group is not None
+                and poll_milliseconds is not None
+            ):
+                stop = stop_context()
+                if stop is not None:
+                    observation = {
+                        **stop,
+                        "session_id": self.worker["session_id"],
+                        "proof": None,
+                        "last_live": None,
+                        "error": False,
+                    }
+                    self.worker["_native_exit_observation"] = observation
             if self.proc is not None and self.proc.stdin is not None and not self.proc.stdin.closed:
                 self.proc.stdin.close()
             if self.proc is not None and not self.assigned:
@@ -744,7 +777,7 @@ class OwnedTree:
                 self.proc.kill()
             if natural_exit and (type(settle_milliseconds) is not int or settle_milliseconds <= 0):
                 raise TreeError("a natural exit needs a positive integer settle_milliseconds")
-            remaining_members = self.group.active() if self.group is not None else 0
+            remaining_members = active() if self.group is not None else 0
             if natural_exit and remaining_members and self.assigned and settle_milliseconds:
                 remaining_members = settle_members(self.group, deadline, settle_milliseconds)
             if (
@@ -761,8 +794,16 @@ class OwnedTree:
             if self.group is not None:
                 if poll_milliseconds is None:
                     self.group.drain(deadline)
-                else:
+                elif observation is None:
                     wait_empty(self.group, deadline, poll_milliseconds)
+                else:
+                    witnesses = wait_empty(self.group, deadline, poll_milliseconds, sample=active)
+                    observation["proof"] = {
+                        "mono_ns": time.monotonic_ns(),
+                        "active_processes": 0,
+                        "leader_reaped": True,
+                        "signaled_members": witnesses,
+                    }
             self.exit_verified = True
             if self.group is not None:
                 self.group.close()
@@ -775,6 +816,12 @@ class OwnedTree:
             return bool(natural_exit and remaining_members)
         except BaseException as exit_error:
             self.exit_error = exit_error
+            if observation is not None and not self.exit_verified:
+                observation["error"] = True
+                # A leader wait or member barrier can fail while the Job still has live work.
+                # A last owned query can establish a survivor, but never an exit proof.
+                with contextlib.suppress(Exception):
+                    active()
             self.worker["_owned_process_exit"] = False
             self.worker["tree_stop_error"] = type(exit_error).__name__
             if (
