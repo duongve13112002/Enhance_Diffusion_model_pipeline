@@ -15,8 +15,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
     RequirementDisposition,
-    RewrittenIntent,
-    rewritten_intent_lines,
+    editor_rewrite_lines,
 )
 
 FLUX_CORRECTION_PROJECTION: Final[Literal["flux_correction_compact_v1"]] = (
@@ -64,7 +63,7 @@ def _render(
     changes: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...],
     preservation: tuple[str, ...],
     mask_transport: MaskTransport,
-    rewritten_intent: RewrittenIntent | None = None,
+    rewrite_lines: list[str],
 ) -> str:
     change_lines = []
     for change, requirements, areas in changes:
@@ -79,9 +78,9 @@ def _render(
             f"- {text}" for text in dict.fromkeys((*protected, *preservation))
         ),
     }
-    if rewritten_intent is not None:
-        values["{{REWRITE}}"] = "\n".join(rewritten_intent_lines(rewritten_intent))
-    template = flux_correction_template(mask_transport, rewritten=rewritten_intent is not None)
+    if rewrite_lines:
+        values["{{REWRITE}}"] = "\n".join(rewrite_lines)
+    template = flux_correction_template(mask_transport, rewritten=bool(rewrite_lines))
     if any(template.count(marker) != 1 for marker in values):
         raise ValueError("compact FLUX instruction lost a reviewed requirement")
     result = re.sub(
@@ -95,7 +94,7 @@ def _render(
         *preservation,
         *(change for change, _, _ in changes),
         *(area for _, _, areas in changes for area in areas),
-        *(() if rewritten_intent is None else (rewritten_intent.text,)),
+        *rewrite_lines,
     )
     if any(text not in result for text in required_texts):
         raise ValueError("compact FLUX instruction lost a reviewed requirement")
@@ -149,5 +148,5 @@ def compile_flux_correction_instruction(request: EditRequest) -> str:
         ),
         preservation=tuple(item.text for item in request.preservation),
         mask_transport=request.selected_mask_transport,
-        rewritten_intent=request.rewritten_intent,
+        rewrite_lines=editor_rewrite_lines(request),
     )

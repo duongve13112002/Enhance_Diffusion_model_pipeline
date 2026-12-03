@@ -475,6 +475,11 @@ class EditOperation(AuditModel):
     preserve_content: Annotated[
         tuple[BoundedText, ...], Field(min_length=1, max_length=MAX_PLAN_ITEMS)
     ]
+    # Application-owned provenance, parallel to preserve_content. An empty group is an
+    # independent goal; an omitted field is a legacy plan with no such proof.
+    preserve_requirement_ids: SkipJsonSchema[tuple[tuple[RegistryId, ...], ...] | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R-259: must equal the change kind of the bound intent; checked
     # against the trusted ledger when the validation context carries a ``change_kind_gate``
     # (every production audit does). Omitted from dumps while None, so stored plans keep
@@ -511,6 +516,10 @@ class EditOperation(AuditModel):
 
     @model_validator(mode="after")
     def require_local_targets(self) -> Self:
+        if self.preserve_requirement_ids is not None and len(self.preserve_requirement_ids) != len(
+            self.preserve_content
+        ):
+            raise ValueError("preservation provenance must cover every goal")
         if self.operation is not EditOperationKind.GLOBAL and not self.target_entity_ids:
             raise ValueError("non-global edits require at least one target entity")
         if self.operation is EditOperationKind.GLOBAL and self.target_entity_ids:
@@ -778,6 +787,17 @@ class _PlanData(AuditModel):
         replacement_sources: set[str] = set()
         for edit in self.edits:
             unknown_requirements = set(edit.requirement_ids) - requirement_by_id.keys()
+            if edit.preserve_requirement_ids is not None:
+                for content, group in zip(
+                    edit.preserve_content, edit.preserve_requirement_ids, strict=True
+                ):
+                    if len(set(group)) != len(group) or any(
+                        identifier not in requirement_by_id
+                        or requirement_by_id[identifier].text != content
+                        or requirement_by_id[identifier].kind is RequirementKind.NEGATIVE
+                        for identifier in group
+                    ):
+                        raise ValueError("preservation provenance must bind the stated requirement")
             unknown_entities = set(edit.target_entity_ids) - entity_by_id.keys()
             unknown_regions = set(edit.region_ids) - region_by_id.keys()
             unknown_references = set(edit.reference_ids) - context.reference_ids
@@ -1079,13 +1099,23 @@ class AuditPlan(_PlanData):
         """
 
         if isinstance(payload, Mapping):
-            owned = sorted(APPLICATION_OWNED_PLAN_FIELDS & payload.keys())
+            owned: list[tuple[tuple[str | int, ...], Any]] = [
+                ((name,), payload[name])
+                for name in sorted(APPLICATION_OWNED_PLAN_FIELDS & payload.keys())
+            ]
+            edits = payload.get("edits")
+            if isinstance(edits, (list, tuple)):
+                owned.extend(
+                    (("edits", index, "preserve_requirement_ids"), edit["preserve_requirement_ids"])
+                    for index, edit in enumerate(edits)
+                    if isinstance(edit, Mapping) and "preserve_requirement_ids" in edit
+                )
             if owned:
                 raise ValidationError.from_exception_data(
                     cls.__name__,
                     [
-                        {"type": "extra_forbidden", "loc": (name,), "input": payload[name]}
-                        for name in owned
+                        {"type": "extra_forbidden", "loc": location, "input": value}
+                        for location, value in owned
                     ],
                 )
         return cls.validate_payload(payload, context=context)

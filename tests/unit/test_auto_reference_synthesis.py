@@ -1172,6 +1172,8 @@ def test_forged_synthesis_records_and_plans_are_refused_t7() -> None:
     def keep_bench(payload: dict[str, Any]) -> None:
         planner = next(e for e in payload["edits"] if e["id"] == "edit_whole_image")
         planner["preserve_content"] = ["a bench", "a cat"]
+        bench = next(item["id"] for item in payload["requirements"] if item["text"] == "a bench")
+        planner["preserve_requirement_ids"] = [[bench], *planner["preserve_requirement_ids"]]
 
     def relabel_region(payload: dict[str, Any]) -> None:
         region = next(r for r in payload["regions"] if r["id"] == "region_autoref_k1")

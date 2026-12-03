@@ -454,6 +454,7 @@ IMPLEMENTATION_FILES = (
     "route_a_reply_failure.py",
     "sam3_client.py",
     "support_assembly.py",
+    "editor_projection.py",
     "support_preview.py",
     # R3-PRES-REPORT: exterior-preservation metric and calibration manifest.
     "preservation_calibration.py",

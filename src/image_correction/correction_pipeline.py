@@ -84,6 +84,13 @@ from image_correction.editor_placed_exterior import (
     is_editor_placed_request,
     judge_exterior,
 )
+from image_correction.editor_projection import (
+    UnboundPreservationError,
+    editor_requirements,
+    membership_targets,
+    preservation_bindings,
+    scope_preservation,
+)
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.global_structure_metrics import (
     GlobalStructureParameters,
@@ -116,7 +123,7 @@ from image_correction.reference_multipass import (
     retarget_pass_source,
 )
 from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
-from image_correction.region_scope import validated_drop, withheld_requirement_ids
+from image_correction.region_scope import narrowed_plan, validated_drop, withheld_requirement_ids
 from image_correction.requirement_reconciliation import (
     plan_negative_carrier_ids,
     plan_replaced_entity_ids,
@@ -2764,20 +2771,11 @@ def _request_binding_problem(
         return "edit_request_source_mismatch"
     if request.prompt_revision != provenance.prompt_revision:
         return "edit_request_prompt_revision_mismatch"
-    if {item.requirement_id for item in request.requirements} != {
-        item.requirement_id
-        for item in work.requirements
-        if item.requirement_id not in work.dropped_requirement_ids
-    }:
-        return "edit_request_requirement_mismatch"
-    if {item.preservation_id for item in request.preservation} != {
-        item.preservation_id for item in work.preservation_goals
-    }:
-        return "edit_request_preservation_mismatch"
     plan = work.reviewed_plan.plan
     execution = work._reference_pass
     # B4a: an edit dropped for lying outside the user mask is never part of the request.
-    kept_edits = tuple(edit for edit in plan.edits if edit.id not in work.dropped_edit_ids)
+    effective_plan = narrowed_plan(plan, work.dropped_edit_ids)
+    kept_edits = effective_plan.edits
     selected_edits = tuple(
         edit for edit in kept_edits if execution is None or edit.id in execution.scope.edit_ids
     )
@@ -2785,6 +2783,30 @@ def _request_binding_problem(
         edit.id for edit in selected_edits
     }:
         return "multipass_edit_scope_invalid"
+    try:
+        requirements, excluded = editor_requirements(
+            effective_plan, selected_edits, withheld=work.dropped_requirement_ids
+        )
+        all_preservation, preservation_by_text = preservation_bindings(kept_edits)
+        preservation = scope_preservation(all_preservation, excluded)
+        if execution is not None:
+            scope_preservation(preservation, execution.pending_requirement_ids)
+    except UnboundPreservationError:
+        return "editor_preservation_provenance_unbound"
+    except ValueError:
+        return "edit_request_binding_mismatch"
+    expected_requirements = {item.requirement_id: item for item in requirements}
+    if {item.requirement_id for item in request.requirements} != expected_requirements.keys():
+        return "edit_request_requirement_mismatch"
+    expected_preservation = {item.preservation_id: item for item in preservation}
+    legacy_preservation = all(item.bound_requirement_ids is None for item in all_preservation)
+    expected_preservation_ids = (
+        {item.preservation_id for item in work.preservation_goals}
+        if legacy_preservation
+        else expected_preservation.keys()
+    )
+    if {item.preservation_id for item in request.preservation} != expected_preservation_ids:
+        return "edit_request_preservation_mismatch"
     if {item.edit_id for item in request.edits} != {item.id for item in selected_edits}:
         return "edit_request_edit_mismatch"
     selected_regions = (
@@ -2797,6 +2819,8 @@ def _request_binding_problem(
     plan_requirements = {item.id: item.text for item in plan.requirements}
     if any(plan_requirements[item.requirement_id] != item.text for item in request.requirements):
         return "edit_request_requirement_text_mismatch"
+    if any(expected_requirements[item.requirement_id] != item for item in request.requirements):
+        return "edit_request_binding_mismatch"
     plan_edits = {item.id: item for item in plan.edits}
     assigned = {item.edit_id: item.reference_asset_ids for item in work.auto_reference_assignments}
     for item in request.edits:
@@ -2815,11 +2839,29 @@ def _request_binding_problem(
                 if execution is None or value in execution.scope.reference_ids
             )
             or item.change_instruction != planned.change_instruction
+            or item.membership_target_ids != membership_targets(planned)
+            or (
+                not legacy_preservation
+                and set(item.preservation_ids)
+                != (
+                    expected_preservation.keys()
+                    if execution is not None
+                    else {
+                        preservation_by_text[text]
+                        for text in planned.preserve_content
+                        if preservation_by_text[text] in expected_preservation
+                    }
+                )
+            )
         ):
             return "edit_request_binding_mismatch"
-    planned_preservation = {text for edit in kept_edits for text in edit.preserve_content}
-    if {item.text for item in request.preservation} != planned_preservation:
+    if {item.text for item in request.preservation} != {item.text for item in preservation}:
         return "edit_request_preservation_text_mismatch"
+    if legacy_preservation:
+        if any(item.bound_requirement_ids is not None for item in request.preservation):
+            return "edit_request_binding_mismatch"
+    elif any(expected_preservation[item.preservation_id] != item for item in request.preservation):
+        return "edit_request_binding_mismatch"
     return None
 
 

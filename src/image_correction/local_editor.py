@@ -770,7 +770,7 @@ def sdxl_native_prompt(request: EditRequest) -> str:
     """Project a validated request onto a short prompt for a CLIP-conditioned inpainter.
 
     Target states of the repaired requirements come first, then the reviewed change
-    instructions. Preserved content is deliberately omitted: naming it in the prompt
+    instructions. Preserved content is omitted: naming it in the prompt
     pulls the masked region toward the content that must change (for example a
     "white ceramic mug" keeps a handle white). Order and text are deterministic, so
     the projection is reproducible from the same request.

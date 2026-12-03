@@ -60,6 +60,23 @@ Include the source image, requirements needing repair, already-satisfied require
 
 Bind each reference to the relevant edit/requirement instead of sending anonymous images. A union mask carries spatial support only; it does not assign different content to different regions. Preserve this assignment in metadata and editor instructions.
 
+`RequirementBinding.disposition` accepts `repair`, `protect`, and `constraint`. A `constraint`
+records an independent negative result requirement for a call with a reviewed membership change.
+SDXL's positive CLIP prompt includes repair requirements and change instructions. The full
+requirement and verification evidence still carries the negative condition.
+
+`EditBinding.membership_target_ids` contains the reviewed targets of a current ADD, REMOVE or
+REPLACE. An empty tuple is omitted from the wire. `PreservationBinding.bound_requirement_ids`
+links a keep goal to its reviewed requirement IDs. An explicit empty tuple marks an independent
+goal, while an omitted value represents a legacy goal without known provenance. A scoped call
+can have an empty preservation roster and empty per-edit assignments when every bound goal is
+deferred or excluded. The receiver refuses assignments to absent goals and goals without an edit.
+
+These are additive fields and values within editor request versions `0.1` and `0.2`. Older
+structured editor receivers reject the added fields or `constraint` under strict validation.
+Upgrade both ends before sending affected requests through the structured editor API. Do not
+strip the fields to retry a refused request. The opaque served Images Edit prompt remains text.
+
 ## EditorCapabilities
 
 Record provider/model/revision, source-image and reference support, `mask_transport` (`none`, `visual_hint`, `native_mask`), tested mask semantics, pixel-preservation evidence, supported output geometry, image parsing, actual timeout/cancel/idempotency behavior, server-side postprocessing, and the capability-evidence report.

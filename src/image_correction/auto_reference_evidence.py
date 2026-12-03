@@ -376,11 +376,19 @@ class AutoEditRestore(AutoEvidenceModel):
     edit_id: RegistryId
     change_instruction: str | None = Field(default=None, min_length=1, max_length=4_096)
     preserve_content: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=512)
+    preserve_requirement_ids: tuple[tuple[RegistryId, ...], ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_restore(self) -> AutoEditRestore:
         if self.change_instruction is None and self.preserve_content is None:
             raise ValueError("an edit restore names at least one rewritten field")
+        if self.preserve_requirement_ids is not None and (
+            self.preserve_content is None
+            or len(self.preserve_requirement_ids) != len(self.preserve_content)
+        ):
+            raise ValueError("an edit restore must bind each preserved item")
         return self
 
 

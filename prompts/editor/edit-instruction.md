@@ -6,6 +6,22 @@ Prompt revision: V06. Compile validated EditRequest data; do not ask a second ma
 
 The editor must receive specific changes, preserved content, source/reference roles and actual allowed support. Do not ask it to discover all errors or independently search a database. Preserve is not contradictory pixel-locking: a changed arm pose can preserve identity while changing the old arm pixels.
 
+For a call with a reviewed addition, removal or replacement, the editor projection uses that call's
+requirement and target IDs. Its consumed entities, inapplicable rows and pending rechecks are
+excluded. Independent absence is a constraint in the structured instruction. SDXL's positive
+CLIP prompt remains limited to repairs and change instructions. Other calls retain the original
+requirement classification. The audit and candidate verification retain the full obligation
+roster. A pass that must omit a requirement needs bound provenance for its keep goals.
+
+Decision 409 keeps the existing pose and layout permissions. When an admitted edit adds, removes
+or replaces a bound target, the rewrite's pose and layout instructions exempt only what that edit
+adds, removes or replaces. Calls without such targets use the original wording.
+
+V06 validates its closed set of application-owned markers before inserting structured request
+data once. Ordinary doubled braces are copied verbatim. An exact registered V06 marker in
+structured data is refused even when its section is inactive. Generated rewrites remain subject to
+their own text validation.
+
 Omit API keys, local paths, confidence/debug fields and unrelated inference metadata. Do not add quality tags or style changes not requested by the user. Keep reference-to-edit binding visible. Select the provider appendix only if its transport/capability matches reality.
 
 ## EDIT_INSTRUCTION_V06

@@ -71,6 +71,7 @@ from image_correction.auto_reference_evidence import (
 from image_correction.auto_reference_keywords import KeywordCandidate
 from image_correction.auto_reference_safety import free_text_is_safe, subject_is_safe
 from image_correction.contracts import CorrectionPolicy
+from image_correction.editor_projection import UnboundPreservationError
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.knowledge_auto_bundles import AutoReferenceBundle
 from image_correction.model_text_contract import (
@@ -475,8 +476,12 @@ def plan_reference_edits(
     final_plan: AuditPlan = plan
     record: AutoPlanSynthesis | None = None
     if changes.changed:
-        changes.finish()
-        candidate = _validated(changes.payload, context)
+        try:
+            changes.finish()
+        except UnboundPreservationError:
+            candidate = None
+        else:
+            candidate = _validated(changes.payload, context)
         if candidate is not None:
             record = changes.record(plan, candidate)
             if record is not None:
@@ -657,7 +662,7 @@ def _refuse_changed(intents: Sequence[_Intent], rewritten: set[str], detail: str
             item.refuse("instruction_unsupported", detail)
 
 
-def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
+def _preserve_list(payload: Mapping[str, Any]) -> dict[str, list[str]]:
     """Satisfied non-NEGATIVE requirement texts, as ``preservation_goals`` derives them.
 
     The same rule as plan assembly: omit pending rows, edit-bound negative targets and the
@@ -694,23 +699,42 @@ def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
         for edit in payload["edits"]
         if (source := edit.get("replacement_source_id")) is not None
     }
-    texts = [
-        item["text"]
-        for item in rows
-        if statuses[item["id"]] is RequirementStatus.SATISFIED
-        and item["kind"] != RequirementKind.NEGATIVE.value
-        and item["id"] not in pending
-        and item["id"] not in replaced
-    ]
-    unique = list(dict.fromkeys(texts))
-    return unique or [_DEFAULT_PRESERVE]
+    goals: dict[str, list[str]] = {}
+    for item in rows:
+        if (
+            statuses[item["id"]] is RequirementStatus.SATISFIED
+            and item["kind"] != RequirementKind.NEGATIVE.value
+            and item["id"] not in pending
+            and item["id"] not in replaced
+        ):
+            goals.setdefault(item["text"], []).append(item["id"])
+    return goals or {_DEFAULT_PRESERVE: []}
 
 
-def _filtered_preserve(base: Sequence[str], changed: set[str]) -> list[str]:
+def _preservation_fields(edit: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        field: edit[field]
+        for field in ("preserve_content", "preserve_requirement_ids")
+        if field in edit
+    }
+
+
+def _bound_fields(goals: dict[str, list[str]]) -> dict[str, Any]:
+    return {"preserve_content": list(goals), "preserve_requirement_ids": list(goals.values())}
+
+
+def _filtered_preserve(edit: Mapping[str, Any], changed: set[str]) -> dict[str, Any]:
     """A planner edit never keeps unchanged what a synthesized edit now changes."""
-
-    kept = [text for text in base if text not in changed]
-    return kept or [_DEFAULT_PRESERVE]
+    if not changed:
+        return _preservation_fields(edit)
+    if (groups := edit.get("preserve_requirement_ids")) is None:
+        raise UnboundPreservationError("synthesis preservation provenance is unbound")
+    kept = {}
+    for text, ids in zip(edit["preserve_content"], groups, strict=True):
+        remaining = [identifier for identifier in ids if identifier not in changed]
+        if not ids or remaining:
+            kept[text] = remaining
+    return _bound_fields(kept or {_DEFAULT_PRESERVE: []})
 
 
 def _with_suffix(notes: str) -> str:
@@ -724,7 +748,7 @@ class _Changes:
         self.payload = payload
         self.flipped: dict[str, dict[str, Any]] = {}
         self.instructions: dict[str, str] = {}
-        self.preserves: dict[str, list[str]] = {}
+        self.preserves: dict[str, dict[str, Any]] = {}
         self.rewritten: set[str] = set()
         self.synthesized: list[AutoSynthesizedEdit] = []
 
@@ -774,19 +798,18 @@ class _Changes:
     def finish(self) -> None:
         """Settle preservation once every edit exists (deterministic, see verification)."""
 
-        changed = {
-            item["text"] for item in self.payload["requirements"] if item["id"] in self.flipped
-        }
+        changed = set(self.flipped)
         synthesized = {item.edit_id for item in self.synthesized}
-        preserve = _preserve_list(self.payload)
+        preserve = _bound_fields(_preserve_list(self.payload))
         for edit in self.payload["edits"]:
             if edit["id"] in synthesized:
-                edit["preserve_content"] = list(preserve)
+                edit.update(preserve)
                 continue
-            kept = _filtered_preserve(edit["preserve_content"], changed)
-            if kept != edit["preserve_content"]:
-                self.preserves[edit["id"]] = list(edit["preserve_content"])
-                edit["preserve_content"] = kept
+            before = _preservation_fields(edit)
+            kept = _filtered_preserve(edit, changed)
+            if kept != before:
+                self.preserves[edit["id"]] = before
+                edit.update(kept)
         if self.synthesized:
             self.payload["recommendation"] = "edit"
             self.payload["coverage_notes"] = _with_suffix(self.payload["coverage_notes"])
@@ -812,11 +835,7 @@ class _Changes:
                     AutoEditRestore(
                         edit_id=edit_id,
                         change_instruction=self.instructions.get(edit_id),
-                        preserve_content=(
-                            None
-                            if edit_id not in self.preserves
-                            else tuple(self.preserves[edit_id])
-                        ),
+                        **self.preserves.get(edit_id, {}),
                     )
                     for edit_id in restored
                 ),
@@ -1429,6 +1448,12 @@ def reverse_plan_payload(evidence: AutoReferenceEvidence, plan: AuditPlan) -> di
             edit["change_instruction"] = edit_restore.change_instruction
         if edit_restore.preserve_content is not None:
             edit["preserve_content"] = list(edit_restore.preserve_content)
+            if edit_restore.preserve_requirement_ids is None:
+                edit.pop("preserve_requirement_ids", None)
+            else:
+                edit["preserve_requirement_ids"] = [
+                    list(ids) for ids in edit_restore.preserve_requirement_ids
+                ]
     payload["recommendation"] = record.base_recommendation
     payload["coverage_notes"] = record.base_coverage_notes
     return payload
@@ -1439,7 +1464,7 @@ def verify_plan_synthesis(evidence: AutoReferenceEvidence, plan: AuditPlan) -> s
 
     Reversing the record must reproduce the base digest exactly, and every forward
     change must be the one ``plan_reference_edits`` makes: flipped requirements belong to
-    synthesized edits, planner preservation lists lose exactly the flipped texts,
+    synthesized edits, planner preservation lists lose exactly the flipped identities,
     synthesized items have their system shape, and every composed instruction equals its
     system template for the keyword's subject.
     """
@@ -1469,12 +1494,11 @@ def verify_plan_synthesis(evidence: AutoReferenceEvidence, plan: AuditPlan) -> s
         requirement for item in record.synthesized_edits for requirement in item.requirement_ids
     }:
         raise ValueError("flipped requirements differ from the synthesized edits")
-    changed_texts = {item.text for item in plan.requirements if item.id in flipped}
-    preserve = _preserve_list(final)
+    preserve = _bound_fields(_preserve_list(final))
     final_edits = {item["id"]: item for item in final["edits"]}
     for base_edit in base["edits"]:
-        if final_edits[base_edit["id"]]["preserve_content"] != _filtered_preserve(
-            base_edit["preserve_content"], changed_texts
+        if _preservation_fields(final_edits[base_edit["id"]]) != _filtered_preserve(
+            base_edit, flipped
         ):
             raise ValueError("a planner preservation list differs from its synthesis rule")
     for item in record.synthesized_edits:
@@ -1562,7 +1586,7 @@ def _verify_synthesized(
     item: AutoSynthesizedEdit,
     plan: AuditPlan,
     final: Mapping[str, Any],
-    preserve: list[str],
+    preserve: dict[str, Any],
     evidence: AutoReferenceEvidence,
 ) -> None:
     edit = next(entry for entry in final["edits"] if entry["id"] == item.edit_id)
@@ -1578,7 +1602,7 @@ def _verify_synthesized(
         or tuple(edit["requirement_ids"]) != item.requirement_ids
         or tuple(edit["region_ids"]) != item.region_ids
         or edit["reference_ids"]
-        or edit["preserve_content"] != preserve
+        or _preservation_fields(edit) != preserve
         or edit["id"] != f"edit_autoref_{keyword_id}"
     ):
         raise ValueError("a synthesized edit differs from its record")

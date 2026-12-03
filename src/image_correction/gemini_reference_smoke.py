@@ -518,6 +518,7 @@ IMPLEMENTATION_FILES = (
     "service_boundary.py",
     "service_contracts.py",
     "support_assembly.py",
+    "editor_projection.py",
     "support_preview.py",
     # R3-PRES-REPORT: exterior-preservation metric and calibration manifest.
     "preservation_calibration.py",

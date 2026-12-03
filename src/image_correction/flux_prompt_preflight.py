@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from types import SimpleNamespace
 from typing import cast
 
@@ -12,8 +11,13 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
     RegionSupportKind,
-    RequirementDisposition,
     RewrittenIntent,
+)
+from image_correction.editor_projection import (
+    editor_requirements,
+    membership_targets,
+    preservation_bindings,
+    scope_preservation,
 )
 from image_correction.flux_correction_prompt import compile_flux_correction_instruction
 from image_correction.reference_pipeline import BoundReferenceContext
@@ -47,27 +51,10 @@ def compile_flux_plan_prompt(
     (R3-MERGED-VLM M3b); ``None`` leaves the text exactly as before.
     """
 
-    repair_ids = {requirement_id for edit in plan.edits for requirement_id in edit.requirement_ids}
-    preservation_texts = tuple(
-        dict.fromkeys(text for edit in plan.edits for text in edit.preserve_content)
-    )
-    preservation_ids = {
-        text: f"preserve-{hashlib.sha256(text.encode()).hexdigest()[:24]}"
-        for text in preservation_texts
-    }
-    requirements = tuple(
-        SimpleNamespace(
-            requirement_id=item.id,
-            text=item.text,
-            disposition=(
-                RequirementDisposition.REPAIR
-                if item.id in repair_ids
-                else RequirementDisposition.PROTECT
-            ),
-            mandatory=True,
-        )
-        for item in plan.requirements
-    )
+    requirements, excluded = editor_requirements(plan, plan.edits)
+    all_preservation, preservation_ids = preservation_bindings(plan.edits)
+    preservation = scope_preservation(all_preservation, excluded)
+    retained_preservation = {item.preservation_id for item in preservation}
     regions = tuple(
         SimpleNamespace(
             region_id=region.id,
@@ -92,13 +79,14 @@ def compile_flux_plan_prompt(
             requirement_ids=edit.requirement_ids,
             region_ids=edit.region_ids,
             reference_ids=edit.reference_ids,
-            preservation_ids=tuple(preservation_ids[text] for text in edit.preserve_content),
+            preservation_ids=tuple(
+                preservation_ids[text]
+                for text in edit.preserve_content
+                if preservation_ids[text] in retained_preservation
+            ),
+            membership_target_ids=membership_targets(edit),
         )
         for edit in plan.edits
-    )
-    preservation = tuple(
-        SimpleNamespace(text=text, preservation_id=preservation_ids[text], mandatory=True)
-        for text in preservation_texts
     )
     ordered_ids = tuple(dict.fromkeys(item for edit in plan.edits for item in edit.reference_ids))
     reference_views: list[SimpleNamespace] = []

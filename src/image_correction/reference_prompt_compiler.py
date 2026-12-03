@@ -44,6 +44,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RegionSupportKind,
     RequirementDisposition,
+    editor_rewrite_lines,
     rewritten_intent_lines,
 )
 from image_correction.references import ReferenceRole
@@ -369,11 +370,11 @@ def compile_gemini_instruction(request: EditRequest) -> CompiledEditorInstructio
     lines.extend(_change_lines(request, named, "image_n"))
     if total == 1:
         lines.extend(_keep_lines(request, _GEMINI_KEEP_ONE, _GEMINI_KEEP_CLOSING_ONE))
-        lines.extend(rewritten_intent_lines(request.rewritten_intent))
+        lines.extend(editor_rewrite_lines(request))
         lines.append(_PLAIN_RETURN)
     else:
         lines.extend(_keep_lines(request, _GEMINI_KEEP_MANY, _GEMINI_KEEP_CLOSING_MANY))
-        lines.extend(rewritten_intent_lines(request.rewritten_intent))
+        lines.extend(editor_rewrite_lines(request))
         lines.append(_GEMINI_RETURN_MANY)
     text = "\n".join(lines)
     _require_reviewed_texts(request, text)
@@ -481,13 +482,13 @@ def _render_indexed(request: EditRequest, *, style: str, plain_without_reference
     lines.extend(_change_lines(request, named, style))
     if plain:
         lines.extend(_keep_lines(request, _PLAIN_KEEP, _INDEXED_KEEP_CLOSING))
-        lines.extend(rewritten_intent_lines(request.rewritten_intent))
+        lines.extend(editor_rewrite_lines(request))
         lines.append(_PLAIN_RETURN)
     else:
         lines.extend(
             _keep_lines(request, _INDEXED_KEEP.format(CANVAS=canvas), _INDEXED_KEEP_CLOSING)
         )
-        lines.extend(rewritten_intent_lines(request.rewritten_intent))
+        lines.extend(editor_rewrite_lines(request))
         lines.append(_INDEXED_RETURN.format(CANVAS=canvas))
     text = "\n".join(lines)
     _require_reviewed_texts(request, text)
@@ -704,7 +705,8 @@ def _template_source(
             for line in rewritten_intent_lines(
                 request.rewritten_intent.model_copy(
                     update={"text": "{{rewritten_intent}}", "keep_pose": True, "keep_layout": True}
-                )
+                ),
+                membership_change=any(edit.membership_target_ids for edit in request.edits),
             )
         )
     return "\n".join((prompt_id, style, *template, *section))

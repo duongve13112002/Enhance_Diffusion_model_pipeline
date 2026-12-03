@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -11,7 +12,7 @@ from image_correction.editor_contracts import (
     ImageDescriptor,
     MaskTransport,
     RequirementDisposition,
-    rewritten_intent_lines,
+    editor_rewrite_lines,
 )
 from image_correction.flux_correction_prompt import (
     compile_flux_correction_instruction,
@@ -57,6 +58,7 @@ do not change composition unnecessarily."""
 
 # Protocol-bound template variable of the optional rewrite section (present only with a rewrite).
 _REWRITE_VARIABLE = "REWRITTEN_INTENT_TEXT"
+_V06_MARKER = re.compile(r"\{\{([A-Z_]+)\}\}")
 
 GEMINI_GUIDE_APPENDIX_V06 = (
     "REGION_GUIDE is a spatial guide, not target image content. It uses the same\n"
@@ -125,20 +127,14 @@ def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
     # The bound rewrite is one additive section before OUTPUT. Without one the template is exactly
     # EDIT_INSTRUCTION_V06, so every earlier text and digest is unchanged.
     template_text = EDIT_INSTRUCTION_V06
-    section = "\n".join(rewritten_intent_lines(request.rewritten_intent))
+    registered = {*values, _REWRITE_VARIABLE}
+    section = "\n".join(editor_rewrite_lines(request))
     if section:
         template_text = EDIT_INSTRUCTION_V06.replace(
             "\n\nOUTPUT\n", f"\n\n{{{{{_REWRITE_VARIABLE}}}}}\n\nOUTPUT\n", 1
         )
         values[_REWRITE_VARIABLE] = section
-    text = template_text
-    for variable, value in values.items():
-        marker = "{{" + variable + "}}"
-        if text.count(marker) != 1:
-            raise ValueError("editor template variable set is invalid")
-        text = text.replace(marker, value)
-    if "{{" in text or "}}" in text:
-        raise ValueError("editor template contains an unresolved variable")
+    text = _render_v06(template_text, values, registered)
 
     appendix_id, appendix_text = _select_appendix(request.selected_mask_transport)
     if appendix_text:
@@ -158,6 +154,21 @@ def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
         utf8_bytes=len(encoded),
         images=_ordered_images(request),
     )
+
+
+def _render_v06(template: str, values: dict[str, str], registered: set[str]) -> str:
+    # Only the trusted template is tokenized. Inserted data is opaque to the renderer.
+    parts = _V06_MARKER.split(template)
+    markers = parts[1::2]
+    if (
+        len(markers) != len(values)
+        or set(markers) != values.keys()
+        or any("{{" in part or "}}" in part for part in parts[::2])
+    ):
+        raise ValueError("editor template variable set is invalid")
+    if any(registered.intersection(_V06_MARKER.findall(value)) for value in values.values()):
+        raise ValueError("editor data contains a reserved V06 template marker")
+    return "".join(part if index % 2 == 0 else values[part] for index, part in enumerate(parts))
 
 
 def compile_flux_correction_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:

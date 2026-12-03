@@ -13,6 +13,7 @@ import yaml
 from pydantic import ValidationError
 from test_audit_plan import valid_plan, validate, validation_context
 
+from image_correction.audit_plan import EditOperationKind, RequirementKind, RequirementStatus
 from image_correction.config import (
     FLUX2_KLEIN_COMPONENT_MANIFEST_PATH,
     RuntimeSettings,
@@ -45,12 +46,25 @@ TOKENIZER = ROOT / "models/editors/flux2-klein-native-mask/components/tokenizer"
 def job_f_plan() -> SimpleNamespace:
     """Text-only, test-owned reconstruction of the exact saved job-f edit plan."""
 
+    def row(identifier: str, text: str, status: RequirementStatus) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=identifier,
+            text=text,
+            status=status,
+            kind=RequirementKind.ENTITY,
+            depends_on=(),
+            source=SimpleNamespace(start=None, end=None),
+            requested_edit=False,
+            negative_target=None,
+        )
+
     return SimpleNamespace(
+        edit_job=None,
         requirements=[
-            SimpleNamespace(id="req-mug", text="white ceramic mug"),
-            SimpleNamespace(id="req-handle", text="red handle"),
-            SimpleNamespace(id="req-table", text="wooden table"),
-            SimpleNamespace(id="req-light", text="soft window light"),
+            row("req-mug", "white ceramic mug", RequirementStatus.SATISFIED),
+            row("req-handle", "red handle", RequirementStatus.VIOLATED),
+            row("req-table", "wooden table", RequirementStatus.SATISFIED),
+            row("req-light", "soft window light", RequirementStatus.SATISFIED),
         ],
         edits=[
             SimpleNamespace(
@@ -60,6 +74,9 @@ def job_f_plan() -> SimpleNamespace:
                 reference_ids=(),
                 change_instruction="Change the handle color from white to red.",
                 preserve_content=("white ceramic mug", "wooden table", "soft window light"),
+                preserve_requirement_ids=None,
+                replacement_source_id=None,
+                operation=EditOperationKind.ATTRIBUTE,
             )
         ],
         regions=[
@@ -182,6 +199,9 @@ def test_swapped_edit_requirement_and_target_bindings_change_text() -> None:
             reference_ids=(),
             change_instruction="Paint the fruit in the foreground.",
             preserve_content=("wooden table",),
+            preserve_requirement_ids=None,
+            replacement_source_id=None,
+            operation=EditOperationKind.ATTRIBUTE,
         )
     )
     original = compile_flux_correction_plan(plan)

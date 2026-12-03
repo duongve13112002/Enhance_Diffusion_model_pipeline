@@ -68,6 +68,14 @@ KEEP_LAYOUT_TEXT = (
     "Keep the layout of the scene as in the source: the position, size and arrangement of "
     "everything in it."
 )
+KEEP_REMAINING_POSE_TEXT = (
+    "Keep the pose of every person, animal and object as in the source, except what the "
+    "requested change removes, replaces or adds."
+)
+KEEP_REMAINING_LAYOUT_TEXT = (
+    "Keep the layout of the scene as in the source: the position, size and arrangement of "
+    "everything except what the requested change removes, replaces or adds."
+)
 # Format characters a script needs inside a word (Persian, Hindi); every other one hides text.
 _REWRITE_JOINERS = frozenset({chr(0x200C), chr(0x200D)})
 _REWRITE_NEWLINES = frozenset("\n\r\t")
@@ -195,6 +203,7 @@ class ImagePayload(EditorContractModel):
 class RequirementDisposition(StrEnum):
     REPAIR = "repair"
     PROTECT = "protect"
+    CONSTRAINT = "constraint"
 
 
 class RequirementBinding(EditorContractModel):
@@ -219,6 +228,9 @@ class PreservationBinding(EditorContractModel):
     preservation_id: RegistryId
     text: str = Field(min_length=1, max_length=MAX_TEXT)
     mandatory: StrictBool
+    bound_requirement_ids: (
+        Annotated[tuple[RegistryId, ...], Field(max_length=MAX_BINDINGS)] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("text")
     @classmethod
@@ -348,12 +360,19 @@ class EditBinding(EditorContractModel):
     requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     region_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     reference_ids: tuple[RegistryId, ...] = ()
-    preservation_ids: Annotated[
-        tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)
-    ]
+    preservation_ids: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_BINDINGS)]
     change_instruction: str = Field(min_length=1, max_length=MAX_TEXT)
+    membership_target_ids: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_BINDINGS)] = (
+        Field(default=(), exclude_if=lambda value: not value)
+    )
 
-    @field_validator("requirement_ids", "region_ids", "reference_ids", "preservation_ids")
+    @field_validator(
+        "requirement_ids",
+        "region_ids",
+        "reference_ids",
+        "preservation_ids",
+        "membership_target_ids",
+    )
     @classmethod
     def identifiers_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
@@ -614,17 +633,28 @@ class RewrittenIntent(EditorContractModel):
         return value
 
 
-def rewritten_intent_lines(intent: RewrittenIntent | None) -> list[str]:
+def rewritten_intent_lines(
+    intent: RewrittenIntent | None, *, membership_change: bool = False
+) -> list[str]:
     """The additive rewrite section as lines (empty without a rewrite, so bytes are unchanged)."""
 
     if intent is None:
         return []
     lines = [REWRITTEN_INTENT_HEADING, intent.text, REWRITTEN_INTENT_CLOSING]
     if intent.keep_pose:
-        lines.append(KEEP_POSE_TEXT)
+        lines.append(KEEP_REMAINING_POSE_TEXT if membership_change else KEEP_POSE_TEXT)
     if intent.keep_layout:
-        lines.append(KEEP_LAYOUT_TEXT)
+        lines.append(KEEP_REMAINING_LAYOUT_TEXT if membership_change else KEEP_LAYOUT_TEXT)
     return lines
+
+
+def editor_rewrite_lines(request: EditRequest) -> list[str]:
+    if request.rewritten_intent is None:
+        return []
+    return rewritten_intent_lines(
+        request.rewritten_intent,
+        membership_change=any(edit.membership_target_ids for edit in request.edits),
+    )
 
 
 class EditRequest(EditorContractModel):
@@ -643,9 +673,7 @@ class EditRequest(EditorContractModel):
     # Protocol-bound: the union of distinct ``preserve_content`` texts over every plan edit. It is
     # frozen into the verifier request (512 goals in ``VerificationValidationContext`` and the
     # gate), so it keeps ``MAX_BINDINGS`` rather than admitting a request no verifier can answer.
-    preservation: Annotated[
-        tuple[PreservationBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)
-    ]
+    preservation: Annotated[tuple[PreservationBinding, ...], Field(max_length=MAX_BINDINGS)]
     regions: Annotated[tuple[RegionBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     edits: Annotated[tuple[EditBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     references: tuple[EditorReferenceBinding, ...] = ()

@@ -226,6 +226,7 @@ def _reviewed_plan(
                 "reference_ids": ["ref1"] if reference else [],
                 "change_instruction": "Apply only the reviewed correction.",
                 "preserve_content": ["Everything outside approved support."],
+                "preserve_requirement_ids": [[]],
             }
         ]
     payload = {

@@ -58,9 +58,14 @@ from .editor_contracts import (
     RegionBinding,
     RegionGuideBinding,
     RegionSupportKind,
-    RequirementBinding,
-    RequirementDisposition,
     RewrittenIntent,
+)
+from .editor_projection import (
+    UnboundPreservationError,
+    editor_requirements,
+    membership_targets,
+    preservation_bindings,
+    scope_preservation,
 )
 from .evaluation_replay import ReviewedPlanReplay
 from .image_headers import read_encoded_image_header
@@ -807,6 +812,16 @@ def _assemble_support(
             frozen_preservation,
             SupportStatus.NEEDS_REVIEW,
             error.code,
+            None,
+        )
+    except UnboundPreservationError:
+        return _pipeline_input(
+            request,
+            strategy,
+            requirements,
+            frozen_preservation,
+            SupportStatus.NEEDS_REVIEW,
+            "editor_preservation_provenance_unbound",
             None,
         )
     except ValueError:
@@ -2077,7 +2092,8 @@ def _edit_request(
     full_plan = request.reviewed_plan.plan
     # B4a: the request is built from the kept edits; a dropped edit's instruction, regions
     # and requirements are structurally absent, so no editor compiler can print them.
-    plan = narrowed_plan(full_plan, dropped)
+    effective_plan = narrowed_plan(full_plan, dropped)
+    plan = effective_plan
     withheld = set(withheld_requirement_ids(full_plan, dropped))
     if reference_pass is not None:
         # A derivation after full-plan support/placement admission, never a new authority.
@@ -2092,21 +2108,9 @@ def _edit_request(
             }
         )
     assert request.capabilities is not None
-    repair_ids = {requirement_id for edit in plan.edits for requirement_id in edit.requirement_ids}
-    requirements = tuple(
-        RequirementBinding(
-            requirement_id=item.id,
-            text=item.text,
-            disposition=(
-                RequirementDisposition.REPAIR
-                if item.id in repair_ids
-                else RequirementDisposition.PROTECT
-            ),
-            mandatory=True,
-        )
-        for item in plan.requirements
-        if item.id not in withheld
-    )
+    requirements, excluded = editor_requirements(effective_plan, plan.edits, withheld=withheld)
+    preservation = scope_preservation(preservation, excluded)
+    retained_preservation = {item.preservation_id for item in preservation}
     regions = tuple(
         RegionBinding(
             region_id=region.id,
@@ -2142,12 +2146,17 @@ def _edit_request(
                 for value in effective[edit.id]
                 if reference_pass is None or value in reference_pass.reference_ids
             ),
-            preservation_ids=(
-                tuple(preservation_by_text.values())
-                if reference_pass is not None
-                else tuple(preservation_by_text[item] for item in edit.preserve_content)
+            preservation_ids=tuple(
+                identifier
+                for identifier in (
+                    preservation_by_text.values()
+                    if reference_pass is not None
+                    else (preservation_by_text[item] for item in edit.preserve_content)
+                )
+                if identifier in retained_preservation
             ),
             change_instruction=edit.change_instruction,
+            membership_target_ids=membership_targets(edit),
         )
         for edit in plan.edits
     )
@@ -2403,18 +2412,11 @@ def _preservation_bindings(
     tuple[FrozenPreservationGoal, ...],
     Mapping[str, str],
 ]:
-    texts = tuple(dict.fromkeys(text for edit in plan.edits for text in edit.preserve_content))
+    bindings, by_text = preservation_bindings(plan.edits)
     # Protocol-bound: the union is frozen into the verifier request, the gate and the editor
     # request (512 goals each), so a plan beyond it is refused here, by name, before any of them.
-    if len(texts) > MAX_VERIFICATION_ITEMS:
+    if len(bindings) > MAX_VERIFICATION_ITEMS:
         raise ValueError("the plan's distinct preservation texts exceed the verifier's goal bound")
-    by_text = {text: f"preserve-{hashlib.sha256(text.encode()).hexdigest()[:24]}" for text in texts}
-    if len(set(by_text.values())) != len(by_text):
-        raise ValueError("preservation identity collision")
-    bindings = tuple(
-        PreservationBinding(preservation_id=by_text[text], text=text, mandatory=True)
-        for text in texts
-    )
     frozen = tuple(
         FrozenPreservationGoal(preservation_id=item.preservation_id, mandatory=True)
         for item in bindings

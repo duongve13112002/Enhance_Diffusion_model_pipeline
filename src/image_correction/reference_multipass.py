@@ -107,14 +107,14 @@ def retarget_pass_source(
             for item in request.requirements
             if item.requirement_id not in execution.pending_requirement_ids
         )
-        pending_texts = {
-            item.text
-            for item in request.requirements
-            if item.requirement_id in execution.pending_requirement_ids
-        }
-        fields["preservation"] = tuple(
-            item for item in request.preservation if item.text not in pending_texts
-        )
+        from image_correction.editor_projection import UnboundPreservationError, scope_preservation
+
+        try:
+            fields["preservation"] = scope_preservation(
+                request.preservation, execution.pending_requirement_ids
+            )
+        except UnboundPreservationError as error:
+            raise ReferencePassRefusalError("editor_preservation_provenance_unbound") from error
         kept_preservation = {item.preservation_id for item in fields["preservation"]}
         fields["edits"] = tuple(
             item.model_copy(

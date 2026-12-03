@@ -815,6 +815,15 @@ def preservation_goals(
     *,
     exclude_ids: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
+    return tuple(_bound_preservation_goals(ledger, verdicts, exclude_ids=exclude_ids))
+
+
+def _bound_preservation_goals(
+    ledger: RequirementLedger,
+    verdicts: tuple[ObservationVerdict, ...],
+    *,
+    exclude_ids: frozenset[str] = frozenset(),
+) -> dict[str, list[str]]:
     """Derive what must stay unchanged from the requirements the image already meets.
 
     Every satisfied requirement is kept: the ledger holds at most 512 and the plan field
@@ -836,16 +845,15 @@ def preservation_goals(
         edit_ids,
         edit_job=ledger.edit_job is not None,
     )
-    satisfied = tuple(
-        dict.fromkeys(
-            requirement.text
-            for requirement, verdict in zip(ledger.requirements, verdicts, strict=True)
-            if verdict.status is RequirementStatus.SATISFIED
+    satisfied: dict[str, list[str]] = {}
+    for requirement, verdict in zip(ledger.requirements, verdicts, strict=True):
+        if (
+            verdict.status is RequirementStatus.SATISFIED
             and requirement.kind is not RequirementKind.NEGATIVE
             and requirement.id not in exclude_ids
-        )
-    )
-    return satisfied or (_DEFAULT_PRESERVE,)
+        ):
+            satisfied.setdefault(requirement.text, []).append(requirement.id)
+    return satisfied or {_DEFAULT_PRESERVE: []}
 
 
 def _requirement_payload(
@@ -959,7 +967,7 @@ def assemble_audit_plan(
         {item.id: status for item, status in zip(ledger.requirements, statuses, strict=True)},
         {ledger.requirements[index].id for index in violated},
     )
-    preserve = preservation_goals(
+    preserve = _bound_preservation_goals(
         ledger,
         tuple(
             ObservationVerdict(
@@ -1125,6 +1133,7 @@ def assemble_audit_plan(
                     proposals[index].instruction for index in global_indices
                 ),
                 "preserve_content": list(preserve),
+                "preserve_requirement_ids": list(preserve.values()),
                 **_edit_change_kind(ledger, global_indices),
             }
         )
@@ -1193,6 +1202,7 @@ def assemble_audit_plan(
                     dict.fromkeys(proposals[i].instruction for i in edit_members)
                 ),
                 "preserve_content": list(preserve),
+                "preserve_requirement_ids": list(preserve.values()),
                 **(
                     {
                         "change_kind": ChangeKind.OBJECT_REPLACE.value,
@@ -1296,7 +1306,7 @@ def _append_count_removal(
     proposals: Mapping[int, EditProposal],
     *,
     ledger: RequirementLedger,
-    preserve: tuple[str, ...],
+    preserve: dict[str, list[str]],
     entities: list[dict[str, Any]],
     regions: list[dict[str, Any]],
     edits: list[dict[str, Any]],
@@ -1351,6 +1361,7 @@ def _append_count_removal(
             "reference_ids": [],
             "change_instruction": " ".join(proposals[item].instruction for item in members),
             "preserve_content": list(preserve),
+            "preserve_requirement_ids": list(preserve.values()),
             **_edit_change_kind(ledger, members),
         }
     )
@@ -1361,7 +1372,7 @@ def _append_placement_edit(
     *,
     ledger: RequirementLedger,
     proposals: Mapping[int, EditProposal],
-    preserve: tuple[str, ...],
+    preserve: dict[str, list[str]],
     entities: list[dict[str, Any]],
     regions: list[dict[str, Any]],
     edits: list[dict[str, Any]],
@@ -1446,6 +1457,7 @@ def _append_placement_edit(
                 dict.fromkeys(proposals[index].instruction for index in group.indices)
             ),
             "preserve_content": list(preserve),
+            "preserve_requirement_ids": list(preserve.values()),
             **_edit_change_kind(ledger, group.indices),
         }
     )
@@ -1459,7 +1471,7 @@ def _assemble_editor_placed(
     violated: list[int],
     unresolved: bool,
     open_questions: list[str],
-    preserve: tuple[str, ...],
+    preserve: dict[str, list[str]],
 ) -> dict[str, Any]:
     """Decision 289a: one mask-free ADD edit per object kind, placed by the editor.
 
@@ -1536,6 +1548,7 @@ def _assemble_editor_placed(
                     dict.fromkeys(proposals[index].instruction for index in indices)
                 ),
                 "preserve_content": list(preserve),
+                "preserve_requirement_ids": list(preserve.values()),
                 **_edit_change_kind(ledger, indices),
             }
         )
