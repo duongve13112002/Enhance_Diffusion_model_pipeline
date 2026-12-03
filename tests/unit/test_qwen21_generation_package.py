@@ -58,6 +58,7 @@ from image_correction.qwen21_editor import (
     Qwen21BackendConfig,
     Qwen21ReferenceEditBackend,
 )
+from tests.support.tracked_configs import tracked_configs
 
 GGUF_LABELS = {
     "provider_id": QWEN21_PROVIDER_ID,
@@ -307,7 +308,9 @@ def test_flux_generation_binds_the_selected_manifest(
     ],
 )
 def test_committed_safetensors_manifest_identity(project_root: Path, backend: str, stem: str):
-    (path,) = (project_root / "configs/artifacts").glob(f"{stem}-*.json")
+    (path,) = tracked_configs(
+        project_root, f"{stem}-*.json", subdir="configs/artifacts", recursive=False
+    )
     relative = path.relative_to(project_root).as_posix()
     paths = ProjectPaths(project_root)
     manifest = load_artifact_manifest(paths, relative)
