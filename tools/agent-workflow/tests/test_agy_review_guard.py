@@ -256,7 +256,7 @@ def test_a_hard_link_alias_and_a_swapped_file_are_denied(snap: dict[str, Any]) -
     ws, outside = snap["ws"], snap["root"] / "outside" / "secret.txt"
     os.link(ws / "code.py", snap["root"] / "outside" / "alias.py")  # code.py now has 2 links
     decision, reason = read(snap, "code.py")
-    assert decision == "deny" and "2 links" in reason
+    assert decision == "deny" and "snapshot_file_link_count" in reason
     os.unlink(snap["root"] / "outside" / "alias.py")
     assert read(snap, "code.py")[0] == "allow"
     (ws / "code.py").unlink()
@@ -2183,7 +2183,11 @@ def test_r2f01_launcher_a_paged_read_of_a_file_over_800_lines_completes_and_an_u
         "calls": [{"tool": "read_file", "args": {"Path": "big.txt", "StartLine": 801, "Limit": 5}}]
     }
     done, _ = run_review(review_root, "pg2", bad)
-    assert done.returncode == 2 and "not measured" in done.stdout and hooks_gone(review_root)
+    assert (
+        done.returncode == 2
+        and "unmeasured_read_arguments" in done.stdout
+        and hooks_gone(review_root)
+    )
 
 
 # --- review fix round (decision 713, reviews A and B: P3 findings) -----------------------------------------------

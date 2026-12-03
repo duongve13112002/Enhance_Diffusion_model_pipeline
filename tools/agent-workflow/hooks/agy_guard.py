@@ -421,7 +421,8 @@ def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
         stage = "envelope"
         fields = rg.envelope_fields(payload)
         problem = rg.envelope_problem(payload, PRE, {"workspace": ax["cwd"]})
-        if problem:
+        if problem is not None:
+            diagnostic = rg.envelope_diagnostic(payload, problem)
             raise Denial("envelope", problem)
         stage = "arguments"
         if policy.get("stop_probe") is True:
@@ -465,7 +466,7 @@ def run_post(args: argparse.Namespace) -> None:
         payload = backend.strict_json(data, hooks["max_input_bytes"], hooks["max_depth"])
         fields = rg.envelope_fields(payload)
         problem = rg.envelope_problem(payload, POST, {"workspace": ax["cwd"]}, strict_keys=False)
-        check = "ok" if problem is None else f"not verified: {problem}"
+        check = "ok" if problem is None else f"not verified: envelope:{problem}"
         if problem is None and fields["tool"] in WRITE_TOOLS and fields["args"] is not None:
             schema = ax["config"]["runtime"]["tool_schemas"][fields["tool"]]
             try:

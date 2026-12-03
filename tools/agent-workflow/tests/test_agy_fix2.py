@@ -410,8 +410,8 @@ def test_review_hook_writes_the_same_current_generation(monkeypatch, tmp_path):
     records, problems = rg.load_receipts(tmp_path)
     assert not problems
     assert {record["event"]: record["schema"] for record in records} == {
-        rg.PRE: "agy-guard-receipt/3",
-        rg.POST: "agy-guard-receipt/3",
+        rg.PRE: "agy-guard-receipt/4",
+        rg.POST: "agy-guard-receipt/4",
     }
 
 

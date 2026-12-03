@@ -44,6 +44,8 @@ from typing import Any, NamedTuple
 # protocol-bound: hook and stream names (measured by the peer on agy 1.5.16, see the module docstring).
 PRE, POST = "PreToolUse", "PostToolUse"
 HOOKS_RELATIVE = PurePath(".agents", "hooks.json")
+# Protocol-bound optional metadata measured by the peer on agy 1.5.22 (decision 822 task addendum).
+ROOT_CONVERSATION_KEY = "rootConversationId"
 HOOK_KEYS = frozenset(
     (
         "artifactDirectoryPath",
@@ -52,6 +54,7 @@ HOOK_KEYS = frozenset(
         "hookEventName",
         "lastUserInput",
         "modelName",
+        ROOT_CONVERSATION_KEY,
         "stepIdx",
         "toolCall",
         "transcriptPath",
@@ -60,6 +63,28 @@ HOOK_KEYS = frozenset(
 )
 HOOK_REQUIRED = frozenset(("conversationId", "cwd", "hookEventName", "stepIdx", "toolCall"))
 CALL_KEYS = frozenset(("args", "id", "name"))
+# Protocol bounds for the two diagnostic key inventories. Hook names use an ASCII identifier alphabet.
+MAX_ENVELOPE_KEYS = 32
+MAX_ENVELOPE_KEY_LENGTH = 64
+ENVELOPE_KEY_NAME = re.compile(rf"[A-Za-z0-9_]{{1,{MAX_ENVELOPE_KEY_LENGTH}}}")
+ENVELOPE_REASON = "protected:envelope"
+ENVELOPE_CODES = frozenset(
+    (
+        "input_type",
+        "unexpected_keys",
+        "missing_keys",
+        "event",
+        "conversation_id",
+        "root_conversation_id",
+        "step_index",
+        "tool_call_keys",
+        "tool_call_identity",
+        "tool_call_args",
+        "cwd",
+        "workspace_paths",
+    )
+)
+ENVELOPE_INVENTORIES = ("hook_keys", "tool_call_keys")
 STREAM_EVENTS = frozenset(("init", "step_update", "result"))
 # Non-tool step types seen in the saved 1.5.16 streams; `subagent` was also seen and is refused like any other.
 OTHER_STEP_TYPES = frozenset(("user_input", "agent_response", "system_message"))
@@ -81,7 +106,8 @@ RESULTS_DIR = (
 )
 WORK_ROOT_TAIL = (".tmp", "agy-work")  # the review work root is <project>/.tmp/agy-work
 # Protocol-bound writer generation. The authority readers pin this version.
-RECEIPT_SCHEMA = "agy-guard-receipt/3"
+RECEIPT_SCHEMA = "agy-guard-receipt/4"
+INSPECTION_RECEIPT_SCHEMA = "agy-guard-receipt/3"
 HISTORICAL_RECEIPT_SCHEMA = "agy-guard-receipt/2"
 MANIFEST_SCHEMA = "agy-review-manifest/1"
 INSTALL_SCHEMA = "agy-review-install/2"
@@ -414,40 +440,65 @@ def envelope_fields(payload: object) -> dict[str, Any]:
 def envelope_problem(
     payload: object, event: str, policy: dict[str, Any], strict_keys: bool = True
 ) -> str | None:
-    """Why a hook input is outside the measured contract, or None. PostToolUse keys are not measured: not strict."""
+    """Return the first failing check code, with the measured outer key set required in PreToolUse."""
     if not isinstance(payload, dict):
-        return "hook input is not a JSON object"
+        return "input_type"
     if strict_keys and set(payload) - HOOK_KEYS:
-        return f"hook input has unmeasured key(s) {sorted(set(payload) - HOOK_KEYS)}"
+        return "unexpected_keys"
     if HOOK_REQUIRED - set(payload):
-        return f"hook input lacks {sorted(HOOK_REQUIRED - set(payload))}"
+        return "missing_keys"
     if payload["hookEventName"] != event:
-        return f"hook event {payload['hookEventName']!r} is not {event}"
+        return "event"
     if not isinstance(payload["conversationId"], str) or not payload["conversationId"].strip():
-        return "hook input has no conversationId"
+        return "conversation_id"
+    if ROOT_CONVERSATION_KEY in payload and not isinstance(payload[ROOT_CONVERSATION_KEY], str):
+        return "root_conversation_id"
     if not is_index(payload["stepIdx"]):
-        return "hook input stepIdx is not a step index"
+        return "step_index"
     call = payload["toolCall"]
     if not isinstance(call, dict) or set(call) != CALL_KEYS:
-        return "toolCall keys must be exactly args, id, name"
+        return "tool_call_keys"
     if (
         not isinstance(call["id"], str)
         or not call["id"].strip()
         or not isinstance(call["name"], str)
     ):
-        return "toolCall has no id or name"
+        return "tool_call_identity"
     if not isinstance(call["args"], dict):
-        return "toolCall args is not an object"
+        return "tool_call_args"
     if not same_path(payload["cwd"], policy["workspace"]):
-        return "hook cwd is not the guarded workspace"
+        return "cwd"
     spaces = payload.get("workspacePaths", [policy["workspace"]])
     if (
         not isinstance(spaces, list)
         or not spaces
         or not all(same_path(s, policy["workspace"]) for s in spaces)
     ):
-        return "hook workspacePaths is not exactly the guarded workspace"
+        return "workspace_paths"
     return None
+
+
+def canonical_envelope_names(names: Collection[object]) -> list[str] | None:
+    if len(names) > MAX_ENVELOPE_KEYS:
+        return None
+    safe_names = set()
+    for name in names:
+        if not isinstance(name, str) or not ENVELOPE_KEY_NAME.fullmatch(name):
+            return None
+        safe_names.add(name)
+    return sorted(safe_names)
+
+
+def envelope_diagnostic(payload: object, code: str) -> dict[str, Any]:
+    """Project the two key inventories. Null marks an unavailable or refused inventory."""
+    call = payload.get("toolCall") if isinstance(payload, dict) else None
+    return {
+        "code": code,
+        "hook_keys": canonical_envelope_names(payload.keys())
+        if isinstance(payload, dict)
+        else None,
+        "tool_call_keys": canonical_envelope_names(call.keys()) if isinstance(call, dict) else None,
+    }
 
 
 # --- decisions ----------------------------------------------------------------------------------------------------
@@ -504,20 +555,20 @@ def entry_problem(workspace: str, manifest: dict[str, Any], rel: str) -> str | N
             st = os.lstat(cur)
             want = manifest["dirs"].get("/".join(parts[:i]))
             if is_link(st) or not stat.S_ISDIR(st.st_mode) or identity(st) != want:
-                return f"folder {'/'.join(parts[:i])} changed after install"
+                return "snapshot_subfolder_changed"
         entry = manifest["files"][rel]
         path = os.path.join(cur, parts[-1])
         st = os.lstat(path)
         if is_link(st) or not stat.S_ISREG(st.st_mode):
-            return f"{rel} is no longer a regular file"
+            return "snapshot_file_not_regular"
         if st.st_nlink != 1:
-            return f"{rel} has {st.st_nlink} links"
+            return "snapshot_file_link_count"
         if identity(st) != entry["id"] or st.st_size != entry["size"]:
-            return f"{rel} was replaced or resized after install"
+            return "snapshot_file_replaced_or_resized"
         if hash_open(path, st) != entry["sha256"]:
-            return f"{rel} changed after install"
-    except (OSError, KeyError) as exc:
-        return f"{rel} cannot be checked: {type(exc).__name__}"
+            return "snapshot_file_content_changed"
+    except (OSError, KeyError):
+        return "snapshot_file_check_failed"
     return None
 
 
@@ -529,9 +580,8 @@ def read_args_problem(args: object) -> str | None:
     """
     if not isinstance(args, dict) or READ_PATH_KEY not in args:
         return "read_file without a Path"
-    extra = sorted(set(args) - {READ_PATH_KEY, *READ_PAGING_MIN})
-    if extra:
-        return f"read_file argument(s) not measured: {extra}"
+    if set(args) - {READ_PATH_KEY, *READ_PAGING_MIN}:
+        return "unmeasured_read_arguments"
     for key, low in READ_PAGING_MIN.items():
         if key in args and (type(args[key]) is not int or args[key] < low):
             return f"read_file {key} must be an integer of at least {low}"
@@ -568,7 +618,7 @@ def decide(payload: object, policy: dict[str, Any]) -> tuple[str, str]:
         return "deny", "hook input has no toolCall name"
     name = call["name"]
     if name not in policy["allow_tools"] or name not in READ_TOOLS:
-        return "deny", f"tool {name!r} is not allowed for this run"
+        return "deny", "tool is not allowed for this run"
     return decide_manifest_read(call.get("args"), policy)
 
 
@@ -663,6 +713,21 @@ INSPECTION_REASONS = frozenset(
 )
 
 
+def envelope_diagnostic_problem(note: object) -> str | None:
+    if not isinstance(note, dict) or set(note) != {"code", *ENVELOPE_INVENTORIES}:
+        return "malformed envelope diagnostic"
+    code = note["code"]
+    if not isinstance(code, str) or code not in ENVELOPE_CODES:
+        return "unknown envelope diagnostic code"
+    for field in ENVELOPE_INVENTORIES:
+        names = note[field]
+        if names is not None and (
+            not isinstance(names, list) or names != canonical_envelope_names(names)
+        ):
+            return "invalid envelope key inventory"
+    return None
+
+
 def diagnostic_problem(record: dict[str, Any], *, historical: bool) -> str | None:
     note = record.get("diagnostic")
     reason = record["reason"]
@@ -713,8 +778,11 @@ class HistoricalReceipt(NamedTuple):
 
 
 def read_historical_receipt(record: object, event: str) -> HistoricalReceipt:
-    """Decode a saved version-2 record for inspection of historical evidence."""
-    problem = _receipt_problem(record, event, HISTORICAL_RECEIPT_SCHEMA)
+    """Decode a saved older receipt for inspection of historical evidence."""
+    schema = record.get("schema") if isinstance(record, dict) else None
+    if schema not in (HISTORICAL_RECEIPT_SCHEMA, INSPECTION_RECEIPT_SCHEMA):
+        raise GuardError("wrong historical receipt schema")
+    problem = _receipt_problem(record, event, schema)
     if problem:
         raise GuardError(problem)
     assert isinstance(record, dict)
@@ -744,7 +812,12 @@ def _receipt_problem(record: object, event: str, schema: str) -> str | None:
             return "decision or reason is malformed"
         if record["decision"] == "allow" and any(record[k] is None for k in RECEIPT_COMMON):
             return "an allow without its full call"
-        problem = diagnostic_problem(record, historical=schema == HISTORICAL_RECEIPT_SCHEMA)
+        if schema == RECEIPT_SCHEMA and record["reason"] == ENVELOPE_REASON:
+            if record["decision"] != "deny":
+                return "envelope diagnostic without an envelope denial"
+            problem = envelope_diagnostic_problem(record.get("diagnostic"))
+        else:
+            problem = diagnostic_problem(record, historical=schema == HISTORICAL_RECEIPT_SCHEMA)
         if problem:
             return problem
     else:
@@ -836,15 +909,20 @@ def run_pre(policy_path: Path, data: bytes | str) -> dict[str, str]:
     fields: dict[str, Any] = envelope_fields(None)
     policy: dict[str, Any] | None = None
     install_id = None
+    diagnostic = None
     try:
         policy = load_policy(policy_path)
         install_id = load_install(policy_path.parent)["install_id"]
         payload = strict_json(data, MAX_HOOK_INPUT_BYTES)
         fields = envelope_fields(payload)
         problem = envelope_problem(payload, PRE, policy)
-        decision, reason = ("deny", problem) if problem else decide(payload, policy)
-    except Exception as exc:
-        decision, reason = "deny", f"guard error: {type(exc).__name__}: {exc}"
+        if problem is None:
+            decision, reason = decide(payload, policy)
+        else:
+            decision, reason = "deny", ENVELOPE_REASON
+            diagnostic = envelope_diagnostic(payload, problem)
+    except Exception:
+        decision, reason = "deny", "guard error"
     try:
         receipts = Path(policy["receipts"]) if policy else policy_path.parent / RECEIPTS_NAME
         write_receipt(
@@ -855,6 +933,7 @@ def run_pre(policy_path: Path, data: bytes | str) -> dict[str, str]:
                 **fields,
                 "decision": decision,
                 "reason": reason,
+                **({"diagnostic": diagnostic} if diagnostic is not None else {}),
             },
         )
     except Exception as exc:
@@ -870,7 +949,9 @@ def run_post(policy_path: Path, data: bytes | str) -> None:
         payload = strict_json(data, MAX_HOOK_INPUT_BYTES)
         fields = envelope_fields(payload)
         problem = envelope_problem(payload, POST, policy, strict_keys=False)
-        if problem is None and fields["tool"] in READ_TOOLS:
+        if problem is not None:
+            problem = f"envelope:{problem}"
+        elif fields["tool"] in READ_TOOLS:
             decision, reason = decide_manifest_read(fields["args"], policy)
             problem = None if decision == "allow" else f"after the read: {reason}"
         check = "ok" if problem is None else f"not verified: {problem}"

@@ -4956,6 +4956,24 @@ def bind_cut_steps(
     return out
 
 
+def envelope_stop_diagnostic(run: Run, obs: Obs) -> dict[str, Any] | None:
+    """Project the validated envelope shape from this launch's protected-stop receipt."""
+    if run.receipts_dir is None or run.watcher_deny_sha256 is None:
+        return None
+    tc = backend.module("agy_turn_check")
+    rg = tc.review_guard()
+    for receipt in obs.records:
+        if (
+            receipt["event"] == rg.PRE
+            and receipt["install_id"] == run.receipts_dir.stem
+            and receipt["reason"] == rg.ENVELOPE_REASON
+            and tc.receipt_sha256(receipt) == run.watcher_deny_sha256
+        ):
+            diagnostic: dict[str, Any] = receipt["diagnostic"]
+            return diagnostic
+    return None
+
+
 def collect(run: Run, rc: int, started: float, wall: float, build_sha: str) -> Obs:
     cw, tc = backend.module("cli_worker"), backend.module("agy_turn_check")
     rg = tc.review_guard()
@@ -5692,6 +5710,9 @@ def run_cell(
             head = read_text(cw.JOBS / run.name / "001.result.md") or ""
             raise Refusal("not_launched", "the turn was refused before agy started: " + head[:400])
         obs = collect(run, int(rc), started, wall, build["sha256"])
+        envelope_shape = envelope_stop_diagnostic(run, obs)
+        if envelope_shape is not None:
+            report["envelope_diagnostic"] = envelope_shape
         obs.turn_end, obs.beat_first = turn_end, beat_first
         if capture is not None:
             obs.diagnostics = capture.evidence(obs.stderr)
