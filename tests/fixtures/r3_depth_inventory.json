@@ -1594,6 +1594,37 @@
   },
   {
     "file": "generation_correction.py",
+    "function": "_delivered_text_scope",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(dispositions[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The store's automatic disposition selects the report and the exact delivered candidate. The store checks the artifact byte limit and digest."
+  },
+  {
+    "file": "generation_correction.py",
+    "function": "_delivered_text_scope",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Final-report bytes read through the store and rehashed against the automatic disposition before parsing. An invalid scope gives no evidence."
+  },
+  {
+    "file": "generation_correction.py",
+    "function": "_delivered_text_scope",
+    "parser": "image_correction.candidate_text.ReviewedTextScope.model_validate_json",
+    "ordinal": 1,
+    "call": "ReviewedTextScope.model_validate_json(json.dumps(document.get('text_scope')))",
+    "bounded": false,
+    "class": "GENERATED-from-bounded-source",
+    "reason": "Strict JSON reconstruction of the scope object from the digest-checked report.",
+    "upstream": "_delivered_text_scope runs loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH) before extracting this nested object."
+  },
+  {
+    "file": "generation_correction.py",
     "function": "_automatic_reference_status",
     "parser": "loads_bounded",
     "ordinal": 1,

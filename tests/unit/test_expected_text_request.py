@@ -2,9 +2,8 @@
 
 The field carries verbatim prompt excerpts the final image must show. It is admitted by the
 pipeline's own excerpt rule, bound into the request digest only when present (a request without it
-keeps its digest), stored as count and hash in the job record, and refused as
-``expected_text_unsupported`` by the production capability set until the coordinator stage (E2e)
-consumes it.
+keeps its digest) and stored as count and hash in the job record. A service needs an attesting
+candidate text checker to admit the field.
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ from tests.unit.test_generation_request_v2 import (
     ALL,
     edit_settings,
     full_service,
+    receipt_capable_text_checker,
     reference_stages,
     refusal,
 )
@@ -48,10 +48,10 @@ def admit(service: GenerationPipelineService, texts: Any, prompt: str = PROMPT) 
     return service._resolve(GenerationSubmission(prompt, expected_text=texts))
 
 
-# --- the field is declared and refused until a consumer exists --------------------------------
+# --- the capability gate ---------------------------------------------------------------------
 
 
-def test_the_field_is_optional_and_not_yet_supported() -> None:
+def test_the_field_is_optional_and_omitted_from_the_base_capability_set() -> None:
     assert "expected_text" in OPTIONAL_REQUEST_FIELDS
     assert "expected_text" not in SUPPORTED_REQUEST_FIELDS
 
@@ -151,6 +151,7 @@ def test_an_entry_is_checked_against_the_original_prompt_not_the_enhanced_one(
         settings=caller_settings,
         corrector=StubCorrector(),
         request_capabilities=ALL,
+        text_checker=receipt_capable_text_checker(),
     )[0]
     submission = GenerationSubmission(
         PROMPT, enhanced_prompt=PROMPT + " Golden light.", expected_text=("Golden light",)
@@ -245,7 +246,8 @@ async def test_the_same_key_with_a_changed_expected_text_is_409(tmp_path: Path) 
 
 
 def stored(resolved: Any) -> dict[str, Any]:
-    return json.loads(json.dumps({"submission": resolved.document()}))
+    document: dict[str, Any] = json.loads(json.dumps({"submission": resolved.document()}))
+    return document
 
 
 def test_a_stored_request_with_the_field_resumes_under_the_same_digest(tmp_path: Path) -> None:

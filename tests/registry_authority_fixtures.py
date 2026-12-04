@@ -35,7 +35,7 @@ from image_correction.reference_bundles import (
 from image_correction.requirement_ledger import LEDGER_CONTRACT_VERSION, RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
-from image_correction.support_assembly import policy_sha256
+from image_correction.support_assembly import SupportAssemblyRequest, policy_sha256
 from tests.conftest import register_test_cleanup
 from tests.fixture_cleanup import OwnedFixtureDirectory
 
@@ -47,7 +47,14 @@ def review_context():
     )
 
 
-def request_artifacts(plan, context, source_bytes=None):
+def request_artifacts(
+    plan: ReviewedPlanReplay,
+    context: AuditPlanValidationContext,
+    source_bytes: bytes | None = None,
+    *,
+    request_id: str = "job-1",
+    source_image_id: str = "source-1",
+) -> tuple[CorrectionRequest, bytes]:
     if source_bytes is None:
         stream = io.BytesIO()
         Image.new("RGB", (8, 8), (10, 20, 30)).save(stream, format="PNG")
@@ -55,19 +62,33 @@ def request_artifacts(plan, context, source_bytes=None):
     assert hashlib.sha256(source_bytes).hexdigest() == plan.provenance.source_sha256
     header = read_encoded_image_header(source_bytes, max_image_pixels=16_777_216)
     request = CorrectionRequest(
-        request_id="job-1",
+        request_id=request_id,
         original_prompt=context.original_prompt,
-        source_image_id="source-1",
+        source_image_id=source_image_id,
         source_sha256=plan.provenance.source_sha256,
         source_size=ImageSize(width=header.width, height=header.height),
         user_selections={},
         explicit_reference_ids=(),
         policy=context.policy,
         provider_profile_id="test-profile",
-        output_dir="runs/job-1",
+        output_dir=f"runs/{request_id}",
         upstream_metadata={"fixture": "authorization"},
     )
     return request, source_bytes
+
+
+def request_for_reviewed_support(
+    support: SupportAssemblyRequest, original_prompt: str
+) -> CorrectionRequest:
+    """Build the correction-route request for the test's authorized support."""
+    request, _ = request_artifacts(
+        support.reviewed_plan,
+        AuditPlanValidationContext(original_prompt=original_prompt, policy=support.policy),
+        support.source_bytes,
+        request_id=support.job_id,
+        source_image_id=support.source_image_id,
+    )
+    return request
 
 
 def request_digest(request_bytes, source_bytes, reference_bytes=b""):

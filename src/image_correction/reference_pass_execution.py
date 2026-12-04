@@ -15,6 +15,7 @@ from image_correction.auto_reference_execution import (
 )
 from image_correction.auto_references import PreparedAutoReferences, editor_entries
 from image_correction.call_limits import fits_within
+from image_correction.candidate_text import Box, ReviewedTextScope
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED, ExtraVlmCallsUnresolvedError
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -833,4 +834,48 @@ def _chain(
         fields["reason_codes"] = tuple(
             dict.fromkeys((*result.reason_codes, "multipass_partial_candidate"))
         )
+    fields["text_scope"] = (
+        _whole_text_scope(result, passes) if fields["multipass_whole_verified"] else None
+    )
     return CorrectionPipelineResult(**fields)
+
+
+def _whole_text_scope(
+    result: CorrectionPipelineResult, passes: list[CorrectionPipelineResult]
+) -> ReviewedTextScope | None:
+    technical = result.technical_report
+    final = result.final_candidate
+    first = passes[0].text_scope if passes else None
+    if first is None or technical is None or final is None:
+        return None
+    source = technical.source_sha256
+    if final.descriptor.size != first.size or final.descriptor.sha256 != technical.candidate_sha256:
+        return None
+    regions: dict[str, Box] = {}
+    ambiguous: set[str] = set()
+    previous = source
+    for item in passes:
+        scope = item.text_scope
+        candidate = item.final_candidate
+        if (
+            scope is None
+            or candidate is None
+            or scope.source_sha256 not in {source, previous}
+            or scope.candidate_sha256 != candidate.descriptor.sha256
+            or scope.size != first.size
+            or scope.plan_sha256 != first.plan_sha256
+        ):
+            return None
+        for key, box in scope.regions.items():
+            if regions.setdefault(key, box) != box:
+                ambiguous.add(key)
+        previous = scope.candidate_sha256
+    if previous != technical.candidate_sha256:
+        return None
+    return ReviewedTextScope(
+        plan_sha256=first.plan_sha256,
+        source_sha256=source,
+        candidate_sha256=previous,
+        size=first.size,
+        regions={key: box for key, box in regions.items() if key not in ambiguous},
+    )

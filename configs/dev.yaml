@@ -2366,6 +2366,8 @@ count_verification:
     concept_provider_id: local  # local | claude | gemini
     concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
+  source_marks:
+    mode: "off"
   # Decision 378: a job with no trusted plan may still try one best-effort editor call.
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
   best_effort_edit:

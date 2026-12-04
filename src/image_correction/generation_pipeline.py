@@ -85,6 +85,14 @@ from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar
 from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
+from image_correction.candidate_text import (
+    CandidateTextChecker,
+    FrozenTextPlan,
+    ReviewedTextScope,
+    TextEvidence,
+    TextOutcome,
+    judge_candidate_text,
+)
 from image_correction.concept_selection_schema import (
     evidence_class_of as concept_evidence_class_of,
 )
@@ -375,6 +383,7 @@ PERSIST_FAILED: Final = "persist_failed"
 # V2 records attest the typed ledger applicability rules. V1 cannot prove that
 # every required participant was judged, even when the stored hashes agree.
 VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v2"
+TEXT_VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v3"
 _ITEM_CANDIDATE: Final = "candidate_bytes"
 # Protocol-bound: bound of the cap reasons a resumed job restores (the store caps a record).
 _MAX_STORED_CAPS: Final = 128
@@ -1101,6 +1110,7 @@ class CorrectionHandoff:
     # bound to the whole job. The corrector sends them to the editor before any other reference.
     user_references: tuple[UserSuppliedReference, ...] = ()
     edit_reference_plan: EditReferencePlan | None = None
+    text_plan_sha256: str | None = None
 
     @property
     def frozen_service_ids(self) -> tuple[str | None, str | None]:
@@ -1145,6 +1155,7 @@ class CorrectionOutcome:
     licence_unreadable: bool = False
     frozen_reused_under_unproven_negation: bool = False
     reference_payload: Mapping[str, object] | None = None
+    text_scope: ReviewedTextScope | None = None
 
 
 class GenerationCorrector(Protocol):
@@ -1427,6 +1438,7 @@ class _CorrectionClaim:
     passed: bool
     # The digest the correction store itself bound to its delivered image, when it named one.
     offered_sha256: str | None = None
+    text_scope: ReviewedTextScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1438,6 +1450,14 @@ class _Decision:
     deliverable: str | None = None
     # The generation verdict's own pass (kept truthful beside a corrected pass).
     generation_passed: bool = False
+
+
+def _restrict_text_status(existing: FinalResultStatus, outcome: TextOutcome) -> FinalResultStatus:
+    if existing is not FinalResultStatus.PASSED_AUTOMATED_CHECKS or outcome is TextOutcome.PASSED:
+        return existing
+    if outcome is TextOutcome.FAILED:
+        return FinalResultStatus.NOT_COMPLETED
+    return FinalResultStatus.NEEDS_REVIEW
 
 
 def _verdict_gate(facts: _Facts) -> _Decision | None:
@@ -2079,6 +2099,7 @@ class _Run:
     # Decision 567: the rewritten prompt text, memory only; never copied into ``record``.
     prompt_texts: PromptTexts | None = field(default=None, repr=False)
     edit_reference_plan: EditReferencePlan | None = None
+    text_plan: FrozenTextPlan | None = None
 
     def context(self) -> StageContext:
         return StageContext(
@@ -2181,6 +2202,7 @@ class GenerationPipelineService:
         edit_source_envelope: EditSourceEnvelope | None = None,
         require_edit_source_envelope: bool = False,
         request_capabilities: frozenset[str] = SUPPORTED_REQUEST_FIELDS,
+        text_checker: CandidateTextChecker | None = None,
     ) -> None:
         correction = settings.correction
         if correction is not None and correction.mode == "after_generation" and corrector is None:
@@ -2190,7 +2212,10 @@ class GenerationPipelineService:
             OPTIONAL_REQUEST_FIELDS
         ):
             raise ValueError("request_capabilities names an unknown request field")
+        self._text_checker = text_checker
         self._capabilities = request_capabilities
+        if text_checker is not None and text_checker.can_attest:
+            self._capabilities |= {"text_check", "expected_text"}
         self._corrector = corrector
         self._edit_source_envelope = edit_source_envelope
         self._require_edit_source_envelope = require_edit_source_envelope
@@ -2519,6 +2544,8 @@ class GenerationPipelineService:
         pipeline = self._settings
         if not isinstance(submission, GenerationSubmission):
             raise GenerationPipelineError("request_invalid")
+        if submission.expected_text is not None and submission.text_check == "off":
+            raise GenerationPipelineError("expected_text_requires_text_check")
         for name in self.unsupported_request_fields:
             if getattr(submission, name) is not None:
                 raise GenerationPipelineError(f"{name}_unsupported")
@@ -2547,6 +2574,18 @@ class GenerationPipelineService:
         ):
             raise GenerationPipelineError("text_check_invalid")
         expected_text = _expected_text_refusal(submission.expected_text, prompt)
+        if expected_text is not None or text_check in {"strict", "lenient"}:
+            checker = self._text_checker
+            if checker is None or not checker.can_attest:
+                raise GenerationPipelineError("text_verification_unavailable")
+            if expected_text is not None:
+                if (text_check or checker.settings.default_mode) == "off":
+                    raise GenerationPipelineError("expected_text_requires_text_check")
+                if len(expected_text) > checker.settings.max_expected_texts or any(
+                    len(item) > checker.settings.max_expected_text_characters
+                    for item in expected_text
+                ):
+                    raise GenerationPipelineError("text_expectation_limit")
         input_image, user_references = _request_images(submission, label_limit=limit)
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
@@ -4202,6 +4241,21 @@ class GenerationPipelineService:
             if unassignable:
                 run.caps.add(CAP_REFERENCE_NOT_ASSIGNABLE)
 
+        checker = self._text_checker
+        if checker is not None and checker.can_attest:
+            mode = run.submission.text_check or checker.settings.default_mode
+            if mode != "off":
+                run.text_plan = checker.freeze(
+                    plan.ledger,
+                    run.submission.prompt,
+                    run.submission.expected_text or (),
+                    mode=mode,
+                    global_request_scope=edit_source is None and not accepted_records,
+                    explicit_check=run.submission.text_check is not None,
+                )
+                if run.text_plan is None:
+                    run.record["candidate_text"] = {"plan_sha256": None, "candidates": {}}
+
         if entry != "verifying":
             await self._advance(run, GenerationJobState.GENERATING)
             if edit_source is None:
@@ -4266,6 +4320,11 @@ class GenerationPipelineService:
                 # Reseed rounds verify again, so their calls join the job's record.
                 self._record_verifier(run)
             _require_verification_window(run.record)
+        if run.text_plan is not None:
+            text_deadline = min(
+                run.deadline_monotonic, self._monotonic() + deadlines.verification_seconds
+            )
+            result = await self._check_ranked_text(run, result, text_deadline)
         ranking = [verdict_summary(item, rank) for rank, item in enumerate(result.ranked, 1)]
         run.record["ranking"] = ranking
         if result.ranked:
@@ -4299,6 +4358,73 @@ class GenerationPipelineService:
             reason_characters=admission.verdict_reason_characters,
             rows_bytes=admission.verdict_rows_bytes,
         )
+
+    async def _check_candidate_text(
+        self,
+        run: _Run,
+        data: bytes,
+        digest: str,
+        deadline: float,
+        *,
+        bound_plan: FrozenTextPlan | None = None,
+    ) -> TextEvidence:
+        checker = self._text_checker
+        plan = bound_plan or run.text_plan
+        assert checker is not None and plan is not None
+        if plan.problem is not None:
+            return TextEvidence(digest, plan.sha256, TextOutcome.UNVERIFIED, plan.problem)
+        if hashlib.sha256(data).hexdigest() != digest:
+            return TextEvidence(
+                digest, plan.sha256, TextOutcome.UNVERIFIED, "text_candidate_binding_mismatch"
+            )
+        remaining = deadline - self._monotonic()
+        if remaining > 0:
+            try:
+                async with asyncio.timeout(remaining):
+                    reads = await checker.read(
+                        data, deadline_monotonic=deadline, allow_cloud=run.submission.allow_cloud
+                    )
+                return judge_candidate_text(
+                    plan,
+                    reads,
+                    candidate_sha256=digest,
+                    quorum=checker.settings.min_agreeing_readers or 0,
+                )
+            except TimeoutError:
+                pass
+        return TextEvidence(digest, plan.sha256, TextOutcome.UNVERIFIED, "text_deadline_exceeded")
+
+    async def _check_ranked_text(
+        self, run: _Run, result: GenerationAcceptanceResult, deadline: float
+    ) -> GenerationAcceptanceResult:
+        assert run.text_plan is not None
+        candidates = {entry.index: entry for entry in run.candidates}
+        verdicts: list[CandidateVerdict] = []
+        documents: dict[str, dict[str, str | list[str]]] = {}
+        receipts: dict[str, TextEvidence] = {}
+        for item in result.ranked:
+            if item.passed:
+                await self._check_stage_admission(run)
+                stored = candidates.get(item.candidate_index)
+                data = b"" if stored is None else stored.data
+                intact = hashlib.sha256(data).hexdigest() == item.candidate_sha256
+                evidence = receipts.get(item.candidate_sha256) if intact else None
+                if evidence is None:
+                    evidence = await self._check_candidate_text(
+                        run, data, item.candidate_sha256, deadline
+                    )
+                    if intact:
+                        receipts[item.candidate_sha256] = evidence
+                documents[str(item.candidate_index)] = evidence.document()
+                status = _restrict_text_status(item.status, evidence.outcome)
+                if status is not item.status:
+                    item = replace(item, status=status, reason_codes=(evidence.reason,))
+            verdicts.append(item)
+        run.record["candidate_text"] = {
+            "plan_sha256": run.text_plan.sha256,
+            "candidates": documents,
+        }
+        return rank_candidates(verdicts, identity_metric=result.identity_metric)
 
     async def _edit_source(
         self,
@@ -5894,6 +6020,15 @@ class GenerationPipelineService:
             decision = _terminal_for_verdict(
                 replace(facts, bundle_id=bundle_id, bundle_sha256=bundle_sha256, correction=claim)
             )
+            if (
+                decision.passed
+                and decision.deliverable == "correction"
+                and run.text_plan is not None
+            ):
+                decision = await self._check_corrected_text(run, claim, decision)
+                if not decision.passed and correction is not None:
+                    correction.pop("delivered", None)
+                    correction.update(status="not_corrected", reason=decision.reason)
         if run.shutdown and correction is not None and correction.get("status") == "interrupted":
             # Interrupt policy (decision 253): a graceful stop in the correction stage ends the
             # job exactly as a crash does, never in the generation verdict's own terminal.
@@ -5943,6 +6078,47 @@ class GenerationPipelineService:
             epoch=run.resumes,
             correction_cancel=correction_cancel,
         )
+
+    async def _check_corrected_text(
+        self, run: _Run, claim: _CorrectionClaim, decision: _Decision
+    ) -> _Decision:
+        assert self._corrector is not None and run.text_plan is not None
+        deadline = min(
+            run.deadline_monotonic,
+            self._monotonic() + self._settings.deadlines.verification_seconds,
+        )
+        try:
+            async with asyncio.timeout(max(0.0, deadline - self._monotonic())):
+                data, _media = await self._corrector.result_bytes(
+                    claim.correction_job_id, claim.result_sha256
+                )
+                plan = run.text_plan
+                if claim.text_scope is not None:
+                    plan = claim.text_scope.bind(
+                        plan,
+                        source_sha256=claim.source_sha256,
+                        candidate=data,
+                        candidate_sha256=claim.result_sha256,
+                    )
+                evidence = await self._check_candidate_text(
+                    run, data, claim.result_sha256, deadline, bound_plan=plan
+                )
+        except Exception:
+            evidence = TextEvidence(
+                claim.result_sha256,
+                run.text_plan.sha256,
+                TextOutcome.UNVERIFIED,
+                "text_corrected_candidate_unavailable",
+            )
+        run.record["corrected_candidate_text"] = evidence.document()
+        if evidence.outcome is TextOutcome.PASSED:
+            return decision
+        status = (
+            GenerationJobState.NOT_COMPLETED
+            if evidence.outcome is TextOutcome.FAILED
+            else GenerationJobState.NEEDS_REVIEW
+        )
+        return _Decision(status, evidence.reason, generation_passed=decision.generation_passed)
 
     def _verdict_terminal_record(
         self,
@@ -6156,6 +6332,11 @@ class GenerationPipelineService:
             frozen_bundle_withheld=withheld,
             user_references=user_references,
             edit_reference_plan=run.edit_reference_plan,
+            text_plan_sha256=(
+                run.text_plan.sha256
+                if run.text_plan is not None and run.text_plan.problem == "text_scope_unverified"
+                else None
+            ),
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
@@ -6257,6 +6438,7 @@ class GenerationPipelineService:
             cap_reasons=outcome.cap_reasons,
             passed=outcome.passed,
             offered_sha256=outcome.delivered_sha256,
+            text_scope=outcome.text_scope,
         )
 
     async def _run_correction(
@@ -6660,6 +6842,18 @@ class GenerationPipelineService:
         if verdict is None:
             return _Recheck(failure="verdict_record_invalid")
         record = job.record
+        request = record.get("request")
+        checker = self._text_checker
+        explicit = request.get("text_check") if isinstance(request, Mapping) else None
+        if "candidate_text" not in record and (
+            _request_needs_text_evidence(request)
+            or (
+                checker is not None
+                and checker.can_attest
+                and (explicit or checker.settings.default_mode) != "off"
+            )
+        ):
+            return _Recheck(failure="restored_text_evidence_unavailable")
         caps = record.get("caps")
         facts = _Facts(
             job_id=wait.job_id,
@@ -7204,7 +7398,9 @@ def _verdict_record_document(
     ranked = pending.result.ranked
     planner = run.record.get("planner")
     return {
-        "schema": VERDICT_RECORD_SCHEMA,
+        "schema": TEXT_VERDICT_RECORD_SCHEMA
+        if "candidate_text" in run.record
+        else VERDICT_RECORD_SCHEMA,
         "job_id": run.job_id,
         "request_sha256": request_sha256,
         "config_sha256": config_sha256,
@@ -7213,6 +7409,11 @@ def _verdict_record_document(
         "requirements_sha256": ranked[0].requirements_sha256,
         "original_prompt_sha256": pending.original_prompt_sha256,
         "references_sha256": pending.references_sha256,
+        **(
+            {"candidate_text": run.record["candidate_text"]}
+            if "candidate_text" in run.record
+            else {}
+        ),
         "verdicts": [
             {
                 "candidate_index": item.candidate_index,
@@ -7301,12 +7502,23 @@ def _restored_verdict(
         document = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
     except ValueError:
         return None
-    if not isinstance(document, dict) or set(document) != _VERDICT_RECORD_KEYS:
+    if not isinstance(document, dict):
+        return None
+    text = job.record.get("candidate_text")
+    if text is None:
+        if set(document) != _VERDICT_RECORD_KEYS or document["schema"] != VERDICT_RECORD_SCHEMA:
+            return None
+    elif (
+        set(document) != _VERDICT_RECORD_KEYS | {"candidate_text"}
+        or document["schema"] != TEXT_VERDICT_RECORD_SCHEMA
+        or document["candidate_text"] != text
+        or not isinstance(text, dict)
+        or set(text) != {"plan_sha256", "candidates"}
+    ):
         return None
     planner = job.record.get("planner")
     if (
-        document["schema"] != VERDICT_RECORD_SCHEMA
-        or document["job_id"] != job.job_id
+        document["job_id"] != job.job_id
         or job.job_id != wait.job_id
         or document["request_sha256"] != job.request_sha256
         or document["config_sha256"] != config_sha256
@@ -7349,6 +7561,33 @@ def _restored_verdict(
     ):
         return None
     passed = status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    if (
+        passed
+        and _request_needs_text_evidence(job.record.get("request"))
+        and (not isinstance(text, dict) or text["plan_sha256"] is None)
+    ):
+        return None
+    if passed and isinstance(text, dict) and text["plan_sha256"] is not None:
+        candidates = text["candidates"]
+        receipt = candidates.get(str(candidate_index)) if isinstance(candidates, dict) else None
+        identities = (
+            _str_list(receipt.get("reader_identities")) if isinstance(receipt, dict) else None
+        )
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("schema") != "candidate-text/1"
+            or receipt.get("outcome") != TextOutcome.PASSED.value
+            or receipt.get("reason") != "text_matched"
+            or receipt.get("candidate_sha256") != entry["candidate_sha256"]
+            or not _digest_text(text.get("plan_sha256"))
+            or receipt.get("obligations_sha256") != text.get("plan_sha256")
+            or not identities
+            or len(set(identities)) != len(identities)
+            or not all(_digest_text(identity) for identity in identities)
+        ):
+            return None
+    if isinstance(text, dict) and text["plan_sha256"] is None and text["candidates"] != {}:
+        return None
     if passed and (
         reasons != (PASS_REASON,)
         or caps
@@ -7371,6 +7610,12 @@ def _restored_verdict(
         cap_reasons=caps,
         status=status,
         reason_codes=reasons,
+    )
+
+
+def _request_needs_text_evidence(request: object) -> bool:
+    return isinstance(request, Mapping) and (
+        request.get("text_check") in ("strict", "lenient") or "expected_text_count" in request
     )
 
 

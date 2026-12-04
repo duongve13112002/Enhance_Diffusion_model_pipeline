@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, cast
 
+from image_correction.candidate_text import TextMarkShadow
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_jobs import CorrectionJobStore
 from image_correction.correction_pipeline import (
@@ -472,6 +473,8 @@ class ReviewedCorrectionComposer:
         optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
         global_structure: GlobalStructureParameters | None = None,
         global_structure_decides: bool = False,
+        text_mark_shadow: TextMarkShadow | None = None,
+        text_plan_sha256: str | None = None,
     ) -> None:
         """``min_host_contact_fraction`` is the configured placement host contact
         (``placement_host_contact_fraction``); None routes hosted placements to review.
@@ -490,6 +493,8 @@ class ReviewedCorrectionComposer:
         self._optional_policy = optional_policy
         self._global_structure = global_structure
         self._global_structure_decides = global_structure_decides
+        self._text_mark_shadow = text_mark_shadow
+        self._text_plan_sha256 = text_plan_sha256
 
     def region_drop(
         self,
@@ -563,6 +568,8 @@ class ReviewedCorrectionComposer:
             min_host_contact_fraction=self._min_host_contact_fraction,
             placement_authority=placement_authority,
             reference_pass=None if reference_pass is None else reference_pass.scope,
+            text_plan_sha256=self._text_plan_sha256,
+            text_mark_shadow=self._text_mark_shadow,
         )
         work._reference_pass = reference_pass
         edit_request = work.edit_request
@@ -652,6 +659,7 @@ class ReviewedCorrectionComposer:
             optional_policy=self._optional_policy,
             global_structure=self._global_structure,
             global_structure_decides=self._global_structure_decides,
+            text_mark_shadow=self._text_mark_shadow,
         )
         return ReviewedCorrectionBinding(
             execution_id,

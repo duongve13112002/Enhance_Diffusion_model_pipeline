@@ -64,6 +64,8 @@ requirement_planner:
       # One reader call per job; the edit reader makes no re-judge.
       max_calls_per_job: 1
 correction:
+  source_marks:
+    mode: "off"
   references:
     mode: auto
     # A keyword the reader did not affirm is never requested, so frozen reuse stays refused.

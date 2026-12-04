@@ -8,6 +8,8 @@
 merged_vlm:
   mode: "off"
 correction:
+  source_marks:
+    mode: "off"
   references:
     # allow reuses only a bound frozen bundle when negation scope is unproven.
     frozen_reuse_unproven_negation: refuse

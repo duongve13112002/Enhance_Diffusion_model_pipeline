@@ -48,6 +48,7 @@ from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_negation_judge import NegationJudgeCallable
 from image_correction.call_limits import admits
+from image_correction.candidate_text import candidate_text_from_settings
 from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     StoreTransferWindowError,
@@ -2716,6 +2717,7 @@ def generation_service_from_runtime(
         corrector=corrector,
         edit_source_envelope=_edit_source_envelope(resolved),
         require_edit_source_envelope=True,
+        text_checker=candidate_text_from_settings(resolved),
     )
 
 

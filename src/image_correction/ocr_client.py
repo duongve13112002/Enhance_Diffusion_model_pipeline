@@ -358,6 +358,9 @@ class OcrTextReader:
     def read(self, image_bytes: bytes) -> OcrResponse:
         return asyncio.run(self._client.read(image_bytes))
 
+    async def read_bound(self, data: bytes, *, deadline_monotonic: float) -> OcrResponse:
+        return await self._client.read(data, deadline_monotonic=deadline_monotonic)
+
     def __repr__(self) -> str:
         return f"OcrTextReader(reader_id={self.reader_id!r})"
 

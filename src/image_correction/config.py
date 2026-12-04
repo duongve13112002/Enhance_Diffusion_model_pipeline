@@ -9759,6 +9759,21 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
         return self
 
 
+class SourceMarkSettings(FrozenConfigModel):
+    """R-262 rollout state for source-mark evidence."""
+
+    mode: Literal["off", "shadow", "enforce"]
+    max_marks: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def require_mark_authority(self) -> Self:
+        if self.mode == "enforce":
+            raise ValueError("source_marks_inventory_authority_required")
+        if (self.mode == "shadow") != (self.max_marks is not None):
+            raise ValueError("source_marks shadow requires max_marks only in shadow mode")
+        return self
+
+
 class CorrectionSettings(FrozenConfigModel):
     service: CorrectionServiceSettings
     store: CorrectionStoreSettings
@@ -9768,6 +9783,7 @@ class CorrectionSettings(FrozenConfigModel):
     preservation: dict[str, CorrectionPreservationSettings]
     cloud_budget: CorrectionCloudBudgetSettings
     support_preview: SupportPreviewSettings
+    source_marks: SourceMarkSettings
     # R3-OBJECT-FIT (decisions 473, 474): required, never defaulted; every tracked profile
     # states ``enabled: false`` (today's behaviour). A missing block is refused.
     object_fit: ObjectFitSettings
@@ -9866,6 +9882,8 @@ class CorrectionSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         missing = set(cls.model_fields).difference(value) - {"references", "edit_batching"}
+        if "source_marks" in missing:
+            raise ValueError("correction.source_marks must be declared explicitly")
         if missing:
             raise ValueError("correction profile must declare every setting explicitly")
         return value
@@ -16109,6 +16127,8 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         payload["count_verification"]["qualification"].pop("report_path", None)
     if settings.correction is not None:
         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
+        if settings.correction.source_marks.mode == "off":
+            payload["correction"].pop("source_marks", None)
         references = settings.correction.references
         if references is not None and not references.multipass.enabled:
             block = payload["correction"].get("references")

@@ -32,6 +32,7 @@ from .audit_plan import (
 from .auto_reference_access import AutomaticReferenceEvidence
 from .auto_reference_evidence import AutoReferenceOverlay
 from .automatic_review import AUTOMATIC_REVIEWER_ID
+from .candidate_text import Box, TextMarkShadow
 from .config import ObjectFitSettings, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
@@ -513,6 +514,8 @@ def assemble_correction_pipeline_input(
     min_host_contact_fraction: float | None = None,
     placement_authority: object = None,
     reference_pass: ReferencePass | None = None,
+    text_plan_sha256: str | None = None,
+    text_mark_shadow: TextMarkShadow | None = None,
 ) -> CorrectionPipelineInput:
     """Create one pipeline input, stopping conservatively on missing support.
 
@@ -541,6 +544,8 @@ def assemble_correction_pipeline_input(
         min_host_contact_fraction=min_host_contact_fraction,
         placement_authority=placement_authority,
         reference_pass=reference_pass,
+        text_plan_sha256=text_plan_sha256,
+        text_mark_shadow=text_mark_shadow,
     )
     # The single completion guard: every READY return of ``_assemble_support`` (visible,
     # host subregion, approved placement, global, frozen preview and plural) passes here.
@@ -603,6 +608,8 @@ def _assemble_support(
     min_host_contact_fraction: float | None,
     placement_authority: object,
     reference_pass: ReferencePass | None,
+    text_plan_sha256: str | None,
+    text_mark_shadow: TextMarkShadow | None,
 ) -> CorrectionPipelineInput:
     """Build the pipeline input; the public wrapper enforces the completion deadline."""
 
@@ -684,6 +691,7 @@ def _assemble_support(
             references.reason,
             None,
         )
+    shadow_source = None if text_mark_shadow is None else text_mark_shadow.start(source, None)
     resolved_support = _resolve_regions(
         request,
         source,
@@ -851,7 +859,7 @@ def _assemble_support(
                 "relation_support_area_exceeded",
                 None,
             )
-    return _pipeline_input(
+    work = _pipeline_input(
         request,
         strategy,
         requirements,
@@ -882,6 +890,66 @@ def _assemble_support(
             if approval.approve_envelope and len(approval.candidate_ids) > 1
         ),
     )
+    work._text_shadow_source = shadow_source
+    if text_plan_sha256 and diagnostic_support_mask_png is not None and not relation:
+        work._text_plan_sha256 = text_plan_sha256
+        work._text_regions = _reviewed_text_regions(
+            request, support_view, edit_request, region_masks
+        )
+    return work
+
+
+def _reviewed_text_regions(
+    request: SupportAssemblyRequest,
+    plan: AuditPlan,
+    editor: EditRequest,
+    masks: Mapping[str, ValidatedMask],
+) -> dict[str, Box]:
+    """Bind exact rectangular rendered support through admitted edit/region assignments."""
+    plan_edits = {edit.id: edit for edit in plan.edits}
+    bindings = {region.region_id: region for region in editor.regions}
+    size = editor.source.descriptor.size
+    by_requirement: dict[str, set[Box | None]] = {}
+    for edit in editor.edits:
+        effective = set(
+            _effective_region_ids(plan.model_copy(update={"edits": (plan_edits[edit.edit_id],)}))
+        )
+        for requirement_id in edit.requirement_ids:
+            boxes = by_requirement.setdefault(requirement_id, set())
+            regions = [
+                bindings[region_id]
+                for region_id in edit.region_ids
+                if region_id in effective and requirement_id in bindings[region_id].requirement_ids
+            ]
+            if not regions or any(
+                item.support_kind in {RegionSupportKind.EDITOR_PLACED, RegionSupportKind.GLOBAL}
+                for item in regions
+            ):
+                boxes.add(None)
+                continue
+            try:
+                support = _clip_to_user_mask(
+                    request,
+                    combine_masks(
+                        tuple(masks[item.region_id].png for item in regions),
+                        width=size.width,
+                        height=size.height,
+                    ),
+                )
+            except (ValueError, UserMaskError):
+                boxes.add(None)
+                continue
+            box = support.box
+            boxes.add(
+                (box.x0, box.y0, box.x1, box.y1)
+                if 0 < support.area_pixels == (box.x1 - box.x0) * (box.y1 - box.y0)
+                else None
+            )
+    return {
+        key: exact
+        for key, boxes in by_requirement.items()
+        if len(boxes) == 1 and (exact := next(iter(boxes))) is not None
+    }
 
 
 def _preflight(

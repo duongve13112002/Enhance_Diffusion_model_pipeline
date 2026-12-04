@@ -18,14 +18,16 @@ import json
 import random
 import sqlite3
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
+from image_correction.candidate_text import CandidateTextChecker
 from image_correction.generation_entry import GENERATION_CONTRACT, _identity
 from image_correction.generation_http_client import CONTRACT as CLIENT_CONTRACT
 from image_correction.generation_jobs import GenerationJobState
@@ -43,6 +45,7 @@ from image_correction.generation_pipeline import (
 from image_correction.generation_registry import (
     GeneratorBatchSettings,
     GeneratorOutputGeometrySettings,
+    GeneratorSettings,
     batch_measurement_binding,
 )
 from image_correction.generation_resume import (
@@ -72,6 +75,8 @@ from tests.unit.test_generation_request_images import (
     sha,
 )
 from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
+from tests.unit.test_phase2_text_gate import Reader
+from tests.unit.test_phase2_text_gate import settings as text_reader_settings
 
 ALL = frozenset(OPTIONAL_REQUEST_FIELDS)
 HEX = "0123456789abcdef"
@@ -106,6 +111,13 @@ def reference_stages(settings: Any) -> ScriptedStages:
     return stages
 
 
+def receipt_capable_text_checker() -> CandidateTextChecker:
+    """Use the phase-2 boxed OCR receipt double behind the real candidate checker."""
+
+    reader = Reader()
+    return CandidateTextChecker(text_reader_settings(), lambda: (reader,))
+
+
 def full_service(root: Path, **kwargs: Any) -> GenerationPipelineService:
     """A service whose admission consumes every optional field (labelled: the production
     capability set is ``SUPPORTED_REQUEST_FIELDS``)."""
@@ -117,6 +129,7 @@ def full_service(root: Path, **kwargs: Any) -> GenerationPipelineService:
         settings=settings_,
         corrector=StubCorrector(),
         request_capabilities=ALL,
+        text_checker=receipt_capable_text_checker(),
         **kwargs,
     )[0]
 
@@ -279,7 +292,8 @@ def test_a_field_outside_the_capability_set_is_refused_by_name_even_when_valid(
     submission = GenerationSubmission(PROMPT_TAGS, **{name: VALID_OPTIONAL[name]})
     assert refusal(service, submission) == (f"{name}_unsupported", 400)
     # The gate runs first: an invalid value of a refused field is still refused by name.
-    invalid = GenerationSubmission(PROMPT_TAGS, **{name: "?"})
+    invalid_fields: dict[str, Any] = {name: "?"}
+    invalid = GenerationSubmission(PROMPT_TAGS, **invalid_fields)
     assert refusal(service, invalid) == (f"{name}_unsupported", 400)
 
 
@@ -291,6 +305,27 @@ async def test_the_http_route_refuses_an_unsupported_field_before_any_work(tmp_p
     assert (response.status_code, response.json()) == (400, {"error": "text_check_unsupported"})
     assert stages.events == [] and store.count_open() == 0
     await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text_fields",
+    [{"text_check": "strict"}, {"text_check": "lenient"}, {"expected_text": ["brown mane"]}],
+)
+async def test_a_text_capability_without_a_checker_is_refused_before_work(
+    tmp_path: Path, text_fields: dict[str, Any]
+) -> None:
+    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    try:
+        async with client_for(build_app(service)) as client:
+            response = await post(client, {"prompt": PROMPT_TAGS, **text_fields})
+        assert (response.status_code, response.json()) == (
+            400,
+            {"error": "text_verification_unavailable"},
+        )
+        assert stages.events == [] and store.count_open() == 0
+    finally:
+        await service.aclose()
 
 
 def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path) -> None:
@@ -455,7 +490,7 @@ def _with_generator(**update: Any) -> Any:
     return settings.model_copy(update={"generators": {**settings.generators, GENERATOR: generator}})
 
 
-DEV_GEOMETRY = pipeline_settings().generators[GENERATOR].output_geometry
+DEV_GEOMETRY = cast(GeneratorSettings, pipeline_settings().generators[GENERATOR]).output_geometry
 DEV_TABLE = DEV_GEOMETRY.aspect_sizes  # type: ignore[union-attr]
 
 
@@ -472,7 +507,7 @@ def test_ac21_the_production_service_serves_each_table_aspect_as_its_exact_size(
 
 
 def test_ac23_a_measured_batch_refuses_a_size_above_the_measured_pixels(tmp_path: Path) -> None:
-    generator = pipeline_settings().generators[GENERATOR]
+    generator = cast(GeneratorSettings, pipeline_settings().generators[GENERATOR])
     assert generator.client is not None and generator.client.request.size == "1024x1024"
     measured = GeneratorBatchSettings(
         status="measured",
@@ -521,8 +556,8 @@ def test_ac06_ac07_ac08_ac09_every_caller_value_and_image_byte_digest_changes_th
     service = full_service(tmp_path)
     settings_ = edit_settings()
     generator = settings_.select_generator(None)[1]
-    profile_size = generator.client.request.size  # type: ignore[union-attr]
-    default_aspect = generator.output_geometry.default_aspect_ratio  # type: ignore[union-attr]
+    profile_size = generator.client.request.size
+    default_aspect = generator.output_geometry.default_aspect_ratio
     refs = (image(DIGEST_B), image(DIGEST_C))
     variants: dict[str, dict[str, Any]] = {
         "base": {},
@@ -646,11 +681,14 @@ def test_ac05_property_a_stored_request_re_resolves_to_the_same_document_and_dig
 
 @pytest.mark.asyncio
 async def test_ac28_a_changed_v2_field_under_the_same_key_is_409(tmp_path: Path) -> None:
-    service, stages, _ = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, _ = make_service(
+        tmp_path, request_capabilities=ALL, text_checker=receipt_capable_text_checker()
+    )
     body = {"prompt": PROMPT_TAGS, "size": "768x1024", "text_check": "strict"}
     async with client_for(build_app(service)) as client:
         created = await post(client, body)
         assert created.status_code == 202
+        change: dict[str, Any]
         for change in (
             {"size": "1024x768"},
             {"size": None},
@@ -708,8 +746,13 @@ V2_IMAGES = (IMAGE_B, IMAGE_C)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text_check", "expected_state"),
+    [("off", GenerationJobState.COMPLETED), ("strict", GenerationJobState.NEEDS_REVIEW)],
+    ids=["off-completes", "strict-requires-review"],
+)
 async def test_ac05_a_v2_job_stores_its_request_and_resumes_under_the_same_digest(
-    tmp_path: Path,
+    tmp_path: Path, text_check: str, expected_state: GenerationJobState
 ) -> None:
     settings_ = pipeline_settings()
     crashed = await crash(
@@ -717,23 +760,37 @@ async def test_ac05_a_v2_job_stores_its_request_and_resumes_under_the_same_diges
         at="plan",
         settings=settings_,
         stages=reference_stages(settings_),
-        submission=V2_SUBMISSION,
+        submission=replace(V2_SUBMISSION, text_check=text_check),
         images=V2_IMAGES,
-        service_kwargs={"request_capabilities": ALL},
+        service_kwargs={
+            "request_capabilities": ALL,
+            "text_checker": receipt_capable_text_checker(),
+        },
     )
     job = job_of(crashed)
     data, _ = crashed.store.read_artifact(crashed.job_id, "request", 0)
     fields = parse_request(decode_request(data, job_id=crashed.job_id))
     assert fields["requested"]["size"] == "768x1024" and fields["requested"]["n"] == 2
+    assert fields["requested"]["text_check"] == text_check
     assert [item["label"] for item in fields["user_references"]] == [NFD, None]
     service, second, _ = await restart(
-        crashed, tmp_path, stages=reference_stages(settings_), request_capabilities=ALL
+        crashed,
+        tmp_path,
+        stages=reference_stages(settings_),
+        request_capabilities=ALL,
+        text_checker=receipt_capable_text_checker(),
     )
     assert second.names()[:2] == ["resume", "plan"]
     final = job_of(crashed)
-    assert final.state is GenerationJobState.COMPLETED
+    assert final.state is expected_state
     assert final.request_sha256 == job.request_sha256
     assert final.record["request"]["size"] == "768x1024"
+    if text_check == "strict":
+        receipts = final.record["candidate_text"]["candidates"]
+        assert receipts and {receipt["reason"] for receipt in receipts.values()} == {
+            "text_not_checked"
+        }
+        assert not final.record.get("pass_proof")
     await service.aclose()
 
 
@@ -749,7 +806,10 @@ async def test_a_restart_that_no_longer_consumes_a_stored_field_fails_the_job_cl
         stages=reference_stages(settings_),
         submission=V2_SUBMISSION,
         images=V2_IMAGES,
-        service_kwargs={"request_capabilities": ALL},
+        service_kwargs={
+            "request_capabilities": ALL,
+            "text_checker": receipt_capable_text_checker(),
+        },
     )
     service, second, recovered = await restart(
         crashed, tmp_path, request_capabilities=ALL - {"text_check"}
@@ -837,6 +897,7 @@ async def test_a_v2_route_round_trip_sends_every_field_to_admission(tmp_path: Pa
         settings=settings_,
         corrector=StubCorrector(),
         request_capabilities=ALL,
+        text_checker=receipt_capable_text_checker(),
     )
     seen: list[GenerationSubmission] = []
     original = service._resolve

@@ -32,7 +32,8 @@ from image_correction.support_preview import (
     sam_segmentation_identity,
     validate_frozen_preview,
 )
-from tests.unit.test_support_assembly import SamExecutor, _approved, _mask, _request
+from tests.registry_authority_fixtures import request_for_reviewed_support
+from tests.unit.test_support_assembly import PROMPT, SamExecutor, _approved, _mask, _request
 from tests.unit.test_support_preview import assemble, frozen_request, settings
 
 
@@ -478,7 +479,7 @@ def _exercise_route_support_budget(
     authorization.support_request = request
     executor._runtime_loader = lambda: SimpleNamespace(
         load_request_assets=lambda *_a, **_kw: SimpleNamespace(
-            request=SimpleNamespace(policy=request.policy),
+            request=request_for_reviewed_support(request, PROMPT),
             source_bytes=request.source_bytes,
             references=object(),
             user_mask=None,

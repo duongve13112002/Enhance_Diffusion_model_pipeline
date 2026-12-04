@@ -8,7 +8,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -32,6 +32,7 @@ from image_correction.auto_reference_evidence import (
     AutoEditAssignment,
     AutoReferenceRecord,
 )
+from image_correction.candidate_text import Box, ReviewedTextScope, ShadowSource, TextMarkShadow
 from image_correction.composite_transport import SentEdit, plan_sent_edit
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.correction_jobs import (
@@ -254,6 +255,9 @@ class CorrectionPipelineInput(PipelineModel):
     _auto_reference_use: AutoReferenceUse | None = PrivateAttr(None)
     _reference_pass: ReferencePassExecution | None = PrivateAttr(None)
     _edit_reference_plan: EditReferencePlan | None = PrivateAttr(None)
+    _text_shadow_source: ShadowSource | None = PrivateAttr(None)
+    _text_plan_sha256: str | None = PrivateAttr(None)
+    _text_regions: dict[str, Box] = PrivateAttr(default_factory=dict)
 
     job_id: RegistryId
     reviewed_plan: SkipValidation[ReviewedPlanReplay]
@@ -499,6 +503,9 @@ class CorrectionPipelineResult(PipelineModel):
     visual_report: VerificationReport | None = None
     final_decision: FinalResultDecision | None = None
     composite: CompositeRecord | None = None
+    text_scope: ReviewedTextScope | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Decision 35 / QA P3-6: the downscaled canvas this attempt sent (or would have
     # sent), on every terminal result after the plan, not only on a composite.
     sent_resize: CompositeResize | None = None
@@ -1135,6 +1142,7 @@ class CorrectionPipeline:
         global_structure: GlobalStructureParameters | None = None,
         global_structure_decides: bool = False,
         timing_clock: Callable[[], float] = time.monotonic,
+        text_mark_shadow: TextMarkShadow | None = None,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
@@ -1183,6 +1191,7 @@ class CorrectionPipeline:
         self._global_structure_decides = global_structure_decides
         # Decision 305.1: stage durations only; separate from the deadline clock above.
         self._timing_clock = timing_clock
+        self._text_mark_shadow = text_mark_shadow
 
     @contextmanager
     def _timed(self, stage: TimedStage) -> Iterator[None]:
@@ -1462,23 +1471,82 @@ class CorrectionPipeline:
             if refused is not None:
                 return refused
         dispatched: list[EditDispatch] = []
-        return _with_sent_references(
-            self._run_edit(
-                work,
-                reviewed_request,
-                request,
-                edit_request,
-                sent,
-                composite_mask,
-                base_key,
-                disposition,
-                replay,
-                dispatched,
-                matched_references,
-            ),
-            sent_references,
+        shadow = self._text_mark_shadow if replay is None else None
+        source = work._text_shadow_source
+        if shadow is not None and not self._cancel_requested():
+            # Use only a support mask in the actual editor source frame. An absent or
+            # unproven transform stays a scope refusal rather than a whole-image claim.
+            mask = (
+                work.diagnostic_support_mask_png
+                if (sent is None or not sent.transformed) and execution is None
+                else None
+            )
+            try:
+                if source is None or source.source_sha256 != edit_request.source.descriptor.sha256:
+                    source = shadow.start(edit_request.source, mask)
+                else:
+                    source = replace(source, mask=mask)
+            except Exception:
+                source = None
+        shadow_submitted = False
+
+        def shadow_candidate(
+            candidate: ImagePayload | None, technical: TechnicalVerificationReport | None
+        ) -> None:
+            nonlocal shadow_submitted
+            if shadow is not None and source is not None and not shadow_submitted:
+                shadow_submitted = True
+                with suppress(Exception):
+                    shadow.observe(
+                        work.job_id,
+                        source,
+                        None if self._cancel_requested() else candidate,
+                        None if technical is None else technical.source_sha256,
+                        None if technical is None else technical.candidate_sha256,
+                    )
+
+        result = self._run_edit(
+            work,
+            reviewed_request,
+            request,
+            edit_request,
+            sent,
+            composite_mask,
+            base_key,
+            disposition,
+            replay,
             dispatched,
+            matched_references,
+            shadow_candidate if source is not None else None,
         )
+        shadow_candidate(result.final_candidate, result.technical_report)
+        final = result.final_candidate
+        technical = result.technical_report
+        source_descriptor = reviewed_request.source.descriptor
+        if (
+            replay is None
+            and work._text_plan_sha256 is not None
+            and work._text_regions
+            and (sent is None or not sent.transformed)
+            and technical is not None
+            and technical.outcome is TechnicalOutcome.PASSED
+            and technical.source_sha256 == source_descriptor.sha256
+            and final is not None
+            and final.descriptor.sha256 == technical.candidate_sha256
+            and final.descriptor.size == source_descriptor.size
+        ):
+            result = result.model_copy(
+                update={
+                    "text_scope": ReviewedTextScope(
+                        plan_sha256=work._text_plan_sha256,
+                        source_sha256=source_descriptor.sha256,
+                        candidate_sha256=final.descriptor.sha256,
+                        size=source_descriptor.size,
+                        regions=work._text_regions,
+                    )
+                }
+            )
+        return _with_sent_references(result, sent_references, dispatched)
 
     def _cap_references(
         self,
@@ -1561,6 +1629,8 @@ class CorrectionPipeline:
         replay: PipelineReplayRecord | None,
         dispatched: list[EditDispatch],
         matched_references: tuple[PlannedEditReference, ...] | None,
+        shadow_candidate: Callable[[ImagePayload | None, TechnicalVerificationReport | None], None]
+        | None,
     ) -> CorrectionPipelineResult:
         """Run the planned request from compilation to the result gate.
 
@@ -1815,6 +1885,10 @@ class CorrectionPipeline:
                     technical=technical,
                 )
 
+        if shadow_candidate is not None:
+            shadow_candidate(
+                editor_result.candidate if composite is None else composite.final, technical
+            )
         visual: VerificationReport | None = None
         unverified_reason: str | None = None
         # An editor-placed report is NEEDS_REVIEW only for its unverifiable exterior; the

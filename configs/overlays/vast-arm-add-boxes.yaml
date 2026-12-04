@@ -2,6 +2,8 @@
 # placement boxes and a support mask (the default, mode A). Applied after vast-edit.yaml; compared
 # with vast-arm-add-editor-placed.yaml (comparison group `add-placement-mode`). Not a runtime profile.
 correction:
+  source_marks:
+    mode: "off"
   review:
     automatic_add:
       placement_mode: boxes

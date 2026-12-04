@@ -522,7 +522,7 @@ Details and sources: [note](../docs/note/R3-gemini-vlm-provider.md).
 
 ## Text verification keys (R3-FEATURES-E2, decisions 346-348)
 
-Optional top-level block, off wherever it is absent: no committed profile declares `text_verification`, and an absent block changes no serialized profile or digest. Apply [`overlays/text-verification.example.yaml`](overlays/text-verification.example.yaml) to an untracked copy of a profile; the numbers there are examples. Every field of the block and of each reader is required (decision 315). Design and behaviour: [R3 text check](../docs/note/R3-text-check.md). **Status:** the keys load and register their credentials, but no generation path calls the readers yet (the coordinator stage is E2e), so a request that names `text_check` is still refused `text_check_unsupported`.
+The optional `text_verification` block enables generation text checks when the configured quorum can supply OCR receipts. Base runtime profiles omit the block and retain their existing serialized profile and digest. Apply [the OCR overlay](overlays/text-verification.example.yaml) to an untracked copy of a profile. Declare every field in the block and in each reader (decision 315). [R3 text check](../docs/note/R3-text-check.md)
 
 | Key | Effect |
 |---|---|
@@ -534,10 +534,11 @@ Optional top-level block, off wherever it is absent: no committed profile declar
 | `readers[].allow_remote_endpoint`, `tls_ca_bundle_file` | Loopback IP literals may use plain HTTP; any other host needs HTTPS and the approval; a private CA bundle is a project-local file. |
 | `readers[].api_key_file` | The reader's service key, a direct child of `.secrets/`; one credential role per listener, never another role's key. |
 | `readers[].connect_timeout_seconds`, `read_timeout_seconds`, `total_deadline_seconds`, `retry_backoff_seconds`, `max_response_bytes` | Per-call bounds; the deadline must cover the retries. |
-
 | `max_expected_texts`, `max_expected_text_characters` | Bounds of one job's expected-text plan (planner texts plus the request's `expected_text`); at least 1, required; more or longer is `unverified` (`text_expectation_limit`), never truncated. |
 
 A profile without readers must say `default_mode: off`, `min_agreeing_readers: null` and `readers: []`; the two expected-text keys are still required.
+
+Correction profiles explicitly set `correction.source_marks.mode`. Use `off` for ordinary runs or apply [the source-marks shadow overlay](overlays/source-marks-shadow.example.yaml) for advisory collection. Shadow requires a positive `max_marks` and uses the configured OCR deadlines. The `enforce` mode fails validation pending inventory authority.
 
 ## Model-memory pass keys (T-E2f, decisions 347, 352, 514)
 

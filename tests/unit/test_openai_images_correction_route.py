@@ -27,7 +27,7 @@ from PIL import Image
 from prompt_token_fakes import counter_for, fake_contract, fake_counter
 from test_candidate_coordinator import job_store, queue_candidate, settings
 from test_openai_images_editor import expected_reference_projection
-from test_support_assembly import SOURCE, _request
+from test_support_assembly import PROMPT, SOURCE, _request
 
 import image_correction.openai_images_correction_route as route_module
 from image_correction.candidate_coordinator import (
@@ -71,6 +71,7 @@ from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VA
 from image_correction.qwen_prompt_tokens import QwenPromptCounter
 from image_correction.result_gate import BLOCK_OPTIONAL_CHECKS
 from image_correction.support_assembly import assemble_correction_pipeline_input
+from tests.registry_authority_fixtures import request_for_reviewed_support
 from tests.support.images_edit_mocks import (
     VLLM_OMNI_FLUX2_KLEIN,
     ImagesEditMockServer,
@@ -800,7 +801,7 @@ class Runtime:
         assert cloud_editor is self.expect_cloud
         authorization = self.registry.authorizations[job_id]
         return SimpleNamespace(
-            request=SimpleNamespace(policy=authorization.support_request.policy),
+            request=request_for_reviewed_support(authorization.support_request, PROMPT),
             source_bytes=SOURCE,
             references=object(),
             user_mask=None,

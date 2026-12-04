@@ -484,6 +484,33 @@ def test_visible_support_builds_exact_capability_and_plan_bound_request() -> Non
     assert _request_binding_problem(work, work.edit_request) is None
 
 
+def test_text_scope_is_the_admitted_rendered_rectangle_keyed_by_requirement_id() -> None:
+    executor = SamExecutor((_mask((1, 1, 5, 6)),))
+    request = _approved(_request(), executor)
+    work = assemble_correction_pipeline_input(
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        text_plan_sha256="d" * 64,
+    )
+    assert work.support_status is SupportStatus.READY
+    assert work._text_regions == {"q1": (1, 1, 5, 6)}
+    assert work._text_plan_sha256 == "d" * 64
+
+    pixels = Image.new("L", (8, 8))
+    pixels.paste(255, (1, 1, 5, 6))
+    pixels.putpixel((3, 3), 0)
+    executor = SamExecutor((encode_binary_mask(pixels),))
+    work = assemble_correction_pipeline_input(
+        _approved(_request(), executor),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        text_plan_sha256="d" * 64,
+    )
+    assert work.support_status is SupportStatus.READY
+    assert work._text_regions == {}
+
+
 def test_support_evidence_value_objects_reject_ambiguous_or_mutable_input() -> None:
     with pytest.raises(ValueError, match="approval identity"):
         CandidateApproval("", "a" * 64)

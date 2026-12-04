@@ -25,6 +25,7 @@ from image_correction.automatic_review import (
     settle_automatic_exit,
     write_disposition,
 )
+from image_correction.candidate_text import own_text_mark_shadow
 from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_jobs import (
     PLACEMENT_REPLAN_REQUIRED,
@@ -529,6 +530,7 @@ class CandidateCoordinator:
         routes: tuple[CandidateRoute, ...],
         settings: CandidateCoordinatorSettings,
         count_reader: CountRouteReader | None = None,
+        observe_source_marks: bool = False,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("candidate coordinator store is invalid")
@@ -570,6 +572,7 @@ class CandidateCoordinator:
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_routes: dict[str, CandidateRoute] = {}
         self._count_reader = count_reader
+        self._observe_source_marks = observe_source_marks
 
     @property
     def review_mode(self) -> CandidateReviewMode:
@@ -585,7 +588,18 @@ class CandidateCoordinator:
             self._admitted += 1
         try:
             async with self._slots:
-                return await self._run_admitted(job_id, expected_etag=expected_etag)
+                if not self._observe_source_marks:
+                    return await self._run_admitted(job_id, expected_etag=expected_etag)
+                async with own_text_mark_shadow() as shadow:
+                    result = await self._run_admitted(job_id, expected_etag=expected_etag)
+                    if not result.cancel_requested and result.state in {
+                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+                        CorrectionJobState.COMPLETED,
+                        CorrectionJobState.COMPLETED_UNVERIFIED,
+                        CorrectionJobState.NEEDS_REVIEW,
+                    }:
+                        await shadow.finish_observations()
+                    return result
         finally:
             with self._admission_lock:
                 self._admitted -= 1
@@ -4403,6 +4417,8 @@ def _result_summary(
         # QA P3-6: present only for a downscaling route, on success and failure alike,
         # so earlier summaries keep their shape.
         summary["sent_resize"] = asdict(result.sent_resize)
+    if result.text_scope is not None:
+        summary["text_scope"] = result.text_scope.model_dump(mode="json")
     if result.sent_references:
         # R2 WP12-B2b decision 55: present only on a capped reference route, so earlier
         # summaries keep their shape.

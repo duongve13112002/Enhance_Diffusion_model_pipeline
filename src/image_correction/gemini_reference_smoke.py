@@ -432,6 +432,8 @@ IMPLEMENTATION_FILES = (
     "prompt_segments.py",
     "text_carriers.py",
     "text_check.py",
+    "candidate_text.py",
+    "text_expectations.py",
     # Shared Claude admission and its prepared OCR image dependency.
     "ocr_call_window.py",
     "ocr_contracts.py",

@@ -26,6 +26,7 @@ from image_correction.candidate_coordinator import (
     CandidateExecutionContext,
     CandidateRouteRefusalError,
 )
+from image_correction.candidate_text import text_scope_plan_digest, text_shadow_from_settings
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
@@ -456,6 +457,7 @@ class OpenAIImagesCorrectionRouteExecutor:
         source_sha256: str,
         user_mask_sink: list[bytes] | None = None,
         user_reference_sink: list[UserSuppliedReference] | None = None,
+        text_plan_sink: list[str] | None = None,
     ) -> bytes:
         """Re-verify the stored request; a verified user mask and the verified user-supplied
         references are appended to their sinks."""
@@ -494,6 +496,10 @@ class OpenAIImagesCorrectionRouteExecutor:
             user_mask_sink.append(assets.user_mask)
         if user_reference_sink is not None:
             user_reference_sink.extend(assets.user_references)
+        if text_plan_sink is not None:
+            digest = text_scope_plan_digest(assets.request.upstream_metadata or {})
+            if digest is not None:
+                text_plan_sink.append(digest)
         return assets.source_bytes
 
     def _check_sent_source(self, request: EditRequest, reviewed_source: bytes) -> None:
@@ -619,11 +625,13 @@ class OpenAIImagesCorrectionRouteExecutor:
         source_sha256 = authorization.support_request.reviewed_plan.provenance.source_sha256
         verified_mask: list[bytes] = []
         verified_references: list[UserSuppliedReference] = []
+        verified_text_plan: list[str] = []
         self._revalidate(
             authorization,
             source_sha256=source_sha256,
             user_mask_sink=verified_mask,
             user_reference_sink=verified_references,
+            text_plan_sink=verified_text_plan,
         )
         owned = _OwnedImagesCall(wake_waiters=self._transport_slots.wake)
         with self._lock:
@@ -754,6 +762,8 @@ class OpenAIImagesCorrectionRouteExecutor:
                 optional_policy=optional_check_policy_from(self._resolved.settings),
                 global_structure=global_structure_parameters_from(self._resolved.settings),
                 global_structure_decides=global_structure_decides_from(self._resolved.settings),
+                text_mark_shadow=text_shadow_from_settings(self._resolved),
+                text_plan_sha256=verified_text_plan[0] if verified_text_plan else None,
             )
             support_remaining = context.support_deadline_monotonic - time.monotonic()
             if support_remaining <= 0:

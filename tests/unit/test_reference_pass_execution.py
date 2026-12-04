@@ -18,6 +18,15 @@ import image_correction.reference_pass_execution as reference_execution
 import image_correction.support_assembly as assembly
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, EditOperationKind
 from image_correction.candidate_coordinator import _result_summary
+from image_correction.candidate_text import (
+    FrozenTextPlan,
+    ScopedText,
+    TextMark,
+    TextOutcome,
+    TextRead,
+    TextReads,
+    judge_candidate_text,
+)
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -43,6 +52,7 @@ from image_correction.reference_dispatch import observe_edit_dispatch
 from image_correction.reference_pass_execution import _sequential_add, run_reference_passes
 from image_correction.references import BindingDecision, BindingStrength
 from image_correction.support_assembly import ReferenceImageEvidence
+from image_correction.text_check import TextExpectation
 from image_correction.user_supplied_references import (
     USER_REFERENCES_OVER_REFERENCE_LIMIT,
     UserSuppliedReference,
@@ -330,6 +340,7 @@ def execute(
     edit_rounds: int = 1,
     edit_batching: Any = None,
     on_select_source: Callable[[float], None] | None = None,
+    text_plan_sha256: str | None = None,
 ) -> Any:
     support = support_override or support_request()
     admissions: list[Any] = []
@@ -383,7 +394,9 @@ def execute(
         cancel_and_cleanup=lambda: None,
         verify_with_diagnostic_support=True,
     )
-    composer = ReviewedCorrectionComposer(route_resolver=lambda _: route)
+    composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _: route, text_plan_sha256=text_plan_sha256
+    )
     references = references_override or _references(
         mode="off",
         knowledge=None,
@@ -468,6 +481,57 @@ def execute(
     )
     assert result is not None or allow_single
     return result, editor, visual, admissions, sources
+
+
+def test_multipass_text_obligations_reach_the_exact_verified_final(monkeypatch: Any) -> None:
+    digest = "a" * 64
+    result, editor, _, _, _ = execute(monkeypatch, text_plan_sha256=digest)
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert len(editor.requests) == 2 and result.multipass_whole_verified
+    plan = FrozenTextPlan(
+        (
+            ScopedText(TextExpectation("present", "OPEN"), ("q1",), None, False, True),
+            ScopedText(TextExpectation("present", "EXIT"), ("q2",), None, False, True),
+        ),
+        digest,
+        "text_scope_unverified",
+    )
+    receipt = result.text_scope
+    candidate = result.final_candidate
+    assert receipt is not None and candidate is not None
+    bound = receipt.bind(
+        plan,
+        source_sha256=SOURCE_SHA,
+        candidate=candidate.data,
+        candidate_sha256=candidate.descriptor.sha256,
+    )
+    assert bound.problem is None
+    assert tuple(item.region for item in bound.obligations) == ((0, 0, 3, 3), (5, 5, 8, 8))
+    assert result.multipass[0].text_scope.regions == {"q1": (0, 0, 3, 3)}
+    assert result.multipass[1].text_scope.regions == {"q2": (5, 5, 8, 8)}
+    reads = TextReads(
+        candidate.descriptor.sha256,
+        (8, 8),
+        (TextRead("local-reader", (TextMark("EXIT", (5, 5, 7, 7)),)),),
+    )
+    # A final OCR reply must still account for the text obligation from the first pass.
+    evidence = judge_candidate_text(bound, reads, candidate_sha256=reads.sha256, quorum=1)
+    assert evidence.outcome is TextOutcome.UNVERIFIED
+    both = replace(
+        reads,
+        rows=(TextRead("local-reader", (TextMark("OPEN", (0, 0, 2, 2)), *reads.rows[0].marks)),),
+    )
+    evidence = judge_candidate_text(bound, both, candidate_sha256=reads.sha256, quorum=1)
+    assert evidence.outcome is TextOutcome.PASSED
+    assert (
+        receipt.bind(
+            plan,
+            source_sha256=SOURCE_SHA,
+            candidate=candidate.data + b"tamper",
+            candidate_sha256=candidate.descriptor.sha256,
+        )
+        is plan
+    )
 
 
 def test_two_object_chain_original_preservation_raw_provenance_and_whole_verification(

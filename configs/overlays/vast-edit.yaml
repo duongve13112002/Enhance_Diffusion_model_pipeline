@@ -5,6 +5,8 @@
 # The knowledge service is the host's own loopback service (port 8092); the auto-bundle lifetimes
 # cover the longest correction job (knowledge.auto_bundle.deadline_margin_seconds on top).
 correction:
+  source_marks:
+    mode: "off"
   references:
     mode: auto
     # allow reuses only a bound frozen bundle when negation scope is unproven.

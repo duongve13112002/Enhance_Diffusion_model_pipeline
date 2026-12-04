@@ -9,6 +9,8 @@
 # projector; no Qwen-Image, decisions 280, 313). No new paid role: the only Haiku call is the 649
 # reader. A local VLM failure is a failed or unverified job, never a cloud fallback.
 correction:
+  source_marks:
+    mode: "off"
   # Automatic references: the client block is configs/overlays/vast-edit.yaml:7-24 (loopback 8092,
   # the correction principal's key file); trigger, limits and judge stay the base values.
   references:

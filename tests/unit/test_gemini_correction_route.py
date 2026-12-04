@@ -15,7 +15,7 @@ import pytest
 import yaml
 from test_candidate_coordinator import passed_result
 from test_gemini_editor import instruction_only_request
-from test_support_assembly import SOURCE, _png, _request
+from test_support_assembly import PROMPT, SOURCE, _png, _request
 
 import image_correction.gemini_correction_route as route_module
 import image_correction.gemini_smoke as gemini_smoke_module
@@ -66,6 +66,7 @@ from image_correction.gemini_editor import (
 )
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
+from tests.registry_authority_fixtures import request_for_reviewed_support
 
 _CANCELLATION_TEST_WATCHDOG_SECONDS = 30.0
 
@@ -326,7 +327,7 @@ def _executor(  # type: ignore[no-untyped-def]
         def load_request_assets(self, *_args, **kwargs):  # type: ignore[no-untyped-def]
             assert kwargs["cloud_editor"] is True
             return SimpleNamespace(
-                request=SimpleNamespace(policy=policy),
+                request=request_for_reviewed_support(authorization.support_request, PROMPT),
                 source_bytes=SOURCE,
                 references=object(),
                 user_mask=user_mask,
@@ -466,6 +467,8 @@ def test_durable_route_changes_edit_id_and_owns_async_call(  # type: ignore[no-u
             optional_policy,
             global_structure,
             global_structure_decides,
+            text_mark_shadow=None,
+            text_plan_sha256=None,
         ):
             self.route_resolver = route_resolver
             contacts.append(min_host_contact_fraction)
@@ -662,6 +665,8 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             optional_policy,
             global_structure,
             global_structure_decides,
+            text_mark_shadow=None,
+            text_plan_sha256=None,
         ):
             self.route_resolver = route_resolver
 
@@ -762,6 +767,8 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
             optional_policy,
             global_structure,
             global_structure_decides,
+            text_mark_shadow=None,
+            text_plan_sha256=None,
         ):
             self.route_resolver = route_resolver
 

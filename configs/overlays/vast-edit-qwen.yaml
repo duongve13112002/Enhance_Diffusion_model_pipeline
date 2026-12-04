@@ -7,6 +7,8 @@
 scaling:
   drain_deadline_seconds: 2500
 correction:
+  source_marks:
+    mode: "off"
   service:
     candidate_timeout_seconds: 2500.0
   candidate_policy:

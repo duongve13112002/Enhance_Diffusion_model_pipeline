@@ -203,6 +203,11 @@ _RECORD = (
     "settings keys"
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
+    (
+        "candidate_text.ReviewedTextScope",
+        "versioned final-report evidence under the correction store's parse and digest bounds; "
+        "test_v1g8f_ownership.py verifies selected-report identity and rejects tampering",
+    ),
     ("openai_embeddings.MistralRoleProbeEvidence", "Hash-bound capability result, not a profile."),
     ("codex_edit_verification.CodexEditReceipt", "Codex renderer evidence, bound by intake."),
     ("codex_edit_verification.CodexIntakeIndex", "PM-pinned Codex evidence index."),
@@ -455,12 +460,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "planner_failure_replay",
         "T-SCHEMA-DIAG offline replay of a saved failing planner reply (decision 551), driven by "
         "scripts/replay_planner_schema_failure.py; no served path imports it",
-    ),
-    (
-        "text_expectations",
-        "R3 expected-text plan (T-E2d, decision 524), a pure function of the ledger, the prompt "
-        "and the two text_verification limits; the coordinator stage that calls it lands in E2e "
-        "(owner R3-FEATURES-E2E), so no served module imports it yet",
     ),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     ("e2e_job_evidence", "R3 file binding shared by the offline tools and evaluation driver"),
@@ -1268,21 +1267,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "sam3_parity.ParityFixturePlan.max_image_pixels",
             "sam3_parity.ParityFixturePlan.score_absolute_tolerance",
             "sam3_parity.ParityFixturePlan.mask_iou_minimum",
-        ),
-    ),
-    *_exempt(
-        DEFECT_PREFIX + "R3-FEATURES-E2E",
-        (
-            "text_verification keys (E2c): validated and credential-registered at load, read by "
-            "the OCR reader client and the text-check stage that no served module calls until "
-            "the coordinator stage lands (E2e); the row goes stale, and fails, when it does"
-        ),
-        "",
-        (
-            "config.TextVerificationSettings.default_mode",
-            "config.TextVerificationSettings.min_agreeing_readers",
-            "config.TextVerificationSettings.max_expected_texts",
-            "config.TextVerificationSettings.max_expected_text_characters",
         ),
     ),
     *_exempt(

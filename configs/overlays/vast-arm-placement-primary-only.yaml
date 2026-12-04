@@ -3,6 +3,8 @@
 # reason. Applied after vast-edit.yaml; compared with vast-arm-placement-replan.yaml (comparison
 # group `placement-fallback`). Not a runtime profile.
 correction:
+  source_marks:
+    mode: "off"
   review:
     automatic_add:
       placement_fallback: primary_only

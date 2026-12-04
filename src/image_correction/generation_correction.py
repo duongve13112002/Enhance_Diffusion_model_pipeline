@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -36,6 +37,7 @@ from image_correction.automatic_review import (
     AUTOMATIC_DISPOSITION_SCHEMA,
     read_partial_result,
 )
+from image_correction.candidate_text import TEXT_SCOPE_PLAN_SHA256, ReviewedTextScope
 from image_correction.config import GenerationCorrectionSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 from image_correction.correction_gate import PriorGenerationMaterial
@@ -216,6 +218,8 @@ class InProcessGenerationCorrector:
             "bundle_id": bundle_id,
             "bundle_sha256": bundle_sha256,
         }
+        if handoff.text_plan_sha256 is not None:
+            metadata[TEXT_SCOPE_PLAN_SHA256] = handoff.text_plan_sha256
         plan = handoff.edit_reference_plan
         if plan is not None:
             if (
@@ -447,6 +451,11 @@ class InProcessGenerationCorrector:
             user_references_not_sent=stored_unsent_reason(self._store, job_id),
             licence=licence,
             licence_unreadable=licence_unreadable,
+            text_scope=(
+                _delivered_text_scope(self._store, job_id, artifacts, delivered, handoff)
+                if delivered is not None and handoff.text_plan_sha256 is not None
+                else None
+            ),
         )
 
     def _offered_image(
@@ -530,6 +539,57 @@ def verified_automatic_pass(
     if digest not in {item.sha256 for item in finals}:
         return None, "delivered_digest_not_stored"
     return digest, None
+
+
+def _delivered_text_scope(
+    store: CorrectionJobStore,
+    job_id: str,
+    artifacts: Sequence[Any],
+    digest: str,
+    handoff: CorrectionHandoff,
+) -> ReviewedTextScope | None:
+    """Read only the exact final report selected by the automatic disposition."""
+    dispositions = [
+        row for row in artifacts if row.kind is CorrectionArtifactKind.AUTOMATIC_DISPOSITION
+    ]
+    if not dispositions:
+        return None
+    try:
+        saved = loads_bounded(
+            store.read_artifact(dispositions[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+        delivered = saved.get("delivered_candidate")
+        if saved.get("job_id") != job_id or delivered.get("candidate_sha256") != digest:
+            return None
+        report = next(
+            (
+                row
+                for row in artifacts
+                if row.kind is CorrectionArtifactKind.FINAL_REPORT
+                and row.artifact_id == delivered.get("result_artifact_id")
+                and row.sha256 == delivered.get("result_sha256")
+            ),
+            None,
+        )
+        if report is None:
+            return None
+        payload = store.read_artifact(report.artifact_id)
+        if hashlib.sha256(payload).hexdigest() != report.sha256:
+            return None
+        document = loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)
+        if document.get("job_id") != job_id:
+            return None
+        scope = ReviewedTextScope.model_validate_json(json.dumps(document.get("text_scope")))
+        if (
+            scope.plan_sha256 == handoff.text_plan_sha256
+            and scope.source_sha256 == handoff.candidate_sha256
+            and scope.candidate_sha256 == digest
+            and (scope.size.width, scope.size.height) == (handoff.width, handoff.height)
+        ):
+            return scope
+    except (AttributeError, ValueError, OSError, CorrectionJobStoreError):
+        pass
+    return None
 
 
 def automatic_cap_reasons(store: CorrectionJobStore, artifacts: Any) -> tuple[str, ...]:

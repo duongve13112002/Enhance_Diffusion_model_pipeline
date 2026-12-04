@@ -1,0 +1,33 @@
+# Merge into a correction runtime profile. The OCR service must be configured separately.
+# Collect text-only measurements. Decision 821 keeps enforcement unavailable pending Q133.
+correction:
+  source_marks:
+    mode: shadow
+    max_marks: 32
+
+text_verification:
+  default_mode: "off"
+  min_agreeing_readers: 1
+  max_expected_texts: 8
+  max_expected_text_characters: 200
+  readers:
+    - reader_id: vlm
+      model: qwen35-2b
+      endpoints:
+        - url: http://127.0.0.1:8097
+      dispatch:
+        policy: least_loaded
+        readings: none
+        idempotent: true
+        capacity_poll_seconds: 5.0
+        capacity_ttl_seconds: 15.0
+        cooldown_seconds: 10.0
+        max_endpoint_attempts: 2
+      allow_remote_endpoint: false
+      api_key_file: ./.secrets/ocr-vlm-client.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 2.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 90.0
+      retry_backoff_seconds: 0.5
+      max_response_bytes: 4194304

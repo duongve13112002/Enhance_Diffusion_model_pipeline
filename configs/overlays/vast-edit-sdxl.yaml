@@ -3,6 +3,8 @@
 # candidate comes from the SDXL images-edit route (sdxl-images-edit, listener sdxl-editor on port
 # 8100) and nothing else: no fallback service.
 correction:
+  source_marks:
+    mode: "off"
   candidate_policy:
     ordered_service_ids: [sdxl-images-edit]
     fallback_service_ids: []
