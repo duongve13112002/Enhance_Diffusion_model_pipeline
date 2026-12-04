@@ -48,8 +48,6 @@ PID_MAX = WINDOWS_PID_MAX if NATIVE_WINDOWS else POSIX_PID_MAX
 REGISTRY = ROOT / ".tmp" / "pm-state" / "cli-workers.json"
 LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
-# Same directory as hooks/ctx_nudge.py DEFAULT_INBOX (the hook's state root is <ROOT>/.tmp/pm-state).
-INBOX = ROOT / ".tmp" / "pm-state" / "inbox"
 
 
 # Claude Code keeps each session as <projects>/<cwd-slug>/<session_id>.jsonl plus a <session_id>/ directory;
@@ -3156,6 +3154,15 @@ def run_turn(
     return 0 if rc == 0 else 1
 
 
+def inbox_dir() -> Path:
+    config = sibling("memory_hooks_config")
+    state = Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
+    try:
+        return Path(config.load().mailbox_dir(state))
+    except config.NotConfigured as exc:
+        raise SystemExit(str(exc)) from None
+
+
 def notify(name: str, message: str) -> int:
     """Queue a message in the inbox that hooks/ctx_nudge.py reads; a later message is appended to an undelivered
     one. Only a busy worker with the PostToolUse hook can receive it; an idle worker takes `send` instead."""
@@ -3179,9 +3186,11 @@ def notify(name: str, message: str) -> int:
             raise SystemExit(
                 f"worker {name} runs without the PostToolUse hook, so nothing can deliver it"
             )
-        INBOX.mkdir(parents=True, exist_ok=True)
-        target = INBOX / f"{re.sub(r'[^A-Za-z0-9_-]', '_', str(w['session_id']))[:80]}.md"
         shared = sibling("shared_file")
+        inbox = inbox_dir()
+        shared.check_path(inbox)
+        inbox.mkdir(parents=True, exist_ok=True)
+        target = inbox / f"{re.sub(r'[^A-Za-z0-9_-]', '_', str(w['session_id']))[:80]}.md"
         # Publishers take the registry first. The hook takes only the mailbox mutex.
         with shared.locked(target):
             try:

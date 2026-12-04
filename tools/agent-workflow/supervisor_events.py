@@ -4,7 +4,7 @@
 last time (`.tmp/pm-state/supervisor-events.json`). A worker that was `busy` and now is `idle` (same session), or is
 `idle` with a larger `turns` counter (a turn that began and ended between two polls), yields
 `turn done: <worker> <task>`, labelled `Step 0 ready / ` when its `turns` counter is 1; one that ended in an `error ...`
-status yields `turn ended with error: ...`. Lines are appended to `.tmp/pm-state/inbox/pm.events.md`, which
+status yields `turn ended with error: ...`. Lines are appended to `pm.events.md` in the configured PM mailbox, which
 `hooks/ctx_nudge.py --role pm` delivers once at the PM's next tool call. The first poll only records a baseline.
 Delivery is at-least-once (the inbox is written before the state) and bounded: when the pending file would pass
 `inbox_max_chars` (memory_hooks.json) the oldest new lines are dropped and a one-line count says so. Run it from one
@@ -118,6 +118,7 @@ def append_events(
     inbox: Path, lines: list[str], limit: int, *, timing: shared.LockTiming | None = None
 ) -> int:
     """Append `lines` to the PM events file within `limit` characters; returns the number of dropped lines."""
+    shared.check_path(inbox)
     inbox.mkdir(parents=True, exist_ok=True)
     target = inbox / PM_EVENTS_NAME
     with shared.locked(target, timing=timing):
@@ -160,6 +161,7 @@ def poll(args: argparse.Namespace) -> int:
     try:
         settings = load_settings(args.config)
         limit = settings.int_("inbox_max_chars")
+        inbox = args.inbox_dir if args.inbox_dir is not None else settings.mailbox_dir(STATE)
         timing = shared.lock_timing(settings)
     except Exception as exc:  # NotConfigured (class identity differs for a path-loaded module)
         print(f"supervisor_events: {exc}", file=sys.stderr)
@@ -174,7 +176,7 @@ def poll(args: argparse.Namespace) -> int:
     if isinstance(seen, dict):
         lines = event_lines(seen, rows, datetime.now().astimezone().strftime("%H:%M"))
     try:
-        dropped = append_events(args.inbox_dir, lines, limit, timing=timing) if lines else 0
+        dropped = append_events(inbox, lines, limit, timing=timing) if lines else 0
     except OSError as exc:
         print(f"supervisor_events: {exc}", file=sys.stderr)
         return 2
@@ -194,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     cmd.add_argument("--registry", type=Path, default=STATE / "cli-workers.json")
     cmd.add_argument("--state-file", type=Path, default=STATE / "supervisor-events.json")
-    cmd.add_argument("--inbox-dir", type=Path, default=STATE / "inbox")
+    cmd.add_argument("--inbox-dir", type=Path)
     cmd.add_argument("--config", type=Path, default=None)
     cmd.add_argument("--verbose", action="store_true")
     return poll(parser.parse_args(argv))

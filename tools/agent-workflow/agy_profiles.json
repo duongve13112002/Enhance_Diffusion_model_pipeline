@@ -16,7 +16,7 @@
     "stream_truncation_marker": "…",
     "env_allow": ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "LANG"],
     "extra_deny_paths": [],
-    "read_only_paths": [".tmp/pm-state/test-slots/max"],
+    "read_only_paths": [".tmp/pm-state/test-slots/max", ".tmp/pm-state/mailboxes"],
     "shared_write_paths": [".tmp/pm-state/test-slots"],
     "protected_read_allow": [".agents/skills"],
     "nested_agent_programs": ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli"],

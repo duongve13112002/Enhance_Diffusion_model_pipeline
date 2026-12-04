@@ -72,7 +72,6 @@
     "review:tools/agent-workflow/cli_binary.py:<module>:DEFAULT_HOME": "The CLI configuration grammar recognizes the explicit default token as delegation to the CLI's own home lookup.",
     "review:tools/agent-workflow/codex_backend.py:<module>:DEFAULT_HOME": "The Codex adapter recognizes the explicit default token or an explicit path and omits the home export for that token.",
     "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_STATE": "The hook's ctx-nudge state subdirectory names the state exchange under the workflow state root.",
-    "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_INBOX": "The inbox directory names the PM-to-worker event exchange under the workflow state root.",
     "review:tools/agent-workflow/hooks/guard_config.py:<module>:DEFAULT_PATH": "The guard loader selects its committed guard_config.json input artifact when invoked without an explicit alternate file.",
     "review:tools/agent-workflow/hooks/pm_invariants.py:<module>:DEFAULT_CONFIG": "The invariants hook uses its committed pm_invariants_config.json input artifact by default and validates an explicit alternate file.",
     "review:tools/agent-workflow/tests/test_cli_worker_codex.py:<module>:DEFAULT_HOME": "The Codex worker test fixture uses the explicit CLI-owned home token when constructing validation cases.",
@@ -936,12 +935,6 @@
       "class": "protocol-bound",
       "reason": "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_STATE",
       "default": "STATE_DIR / 'ctx-nudge'"
-    },
-    {
-      "key": "default-name::tools/agent-workflow/hooks/ctx_nudge.py::<module>::DEFAULT_INBOX",
-      "class": "protocol-bound",
-      "reason": "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_INBOX",
-      "default": "STATE_DIR / 'inbox'"
     },
     {
       "key": "default-name::tools/agent-workflow/hooks/guard_config.py::<module>::DEFAULT_PATH",

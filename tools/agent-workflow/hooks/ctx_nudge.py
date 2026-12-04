@@ -13,7 +13,7 @@ worker's configured auto-compact window, named in the nudge text (compaction fir
 `--role pm` is for the PM session: the nudge asks for a rewrite of the continuation note (`--compaction-near` is the
 token count named as the point where the user's setting compacts, default 370000), the loop warning window defaults
 to 4 and suggests waiting for the supervisor, and the state file is prefixed `pm-` so it never collides with a worker's.
-`--role pm` also delivers `inbox/pm.events.md` (worker turn-end events queued by supervisor_events.py, decision 353)
+`--role pm` also delivers the configured PM mailbox's `pm.events.md` (worker turn-end events, decision 353)
 once, with the same claim-by-rename protocol as the worker inbox; `--role worker` never reads it.
 """
 
@@ -41,8 +41,6 @@ STATE_DIR = Path(
     or Path(__file__).resolve().parents[3] / ".tmp" / "pm-state"
 )
 DEFAULT_STATE = STATE_DIR / "ctx-nudge"
-# PM inbox: `cli_worker.py notify` writes <session>.md here; the worker's next tool call delivers it once.
-DEFAULT_INBOX = STATE_DIR / "inbox"
 PM_EVENTS_NAME = "pm.events.md"
 PM_NOTE = ".tmp/pm-state/pm-continuation.md"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
@@ -293,7 +291,7 @@ def main() -> int:
     ap.add_argument("--compaction-near", type=int, default=None)
     ap.add_argument("--autocompact-window", type=int, default=0)
     ap.add_argument("--state-dir", default=str(DEFAULT_STATE))
-    ap.add_argument("--inbox-dir", default=str(DEFAULT_INBOX))
+    ap.add_argument("--inbox-dir", type=Path)
     a = ap.parse_args()
     try:
         event = json.loads(read_event())
@@ -321,6 +319,7 @@ def main() -> int:
         if loop_window < 0:
             raise ValueError("loop-window must be nonnegative")
         budget = cfg.int_("worker_inbox_max_chars" if a.role == "worker" else "pm_events_max_chars")
+        inbox = a.inbox_dir if a.inbox_dir is not None else cfg.mailbox_dir(STATE_DIR)
         if a.role == "pm":
             if a.compaction_near is None:
                 a.compaction_near = cfg.int_("pm_compaction_near")
@@ -331,7 +330,6 @@ def main() -> int:
         emit_context(cfg.bound_context(diagnostic) if cfg is not None else diagnostic)
         return 0
     state = load_state(state_file)
-    inbox = Path(a.inbox_dir)
     try:
         timing = shared.lock_timing(cfg)
         lines = (

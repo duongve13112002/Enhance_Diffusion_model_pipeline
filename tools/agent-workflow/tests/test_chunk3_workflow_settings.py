@@ -431,7 +431,7 @@ def test_workflow_schema_refuses_invalid_integer_shapes(profile: Path) -> None:
     config = load("memory_hooks_config")
     valid = json.loads(profile.read_text(encoding="utf-8"))
     integer_fields = {key for key in config.SPEC if type(valid.get(key)) is int}
-    assert integer_fields == set(config.SPEC) - {"batch_branch", "inject_headings"}
+    assert integer_fields == set(config.SPEC) - {"batch_branch", "inject_headings", "mailbox_queue"}
     invalid_shapes: tuple[object, ...] = (True, False, -1, "2", 2.0, None, [], {})
     for field in sorted(integer_fields):
         for bad in invalid_shapes:

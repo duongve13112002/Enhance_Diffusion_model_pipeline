@@ -303,7 +303,7 @@ def test_committed_slot_cap_is_readable_but_a_write_is_a_protected_deny(agy_worl
     w = agy_world
     rel = ".tmp/pm-state/test-slots/max"
     rt = w.ax["config"]["runtime"]
-    assert rt["read_only_paths"] == [rel] and rel not in rt["extra_deny_paths"]
+    assert rel in rt["read_only_paths"] and rel not in rt["extra_deny_paths"]
     for base in (w.root, w.cwd):
         limit = base / rel
         assert guard.path_target(str(limit), w.ax, False) == limit.resolve()

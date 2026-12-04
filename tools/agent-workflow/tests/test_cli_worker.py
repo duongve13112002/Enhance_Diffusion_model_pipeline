@@ -331,7 +331,7 @@ def notify(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> int:
 def test_notify_queues_and_appends_for_a_busy_worker(
     registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cw, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(cw, "inbox_dir", lambda: tmp_path / "inbox")
     write_registry(tmp_path)
     assert notify(monkeypatch, tmp_path, "first") == 0
     assert notify(monkeypatch, tmp_path, "second") == 0
@@ -357,7 +357,7 @@ def test_notify_refuses_what_cannot_be_delivered(
     text: str,
     error: str,
 ) -> None:
-    monkeypatch.setattr(cw, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(cw, "inbox_dir", lambda: tmp_path / "inbox")
     write_registry(tmp_path, **entry)
     with pytest.raises(SystemExit, match=error):
         notify(monkeypatch, tmp_path, text)

@@ -467,7 +467,7 @@ def test_mailbox_publish_and_claim_linearize(
     if mailbox == "worker":
         pending = tmp_path / "session.md"
         worker = {"status": "busy", "session_id": "session", "hooks": {"loop_window": 2}}
-        monkeypatch.setattr(cli_worker, "INBOX", tmp_path)
+        monkeypatch.setattr(cli_worker, "inbox_dir", lambda: tmp_path)
         monkeypatch.setattr(cli_worker, "RegistryLock", contextlib.nullcontext)
         monkeypatch.setattr(cli_worker, "load", lambda: {"owner": worker})
 

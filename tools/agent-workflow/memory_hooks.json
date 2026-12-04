@@ -24,6 +24,7 @@
   "settled_keywords_per_row": 4,
   "applied_from_decision": 340,
   "pending_rows_max": 15,
+  "mailbox_queue": "queue-live",
   "inbox_max_chars": 4000,
   "worker_inbox_max_chars": 8000,
   "pm_events_max_chars": 9000,

@@ -16,6 +16,9 @@ from pathlib import Path
 CONFIG_PATH = Path(__file__).resolve().parent / "memory_hooks.json"
 # Output budgets are operational settings, not asserted transport limits.
 BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+# The reserved host-owned subtree is read-only in the Antigravity profile.
+MAILBOX_ROOT = "mailboxes"
+QUEUE_NAME = re.compile(r"queue-[a-z0-9_-]+")
 
 
 class NotConfigured(Exception):  # noqa: N818 - a state name, not an error type; consumers catch Exception
@@ -48,6 +51,12 @@ def _branch(value: object) -> str:
         or value.endswith((".lock", "/", "."))
     ):
         raise ValueError("must be a plain Git branch name")
+    return value
+
+
+def _queue_name(value: object) -> str:
+    if not isinstance(value, str) or not QUEUE_NAME.fullmatch(value):
+        raise ValueError("must be a queue- name using lowercase ASCII letters, digits, _ or -")
     return value
 
 
@@ -92,6 +101,7 @@ SPEC: dict[str, Callable[[object], object]] = {
     "settled_keywords_per_row": _int(1),
     "applied_from_decision": _int(1),
     "pending_rows_max": _int(1),
+    "mailbox_queue": _queue_name,
     "inbox_max_chars": _int(1),
     "worker_inbox_max_chars": _int(1, HOOK_CONTEXT_MAX_CHARS),
     "pm_events_max_chars": _int(1, HOOK_CONTEXT_MAX_CHARS),
@@ -152,6 +162,9 @@ class Settings:
         value = self.get(field)
         assert isinstance(value, tuple)
         return value
+
+    def mailbox_dir(self, state_dir: Path) -> Path:
+        return state_dir / MAILBOX_ROOT / self.str_("mailbox_queue")
 
     def notes(self) -> list[str]:
         """File-level problems worth one visible line each (unreadable file, unknown fields)."""
