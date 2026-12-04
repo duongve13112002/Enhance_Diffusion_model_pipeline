@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **351** in 69 files. Classes: protocol-bound 272, artifact-bound 67, safety-bound 12.
+Total caps: **354** in 70 files. Classes: protocol-bound 272, artifact-bound 69, safety-bound 13.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -370,6 +370,9 @@ Total caps: **351** in 69 files. Classes: protocol-bound 272, artifact-bound 67,
 | 349 | `named_edit_manifest.py` | `NamedEditManifest` | `jobs` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
 | 350 | `codex_edit_verification.py` | `CodexIntakeIndex` | `rows` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
 | 351 | `config.py` | `OcrCloudReaderSettings` | `max_calls` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R5 |
+| 352 | `mistral_multimodal_embedding_artifacts.py` | `VerifiedMistralSnapshot.read` | `-` | `max_bytes=entry.size_bytes` | - | artifact-bound | keep | R95 |
+| 353 | `mistral_multimodal_embedding_artifacts.py` | `_SnapshotManifest` | `archives` | `max_length=0` | - | artifact-bound | keep | R96 |
+| 354 | `mistral_multimodal_embedding_artifacts.py` | `open_mistral_snapshot` | `encoded` | `max_bytes=_MAX_MANIFEST_BYTES` | - | safety-bound | keep | R97 |
 
 ## Reasons
 
@@ -469,6 +472,9 @@ Total caps: **351** in 69 files. Classes: protocol-bound 272, artifact-bound 67,
 | R92 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. contracts.py:82-88 RegistryId (128); run_generation_e2e.py:424-428 consumer TypeAdapter; shared RegistryId at load |
 | R93 | protocol-bound | 1 | The repair evidence records at most one index per entry of the bounded first planner reply (decision 795). |
 | R94 | safety-bound | 3 | The registered edit document reuses the source approval parser's 1000-entry intake limit. |
+| R95 | artifact-bound | 1 | The exact member length comes from the authenticated snapshot manifest and bounds the member read. |
+| R96 | artifact-bound | 1 | The reviewed unpacked Mistral snapshot manifest explicitly excludes archive members from its authenticated file inventory. |
+| R97 | safety-bound | 1 | Bounds untrusted manifest allocation before JSON decode and pinned digest validation. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

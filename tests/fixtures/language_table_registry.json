@@ -1,6 +1,9 @@
 {
  "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted.",
  "tables": [
+  {"file": "src/image_correction/embedding_families.py", "name": "MistralImageSettings.model_config", "class": "protocol-bound", "entries": 1, "reason": "Fixed schema options for the profile-selected image preset."},
+  {"file": "src/image_correction/mistral_multimodal_embedding_artifacts.py", "name": "_SnapshotFile.model_config", "class": "protocol-bound", "entries": 1, "reason": "Fixed schema options for the authenticated manifest member."},
+  {"file": "src/image_correction/mistral_multimodal_embedding_artifacts.py", "name": "_SnapshotManifest.model_config", "class": "protocol-bound", "entries": 1, "reason": "Fixed schema options for the authenticated manifest envelope."},
   {"file": "src/image_correction/named_edit_manifest.py", "name": "EditArm", "class": "protocol-bound", "entries": 2, "reason": "Closed arm discriminators in the registered edit artifact schema."},
   {"file": "src/image_correction/named_edit_manifest.py", "name": "EditDocument.model_config", "class": "protocol-bound", "entries": 1, "reason": "Strict Pydantic object options for named edit documents."},
   {"file": "src/image_correction/named_edit_manifest.py", "name": "NamedEditManifest.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned named edit manifest."},

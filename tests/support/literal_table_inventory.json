@@ -492,8 +492,8 @@
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Literal of the embedding prompt template ids recorded in EmbeddingRunIdentity; each names a digest-pinned template and the embedding profile chooses the family, so the literal only validates identities.",
-      "source_sha256": "0196ec4be6950be0d364bf1ea2669b6ea527d169baec19ca3a874d4cfb5f2a09"
+      "reason": "The EmbeddingRunIdentity prompt_template_id Literal records the implemented Qwen, Gemma and Mistral template identities. Per-family validators bind each ID to its artifact contract, and the validated profile selects the family.",
+      "source_sha256": "d7ad3234c36cff1b19367c9ea57953bffd13e823edcf69aafc448ace0218c622"
     },
     {
       "key": "image_correction/flux2_private_http.py::<module>::name-set::flux-http-a,flux-http-b",

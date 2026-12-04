@@ -1,6 +1,8 @@
 {
   "schema": "ceiling-compare-review-v1",
   "rows": [
+    {"file": "image_correction/mistral_multimodal_embedding_artifacts.py", "site": "min(remaining, 1024 * 1024)", "class": "safety-bound", "reason": "Bounds allocation for each streaming hash read while verifying the manifest-owned exact length and digest of the pinned checkpoint.", "count": 1, "anchors": [[180, 36, "min(remaining, 1024 * 1024)"]]},
+    {"file": "tests/unit/test_mistral_multimodal_embedding.py", "site": "0 <= image.max_edge - size < 28", "class": "test-only", "reason": "This property assertion checks the rounding residual for varying configured image sizes against the approved artifact's 28-pixel grid.", "count": 1, "anchors": [[369, 11, "0 <= image.max_edge - size < 28"]]},
     {"file": "image_correction/requirement_ledger.py", "site": "MAX_LEDGER_REQUIREMENTS=512", "class": "protocol-bound", "reason": "The first-reply scope scanner enforces the same closed requirement-array size as the planner wire before binding any negative target indices.", "count": 1, "anchors": [[2104, 37, "len(rows) > MAX_LEDGER_REQUIREMENTS"]]},
     {"file": "tests/unit/edit_model_check_support.py", "site": "len(item) >= 3", "class": "test-only", "reason": "The third field of this synthetic fixture tuple supplies an explicit prerequisite position when present.", "count": 1, "anchors": [[68, 11, "len(item) >= 3"]]},
     {"file": "tests/unit/test_planner_required_fit.py", "site": "DOCUMENTED_OPTIONAL_LIMIT=24", "class": "test-only", "reason": "The historical documented Gemini schema-fit bound serves as an assertion in this test; it does not restrict a deployment profile.", "count": 1, "anchors": [[57, 15, "complexity.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT"]]},

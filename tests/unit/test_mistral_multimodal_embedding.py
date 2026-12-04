@@ -371,11 +371,13 @@ def test_image_grid_rounds_up_without_aliasing_the_profile(size: int) -> None:
     assert image.evidence()["size"] == size
 
 
-def _snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ManagedEmbeddingSettings:
+def _snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, weights: bytes = b"synthetic weights"
+) -> ManagedEmbeddingSettings:
     settings = _settings(tmp_path)
     snapshot = settings.snapshot_path
     snapshot.mkdir(parents=True)
-    inventory = {"model.safetensors": b"synthetic weights", _SNAPSHOT_METADATA: b"{}"}
+    inventory = {artifacts.WEIGHTS_FILE: weights, _SNAPSHOT_METADATA: b"{}"}
     manifest = {
         "schema_version": 1,
         "source": "hugging_face",
@@ -405,13 +407,14 @@ def _snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ManagedEmbeddi
     return settings
 
 
+@pytest.mark.parametrize("changed", [b"[]", b"[] "])
 def test_snapshot_bytes_are_rechecked_at_use(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: bytes
 ) -> None:
     settings = _snapshot(tmp_path, monkeypatch)
     verified = open_mistral_snapshot(settings)
     assert verified.read_metadata()[_SNAPSHOT_METADATA] == b"{}"
-    (settings.snapshot_path / _SNAPSHOT_METADATA).write_bytes(b"[]")
+    (settings.snapshot_path / _SNAPSHOT_METADATA).write_bytes(changed)
     with pytest.raises(MistralArtifactError):
         verified.read_metadata()
 
@@ -442,6 +445,56 @@ def test_snapshot_inventory_is_fail_closed(
     finally:
         if mutation == "hardlink":
             link.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("mutation", [None, "truncated", "extended", "same-size"])
+def test_checkpoint_stream_checks_bytes_after_inventory_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str | None
+) -> None:
+    weights = b"x" * (1024 * 1024) + b"y"
+    settings = _snapshot(tmp_path, monkeypatch, weights=weights)
+    if mutation is None:
+        assert artifacts.verify_mistral_snapshot(settings) == artifacts.MISTRAL_MANIFEST_SHA256
+        return
+
+    verified = open_mistral_snapshot(settings)
+    monkeypatch.setattr(artifacts, "open_mistral_snapshot", lambda _: verified)
+    changed = {
+        "truncated": weights[:-1],
+        "extended": weights + b"z",
+        "same-size": weights[:-1] + b"z",
+    }
+    (settings.snapshot_path / artifacts.WEIGHTS_FILE).write_bytes(changed[mutation])
+    with pytest.raises(MistralArtifactError, match="checkpoint could not be verified"):
+        artifacts.verify_mistral_snapshot(settings)
+
+
+@pytest.mark.parametrize("invalid", ["archives", "envelope-key", "member-key", "oversized"])
+def test_pinned_manifest_envelope_rejects_invalid_structure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+) -> None:
+    settings = _snapshot(tmp_path, monkeypatch)
+    assert settings.mistral_manifest_path is not None
+    path = tmp_path / settings.mistral_manifest_path
+    document = json.loads(path.read_bytes())
+    if invalid == "archives":
+        document["archives"] = [{}]
+    elif invalid == "envelope-key":
+        document["unreviewed"] = False
+    elif invalid == "member-key":
+        document["files"][0]["unreviewed"] = False
+    payload = json.dumps(document).encode()
+    if invalid == "oversized":
+        payload = payload.ljust(artifacts._MAX_MANIFEST_BYTES + 1)
+
+        def unexpected_decode(*args: object, **kwargs: object) -> None:
+            pytest.fail("oversized manifest reached the JSON parser")
+
+        monkeypatch.setattr(artifacts, "validate_json_bounded", unexpected_decode)
+    path.write_bytes(payload)
+    monkeypatch.setattr(artifacts, "MISTRAL_MANIFEST_SHA256", hashlib.sha256(payload).hexdigest())
+    with pytest.raises(MistralArtifactError, match="manifest or snapshot is invalid"):
+        open_mistral_snapshot(settings)
 
 
 def test_reviewed_modules_do_not_resolve_sibling_files_from_cache() -> None:
@@ -548,6 +601,10 @@ def test_mistral_identity_changes_with_image_preset_and_does_not_relax_qwen(
         {**payload, "mistral_image": {**image, "size": 420}}
     )
     assert identity.sha256() != alternate.sha256()
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        EmbeddingRunIdentity.model_validate(
+            {**payload, "mistral_image": {**image, "unreviewed": False}}
+        )
     qwen = qwen3_vl_prompt_identity(
         instruction="Retrieve the matching object.",
         dtype="bfloat16",
@@ -557,6 +614,10 @@ def test_mistral_identity_changes_with_image_preset_and_does_not_relax_qwen(
         modalities=("text", "image"),
     ).as_dict()
     assert EmbeddingRunIdentity.model_validate(qwen).sha256() != identity.sha256()
+    with pytest.raises(ValueError, match="Mistral embedding run identity is invalid"):
+        EmbeddingRunIdentity.model_validate(
+            {**payload, "prompt_template_id": qwen["prompt_template_id"]}
+        )
     with pytest.raises(ValueError, match="Mistral identity fields"):
         EmbeddingRunIdentity.model_validate({**qwen, "mistral_image": None})
     with pytest.raises(ValueError):

@@ -117,9 +117,25 @@
     ["protocol-bound","Closed phase discriminators for the registered edit call receipt."],
     ["protocol-bound","Schema alias for the versioned frozen edit plan."],
     ["protocol-bound","Schema alias for the versioned diagnostic edit receipt."],
-    ["protocol-bound","Schema alias for the versioned diagnostic intake index."]
+    ["protocol-bound","Schema alias for the versioned diagnostic intake index."],
+    ["artifact-bound","The exact member length comes from the authenticated snapshot manifest and bounds the member read."],
+    ["artifact-bound","The reviewed unpacked Mistral snapshot manifest explicitly excludes archive members from its authenticated file inventory."],
+    ["safety-bound","Bounds untrusted manifest allocation before JSON decode and pinned digest validation."],
+    ["protocol-bound","Fixed schema options for the profile-selected image preset."],
+    ["protocol-bound","Fixed schema options for the authenticated manifest member."],
+    ["protocol-bound","Fixed schema options for the authenticated manifest envelope."]
   ],
   "slices": [
+    {"id": "decision-839-C13","cluster": "C13","rows": [
+      ["image_correction/mistral_multimodal_embedding_artifacts.py::VerifiedMistralSnapshot.read::-::max_bytes=entry.size_bytes",1,103,null,"0d47a5ab4b987e12a4773f74ecaceee129e8b7f27a11e08368167b4f5a0dad4e","unchanged",118],
+      ["image_correction/mistral_multimodal_embedding_artifacts.py::_SnapshotManifest::archives::max_length=0",1,47,null,"e2ca47f6f9c49748726296ae2c4599af36244383457011a486af47d8c9e01ab3","unchanged",119],
+      ["image_correction/mistral_multimodal_embedding_artifacts.py::open_mistral_snapshot::encoded::max_bytes=_MAX_MANIFEST_BYTES",1,126,null,"2b0b06c33847cce2e7e5b933cf9f31242a82d82e28f57053b125d56c718dbdc7","unchanged",120]
+    ]},
+    {"id": "decision-839-C25","cluster": "C25","rows": [
+      ["src/image_correction/embedding_families.py::MistralImageSettings.model_config",1,76,1,"216029824829e1dd8dc62910d48fd1faddc7573f2cb4a38192a987f9ecd1a15c","unchanged",121],
+      ["src/image_correction/mistral_multimodal_embedding_artifacts.py::_SnapshotFile.model_config",1,29,1,"6c8d22965c45f8040d7c0048f944fb5fc1d53aa3e5ed406dfc5e12ec19dd47c0","unchanged",122],
+      ["src/image_correction/mistral_multimodal_embedding_artifacts.py::_SnapshotManifest.model_config",1,38,1,"6c8d22965c45f8040d7c0048f944fb5fc1d53aa3e5ed406dfc5e12ec19dd47c0","unchanged",123]
+    ]},
     {"id": "cifix-protocol-tables", "cluster": "C25", "rows": [
       ["src/image_correction/prompt_enhancement.py::SameIntentOutput.model_config",1,268,1,"d0162d32cf42bf2c48063b595186a8e08466c954a506afcb1803528958f5e358","unchanged",109],
       ["src/image_correction/requirement_ledger.py::NegativeTargetTag",1,207,3,"565049f4ff497a731877a2c0ab7ba2cd096337724eb8672c2e01443e755ff22e","unchanged",109],
