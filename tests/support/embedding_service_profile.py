@@ -8,9 +8,11 @@ from typing import Any
 from image_correction.config import (
     ResolvedRuntimeSettings,
     RuntimeSettings,
+    load_profile_yaml,
     load_runtime_settings,
     resolve_runtime_settings,
 )
+from tests.support.tracked_configs import tracked_configs
 
 EMBEDDING_EXAMPLE = "configs/services/embedding.example.yaml"
 # A full profile whose knowledge section still describes the managed Qwen engine and listener.
@@ -46,6 +48,16 @@ QWEN3_VL_TEXT_ENGINE: dict[str, Any] = {
     ),
     "dtype": "bfloat16",
 }
+
+
+def committed_embedding_profiles() -> list[str]:
+    """Find full standalone embedding profiles, including evaluation variants."""
+    root = Path(__file__).resolve().parents[2]
+    return [
+        path.relative_to(root).as_posix()
+        for path in tracked_configs(root)
+        if load_profile_yaml(path.read_text(encoding="utf-8")).get("service_profile") == "embedding"
+    ]
 
 
 def swap_in_managed_knowledge_embedding(payload: dict[str, Any], project_root: Path) -> None:

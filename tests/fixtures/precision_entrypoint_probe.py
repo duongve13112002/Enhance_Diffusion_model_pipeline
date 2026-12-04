@@ -112,26 +112,25 @@ if entrypoint in ("embedding_server", "cli"):
 
         security = SimpleNamespace(uvicorn_kwargs=lambda: {})  # No real credential/TLS reads.
         from image_correction import embedding_server as server
-        from image_correction.knowledge_runtime import assemble_embedding_service_settings
-
-        _, embedding_api = assemble_embedding_service_settings(resolved)
         from image_correction.service_drain import DrainController
 
         # The real composition dataclass, so a field added to it fails here at construction
         # instead of as an AttributeError in the entrypoint. declaration=None: the double
         # holds no GPU lease declaration to retract. The drain is a real controller (the
         # listener double never serves, so its deadline is never used).
-        server.compose_managed_embedding_service = lambda *args: server.ManagedEmbeddingComposition(
-            app=None,
-            service=None,  # type: ignore[arg-type]  # Never reached: the listener is a double.
-            api_settings=embedding_api,
-            security=security,  # type: ignore[arg-type]  # Only uvicorn_kwargs() is read.
-            declaration=None,
-            drain=DrainController(deadline_seconds=1),
-            # Labelled double: the committed profile preloads at start-up (R-261); this probe
-            # checks TF32 baseline ownership, so no real library import runs here.
-            preload_libraries=lambda: None,
-        )
+        def compose(_resolved, _managed, embedding_api):
+            return server.ManagedEmbeddingComposition(
+                app=None,
+                service=None,  # type: ignore[arg-type]  # Never reached: the listener is a double.
+                api_settings=embedding_api,
+                security=security,  # type: ignore[arg-type]  # Only uvicorn_kwargs() is read.
+                declaration=None,
+                drain=DrainController(deadline_seconds=1),
+                # Labelled double: the committed profile preloads libraries at startup.
+                preload_libraries=lambda: None,
+            )
+
+        server._compose_managed_embedding_service = compose
         server.run_listener = listener
 
         def start():

@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from image_correction.config import (
     RuntimeSettings,
+    load_profile_yaml,
     load_runtime_settings,
     resolve_runtime_settings,
 )
@@ -32,6 +33,7 @@ from image_correction.managed_embeddings import (
 )
 from image_correction.service_drain import StartupInterruptedError
 from tests.support.embedding_service_profile import (
+    committed_embedding_profiles,
     embedding_service_payload,
     embedding_service_resolved,
 )
@@ -40,7 +42,7 @@ from tests.support.embedding_service_profile import (
 # the timeout by one float rounding step (60.00000000000006 on Windows). Source stays exact.
 _CLOCK_ULP_SLACK = 1e-6
 
-COMMITTED_EMBEDDING_PROFILES = (
+PRE_MISTRAL_PROFILES = (
     "configs/services/embedding.example.yaml",
     "configs/services/embedding-b3.example.yaml",
     "configs/services/embedding-b3-single-gpu.example.yaml",
@@ -437,18 +439,19 @@ def test_the_priming_value_reaches_the_composed_service(
         assert resolved.settings.embedding.startup_priming_timeout_seconds == value
 
 
-@pytest.mark.parametrize("profile", COMMITTED_EMBEDDING_PROFILES)
+@pytest.mark.parametrize("profile", committed_embedding_profiles())
 def test_every_committed_embedding_profile_declares_the_key(
     project_root: Path, profile: str
 ) -> None:
     settings = load_runtime_settings(profile, project_root).settings
     assert settings.embedding is not None
     value = settings.embedding.startup_priming_timeout_seconds
-    expected = 180.0 if profile.endswith("embedding-qwen3-vl.example.yaml") else None
-    assert value == expected
     # A profile that leaves the key out is refused (no hidden default).
-    text = (project_root / profile).read_text(encoding="utf-8")
-    assert "startup_priming_timeout_seconds:" in text
+    raw = load_profile_yaml((project_root / profile).read_text(encoding="utf-8"))
+    assert value == raw["embedding"]["startup_priming_timeout_seconds"]
+    if profile in PRE_MISTRAL_PROFILES:
+        expected = 180.0 if profile.endswith("embedding-qwen3-vl.example.yaml") else None
+        assert value == expected
 
 
 def _vl_factory_and_settings(project_root: Path, project_tmp: Path) -> tuple[Any, Any, Any]:

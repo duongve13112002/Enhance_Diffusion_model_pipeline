@@ -276,6 +276,7 @@ def _external_runtime(client: _RefusingClient) -> _ExternalEmbeddingRuntime:
 
     runtime = object.__new__(_ExternalEmbeddingRuntime)
     runtime._closed = False
+    runtime.mistral_identity = None
     runtime._settings = SimpleNamespace(
         family=QWEN3_VL_EMBEDDING_FAMILY,
         max_total_characters=1_000,

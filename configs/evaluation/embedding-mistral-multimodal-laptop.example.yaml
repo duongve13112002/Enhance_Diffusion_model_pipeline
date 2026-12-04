@@ -17,9 +17,12 @@ verification:
 service_profile: embedding
 scaling:
   max_replicas: 1
+  # S2: >= embedding.api.request_timeout_seconds (65), the longest served request timeout.
   drain_deadline_seconds: 65
+  # Decision 418: min_replicas counts running service processes, never resident model weights.
   workload_class: latency_gated
   min_replicas: 1
+  # Unmeasured; no effect while min_replicas == max_replicas.
   idle_period_seconds: 300
 signals:
   retry_after_seconds: 5

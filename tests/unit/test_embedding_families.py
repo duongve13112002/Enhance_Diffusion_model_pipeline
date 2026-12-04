@@ -163,7 +163,7 @@ def test_valid_family_contracts_are_accepted(values: dict[str, Any]) -> None:
         (_gemma(document_prompt_name=None), "document prompt name"),
         (_gemma(revision="0" * 40), "approved artifact"),
         (_gemma(revision=QWEN3_EMBEDDING_REVISION_ID), "approved artifact"),
-        (_gemma(model=QWEN3_EMBEDDING_MODEL_ID), "approved artifact"),
+        (_gemma(model=QWEN3_EMBEDDING_MODEL_ID), "does not match the model identity"),
         (_external_gemma(model=QWEN3_EMBEDDING_MODEL_ID), "does not match the model"),
         (_gemma(instruction="Retrieve evidence."), "takes no instruction"),
         (_gemma(dimensions=1_024), "dimensions must be one of"),
@@ -180,9 +180,12 @@ def test_valid_family_contracts_are_accepted(values: dict[str, Any]) -> None:
         (_gemma(allowed_image_media_types=("image/png", "image/png")), "PNG, JPEG or WebP"),
         (_gemma(allowed_image_media_types=()), "every image bound"),
         (_gemma(max_image_pixels=None), "every image bound"),
-        (_gemma(image_max_soft_tokens=None), "every image bound"),
+        (_gemma(image_max_soft_tokens=None), "image_max_soft_tokens must be one of"),
         (_gemma(modalities=("text",)), "require the image modality"),
-        (_qwen(modalities=("text", "image"), **_IMAGE_BOUNDS), "managed embeddinggemma2"),
+        (
+            _qwen(modalities=("text", "image"), **_IMAGE_BOUNDS),
+            "require an image-capable managed embedding service",
+        ),
         (_qwen(max_image_bytes=1), "require the image modality"),
         (_qwen(model=EMBEDDINGGEMMA2_MODEL, managed=False), "does not match the model"),
         (_qwen(query_prompt_name="SearchQuery"), "takes no embeddinggemma2 prompt names"),
@@ -234,7 +237,7 @@ def test_invalid_family_contracts_fail_closed(values: dict[str, Any], message: s
         ),
         (
             _external_gemma(modalities=("text", "image"), **_IMAGE_BOUNDS),
-            "managed embeddinggemma2 service",
+            "require an image-capable managed embedding service",
         ),
     ],
 )

@@ -81,6 +81,7 @@ from image_correction.service_boundary import InboundSecurity
 _ROOT = Path(__file__).resolve().parents[2]
 _PROFILE = _ROOT / "configs/services/embedding-mistral-multimodal.example.yaml"
 _WORKER_TEST_TIMEOUT_SECONDS = 30.0
+_SNAPSHOT_METADATA = "fixture-config.json"
 
 
 def _engine() -> dict[str, Any]:
@@ -374,7 +375,7 @@ def _snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ManagedEmbeddi
     settings = _settings(tmp_path)
     snapshot = settings.snapshot_path
     snapshot.mkdir(parents=True)
-    inventory = {"model.safetensors": b"synthetic weights", "config.json": b"{}"}
+    inventory = {"model.safetensors": b"synthetic weights", _SNAPSHOT_METADATA: b"{}"}
     manifest = {
         "schema_version": 1,
         "source": "hugging_face",
@@ -409,8 +410,8 @@ def test_snapshot_bytes_are_rechecked_at_use(
 ) -> None:
     settings = _snapshot(tmp_path, monkeypatch)
     verified = open_mistral_snapshot(settings)
-    assert verified.read_metadata()["config.json"] == b"{}"
-    (settings.snapshot_path / "config.json").write_bytes(b"[]")
+    assert verified.read_metadata()[_SNAPSHOT_METADATA] == b"{}"
+    (settings.snapshot_path / _SNAPSHOT_METADATA).write_bytes(b"[]")
     with pytest.raises(MistralArtifactError):
         verified.read_metadata()
 
@@ -420,19 +421,27 @@ def test_snapshot_inventory_is_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
 ) -> None:
     settings = _snapshot(tmp_path, monkeypatch)
-    target = settings.snapshot_path / "config.json"
-    if mutation == "extra":
-        (settings.snapshot_path / "extra.py").write_text("pass", encoding="utf-8")
-    elif mutation == "missing":
-        target.unlink()
-    elif mutation == "manifest":
-        assert settings.mistral_manifest_path is not None
-        path = tmp_path / settings.mistral_manifest_path
-        path.write_bytes(path.read_bytes() + b" ")
-    else:
-        (tmp_path / "hardlink").hardlink_to(target)
-    with pytest.raises(MistralArtifactError):
-        open_mistral_snapshot(settings)
+    open_mistral_snapshot(settings)
+    target = settings.snapshot_path / _SNAPSHOT_METADATA
+    link = tmp_path / "hardlink"
+    try:
+        if mutation == "extra":
+            (settings.snapshot_path / "extra.py").write_text("pass", encoding="utf-8")
+        elif mutation == "missing":
+            target.unlink()
+        elif mutation == "manifest":
+            assert settings.mistral_manifest_path is not None
+            path = tmp_path / settings.mistral_manifest_path
+            path.write_bytes(path.read_bytes() + b" ")
+        else:
+            link.hardlink_to(target)
+            assert target.samefile(link)
+            assert target.lstat().st_nlink == 2
+        with pytest.raises(MistralArtifactError):
+            open_mistral_snapshot(settings)
+    finally:
+        if mutation == "hardlink":
+            link.unlink(missing_ok=True)
 
 
 def test_reviewed_modules_do_not_resolve_sibling_files_from_cache() -> None:

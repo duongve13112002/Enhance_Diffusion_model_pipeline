@@ -18,6 +18,11 @@ from pydantic import ValidationError
 from image_correction.embedding_families import (
     EMBEDDINGGEMMA2_MODEL,
     EMBEDDINGGEMMA2_REVISION,
+    MISTRAL_EMBEDDING_FAMILY,
+    MISTRAL_EMBEDDING_MODEL,
+    MISTRAL_EMBEDDING_REVISION,
+    MISTRAL_PROJECTION_DIMENSIONS,
+    MISTRAL_PROMPT_TEMPLATE_ID,
     EmbeddingRunIdentity,
     embeddinggemma2_prompt_identity,
     prompt_sha256,
@@ -74,6 +79,35 @@ def _gemma(**overrides: Any) -> EmbeddingRunIdentity:
     return EmbeddingRunIdentity.model_validate(payload)
 
 
+def _mistral(**overrides: Any) -> EmbeddingRunIdentity:
+    payload: dict[str, Any] = {
+        "family": MISTRAL_EMBEDDING_FAMILY,
+        "model": MISTRAL_EMBEDDING_MODEL,
+        "revision": MISTRAL_EMBEDDING_REVISION,
+        "allow_tf32": False,
+        "dtype": "bfloat16",
+        "max_length_tokens": 512,
+        "dimensions": MISTRAL_PROJECTION_DIMENSIONS,
+        "modalities": ("text", "image"),
+        "prompt_template_id": MISTRAL_PROMPT_TEMPLATE_ID,
+        "query_prompt_sha256": prompt_sha256(""),
+        "document_prompt_sha256": prompt_sha256(""),
+        "mistral_image": {
+            "transform": "keep_ratio",
+            "size": 448,
+            "use_cv2_resize": False,
+            "opencv_version": None,
+        },
+        "mistral_implementation_sha256": "a" * 64,
+    }
+    return EmbeddingRunIdentity.model_validate(payload | overrides)
+
+
+def _identity_for_field(field: str) -> EmbeddingRunIdentity:
+    legacy = _identity()
+    return legacy if field in legacy.model_dump() else _mistral()
+
+
 def _threshold(identity: EmbeddingRunIdentity | None = None) -> AutoThresholdSet:
     identity = identity or _identity()
     payload = pure._threshold_set(pure._selection()).model_dump(mode="python")
@@ -88,7 +122,7 @@ def _threshold(identity: EmbeddingRunIdentity | None = None) -> AutoThresholdSet
 
 def _info(identity: EmbeddingRunIdentity | None = None) -> dict[str, Any]:
     identity = identity or _identity()
-    return {
+    info = {
         "schema_version": "0.2",
         "identity": identity.model_dump(mode="json"),
         "family": identity.family,
@@ -96,12 +130,15 @@ def _info(identity: EmbeddingRunIdentity | None = None) -> dict[str, Any]:
         "dimensions": identity.dimensions,
         "modalities": list(identity.modalities),
     }
+    if identity.mistral_image is not None:
+        info["image_preprocessing"] = identity.mistral_image.evidence()
+    return info
 
 
 @pytest.mark.parametrize("field", FIELDS)
 @pytest.mark.parametrize("mode", ["missing", "null"])
 def test_every_identity_field_is_required(field: str, mode: str) -> None:
-    payload = _threshold().model_dump(mode="python")
+    payload = _threshold(_identity_for_field(field)).model_dump(mode="python")
     if mode == "missing":
         del payload["embedding_identity"][field]
     else:
@@ -193,7 +230,7 @@ def test_qwen_prompt_roles_and_exact_unicode_bytes() -> None:
     ),
 )
 def test_identity_binding_property(field: str, value: object) -> None:
-    threshold = _threshold()
+    threshold = _threshold(_identity_for_field(field))
     payload = threshold.model_dump(mode="python")
     original = payload["embedding_identity"][field]
     payload["embedding_identity"][field] = value
@@ -208,7 +245,9 @@ def test_identity_binding_property(field: str, value: object) -> None:
 
 @given(field=st.sampled_from(FIELDS))
 def test_missing_identity_property(field: str) -> None:
-    payload = _info()
+    identity = _identity_for_field(field)
+    payload = _info(identity)
+    assert EmbeddingRunIdentity.from_service_info(payload) == identity
     del payload["identity"][field]
     with pytest.raises(ValidationError):
         EmbeddingRunIdentity.from_service_info(payload)
@@ -653,6 +692,20 @@ def test_each_variable_embedding_field_changes_digest(field: str, value: object)
     assert threshold_set_digest(_threshold(_gemma(**{field: value}))) != threshold_set_digest(
         _threshold(_gemma())
     )
+
+
+@pytest.mark.parametrize("field", ["mistral_image", "mistral_implementation_sha256"])
+def test_each_mistral_extension_field_changes_threshold_digest(field: str) -> None:
+    original = _mistral()
+    image = original.mistral_image
+    assert image is not None
+    alternatives = {
+        "mistral_image": {**image.model_dump(), "size": 420},
+        "mistral_implementation_sha256": "b" * 64,
+    }
+    changed = _mistral(**{field: alternatives[field]})
+    assert EmbeddingRunIdentity.from_service_info(_info(changed)) == changed
+    assert threshold_set_digest(_threshold(changed)) != threshold_set_digest(_threshold(original))
 
 
 async def test_wrong_document_batch_identity_cannot_publish_an_index(

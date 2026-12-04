@@ -16,16 +16,9 @@ from image_correction.embedding_server import serve_managed_embedding_service
 from image_correction.gpu_lease import GpuLeaseError, LeasedBackendFactory
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from tests.support.embedding_service_profile import (
+    committed_embedding_profiles,
     embedding_service_payload,
     embedding_service_resolved,
-)
-
-COMMITTED_EMBEDDING_PROFILES = (
-    "configs/services/embedding.example.yaml",
-    "configs/services/embedding-b3.example.yaml",
-    "configs/services/embedding-b3-single-gpu.example.yaml",
-    "configs/services/embedding-gemma2.example.yaml",
-    "configs/services/embedding-qwen3-vl.example.yaml",
 )
 
 
@@ -237,7 +230,7 @@ def test_preload_key_is_required_and_strict(project_root: Path) -> None:
             RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("profile", COMMITTED_EMBEDDING_PROFILES)
+@pytest.mark.parametrize("profile", committed_embedding_profiles())
 def test_every_committed_embedding_profile_sets_the_key(project_root: Path, profile: str) -> None:
     settings = load_runtime_settings(profile, project_root).settings
     assert settings.embedding is not None

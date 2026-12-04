@@ -90,15 +90,16 @@ def test_owned_startup_refuses_bypassed_embedding_topology(monkeypatch):
     from image_correction import embedding_server as module
 
     resolved = load_runtime_settings(ROOT / "configs/services/embedding.example.yaml", ROOT)
-    bypassed = SimpleNamespace(allow_tf32=True, worker_count=2)
-    monkeypatch.setattr(
-        module, "assemble_embedding_service_settings", lambda _: (bypassed, SimpleNamespace())
-    )
+    managed, api = module.assemble_embedding_service_settings(resolved)
+    bypassed = SimpleNamespace(family=managed.family, allow_tf32=True, worker_count=2)
+    monkeypatch.setattr(module, "assemble_embedding_service_settings", lambda _: (bypassed, api))
     monkeypatch.setattr(
         r, "initialize_owned_torch_precision", lambda *args, **kw: pytest.fail("baseline written")
     )
     monkeypatch.setattr(
-        module, "compose_managed_embedding_service", lambda *a, **kw: pytest.fail("models composed")
+        module,
+        "_compose_managed_embedding_service",
+        lambda *a, **kw: pytest.fail("models composed"),
     )
     with pytest.raises(r.UnsupportedPrecisionTopologyError) as error:
         module.serve_managed_embedding_service(resolved)

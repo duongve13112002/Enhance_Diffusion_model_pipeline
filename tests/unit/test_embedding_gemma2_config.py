@@ -342,7 +342,7 @@ def test_gpu_lease_override_selects_the_lease_wrapper(
             {"image_max_soft_tokens": 1_120, "max_length_tokens": 1_123},
             "plus 4 framing tokens",
         ),
-        ({"image_max_soft_tokens": None}, "require every image bound"),
+        ({"image_max_soft_tokens": None}, "image_max_soft_tokens must be one of"),
         ({"allowed_image_media_types": ()}, "require every image bound"),
         ({"max_images_per_input": 2}, "must be 1"),
         ({"max_image_bytes": 0}, "max_image_bytes is outside its supported range"),
@@ -549,12 +549,16 @@ def test_every_tracked_profile_declares_its_embedding_family(project_root: Path)
             text=True,
         ).splitlines()
     }
-    assert standalone[GEMMA_EXAMPLE] == "embeddinggemma2"
     vl_example = "configs/services/embedding-qwen3-vl.example.yaml"
     assert standalone[vl_example] == "qwen3_vl_embedding"
-    # Decision 560: the plain example and both B3 examples serve Qwen3-VL-Embedding-2B too.
-    assert {name for name, family in standalone.items() if family != "qwen3_vl_embedding"} == {
-        GEMMA_EXAMPLE
+    # Decisions 560 and 839: only explicit standalone alternatives depart from Qwen3-VL.
+    alternatives = {
+        name: family for name, family in standalone.items() if family != "qwen3_vl_embedding"
+    }
+    mistral_example = "configs/services/embedding-mistral-multimodal.example.yaml"
+    assert alternatives == {
+        GEMMA_EXAMPLE: "embeddinggemma2",
+        mistral_example: "mistral_multimodal_embedding",
     }
 
 
@@ -620,7 +624,7 @@ def test_external_qwen_embed_serve_can_own_the_prompts_too(
                 "max_image_pixels": 1_048_576,
                 "allowed_image_media_types": ("image/png",),
             },
-            "require a managed embeddinggemma2 service",
+            "require an image-capable managed embedding service",
         ),
         (
             {"family": "qwen3_embedding", "model": _QWEN_MODEL, "dimensions": 1024},
@@ -795,7 +799,7 @@ async def test_live_smoke_refuses_embeddinggemma2_before_verification(
     def verifier(_settings: object) -> Path:
         raise AssertionError("the refusal must precede artifact verification")
 
-    with pytest.raises(EmbeddingLiveSmokeError, match="supports only qwen3_embedding"):
+    with pytest.raises(EmbeddingLiveSmokeError, match="has no implementation for this family"):
         await run_managed_embedding_live_smoke(
             resolved,
             output_directory="runs/embedding-gemma2-refused",

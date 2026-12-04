@@ -186,6 +186,9 @@ PRODUCER_EXPECTED = Counter(
         # The constructor stores the provider callback before the guarded use.
         ("ocr_cloud_reader.py", "__init__", "_read"): 1,
         ("ocr_cloud_reader.py", "_read_batch", "_read"): 1,
+        # The Mistral worker encodes its own batch into embedding vectors (decision 839).
+        # It does not import the automatic-reference access layer.
+        ("mistral_multimodal_embedding_backend.py", "_encode_with_oom_split", "_encode"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}
