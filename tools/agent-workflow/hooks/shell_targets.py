@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 # Sibling module: `python -I` leaves the script directory off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import process_guard as pg
+from agent_names import PS_DOUBLE_QUOTES, PS_SINGLE_QUOTES
 from guard_config import is_unc
 
 Word = pg.Word
@@ -1390,7 +1391,8 @@ def _ps_called(word: str, walked: Walk) -> bool:
     """`& <word>` or `. <word>` in PowerShell text (the parser drops `&`, a separator, before the command). A
     closer before the operator (`if(1){1}&$n`, `(x).$n`) still counts (review N3): a member access read as a
     call only adds checks."""
-    call = re.compile(r"(?<![\w$.])[&.]\s*['\"]?" + re.escape(word) + r"(?![\w:])", re.I)
+    target = r"(?:\$?\(\s*)*[" + re.escape(PS_SINGLE_QUOTES + PS_DOUBLE_QUOTES) + r"]?"
+    call = re.compile(r"(?<![\w$.])[&.]\s*" + target + re.escape(word) + r"(?![\w:])", re.I)
     return any(shell == "ps" and call.search(raw) for raw, _masked, shell in walked.texts)
 
 

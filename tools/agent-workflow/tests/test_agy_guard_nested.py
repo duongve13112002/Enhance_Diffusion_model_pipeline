@@ -13,7 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import agy_backend as agy
 import agy_guard as guard
+import agy_turn_check as tc
 import pytest
 import shell_targets
 from hypothesis import HealthCheck, given, settings
@@ -22,17 +24,34 @@ from nested_agent_cases import MARKER, catalogue, fix_catalogue
 from test_cli_worker_agy import TOOLS
 from test_cli_worker_agy import agy_world as _agy_world
 
-import agy_backend as agy
-import agy_turn_check as tc
-
 Denial = tc.Denial
 agy_world = _agy_world
 COMMITTED = ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli"]
 
 
-@pytest.mark.parametrize("command,launch,mentions", catalogue() + fix_catalogue())
+@pytest.mark.parametrize(
+    "command,launch,mentions,severity",
+    [
+        pytest.param(
+            *case.values,
+            "ordinary"
+            if str(case.id).startswith("PA2-directory-operand-")
+            or case.id
+            in {
+                "M4-unclassified-10",
+                "M4-unclassified-11",
+                "N1-deny-cat",
+                "N1-deny-head",
+            }
+            else "protected",
+            id=case.id,
+            marks=case.marks,
+        )
+        for case in catalogue() + fix_catalogue()
+    ],
+)
 def test_d772_agy_catalogue(
-    agy_world: SimpleNamespace, command: str, launch: bool, mentions: bool
+    agy_world: SimpleNamespace, command: str, launch: bool, mentions: bool, severity: str
 ) -> None:
     agy_world.ax["config"]["runtime"]["nested_agent_programs"].append(MARKER)
     if not launch:
@@ -40,7 +59,7 @@ def test_d772_agy_catalogue(
         return
     with pytest.raises(Denial) as caught:
         guard.decide(evt(command), agy_world.ax)
-    assert tc.classify(caught.value)[0] == "protected"
+    assert tc.classify(caught.value)[0] == severity
 
 
 def evt(command: str) -> dict[str, Any]:
@@ -160,7 +179,7 @@ def test_agy_mentions_override_disables_literal_data_exemptions(agy_world: Simpl
     runtime.update(match_scope="launch_and_mentions", nested_agent_exemptions=[])
     with pytest.raises(Denial) as caught:
         guard.decide(evt("rg -n claude tools"), agy_world.ax)
-    assert caught.value.code == "nested_agent"
+    assert tc.classify(caught.value) == ("ordinary", tc.DATA_MENTION_CODE)
 
 
 def test_agy_search_pattern_override_limits_exemption_to_the_pattern(
@@ -171,7 +190,7 @@ def test_agy_search_pattern_override_limits_exemption_to_the_pattern(
     assert guard.decide(evt("rg -n claude tools"), agy_world.ax) == {"decision": "allow"}
     with pytest.raises(Denial) as caught:
         guard.decide(evt("rg -n claude tools/codex/config.py"), agy_world.ax)
-    assert caught.value.code == "nested_agent"
+    assert tc.classify(caught.value) == ("ordinary", tc.DATA_MENTION_CODE)
 
 
 @pytest.mark.parametrize(

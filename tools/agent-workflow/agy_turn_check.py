@@ -33,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 # safety-bound: guard refusals that are the model's own slip (a directory given to a file tool, a malformed or
 # unknown-key call, an edit of a file that does not exist, a tool outside the role). Everything else is protected.
 WAIT_DENIAL_CODE = "foreground_wait"
+DATA_MENTION_CODE = "nested_agent_data"
 ORDINARY_CODES = frozenset(
     (
         "dir_target",
@@ -41,6 +42,7 @@ ORDINARY_CODES = frozenset(
         "tool_not_allowed",
         "record_only",
         WAIT_DENIAL_CODE,
+        DATA_MENTION_CODE,
     )
 )
 # protocol-bound: the file-tool schema of a probe record run (equals `agy_backend.RECORD_ONLY`; a test pins it). The
@@ -86,11 +88,20 @@ class Denial(ValueError):  # noqa: N818 - a refusal, not an error; the name is t
         self.code = code
 
 
+class DataMentionDenial(Denial):
+    """The nested-agent inspector proved the named programs occur only as data."""
+
+    def __init__(self) -> None:
+        super().__init__(DATA_MENTION_CODE, "command refused for mentioning an agent CLI in data")
+
+
 def classify(exc: BaseException) -> tuple[str, str]:
     """(class, code) of a guard exception: `ordinary` for an allowlisted code, `protected` for any other typed code,
     `guard_error` for an untyped exception or a malformed code (counted as protected by the host)."""
     code = getattr(exc, "code", None)
     if isinstance(exc, Denial) and isinstance(code, str) and CODE.fullmatch(code):
+        if code == DATA_MENTION_CODE:
+            return ("ordinary" if type(exc) is DataMentionDenial else "protected", code)
         return ("ordinary" if code in ORDINARY_CODES else "protected", code)
     return ("guard_error", "untyped")
 

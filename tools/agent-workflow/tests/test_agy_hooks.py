@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
+from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
+import agy_backend as agy
 import agy_guard as guard
+import agy_turn_check as tc
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from test_cli_worker_agy import TOOLS
 from test_cli_worker_agy import agy_world as agy_world
-
-import agy_backend as agy
-import agy_turn_check as tc
 
 
 def payload(name, args):
@@ -221,6 +223,45 @@ def test_guard_exception_returns_deny(tmp_path, capsys):
     path.write_text("{", encoding="utf8")
     assert guard.main(["--policy", str(path), "--deny-exit", "7", "--event", "pre"]) == 7
     assert json.loads(capsys.readouterr().out)["decision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "line,category,code",
+    [
+        ("Select-String -Unknown agentx", "protected", "nested_agent"),
+        (
+            'Select-String -Pattern "agentx" | Select-Object -First 1',
+            "policy",
+            tc.DATA_MENTION_CODE,
+        ),
+        ("agentx -p example", "protected", "nested_agent"),
+    ],
+)
+def test_p37_p38_p39_hook_receipt_and_fixed_message(agy_world, monkeypatch, line, category, code):
+    event = payload("run_command", {"CommandLine": line, "WaitMsBeforeAsync": 0})
+    agy_world.ax["config"]["runtime"]["nested_agent_programs"].append("agentx")
+    monkeypatch.setattr(
+        guard,
+        "load_policy",
+        lambda _: (agy_world.cwd / "policy.json", {"launch": "a" * 32}, agy_world.ax),
+    )
+    monkeypatch.setattr(guard, "receipts_dir", lambda _: agy_world.cwd)
+    monkeypatch.setattr(
+        guard.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(event).encode()))
+    )
+    review = tc.review_guard()
+    monkeypatch.setattr(review, "envelope_problem", lambda *_: None)
+    receipts = []
+    monkeypatch.setattr(review, "write_receipt", lambda _, record: receipts.append(record))
+
+    result, exit_code = guard.run_pre(Namespace(deny_exit=7))
+
+    assert exit_code == 7
+    expected = "agy-guard: " + code
+    if category == "policy":
+        expected += ". Command refused for mentioning an agent CLI in data."
+    assert result == {"decision": "deny", "reason": expected}
+    assert [receipt["reason"] for receipt in receipts] == [f"{category}:{code}"]
 
 
 def test_corrupt_policy_or_missing_hook_refuses_turn(agy_world):

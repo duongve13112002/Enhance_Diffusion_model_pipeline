@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import process_guard as pg
 import shell_targets as st
 from agent_names import (
     LAUNCH,
@@ -157,6 +158,10 @@ class InspectionError(DenialError):
     def __init__(self, code: str, stage: str) -> None:
         super().__init__(code, "nested-agent command inspection failed")
         self.stage = stage
+
+
+class DataMentionError(DenialError):
+    """A refusal whose matched names appear only in proven data positions."""
 
 
 PatternAtom = str | re.Pattern[str]
@@ -553,6 +558,283 @@ def decode_ansi(text: str) -> str:
     return _ANSI_QUOTE.sub(lambda match: _ANSI_NUMERIC.sub(scalar, match[1]), text)
 
 
+# Safety-bound grammar. These are known data consumers and their inert options.
+# In particular, an arbitrary cmdlet parameter, executable or script is not a sink.
+_PS_DATA_OPTIONS = {
+    "select-string": (_SELECT_SWITCHES, _SELECT_VALUES | _PS_PATH_OPTIONS | {"-pattern"}),
+    "get-childitem": (
+        {"-recurse", "-name", "-force", "-file", "-directory"},
+        _PS_PATH_OPTIONS | {"-filter", "-include", "-exclude", "-depth"},
+    ),
+    "get-content": (_GET_CONTENT_SWITCHES, _GET_CONTENT_VALUES | _PS_PATH_OPTIONS),
+    "get-item": ({"-force"}, _PS_PATH_OPTIONS | {"-filter", "-include", "-exclude"}),
+    "test-path": (
+        {"-isvalid"},
+        _PS_PATH_OPTIONS | {"-pathtype", "-filter", "-include", "-exclude"},
+    ),
+    "resolve-path": ({"-relative", "-force"}, _PS_PATH_OPTIONS | {"-relativebasepath"}),
+    "select-object": (
+        {"-unique"},
+        {"-property", "-excludeproperty", "-expandproperty", "-first", "-last", "-skip"},
+    ),
+    "measure-object": (
+        {"-line", "-word", "-character", "-sum", "-average", "-minimum", "-maximum"},
+        {"-property"},
+    ),
+    "sort-object": (
+        {"-unique", "-descending", "-casesensitive", "-stable"},
+        {"-property", "-top", "-bottom"},
+    ),
+    "write-output": ({"-noenumerate"}, {"-inputobject"}),
+    "out-file": (
+        {"-append", "-force", "-noclobber"},
+        {"-filepath", "-literalpath", "-inputobject", "-encoding", "-width"},
+    ),
+    "set-content": ({"-nonewline", "-force"}, _PS_PATH_OPTIONS | {"-value", "-encoding"}),
+    "add-content": ({"-nonewline", "-force"}, _PS_PATH_OPTIONS | {"-value", "-encoding"}),
+    "out-string": ({"-stream", "-nonewline"}, {"-width", "-inputobject"}),
+}
+_PS_COMPARISON = re.compile(
+    r"-(?:[ci])?(?:notmatch|match|notlike|like|eq|ne|lt|le|gt|ge|notcontains|contains|notin|in)",
+    re.I | re.ASCII,
+)
+_PS_MEMBER = re.compile(r"\$_(?:\.[a-z_][a-z_0-9]*)*", re.I | re.ASCII)
+_PS_PROPERTY = re.compile(r"[a-z_][a-z_0-9]*", re.I | re.ASCII)
+_PS_VARIABLE = re.compile(r"\$[^\W\d]\w*")
+_PS_ARRAY_MEMBER = r"(?:'[^'\r\n]*'|\"[^\"$`\r\n]*\")"
+_PS_ARRAY_LITERAL = re.compile(rf"\s*{_PS_ARRAY_MEMBER}(?:\s*,\s*{_PS_ARRAY_MEMBER})*\s*")
+_STREAM_REDIRECT = re.compile(r"[0-9*]?(?:>>?|<)")
+_BASH_COUNT = re.compile(r"-?[0-9]+")
+_PS_BLOCK_HEADS = {"where-object", "foreach-object"}
+_PS_PROVIDER = re.compile(r"(?:^|[:\\])(?:alias|function|variable|env):", re.I | re.ASCII)
+_PS_WRITER_PATHS = {
+    "set-content": _PS_PATH_OPTIONS,
+    "add-content": _PS_PATH_OPTIONS,
+    "out-file": {"-filepath", "-literalpath"},
+}
+_PS_FILE_PATH = re.compile(r"(?:[a-zA-Z]:[\\/])?[^:$]+")
+
+
+def _data_options(
+    words: list[str],
+    start: int,
+    switches: set[str],
+    values: set[str],
+    names: set[str],
+    *,
+    ps: bool = False,
+    clusters: bool = False,
+    writer_paths: set[str] | None = None,
+) -> bool:
+    found = arguments(words, start, switches, set(), values, powershell=ps, clusters=clusters)
+    if found is None:
+        return False
+    if writer_paths is not None:
+        paths = arguments(
+            words, start, switches, values - writer_paths, writer_paths, powershell=True
+        )
+        if paths is None:
+            return False
+        operands, named = paths
+        if not named and operands:
+            named = {operands[0]: 0}
+        if not named or any(
+            not _PS_FILE_PATH.fullmatch(words[i][offset:]) for i, offset in named.items()
+        ):
+            return False
+    positions = data_positions(found, all_operands=True)
+    return all(
+        not names & program_names(word[: positions[i]] if i in positions else word)
+        for i, word in enumerate(words)
+    )
+
+
+def _data_command(
+    words: list[pg.Word], shell: str, names: set[str], project_python: str | None
+) -> bool:
+    if not words:
+        return False
+    head = str(words[0])
+    argv = list(map(str, words))
+    ps = shell == "ps"
+    if ps and words[0].literal:
+        return len(words) == 1
+    if words[0].quoted or not head.isascii() or names & program_names(head):
+        return False
+    if ps and head.lower() in _PS_DATA_OPTIONS:
+        switches, values = _PS_DATA_OPTIONS[head.lower()]
+        return _data_options(
+            argv,
+            1,
+            switches,
+            values,
+            names,
+            ps=True,
+            writer_paths=_PS_WRITER_PATHS.get(head.lower()),
+        )
+    if head in {"grep", "rg"}:
+        rg = head == "rg"
+        flags = _SEARCH_FLAGS - {"-r"} if rg else _SEARCH_FLAGS
+        # The existing search grammar handles clustered flags and attached operands.
+        values = {"-e", "--regexp"} | ({"-r", "--replace"} if rg else set())
+        return _data_options(argv, 1, flags, values, names, clusters=True)
+    if head == "git" and len(words) >= 2:
+        if argv[1] in {"commit", "merge"}:
+            found = arguments(argv, 2, _GIT_MESSAGE_FLAGS, set(), {"-m", "--message"})
+            return (
+                found is not None
+                and not found[0]
+                and _data_options(argv, 2, _GIT_MESSAGE_FLAGS, {"-m", "--message"}, names)
+            )
+        if argv[1] in _GIT_READ:
+            return _data_options(argv, 2, _GIT_READ_FLAGS | {"-n"}, {"--grep"}, names)
+    if head in {"echo", "printf", "cat", "head", "tail"}:
+        if head in {"head", "tail"}:
+            argv = [w for w in argv if not _BASH_COUNT.fullmatch(w)]
+        switches = {"-n", "-e", "-E"} if head == "echo" else set()
+        values = {"-n", "--lines"} if head in {"head", "tail"} else set()
+        return _data_options(argv, 1, switches, values, names)
+    if head == "pytest":
+        return _data_options(argv, 1, _PYTEST_SWITCHES, {"-k", "-m"}, names)
+    if (
+        head == "python" or (project_python is not None and same_path(head, project_python))
+    ) and argv[1:3] == ["-m", "pytest"]:
+        return _data_options(argv, 3, _PYTEST_SWITCHES, {"-k", "-m"}, names)
+    return False
+
+
+def _data_segment(data: pg.DataSegment, shell: str) -> bool:
+    segment = data.segment
+    if (
+        segment.substitutions
+        or any(h.expand for h in segment.heredocs)
+        or (shell == "ps" and segment.here_strings)
+    ):
+        return False
+    # Provider-qualified paths can mutate command aliases, functions or variables.
+    # Plain drives and ordinary paths are sufficient for the data-only grammar.
+    values = (*segment.words, *(r.target for r in segment.redirects if r.target is not None))
+    if shell == "ps" and any(_PS_PROVIDER.search(w) for w in values):
+        return False
+    return all(
+        r.target is not None
+        and _STREAM_REDIRECT.fullmatch(r.op)
+        and (shell == "bash" or (not r.op.endswith("<") and _PS_FILE_PATH.fullmatch(r.target)))
+        for r in segment.redirects
+    )
+
+
+def _data_comparison(words: list[pg.Word], names: set[str], *, block: bool) -> bool:
+    if len(words) != 3 or not _PS_COMPARISON.fullmatch(words[1]):
+        return False
+    field, operator, value = words
+    field_pattern = _PS_MEMBER if block else _PS_PROPERTY
+    return (
+        bool(field_pattern.fullmatch(field))
+        and not names & program_names(operator)
+        and (
+            value.literal
+            or value == "@"
+            or (not block and bool(value) and not value.startswith("-"))
+        )
+    )
+
+
+def _data_only(walk: st.Walk, names: set[str], project_python: str | None) -> bool:
+    if walk.too_deep or len(walk.texts) != 1:
+        return False  # a substitution or recursive code reader exists anywhere in this walk
+    text, _, shell = walk.texts[0]
+    syntax = pg.DataSyntax()
+    pg._parse(text, shell, data=syntax)
+    if not syntax.valid or st.opaque_constructs(walk):
+        return False
+    # Check the whole syntax, so even a name-free executor following data wins.
+    layout = syntax.layout
+    index = 0
+    needs_command = False
+    while index < len(layout):
+        item = layout[index]
+        index += 1
+        if isinstance(item, str):
+            if item == "\n":
+                continue
+            return False
+        segment = item.segment
+        words = segment.words
+        if not _data_segment(item, shell):
+            return False
+        if segment.assigned:
+            original = item.words
+            return (
+                len(layout) == 1
+                and len(original) == 3
+                and _PS_VARIABLE.fullmatch(original[0]) is not None
+                and original[1] == "="
+                and original[2].literal
+                and not names & program_names(original[2])
+            )
+        head = words[0].lower() if words and not words[0].quoted else ""
+        if shell == "ps" and head in _PS_BLOCK_HEADS and not names & program_names(head):
+            block = len(words) == 1
+            if block:
+                if index + 1 >= len(layout) or layout[index] != "{":
+                    return False
+                inner = layout[index + 1]
+                if (
+                    not isinstance(inner, pg.DataSegment)
+                    or not _data_segment(inner, shell)
+                    or inner.segment.assigned
+                    or inner.segment.redirects
+                ):
+                    return False
+                words = inner.segment.words
+                index += 2
+            else:
+                words = words[1:]
+            if head == "where-object":
+                if not _data_comparison(words, names, block=block):
+                    return False
+                if words[-1] == "@" and not words[-1].quoted:
+                    if index + 2 >= len(layout) or layout[index] != "(" or layout[index + 2] != ")":
+                        return False
+                    array = layout[index + 1]
+                    if not isinstance(array, pg.DataSegment) or not _PS_ARRAY_LITERAL.fullmatch(
+                        array.source
+                    ):
+                        return False
+                    index += 3
+            elif not (block and len(words) == 1 and _PS_MEMBER.fullmatch(words[0])):
+                return False
+            if block:
+                if index == len(layout) or layout[index] != "}":
+                    return False
+                index += 1
+        elif not _data_command(words, shell, names, project_python):
+            return False
+        needs_command = index < len(layout) and layout[index] == "|"
+        if index < len(layout):
+            if layout[index] not in ("|", ";", "\n"):
+                return False
+            index += 1
+    return not needs_command
+
+
+def _name_denial(walk: st.Walk, names: set[str]) -> str | None:
+    for raw, _masked, kind in walk.texts:
+        if names & program_names(raw) or (
+            kind == "bash" and names & program_names(decode_ansi(raw))
+        ):
+            return "command starts or names an agent CLI"
+    for cmd in walk.cmds:
+        if any(names & program_names(word) for word in (*cmd.words, *cmd.extra_writes)):
+            return "command starts or names an agent CLI"
+        if cmd.head is not None:
+            looked_up = cmd.args if cmd.name in _LOOKUP_HEADS else []
+            if any(pattern_hit(word, names) for word in (cmd.words[cmd.head], *looked_up)):
+                return "command pattern matches an agent CLI"
+    return None
+
+
 def check(
     command: object,
     profile: Mapping[str, Any],
@@ -576,32 +858,32 @@ def check(
             raise DenialError("text_spoof", "command carries control or format characters")
         stage = "inspection_policy"
         names = set(profile["nested_agent_programs"])
+        source = command
         if profile["match_scope"] == LAUNCH:
             stage = "mask_data"
             command = mask_data(
                 command, profile["nested_agent_exemptions"], project_python, project_test_slot
             )
+        walks = []
+        reason = None
         for shell in shells:
             stage = "shell_walk"
             walk = st.walk(command, shell, launchers, strict_encoded=True)
             if walk.too_deep:
                 raise DenialError("command_too_deep", "command nesting exceeds the parser limit")
             stage = "name_scan"
-            for raw, _masked, kind in walk.texts:
-                if names & program_names(raw) or (
-                    kind == "bash" and names & program_names(decode_ansi(raw))
-                ):
-                    raise DenialError("nested_agent", "command starts or names an agent CLI")
-            for cmd in walk.cmds:
-                stage = "name_scan"
-                words = (*cmd.words, *cmd.extra_writes)
-                if any(names & program_names(word) for word in words):
-                    raise DenialError("nested_agent", "command starts or names an agent CLI")
-                if cmd.head is not None:
-                    stage = "lookup"
-                    looked_up = cmd.args if cmd.name in _LOOKUP_HEADS else []
-                    if any(pattern_hit(word, names) for word in (cmd.words[cmd.head], *looked_up)):
-                        raise DenialError("nested_agent", "command pattern matches an agent CLI")
+            hit = _name_denial(walk, names)
+            reason = reason or hit
+            walks.append(walk)
+        if reason is not None:
+            stage = "data_proof"
+            if source != command:
+                # Masking preserves the refusal predicate but can remove the
+                # argument a named option needs in order to prove its role.
+                walks = [st.walk(source, shell, launchers, strict_encoded=True) for shell in shells]
+            if all(_data_only(walk, names, project_python) for walk in walks):
+                raise DataMentionError("nested_agent", reason)
+            raise DenialError("nested_agent", reason)
     except InvalidEncodedCommandError as exc:
         raise InspectionError("invalid_encoded_command", "encoded_decode") from exc
     except DenialError:

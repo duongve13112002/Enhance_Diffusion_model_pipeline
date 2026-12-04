@@ -21,11 +21,10 @@ HOST = Path(__file__).resolve().parents[1]
 # Imports resolve only against the host-owned tools directory, never cwd/stdin.
 sys.path.insert(0, str(HOST))
 sys.path.insert(0, str(HOST / "hooks"))
-import nested_agent  # noqa: E402 - guarded host dependency
-from guard_config import is_unc  # noqa: E402 - explicit host-only bootstrap
-
 import agy_backend as backend  # noqa: E402 - host-only import path established above
 import agy_turn_check as tc  # noqa: E402
+import nested_agent  # noqa: E402 - guarded host dependency
+from guard_config import is_unc  # noqa: E402 - explicit host-only bootstrap
 
 Denial = tc.Denial
 PRE, POST = "PreToolUse", "PostToolUse"
@@ -71,6 +70,8 @@ def nested_agent_check(command: str, runtime: dict[str, Any]) -> None:
         )
     except nested_agent.InspectionError as exc:
         raise InspectionDenial(exc) from (exc.__cause__ or exc)
+    except nested_agent.DataMentionError as exc:
+        raise tc.DataMentionDenial() from exc
     except nested_agent.DenialError as exc:
         raise Denial(exc.code, str(exc)) from exc
 
@@ -317,7 +318,10 @@ def decide(payload: object, ax: dict[str, Any], *, hook_stop_probe: bool = False
         if isinstance(command, str) and command.strip():
             if spoofed(command, COMMAND_WHITESPACE):
                 raise Denial("text_spoof", "command carries control or format characters")
-            nested_agent_check(command, ax["config"]["runtime"])
+            try:
+                nested_agent_check(command, ax["config"]["runtime"])
+            except tc.DataMentionDenial as exc:
+                ordinary = ordinary or exc
         else:
             ordinary = ordinary or Denial("malformed_call", "command must be nonempty text")
     elif schema["path_key"] in args:
@@ -457,6 +461,8 @@ def run_pre(args: argparse.Namespace) -> tuple[dict[str, str], int]:
     reason = "agy-guard: " + code
     if code == tc.WAIT_DENIAL_CODE:
         reason += ". " + backend.command_wait_instruction(ax["settings"])
+    elif klass == "ordinary" and code == tc.DATA_MENTION_CODE:
+        reason += ". Command refused for mentioning an agent CLI in data."
     return {"decision": "deny", "reason": reason}, exit_code
 
 

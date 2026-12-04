@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import shared_file as shared
 from agent_names import (  # noqa: E402, RUF100
     PS_DASHES,
     PS_DOUBLE_QUOTES,
@@ -34,8 +35,6 @@ from agent_names import (  # noqa: E402, RUF100
     PS_SINGLE_QUOTES,
 )
 from guard_config import parse_json
-
-import shared_file as shared
 
 GUARDED_TOOLS = {"Bash", "PowerShell"}
 MAX_DEPTH = 4
@@ -336,6 +335,26 @@ class Parsed(NamedTuple):
     masked: str  # the text with comments, heredoc bodies and data-command strings blanked, for the whole-text patterns
 
 
+class DataSegment(NamedTuple):
+    words: list[Word]  # original words before assignment prefixes and redirects are stripped
+    segment: Segment
+    source: str
+
+
+class DataSyntax:
+    """Optional strict syntax evidence. The general walker still accepts partial parses."""
+
+    def __init__(self) -> None:
+        self.layout: list[DataSegment | str] = []
+        self.valid = True
+
+
+# The lexical walk uses LF for line boundaries. Proof cannot skip over a line
+# ending it cannot represent, including one that a Windows shell may honor.
+_UNPROVEN_LINE_END = re.compile(r"\r(?!\n)|[\v\f\x85\u2028\u2029]")
+_PS_HIDDEN_HERE_CLOSE = re.compile(rf"(?:{_UNPROVEN_LINE_END.pattern})[{PS_SINGLE_QUOTES}]@")
+
+
 def _substitutions(raw: str, shell: str) -> list[str]:
     """Command-substitution texts (`$(...)`, bash backticks) inside the body of an expanding string."""
     escape = {"bash": "\\", "ps": "`"}.get(shell)
@@ -426,7 +445,9 @@ def _mask(text: str, regions: list[tuple[int, int]]) -> str:
     return "".join(out)
 
 
-def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
+def _parse(
+    text: str, shell: str, executed: bool = False, *, data: DataSyntax | None = None
+) -> Parsed:
     """Split into command segments; quotes are removed and redirections dropped. Text that is not a command position
     (comments, heredoc bodies, here-strings) is not tokenized: heredoc bodies are attached to their segment.
     `executed` text (a `bash -c`, `eval` or `iex` argument) keeps heredoc bodies as code: `bash -c "$(cat <<'EOF' ..."`
@@ -449,6 +470,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
     escape = {"bash": "\\", "ps": "`"}.get(shell)
     single, double = (PS_SINGLE_QUOTES, PS_DOUBLE_QUOTES) if shell == "ps" else ("'", '"')
     after = ""  # separator before the segment being built
+    segment_start = 0
 
     def end_word() -> None:
         nonlocal cur, cur_quoted, cur_plain, in_word
@@ -457,7 +479,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         cur, cur_quoted, cur_plain, in_word = [], False, False, False
 
     def end_segment(pipe: bool, sep: str) -> None:
-        nonlocal words, piped, seg_heredocs, seg_subs, seg_regions, after
+        nonlocal words, piped, seg_heredocs, seg_subs, seg_regions, after, segment_start
         end_word()
         if words or seg_heredocs or seg_subs:
             stripped, here_strings, redirects = _strip_redirects(words)
@@ -466,18 +488,19 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                 unassigned = _strip_assignments(stripped)
                 assigned = unassigned is not stripped
                 stripped = unassigned
-            segments.append(
-                Segment(
-                    stripped,
-                    piped,
-                    seg_heredocs,
-                    seg_subs,
-                    here_strings,
-                    redirects,
-                    assigned,
-                    after,
-                )
+            segment = Segment(
+                stripped,
+                piped,
+                seg_heredocs,
+                seg_subs,
+                here_strings,
+                redirects,
+                assigned,
+                after,
             )
+            segments.append(segment)
+            if data is not None:
+                data.layout.append(DataSegment(words, segment, text[segment_start:i]))
             if _is_data_segment(stripped):
                 blank.extend(seg_regions)
             words, piped, seg_heredocs, seg_subs, seg_regions = [], pipe, [], [], []
@@ -485,12 +508,19 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         else:
             piped = piped or pipe
             after = sep if sep not in ("&", "|") or after in ("", "\n") else after
+        if data is not None and sep:
+            data.layout.append(sep)
+        segment_start = i + 1
 
     i, n = 0, len(text)
     while i < n:
         c = text[i]
+        if data is not None and c.isspace() and _UNPROVEN_LINE_END.match(text, i):
+            data.valid = False
         if shell == "ps" and c == "$" and text.startswith("${", i) and "}" in text[i:]:
             end = text.index("}", i)  # `${name}` is one variable token, not a script block
+            if data is not None and _UNPROVEN_LINE_END.search(text, i + 2, end):
+                data.valid = False
             cur.append(text[i : end + 1])
             cur_plain = in_word = True
             i = end + 1
@@ -509,6 +539,13 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                     j += 1
                 j += 1
             piece = text[i + 1 : j]
+            if data is not None and (
+                j == n
+                or c not in "'\""
+                or (expanding and shell == "bash" and "$" in piece)
+                or (expanding and shell == "ps" and "`" in piece)
+            ):
+                data.valid = False
             cur.append(piece)
             cur_quoted = in_word = True
             seg_regions.append((i, j + 1))
@@ -519,11 +556,15 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         if not in_word and shell in ("bash", "ps") and c == "#":
             eol = text.find("\n", i)
             end = n if eol < 0 else eol
+            if data is not None and _UNPROVEN_LINE_END.search(text, i, end + 1):
+                data.valid = False
             blank.append((i, end))
             i = end
             continue
         if not in_word and shell == "ps" and text.startswith("<#", i):
             close = text.find("#>", i + 2)
+            if data is not None and (close < 0 or words):
+                data.valid = False
             end = n if close < 0 else close + 2
             blank.append((i, end))
             i = end
@@ -549,6 +590,15 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                     pos = n if nl < 0 else nl + 1
                 close = min(n, end + 2)
                 body = text[body_start:end]
+                if data is not None and (
+                    end == n
+                    or quotes != single
+                    or text[i + 1] != "'"
+                    or _UNPROVEN_LINE_END.search(text, i + 2, eol + 1)
+                    or _PS_HIDDEN_HERE_CLOSE.search(body)
+                    or (close < n and not text[close].isspace() and text[close] not in "|;")
+                ):
+                    data.valid = False
                 cur.append(body)
                 cur_quoted = in_word = True
                 seg_regions.append((i, close))
@@ -556,6 +606,8 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                     seg_subs += _substitutions(body, "ps")
                 i = close
                 continue
+            if data is not None:
+                data.valid = False
         if shell == "bash" and text.startswith("<<<", i):
             end_word()
             cur.append("<<<")  # here-string operator; _strip_redirects reads its operand
@@ -582,6 +634,15 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                 pending.append(heredoc)
                 i = end
                 continue
+            if data is not None:
+                data.valid = False
+        if data is not None and (
+            c in PS_DASHES[1:]
+            or (escape and c == escape)
+            or (shell == "bash" and c in "$`!")
+            or (shell == "ps" and c == "&")
+        ):
+            data.valid = False
         if escape and c == escape and text.startswith(("\n", "\r\n"), i + 1):
             # Line continuation: bash joins the text across it, PowerShell reads it as whitespace in the command.
             if shell == "ps":
@@ -638,6 +699,8 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                 arith.pop()
             is_pipe = c == "|" and not (i + 1 < n and text[i + 1] == "|")
             if c == "|" and not is_pipe:
+                if data is not None:
+                    data.valid = False
                 i += 1
             end_segment(is_pipe, c)
             if c == "\n" and pending:
@@ -645,17 +708,22 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                 for heredoc in pending:
                     following = _read_heredoc_body(text, pos, heredoc)
                     if following is None:
+                        if data is not None:
+                            data.valid = False
                         break
                     blank.append((pos, following))
                     pos = following
                 pending = []
                 i = pos
+                segment_start = pos
                 continue
         else:
             cur.append(c)
             cur_plain = in_word = True
         i += 1
     end_segment(False, "")
+    if data is not None and pending:
+        data.valid = False
     return Parsed(segments, _mask(text, blank))
 
 

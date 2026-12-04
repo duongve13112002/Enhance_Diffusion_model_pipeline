@@ -600,6 +600,56 @@ def test_protected_watcher_ignores_allow_and_ordinary_and_fires_on_first_protect
     assert watcher.protected_stop_sha256 is None
 
 
+def test_p34_p35_exact_data_receipt_code_and_binding(receipts):
+    code = tc.DATA_MENTION_CODE
+    assert {
+        "dir_target",
+        "malformed_call",
+        "edit_target_missing",
+        "tool_not_allowed",
+        "record_only",
+        tc.WAIT_DENIAL_CODE,
+        code,
+    } == tc.ORDINARY_CODES
+    for forged in (
+        "policy:nested_agent",
+        f"policy:{code} ",
+        f"POLICY:{code}",
+        f"policy:{code}2",
+        f"ordinary:{code}",
+    ):
+        assert tc.parse_reason(forged)[0] == "protected"
+    args = {"CommandLine": "Write-Output agentx"}
+    reason = tc.reason_text(*tc.classify(tc.DataMentionDenial()))
+    assert reason == f"policy:{code}"
+    step = denied_step(receipts, 1, "run_command", args, reason)
+    later_read = allowed_step(receipts, 2, "read_file", READ)
+    watcher = tc.ProtectedWatcher(receipts, 0, 99)
+    assert watcher.poll() is None
+    verdict = verify(receipts, stream_text([step, later_read]))
+    assert verdict["reasons"] == []
+    assert verdict["denies"] == [("ordinary", code, "run_command")]
+
+
+def test_p36_m3_ordinary_data_denials_use_only_the_denied_call_budget(receipts):
+    code = tc.DATA_MENTION_CODE
+    reason = tc.reason_text(*tc.classify(tc.DataMentionDenial()))
+    args = {"CommandLine": "Write-Output agentx agentx"}
+    caps = {**CAPS, "max_denied_calls": 10}
+    steps = [denied_step(receipts, i, "run_command", args, reason) for i in range(1, 11)]
+    verdict = verify(receipts, stream_text(steps), caps=caps)
+    assert verdict["reasons"] == []
+    assert verdict["denies"] == [("ordinary", code, "run_command")] * 10
+    assert has(
+        verify(receipts, stream_text(steps), strict=True, caps=caps),
+        "the guard denied 10 tool call(s)",
+    )
+    steps.append(denied_step(receipts, 11, "run_command", args, reason))
+    rejected = verify(receipts, stream_text(steps), caps=caps)
+    assert has(rejected, "exceed max_denied_calls 10")
+    assert not has(rejected, "exceed max_protected_denials")
+
+
 @pytest.mark.parametrize(
     "fault,reason",
     [

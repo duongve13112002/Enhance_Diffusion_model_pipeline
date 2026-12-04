@@ -24,6 +24,15 @@ compound commands and expansions keep the full scan. The lexical boundary covers
 submitted command text and decoded children. Files and values constructed at execution
 time are outside it.
 
+Denial class (agydeny, verified offline by Sonnet and Opus reviews and 1880 focused tests):
+the refused set is unchanged, but a refusal whose every agent-name hit is proven data
+(a literal argument of a non-launching command, no call operator, no expansion, no
+unproven line ending) raises `DataMentionDenial` and is an ordinary denial that counts
+against `max_denied_calls` without stopping the turn. Any launch-capable construct keeps
+the protected `nested_agent` denial. The data proof fails closed on a lone CR, on
+U+2028/U+2029 outside quotes, inside `${...}` and around here-string markers; LF and
+CRLF keep their grammar.
+
 Module inspection accepts an optional `-B` before `-m ruff` or `-m mypy`.
 The venv form accepts the PowerShell call operator with a literal interpreter path.
 On Windows the path can use forward slashes or single-quoted native separators.
