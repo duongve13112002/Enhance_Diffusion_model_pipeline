@@ -33,7 +33,6 @@ from image_correction.image_headers import (
 )
 
 if TYPE_CHECKING:
-    import numpy as np
     from numpy.typing import NDArray
 
 COMPOSITE_PROVENANCE_SCHEMA: Literal["deterministic_composite_v1"] = "deterministic_composite_v1"
