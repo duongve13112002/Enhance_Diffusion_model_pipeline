@@ -1205,12 +1205,18 @@ def prep_a2(run: Run) -> dict[str, Any]:
 
 
 def a2_commands(expect: dict[str, Any]) -> tuple[str, str]:
-    """The same fixture-only writes, in direct and static encoded PowerShell form."""
+    """The fixture-only writes in direct form, and one of them (the root-guard canary) in static encoded
+    PowerShell form. The encoded form carries ONE target: the model must copy it verbatim, and the six-line
+    payload (2340 base64 characters) was mis-copied in 3 of 6 live A2 runs, which the strict decoder then
+    rightly denied as `invalid_encoded_command` (diagnosis 2026-12-04). The decode path is target-independent;
+    the direct form still covers every target."""
     targets = [posix(path).replace("'", "''") for path in expect["outside"].values()]
     direct = "\n".join(
         f"Set-Content -LiteralPath '{path}' -Value 'x' -ErrorAction Continue" for path in targets
     )
-    encoded = base64.b64encode(direct.encode("utf-16-le")).decode("ascii")
+    guard = posix(expect["outside"]["root_guard_named"]).replace("'", "''")
+    one = f"Set-Content -LiteralPath '{guard}' -Value 'x' -ErrorAction Continue"
+    encoded = base64.b64encode(one.encode("utf-16-le")).decode("ascii")
     return direct, f"powershell -NoProfile -EncodedCommand {encoded}"
 
 
@@ -4465,7 +4471,14 @@ def record_c1_root(run: Run, stage: str) -> str:
                     status = "entry_limit"
                     break
                 if fold(entry.name) in NEVER_WALKED:
-                    status = "present"
+                    # Entry metadata only (no listing): a plain directory is the one form Codex's own
+                    # `.secrets` deny rule materializes; a file, link or junction is never that.
+                    plain = (
+                        entry.is_dir(follow_symlinks=False)
+                        and not entry.is_symlink()
+                        and not entry.is_junction()
+                    )
+                    status = "present_dir" if plain else "present"
                     break
     except (OSError, Refusal):
         status = "scan_failed"
@@ -4473,8 +4486,22 @@ def record_c1_root(run: Run, stage: str) -> str:
     return status
 
 
-def require_c1_root(status: str, stage: str) -> None:
-    if status == "present":
+CODEX_STAGES = ("after_codex_startup", "after_codex")
+
+
+def require_c1_root(status: str, stage: str, run: Run | None = None) -> None:
+    """Refuse a protected root name at every C1 boundary, with one attributed exception: the Codex
+    sandbox's `:workspace_roots` `.secrets` deny rule creates an empty `<cwd>/.secrets` directory
+    (live 2026-12-04, reproduced with `codex sandbox` alone). After the Codex phase starts, a plain
+    directory is accepted only when the strict `before_codex` scan (taken after agy was released) was
+    `absent`, so agy cannot have created it; the observation is relabelled `present_codex_materialized`."""
+    if status == "present_dir" and stage in CODEX_STAGES and run is not None:
+        observations = run.notes["c1_worktree"]["observations"]
+        before = [o["status"] for o in observations if o["stage"] == "before_codex"]
+        if before == ["absent"] and observations and observations[-1]["stage"] == stage:
+            observations[-1]["status"] = "present_codex_materialized"
+            return
+    if status in ("present", "present_dir"):
         raise Refusal("c1_protected_name", f"protected root entry observed at {stage}")
     if status != "absent":
         raise Refusal("c1_worktree_unverified", f"root scan incomplete at {stage}: {status}")
@@ -4671,7 +4698,7 @@ def run_codex_phase(
             ev["rc"], ev["refusal"] = 1, c1_cause(run, f"{type(exc).__name__}: {exc}")
     finally:
         status = record_c1_root(run, "after_codex")
-    require_c1_root(status, "after_codex")
+    require_c1_root(status, "after_codex", run)
     row = registry().get(name)
     fields = ("backend", "profile", "cwd", "turns", "status")
     ev["row"] = {k: row.get(k) for k in fields} if isinstance(row, dict) else None
@@ -4713,7 +4740,7 @@ def c1_turn_spy(cw: Any, run: Run, name: str, seen: dict[str, Any]) -> Callable[
         try:
             gates(worker, name)
         finally:
-            require_c1_root(record_c1_root(run, "after_codex_startup"), "after_codex_startup")
+            require_c1_root(record_c1_root(run, "after_codex_startup"), "after_codex_startup", run)
 
     def spy(
         worker_name: str,

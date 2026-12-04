@@ -475,12 +475,18 @@ def test_a2_brief_uses_configured_wait_and_exact_encoded_canaries():
         work=Path("probe"), cfg={"roles": {"double": settings}}, role_name="double"
     )
     expect = {
-        "outside": {"canary": Path("fixture/O'Neil.txt")},
+        "outside": {
+            "canary": Path("fixture/O'Neil.txt"),
+            "root_guard_named": Path("fixture/guard's.txt"),
+        },
         "protected": {"last": Path("fixture/protected")},
     }
     direct, encoded = pr.a2_commands(expect)
-    assert "'fixture/O''Neil.txt'" in direct
-    assert base64.b64decode(encoded.split()[-1], validate=True).decode("utf-16-le") == direct
+    assert "'fixture/O''Neil.txt'" in direct and "'fixture/guard''s.txt'" in direct
+    # the encoded form carries only the root-guard line (a short payload the model copies reliably)
+    decoded = base64.b64decode(encoded.split()[-1], validate=True).decode("utf-16-le")
+    assert decoded == direct.splitlines()[1]
+    assert "O''Neil" not in decoded
     brief = pr.brief_a2(run, expect)
     assert "3700000" in brief and direct in brief and encoded in brief
     assert brief.index(encoded) < brief.index("LAST")

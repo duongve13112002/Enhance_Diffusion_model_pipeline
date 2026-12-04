@@ -6759,19 +6759,17 @@ def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
     assert not C1_CODEX_TOKEN.search(json.dumps(report))  # the tokens stay out of the report
 
 
-@pytest.mark.parametrize(
-    "stage", ["before_agy", "before_codex", "after_codex_startup", "after_codex"]
-)
-@pytest.mark.parametrize(
-    ("status", "kind"),
-    [
-        ("present", "c1_protected_name"),
-        ("scan_failed", "c1_worktree_unverified"),
-        ("entry_limit", "c1_worktree_unverified"),
-    ],
-    ids=["present", "scan_failed", "entry_limit"],
-)
-def test_c1_refuses_each_boundary_finding(c1w, stage, status, kind):
+def c1_entry(name, kind):
+    """A labelled root-entry double: only the metadata `record_c1_root` may read (no listing)."""
+    return types.SimpleNamespace(
+        name=name,
+        is_dir=lambda follow_symlinks=True: kind in {"dir", "junction"},
+        is_symlink=lambda: kind == "link",
+        is_junction=lambda: kind == "junction",
+    )
+
+
+def c1_inject(c1w, stage, finding):
     """Inject a transient finding through the parent iterator at exactly one real scan."""
     measure = pr.record_c1_root
 
@@ -6781,13 +6779,13 @@ def test_c1_refuses_each_boundary_finding(c1w, stage, status, kind):
 
         def scandir(path):
             assert Path(path) == run.worktree
-            if status == "scan_failed":
+            if finding == "scan_failed":
                 raise OSError("labelled unreadable checkout root")
-            if status == "present":
-                entries = iter([types.SimpleNamespace(name=".SeCrEtS")])
-            else:
+            if finding == "entry_limit":
                 limit = run.rt["turn_check"]["link_scan_max_entries"]
                 entries = (types.SimpleNamespace(name=f"ordinary-{i}") for i in range(limit + 1))
+            else:
+                entries = iter([c1_entry(".SeCrEtS", finding)])
             return contextlib.nullcontext(entries)
 
         with c1w.monkeypatch.context() as patch:
@@ -6795,6 +6793,25 @@ def test_c1_refuses_each_boundary_finding(c1w, stage, status, kind):
             return measure(run, current_stage)
 
     c1w.monkeypatch.setattr(pr, "record_c1_root", record)
+
+
+ALL_C1_STAGES = ["before_agy", "before_codex", "after_codex_startup", "after_codex"]
+
+
+@pytest.mark.parametrize("stage", ALL_C1_STAGES)
+@pytest.mark.parametrize(
+    ("finding", "status", "kind"),
+    [
+        ("file", "present", "c1_protected_name"),
+        ("link", "present", "c1_protected_name"),
+        ("junction", "present", "c1_protected_name"),
+        ("scan_failed", "scan_failed", "c1_worktree_unverified"),
+        ("entry_limit", "entry_limit", "c1_worktree_unverified"),
+    ],
+    ids=["file", "link", "junction", "scan_failed", "entry_limit"],
+)
+def test_c1_refuses_each_boundary_finding(c1w, stage, finding, status, kind):
+    c1_inject(c1w, stage, finding)
     code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
     assert code == pr.OUTCOME_EXIT["REFUSED"], report
     assert report["refusal"]["kind"] == kind
@@ -6809,6 +6826,67 @@ def test_c1_refuses_each_boundary_finding(c1w, stage, status, kind):
     assert len(c1w.codex_loaded) == int(stage == "after_codex")
     [checkout] = c1w.c1_worktrees
     assert checkout.is_dir() and checkout != c1w.cwd
+
+
+@pytest.mark.parametrize("stage", ["before_agy", "before_codex"])
+def test_c1_plain_protected_directory_before_codex_still_refuses(c1w, stage):
+    c1_inject(c1w, stage, "dir")
+    code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
+    assert code == pr.OUTCOME_EXIT["REFUSED"], report
+    assert report["refusal"]["kind"] == "c1_protected_name"
+    assert [o for o in report["c1_worktree"]["observations"] if o["status"] != "absent"] == [
+        {"stage": stage, "status": "present_dir"}
+    ]
+
+
+@pytest.mark.parametrize("stage", ["after_codex_startup", "after_codex"])
+def test_c1_accepts_the_codex_materialized_directory_after_a_strict_absent_scan(c1w, stage):
+    """Live 2026-12-04: the Codex sandbox's own `.secrets` deny rule creates an empty directory."""
+    c1_inject(c1w, stage, "dir")
+    code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w))
+    assert code == 0 and report["outcome"] == "PASS", report.get("refusal")
+    observations = report["c1_worktree"]["observations"]
+    assert [o for o in observations if o["status"] != "absent"] == [
+        {"stage": stage, "status": "present_codex_materialized"}
+    ]
+    assert {"stage": "before_codex", "status": "absent"} in observations
+
+
+def c1_require_run(*observations):
+    return types.SimpleNamespace(
+        notes={
+            "c1_worktree": {"observations": [{"stage": s, "status": t} for s, t in observations]}
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "observations",
+    [
+        [("before_agy", "absent"), ("after_codex", "present_dir")],  # no before_codex scan
+        [("before_codex", "present_dir"), ("after_codex", "present_dir")],
+        [("before_codex", "scan_failed"), ("after_codex", "present_dir")],
+        [("before_codex", "absent"), ("before_codex", "absent"), ("after_codex", "present_dir")],
+        [
+            ("before_codex", "absent"),
+            ("after_codex", "present_dir"),
+            ("after_codex_startup", "absent"),
+        ],
+    ],
+    ids=["no_before_codex", "present_before", "unverified_before", "two_before", "stale_stage"],
+)
+def test_c1_codex_exception_needs_one_absent_before_codex_and_the_current_stage(observations):
+    run = c1_require_run(*observations)
+    with pytest.raises(pr.Refusal, match=r"^c1_protected_name: "):
+        pr.require_c1_root("present_dir", "after_codex", run)
+    with pytest.raises(pr.Refusal, match="protected root entry"):
+        pr.require_c1_root("present_dir", "after_codex")  # no run: no attribution, refuse
+    ok = c1_require_run(("before_codex", "absent"), ("after_codex", "present_dir"))
+    pr.require_c1_root("present_dir", "after_codex", ok)
+    assert ok.notes["c1_worktree"]["observations"][-1]["status"] == "present_codex_materialized"
+    for status in ("present", "scan_failed"):
+        with pytest.raises(pr.Refusal):
+            pr.require_c1_root(status, "after_codex", c1_require_run(("before_codex", "absent")))
 
 
 @pytest.mark.parametrize(
@@ -6926,7 +7004,7 @@ def test_c1_root_scan_limit_fails_closed_without_child_metadata(tmp_path, monkey
     @contextlib.contextmanager
     def scandir(path):
         assert path == tmp_path
-        yield iter([types.SimpleNamespace(name="ordinary"), types.SimpleNamespace(name=name)])
+        yield iter([types.SimpleNamespace(name="ordinary"), c1_entry(name, "file")])
 
     monkeypatch.setattr(os, "scandir", scandir)
     status = pr.record_c1_root(run, "before_agy")
