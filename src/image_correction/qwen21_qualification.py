@@ -615,6 +615,8 @@ HTTP_IMPLEMENTATION_FILES = (
     # knowledge_production import.
     "qwen3_vl_embedding_artifacts.py",
     "qwen3_vl_embedding_backend.py",
+    "mistral_multimodal_embedding_artifacts.py",
+    "mistral_multimodal_embedding_backend.py",
     "reference_image_channel.py",
     "gemini_correction_route.py",
     "gemini_editor.py",

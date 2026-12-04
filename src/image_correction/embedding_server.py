@@ -34,11 +34,14 @@ from image_correction.embedding_families import (
     EMBEDDING_IDENTITY_RESPONSE_HEADER,
     EMBEDDING_IDENTITY_SCHEMA,
     EMBEDDINGGEMMA2_FAMILY,
+    MISTRAL_EMBEDDING_FAMILY,
+    MISTRAL_PROMPT_TEMPLATE_ID,
     QWEN3_EMBEDDING_FAMILY,
     QWEN3_VL_EMBEDDING_FAMILY,
     EmbeddingPromptIdentity,
     EmbeddingRunIdentity,
     embeddinggemma2_prompt_identity,
+    prompt_sha256,
     qwen3_prompt_identity,
     qwen3_vl_image_preprocessing,
     qwen3_vl_prompt_identity,
@@ -389,7 +392,7 @@ def create_managed_embedding_app(
     if served_identity.model != model or served_identity.dimensions != dimensions:
         raise ValueError("embedding identity does not match the served settings")
     # The role-aware wire (``messages``, base64) belongs to every family but the Qwen text one.
-    gemma = family != QWEN3_EMBEDDING_FAMILY
+    gemma = family in (EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY, MISTRAL_EMBEDDING_FAMILY)
     image_limits = _image_limits(settings)
     decoders: set[asyncio.Task[tuple[Any, ...]]] = set()
 
@@ -527,6 +530,8 @@ def create_managed_embedding_app(
             and "image" in served_identity.modalities
             else {}
         )
+        if served_identity.mistral_image is not None:
+            preprocessing_block = {"image_preprocessing": served_identity.mistral_image.evidence()}
         return {
             **signals_block,
             **ledger_block,
@@ -684,7 +689,11 @@ def create_managed_embedding_app(
             return _error_response(
                 status, error.code, "Managed embedding request failed.", cause=error.cause
             )
-        if result.prompt_tokens is None:
+        prompt_tokens = result.prompt_tokens
+        if prompt_tokens is None and images is not None and family == MISTRAL_EMBEDDING_FAMILY:
+            # This wire counts tokenizer tokens. Mistral still images do not use a tokenizer.
+            prompt_tokens = 0
+        if prompt_tokens is None:
             return _error_response(
                 502,
                 "usage_unavailable",
@@ -706,8 +715,8 @@ def create_managed_embedding_app(
                 for index, vector in enumerate(result.vectors)
             ],
             "usage": {
-                "prompt_tokens": result.prompt_tokens,
-                "total_tokens": result.prompt_tokens,
+                "prompt_tokens": prompt_tokens,
+                "total_tokens": prompt_tokens,
             },
         }
         encoded = json.dumps(body, allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -745,6 +754,19 @@ def compose_managed_embedding_service(
     """
 
     settings, api = assemble_embedding_service_settings(resolved)
+    return _compose_managed_embedding_service(
+        resolved, settings, api, backend_factory=backend_factory, prompt_loader=prompt_loader
+    )
+
+
+def _compose_managed_embedding_service(
+    resolved: ResolvedRuntimeSettings,
+    settings: ManagedEmbeddingSettings,
+    api: ManagedEmbeddingApiSettings,
+    *,
+    backend_factory: ManagedEmbeddingBackendFactory | None = None,
+    prompt_loader: PromptLoader | None = None,
+) -> ManagedEmbeddingComposition:
     if not api.enabled:
         raise KnowledgeRuntimeConfigurationError("managed embedding HTTP service is unavailable")
     prompts: EmbeddingGemma2Prompts | None = None
@@ -777,7 +799,11 @@ def compose_managed_embedding_service(
         )
 
         selected_factory = TransformersQwen3VLEmbeddingBackendFactory()
-    else:
+    elif settings.family == MISTRAL_EMBEDDING_FAMILY:
+        from .mistral_multimodal_embedding_backend import MistralMultimodalEmbeddingBackendFactory
+
+        selected_factory = MistralMultimodalEmbeddingBackendFactory(settings)
+    elif settings.family == EMBEDDINGGEMMA2_FAMILY:
         # The backend module imports torch and transformers only when a worker loads.
         from image_correction.embedding_gemma2_backend import (
             TransformersEmbeddingGemma2BackendFactory,
@@ -789,6 +815,8 @@ def compose_managed_embedding_service(
         selected_factory = TransformersEmbeddingGemma2BackendFactory(
             prompt_loader=lambda _settings: served_prompts
         )
+    else:
+        raise KnowledgeRuntimeConfigurationError("embedding family has no managed backend")
     factory = leased_embedding_backend_factory(resolved, selected_factory)
     service = ManagedEmbeddingService(settings, factory)
     lease_manager = factory.manager if isinstance(factory, LeasedBackendFactory) else None
@@ -862,6 +890,23 @@ def serve_managed_embedding_service(
     ``run_server`` is a test seam; the default is the draining listener (S2).
     """
 
+    settings, api = assemble_embedding_service_settings(resolved)
+    if settings.family == MISTRAL_EMBEDDING_FAMILY:
+        from .mistral_multimodal_embedding_backend import mistral_embedding_environment
+
+        with mistral_embedding_environment(settings):
+            _serve_managed_embedding_service(resolved, settings, api, run_server=run_server)
+    else:
+        _serve_managed_embedding_service(resolved, settings, api, run_server=run_server)
+
+
+def _serve_managed_embedding_service(
+    resolved: ResolvedRuntimeSettings,
+    managed_embedding: ManagedEmbeddingSettings,
+    api: ManagedEmbeddingApiSettings,
+    *,
+    run_server: EmbeddingServerRunner | None,
+) -> None:
     from image_correction.host_service_set import HostServiceSetError, validate_host_service_set
 
     try:
@@ -870,7 +915,6 @@ def serve_managed_embedding_service(
         raise KnowledgeRuntimeConfigurationError(str(error)) from error
     from .resources import initialize_owned_torch_precision, validate_inprocess_embedding_precision
 
-    managed_embedding, _ = assemble_embedding_service_settings(resolved)
     validate_inprocess_embedding_precision(
         managed_embedding.allow_tf32, managed_embedding.worker_count
     )
@@ -879,8 +923,7 @@ def serve_managed_embedding_service(
     if service_section is None:
         raise KnowledgeRuntimeConfigurationError("embedding service settings are unavailable")
     preload_at_startup = service_section.preload_libraries_at_startup
-    composition = compose_managed_embedding_service(resolved)
-    api = composition.api_settings
+    composition = _compose_managed_embedding_service(resolved, managed_embedding, api)
     try:
         if preload_at_startup:
             _preload_embedding_libraries(composition)
@@ -939,6 +982,26 @@ def served_embedding_identity(
                 "a qwen3_vl_embedding service takes no snapshot prompt record"
             )
         identity = qwen3_vl_embedding_identity(settings)
+    elif settings.family == MISTRAL_EMBEDDING_FAMILY:
+        from .mistral_multimodal_embedding_artifacts import mistral_implementation_sha256
+
+        if prompts is not None:
+            raise KnowledgeRuntimeConfigurationError("Mistral takes no snapshot prompt record")
+        identity = EmbeddingPromptIdentity(
+            family=settings.family,
+            model=settings.model,
+            revision=settings.revision,
+            dtype=settings.dtype,
+            max_length_tokens=settings.max_length_tokens,
+            dimensions=settings.dimensions,
+            modalities=settings.modalities,
+            prompt_template_id=MISTRAL_PROMPT_TEMPLATE_ID,
+            query_prompt_sha256=prompt_sha256(""),
+            document_prompt_sha256=prompt_sha256(""),
+            allow_tf32=settings.allow_tf32,
+            mistral_image=settings.mistral_image,
+            mistral_implementation_sha256=mistral_implementation_sha256(),
+        )
     else:
         raise KnowledgeRuntimeConfigurationError("embedding family has no served identity")
     # The approved identity constants must agree with what the settings actually serve.

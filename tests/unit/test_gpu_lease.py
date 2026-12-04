@@ -30,6 +30,7 @@ from image_correction.gpu_lease import (
     GpuLeaseError,
     GpuLeaseManager,
     GpuLeasePolicy,
+    GpuLeaseStrandedError,
     GpuLeaseTimeoutError,
     LeasedBackendFactory,
     SlotGpuLeases,
@@ -39,6 +40,7 @@ from image_correction.gpu_lease import (
     leased_embedding_backend_factory,
     slot_gpu_leases_from_settings,
 )
+from image_correction.managed_embeddings import ManagedEmbeddingError
 from image_correction.paths import ProjectPaths
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.sam3_service import Sam3ManagedService
@@ -367,6 +369,38 @@ async def test_leased_embedding_factory_releases_when_loading_fails(project_tmp:
     with pytest.raises(RuntimeError, match="synthetic load failure"):
         await LeasedBackendFactory(failing, manager)(object(), device_id="cuda:2")
     assert manager.snapshot()["held_gpu_ids"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "family",
+    ("qwen3_embedding", "qwen3_vl_embedding", "embeddinggemma2", "mistral_multimodal_embedding"),
+)
+async def test_managed_cleanup_failure_strands_the_gpu_for_every_family(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    manager = host_lease(project_tmp)
+    active = manager.acquire((2,))
+
+    async def acquire(ids: tuple[int, ...]) -> GpuLease:
+        assert ids == (2,)
+        return active
+
+    async def failing(settings: object, *, device_id: str) -> _Backend:
+        assert settings == family and device_id == "CUDA2"
+        raise ManagedEmbeddingError("managed_embedding_cleanup_failed", "synthetic release failure")
+
+    monkeypatch.setattr(manager, "acquire_async", acquire)
+    factory = LeasedBackendFactory(failing, manager)
+    try:
+        with pytest.raises(ManagedEmbeddingError):
+            await factory(family, device_id="CUDA2")
+        assert manager.snapshot()["held_gpu_ids"] == [2]
+        assert not factory.healthy
+        with pytest.raises(GpuLeaseStrandedError):
+            await factory(family, device_id="CUDA2")
+    finally:
+        active.release()
 
 
 def test_embedding_factory_wrapper_follows_the_configured_sharing(project_tmp: Path) -> None:

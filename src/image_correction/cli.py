@@ -58,6 +58,7 @@ from .editor_concurrency_smoke import (
 )
 from .editor_service import qwen21_bundle_from_settings
 from .editor_smoke import EditorLiveSmokeError, run_sdxl_editor_live_smoke
+from .embedding_families import MISTRAL_EMBEDDING_FAMILY
 from .embedding_gemma2_artifacts import (
     EmbeddingGemma2ArtifactError,
     bootstrap_embeddinggemma2_snapshot,
@@ -503,6 +504,7 @@ def _build_parser() -> argparse.ArgumentParser:
     embedding_probe.add_argument("--config", type=Path, required=True)
     embedding_probe.add_argument("--output-dir", type=Path, required=True)
     embedding_probe.add_argument("--probe-text", required=True)
+    embedding_probe.add_argument("--probe-contrast-text")
     embedding_probe.add_argument("--confirm-live", action="store_true")
 
     correction_serve = subparsers.add_parser(
@@ -669,6 +671,7 @@ _EMBEDDING_FAMILY_ENVIRONMENTS: dict[str, str] = {
     "embeddinggemma2": ".venv-embedding-gemma2",
     # Qwen3-VL-Embedding runs on the transformers release of the qualified .venv (5.17.0).
     "qwen3_vl_embedding": ".venv",
+    MISTRAL_EMBEDDING_FAMILY: ".venv",
 }
 
 
@@ -994,8 +997,20 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_embedding_environment(resolved)
-        setup = resolved.settings.require_model_setup() if args.download else None
         managed, _api = assemble_embedding_service_settings(resolved)
+        if managed.family == MISTRAL_EMBEDDING_FAMILY:
+            from .mistral_multimodal_embedding_artifacts import verify_mistral_snapshot
+
+            if args.download or args.use_hf_token:
+                raise ConfigurationError("Mistral bootstrap requires an existing local snapshot")
+            return _report_embedding_bootstrap(
+                resolved.settings.profile,
+                manifest_sha256=verify_mistral_snapshot(managed),
+                acquired=False,
+                offline_only=True,
+                authentication=DownloadAuthentication.ANONYMOUS,
+            )
+        setup = resolved.settings.require_model_setup() if args.download else None
         if setup is not None and not (setup.download_missing and setup.allow_network):
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
@@ -1042,16 +1057,33 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
         print(json.dumps({"status": "failed", "reason": "embedding_artifact_setup"}))
         return 2
 
+    return _report_embedding_bootstrap(
+        resolved.settings.profile,
+        manifest_sha256=verified.manifest_sha256,
+        acquired=verified.downloaded,
+        offline_only=managed.allow_download is False,
+        authentication=authentication,
+    )
+
+
+def _report_embedding_bootstrap(
+    profile: str,
+    *,
+    manifest_sha256: str,
+    acquired: bool,
+    offline_only: bool,
+    authentication: DownloadAuthentication,
+) -> int:
     print(
         json.dumps(
             {
                 "status": "ok",
-                "profile": resolved.settings.profile,
+                "profile": profile,
                 "host_os": platform.system().casefold(),
                 "embedding": {
-                    "manifest_sha256": verified.manifest_sha256,
-                    "acquired": verified.downloaded,
-                    "runtime_offline_only": managed.allow_download is False,
+                    "manifest_sha256": manifest_sha256,
+                    "acquired": acquired,
+                    "runtime_offline_only": offline_only,
                 },
                 "credential_mode": authentication.value,
                 "secrets_exposed": False,
@@ -1802,7 +1834,10 @@ def _embedding_probe(args: argparse.Namespace) -> int:
         resolved = load_service_settings(args.config, args.project_root, "knowledge")
         _require_project_environment(resolved)
         result = run_external_embedding_probe(
-            resolved, output_directory=args.output_dir, probe_text=args.probe_text
+            resolved,
+            output_directory=args.output_dir,
+            probe_text=args.probe_text,
+            probe_contrast_text=getattr(args, "probe_contrast_text", None),
         )
     except EmbeddingProbeError as error:
         print(json.dumps({"status": "failed", "reason": error.code, "detail": error.detail}))
@@ -1832,7 +1867,7 @@ def _embedding_live_smoke(args: argparse.Namespace) -> int:
         if not args.confirm_live:
             raise ConfigurationError("embedding live smoke requires explicit confirmation")
         resolved = load_runtime_settings(args.config, args.project_root)
-        _require_project_environment(resolved)
+        _require_embedding_environment(resolved)
         evidence = asyncio.run(
             run_managed_embedding_live_smoke(
                 resolved,

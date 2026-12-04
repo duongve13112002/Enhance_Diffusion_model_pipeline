@@ -19,8 +19,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 from image_correction.embedding_families import (
     EMBEDDINGGEMMA2_FAMILY,
+    MISTRAL_EMBEDDING_FAMILY,
     QWEN3_EMBEDDING_FAMILY,
     QWEN3_VL_EMBEDDING_FAMILY,
+    EmbeddingFamily,
+    MistralImageSettings,
     validate_embedding_family_contract,
 )
 from image_correction.embedding_inputs import EmbeddingImage
@@ -50,17 +53,23 @@ ManagedEmbeddingInputKind = Literal["query", "document"]
 # A batch key: query and document are text roles, image is the image role (N060 9).
 ManagedEmbeddingRole = Literal["query", "document", "image"]
 # Artifact-bound: the approved managed identities (embedding_families.py).
-ManagedEmbeddingFamily = Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"]
+ManagedEmbeddingFamily = EmbeddingFamily
 ManagedEmbeddingModel = Literal[
-    "Qwen/Qwen3-Embedding-0.6B", "google/embeddinggemma-2", "Qwen/Qwen3-VL-Embedding-2B"
+    "Qwen/Qwen3-Embedding-0.6B",
+    "google/embeddinggemma-2",
+    "Qwen/Qwen3-VL-Embedding-2B",
+    "mistralai/Mistral-Multimodal-Embed-1B",
 ]
 ManagedEmbeddingRevision = Literal[
     "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
     "914f7f89142e33e77833254d9c9b90c3cef7303b",
     "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda",
+    "bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff",
 ]
 # Families whose backend owns its prompts and embeds through ``encode_role``.
-_ROLE_AWARE_FAMILIES = frozenset({EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY})
+_ROLE_AWARE_FAMILIES = frozenset(
+    {EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY, MISTRAL_EMBEDDING_FAMILY}
+)
 logger = logging.getLogger(__name__)
 # Protocol-bound: the one-input text of the start-up self-test (``ManagedEmbeddingService.prime``);
 # any valid text exercises the same load and first-forward path, so it is not a deployment choice.
@@ -75,6 +84,10 @@ class ManagedEmbeddingError(RuntimeError):
         self.code = code
         # The backend's own refusal code (fixed grammar), when the failure collapsed it.
         self.cause = cause
+
+
+class ManagedEmbeddingWorkerExhaustedError(ManagedEmbeddingError):
+    """The current backend must close before its device slot can accept new work."""
 
 
 def _failure_cause(error: BaseException) -> str | None:
@@ -142,7 +155,10 @@ class ManagedEmbeddingSettings(BaseModel):
     resources: ResourceSettings
     dtype: Literal["float32", "float16", "bfloat16"]
     allow_tf32: StrictBool
-    attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
+    attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
+    mistral_manifest_path: str | None = None
+    mistral_image: MistralImageSettings | None = None
+    mistral_oom_split_limit: StrictInt | None = Field(default=None, ge=0)
     # Artifact-bound: the approved embedding models' context length (embedding_families).
     max_length_tokens: StrictInt = Field(ge=1)
     max_batch_inputs: StrictInt = Field(ge=1)
@@ -183,6 +199,20 @@ class ManagedEmbeddingSettings(BaseModel):
         return embedding_vram_budget_bytes(self.resources, device_id)
 
     def model_post_init(self, __context: object) -> None:
+        if self.family == MISTRAL_EMBEDDING_FAMILY:
+            if self.mistral_manifest_path is None or self.attention_implementation is not None:
+                raise ValueError("Mistral requires a manifest and uses artifact-owned attention")
+            if (self.mistral_image is not None) != ("image" in self.modalities):
+                raise ValueError("Mistral image settings must match the image modality")
+            if self.mistral_oom_split_limit is None:
+                raise ValueError("Mistral requires an explicit OOM split limit")
+        elif (
+            self.attention_implementation is None
+            or self.mistral_manifest_path is not None
+            or self.mistral_image is not None
+            or self.mistral_oom_split_limit is not None
+        ):
+            raise ValueError("managed embedding family settings are inconsistent")
         validate_embedding_resources(self.resources)
         validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
         root = self.project_root.resolve()
@@ -248,7 +278,7 @@ class RoleAwareManagedEmbeddingBackend(Protocol):
         inputs: Sequence[object],
         *,
         role: ManagedEmbeddingRole,
-    ) -> ManagedEmbeddingBackendResult: ...
+    ) -> ManagedEmbeddingBackendResult | Sequence[Sequence[float]]: ...
 
     async def aclose(self) -> None: ...
 
@@ -702,7 +732,8 @@ class ManagedEmbeddingService:
                         self._active_batches.pop(slot, None)
                         continue
                 try:
-                    await self._run_batch(backend, batch)
+                    if await self._run_batch(backend, batch):
+                        return
                 finally:
                     active_batch = None
                     self._active_batches.pop(slot, None)
@@ -748,15 +779,16 @@ class ManagedEmbeddingService:
         self,
         backend: ManagedEmbeddingBackend,
         batch: list[_Request],
-    ) -> None:
+    ) -> bool:
+        """Return whether the worker must retire and close its backend."""
         batch = self._discard_completed_requests(batch)
         if not batch:
-            return
+            return False
         texts = tuple(text for request in batch for text in request.texts)
         remaining = self._remaining_seconds(batch)
         if remaining <= 0.0:
             self._fail_batch(batch, "managed_embedding_timeout")
-            return
+            return False
         operation: Coroutine[Any, Any, Sequence[Sequence[float]] | ManagedEmbeddingBackendResult]
         if self._settings.family == QWEN3_EMBEDDING_FAMILY:
             # The qualified Qwen call shape is unchanged: the service owns the instruction.
@@ -771,10 +803,16 @@ class ManagedEmbeddingService:
             encode_role = getattr(backend, "encode_role", None)
             if self._settings.family not in _ROLE_AWARE_FAMILIES or not callable(encode_role):
                 self._fail_batch(batch, "managed_embedding_failed")
-                return
-            operation = cast(RoleAwareManagedEmbeddingBackend, backend).encode_role(
-                texts, role=batch[0].input_kind
-            )
+                return False
+            encode_before = getattr(backend, "encode_role_before", None)
+            if self._settings.family == MISTRAL_EMBEDDING_FAMILY and callable(encode_before):
+                operation = encode_before(
+                    texts, role=batch[0].input_kind, deadline=time.monotonic() + remaining
+                )
+            else:
+                operation = cast(RoleAwareManagedEmbeddingBackend, backend).encode_role(
+                    texts, role=batch[0].input_kind
+                )
         encode_task = asyncio.create_task(operation)
         try:
             raw_result = await asyncio.wait_for(
@@ -791,9 +829,9 @@ class ManagedEmbeddingService:
                 token_counts = None
         except TimeoutError:
             self._fail_batch_futures(batch, "managed_embedding_timeout")
-            await _drain_backend_operation(encode_task)
+            retire = await _drain_backend_operation(encode_task)
             self._complete_batch(batch)
-            return
+            return retire
         except asyncio.CancelledError:
             self._fail_batch_futures(batch, "managed_embedding_cancelled")
             await _drain_backend_operation(encode_task)
@@ -804,8 +842,13 @@ class ManagedEmbeddingService:
             _log_failure(
                 "encode_failed", error, "managed_embedding_failed", cause, batch=len(batch)
             )
-            self._fail_batch(batch, "managed_embedding_failed", cause)
-            return
+            code = (
+                error.code
+                if isinstance(error, ManagedEmbeddingWorkerExhaustedError)
+                else "managed_embedding_failed"
+            )
+            self._fail_batch(batch, code, cause)
+            return isinstance(error, ManagedEmbeddingWorkerExhaustedError)
         offset = 0
         for request in batch:
             selected = vectors[offset : offset + len(request.texts)]
@@ -824,6 +867,7 @@ class ManagedEmbeddingService:
             if not request.future.done():
                 request.future.set_result(result)
             self._queue.task_done()
+        return False
 
     def _fail_batch(self, batch: list[_Request], code: str, cause: str | None = None) -> None:
         self._fail_batch_futures(batch, code, cause)
@@ -1004,11 +1048,14 @@ async def _drain_owned_task_observing_cancellation[T](
     return task.result(), caller_cancelled
 
 
-async def _drain_backend_operation(task: asyncio.Task[object]) -> None:
+async def _drain_backend_operation(task: asyncio.Task[object]) -> bool:
     """Retain backend ownership until non-cancellable thread work really exits."""
 
     with suppress(asyncio.CancelledError, Exception):
         await _drain_owned_task(task)
+    return not task.cancelled() and isinstance(
+        task.exception(), ManagedEmbeddingWorkerExhaustedError
+    )
 
 
 async def _close_backend_owned(backend: ManagedEmbeddingBackend) -> None:

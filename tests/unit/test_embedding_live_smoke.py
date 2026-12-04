@@ -6,13 +6,20 @@ import asyncio
 import subprocess
 import threading
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 import image_correction.embedding_live_smoke as smoke_module
-from image_correction.config import load_runtime_settings, resolve_runtime_settings
+from image_correction import mistral_multimodal_embedding_backend as mistral_backend
+from image_correction.config import (
+    RuntimeSettings,
+    load_profile_yaml,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.embedding_live_smoke import (
     CudaMemoryEvidence,
     EmbeddingLiveSmokeError,
@@ -21,8 +28,10 @@ from image_correction.embedding_live_smoke import (
     RuntimeEnvironmentEvidence,
     run_managed_embedding_live_smoke,
 )
+from image_correction.gpu_lease import GpuLeaseConflictError, GpuLeaseManager, GpuLeasePolicy
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendResult,
+    ManagedEmbeddingError,
     ManagedEmbeddingSettings,
 )
 from image_correction.qwen3_vl_embedding_artifacts import QWEN3_VL_EMBEDDING_MANIFEST_SHA256
@@ -172,6 +181,63 @@ class FakeRoleFactory:
     ) -> FakeRoleBackend:
         assert device_id in settings.device_ids
         return FakeRoleBackend(settings.dimensions, self.closed)
+
+
+@pytest.mark.asyncio
+async def test_mistral_live_smoke_default_factory_holds_profile_lease(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = project_root / "configs/services/embedding-mistral-multimodal.example.yaml"
+    payload = load_profile_yaml(profile.read_text(encoding="utf-8"))
+    payload["embedding"]["engine"]["gpu_lease"]["lease_timeout_seconds"] = 0.1
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), tmp_path)
+    snapshot = resolved.component_paths["embedding_snapshot"]
+    snapshot.mkdir(parents=True)
+    peer = GpuLeaseManager(GpuLeasePolicy("dedicated", tmp_path / ".tmp/gpu-leases", None))
+    closed: list[int] = []
+    observations: list[str] = []
+
+    def observe(operation: str) -> None:
+        try:
+            peer.acquire((0,)).release()
+        except GpuLeaseConflictError:
+            observations.append(operation)
+
+    class LeaseCheckingBackend(FakeRoleBackend):
+        async def aclose(self) -> None:
+            observe("close")
+            await super().aclose()
+
+    async def load(settings: ManagedEmbeddingSettings, *, device_id: str) -> LeaseCheckingBackend:
+        assert device_id == "CUDA0"
+        observe("load")
+        return LeaseCheckingBackend(settings.dimensions, closed)
+
+    monkeypatch.setattr(mistral_backend, "MistralMultimodalEmbeddingBackendFactory", lambda _: load)
+    monkeypatch.setattr(mistral_backend, "mistral_embedding_environment", lambda _: nullcontext())
+
+    async def smoke() -> smoke_module.EmbeddingLiveSmokeEvidence:
+        return await run_managed_embedding_live_smoke(
+            resolved,
+            output_directory="runs/mistral-smoke",
+            artifact_verifier=lambda _: snapshot,
+            cuda_memory_sampler=_cuda_sample,
+            host_memory_sampler=_host_sample,
+            runtime_environment_sampler=_runtime_sample,
+        )
+
+    held = peer.acquire((0,))
+    try:
+        with pytest.raises(ManagedEmbeddingError) as failure:
+            await smoke()
+        assert failure.value.cause == "gpu_lease_timeout"
+        assert not closed and not observations
+    finally:
+        held.release()
+    evidence = await smoke()
+    assert evidence.passed and closed
+    assert observations == ["load", "close"] * len(closed)
+    peer.acquire((0,)).release()
 
 
 @pytest.mark.asyncio

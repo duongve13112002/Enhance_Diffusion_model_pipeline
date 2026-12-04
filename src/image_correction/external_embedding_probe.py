@@ -64,6 +64,7 @@ def run_external_embedding_probe(
     *,
     output_directory: str | Path,
     probe_text: str,
+    probe_contrast_text: str | None = None,
     secret_loader: ProductionSecretLoader | None = None,
 ) -> ExternalEmbeddingProbeResult:
     """Probe the configured service once and persist the evidence in a new directory.
@@ -82,7 +83,7 @@ def run_external_embedding_probe(
     _require_probe_text(external, probe_text)
     output = _new_output_directory(resolved, output_directory)
     loader = secret_loader if secret_loader is not None else RuntimeServiceSecretLoader(resolved)
-    evidence = _probe(external, loader, probe_text)
+    evidence = _probe(external, loader, probe_text, probe_contrast_text)
     try:
         verify_external_embedding_capability_evidence(external, evidence)
     except KnowledgeRuntimeConfigurationError:
@@ -121,7 +122,17 @@ def _probe(
     external: ExternalEmbeddingRuntime,
     loader: ProductionSecretLoader,
     probe_text: str,
+    probe_contrast_text: str | None,
 ) -> ExternalEmbeddingEvidence:
+    from .embedding_families import MISTRAL_EMBEDDING_FAMILY
+
+    mistral = external.family == MISTRAL_EMBEDDING_FAMILY
+    if mistral:
+        if probe_contrast_text is None or probe_text == probe_contrast_text:
+            raise EmbeddingProbeError("probe_mistral_contrast_text_required")
+        _require_probe_text(external, probe_contrast_text)
+    elif probe_contrast_text is not None:
+        raise EmbeddingProbeError("probe_contrast_text_unsupported")
     try:
         credential = loader.load(external.credential_configured_path).value
     except SecretLoadError:
@@ -134,10 +145,16 @@ def _probe(
     try:
         with client:
             # The profile's policy selects the only probe that can qualify it.
-            if policy == "forbid":
-                evidence: ExternalEmbeddingEvidence = client.probe(
-                    (probe_text,), backend_revision=external.backend_revision
+            if mistral:
+                if probe_contrast_text is None or external.mistral_role_parity_atol is None:
+                    raise EmbeddingProbeError("probe_profile_unavailable")
+                evidence: ExternalEmbeddingEvidence = client.probe_mistral_roles(
+                    (probe_text, probe_contrast_text),
+                    backend_revision=external.backend_revision,
+                    parity_atol=external.mistral_role_parity_atol,
                 )
+            elif policy == "forbid":
+                evidence = client.probe((probe_text,), backend_revision=external.backend_revision)
             elif policy == "input_kind_header_v1":
                 evidence = client.probe_roles(
                     (probe_text,), backend_revision=external.backend_revision

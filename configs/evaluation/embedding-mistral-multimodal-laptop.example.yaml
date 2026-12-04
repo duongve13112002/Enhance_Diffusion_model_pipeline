@@ -1,0 +1,147 @@
+# The m833 RTX 5070 laptop report measured 2.55 GB peak allocated and 3.75 GB device used after load.
+# The 5 GiB allocator budget and 1 GiB reserve allow headroom for a new batched service path.
+# Decision 839 (R-261). Standalone local text/image Mistral service.
+# Preset from m833. Batch, RAM, VRAM and deadlines are provisional until served qualification.
+schema_version: '0.5'
+profile: embedding_mistral_multimodal_laptop_eval_example
+verification:
+  provider_id: local
+  attesting_providers: [local]
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
+  independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
+service_profile: embedding
+scaling:
+  max_replicas: 1
+  drain_deadline_seconds: 65
+  workload_class: latency_gated
+  min_replicas: 1
+  idle_period_seconds: 300
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
+loopback_test_security: null
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
+model_setup:
+  download_missing: false
+  allow_network: false
+  hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
+  bootstrap_lock_poll_seconds: 0.1
+  bootstrap_max_extracted_bytes: 4294967296
+  release_download_timeout_seconds: 600.0
+embedding:
+  engine:
+    provider: managed_local
+    family: mistral_multimodal_embedding
+    model: mistralai/Mistral-Multimodal-Embed-1B
+    dimensions: 1024
+    instruction: null
+    query_prompt_name: null
+    document_prompt_name: null
+    modalities:
+    - text
+    - image
+    image_max_soft_tokens: null
+    mistral_manifest_path: ./configs/artifacts/mistral-multimodal-embed-1b-bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff.json
+    mistral_image:
+      transform: keep_ratio
+      size: 448
+      use_cv2_resize: true
+      opencv_version: '4.11.0.86'
+    max_images_per_input: 1
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    allowed_image_media_types:
+    - image/png
+    - image/jpeg
+    - image/webp
+    max_batch_inputs: 8
+    mistral_oom_split_limit: 7  # Provisional bound, up to eight singleton partitions.
+    max_concurrent_requests: 4
+    max_queue_requests: 64
+    max_input_characters: 32768
+    max_total_characters: 262144
+    request_timeout_seconds: 60.0
+    close_timeout_seconds: 20.0
+    revision: bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff
+    snapshot_path: ./models/embeddings/mistral-multimodal-embed-1b-bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff
+    dtype: bfloat16
+    allow_tf32: false
+    attention_implementation: null
+    max_length_tokens: 2048
+    backend_close_timeout_seconds: 10.0
+    batch_window_seconds: 0.01
+    idle_ram_tolerance_bytes: 67108864
+    resource_probe_timeout_seconds: 10.0
+    cache_path: ./.cache/embeddings-mistral-multimodal-laptop
+    temp_path: ./.tmp/embeddings-mistral-multimodal-laptop
+    protocol_revision: null
+    backend_revision: null
+    endpoint_route: null
+    endpoints: []
+    dispatch: null
+    tls_ca_bundle_file: null
+    allow_remote_endpoint: false
+    service_api_key_file: null
+    capability_evidence_path: null
+    capability_evidence_sha256: null
+    encoding_format: null
+    max_response_bytes: null
+    transport_retries: null
+    backend_extension_policy: null
+    prompt_owner: null
+    resources:
+      device: cuda
+      gpu_ids: [0]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        0: 5368709120
+      gpu_reserve_bytes: 1073741824
+      ram_budget_bytes: 10737418240
+      cpu_threads: 4
+      share: time_shared
+      cap: none
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: allocator_zero
+    gpu_lease:
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 30.0
+      host_service_set: null
+  preload_libraries_at_startup: true
+  startup_priming_timeout_seconds: 180.0
+  api:
+    enabled: true
+    bind_host: 0.0.0.0
+    port: 8100
+    allow_remote_bind: true
+    default_input_kind: query
+    max_request_bytes: 33554432
+    max_response_bytes: 4194304
+    max_concurrent_requests: 4
+    request_timeout_seconds: 65.0
+    cleanup_timeout_seconds: 5.0
+    server_backlog: 128
+    keep_alive_timeout_seconds: 5
+    server_graceful_shutdown_seconds: 10
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: ./.secrets/embedding-mistral-multimodal-inbound.api-key
+    tls:
+      mode: service
+      certificate_file: ./.secrets/embedding-mistral-multimodal-tls.crt
+      private_key_file: ./.secrets/embedding-mistral-multimodal-tls.key
+      trusted_proxy_addresses: []
+    server_header_enabled: false
+vlm_diagnostic: null

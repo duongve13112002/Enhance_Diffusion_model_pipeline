@@ -25,6 +25,7 @@ from image_correction.concept_pool_binding import PoolBindingRegistry
 from image_correction.config import KnowledgeAutoBundleSettings
 from image_correction.embedding_families import (
     IMAGE_EMBEDDING_FAMILIES,
+    MISTRAL_EMBEDDING_FAMILY,
     QWEN3_EMBEDDING_FAMILY,
     QWEN3_VL_EMBEDDING_FAMILY,
     EmbeddingRunIdentity,
@@ -143,6 +144,7 @@ from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
     EmbeddingBatchResult,
     EmbeddingRoleProbeEvidence,
+    MistralRoleProbeEvidence,
     OpenAIEmbeddingError,
     embedding_error_code,
 )
@@ -433,12 +435,19 @@ class _ExternalEmbeddingRuntime:
         # service; without it (or with plain evidence) the server-owned path is refused.
         if capability_evidence is not None:
             verify_external_embedding_capability_evidence(settings, capability_evidence)
-        role_qualified = isinstance(capability_evidence, EmbeddingRoleProbeEvidence)
+        role_qualified = isinstance(
+            capability_evidence, (EmbeddingRoleProbeEvidence, MistralRoleProbeEvidence)
+        )
         if settings.prompt_owner == "server" and not role_qualified:
             raise KnowledgeRuntimeConfigurationError(
                 "server-owned embedding prompts need role-qualified capability evidence"
             )
         self._server_owned = role_qualified
+        self.mistral_identity = (
+            capability_evidence.identity
+            if isinstance(capability_evidence, MistralRoleProbeEvidence)
+            else None
+        )
         self._settings = settings
         self._instruction = instruction
         self._client_factory = client_factory
@@ -485,10 +494,11 @@ class _ExternalEmbeddingRuntime:
             try:
                 async with asyncio.timeout_at(deadline):
                     if server_owned:
-                        if bind_identity:
-                            return await client.embed(
+                        if bind_identity or self.mistral_identity is not None:
+                            result = await client.embed(
                                 prepared, input_kind=input_kind, bind_identity=True
                             )
+                            return self._verify_mistral_result(result)
                         return await client.embed(prepared, input_kind=input_kind)
                     return await client.embed(prepared)
             except TimeoutError:
@@ -526,11 +536,12 @@ class _ExternalEmbeddingRuntime:
             client = await self._get_client()
             try:
                 async with asyncio.timeout_at(deadline):
-                    return await client.embed_images(
+                    result = await client.embed_images(
                         images,
                         max_image_bytes=max_image_bytes,
-                        bind_identity=bind_identity,
+                        bind_identity=bind_identity or self.mistral_identity is not None,
                     )
+                    return self._verify_mistral_result(result)
             except TimeoutError:
                 raise KnowledgeApiError(
                     504, "embedding_timeout", "Embedding request reached its deadline."
@@ -540,6 +551,18 @@ class _ExternalEmbeddingRuntime:
                 if refusal is None:
                     raise
                 raise refusal from None
+
+    def _verify_mistral_result(self, result: EmbeddingBatchResult) -> EmbeddingBatchResult:
+        if (
+            self.mistral_identity is not None
+            and result.identity_sha256 != self.mistral_identity.sha256()
+        ):
+            raise KnowledgeApiError(
+                409,
+                "embedding_identity_mismatch",
+                "Mistral response differs from its capability evidence.",
+            )
+        return result
 
     @asynccontextmanager
     async def _admitted(self) -> AsyncIterator[float]:
@@ -620,7 +643,10 @@ class _ExternalEmbeddingRuntime:
             raise KnowledgeRuntimeConfigurationError(
                 "digest v2 requires server-owned external embedding prompts"
             )
-        return await (await self._get_client()).service_info()
+        identity = await (await self._get_client()).service_info()
+        if self.mistral_identity is not None and identity != self.mistral_identity:
+            raise KnowledgeRuntimeConfigurationError("Mistral capability evidence is stale")
+        return identity
 
     async def image_preprocessing(self) -> dict[str, object]:
         """The pixel pipeline the image-serving service echoes (Qwen3-VL family)."""
@@ -1054,7 +1080,19 @@ class ConcreteKnowledgeProductionService:
         context = context.model_copy(update={"evaluated_at": self._now()})
         try:
             async with _timeout_at_monotonic(deadline):
-                embedding = await self._embeddings.embed((request.query,), input_kind="query")
+                if self._uses_mistral():
+                    identity = await self._require_embedding_identity()
+                    if active.embedding_identity != identity:
+                        raise KnowledgeApiError(
+                            409,
+                            "embedding_identity_mismatch",
+                            "The active index uses another embedding identity.",
+                        )
+                    embedding = await self._embed_identity_bound(
+                        (request.query,), identity, input_kind="query"
+                    )
+                else:
+                    embedding = await self._embeddings.embed((request.query,), input_kind="query")
         except TimeoutError:
             raise KnowledgeApiError(
                 504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
@@ -2236,6 +2274,10 @@ class ConcreteKnowledgeProductionService:
                 )
         return identity
 
+    def _uses_mistral(self) -> bool:
+        external = self._runtime.external_embedding
+        return external is not None and external.family == MISTRAL_EMBEDDING_FAMILY
+
     async def close(self) -> None:
         async with self._lock:
             if self._close_task is None:
@@ -2417,7 +2459,9 @@ class ConcreteKnowledgeProductionService:
             has_phrases=bool(prepared.documents),
         )
         identity = (
-            await self._require_embedding_identity() if self._runtime.auto_bundle.enabled else None
+            await self._require_embedding_identity()
+            if self._runtime.auto_bundle.enabled or self._uses_mistral()
+            else None
         )
         # A projected text is shorter than the evidence document stored beside it, so the
         # embedding service no longer bounds that document; keep the bound the legacy
@@ -2921,6 +2965,12 @@ class ConcreteKnowledgeProductionService:
                         batch.policy, self._transfer_reader_policy, has_phrases=True
                     )
         self._require_bound_descriptor(persisted.descriptor)
+        if self._uses_mistral():
+            expected = getattr(self._embeddings, "mistral_identity", None)
+            if expected is None or expected != persisted.embedding_identity:
+                raise _SnapshotRebuildRequiredError(
+                    "an index with another embedding identity", "the qualified Mistral identity"
+                )
         self._require_image_channel_binding(persisted)
         database_bytes = self._read_owned_bytes(
             database_path,
@@ -3735,7 +3785,7 @@ def _digest_text(value: str) -> str:
 
 
 def _channel_preprocessing(
-    identity: EmbeddingRunIdentity, image_max_soft_tokens: int
+    identity: EmbeddingRunIdentity, image_max_soft_tokens: int | None
 ) -> dict[str, object] | None:
     """The pixel pipeline the image vectors of this identity are built under (Qwen3-VL only).
 
@@ -3743,13 +3793,19 @@ def _channel_preprocessing(
     channel digest keeps its earlier form.
     """
 
+    if identity.family == MISTRAL_EMBEDDING_FAMILY:
+        if identity.mistral_image is None or image_max_soft_tokens is not None:
+            raise KnowledgeRuntimeConfigurationError("Mistral image channel identity is invalid")
+        return identity.mistral_image.evidence()
     if identity.family != QWEN3_VL_EMBEDDING_FAMILY:
         return None
+    if image_max_soft_tokens is None:
+        raise KnowledgeRuntimeConfigurationError("Qwen3-VL image channel needs soft tokens")
     return qwen3_vl_image_preprocessing(image_max_soft_tokens)
 
 
 async def _require_channel_preprocessing(
-    images: object, identity: EmbeddingRunIdentity, image_max_soft_tokens: int
+    images: object, identity: EmbeddingRunIdentity, image_max_soft_tokens: int | None
 ) -> dict[str, object] | None:
     """The preprocessing block to bind, after the service echoed exactly the same block.
 

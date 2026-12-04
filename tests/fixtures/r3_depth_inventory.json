@@ -2074,6 +2074,16 @@
   {
     "file": "knowledge_runtime.py",
     "function": "load_external_embedding_capability_evidence",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_service_info_fields)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 839. Depth-bounded parser after a configured transport bound or authenticated bytes."
+  },
+  {
+    "file": "knowledge_runtime.py",
+    "function": "load_external_embedding_capability_evidence",
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(evidence_type, encoded, max_depth=MAX_STORED_JSON_DEPTH)",
@@ -2211,6 +2221,36 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Decision 305: run evidence written by the R3-E2E driver and the operator's comparison spec and label files, each read with a protocol byte cap (MAX_SPEC_BYTES, MAX_LABELS_BYTES, MAX_RUN_DOCUMENT_BYTES) at the stored-artifact ceiling MAX_STORED_JSON_DEPTH; duplicate keys and non-finite constants refused."
+  },
+  {
+    "file": "mistral_multimodal_embedding_artifacts.py",
+    "function": "open_mistral_snapshot",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(_SnapshotManifest, encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 839. Depth-bounded parser after a configured transport bound or authenticated bytes."
+  },
+  {
+    "file": "mistral_multimodal_embedding_backend.py",
+    "function": "_load_components",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(metadata['config.json'], max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 839. Depth-bounded parser after a configured transport bound or authenticated bytes."
+  },
+  {
+    "file": "mistral_multimodal_embedding_backend.py",
+    "function": "_load_components",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(metadata['tokenizer_config.json'], max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 839. Depth-bounded parser after a configured transport bound or authenticated bytes."
   },
   {
     "file": "model_artifacts.py",
@@ -2376,6 +2416,16 @@
   },
   {
     "file": "openai_embeddings.py",
+    "function": "get_service_info",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=_unique_service_info_fields)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "openai_embeddings.py",
     "function": "create_embeddings",
     "parser": "self._client.embeddings.create",
     "ordinal": 1,
@@ -2389,7 +2439,7 @@
     "file": "openai_embeddings.py",
     "function": "get_service_info",
     "parser": "loads_bounded",
-    "ordinal": 1,
+    "ordinal": 2,
     "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=_unique_service_info_fields)",
     "bounded": true,
     "class": "BOUNDED",

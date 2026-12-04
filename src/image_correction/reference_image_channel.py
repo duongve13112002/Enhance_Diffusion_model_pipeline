@@ -54,7 +54,7 @@ class ImageChannelThresholds(BaseModel):
 def image_channel_digest(
     *,
     identity_sha256: str,
-    image_max_soft_tokens: int,
+    image_max_soft_tokens: int | None,
     assets: Iterable[tuple[str, str]],
     preprocessing: Mapping[str, object] | None = None,
 ) -> str:

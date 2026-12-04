@@ -203,6 +203,7 @@ _RECORD = (
     "settings keys"
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
+    ("openai_embeddings.MistralRoleProbeEvidence", "Hash-bound capability result, not a profile."),
     ("codex_edit_verification.CodexEditReceipt", "Codex renderer evidence, bound by intake."),
     ("codex_edit_verification.CodexIntakeIndex", "PM-pinned Codex evidence index."),
     ("codex_edit_verification.FrozenEditPlan", "FLUX semantic evidence for the paired judge."),

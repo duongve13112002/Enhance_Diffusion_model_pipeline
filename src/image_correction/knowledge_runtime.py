@@ -18,7 +18,13 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     outbound_ca_forbidden_secret_root,
 )
-from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.embedding_families import (
+    MISTRAL_EMBEDDING_FAMILY,
+    EmbeddingFamily,
+    MistralImageSettings,
+    validate_reserved_embedding_model,
+)
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStoreLimits
 from image_correction.managed_embeddings import (
@@ -29,7 +35,9 @@ from image_correction.managed_embeddings import (
 from image_correction.openai_embeddings import (
     EmbeddingProbeEvidence,
     EmbeddingRoleProbeEvidence,
+    MistralRoleProbeEvidence,
     OpenAIEmbeddingConfig,
+    _unique_service_info_fields,
 )
 from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.reference_bundles import ReferenceBundleSettings
@@ -41,7 +49,9 @@ from image_correction.safe_artifact_io import (
 
 MAX_EMBEDDING_EVIDENCE_BYTES = 1_048_576
 
-ExternalEmbeddingEvidence = EmbeddingProbeEvidence | EmbeddingRoleProbeEvidence
+ExternalEmbeddingEvidence = (
+    EmbeddingProbeEvidence | EmbeddingRoleProbeEvidence | MistralRoleProbeEvidence
+)
 # The only evidence schema that qualifies each extension policy (allowlist). Plain v2
 # evidence proves the plain call; only role evidence proves the role-header contract.
 _EVIDENCE_BY_POLICY: dict[str, type[EmbeddingProbeEvidence] | type[EmbeddingRoleProbeEvidence]] = {
@@ -69,10 +79,13 @@ class ExternalEmbeddingRuntime:
     max_queue_requests: int
     max_total_characters: int
     # Required, like the profile schema; the assembler passes both explicitly.
-    family: Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"]
+    family: EmbeddingFamily
     prompt_owner: Literal["client", "server"]
+    mistral_image: MistralImageSettings | None = None
+    mistral_role_parity_atol: float | None = None
 
     def __post_init__(self) -> None:
+        validate_reserved_embedding_model(self.family, self.config.model)
         # One owner per path (PM decision 1): the client formats only Qwen queries with
         # its instruction; the server owns every prompt under the role header.
         if self.prompt_owner == "client":
@@ -102,7 +115,7 @@ class ImageChannelRuntime:
     """The image channel's settings and the embedding image bounds its vectors depend on."""
 
     settings: KnowledgeImageChannelSettings
-    image_max_soft_tokens: int
+    image_max_soft_tokens: int | None
     max_image_bytes: int
     max_image_pixels: int
     allowed_media_types: frozenset[str]
@@ -170,10 +183,10 @@ def build_managed_embedding_settings(
         resources=embedding.resources,
         dtype=_required(embedding.dtype, "managed embedding dtype"),
         allow_tf32=embedding.allow_tf32,
-        attention_implementation=_required(
-            embedding.attention_implementation,
-            "managed embedding attention implementation",
-        ),
+        attention_implementation=embedding.attention_implementation,
+        mistral_manifest_path=embedding.mistral_manifest_path,
+        mistral_image=embedding.mistral_image,
+        mistral_oom_split_limit=embedding.mistral_oom_split_limit,
         max_length_tokens=_required(
             embedding.max_length_tokens,
             "managed embedding token limit",
@@ -335,6 +348,8 @@ def assemble_knowledge_runtime_settings(
             close_timeout_seconds=embedding.close_timeout_seconds,
             max_queue_requests=embedding.max_queue_requests,
             max_total_characters=embedding.max_total_characters,
+            mistral_image=embedding.mistral_image,
+            mistral_role_parity_atol=embedding.mistral_role_parity_atol,
         )
         retrieval_revision = external.backend_revision
 
@@ -399,7 +414,7 @@ def load_external_embedding_capability_evidence(
     evidence must name the exact configured service identity.
     """
 
-    evidence_type = _EVIDENCE_BY_POLICY.get(runtime.config.backend_extension_policy)
+    evidence_type = _evidence_type(runtime)
     if evidence_type is None:
         raise KnowledgeRuntimeConfigurationError(
             "external embedding extension policy has no qualifying evidence schema"
@@ -423,7 +438,18 @@ def load_external_embedding_capability_evidence(
             "external embedding capability evidence hash does not match configuration"
         )
     try:
-        evidence = validate_json_bounded(evidence_type, encoded, max_depth=MAX_STORED_JSON_DEPTH)
+        if evidence_type is MistralRoleProbeEvidence:
+            evidence: ExternalEmbeddingEvidence = MistralRoleProbeEvidence.model_validate(
+                loads_bounded(
+                    encoded,
+                    max_depth=MAX_STORED_JSON_DEPTH,
+                    object_pairs_hook=_unique_service_info_fields,
+                )
+            )
+        else:
+            evidence = validate_json_bounded(
+                evidence_type, encoded, max_depth=MAX_STORED_JSON_DEPTH
+            )
     except ValueError as error:
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence is invalid for the configured extension policy"
@@ -445,7 +471,7 @@ def verify_external_embedding_capability_evidence(
     config = runtime.config
     # ``ExternalEmbeddingRuntime`` already ties the prompt owner to the policy, so the
     # policy's evidence type also fixes who owns the prompts.
-    expected_type = _EVIDENCE_BY_POLICY.get(config.backend_extension_policy)
+    expected_type = _evidence_type(runtime)
     if expected_type is None or type(evidence) is not expected_type:
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence does not qualify the configured "
@@ -461,13 +487,27 @@ def verify_external_embedding_capability_evidence(
         or evidence.dimensions != config.dimensions
         or evidence.encoding_format != config.encoding_format
         or (
-            isinstance(evidence, EmbeddingRoleProbeEvidence)
+            isinstance(evidence, (EmbeddingRoleProbeEvidence, MistralRoleProbeEvidence))
             and evidence.backend_extension_policy != config.backend_extension_policy
+        )
+        or (
+            isinstance(evidence, MistralRoleProbeEvidence)
+            and (
+                evidence.identity.mistral_image != runtime.mistral_image
+                or evidence.parity_atol != runtime.mistral_role_parity_atol
+            )
         )
     ):
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence does not match configuration"
         )
+
+
+def _evidence_type(runtime: ExternalEmbeddingRuntime) -> type[ExternalEmbeddingEvidence] | None:
+    policy = runtime.config.backend_extension_policy
+    if runtime.family == MISTRAL_EMBEDDING_FAMILY:
+        return MistralRoleProbeEvidence if policy == "input_kind_header_v1" else None
+    return _EVIDENCE_BY_POLICY.get(policy)
 
 
 def _required[T](value: T | None, label: str) -> T:

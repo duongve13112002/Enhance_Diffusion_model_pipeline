@@ -14,7 +14,7 @@ import shutil
 import stat
 import subprocess
 from collections.abc import Callable, Sequence
-from contextlib import suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -24,12 +24,23 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from image_correction.wait_limits import bounded_wait
 
 from .config import ResolvedRuntimeSettings
-from .embedding_families import QWEN3_EMBEDDING_FAMILY, QWEN3_VL_EMBEDDING_FAMILY
+from .embedding_families import (
+    MISTRAL_EMBEDDING_FAMILY,
+    MISTRAL_MANIFEST_SHA256,
+    QWEN3_EMBEDDING_FAMILY,
+    QWEN3_VL_EMBEDDING_FAMILY,
+)
+from .gpu_lease import leased_embedding_backend_factory
 from .knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_embedding_service_settings,
 )
-from .managed_embeddings import ManagedEmbeddingBackendFactory, ManagedEmbeddingService
+from .managed_embeddings import (
+    ManagedEmbeddingBackendFactory,
+    ManagedEmbeddingService,
+    ManagedEmbeddingSettings,
+)
+from .mistral_multimodal_embedding_artifacts import MISTRAL_IMPLEMENTATION_FILES
 from .qwen3_vl_embedding_artifacts import (
     QWEN3_VL_EMBEDDING_MANIFEST_SHA256,
     verify_qwen3_vl_embedding_snapshot,
@@ -48,6 +59,8 @@ _IMPLEMENTATION_FILES = (
     "embedding_live_smoke.py",
     "knowledge_runtime.py",
     "managed_embeddings.py",
+    "mistral_multimodal_embedding_artifacts.py",
+    "mistral_multimodal_embedding_backend.py",
     "qwen3_vl_embedding_artifacts.py",
     "qwen3_vl_embedding_backend.py",
     "qwen_embedding_artifacts.py",
@@ -197,6 +210,35 @@ async def run_managed_embedding_live_smoke(
         managed, _api = assemble_embedding_service_settings(resolved)
     except KnowledgeRuntimeConfigurationError:
         raise EmbeddingLiveSmokeError("managed embedding is not configured") from None
+    environment: AbstractContextManager[None] = nullcontext()
+    if managed.family == MISTRAL_EMBEDDING_FAMILY:
+        from .mistral_multimodal_embedding_backend import mistral_embedding_environment
+
+        environment = mistral_embedding_environment(managed)
+    with environment:
+        return await _run_embedding_smoke(
+            resolved,
+            managed,
+            output_directory,
+            backend_factory,
+            artifact_verifier,
+            cuda_memory_sampler,
+            host_memory_sampler,
+            runtime_environment_sampler,
+        )
+
+
+async def _run_embedding_smoke(
+    resolved: ResolvedRuntimeSettings,
+    managed: ManagedEmbeddingSettings,
+    output_directory: str | Path,
+    backend_factory: ManagedEmbeddingBackendFactory | None,
+    artifact_verifier: Callable[[Any], Path] | None,
+    cuda_memory_sampler: Callable[..., tuple[CudaMemoryEvidence, ...]] | None,
+    host_memory_sampler: Callable[[], HostMemoryEvidence] | None,
+    runtime_environment_sampler: Callable[[tuple[str, ...], float], RuntimeEnvironmentEvidence]
+    | None,
+) -> EmbeddingLiveSmokeEvidence:
     from .resources import initialize_owned_torch_precision
 
     initialize_owned_torch_precision((managed.allow_tf32,), "embedding_live_smoke")
@@ -214,10 +256,21 @@ async def run_managed_embedding_live_smoke(
         verifier = artifact_verifier or verify_qwen3_embedding_snapshot
         manifest_sha256 = QWEN3_EMBEDDING_MANIFEST_SHA256
         default_factory = TransformersQwenEmbeddingBackendFactory
+    elif managed.family == MISTRAL_EMBEDDING_FAMILY:
+        from .mistral_multimodal_embedding_artifacts import open_mistral_snapshot
+        from .mistral_multimodal_embedding_backend import MistralMultimodalEmbeddingBackendFactory
+
+        verifier = artifact_verifier or (lambda settings: open_mistral_snapshot(settings).path)
+        manifest_sha256 = MISTRAL_MANIFEST_SHA256
+
+        def mistral_factory() -> ManagedEmbeddingBackendFactory:
+            return MistralMultimodalEmbeddingBackendFactory(managed)
+
+        default_factory = mistral_factory
     else:
         # The embeddinggemma2 GPU comparison is R3-E3, not this smoke.
         raise EmbeddingLiveSmokeError(
-            "the embedding live smoke supports only qwen3_embedding and qwen3_vl_embedding"
+            "the embedding live smoke has no implementation for this family"
         )
     try:
         snapshot = Path(verifier(managed)).resolve(strict=True)
@@ -250,10 +303,10 @@ async def run_managed_embedding_live_smoke(
     )
     baseline_host = host_sampler()
     baseline_cuda = memory_sampler(managed.device_ids, reset_peak=True)
-    service = ManagedEmbeddingService(
-        managed,
-        backend_factory or default_factory(),
-    )
+    factory = backend_factory or default_factory()
+    if managed.family == MISTRAL_EMBEDDING_FAMILY and backend_factory is None:
+        factory = leased_embedding_backend_factory(resolved, factory)
+    service = ManagedEmbeddingService(managed, factory)
     query_results: list[Any] = []
     document_result: Any = None
     try:
@@ -588,7 +641,7 @@ def _config_sha256(resolved: ResolvedRuntimeSettings) -> str:
 def _implementation_sha256() -> str:
     root = Path(__file__).parent
     digest = hashlib.sha256()
-    for name in _IMPLEMENTATION_FILES:
+    for name in dict.fromkeys((*_IMPLEMENTATION_FILES, *MISTRAL_IMPLEMENTATION_FILES)):
         digest.update(name.encode("utf-8"))
         digest.update(b"\0")
         digest.update((root / name).read_bytes())

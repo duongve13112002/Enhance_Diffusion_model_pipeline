@@ -1031,8 +1031,11 @@ class LeasedBackendFactory:
         lease = await self.manager.acquire_async((index,))
         try:
             backend = await self._inner(settings, device_id=device_id)
-        except BaseException:
-            lease.release()
+        except BaseException as error:
+            if getattr(error, "code", None) == "managed_embedding_cleanup_failed":
+                self._mark_stranded()
+            else:
+                lease.release()
             raise
         return _LeasedBackend(backend, lease, self)
 

@@ -32,7 +32,9 @@ from pydantic import (
 from image_correction.contracts import Sha256Digest
 from image_correction.knowledge_contracts import canonical_json_bytes
 
-EmbeddingFamily = Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"]
+EmbeddingFamily = Literal[
+    "qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding", "mistral_multimodal_embedding"
+]
 EmbeddingModality = Literal["text", "image"]
 # The request role selects the prompt: queries and documents are text, images take none.
 EmbeddingRole = Literal["query", "document", "image"]
@@ -40,6 +42,14 @@ EmbeddingRole = Literal["query", "document", "image"]
 QWEN3_EMBEDDING_FAMILY: Final = "qwen3_embedding"
 EMBEDDINGGEMMA2_FAMILY: Final = "embeddinggemma2"
 QWEN3_VL_EMBEDDING_FAMILY: Final = "qwen3_vl_embedding"
+MISTRAL_EMBEDDING_FAMILY: Final = "mistral_multimodal_embedding"
+MISTRAL_EMBEDDING_MODEL: Final = "mistralai/Mistral-Multimodal-Embed-1B"
+MISTRAL_EMBEDDING_REVISION: Final = "bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff"
+MISTRAL_MANIFEST_SHA256: Final = "2f50f0a19872a4c1e484ee7524104010b16ff0c17516860c9f6c38e6e405a319"
+MISTRAL_PROJECTION_DIMENSIONS: Final = 1024
+MISTRAL_IMAGE_GRID: Final = 28  # Pinned vision patch size times spatial merge.
+MISTRAL_PROMPT_TEMPLATE_ID: Final = "mistral-raw-text-v1"
+MISTRAL_IMAGE_PREPROCESSING_VERSION: Final = "mistral-clipstral-still-rgb-v1"
 
 QWEN3_EMBEDDING_MODEL_ID: Final = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_EMBEDDING_REVISION_ID: Final = "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
@@ -52,9 +62,43 @@ APPROVED_EMBEDDING_IDENTITIES: Final[dict[str, tuple[str, str]]] = {
     QWEN3_EMBEDDING_FAMILY: (QWEN3_EMBEDDING_MODEL_ID, QWEN3_EMBEDDING_REVISION_ID),
     EMBEDDINGGEMMA2_FAMILY: (EMBEDDINGGEMMA2_MODEL, EMBEDDINGGEMMA2_REVISION),
     QWEN3_VL_EMBEDDING_FAMILY: (QWEN3_VL_EMBEDDING_MODEL, QWEN3_VL_EMBEDDING_REVISION),
+    MISTRAL_EMBEDDING_FAMILY: (MISTRAL_EMBEDDING_MODEL, MISTRAL_EMBEDDING_REVISION),
 }
 # The families that can serve the image modality (a managed service only).
-IMAGE_EMBEDDING_FAMILIES: Final = frozenset({EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY})
+IMAGE_EMBEDDING_FAMILIES: Final = frozenset(
+    {EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY, MISTRAL_EMBEDDING_FAMILY}
+)
+
+
+class MistralImageSettings(BaseModel):
+    """Parameters that identify the exact Mistral still-image pixel pipeline."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    transform: Literal["keep_ratio", "squash", "center_crop"]
+    size: StrictInt = Field(gt=0)
+    use_cv2_resize: StrictBool
+    opencv_version: str | None = Field(pattern=r"^[0-9]+(?:\.[0-9]+){2,3}$")
+
+    @model_validator(mode="after")
+    def validate_pipeline(self) -> MistralImageSettings:
+        if self.transform != "keep_ratio" and self.size % MISTRAL_IMAGE_GRID:
+            raise ValueError("fixed-size Mistral transforms require the artifact pixel grid")
+        if self.use_cv2_resize != (self.opencv_version is not None):
+            raise ValueError("Mistral OpenCV resize requires its exact distribution version")
+        return self
+
+    @property
+    def max_edge(self) -> int:
+        return ((self.size - 1) // MISTRAL_IMAGE_GRID + 1) * MISTRAL_IMAGE_GRID
+
+    def evidence(self) -> dict[str, object]:
+        return {
+            **self.model_dump(mode="json"),
+            "version": MISTRAL_IMAGE_PREPROCESSING_VERSION,
+            "grid": MISTRAL_IMAGE_GRID,
+        }
+
 
 # Artifact-bound Qwen3-VL-Embedding-2B properties (model card, ``1_Pooling/config.json``,
 # ``config.json``; T-VL-EMBED research evidence): the Matryoshka range 64..2048, the 32k
@@ -124,6 +168,13 @@ def approved_identity(family: str) -> tuple[str, str]:
         raise ValueError("embedding family is not approved") from None
 
 
+def validate_reserved_embedding_model(family: str, model: str) -> None:
+    """A reviewed model ID is never admitted through another family's protocol."""
+    for owner, (reserved, _) in APPROVED_EMBEDDING_IDENTITIES.items():
+        if model.casefold() == reserved.casefold() and family != owner:
+            raise ValueError("embedding family does not match the model identity")
+
+
 def validate_embedding_family_contract(
     *,
     family: str,
@@ -153,30 +204,33 @@ def validate_embedding_family_contract(
     """
 
     approved = approved_identity(family)
+    validate_reserved_embedding_model(family, model)
     _validate_modalities(modalities)
     image_values = (image_max_soft_tokens, max_images_per_input, max_image_bytes, max_image_pixels)
     if "image" in modalities:
-        if family not in IMAGE_EMBEDDING_FAMILIES or not managed:
-            raise ValueError(
-                "image embeddings require a managed embeddinggemma2 service "
-                "or a managed qwen3_vl_embedding service"
+        if family not in IMAGE_EMBEDDING_FAMILIES or (
+            not managed and family != MISTRAL_EMBEDDING_FAMILY
+        ):
+            raise ValueError("image embeddings require an image-capable managed embedding service")
+        if managed:
+            _validate_image_bounds(
+                family=family,
+                image_max_soft_tokens=image_max_soft_tokens,
+                max_images_per_input=max_images_per_input,
+                max_image_bytes=max_image_bytes,
+                max_image_pixels=max_image_pixels,
+                allowed_image_media_types=allowed_image_media_types,
+                max_length_tokens=max_length_tokens,
             )
-        _validate_image_bounds(
-            family=family,
-            image_max_soft_tokens=image_max_soft_tokens,
-            max_images_per_input=max_images_per_input,
-            max_image_bytes=max_image_bytes,
-            max_image_pixels=max_image_pixels,
-            allowed_image_media_types=allowed_image_media_types,
-            max_length_tokens=max_length_tokens,
-        )
+        elif any(value is not None for value in image_values) or allowed_image_media_types:
+            raise ValueError(
+                "external embedding image bounds belong to the knowledge image channel"
+            )
     elif any(value is not None for value in image_values) or allowed_image_media_types:
         raise ValueError("embedding image bounds require the image modality")
     if managed and (model, revision) != approved:
         raise ValueError("managed embedding identity must match the approved artifact")
     if family == QWEN3_EMBEDDING_FAMILY:
-        if model in {EMBEDDINGGEMMA2_MODEL, QWEN3_VL_EMBEDDING_MODEL}:
-            raise ValueError("embedding family does not match the model identity")
         if query_prompt_name is not None or document_prompt_name is not None:
             raise ValueError("qwen3_embedding takes no embeddinggemma2 prompt names")
         if managed and instruction is None:
@@ -195,7 +249,21 @@ def validate_embedding_family_contract(
                 raise ValueError("qwen3_vl_embedding supports only bfloat16 or float32")
             if max_length_tokens is None or max_length_tokens > QWEN3_VL_MAX_LENGTH_TOKENS:
                 raise ValueError("qwen3_vl_embedding max_length_tokens must not exceed 32768")
-    else:
+    elif family == MISTRAL_EMBEDDING_FAMILY:
+        if model != MISTRAL_EMBEDDING_MODEL or dimensions != MISTRAL_PROJECTION_DIMENSIONS:
+            raise ValueError("Mistral embedding requires its approved model and native projection")
+        if any(
+            value is not None for value in (instruction, query_prompt_name, document_prompt_name)
+        ):
+            raise ValueError("Mistral query and document roles both take raw text")
+        if managed:
+            if dtype not in {"bfloat16", "float32"} or max_length_tokens is None:
+                raise ValueError(
+                    "Mistral embedding requires a supported dtype and text token limit"
+                )
+        elif prompt_owner != "server" or backend_extension_policy != "input_kind_header_v1":
+            raise ValueError("Mistral external embedding requires the server-owned role protocol")
+    elif family == EMBEDDINGGEMMA2_FAMILY:
         if model != EMBEDDINGGEMMA2_MODEL:
             raise ValueError("embedding family does not match the model identity")
         if instruction is not None:
@@ -254,20 +322,26 @@ def _validate_image_bounds(
     max_length_tokens: int | None,
 ) -> None:
     if (
-        image_max_soft_tokens is None
-        or max_images_per_input is None
+        max_images_per_input is None
         or max_image_bytes is None
         or max_image_pixels is None
         or not allowed_image_media_types
     ):
         raise ValueError("image embeddings require every image bound")
     is_vl = family == QWEN3_VL_EMBEDDING_FAMILY
+    is_mistral = family == MISTRAL_EMBEDDING_FAMILY
+    if is_mistral and image_max_soft_tokens is not None:
+        raise ValueError("Mistral image geometry is configured by its transform and size")
     if is_vl:
         # Qwen3-VL has no closed soft-token set: the cap is the visual-token count after the
         # 2 x 2 merge (max pixels = tokens x 1024), any positive count the context can hold.
-        if isinstance(image_max_soft_tokens, bool) or image_max_soft_tokens < 1:
+        if (
+            image_max_soft_tokens is None
+            or isinstance(image_max_soft_tokens, bool)
+            or image_max_soft_tokens < 1
+        ):
             raise ValueError("image_max_soft_tokens must be a positive visual-token count")
-    elif image_max_soft_tokens not in EMBEDDINGGEMMA2_IMAGE_SOFT_TOKENS:
+    elif not is_mistral and image_max_soft_tokens not in EMBEDDINGGEMMA2_IMAGE_SOFT_TOKENS:
         raise ValueError("image_max_soft_tokens must be one of 70, 140, 280, 560 or 1120")
     if max_images_per_input != EMBEDDINGGEMMA2_MAX_IMAGES_PER_INPUT:
         raise ValueError("max_images_per_input must be 1 (mixed or multi-image input)")
@@ -282,7 +356,11 @@ def _validate_image_bounds(
     ).issubset(EMBEDDING_IMAGE_MEDIA_TYPES):
         raise ValueError("allowed_image_media_types must be unique PNG, JPEG or WebP types")
     overhead = QWEN3_VL_IMAGE_TOKEN_OVERHEAD if is_vl else EMBEDDINGGEMMA2_IMAGE_TOKEN_OVERHEAD
-    if max_length_tokens is not None and image_max_soft_tokens + overhead > max_length_tokens:
+    if (
+        max_length_tokens is not None
+        and image_max_soft_tokens is not None
+        and image_max_soft_tokens + overhead > max_length_tokens
+    ):
         raise ValueError(
             f"max_length_tokens must hold image_max_soft_tokens plus {overhead} framing tokens"
         )
@@ -339,9 +417,25 @@ class EmbeddingRunIdentity(BaseModel):
         "qwen3-instruct-envelope-v1",
         "embeddinggemma2-prompt-v1",
         "qwen3-vl-system-instruction-v1",
+        "mistral-raw-text-v1",
     ]
     query_prompt_sha256: Sha256Digest
     document_prompt_sha256: Sha256Digest
+    mistral_image: MistralImageSettings | None = Field(default=None, exclude_if=lambda v: v is None)
+    mistral_implementation_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_cross_family_fields(cls, value: object) -> object:
+        if (
+            isinstance(value, dict)
+            and value.get("family") != MISTRAL_EMBEDDING_FAMILY
+            and {"mistral_image", "mistral_implementation_sha256"}.intersection(value)
+        ):
+            raise ValueError("Mistral identity fields require the Mistral family")
+        return value
 
     @field_validator("modalities", mode="before")
     @classmethod
@@ -356,6 +450,20 @@ class EmbeddingRunIdentity(BaseModel):
             raise ValueError("embedding run identity must match the approved artifact")
         if self.modalities not in (("text",), ("text", "image")):
             raise ValueError("embedding modalities must have canonical protocol order")
+        if self.family == MISTRAL_EMBEDDING_FAMILY:
+            if (
+                self.prompt_template_id != MISTRAL_PROMPT_TEMPLATE_ID
+                or self.dtype not in {"bfloat16", "float32"}
+                or self.dimensions != MISTRAL_PROJECTION_DIMENSIONS
+                or self.query_prompt_sha256 != prompt_sha256("")
+                or self.document_prompt_sha256 != prompt_sha256("")
+                or self.mistral_implementation_sha256 is None
+                or (self.mistral_image is not None) != ("image" in self.modalities)
+            ):
+                raise ValueError("Mistral embedding run identity is invalid")
+            return self
+        if self.mistral_image is not None or self.mistral_implementation_sha256 is not None:
+            raise ValueError("Mistral identity fields require the Mistral family")
         if self.query_prompt_sha256 == self.document_prompt_sha256:
             raise ValueError("embedding query and document roles must have distinct hashes")
         if self.family == QWEN3_EMBEDDING_FAMILY:
@@ -399,12 +507,24 @@ class EmbeddingRunIdentity(BaseModel):
                 expected = list(expected)
             if type(value.get(name)) is not type(expected) or value[name] != expected:
                 raise ValueError("embedding service-info identity echoes disagree")
-        if identity.family == QWEN3_VL_EMBEDDING_FAMILY and "image" in identity.modalities:
-            cls.image_preprocessing_of(value)
+        if identity.mistral_image is not None:
+            if value.get("image_preprocessing") != identity.mistral_image.evidence():
+                raise ValueError("Mistral image preprocessing does not match its identity")
+        elif identity.family == QWEN3_VL_EMBEDDING_FAMILY and "image" in identity.modalities:
+            cls._qwen_image_preprocessing_of(value)
         return identity
 
     @staticmethod
     def image_preprocessing_of(value: object) -> dict[str, object]:
+        if isinstance(value, dict) and value.get("family") == MISTRAL_EMBEDDING_FAMILY:
+            identity = EmbeddingRunIdentity.from_service_info(value)
+            if identity.mistral_image is None:
+                raise ValueError("Mistral service does not serve images")
+            return identity.mistral_image.evidence()
+        return EmbeddingRunIdentity._qwen_image_preprocessing_of(value)
+
+    @staticmethod
+    def _qwen_image_preprocessing_of(value: object) -> dict[str, object]:
         """The echoed image pipeline of an image-serving Qwen3-VL service, or a refusal.
 
         The block must be exactly what this build would derive from the echoed visual-token
@@ -450,9 +570,11 @@ class EmbeddingPromptIdentity:
     query_prompt_sha256: str
     document_prompt_sha256: str
     allow_tf32: bool
+    mistral_image: MistralImageSettings | None = None
+    mistral_implementation_sha256: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "allow_tf32": self.allow_tf32,
             "family": self.family,
             "model": self.model,
@@ -465,6 +587,11 @@ class EmbeddingPromptIdentity:
             "query_prompt_sha256": self.query_prompt_sha256,
             "document_prompt_sha256": self.document_prompt_sha256,
         }
+        if self.mistral_image is not None:
+            payload["mistral_image"] = self.mistral_image.model_dump(mode="json")
+        if self.mistral_implementation_sha256 is not None:
+            payload["mistral_implementation_sha256"] = self.mistral_implementation_sha256
+        return payload
 
 
 def qwen3_prompt_identity(

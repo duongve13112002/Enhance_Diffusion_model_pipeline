@@ -18,7 +18,15 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar
 
-from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from image_correction.admitted_threads import OwnedOperation, submit_ephemeral_cpu_work
 from image_correction.client_dispatch import EndpointPool
@@ -26,6 +34,7 @@ from image_correction.embedding_families import (
     EMBEDDING_IDENTITY_REQUEST_HEADER,
     EMBEDDING_IDENTITY_RESPONSE_HEADER,
     EMBEDDING_IDENTITY_SCHEMA,
+    MISTRAL_EMBEDDING_FAMILY,
     EmbeddingRunIdentity,
 )
 from image_correction.endpoint_identity import embedding_identity_of
@@ -353,17 +362,9 @@ class EmbeddingRoleObservation(BaseModel):
         return self
 
 
-class EmbeddingRoleProbeEvidence(BaseModel):
-    """Hash-bound qualification of the ``input_kind_header_v1`` role contract.
-
-    It is valid only when both text roles were exercised with the same inputs, the
-    endpoint echoed each requested role, and the two roles produced different vectors,
-    which shows the endpoint applied the role rather than ignoring the header.
-    """
-
+class _RoleProbeEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    probe_revision: Literal["openai_embeddings_role_probe_v1"]
     protocol: Literal["openai_embeddings"]
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/embeddings"]
@@ -392,15 +393,52 @@ class EmbeddingRoleProbeEvidence(BaseModel):
         return _require_backend_revision(value)
 
     @model_validator(mode="after")
-    def validate_observation(self) -> EmbeddingRoleProbeEvidence:
+    def validate_observation(self) -> _RoleProbeEvidence:
         if self.dimensions < 1:
             raise ValueError("dimensions is below its supported minimum 1")
         if self.observed_batch_size < 1:
             raise ValueError("observed_batch_size is below its supported minimum 1")
         if tuple(role.input_kind for role in self.roles) != _PROBED_ROLES:
             raise ValueError("a role probe exercises exactly the query and document roles")
+        return self
+
+
+class EmbeddingRoleProbeEvidence(_RoleProbeEvidence):
+    """The prompted roles acknowledge each request and generate distinct vectors."""
+
+    probe_revision: Literal["openai_embeddings_role_probe_v1"]
+
+    @model_validator(mode="after")
+    def validate_distinct_roles(self) -> EmbeddingRoleProbeEvidence:
         if self.roles[0].vectors_sha256 == self.roles[1].vectors_sha256:
             raise ValueError("the endpoint returned the same vectors for both roles")
+        return self
+
+
+class MistralRoleProbeEvidence(_RoleProbeEvidence):
+    """Qualify two acknowledged raw-text roles and bind the observed service identity."""
+
+    probe_revision: Literal["openai_embeddings_mistral_role_probe_v1"]
+    identity: EmbeddingRunIdentity
+    parity_atol: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    observed_max_delta: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    contrast_vector_sha256: tuple[str, str]
+
+    @model_validator(mode="after")
+    def validate_raw_roles(self) -> MistralRoleProbeEvidence:
+        if (
+            self.identity.family != MISTRAL_EMBEDDING_FAMILY
+            or self.identity.model != self.model
+            or self.identity.revision != self.backend_revision
+            or self.identity.dimensions != self.dimensions
+            or self.observed_batch_size != len(self.contrast_vector_sha256)
+            or self.observed_max_delta > self.parity_atol
+            or len(set(self.contrast_vector_sha256)) != len(self.contrast_vector_sha256)
+            or any(
+                not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in self.contrast_vector_sha256
+            )
+        ):
+            raise ValueError("Mistral raw-role evidence does not qualify this embedding identity")
         return self
 
 
@@ -483,6 +521,12 @@ class _OfficialEmbeddingTransport:
             raise RuntimeError("installed OpenAI SDK revision does not match configuration")
         reject_ambient_openai_configuration()
 
+        self._config = config
+        self._http_client = DefaultHttpxClient(
+            follow_redirects=False,
+            trust_env=False,
+            verify=client_verify(config.tls_ca_bundle),
+        )
         self._client: Any = OpenAI(
             api_key=_load_validated_credential(credential_provider),
             admin_api_key="",
@@ -494,12 +538,28 @@ class _OfficialEmbeddingTransport:
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
-            http_client=DefaultHttpxClient(
-                follow_redirects=False,
-                trust_env=False,
-                verify=client_verify(config.tls_ca_bundle),
-            ),
+            http_client=self._http_client,
         )
+
+    def get_service_info(self) -> object:
+        config = self._config
+        with self._http_client.stream(
+            "GET",
+            config.base_url.rstrip("/") + "/service-info",
+            headers={"Authorization": "Bearer " + self._client.api_key},
+            timeout=bounded_wait(config.request_timeout_seconds),
+        ) as response:
+            response.raise_for_status()
+            content = bytearray()
+            for chunk in response.iter_bytes(chunk_size=min(config.max_response_bytes + 1, 65_536)):
+                if len(content) + len(chunk) > config.max_response_bytes:
+                    raise ValueError("embedding service-info exceeds its response bound")
+                content.extend(chunk)
+            return loads_bounded(
+                content,
+                max_depth=MAX_REQUEST_JSON_DEPTH,
+                object_pairs_hook=_unique_service_info_fields,
+            )
 
     def create_embeddings(
         self,
@@ -773,6 +833,9 @@ class _DispatchingEmbeddingTransport:
             ),
             timeout_seconds,
         )
+
+    def get_service_info(self) -> object:
+        return next(iter(self._inner.values())).get_service_info()
 
     def close(self) -> None:
         for transport in self._inner.values():
@@ -1432,6 +1495,62 @@ class OpenAIEmbeddingClient:
             backend_revision=backend_revision,
         )
 
+    def probe_mistral_roles(
+        self,
+        input_texts: tuple[str, str],
+        *,
+        backend_revision: str,
+        parity_atol: float,
+    ) -> MistralRoleProbeEvidence:
+        _require_probe_policy(self._config, "input_kind_header_v1")
+        texts = _validate_embedding_inputs(self._config, input_texts)
+        if len(texts) != 2 or texts[0] == texts[1]:
+            raise ValueError("Mistral role proof requires two distinct text inputs")
+        try:
+            service_info = getattr(self._transport, "get_service_info", None)
+            if not callable(service_info):
+                raise ValueError("embedding service-info is unsupported")
+            identity = EmbeddingRunIdentity.from_service_info(service_info())
+        except Exception:
+            raise OpenAIEmbeddingError(
+                "embedding_identity_unavailable", "Mistral service-info failed validation."
+            ) from None
+        if identity.family != MISTRAL_EMBEDDING_FAMILY or identity.model != self._config.model:
+            raise ValueError("Mistral role proof requires a Mistral service identity")
+        observations = [
+            (kind, *self._embed(texts, input_kind=kind, bind_identity=True))
+            for kind in _PROBED_ROLES
+        ]
+        query, document = (result for _, result, _ in observations)
+        if any(result.identity_sha256 != identity.sha256() for result in (query, document)):
+            raise ValueError("Mistral roles do not bind the probed service identity")
+        max_delta = max(
+            abs(left - right)
+            for query_vector, document_vector in zip(query.vectors, document.vectors, strict=True)
+            for left, right in zip(query_vector, document_vector, strict=True)
+        )
+        return MistralRoleProbeEvidence(
+            probe_revision="openai_embeddings_mistral_role_probe_v1",
+            protocol=self._config.protocol,
+            protocol_revision=self._config.protocol_revision,
+            endpoint_route=self._config.endpoint_route,
+            base_url=self._config.base_url,
+            model=query.model,
+            backend_revision=backend_revision,
+            dimensions=query.dimensions,
+            encoding_format=self._config.encoding_format,
+            backend_extension_policy="input_kind_header_v1",
+            observed_batch_size=len(texts),
+            roles=_role_observations(observations),
+            identity=identity,
+            parity_atol=parity_atol,
+            observed_max_delta=max_delta,
+            contrast_vector_sha256=(
+                _vectors_sha256(query.vectors[:1]),
+                _vectors_sha256(query.vectors[1:]),
+            ),
+        )
+
 
 def _image_conversations(
     config: OpenAIEmbeddingConfig,
@@ -1782,19 +1901,25 @@ def _embedding_role_probe_evidence(
         encoding_format=config.encoding_format,
         backend_extension_policy="input_kind_header_v1",
         observed_batch_size=len(results[0].vectors),
-        roles=tuple(
-            # Validated, so an unacknowledged or mislabelled role cannot be recorded.
-            EmbeddingRoleObservation.model_validate(
-                {
-                    "input_kind": kind,
-                    "header_value": _INPUT_KIND_VALUES[kind],
-                    "acknowledged_value": acknowledged,
-                    "response_sha256": result.response_sha256,
-                    "vectors_sha256": _vectors_sha256(result.vectors),
-                }
-            )
-            for kind, result, acknowledged in observations
-        ),
+        roles=_role_observations(observations),
+    )
+
+
+def _role_observations(
+    observations: Sequence[tuple[Literal["query", "document"], EmbeddingBatchResult, str | None]],
+) -> tuple[EmbeddingRoleObservation, ...]:
+    return tuple(
+        # Validated, so an unacknowledged or mislabelled role cannot be recorded.
+        EmbeddingRoleObservation.model_validate(
+            {
+                "input_kind": kind,
+                "header_value": _INPUT_KIND_VALUES[kind],
+                "acknowledged_value": acknowledged,
+                "response_sha256": result.response_sha256,
+                "vectors_sha256": _vectors_sha256(result.vectors),
+            }
+        )
+        for kind, result, acknowledged in observations
     )
 
 

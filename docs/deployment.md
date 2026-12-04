@@ -137,6 +137,7 @@ the host-set examples in [`configs/hosts/`](../configs/hosts/):
 | `vlm.example.yaml` | Qwen VLM gateway in front of loopback `llama-server` | `vlm-serve` | `dedicated`, GPU 2 |
 | `vlm-attached-vllm.example.yaml`, `vlm-attached-sglang.example.yaml` | Qwen VLM gateway in front of an operator-started vLLM or SGLang on loopback (S5, `not_run` live) | `vlm-serve` | `dedicated` host admission, no lease taken, GPU 0 (`resident` member) |
 | `embedding.example.yaml` | managed Qwen3-VL-Embedding-2B text embedding (1024-d, decision 560) | `embedding-serve` | `exclusive` (`dedicated` lease), GPU 3 |
+| `embedding-mistral-multimodal.example.yaml` | managed Mistral-Multimodal-Embed-1B text and image embedding (1024-d, decision 839, selectable, not the default; live load `not_run` on this commit, L40S recheck needs its own go) | `embedding-serve` | `exclusive` (`dedicated` lease) |
 | `knowledge.example.yaml` | knowledge curator API | `knowledge-serve` | none (reaches embedding over HTTPS) |
 | `correction.example.yaml` | correction jobs API | `correction-serve` | none (every downstream is an HTTPS endpoint) |
 

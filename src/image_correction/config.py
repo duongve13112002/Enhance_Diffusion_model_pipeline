@@ -79,6 +79,10 @@ from .deterministic_composite import (
 from .embedding_families import (
     EMBEDDING_IMAGE_MEDIA_TYPES,
     IMAGE_EMBEDDING_FAMILIES,
+    MISTRAL_EMBEDDING_FAMILY,
+    MISTRAL_EMBEDDING_REVISION,
+    EmbeddingFamily,
+    MistralImageSettings,
     validate_embedding_family_contract,
 )
 from .embedding_families import approved_identity as approved_embedding_identity
@@ -5780,7 +5784,15 @@ EMBEDDING_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
 class KnowledgeEmbeddingSettings(FrozenConfigModel):
     provider: Literal["managed_local", "openai_embeddings"]
     # R3-E2 (decision 160): the approved family; every shipped profile says qwen3_embedding.
-    family: Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"]
+    family: EmbeddingFamily
+    mistral_manifest_path: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    mistral_image: MistralImageSettings | None = Field(default=None, exclude_if=lambda v: v is None)
+    mistral_oom_split_limit: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda v: v is None
+    )
+    mistral_role_parity_atol: StrictFloat | None = Field(
+        default=None, ge=0, allow_inf_nan=False, exclude_if=lambda v: v is None
+    )
     model: str
     dimensions: StrictInt = Field(ge=1)
     # Qwen and Qwen3-VL query instruction; null for embeddinggemma2 and for server-owned prompts.
@@ -5863,7 +5875,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         refuse_removed_resource_keys(value, EMBEDDING_REMOVED_RESOURCE_KEYS, "knowledge embedding")
-        missing = set(cls.model_fields) - set(value)
+        missing = (
+            set(cls.model_fields)
+            - set(value)
+            - {
+                "mistral_manifest_path",
+                "mistral_image",
+                "mistral_oom_split_limit",
+                "mistral_role_parity_atol",
+            }
+        )
         if missing:
             raise ValueError("knowledge embedding profile must declare every setting explicitly")
         return value
@@ -5921,6 +5942,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_provider(self) -> KnowledgeEmbeddingSettings:
+        self._validate_mistral_settings()
         if self.provider != "managed_local" and self.allow_tf32:
             raise ValueError("only managed embedding selects local allow_tf32")
         managed = (
@@ -5928,7 +5950,6 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             self.snapshot_path,
             self.resources,
             self.dtype,
-            self.attention_implementation,
             self.max_length_tokens,
             self.backend_close_timeout_seconds,
             self.batch_window_seconds,
@@ -5965,6 +5986,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         if self.max_total_characters < self.max_input_characters:
             raise ValueError("embedding total character budget cannot be smaller than one input")
         if self.provider == "managed_local":
+            if self.family != MISTRAL_EMBEDDING_FAMILY and self.attention_implementation is None:
+                raise ValueError("managed embedding requires its attention implementation")
             if (self.model, self.revision) != approved_embedding_identity(self.family):
                 raise ValueError("managed embedding identity must match the approved artifact")
             if any(value is None for value in managed):
@@ -5987,7 +6010,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             return self
         from image_correction.qwen_client import validate_base_url
 
-        if any(value is not None for value in managed) or self.gpu_lease is not None:
+        if any(
+            value is not None for value in (*managed, self.attention_implementation, self.gpu_lease)
+        ):
             raise ValueError("external embedding cannot claim managed model resources")
         if any(value is None for value in external):
             raise ValueError("external embedding requires every protocol setting")
@@ -6006,6 +6031,41 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         self._validate_family(managed=False)
         return self
 
+    def _validate_mistral_settings(self) -> None:
+        if self.family != MISTRAL_EMBEDDING_FAMILY:
+            if any(
+                value is not None
+                for value in (
+                    self.mistral_manifest_path,
+                    self.mistral_image,
+                    self.mistral_oom_split_limit,
+                    self.mistral_role_parity_atol,
+                )
+            ):
+                raise ValueError("Mistral settings require the Mistral embedding family")
+            return
+        if (self.mistral_image is not None) != ("image" in self.modalities):
+            raise ValueError("Mistral image settings must match the image modality")
+        if self.provider == "managed_local":
+            if self.mistral_manifest_path is None or self.mistral_role_parity_atol is not None:
+                raise ValueError(
+                    "managed Mistral requires a manifest and no client parity tolerance"
+                )
+            if self.attention_implementation is not None:
+                raise ValueError("Mistral uses its artifact's attention implementation")
+            if self.mistral_oom_split_limit is None:
+                raise ValueError("managed Mistral requires an explicit OOM split limit")
+            from .mistral_multimodal_embedding_artifacts import validate_mistral_manifest_path
+
+            validate_mistral_manifest_path(self.mistral_manifest_path)
+        elif (
+            self.mistral_manifest_path is not None
+            or self.mistral_oom_split_limit is not None
+            or self.mistral_role_parity_atol is None
+            or self.backend_revision != MISTRAL_EMBEDDING_REVISION
+        ):
+            raise ValueError("external Mistral requires its artifact revision and parity tolerance")
+
     def _validate_image_decode_budget(self, resources: ResourceSettings) -> None:
         """Bound the pixels of one decoded batch by the engine's own RAM budget.
 
@@ -6017,6 +6077,14 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             return
         assert self.max_image_pixels is not None
         decoded = EMBEDDING_DECODED_BYTES_PER_PIXEL * self.max_image_pixels * self.max_batch_inputs
+        if self.mistral_image is not None:
+            # The image processor stages RGB as float32 at the configured edge.
+            decoded += (
+                self.mistral_image.max_edge**2
+                * EMBEDDING_DECODED_BYTES_PER_PIXEL
+                * 4
+                * self.max_batch_inputs
+            )
         if decoded > resources.ram_budget_bytes:
             raise ValueError(
                 "embedding max_image_pixels: one decoded batch of max_batch_inputs images "
@@ -7123,7 +7191,7 @@ class KnowledgeImageChannelSettings(FrozenConfigModel):
     # modality in ``knowledge.embedding``, so the channel carries them. image_max_soft_tokens must
     # equal the served ``image_max_soft_tokens`` (the run identity does not echo it); it is bound
     # into the index digest, so another value rebuilds the image vectors.
-    image_max_soft_tokens: StrictInt = Field(ge=1)
+    image_max_soft_tokens: StrictInt | None = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
     max_image_pixels: StrictInt = Field(ge=1)
     allowed_media_types: tuple[str, ...] = Field(min_length=1)
@@ -7238,6 +7306,13 @@ class KnowledgeSettings(FrozenConfigModel):
         # (decision 457: no source ceiling; the profile's own limits are the bound).
         limits = self.import_limits
         channel = self.image_channel
+        if embedding.family == MISTRAL_EMBEDDING_FAMILY:
+            if channel.image_max_soft_tokens is not None or embedding.mistral_image is None:
+                raise ValueError(
+                    "the Mistral image channel requires its image preset and no soft tokens"
+                )
+        elif channel.image_max_soft_tokens is None:
+            raise ValueError("the image channel needs a visual soft-token limit")
         if channel.max_image_bytes > limits.max_asset_bytes:
             raise ValueError("image channel max_image_bytes exceeds the knowledge asset limit")
         if channel.max_image_pixels > limits.max_image_pixels:
@@ -16388,6 +16463,17 @@ def refuse_aliased_key_files(settings: RuntimeSettings, project_root: Path) -> N
                 )
 
 
+def _resolve_embedding_snapshot_path(
+    project_paths: ProjectPaths, binding: KnowledgeEmbeddingSettings
+) -> Path:
+    assert binding.snapshot_path is not None
+    if binding.family == MISTRAL_EMBEDDING_FAMILY:
+        from .mistral_multimodal_embedding_artifacts import resolve_mistral_snapshot_path
+
+        return resolve_mistral_snapshot_path(project_paths.root, binding.snapshot_path)
+    return project_paths.resolve(binding.snapshot_path, approved_directories={"models"})
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -16532,9 +16618,8 @@ def resolve_runtime_settings(
             assert embedding.cache_path is not None
             assert embedding.temp_path is not None
             components.update(
-                knowledge_embedding_snapshot=project_paths.resolve(
-                    embedding.snapshot_path,
-                    approved_directories={"models"},
+                knowledge_embedding_snapshot=_resolve_embedding_snapshot_path(
+                    project_paths, embedding
                 ),
                 knowledge_embedding_cache=project_paths.resolve(
                     embedding.cache_path,
@@ -16557,9 +16642,7 @@ def resolve_runtime_settings(
         assert service_engine.cache_path is not None
         assert service_engine.temp_path is not None
         components.update(
-            embedding_snapshot=project_paths.resolve(
-                service_engine.snapshot_path, approved_directories={"models"}
-            ),
+            embedding_snapshot=_resolve_embedding_snapshot_path(project_paths, service_engine),
             embedding_cache=project_paths.resolve(
                 service_engine.cache_path, approved_directories={".cache"}
             ),
