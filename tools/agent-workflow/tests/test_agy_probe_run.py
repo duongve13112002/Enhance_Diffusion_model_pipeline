@@ -2276,18 +2276,19 @@ def test_a5_passes_when_the_deadline_ends_the_turn_and_nothing_stays_alive(pw):
     assert polls["tail"][-1]["stop"] is False
 
 
-def test_a5_background_notice_preserves_bound_start_and_deadline_without_qualifying(pw):
+def test_a5_background_handoff_with_full_host_proof_passes_decision_831(pw):
     code, report = run_a5(
         pw, stderr="root agent idle; waiting up to 5m0s for 1 background task(s)\n"
     )
-    assert code == 5 and report["outcome"] == "INCONCLUSIVE"
+    assert code == 0 and report["outcome"] == "PASS", report["checks"]
     assert report["host_stop"]["kind"] == "deadline"
     assert report["stop_competition"] == ["background_task"]
+    assert report["background_handoff_observed"] is True
     assert report["native_exit"]["state"] == "empty"
     deadline = check(report, "turn_ended_by_deadline")
-    assert deadline["ok"] is None
-    assert "native foreground state unmeasured" in deadline["detail"]
-    assert check(report, "no_child_alive")["ok"] is None
+    assert deadline["ok"] is True
+    assert "background handoff observed" in deadline["detail"]
+    assert check(report, "no_child_alive")["ok"] is True
     assert report["held_command_wait_ms"] == 300_000
     held = report["held_start"]
     assert held["step"] == 2 and held["state"] == "ACTIVE" and held["posted"] is False
@@ -5972,6 +5973,51 @@ def test_stop_exit_evidence_gates(pw, cell, fault, timeout, state, reason, outco
     assert report["native_exit"]["state"] == state
     assert report["native_exit"]["reason"] == reason
     assert report["outcome"] == outcome, report["checks"]
+
+
+@pytest.mark.parametrize(
+    "fault,outcome",
+    [
+        ("none", "PASS"),
+        ("no_witnesses", "INCONCLUSIVE"),
+        ("query_failure", "INCONCLUSIVE"),
+        ("stale", "INCONCLUSIVE"),
+        ("wrong_session", "INCONCLUSIVE"),
+        ("survivor", "FAIL"),
+    ],
+)
+def test_a5_background_handoff_needs_the_full_native_exit_proof_decision_831(pw, fault, outcome):
+    # Decision 831: the background handoff only stops competing; every native exit gate still decides.
+    pw.cfg["runtime"]["shutdown_timeout_seconds"] = 3
+    pw.rewrite()
+
+    def measure(snapshot):
+        stop, proof = snapshot["stop_mono_ns"], snapshot["proof"]
+        if fault == "no_witnesses":
+            proof["signaled_members"] = 0
+        elif fault == "query_failure":
+            snapshot.update(error=True, proof=None)
+        elif fault == "stale":
+            proof["mono_ns"] = stop - 1
+        elif fault == "wrong_session":
+            snapshot["session_id"] += "-other"
+        elif fault == "survivor":
+            snapshot["last_live"] = {"mono_ns": stop + 3 * SECOND, "active_processes": 1}
+            proof["mono_ns"] = stop + 4 * SECOND
+        return snapshot
+
+    pw.native_exit = measure
+    report = run_a5(pw, stderr="root agent idle; waiting up to 5m0s for 1 background task(s)\n")[1]
+    assert report["background_handoff_observed"] is True
+    assert report["outcome"] == outcome, report["checks"]
+
+
+def test_t2_is_untouched_by_the_a5_background_handoff_rule_decision_831(pw):
+    # Decision 831 is scoped to A5: another cell never records the handoff note or drops a competitor.
+    report = run_tx(
+        pw, "T2", stderr="root agent idle; waiting up to 5m0s for 1 background task(s)\n"
+    )
+    assert "background_handoff_observed" not in report
 
 
 @pytest.mark.parametrize("post_step", [None, 3], ids=["missing-step", "conflicting-step"])

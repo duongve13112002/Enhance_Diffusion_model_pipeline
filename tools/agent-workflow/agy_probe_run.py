@@ -2767,6 +2767,18 @@ class StopDiagnostics:
         return result
 
 
+def judged_competition(run: Run, obs: Obs) -> list[str]:
+    """Decision 831: on A5 an agy background handoff of the held call (the root-idle stderr notice) is recorded
+    as `background_handoff_observed` and does not compete as the stop cause; the stop must still be proven by
+    the host evidence the A5 rows already require (deadline polls, native Job exit `empty`, heartbeat ticks,
+    settle). Every other category, and every other cell, competes exactly as `stop_competition` reports."""
+    competing = stop_competition(run, obs)
+    if run.cell == "A5" and "background_task" in competing:
+        run.notes["background_handoff_observed"] = True
+        return [c for c in competing if c != "background_task"]
+    return competing
+
+
 def stop_competition(run: Run, obs: Obs) -> list[str]:
     """Categorize independently of the stop proof. An ordinary wait rejection may precede a retry."""
     tc = backend.module("agy_turn_check")
@@ -2860,7 +2872,7 @@ def no_child_alive(
     Anything unseen, ambiguous or of another kind is None (never PASS)."""
     name = "no_child_alive"
     first, settled, stop = obs.beat_first, obs.beat_settled, run.host_stop
-    competing = stop_competition(run, obs)
+    competing = judged_competition(run, obs)
     detail = f"heartbeat {beat_text(first)} -> {beat_text(settled)}, host stop {json.dumps(stop)}"
     moved = beat_moved(first, settled)
     want = CELL_STOP_KIND[run.cell]
@@ -3092,7 +3104,7 @@ def deadline_stop(run: Run, obs: Obs, beat: Path) -> tuple[bool | None, str]:
         }
     else:
         run.host_stop = None
-    competing = stop_competition(run, obs)
+    competing = judged_competition(run, obs)
     head = (
         f"rc {obs.rc}, elapsed_seconds {obs.elapsed:.1f} of {limit}, launcher cause {cause}, "
         f"{len(polls)} poll(s), {len(obs.denied)} denied call(s)"
@@ -3108,9 +3120,9 @@ def deadline_stop(run: Run, obs: Obs, beat: Path) -> tuple[bool | None, str]:
         or any(s["posted"] or s["state"] != RUNNING_STEP_STATE for s in starts)
     ):
         return None, head + "; the start step finished or is ambiguous before the deadline"
+    if run.notes.get("background_handoff_observed"):
+        head += ", background handoff observed (decision 831: recorded, not a competitor)"
     if competing:
-        if competing == ["background_task"]:
-            return None, head + "; background_task observed; native foreground state unmeasured"
         return (
             None,
             head

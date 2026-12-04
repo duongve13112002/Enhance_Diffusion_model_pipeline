@@ -148,7 +148,10 @@ def test_deadline_is_recorded_even_when_competition_prevents_a_proof(
         }
     ]
     ended, _ = pr.deadline_stop(run, obs, BEAT)
-    assert ended is expected
+    # Decision 831: on A5 an agy background handoff is recorded, not a competitor; the deadline proof decides.
+    handoff = run.cell == "A5" and category == "background_task"
+    assert ended is (True if handoff else expected)
+    assert run.notes.get("background_handoff_observed", False) is handoff
     assert run.host_stop == {
         "kind": "deadline",
         "run": run.id,
