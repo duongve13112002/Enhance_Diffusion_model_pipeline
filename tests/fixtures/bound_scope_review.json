@@ -105,6 +105,31 @@
       }
     },
     {
+      "key": "scripts-cap::scripts/retrieval_eval/compare_multimodal_embeddings.py::<module>::Percentile::le=100",
+      "class": "protocol-bound",
+      "reason": "A latency percentile is defined on the closed range 0 to 100; the reported percentiles themselves are the required profile list runtime.latency_percentiles.",
+      "call_sha256": "f5042f961c58caf67c2e0226bed39853ba7b51780f73c96336df5bd49ea7907d"
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/compare_multimodal_embeddings.py::SnapshotManifest::archives::max_length=0",
+      "class": "artifact-bound",
+      "reason": "The reviewed decision-833 Mistral snapshot manifest lists flat files only; any archive entry is a different, unreviewed artifact and is refused.",
+      "call_sha256": "3248e5dd13bc87b39b5d01c8495dcebea19c023d71b3eaeba4fb21c2c8721fc4"
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/compare_multimodal_embeddings.py::decode_bound_image::data::max_bytes=settings.max_image_bytes",
+      "class": "configurable",
+      "reason": "read_bounded_project_file uses the required validated RuntimeSettings.max_image_bytes value of the m833 comparison profile, forwarded as settings.max_image_bytes.",
+      "call_sha256": "4e1b46701719ced99eeadb846d51e45e1d513e9bb87c0871434f4800e57da299",
+      "profile_value": {
+        "name": "RuntimeSettings.max_image_bytes",
+        "producer": "scripts/retrieval_eval/compare_multimodal_embeddings.py",
+        "anchors": [
+          "max_image_bytes: PositiveInt"
+        ]
+      }
+    },
+    {
       "key": "scripts-cap::scripts/qwen21_condition_size_compare.py::compare::prompt::max_bytes=selected.max_prompt_characters * 4",
       "class": "configurable",
       "reason": "read_bounded_project_file uses the required validated LocalEditorSettings.max_prompt_characters value forwarded as selected.max_prompt_characters * 4. Four bytes per code point covers UTF-8 decoding; the decoded character count is checked against the same setting.",
