@@ -29,6 +29,9 @@ NON_RUNTIME_TRACKED_PROFILES: dict[str, str] = {
 # them. ``test_non_runtime_tool_profiles.py`` proves each still loads with the named loader and
 # is refused by the runtime loader, so an entry cannot hide a broken profile.
 NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
+    "configs/evaluation/m833-multimodal-comparison.example.yaml": (
+        "multimodal_embedding_comparison block for the offline R-261 evaluation"
+    ),
     "configs/services/concept-models.dev-8gb.example.yaml": (
         "concept_model_pool block (concept_model_pool.load_concept_model_pool), 8 GB board"
     ),

@@ -1,0 +1,55 @@
+# Offline R-261 comparison. GPU and time bounds are proposals until the owned pilot runs.
+multimodal_embedding_comparison:
+  schema_version: 1
+  baseline_profile:
+    path: configs/services/embedding-qwen3-vl.example.yaml
+    sha256: 43043bae960cc614e26f33280c1ff579f24742cfbf3ba0807a060f66dd7fef37
+  corpus:
+    freeze:
+      path: runs/retrieval-eval/vl-embed/20261104-vl-embed-1/freeze.json
+      sha256: 9817e8e00d37f7190089a6d1fd00305c1dd85a1e1558218acd66a79b1a4c16a3
+    assets:
+      path: runs/retrieval-eval/vl-embed/20261104-vl-embed-1/corpus.json
+      sha256: c348d1ea2c98b2399d6ed02a9b1c1629737a7bb6d8eaacedbf735b8300208b1f
+    queries:
+      path: runs/retrieval-eval/vl-embed/20261104-vl-embed-1/queries.jsonl
+      sha256: f13617c9907c39657000b995b59ed0dca4de14a5ccbf9bbbfa35d73ae4d38123
+    split:
+      path: runs/retrieval-eval/vl-embed/20261104-vl-embed-1/split.json
+      sha256: d66fde3da55d1d963d3ea3cc6b8a761dc7b4741eda41bd3cd858ee9db0811a46
+    rights_profile:
+      path: configs/dev.yaml
+      sha256: 59a72549cab99b677f3321e1875591bc36778b13afa26be3eac9957f517ec626
+    rights_class_uses:
+      path: runs/retrieval-eval/vl-embed/20261104-vl-embed-1/scripts/rights.json
+      sha256: 7b6c2218f960ac6bb6deeb8f6c232b15442c5abac579808077bb9b4c777e80dc
+  candidates:
+    - label: mistral-opencv
+      manifest: configs/artifacts/mistral-multimodal-embed-1b-bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff.json
+      snapshot: models/embeddings/mistral-multimodal-embed-1b-bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff
+      dimensions: 1024
+      dtype: bfloat16
+      max_text_tokens: 2048
+      image_size: 448
+      transform: keep_ratio
+      use_cv2_resize: true
+    # Optional isolated sensitivity arm. Duplicate the entry with label mistral-bicubic
+    # and use_cv2_resize: false. Keep its score distinct from the shipped image preset.
+  runtime:
+    gpu_id: 0
+    lease_directory: .tmp/gpu-leases
+    lease_timeout_seconds: 30.0
+    worker_timeout_seconds: 900.0
+    cache_directory: .tmp/m833-comparison/cache
+    temp_directory: .tmp/m833-comparison/temp
+    output_directory: runs/retrieval-eval/m833-comparison-example
+    max_allocator_bytes: 7516192768
+    minimum_free_vram_bytes: 7516192768
+    warmup_items_per_role: 2
+    cooldown_every_items: 32
+    cooldown_seconds: 2.0
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    latency_percentiles: [50, 95]
+    media_types: [image/png, image/jpeg, image/webp]
+  k: [1, 5, 10]

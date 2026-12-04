@@ -1,5 +1,7 @@
 # Virtual Environments and Dependency Manifests
 
+The [offline multimodal embedding comparison](../configs/evaluation/m833-multimodal-comparison.example.yaml) uses `opencv-python-headless==4.11.0.86` for its shipped Mistral `keep_ratio` preset. Install that direct pin with the project interpreter and `--no-deps` after the project's Torch and Transformers setup to preserve the existing NumPy pin. Check `cv2.resize` before scheduling the GPU comparison. The separately labelled bicubic arm sets `use_cv2_resize: false`. Reports are written to a new `attempt-*/comparison.json` under the configured output directory and distinguish hit-rate at k from the fraction of relevant items retrieved at k.
+
 DINO standalone runtime: install the selected platform Torch/torchvision profile, then `requirements-dino.txt` (shared Transformers 5.17.0/safetensors profile plus NumPy). CUDA reuses `requirements-sam3-cu130.txt`; `requirements-dino-cpu.txt` declares CPU Torch/torchvision counterparts, whose target wheel availability is not qualified by this attempt. No installation was performed. Installed Windows source inspected: torch 2.14.0+cu130, torchvision 0.29.0+cu130, transformers 5.17.0, safetensors 0.8.0. The real processor CPU test explicitly skips if optional torchvision is absent; it is not a successful processor test. See [N065](note/N065-dino-service.md) and the [attempt report](../tasks/R3_DINO_SERVICE_TASK.md).
 
 ## Mandatory isolation

@@ -18,12 +18,19 @@ from image_correction.concept_model_pool import load_concept_model_pool
 from image_correction.config import ConfigurationError, load_runtime_settings
 from image_correction.diacritics_restoration import load_restorer_profile
 from image_correction.reranker import load_reranker_profile
+from scripts.retrieval_eval.compare_multimodal_embeddings import (
+    load_profile as load_comparison_profile,
+)
 from tests.support.tracked_profiles import NON_RUNTIME_TOOL_PROFILES, is_non_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
 
 # Registry path -> (the single top-level block, the loader that owns the document).
 OWN_LOADERS: dict[str, tuple[str, Callable[[Path, Path], Any]]] = {
+    "configs/evaluation/m833-multimodal-comparison.example.yaml": (
+        "multimodal_embedding_comparison",
+        load_comparison_profile,
+    ),
     "configs/services/concept-models.dev-8gb.example.yaml": (
         "concept_model_pool",
         load_concept_model_pool,
