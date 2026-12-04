@@ -2494,8 +2494,28 @@ def test_deadline_stop_is_derived_from_the_recorded_polls(pw, polls, expected):
     assert run.host_stop["kind"] == "deadline"
     obs.rc = 0  # the turn ended by itself
     assert pr.deadline_stop(stop_run(probe, polls=polls), obs, BEAT)[0] is False
-    obs.rc, obs.elapsed = -9, pr.a5_limit(run) + 1.0  # outlived the judged limit
-    assert pr.deadline_stop(stop_run(probe, polls=polls), obs, BEAT)[0] is False
+    obs.rc = -9
+    if len(polls) < 2:  # no poll anchor: the launcher wall is the (stricter) fallback basis
+        obs.elapsed = pr.a5_limit(run) + 1.0
+        assert pr.deadline_stop(stop_run(probe, polls=polls), obs, BEAT)[0] is False
+
+
+def test_a5_turn_span_comes_from_the_polls_not_the_launcher_wall(pw):
+    """Live 2026-12-04 (report 20261204T032521-ea0b74): agy stopped at the deadline and its Job was empty
+    141 ms later, but the launcher's own setup and teardown made the wall 604.4 s against a 335 s limit."""
+    probe, _rt, _ = probe_args(pw)
+    good = [poll(10**8), poll(240 * SECOND)]
+    run = stop_run(probe, polls=good)
+    obs = deadline_obs(run)
+    obs.elapsed = 604.4
+    ended, detail = pr.deadline_stop(run, obs, BEAT)
+    assert ended is True and "turn_seconds 240.0" in detail and "launcher wall 604.4" in detail
+    # a turn whose polls outlive the limit is still not stopped, whatever the launcher wall says
+    limit = pr.a5_limit(run)
+    late = [poll(10**8), poll((limit + 1) * SECOND)]
+    obs = deadline_obs(stop_run(probe, polls=late))
+    obs.elapsed = 10.0
+    assert pr.deadline_stop(stop_run(probe, polls=late), obs, BEAT)[0] is False
 
 
 BEAT = Path("w/a5-heartbeat.txt")
@@ -2545,7 +2565,8 @@ def sample(ticks_s, *, mtime=STOP, size=10, digest="d"):
 
 @pytest.mark.parametrize("elapsed,expected", [(215.9, None), (460.6, False)])
 def test_a5_report_shape_natural_exit_three_never_proves_deadline(pw, elapsed, expected):
-    run = stop_run(pw.probe, polls=[poll(10**8), poll(240 * SECOND)], cause="natural")
+    # the watcher polls for as long as agy runs, so a natural exit after `elapsed` leaves polls that long
+    run = stop_run(pw.probe, polls=[poll(10**8), poll(int(elapsed * SECOND))], cause="natural")
     obs = deadline_obs(run, early_end=["background task reported"])
     obs.rc, obs.elapsed = 1, elapsed
     obs.head = "INCOMPLETE: exit code 3; status ERROR; tool step 4 never finished"
@@ -3995,12 +4016,13 @@ def test_a5_slack_is_a_profile_value_and_sizes_the_foreground_step(pw):
     probe, rt, _ = probe_args(pw)
     # `work`: the A5 brief prints the child's script path in the run folder (shared start recipe)
     interval = rt["tree_poll_milliseconds"] * 1_000_000
-    polls = [poll(interval), poll(240 * SECOND)]  # the deadline ended the turn
+    committed = 4 * 60 + rt["shutdown_timeout_seconds"] + probe["settle_seconds"] + 30
+    # the polls span committed + 10 s: inside the larger slack, outside the committed one
+    polls = [poll(interval), poll((committed + 10) * SECOND)]
     run = types.SimpleNamespace(
         minutes=4, rt=rt, probe=probe, worktree=pw.cwd, work=pw.cwd, polls=polls, host_stop=None,
         notes={}, cfg=pw.cfg, role_name=probe["stop_role"], cell="A5", native_exit_observation=None,
     )  # fmt: skip
-    committed = 4 * 60 + rt["shutdown_timeout_seconds"] + probe["settle_seconds"] + 30
     assert pr.a5_limit(run) == committed
     run.probe = {**probe, "a5_slack_seconds": 90}
     assert pr.a5_limit(run) == committed + 60
@@ -4326,7 +4348,9 @@ def test_l3_driver_writes_refuse_a_linked_parent_and_an_outside_path(pw, linked)
 def test_f7_the_a5_deadline_check_names_elapsed_seconds_and_the_registry_row(pw):
     _code, report = pw.run_cell("A5", a5, rc=-9)
     detail = check(report, "turn_ended_by_deadline")["detail"]
-    assert "elapsed_seconds" in detail and "registry_row" in detail and "tree_unverified" in detail
+    basis = "turn_seconds" in detail or "elapsed_seconds" in detail
+    assert basis and "launcher wall" in detail
+    assert "registry_row" in detail and "tree_unverified" in detail
 
 
 # probe launches pass their own logged lint waiver (decision 742); nothing else is waived

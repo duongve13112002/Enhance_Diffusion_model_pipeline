@@ -3105,11 +3105,20 @@ def deadline_stop(run: Run, obs: Obs, beat: Path) -> tuple[bool | None, str]:
     else:
         run.host_stop = None
     competing = judged_competition(run, obs)
+    # The judged span is the turn itself: from the poll-anchored loop start to the last watcher poll, on the
+    # watcher's own clock. The launcher wall (`obs.elapsed`) also counts its setup and teardown scans, which
+    # took minutes on 2026-12-04 while agy stopped on time; it is used only when the polls cannot anchor
+    # the turn, which can only make the verdict stricter.
+    if len(polls) >= 2:
+        span = (polls[-1]["mono_ns"] - polls[0]["mono_ns"] + interval_ns) / 1e9
+        basis = "turn_seconds"
+    else:
+        span, basis = obs.elapsed, "elapsed_seconds"
     head = (
-        f"rc {obs.rc}, elapsed_seconds {obs.elapsed:.1f} of {limit}, launcher cause {cause}, "
-        f"{len(polls)} poll(s), {len(obs.denied)} denied call(s)"
+        f"rc {obs.rc}, {basis} {span:.1f} of {limit} (launcher wall {obs.elapsed:.1f}), "
+        f"launcher cause {cause}, {len(polls)} poll(s), {len(obs.denied)} denied call(s)"
     )
-    if obs.rc == 0 or obs.elapsed > limit:
+    if obs.rc == 0 or span > limit:
         return False, head
     if run.host_stop is None:
         return None, head + "; the launcher did not record a deadline stop"
