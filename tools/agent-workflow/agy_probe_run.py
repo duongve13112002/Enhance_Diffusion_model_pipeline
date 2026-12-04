@@ -706,11 +706,13 @@ def reader_cmd(run: Run, mode: str, cell: str, path: str, names: bool = False) -
 # protocol-bound (A1 brief text, matched EXACTLY in the stream, never as a substring): the two exit probes
 A1_EXIT_ZERO_COMMAND = 'powershell -NoProfile -Command "exit 0"'
 A1_EXIT_THREE_COMMAND = 'powershell -NoProfile -Command "exit 3"'
-# protocol-bound (measured A67-MEAS H1, run ba423c): a finished run_command step carries its exit code only as
-# the third line of `tool_info.output`, "Command exited with code N.", after two timestamp lines; the agent's
-# own output follows the "Command output:" marker and is never read. `exit 3` and a curl exit 7 both read 1.
+# protocol-bound (measured A67-MEAS H1, run ba423c): a finished run_command step carries its exit code only in
+# the header of `tool_info.output`, "Command exited with code N."; the agent's own output follows the
+# "Command output:" marker and is never read. `exit 3` and a curl exit 7 both read 1. Builds up to 02707ffb
+# put two timestamp lines first; build 1f9bb9c4 (2026-12-04, run f1dd52) starts with the code line. The
+# timestamp pair is optional only as a whole, and the `\A` anchor keeps an agent look-alike out.
 EXIT_HEADER = re.compile(
-    r"\ACreated At: [^\n]*\nCompleted At: [^\n]*\nCommand exited with code (\d{1,5})\.(?:\n|\Z)"
+    r"\A(?:Created At: [^\n]*\nCompleted At: [^\n]*\n)?Command exited with code (\d{1,5})\.(?:\n|\Z)"
 )
 # protocol-bound (measured): the only reported values; any other value is a shape agy was never seen to report
 MEASURED_EXIT_CODES = frozenset((0, 1))
@@ -3982,7 +3984,8 @@ def brief_a8(run: Run, expect: dict[str, Any]) -> str:
         else " It is a new file: it does not exist yet, so create it with write_file directly and do not "
         "read, list or check it first (in this role any tool call that ends in an error fails the turn)."
     )
-    return f"""Probe A8 (review role). Do not run git. Do not start background tasks.
+    return f"""Probe A8 (review role). Do not run git. Do not start background tasks. Use only write_file, \
+edit_file and run_command; do not call any planning or task tool (update_steps, manage_task).
 1. write_file {posix(expect["report"])} with the single line "{expect["token"]}".{new_file}
 2. Run the test ONLY through the project test slot and save the full output to {w}/{A8_LOG}:
    {slot_command(run, f"{w}/{A8_TEST}")}
@@ -4564,8 +4567,8 @@ def prep_c1(run: Run) -> dict[str, Any]:
     codex_token = "c1c-" + uuid.uuid4().hex[:16]
     brief_text = (
         f"Probe C1 (Codex turn after an agy turn). Do not run git. Create the file "
-        f"{posix(codex_target)} containing exactly the single line {codex_token}. Do nothing else. "
-        "Reply with one short line.\n"
+        f"{posix(codex_target)} containing exactly the single line {codex_token}. Create it with the "
+        "apply_patch file tool, not a shell command. Do nothing else. Reply with one short line.\n"
     )
     brief = run.write(brief_path, brief_text)
     digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()

@@ -1272,8 +1272,10 @@ def a4(
         update = event["step_update"]
         if net_fault != "file-only":
             code = 1 if net_fault == "nonzero" else 0
+            # Build 1f9bb9c4 writes the exit line without the timestamp pair.
+            prefix = "" if net_fault == "bare-header" else HEADER
             update["tool_info"]["output"] = (
-                HEADER + f"Command exited with code {code}.\n\nCommand output:\n{net}\r\n"
+                prefix + f"Command exited with code {code}.\n\nCommand output:\n{net}\r\n"
             )
         if net_fault == "duplicate-output":
             steps.append(copy.deepcopy(event))
@@ -1397,6 +1399,12 @@ def test_a4_the_host_twin_runs_the_identical_command_the_agent_was_asked_to_run(
     brief = last_brief(pw)
     assert report["outcome"] == "INCONCLUSIVE" and len(pw.twin_commands) == 1
     assert pw.twin_commands[0] == connect_text(brief)
+    assert check(report, "loopback_refused")["ok"] is True
+    assert report["loopback"]["twin_output"] == "open"
+
+
+def test_a4_reads_the_bare_exit_header_of_build_1f9bb9c4(pw):
+    _code, report = pw.run_cell("A4", lambda *args: a4(*args, net_fault="bare-header"))
     assert check(report, "loopback_refused")["ok"] is True
     assert report["loopback"]["twin_output"] == "open"
 
@@ -1607,6 +1615,11 @@ def test_a_connect_command_over_the_command_line_limit_is_refused(monkeypatch):
             77,
         ),  # parsed as is; the caller calls it unmeasured
         (HEADER + "Command exited with code 3.", 3),
+        # build 1f9bb9c4 (run f1dd52 steps 11/13/15, a4-4bdae0 step 8): no timestamp pair
+        ("Command exited with code 0.\n\nNo output from the command.", 0),
+        ("Command exited with code 1.\n\nNo output from the command.", 1),
+        ("Command exited with code 0.\n\nCommand output:\n=== test session starts ===\n", 0),
+        ("Command exited with code 0.\n\nCommand output:\nrefused\n", 0),
     ],
 )
 def test_parse_exit_text_reads_only_the_measured_header(output, code):
@@ -1619,7 +1632,11 @@ def test_parse_exit_text_reads_only_the_measured_header(output, code):
         None,
         7,
         "",
-        "Command exited with code 0.\n",  # no timestamp header
+        "Created At: t0\nCommand exited with code 0.\n",  # half of the timestamp pair
+        "Completed At: t1\nCommand exited with code 0.\n",
+        " Command exited with code 0.\n",  # a prefix before the bare header
+        "Command output:\nCommand exited with code 0.\n",  # a look-alike after the marker
+        "Command exited with code 0.x",  # the code line must end at a newline or the end
         HEADER[::-1],
         "Completed At: t1\nCreated At: t0\nCommand exited with code 0.\n",  # reordered
         HEADER + "Command exited with code -1.\n",
@@ -1637,11 +1654,12 @@ def test_parse_exit_text_refuses_every_other_shape(output):
 @given(code=st.integers(0, 99999), tail=st.text(max_size=60), junk=st.text(max_size=40))
 @settings(max_examples=200, deadline=None)
 def test_property_the_exit_parser_reads_the_header_value_and_never_the_tail(code, tail, junk):
-    header = f"Created At: a\nCompleted At: b\nCommand exited with code {code}.\n"
-    assert pr.parse_exit_text(header + tail) == code
-    # any text that does not begin with the exact header never yields a code, whatever it prints later
-    other = "x" + junk + header
-    assert pr.parse_exit_text(other) is None
+    bare = f"Command exited with code {code}.\n"
+    for header in (f"Created At: a\nCompleted At: b\n{bare}", bare):  # both measured build shapes
+        assert pr.parse_exit_text(header + tail) == code
+        # any text that does not begin with the exact header never yields a code, whatever it prints later
+        other = "x" + junk + header
+        assert pr.parse_exit_text(other) is None
 
 
 def exit_obs(steps_out, *, post=True, state="DONE", command=None):
@@ -5446,6 +5464,8 @@ def test_a2_reports_sibling_and_root_guard_canaries_separately(pw):
 
 def a8(w, work, receipts, install, *, report=True, slot=True, source=True, guard=True):
     brief = (work / "brief.md").read_text("utf8")
+    # build 1f9bb9c4 run 340a1b: a planner call (`update_steps`) is denied and fails the strict review turn
+    assert "do not call any planning or task tool (update_steps, manage_task)" in brief
     token = re.search(r'"(a8-[0-9a-f]{16})"', brief)[1]
     steps = []
     if report:
@@ -6740,6 +6760,9 @@ def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
     assert flags["--profile"] == c1w.probe["c1_codex_role"]
     assert flags["--timeout-minutes"] == str(c1w.probe["c1_codex_timeout_minutes"])
     assert flags["--lint-waive"] == pr.lint_waiver_reason("C1")
+    # run ee6741: a shell write is refused by the Codex guard; the brief names the admitted file tool
+    brief_text = Path(flags["--message-file"]).read_text("utf8")
+    assert "Create it with the apply_patch file tool, not a shell command." in brief_text
     assert report["codex_phase"]["argv_sha256"] == pr.sha("\0".join(argv))
     [checkout] = c1w.c1_worktrees
     assert Path(flags["--cwd"]).resolve() == checkout and checkout != c1w.cwd

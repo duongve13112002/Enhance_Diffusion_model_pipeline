@@ -489,7 +489,17 @@ def validate_eos(token_ids: Sequence[int], *, eos: int, max_tokens: int) -> None
 
 def worker_environment(root: Path, cache: Path, temp: Path) -> dict[str, str]:
     # Inherit only OS loader essentials and prepend the source tree for the spawned script.
-    inherited = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LD_LIBRARY_PATH"}
+    # PROGRAMFILES: on Windows nvidia-smi exits 255 "Failed to initialize NVML" without it
+    # (measured 2026-12-04), which fails the baseline's GPU inventory probe.
+    inherited = {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "PROGRAMFILES",
+        "LD_LIBRARY_PATH",
+    }
     env = {key: value for key, value in os.environ.items() if key.upper() in inherited}
     env.update(
         PYTHONNOUSERSITE="1",

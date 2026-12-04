@@ -292,6 +292,17 @@ def test_candidate_requires_one_terminal_eos_and_a_bounded_token_count(tokens: l
         comparison.validate_eos(tokens, eos=2, max_tokens=3)
 
 
+def test_worker_environment_keeps_the_nvml_loader_key_and_drops_unrelated_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROGRAMFILES", "X:/owned-program-files")
+    monkeypatch.setenv("M833_UNRELATED_KEY", "dropped")
+    env = comparison.worker_environment(tmp_path, tmp_path / "cache", tmp_path / "temp")
+    kept = {key.upper(): value for key, value in env.items()}
+    assert kept["PROGRAMFILES"] == "X:/owned-program-files"
+    assert "M833_UNRELATED_KEY" not in kept
+
+
 def test_worker_boundary_waits_for_owned_exit_before_next_arm(tmp_path: Path) -> None:
     events = []
     offline = comparison.worker_environment(tmp_path, tmp_path / "cache", tmp_path / "temp")
