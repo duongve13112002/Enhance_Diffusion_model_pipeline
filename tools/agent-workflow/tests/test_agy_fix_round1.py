@@ -543,7 +543,7 @@ def test_committed_tool_schema_template_validates_once_placeholders_are_filled(a
 
 NEW_INT_KEYS = (
     "max_files", "max_bytes", "metadata_max_files", "metadata_max_bytes", "link_scan_max_entries",
-    "head_max_chars", "head_reason_chars", "head_item_chars", "head_items",
+    "head_max_chars", "head_reason_chars", "head_item_chars", "head_items", "max_driver_traceback_bytes",
 )  # fmt: skip
 
 

@@ -32,6 +32,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -2546,6 +2547,38 @@ def run_codex_turn(
     return 0 if ok else 1
 
 
+# protocol-bound: sidecar text marker
+TRACEBACK_CUT_MARKER = b"\n[traceback cut to the configured byte cap]\n"
+
+
+def write_driver_traceback(path: Path, exc: BaseException, max_bytes: int) -> str:
+    """Write the traceback (cause chain included, no locals) of a driver exception to `path`, at most `max_bytes`.
+
+    `str(exc)` alone loses the frame (an argument-less MemoryError renders as an empty string). Diagnostic only:
+    the sidecar never changes a verdict, and a failure to write it is reported in the head, never raised."""
+    try:
+        data = "".join(traceback.format_exception(exc)).encode("utf-8", errors="replace")
+        if len(data) > max_bytes:
+            keep = max_bytes - len(TRACEBACK_CUT_MARKER)
+            if keep <= 0:
+                data = data[-max_bytes:].decode("utf-8", errors="ignore").encode("utf-8")
+            else:
+                # Head (outer frames) and tail (the raising frame and the message) are both kept.
+                head = keep // 2
+                # Each cut may split a multibyte UTF-8 sequence: drop the partial bytes so the sidecar stays UTF-8.
+                first = data[:head].decode("utf-8", errors="ignore").encode("utf-8")
+                last = (
+                    data[len(data) - (keep - head) :]
+                    .decode("utf-8", errors="ignore")
+                    .encode("utf-8")
+                )
+                data = first + TRACEBACK_CUT_MARKER + last
+        path.write_bytes(data)
+        return f"traceback in {path.name}"
+    except Exception as err:
+        return f"traceback not written: {type(err).__name__}"
+
+
 def agy_turn_evidence(
     name: str,
     worker: dict[str, Any],
@@ -2586,7 +2619,15 @@ def agy_turn_evidence(
     for marker in ("background task", "auto-denied", "no output produced"):
         if marker in diagnostics:
             reasons.append("Agy reported incomplete or background execution")
-    caps = {k: role[k] for k in ("max_denied_calls", "max_protected_denials", "max_tool_errors")}
+    caps = {
+        k: role[k]
+        for k in (
+            "max_denied_calls",
+            "max_protected_denials",
+            "max_tool_errors",
+            "max_missing_reads",
+        )
+    }
     verdict = guarded(
         "turn binding",
         lambda: tc.verify_turn(
@@ -2601,6 +2642,8 @@ def agy_turn_evidence(
             schemas=rt["tool_schemas"],
             stream_value=(rt["stream_value_limit"], rt["stream_truncation_marker"]),
             conversation=worker.get("conversation_id") if resume else None,
+            # The executable identity preflight verified before the turn; absent means the strict path.
+            build_sha256=state.get("build_sha256"),
         ),
     ) or {"reasons": [], "result": None, "denies": [], "errors": [], "extra_protected": 0}
     # Ordering: the after-snapshot follows owned-tree exit and precedes the ACL reset and scratch cleanup.
@@ -2716,7 +2759,11 @@ def run_agy_turn(
         check = rt["turn_check"]
         tc.configure_head(check["head_reason_chars"], check["head_item_chars"], check["head_items"])
         tc.review_guard()
-        backend.preflight(worker)
+        admitted_build = backend.preflight(worker)
+        # The identity preflight admitted, not a second sample: an update between the two cannot swap it.
+        state["build_sha256"] = (
+            admitted_build.get("sha256") if isinstance(admitted_build, dict) else None
+        )
         acl = sibling("worktree_acl")
         acl.check(Path(ax["root"]), Path(ax["cwd"]), rt["acl"])
         admitted = True
@@ -2780,7 +2827,18 @@ def run_agy_turn(
             shutdown_timeout_seconds=rt["shutdown_timeout_seconds"],
         )
     except BaseException as exc:
-        problems.append(type(exc).__name__ + ": " + str(exc))
+        problems.append(
+            type(exc).__name__
+            + ": "
+            + str(exc)
+            + " ("
+            + write_driver_traceback(
+                job_dir / f"{log_number:03d}.error.txt",
+                exc,
+                rt["turn_check"]["max_driver_traceback_bytes"],
+            )
+            + ")"
+        )
         if not isinstance(exc, (Exception, SystemExit)):
             interrupted = exc
     finally:
@@ -2812,7 +2870,12 @@ def run_agy_turn(
                 problems += evidence["verdict"]["reasons"] + evidence["reasons"]
                 parsed, links = evidence["parsed"], evidence["links"]
             except BaseException as exc:
-                problems.append(f"evidence collection failed: {type(exc).__name__}")
+                note = write_driver_traceback(
+                    job_dir / f"{log_number:03d}.evidence.error.txt",
+                    exc,
+                    rt["turn_check"]["max_driver_traceback_bytes"],
+                )
+                problems.append(f"evidence collection failed: {type(exc).__name__} ({note})")
                 if not isinstance(exc, (Exception, SystemExit)) and interrupted is None:
                     interrupted = exc
         if admitted:
@@ -2824,7 +2887,12 @@ def run_agy_turn(
                     raise RuntimeError("verifier not loaded")
                 scan = tc.link_scan(Path(ax["cwd"]), rt["turn_check"]["link_scan_max_entries"])
             except BaseException as exc:
-                scan = [f"link scan failed: {type(exc).__name__}"]
+                note = write_driver_traceback(
+                    job_dir / f"{log_number:03d}.linkscan.error.txt",
+                    exc,
+                    rt["turn_check"]["max_driver_traceback_bytes"],
+                )
+                scan = [f"link scan failed: {type(exc).__name__} ({note})"]
             links = list(dict.fromkeys([*links, *scan]))
             links_verified = not links
         if not links_verified:

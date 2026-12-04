@@ -1435,10 +1435,14 @@ def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
             }
         elif seen["tool"] != name or not stream_args_match(info["parameters"], seen["args"]):
             problems.append(f"tool step {key[1]} changes its tool or arguments")
+            continue
         elif seen["state"] != "ACTIVE":
             problems.append(f"tool step {key[1]} is updated after it finished")
+            continue
         else:
             seen["state"] = state
+        if state == "ERROR" and "error" in info:
+            steps[key]["error"] = info["error"]
     if len(conversations) > 1:
         problems.append(f"the stream names {len(conversations)} conversations")
     return list(steps.values()), results, problems

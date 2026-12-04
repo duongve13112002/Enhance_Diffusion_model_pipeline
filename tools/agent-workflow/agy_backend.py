@@ -90,6 +90,7 @@ ROLE_KEYS = {
     "max_denied_calls",
     "max_protected_denials",
     "max_tool_errors",
+    "max_missing_reads",
 }
 BUILD_KEYS = {"sha256", "os_version", "matcher", "status", "sandbox"}
 BUILD_STATUS = {"unprobed", "probe", "probed"}
@@ -107,6 +108,8 @@ TURN_CHECK_INTS = (
     "head_reason_chars",
     "head_item_chars",
     "head_items",
+    # Byte cap of the driver traceback sidecar `<job>/NNN.error.txt` written when the turn driver raises.
+    "max_driver_traceback_bytes",
 )
 TURN_CHECK_LISTS = (
     "main_exclude",
@@ -640,6 +643,9 @@ def validate_role(value: object, *, stop_role: bool = False, base: bool = True) 
         raise ValueError(f"deny_mode must be one of {sorted(DENY_MODES)}")
     for field in ("max_denied_calls", "max_tool_errors"):
         positive(role[field], field)
+    missing_reads = role["max_missing_reads"]
+    if type(missing_reads) is not int or missing_reads < 0:
+        raise ValueError("max_missing_reads: nonnegative integer required")
     # safety-bound: a protected denial is an escape attempt; no committed profile may tolerate one.
     if type(role["max_protected_denials"]) is not int or role["max_protected_denials"] != 0:
         raise ValueError("max_protected_denials must be exactly 0")
@@ -1189,7 +1195,8 @@ def build_command(
     return command
 
 
-def preflight(worker: Mapping[str, Any], *, runner: Any = None) -> None:
+def preflight(worker: Mapping[str, Any], *, runner: Any = None) -> dict[str, Any]:
+    """Every launch gate; returns the admitted build row so the caller binds that same identity (no re-sample)."""
     runner = module("native_authority").controlled_run if runner is None else runner
     require_supported_platform()
     if worker.get("tree_unverified"):
@@ -1202,7 +1209,7 @@ def preflight(worker: Mapping[str, Any], *, runner: Any = None) -> None:
         raise ValueError("platform mismatch")
     qualification(ax)
     executable_identity(ax)
-    current_build(rt, admitted_states())
+    return current_build(rt, admitted_states())
 
 
 def build_identity(rt: Mapping[str, Any], states: set[str]) -> dict[str, str]:

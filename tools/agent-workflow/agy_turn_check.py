@@ -72,6 +72,10 @@ MODULE_PINS = (
 )
 # protocol-bound: the hashing chunk size.
 CHUNK = 1 << 20
+# Artifact-bound: the executable measured in scout agyjob1 (g-v1g8agy turn 002).
+MISSING_READ_BUILD_SHA256 = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
+# Protocol-bound: this build has a generic error type and no dedicated not-found discriminator.
+MISSING_READ_ERROR = {"type": "TOOL_ERROR", "message": "file does not exist"}
 
 
 class Denial(ValueError):  # noqa: N818 - a refusal, not an error; the name is the guard's API
@@ -343,6 +347,14 @@ def step_problems(
     return reasons, protected
 
 
+def is_missing_read(step: dict[str, Any]) -> bool:
+    return (
+        step["tool"] == "read_file"
+        and step["state"] == "ERROR"
+        and step.get("error") == MISSING_READ_ERROR
+    )
+
+
 def bind_dev(
     steps: list[dict[str, Any]],
     records: list[dict[str, Any]],
@@ -352,6 +364,7 @@ def bind_dev(
     conversation: str | None = None,
     schemas: dict[str, Any] | None = None,
     stream_value: tuple[int, str],
+    classify_missing_reads: bool = False,
 ) -> dict[str, Any]:
     """Bind stream steps to receipts for a worker turn. Differences from the review `bind`: a typed deny is counted
     (`strict` restores any deny = INCOMPLETE) and an allowed step that ends in ERROR is counted, not a reason.
@@ -362,6 +375,7 @@ def bind_dev(
     reasons: list[str] = []
     denies: list[tuple[str, str, str]] = []
     errors: list[tuple[str, str]] = []
+    allowed_errors: list[tuple[dict[str, Any], dict[str, Any]]] = []
     missing_guards = 0
     pres = [r for r in records if r["event"] == rg.PRE]
     posts = [r for r in records if r["event"] == rg.POST]
@@ -423,10 +437,9 @@ def bind_dev(
             reasons.append(f"tool step {s['index']} ran although the guard denied it (fail open)")
             denies.append(("protected", "fail_open", str(s["tool"])))
         elif s["state"] == "ERROR" and receipt["decision"] == "allow":
-            errors.append(
-                (str(s["tool"]), str(next(iter(s["args"].values()), "")) if s["args"] else "")
-            )
+            allowed_errors.append((s, receipt))
     posted: set[str] = set()
+    valid_posts: set[str] = set()
     for p in posts:
         if p["call_id"] in posted:
             reasons.append(f"tool call id {p['call_id']} has two PostToolUse receipts")
@@ -443,6 +456,8 @@ def bind_dev(
             reasons.append("a tool call ran without a matching allow from the guard (fail open)")
         elif p["check"] != "ok":
             reasons.append(f"tool step {matched['step']}: {item(p['check'])}")
+        else:
+            valid_posts.add(p["call_id"])
     for key, r in pre_of.items():
         done = step_of.get(key)
         if (
@@ -452,10 +467,23 @@ def bind_dev(
             and r["call_id"] not in posted
         ):
             reasons.append(f"tool step {done['index']} ran but has no PostToolUse receipt")
+    missing_reads = 0
+    for step, receipt in allowed_errors:
+        # Binding problems make the receipts unsuitable for the narrower error class.
+        if (
+            classify_missing_reads
+            and not reasons
+            and receipt["call_id"] in valid_posts
+            and is_missing_read(step)
+        ):
+            missing_reads += 1
+        else:
+            errors.append((str(step["tool"]), str(next(iter(step["args"].values()), ""))))
     return {
         "reasons": reasons,
         "denies": denies,
         "errors": errors,
+        "missing_reads": missing_reads,
         "missing_guards": missing_guards,
     }
 
@@ -531,6 +559,7 @@ def verify_turn(
     schemas: dict[str, Any],
     stream_value: tuple[int, str],
     conversation: str | None,
+    build_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Every check runs in its own guarded step: one failure never hides the others. Returns reasons, the final
     result object (or None), denies, errors, steps missing guard receipts and the protected count that
@@ -541,6 +570,7 @@ def verify_turn(
         "result": None,
         "denies": [],
         "errors": [],
+        "missing_reads": 0,
         "missing_guards": 0,
         "extra_protected": 0,
     }
@@ -588,6 +618,10 @@ def verify_turn(
     if problems is not None:
         out["reasons"] += problems[0]
         extra = problems[1]
+    measured_build = build_sha256 == MISSING_READ_BUILD_SHA256
+    missing_read_cap = caps.get("max_missing_reads")
+    if measured_build and missing_read_cap is None:
+        out["reasons"].append("missing required verdict cap max_missing_reads")
     bound = guarded(
         "binding",
         lambda: bind_dev(
@@ -598,11 +632,13 @@ def verify_turn(
             conversation=conversation or result_conversation,
             schemas=schemas,
             stream_value=stream_value,
+            classify_missing_reads=measured_build and missing_read_cap is not None,
         ),
     )
     if bound is not None:
         out["reasons"] += bound["reasons"]
         out["denies"], out["errors"] = bound["denies"], bound["errors"]
+        out["missing_reads"] = bound["missing_reads"]
         out["missing_guards"] = bound["missing_guards"]
     denied_actions = None if result is None else result.get("denied_actions")
     if denied_actions is not None and not isinstance(denied_actions, list):
@@ -619,6 +655,10 @@ def verify_turn(
             )
     out["extra_protected"] = extra
     out["reasons"] += cap_reasons(out["denies"], out["errors"], extra, caps, strict)
+    if missing_read_cap is not None and out["missing_reads"] > missing_read_cap:
+        out["reasons"].append(
+            f"{out['missing_reads']} missing reads exceed max_missing_reads {missing_read_cap}"
+        )
     return out
 
 
@@ -637,7 +677,7 @@ def render_head(
     ordinary = sum(1 for d in denies if d[0] == "ordinary")
     lines.append(
         f"denies: {len(denies)} (ordinary {ordinary}, protected {len(denies) - ordinary + verdict['extra_protected']});"
-        f" tool errors: {len(errors)}"
+        f" tool errors: {len(errors)}; missing reads: {verdict.get('missing_reads', 0)}"
     )
     if denies:
         lines.append(

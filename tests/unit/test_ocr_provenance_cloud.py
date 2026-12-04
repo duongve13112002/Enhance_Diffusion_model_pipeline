@@ -549,7 +549,7 @@ def ocr_config_fixture(root: Path) -> tuple[Path, dict[str, Any], dict[str, Any]
     source = Path(approved.settings.capability_snapshot_path)
     (root / source).write_bytes((ROOT / source).read_bytes())
     owner = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
-    ocr = yaml.safe_load((ROOT / "configs/services/ocr-claude.example.yaml").read_text())
+    ocr = yaml.safe_load((ROOT / "configs/services/ocr-claude.example.yaml").read_text(encoding="utf-8"))
     return config, owner, ocr
 
 

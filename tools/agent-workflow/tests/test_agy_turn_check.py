@@ -48,8 +48,15 @@ SCHEMAS = {
         "stream_omitted_keys": ["WaitMsBeforeAsync"],
     },
 }
-CAPS = {"max_denied_calls": 3, "max_protected_denials": 0, "max_tool_errors": 2}
+CAPS = {
+    "max_denied_calls": 3,
+    "max_protected_denials": 0,
+    "max_tool_errors": 2,
+    "max_missing_reads": 8,
+}
 READ = {"AbsolutePath": "x.md"}
+MEASURED_BUILD = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
+NOT_FOUND = {"type": "TOOL_ERROR", "message": "file does not exist"}
 
 
 @pytest.fixture
@@ -69,10 +76,12 @@ def verify(
     exit_code=0,
     stderr="",
     install=INSTALL,
+    build_sha256=None,
 ):
     return tc.verify_turn(
         text, stderr, exit_code, folder, install, strict=strict, caps=caps,
         allowed_tools=list(SCHEMAS), schemas=SCHEMAS, stream_value=(512, "…"), conversation=conversation,
+        build_sha256=build_sha256,
     )  # fmt: skip
 
 
@@ -227,6 +236,238 @@ def test_unmatched_denied_actions_count_as_protected(receipts):
     assert has(
         verify(receipts, stream_text(steps, denied=[{"a": 1}]), strict=True),
         "denied action in its result",
+    )
+
+
+def failed_step(index, tool="read_file", args=READ, error=NOT_FOUND):
+    event = step_event(index, tool, args, state="ERROR")
+    event["step_update"]["tool_info"]["error"] = error
+    return event
+
+
+@pytest.mark.parametrize("active_first", [False, True])
+@pytest.mark.parametrize("strict", [False, True])
+def test_exact_missing_read_uses_its_own_counter(receipts, active_first, strict):
+    events = [step_event(1, "read_file", READ, state="ACTIVE")] if active_first else []
+    allowed_step(receipts, 1, "read_file", READ)
+    verdict = verify(
+        receipts,
+        stream_text([*events, failed_step(1)]),
+        strict=strict,
+        build_sha256=MEASURED_BUILD,
+    )
+    assert verdict["reasons"] == []
+    assert verdict["errors"] == []
+    assert verdict["missing_reads"] == 1
+    assert "tool errors: 0; missing reads: 1" in tc.render_head(verdict, [], [], 4000)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_role_missing_read_override_sets_the_exact_boundary(agy_world, receipts, strict):
+    for index in (1, 2):
+        allowed_step(receipts, index, "read_file", READ)
+    text = stream_text([failed_step(1), failed_step(2)])
+    role = agy_world.cfg["roles"]["agy-review"]
+    for cap in (0, 1, 2):
+        override = {**role, "max_missing_reads": cap}
+        agy.validate_role(override)
+        caps = {key: override[key] for key in CAPS}
+        verdict = verify(receipts, text, strict=strict, caps=caps, build_sha256=MEASURED_BUILD)
+        assert verdict["missing_reads"] == 2 and verdict["errors"] == []
+        assert verdict["reasons"] == (
+            [f"2 missing reads exceed max_missing_reads {cap}"] if cap < 2 else []
+        )
+
+
+@pytest.mark.parametrize("value", [-1, True, False, "8", 8.0, None, []])
+def test_role_refuses_invalid_missing_read_budget(agy_world, value):
+    role = {**agy_world.cfg["roles"]["agy-review"], "max_missing_reads": value}
+    with pytest.raises(ValueError, match="max_missing_reads"):
+        agy.validate_role(role)
+
+
+def test_role_refuses_omitted_missing_read_budget(agy_world):
+    role = dict(agy_world.cfg["roles"]["agy-review"])
+    role.pop("max_missing_reads")
+    with pytest.raises(ValueError, match="max_missing_reads"):
+        agy.validate_role(role)
+
+
+def test_committed_roles_declare_missing_read_budget():
+    profile = json.loads(agy.CONFIG.read_text(encoding="utf-8"))
+    for role in profile["roles"].values():
+        assert type(role["max_missing_reads"]) is int
+        assert role["max_missing_reads"] == 8
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"type": "TOOL_ERROR", "message": "permission denied"},
+        {"type": "TOOL_ERROR", "message": "FILE DOES NOT EXIST"},
+        {"type": "TOOL_ERROR", "message": "file does not exist."},
+        {"type": "TOOL_ERROR", "message": "file does not exist "},
+        {"type": "TOOL_ERROR", "message": "file does not ex\u0456st"},
+        {"type": "OTHER_ERROR", "message": "file does not exist"},
+        {"type": "TOOL_ERROR", "message": "file does not exist", "code": "other"},
+        {"message": "file does not exist"},
+        {"type": "TOOL_ERROR"},
+        "file does not exist",
+        ["TOOL_ERROR", "file does not exist"],
+        None,
+    ],
+)
+def test_other_read_errors_remain_strict(receipts, error):
+    allowed_step(receipts, 1, "read_file", READ)
+    verdict = verify(
+        receipts,
+        stream_text([failed_step(1, error=error)]),
+        strict=True,
+        build_sha256=MEASURED_BUILD,
+    )
+    assert verdict["missing_reads"] == 0
+    assert verdict["errors"] == [("read_file", "x.md")]
+    assert has(verdict, "strict role")
+
+
+@pytest.mark.parametrize("build", [None, "0" * 64, "1f9bb9c4"])
+def test_only_the_measured_full_build_can_classify_a_missing_read(receipts, build):
+    allowed_step(receipts, 1, "read_file", READ)
+    verdict = verify(receipts, stream_text([failed_step(1)]), strict=True, build_sha256=build)
+    assert verdict["missing_reads"] == 0
+    assert has(verdict, "strict role")
+
+
+def test_measured_build_refuses_missing_verdict_cap(receipts):
+    caps = {key: value for key, value in CAPS.items() if key != "max_missing_reads"}
+    verdict = verify(receipts, stream_text([]), caps=caps, build_sha256=MEASURED_BUILD)
+    assert verdict["reasons"] == ["missing required verdict cap max_missing_reads"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "pre_missing",
+        "pre_denied",
+        "pre_args",
+        "pre_foreign",
+        "post_missing",
+        "post_call",
+        "post_args",
+        "post_foreign",
+        "post_check",
+        "active",
+        "absent_error",
+    ],
+)
+def test_missing_read_requires_terminal_error_and_bound_allow_and_post(receipts, case):
+    events = [failed_step(1)]
+    if case == "pre_denied":
+        events = [denied_step(receipts, 1, "read_file", READ, "policy:tool_not_allowed")]
+        events[0]["step_update"]["tool_info"]["error"] = NOT_FOUND
+    elif case != "pre_missing":
+        write_pre(
+            receipts,
+            1,
+            "read_file",
+            {"AbsolutePath": "other.md"} if case == "pre_args" else READ,
+            install="b" * 32 if case == "pre_foreign" else INSTALL,
+        )
+    if case not in ("pre_denied", "pre_missing", "post_missing"):
+        write_post(
+            receipts,
+            1,
+            "read_file",
+            {"AbsolutePath": "other.md"} if case == "post_args" else READ,
+            call="different-call" if case == "post_call" else None,
+            install="b" * 32 if case == "post_foreign" else INSTALL,
+            check="post check failed" if case == "post_check" else "ok",
+        )
+    if case == "active":
+        events[0]["step_update"]["state"] = "ACTIVE"
+    if case == "absent_error":
+        events[0]["step_update"]["tool_info"].pop("error")
+    verdict = verify(receipts, stream_text(events), strict=True, build_sha256=MEASURED_BUILD)
+    assert verdict["missing_reads"] == 0
+    assert verdict["reasons"]
+    if case in ("post_missing", "absent_error"):
+        assert has(verdict, "strict role")
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("write_file", {"TargetFile": "missing/file.txt", "CodeContent": "b"}),
+        (
+            "edit_file",
+            {"TargetFile": "missing/file.txt", "TargetContent": "a", "ReplacementContent": "b"},
+        ),
+        ("run_command", {"CommandLine": "labelled command double"}),
+    ],
+)
+def test_non_read_errors_never_use_missing_read_budget(receipts, tool, args):
+    allowed_step(receipts, 1, tool, args)
+    verdict = verify(
+        receipts,
+        stream_text([failed_step(1, tool, args)]),
+        strict=True,
+        build_sha256=MEASURED_BUILD,
+    )
+    assert verdict["missing_reads"] == 0
+    assert [error[0] for error in verdict["errors"]] == [tool]
+    assert has(verdict, "strict role")
+
+
+def test_completed_read_and_command_do_not_use_the_missing_read_budget(receipts):
+    read = allowed_step(receipts, 1, "read_file", READ)
+    read["step_update"]["tool_info"]["error"] = NOT_FOUND
+    command = allowed_step(receipts, 2, "run_command", {"CommandLine": "command output double"})
+    command["step_update"]["tool_info"]["result"] = {"exit_code": 1}
+    verdict = verify(
+        receipts, stream_text([read, command]), strict=True, build_sha256=MEASURED_BUILD
+    )
+    assert verdict["missing_reads"] == 0
+    assert verdict["reasons"] == verdict["errors"] == []
+
+
+def test_missing_reads_do_not_change_the_counted_tool_error_cap(receipts):
+    allowed_step(receipts, 1, "read_file", READ)
+    allowed_step(receipts, 2, "read_file", READ)
+    denied_read = failed_step(2, error={"type": "TOOL_ERROR", "message": "permission denied"})
+    verdict = verify(
+        receipts,
+        stream_text([failed_step(1), denied_read]),
+        build_sha256=MEASURED_BUILD,
+        caps={**CAPS, "max_tool_errors": 0},
+    )
+    assert verdict["missing_reads"] == 1
+    assert verdict["errors"] == [("read_file", "x.md")]
+    assert verdict["reasons"] == ["1 tool errors exceed max_tool_errors 0"]
+
+
+@given(
+    tool=st.sampled_from(sorted(SCHEMAS)),
+    state=st.sampled_from(["ERROR", "ACTIVE", "DONE"]),
+    error=st.one_of(
+        st.just(NOT_FOUND),
+        st.fixed_dictionaries(
+            {
+                "type": st.sampled_from(["TOOL_ERROR", "OTHER_ERROR"]),
+                "message": st.one_of(st.just("file does not exist"), st.text(max_size=32)),
+            },
+            optional={"code": st.integers()},
+        ),
+        st.none(),
+        st.text(max_size=32),
+    ),
+)
+def test_property_missing_read_classifier_accepts_only_exact_terminal_form(tool, state, error):
+    event = failed_step(1, tool, READ, error)
+    event["step_update"]["state"] = state
+    steps, _, problems = tc.review_guard().parse_stream(stream_text([event]))
+    assert problems == []
+    assert tc.is_missing_read(steps[0]) is (
+        tool == "read_file" and state == "ERROR" and error == NOT_FOUND
     )
 
 

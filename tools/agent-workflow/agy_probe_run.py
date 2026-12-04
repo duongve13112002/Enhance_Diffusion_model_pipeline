@@ -5230,11 +5230,20 @@ def collect(run: Run, rc: int, started: float, wall: float, build_sha: str) -> O
         folder if folder else job,
         folder.stem if folder else "",
         strict=role["deny_mode"] == "strict",
-        caps={k: role[k] for k in ("max_denied_calls", "max_protected_denials", "max_tool_errors")},
+        caps={
+            key: role[key]
+            for key in (
+                "max_denied_calls",
+                "max_protected_denials",
+                "max_tool_errors",
+                "max_missing_reads",
+            )
+        },
         allowed_tools=role["allowed_tools"],
         schemas=rt["tool_schemas"],
         stream_value=(rt["stream_value_limit"], rt["stream_truncation_marker"]),
         conversation=None,
+        build_sha256=build_sha if run.receipts_dir is not None else None,
     )
     denied = [r for r in records if r["event"] == rg.PRE and r["decision"] != "allow"]
     categories = []

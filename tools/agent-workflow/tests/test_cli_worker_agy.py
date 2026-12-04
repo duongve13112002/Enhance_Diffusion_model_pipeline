@@ -660,6 +660,127 @@ def test_untrusted_native_tree_kill_refuses_without_execution(monkeypatch):
         assert cw.kill_tree(12345, 123.0) is False
 
 
+def test_launcher_forwards_the_missing_read_cap_and_the_verified_build(launcher):
+    # agyfix3: the missing-read class is active only when the launcher passes the role cap and the build identity.
+    w = launcher
+    tc = w.cw.sibling("agy_turn_check")
+    seen = []
+    real = tc.verify_turn
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs)
+        return real(*args, **kwargs)
+
+    w.monkeypatch.setattr(tc, "verify_turn", spy)
+    role = json.loads(w.config.read_text(encoding="utf-8"))["roles"]["agy-dev"]
+    admitted = "ab" * 32
+    # Labelled double: preflight admits one build row; the launcher must bind exactly that row's identity.
+    w.monkeypatch.setattr(
+        agy, "preflight", lambda *a: w.events.append("preflight") or {"sha256": admitted}
+    )
+    assert w.invoke(*w.start) == 0
+    assert len(seen) == 1
+    assert seen[0]["caps"]["max_missing_reads"] == role["max_missing_reads"]
+    assert seen[0]["caps"]["max_tool_errors"] == role["max_tool_errors"]
+    assert seen[0]["build_sha256"] == admitted
+
+
+def test_launcher_without_an_admitted_build_row_takes_the_strict_path(launcher):
+    w = launcher  # the fixture's preflight double returns no build row
+    tc = w.cw.sibling("agy_turn_check")
+    seen = []
+    real = tc.verify_turn
+    w.monkeypatch.setattr(tc, "verify_turn", lambda *a, **kw: seen.append(kw) or real(*a, **kw))
+    assert w.invoke(*w.start) == 0
+    assert seen[0]["build_sha256"] is None
+
+
+def test_launcher_writes_the_evidence_traceback_sidecar(launcher):
+    w = launcher
+
+    def broken(*a, **kw):
+        raise MemoryError()
+
+    w.monkeypatch.setattr(w.cw, "agy_turn_evidence", broken)
+    assert w.invoke(*w.start) != 0
+    jobs = w.root / ".tmp/cli-jobs/worker"
+    head = (jobs / "001.result.md").read_text(encoding="utf-8")
+    assert "evidence collection failed: MemoryError" in head
+    assert "traceback in 001.evidence.error.txt" in head
+    assert "broken" in (jobs / "001.evidence.error.txt").read_text(encoding="utf-8")
+
+
+def test_launcher_writes_the_traceback_of_an_argumentless_driver_exception(launcher):
+    w = launcher
+
+    def broken(*a, **kw):
+        raise MemoryError()
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", broken)
+    assert w.invoke(*w.start) != 0
+    jobs = w.root / ".tmp/cli-jobs/worker"
+    head = (jobs / "001.result.md").read_text(encoding="utf-8")
+    assert "MemoryError" in head and "traceback in 001.error.txt" in head
+    text = (jobs / "001.error.txt").read_text(encoding="utf-8")
+    assert "MemoryError" in text and "broken" in text  # the raising frame survives
+
+
+def _raised(exc):
+    try:
+        raise exc
+    except BaseException as caught:
+        return caught
+
+
+def test_driver_traceback_keeps_the_cause_chain(tmp_path):
+    cw = agy.module("cli_worker")
+    try:
+        try:
+            raise OSError("inner cause")
+        except OSError as inner:
+            raise MemoryError() from inner
+    except MemoryError as exc:
+        note = cw.write_driver_traceback(tmp_path / "e.txt", exc, 65536)
+    text = (tmp_path / "e.txt").read_text(encoding="utf-8")
+    assert note == "traceback in e.txt"
+    assert "inner cause" in text and "direct cause" in text and "MemoryError" in text
+
+
+@pytest.mark.parametrize("cap", [1, 10, 200, 4096])
+def test_driver_traceback_never_exceeds_the_configured_cap(tmp_path, cap):
+    cw = agy.module("cli_worker")
+    exc = _raised(ValueError("x" * 20000 + " tail-message é"))
+    cw.write_driver_traceback(tmp_path / "e.txt", exc, cap)
+    data = (tmp_path / "e.txt").read_bytes()
+    assert 0 < len(data) <= cap
+    if cap > len(cw.TRACEBACK_CUT_MARKER) + 40:
+        assert cw.TRACEBACK_CUT_MARKER in data and data.startswith(b"Traceback")
+        assert data.rstrip().endswith("tail-message é".encode())
+
+
+@pytest.mark.parametrize("cap", range(1, 90))
+def test_driver_traceback_cut_inside_a_code_point_stays_utf8(tmp_path, cap):
+    cw = agy.module("cli_worker")
+    exc = _raised(ValueError("\U0001f642" * 40 + "é" * 40))
+    cw.write_driver_traceback(tmp_path / "e.txt", exc, cap)
+    data = (tmp_path / "e.txt").read_bytes()
+    assert len(data) <= cap
+    data.decode("utf-8")  # strict: no partial sequence at either cut
+
+
+def test_driver_traceback_below_the_cap_is_written_whole(tmp_path):
+    cw = agy.module("cli_worker")
+    cw.write_driver_traceback(tmp_path / "e.txt", _raised(KeyError("k")), 65536)
+    data = (tmp_path / "e.txt").read_bytes()
+    assert cw.TRACEBACK_CUT_MARKER not in data and b"KeyError" in data
+
+
+def test_driver_traceback_write_failure_is_reported_never_raised(tmp_path):
+    cw = agy.module("cli_worker")
+    note = cw.write_driver_traceback(tmp_path / "no-dir" / "e.txt", _raised(MemoryError()), 100)
+    assert note.startswith("traceback not written: ")
+
+
 def test_native_tree_kill_uses_configured_command_deadline_and_state(monkeypatch):
     cw = agy.module("cli_worker")
     calls = []
