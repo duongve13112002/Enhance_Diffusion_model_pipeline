@@ -32,6 +32,7 @@ from image_correction.reference_image_text import (
     ReferenceImageTextReader,
     ReferenceTextUnreadableError,
 )
+from image_correction.sqlite_driver import SqliteDriver, SqlitePolicy, SqliteSetupError
 from image_correction.text_check import TextExpectation, verify_text
 from tests.config_factories import text_reader_payload, text_verification_payload
 from tests.unit.test_ocr_client import _client, _mock, _reply, _resp, png_bytes
@@ -145,7 +146,17 @@ def test_committed_cloud_example_is_disabled_and_authority_checks_precede_key_re
 
 @pytest.mark.parametrize("provider", ["gemini", "claude"])
 @pytest.mark.parametrize(
-    "field", ["api_key_file", "expected_upstream_model", "window_id", "window_end", "max_calls"]
+    "field",
+    [
+        "api_key_file",
+        "expected_upstream_model",
+        "window_id",
+        "window_end",
+        "max_calls",
+        "sqlite_driver",
+        "sqlite_minimum_version",
+        "sqlite_accepted_risk",
+    ],
 )
 def test_cloud_required_profile_values_are_refused(provider: str, field: str) -> None:
     raw = raw_profile(f"ocr-{provider}")
@@ -166,11 +177,67 @@ def test_cloud_required_profile_values_are_refused(provider: str, field: str) ->
         {"max_response_bytes": 0},
         {"max_output_tokens": 0},
         {"authorize_ocr_verification": "true"},
+        {"sqlite_driver": "default"},
+        {"sqlite_minimum_version": "3.51"},
+        {"sqlite_accepted_risk": " "},
     ],
 )
 def test_invalid_cloud_overrides_are_refused(changes: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         active_settings("gemini", **changes)
+
+
+@pytest.mark.parametrize("provider", ["gemini", "claude"])
+def test_cloud_sqlite_override_selects_the_ledger_driver(
+    provider: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    policy = SqlitePolicy("stdlib", "3.0.0", "Test-only SQLite engine override.")
+    settings = active_settings(
+        provider,
+        sqlite_driver=policy.driver,
+        sqlite_minimum_version=policy.minimum_version,
+        sqlite_accepted_risk=policy.accepted_risk,
+    )
+    grant = settings.cloud
+    assert grant is not None
+    selected: list[SqlitePolicy] = []
+    opened: list[tuple[Path, float]] = []
+
+    def capture_policy(selected_policy: SqlitePolicy) -> SqliteDriver:
+        selected.append(selected_policy)
+        driver = SqliteDriver(selected_policy)
+        connect = driver.connect
+
+        def capture_connection(path: Path, *, timeout: float) -> Any:
+            opened.append((path, timeout))
+            return connect(path, timeout=timeout)
+
+        monkeypatch.setattr(driver, "connect", capture_connection)
+        return driver
+
+    monkeypatch.setattr(ocr_cloud_reader, "SqliteDriver", capture_policy, raising=False)
+    backend = ocr_cloud_reader.cloud_backend_from_settings(
+        authorize(provider, tmp_path), settings, read_service_key=lambda _: "TEST_ONLY_OCR"
+    )
+    backend._window.reserve(1.0)
+    assert selected == [policy]
+    assert opened == [(tmp_path / grant.ledger_path, 1.0)]
+
+
+def test_cloud_sqlite_setup_failure_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def unavailable(_: SqlitePolicy) -> SqliteDriver:
+        raise SqliteSetupError("Test-only unavailable engine.")
+
+    monkeypatch.setattr(ocr_cloud_reader, "SqliteDriver", unavailable, raising=False)
+    with pytest.raises(OcrError, match="setup_refused"):
+        ocr_cloud_reader.cloud_backend_from_settings(
+            authorize("claude", tmp_path),
+            active_settings("claude"),
+            read_service_key=lambda _: "TEST_ONLY_OCR",
+        )
+    assert not (tmp_path / "runs").exists()
 
 
 @pytest.mark.asyncio

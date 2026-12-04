@@ -9,6 +9,7 @@ fail-closed allowlist: a new reader of ``rewritten_intent`` fails it until it is
 from __future__ import annotations
 
 import inspect
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -47,18 +48,20 @@ ALLOWED_READERS = {
 # What no post-edit module may name: the rewrite, the check that admitted it, the candidate ledger.
 READER_NEEDLES = (
     "rewritten_intent",
+    "editor_rewrite_lines",
     "edit_rewrite",
     "model_check",
     "candidate_ledger",
     "merged_vlm_equivalence",
 )
+REWRITE_READER = re.compile(r"rewritten_intent|editor_rewrite_lines")
 
 
 def test_only_the_reviewed_modules_name_the_rewritten_intent() -> None:
     names = {
         path.name
         for path in SRC.glob("*.py")
-        if "rewritten_intent" in path.read_text(encoding="utf-8")
+        if REWRITE_READER.search(path.read_text(encoding="utf-8"))
     }
 
     assert names <= set(ALLOWED_READERS), sorted(names - set(ALLOWED_READERS))

@@ -1099,6 +1099,7 @@ class VisualVerifier(Protocol):
         verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
         withheld_requirement_ids: tuple[str, ...] = (),
+        withheld_preservation_ids: tuple[str, ...] = (),
         placer_not_applicable_ids: frozenset[str] = frozenset(),
     ) -> VerificationReport | None: ...
 
@@ -2727,18 +2728,31 @@ def _validate_reason_codes(values: object) -> tuple[RegistryId, ...]:
 
 class _WithheldKwargs(TypedDict, total=False):
     withheld_requirement_ids: tuple[str, ...]
+    withheld_preservation_ids: tuple[str, ...]
     placer_not_applicable_ids: frozenset[str]
 
 
 def _withheld_kwargs(work: CorrectionPipelineInput) -> _WithheldKwargs:
-    """The verifier keyword that keeps dropped requirements in the verification list.
-
-    Empty when nothing was dropped, so a verifier that predates the scope is called as before.
-    """
-
+    """Carry frozen obligations that the approved editor projection omitted."""
+    request = work.edit_request
+    assert request is not None
+    shown_requirements = {item.requirement_id for item in request.requirements}
+    shown_preservation = {item.preservation_id for item in request.preservation}
+    omitted_requirements = tuple(
+        item.requirement_id
+        for item in work.requirements
+        if item.requirement_id not in shown_requirements
+    )
+    omitted_preservation = tuple(
+        item.preservation_id
+        for item in work.preservation_goals
+        if item.preservation_id not in shown_preservation
+    )
     values: _WithheldKwargs = {}
-    if work.dropped_requirement_ids:
-        values["withheld_requirement_ids"] = work.dropped_requirement_ids
+    if omitted_requirements:
+        values["withheld_requirement_ids"] = omitted_requirements
+    if omitted_preservation:
+        values["withheld_preservation_ids"] = omitted_preservation
     # T-PLACE-NA: the rows the placer left open, so the verifier can offer its own
     # not_applicable answer; absent (and the verifier called as before) otherwise.
     open_ids = frozenset(

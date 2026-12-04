@@ -16,15 +16,14 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 import test_correction_runtime as runtime_tests
-from test_correction_gate import ScriptedAuditor, UnusedQwenProvider
+from test_correction_gate import UnusedQwenProvider
 
 import image_correction.correction_review_operator as operator_module
-from image_correction.audit_plan import AuditPlan
-from image_correction.audit_service import AuditExecution, AuditInvocation
+from image_correction.audit_service import AuditInvocation, QwenAuditService
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_review_operator import OperatorReviewError
@@ -32,7 +31,8 @@ from image_correction.count_removal import CountSelectionOutcome
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.language_fields import attach_language_record, ledger_count_readings
 from image_correction.masking import combine_masks
-from image_correction.observation_audit import assemble_audit_plan
+from image_correction.paths import ProjectPaths
+from image_correction.qwen_client import QwenClient, qwen_client_config_from_settings
 from image_correction.requirement_ledger import (
     ExtractionMethod,
     ledger_from_planner_payload,
@@ -42,7 +42,6 @@ from image_correction.requirement_planner import (
     PlannerProviderCompletion,
     RequirementPlannerPayload,
 )
-from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
     runtime_config_sha256,
@@ -52,17 +51,18 @@ from image_correction.support_assembly import (
     assemble_correction_pipeline_input,
 )
 from image_correction.support_preview import FrozenSupportPreview
+from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.support.count_model_context import (  # noqa: F401
     explicit_count_models,
     remember_model_ledger,
 )
 from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
-from tests.unit.test_count_removal import COUNTED, PLATES, SIDE
+from tests.unit.test_count_removal import COUNTED, LIMITS, PLATES, SIDE
 from tests.unit.test_count_removal_pairs import COUNT_REGION, PLATES_REGION, UniqueSam
 from tests.unit.test_count_removal_support import EVIDENCE, ON
-from tests.unit.test_missing_object_placement import SAT, WRONG, verdicts
-from tests.unit.test_reviewed_fork import ROUTE
+from tests.unit.test_observation_audit import ScriptedTransport
+from tests.unit.test_reviewed_fork import QWEN_ALIAS, ROUTE
 
 FLUX = "flux2-klein-images-edit"
 PAIR_PROMPT = "two cups, two plates, cup on table"
@@ -121,28 +121,6 @@ def scripted_planner(
     return ScriptedQwenPlanner
 
 
-def scripted_plan_auditor(states: tuple[Any, ...], proposals: dict[int, Any]) -> type:
-    """A labelled auditor double that returns the given verdicts and edit proposals."""
-
-    class PlanAuditor(ScriptedAuditor):
-        def audit(self, invocation: AuditInvocation) -> AuditExecution:
-            ledger = invocation.trusted_requirement_ledger
-            assert ledger is not None
-            payload = assemble_audit_plan(
-                ledger=ledger, verdicts=verdicts(*states), proposals=proposals
-            )
-            plan = AuditPlan.validate_payload(payload, context=invocation.validation_context())
-            return AuditExecution(
-                plan=plan,
-                raw_response_artifacts=(),
-                prompt=cast(Any, object()),
-                repaired=False,
-                reconciliation=reconcile_audit_plan(ledger, plan),
-            )
-
-    return PlanAuditor
-
-
 async def counted_harness(
     project_tmp: Path,
     project_root: Path,
@@ -192,11 +170,51 @@ async def counted_harness(
     def prompted(source: bytes) -> Any:
         return original_request(source).model_copy(update={"original_prompt": prompt})
 
-    auditor = (
-        scripted_plan_auditor((WRONG, SAT, WRONG, SAT, SAT), {0: COUNTED, 2: PLATES})
-        if pair
-        else scripted_plan_auditor((WRONG, SAT, SAT), {0: COUNTED})
-    )
+    proposals = {0: COUNTED, 2: PLATES} if pair else {0: COUNTED}
+
+    def observation_auditor(
+        root: Path, _invocation: AuditInvocation, calls: list[str]
+    ) -> QwenAuditService:
+        # The model double supplies observations and proposals. The real audit service
+        # attaches preservation provenance after validation and records the audit receipt.
+        observed = {
+            f"r{index}": {
+                "requirement": text,
+                "evidence": "Visible in the source.",
+                "answer": "no - shown but different"
+                if index in proposals
+                else "yes - clearly shown",
+            }
+            for index, (_, text) in enumerate(items)
+        }
+        proposed = {
+            f"r{index}": {
+                "requirement": items[index][1],
+                "instruction": proposal.instruction,
+                "action": "existing_object:remove",
+                "target": proposal.target,
+                "remove_count": proposal.remove_count,
+                "target_quote": proposal.target_quote,
+            }
+            for index, proposal in proposals.items()
+        }
+
+        class CountAuditTransport(ScriptedTransport):
+            def create_completion(self, **kwargs: Any) -> dict[str, Any]:
+                calls.append("audit")
+                return {**super().create_completion(**kwargs), "model": QWEN_ALIAS}
+
+        transport = CountAuditTransport([json.dumps(observed), json.dumps(proposed)])
+        config = qwen_client_config_from_settings(counted_resolved(root), stage="audit")
+        return QwenAuditService(
+            paths=ProjectPaths(root),
+            renderer=VlmPromptRenderer(root),
+            client_context=lambda: QwenClient(
+                project_root=root, config=config, transport=transport
+            ),
+            protocol="observation_first_v1",
+            count_removal=LIMITS,
+        )
 
     def planner_ledger(envelope: Any, enhanced: Any = None) -> Any:
         payload = RequirementPlannerPayload.model_validate(
@@ -219,7 +237,7 @@ async def counted_harness(
     monkeypatch.setattr(fork_module, "request", prompted)
     monkeypatch.setattr(runtime_tests, "UnusedQwenProvider", scripted_planner(items, declarations))
     monkeypatch.setattr(fork_module, "annotated_model_ledger", planner_ledger)
-    monkeypatch.setattr(fork_module, "ScriptedAuditor", auditor)
+    monkeypatch.setattr(fork_module, "_qwen_auditor", observation_auditor)
     original_planner_factory = runtime_tests.make_requirement_planner_service
 
     def configured_planner(**kwargs: Any) -> Any:

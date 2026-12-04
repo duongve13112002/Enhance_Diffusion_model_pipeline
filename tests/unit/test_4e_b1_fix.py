@@ -26,6 +26,7 @@ from test_reference_generation import enabled_variant, flux_profile
 
 import image_correction.images_edit_qualification as qualification
 import image_correction.vast_flow_profile as vast_flow_profile
+from image_correction.audit_plan import EditOperation
 from image_correction.config import LocalEditorSettings, load_runtime_settings
 from image_correction.correction_pipeline import CorrectionPipelineInput
 from image_correction.editor_contracts import MAX_BINDINGS, MAX_TRANSPORT_PROMPT, EditRequest
@@ -102,15 +103,28 @@ def test_512_goals_reach_a_terminal_result_context_and_513_are_refused_at_intake
         )
 
 
+def _legacy_edit(texts: list[str]) -> EditOperation:
+    return EditOperation.model_validate(
+        {
+            "id": "edit-1",
+            "requirement_ids": ["req-1"],
+            "operation": "attribute",
+            "target_entity_ids": ["entity-1"],
+            "region_ids": ["region-1"],
+            "reference_ids": [],
+            "change_instruction": "Apply the reviewed edit.",
+            "preserve_content": texts,
+        }
+    )
+
+
 def _plan_with_texts(counts: tuple[int, ...]) -> Any:
     """Edits with ``counts[i]`` distinct preserve texts each (the review's 512 + 1 shape)."""
 
     edits = []
     seen = 0
     for count in counts:
-        edits.append(
-            SimpleNamespace(preserve_content=[f"keep text {seen + i}" for i in range(count)])
-        )
+        edits.append(_legacy_edit([f"keep text {seen + i}" for i in range(count)]))
         seen += count
     return SimpleNamespace(edits=edits)
 
@@ -125,8 +139,8 @@ def test_support_assembly_refuses_the_513_union_by_name_and_accepts_512() -> Non
 def test_a_repeated_text_across_edits_does_not_count_twice() -> None:
     plan = SimpleNamespace(
         edits=[
-            SimpleNamespace(preserve_content=[f"keep {i}" for i in range(512)]),
-            SimpleNamespace(preserve_content=["keep 0", "keep 511"]),
+            _legacy_edit([f"keep {i}" for i in range(512)]),
+            _legacy_edit(["keep 0", "keep 511"]),
         ]
     )
     assert len(_preservation_bindings(plan)[0]) == 512

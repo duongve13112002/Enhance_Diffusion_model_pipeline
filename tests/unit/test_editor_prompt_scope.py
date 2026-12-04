@@ -11,7 +11,11 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.contracts import CorrectionPolicy
-from image_correction.correction_pipeline import SupportStatus, _request_binding_problem
+from image_correction.correction_pipeline import (
+    SupportStatus,
+    _request_binding_problem,
+    _withheld_kwargs,
+)
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
@@ -134,6 +138,7 @@ def test_consumed_entity_stays_in_verification_but_not_editor_protection() -> No
     assert not frozen[removed_id].applicable
     assert frozen[edit_id].mandatory and frozen[edit_id].applicable
     assert removed_id not in {item.requirement_id for item in request.requirements}
+    assert _withheld_kwargs(work).get("withheld_requirement_ids") == (removed_id,)
     text = compile_images_edit_instruction(
         request, projection="flux_correction_compact_v1", reference_tag_style=None
     ).text

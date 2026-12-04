@@ -1530,7 +1530,8 @@ def test_operator_decision_versions() -> None:
 
 
 def _authorization(tmp_path: Path, relation: bool) -> ReviewedExecutionAuthorization:
-    support = visible_request()
+    # These records model legacy bytes, which omit preservation provenance.
+    support = visible_request(legacy_preservation=True)
     tmp_path.mkdir(parents=True)
     _, authority = review_registry(tmp_path, support.reviewed_plan)
     if relation:

@@ -80,8 +80,17 @@ def test_an_edit_outside_the_mask_is_dropped_and_the_request_is_the_kept_view() 
     assert {item.requirement_id for item in request.requirements} == {"q1"}
     assert {item.region_id for item in request.regions} == {"r-a"}
     assert {item.text for item in request.preservation} == {KEPT_TEXTS[2]}
+    assert request.preservation[0].bound_requirement_ids == ()
     assert request.native_mask is not None
     assert request.native_mask.region_ids == ("r-a",) and request.native_mask.edit_ids == ("ed1",)
+
+
+def test_a_legacy_unbound_goal_cannot_be_scoped_across_a_drop() -> None:
+    work = assemble(USER_ON_A, legacy_preservation=True)
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert work.support_reason_code == "editor_preservation_provenance_unbound"
+    assert work.edit_request is None
+    assert {item.requirement_id for item in work.requirements} == {"q1", "q2"}
 
 
 def test_the_dropped_requirement_stays_in_the_frozen_verification_list() -> None:

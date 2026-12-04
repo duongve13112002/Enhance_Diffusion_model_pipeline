@@ -362,6 +362,11 @@
       "reason": "test-helper-parameter"
     },
     {
+      "key": "scripts-cap::tests/unit/test_editor_prompt_scope.py::removal_work::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "test-helper-parameter"
+    },
+    {
       "key": "scripts-cap::tests/unit/test_edit_batching_execution.py::test_a_chain_edits_each_pass_in_its_own_support_and_checks_the_whole_against_the_source::-::maximum=1",
       "class": "test-only",
       "reason": "test-helper-parameter"

@@ -47,6 +47,7 @@ from image_correction.candidate_coordinator import _placement_verification_polic
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineInput, SupportStatus
 from image_correction.deterministic_composite import PreservationStrategyName
+from image_correction.editor_contracts import RequirementBinding, RequirementDisposition
 from image_correction.observation_verify import (
     NOT_APPLICABLE_ANSWER,
     OTHER_KEY,
@@ -862,7 +863,21 @@ def test_the_withheld_kwargs_pass_the_open_ids_only_when_there_are_any() -> None
 
     assert _withheld_kwargs(pipeline_input()) == {}
     opened = input_with(frozen(True, True), automatic_placement=True)
-    assert _withheld_kwargs(opened) == {"placer_not_applicable_ids": frozenset({"q2"})}
+    request = opened.edit_request
+    assert request is not None
+    assert [item.requirement_id for item in request.requirements] == ["q1"]
+    open_kwargs = {"placer_not_applicable_ids": frozenset({"q2"})}
+    assert _withheld_kwargs(opened) == {**open_kwargs, "withheld_requirement_ids": ("q2",)}
+
+    # If the editor already sees the reviewed row, verification only needs its placer flag.
+    goal = RequirementBinding(
+        requirement_id="q2",
+        text="The mood is cozy.",
+        disposition=RequirementDisposition.PROTECT,
+        mandatory=True,
+    )
+    with_row = request.model_copy(update={"requirements": (*request.requirements, goal)})
+    assert _withheld_kwargs(opened.model_copy(update={"edit_request": with_row})) == open_kwargs
 
 
 # The registry mint and the support assembly.

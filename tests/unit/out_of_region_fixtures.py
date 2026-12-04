@@ -64,7 +64,9 @@ BOX_C = (0, 5, 3, 8)
 _THIRD = ("third", "r-c", "Make the third item green.", "Keep the third background.")
 
 
-def two_edit_plan(count: int = 2) -> ReviewedPlanReplay:
+def two_edit_plan(
+    count: int = 2, *, legacy_preservation: bool = False, preserve_withheld: bool = False
+) -> ReviewedPlanReplay:
     """The reviewed plan: ``ed1``/``ed2`` (and an independent ``ed3`` when ``count`` is 3)."""
 
     names = ("first", "second", "third")[:count]
@@ -128,6 +130,8 @@ def two_edit_plan(count: int = 2) -> ReviewedPlanReplay:
                 "reference_ids": [],
                 "change_instruction": instruction,
                 "preserve_content": [preserve],
+                # Each background goal is independent of the fixture's repair requirements.
+                **({} if legacy_preservation else {"preserve_requirement_ids": [[]]}),
             }
             for index, (region, instruction, preserve) in enumerate(edits[:count], start=1)
         ],
@@ -136,6 +140,10 @@ def two_edit_plan(count: int = 2) -> ReviewedPlanReplay:
         "open_questions": [],
         "coverage_notes": "The reviewed scope is complete.",
     }
+    if preserve_withheld:
+        kept = payload["edits"][0]
+        kept["preserve_content"].append(DROPPED_TEXTS[1])
+        kept["preserve_requirement_ids"].append(["q2"])
     plan = AuditPlan.validate_payload(
         payload,
         context=AuditPlanValidationContext(
@@ -207,9 +215,13 @@ def masked_request(
     dropped: tuple[str, ...] | None = None,
     capabilities=None,  # type: ignore[no-untyped-def]
     count: int = 2,
+    legacy_preservation: bool = False,
+    preserve_withheld: bool = False,
 ) -> tuple[SupportAssemblyRequest, TwoRegionSam]:
     sam = TwoRegionSam(boxes or {"r-a": BOX_A, "r-b": BOX_B, "r-c": BOX_C})
-    replay = two_edit_plan(count)
+    replay = two_edit_plan(
+        count, legacy_preservation=legacy_preservation, preserve_withheld=preserve_withheld
+    )
     policy = _policy("visible")
     evidence = SupportAssemblyEvidence(
         evidence_id="support-evidence-2",

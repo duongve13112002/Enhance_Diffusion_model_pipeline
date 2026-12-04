@@ -334,18 +334,23 @@ def test_without_a_drop_the_second_edit_owns_its_requirement_as_before() -> None
     assert scope is not None and scope.edit_ids == ("ed2",)
 
 
-def build_rows(withheld: tuple[str, ...]) -> tuple[list[Any], list[VisualCompositionError]]:
+def build_rows(
+    withheld: tuple[str, ...], *, preserve_withheld: bool = False
+) -> tuple[list[Any], list[VisualCompositionError]]:
     """The verification request the real builder makes for the dropped run's own inputs."""
 
     built: list[Any] = []
     errors: list[VisualCompositionError] = []
-    replay = two_edit_plan()
+    replay = two_edit_plan(preserve_withheld=preserve_withheld)
     authority = review_registry(Path(__file__).resolve().parents[2], replay, source_bytes=SOURCE)[1]
     context = ReviewedVisualContext.from_reviewed_plan(
         replay, authority=authority, original_prompt=PROMPT, applicable_knowledge={}
     )
 
-    def capture(edit_request, result, technical, _kwargs):  # type: ignore[no-untyped-def]
+    def capture(edit_request, result, technical, kwargs):  # type: ignore[no-untyped-def]
+        if preserve_withheld:
+            assert {item.text for item in edit_request.preservation} == {KEPT_TEXTS[2]}
+        kwargs["withheld_requirement_ids"] = withheld
         try:
             built.append(
                 build_visual_verification_request(
@@ -355,13 +360,13 @@ def build_rows(withheld: tuple[str, ...]) -> tuple[list[Any], list[VisualComposi
                     technical,
                     reviewed_plan=replay,
                     authority=authority,
-                    withheld_requirement_ids=withheld,
+                    **kwargs,
                 )
             )
         except VisualCompositionError as error:
             errors.append(error)
 
-    request, sam = masked_request(USER_ON_A)
+    request, sam = masked_request(USER_ON_A, preserve_withheld=preserve_withheld)
     run(request, sam, {"q1": "satisfied", "q2": "violated"}, on_visual=capture)
     return built, errors
 
@@ -377,6 +382,14 @@ def test_the_verification_request_carries_the_dropped_requirement_from_the_bound
     # The region summary and the preservation goals stay the editor's own (the kept edit).
     assert set(visual.region_scope_summary) == {"r-a"}
     assert {item.text for item in visual.preservation_goals} == {KEPT_TEXTS[2]}
+
+
+def test_verification_keeps_a_bound_goal_withheld_from_the_editor() -> None:
+    built, errors = build_rows(("q2",), preserve_withheld=True)
+    assert not errors
+    (visual,) = built
+    assert {item.text for item in visual.preservation_goals} == {KEPT_TEXTS[2], DROPPED_TEXTS[1]}
+    assert all(item.mandatory for item in visual.preservation_goals)
 
 
 def test_without_the_withheld_rows_the_builder_refuses_the_kind_map() -> None:

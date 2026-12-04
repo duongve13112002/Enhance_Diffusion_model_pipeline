@@ -251,7 +251,7 @@ def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields(
     # The pin predates decision 282c's unset request defaults, so its policy states the
     # values it was recorded with; the wire shape under test is unchanged.
     pinned_policy = _policy().model_copy(update={"max_edit_rounds": 1, "max_reference_images": 8})
-    base = _request()
+    base = _request(legacy_preservation=True)
     evidence = replace(base.evidence, policy_sha256=policy_sha256(pinned_policy))
     store, _, authorization, _ = _stored_review_probe(
         replace(base, policy=pinned_policy, evidence=evidence)

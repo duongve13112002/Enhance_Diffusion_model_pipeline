@@ -651,12 +651,15 @@ def test_the_auto_reference_preserve_list_exempts_only_an_edit_bound_negatives_e
 
     rows = _payload_rows()
     unbound = _preserve_list({"requirements": rows, "edits": [{"requirement_ids": ["sofa"]}]})
-    assert unbound == ["dog", "sofa"]
+    assert unbound == {"dog": ["dog"], "sofa": ["sofa"]}
     edits = [{"requirement_ids": ["neg"]}]
     # Open point 1: a payload that does not say it came from an edit job exempts nothing.
-    assert _preserve_list({"requirements": rows, "edits": edits}) == ["dog", "sofa"]
+    assert _preserve_list({"requirements": rows, "edits": edits}) == {
+        "dog": ["dog"],
+        "sofa": ["sofa"],
+    }
     bound = _preserve_list({"requirements": rows, "edits": edits, "edit_job": "edit-v1"})
-    assert bound == ["sofa"]
+    assert bound == {"sofa": ["sofa"]}
 
 
 def folded_replacement_plan() -> tuple[RequirementLedger, AuditPlan]:
@@ -694,9 +697,13 @@ def test_the_replaced_bowl_is_not_preserved_and_the_unchanged_rest_is() -> None:
 def test_the_auto_reference_preserve_list_follows_the_shared_rule() -> None:
     from image_correction.auto_reference_synthesis import _preserve_list
 
-    payload = folded_payload(shapes.folded_replacement(), {NEW_BOWL: WRONG, BOWL: WRONG})
+    ledger = shapes.folded_replacement()
+    payload = folded_payload(ledger, {NEW_BOWL: WRONG, BOWL: WRONG})
     (edit,) = payload["edits"]
-    assert _preserve_list(payload) == edit["preserve_content"] == ["bàn"]
+    table = ledger.requirements[index_of(ledger, "entity", "bàn")]
+    assert list(_preserve_list(payload)) == edit["preserve_content"] == ["bàn"]
+    assert _preserve_list(payload) == {"bàn": [table.id]}
+    assert edit["preserve_requirement_ids"] == [[table.id]]
 
 
 def test_auto_reference_preserves_only_the_kept_rows_of_an_explicit_replacement() -> None:
@@ -716,7 +723,10 @@ def test_auto_reference_preserves_only_the_kept_rows_of_an_explicit_replacement(
     plan = folded_plan(ledger, prompt, answers, target="dog")
     (edit,) = plan.edits
     assert edit.replacement_source_id == ledger.requirements[index_of(ledger, "entity", "dog")].id
-    assert _preserve_list(payload) == list(edit.preserve_content) == ["table"]
+    table = ledger.requirements[index_of(ledger, "entity", "table")]
+    assert list(_preserve_list(payload)) == list(edit.preserve_content) == ["table"]
+    assert _preserve_list(payload) == {"table": [table.id]}
+    assert edit.preserve_requirement_ids == ((table.id,),)
 
 
 def checks(frozen: tuple[FrozenRequirement, ...], answers: dict[str, str]) -> VerificationReport:

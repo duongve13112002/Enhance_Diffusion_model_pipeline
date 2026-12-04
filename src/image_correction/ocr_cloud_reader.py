@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import sqlite3
 import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -32,6 +31,7 @@ from .ocr_image import PreparedImage
 from .ocr_settings import OcrSettings
 from .ocr_vlm_reader import OcrRemoteResult, RemoteOcrBackend
 from .secrets import SecretLoadError
+from .sqlite_driver import SqliteDriver, SqliteSetupError
 
 # Protocol-bound upstream origin and media type. The service supplies prepared PNG bytes.
 _CLAUDE_ORIGIN: Final = "https://api.anthropic.com"
@@ -45,6 +45,10 @@ class OcrCallWindow:
         self._path = path
         self._provider = provider
         self._grant = grant
+        try:
+            self._sqlite = SqliteDriver(grant.sqlite_policy)
+        except SqliteSetupError:
+            raise OcrError("setup_refused") from None
 
     def reserve(self, seconds: float) -> None:
         grant = self._grant
@@ -53,7 +57,7 @@ class OcrCallWindow:
         key = (self._provider, grant.window_id)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self._path, timeout=seconds)) as db, db:
+            with closing(self._sqlite.connect(self._path, timeout=seconds)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 now = datetime.now(UTC)
                 if not grant.window_start <= now < grant.window_end:
@@ -88,7 +92,7 @@ class OcrCallWindow:
                 )
                 if reserved.rowcount != 1:
                     raise OcrError("reader_budget_exhausted")
-        except (OSError, sqlite3.Error):
+        except (OSError, self._sqlite.Error, SqliteSetupError):
             raise OcrError("setup_refused") from None
 
 

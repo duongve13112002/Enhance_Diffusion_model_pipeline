@@ -6555,7 +6555,7 @@ OCR_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
-class OcrCloudReaderSettings(FrozenConfigModel):
+class OcrCloudReaderSettings(SqliteSettings):
     """An explicit, finite OCR-only grant for one paid reader."""
 
     authorize_ocr_verification: StrictBool

@@ -302,7 +302,15 @@ def test_assembly_preserves_exactly_the_satisfied_rows_that_are_not_pending(
     assert (count.id in pending) == count_pending
     if route == "edit":
         (edit,) = payload["edits"]
-        assert _preserve_list(payload) == edit["preserve_content"]
+        kept_texts = ("bench", "table") if count_pending else ("Two", "dogs", "table")
+        expected = {
+            text: [item.id for item in ledger.requirements if item.text == text]
+            for text in kept_texts
+        }
+        goals = _preserve_list(payload)
+        assert list(goals) == edit["preserve_content"] == list(kept_texts)
+        assert goals == expected
+        assert edit["preserve_requirement_ids"] == list(expected.values())
         assert KEPT_ENTITY[1] in edit["preserve_content"]
         assert (count.text in edit["preserve_content"]) == (count.id not in pending)
     else:

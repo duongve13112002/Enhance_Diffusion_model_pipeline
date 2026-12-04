@@ -128,6 +128,7 @@ def _reviewed_plan(
     recommendation: str = "edit",
     reference: bool = False,
     reference_subject: str | None = None,
+    legacy_preservation: bool = False,
 ) -> ReviewedPlanReplay:
     # R3-A1: the editor prompt compiler names a reference only by the ENTITY text it
     # is bound to. A caller that sends the reference passes that noun; the default
@@ -226,7 +227,7 @@ def _reviewed_plan(
                 "reference_ids": ["ref1"] if reference else [],
                 "change_instruction": "Apply only the reviewed correction.",
                 "preserve_content": ["Everything outside approved support."],
-                "preserve_requirement_ids": [[]],
+                **({} if legacy_preservation else {"preserve_requirement_ids": [[]]}),
             }
         ]
     payload = {
@@ -337,6 +338,7 @@ def _request(
     capabilities: EditorCapabilities | None = None,
     editor_seed: int | None = None,
     reference_subject: str | None = None,
+    legacy_preservation: bool = False,
 ) -> SupportAssemblyRequest:
     approvals = {
         "approved_placement_region_ids": frozenset({"r-placement"})
@@ -350,6 +352,7 @@ def _request(
         recommendation=recommendation,
         reference=reference,
         reference_subject=reference_subject,
+        legacy_preservation=legacy_preservation,
     )
     policy = _policy(kind)
     active_evidence = evidence or SupportAssemblyEvidence(

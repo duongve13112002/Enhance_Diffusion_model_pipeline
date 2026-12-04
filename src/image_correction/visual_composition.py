@@ -37,6 +37,7 @@ from image_correction.editor_contracts import (
     ImageRole,
     RegionBinding,
 )
+from image_correction.editor_projection import preservation_bindings
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.image_transfer import IMAGE_TRANSFER_CODES, ImageTransferLog
 from image_correction.language_fields import CountReading
@@ -528,6 +529,7 @@ class PipelineVisualVerifier:
         verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
         withheld_requirement_ids: tuple[str, ...] = (),
+        withheld_preservation_ids: tuple[str, ...] = (),
         placer_not_applicable_ids: frozenset[str] = frozenset(),
     ) -> VerificationReport:
         verification_request = build_visual_verification_request(
@@ -540,6 +542,7 @@ class PipelineVisualVerifier:
             final_candidate=final_candidate,
             allow_cloud=self._allow_cloud,
             withheld_requirement_ids=withheld_requirement_ids,
+            withheld_preservation_ids=withheld_preservation_ids,
             count_readings=self._count_readings,
         )
         updates: dict[str, Any] = {}
@@ -777,6 +780,7 @@ def build_visual_verification_request(
     final_candidate: ImagePayload | None = None,
     allow_cloud: bool = False,
     withheld_requirement_ids: tuple[str, ...] = (),
+    withheld_preservation_ids: tuple[str, ...] = (),
     count_readings: Mapping[str, CountReading] | None = None,
 ) -> VisualVerificationRequest:
     """Build exact verification inputs without adding planning or transfer permissions.
@@ -788,10 +792,8 @@ def build_visual_verification_request(
     ``final_candidate`` is a deterministic composite final built from ``result``'s raw
     candidate; the verifier then judges that final, whose digest the technical report binds.
 
-    ``withheld_requirement_ids`` (B4a) are reviewed requirements whose edit was dropped for
-    lying outside the user mask: the editor never saw them, but they are still judged, so an
-    unchanged one reads ``violated`` and the job cannot pass. Their rows come from the bound
-    plan, never from the editor request.
+    The pipeline supplies the frozen requirement and preservation IDs omitted from the editor
+    projection. Their rows come from the bound reviewed plan.
     """
 
     if not isinstance(context, ReviewedVisualContext):
@@ -903,6 +905,21 @@ def build_visual_verification_request(
         *((item.requirement_id, item.text, item.mandatory) for item in request.requirements),
         *((value, plan_texts[value], True) for value in withheld),
     )
+    preservation = request.preservation
+    if withheld_preservation_ids:
+        plan_goals, _ = preservation_bindings(reviewed_plan.plan.edits)
+        goal_by_id = {item.preservation_id: item for item in plan_goals}
+        withheld_goals = set(withheld_preservation_ids)
+        if (
+            len(withheld_goals) != len(withheld_preservation_ids)
+            or not withheld_goals <= goal_by_id.keys()
+            or any(item.preservation_id in withheld_goals for item in preservation)
+        ):
+            raise VisualCompositionError(
+                "visual_input_binding_mismatch",
+                "Withheld preservation must name distinct reviewed goals omitted by the editor.",
+            )
+        preservation += tuple(goal_by_id[value] for value in withheld_preservation_ids)
     # I3 and decision 302c: the count binding comes from the bound plan's ids, never from the
     # requirement text; a requirement whose text differs from the plan's stays unbound.
     bindings = count_bindings(reviewed_plan.plan, count_readings)
@@ -936,7 +953,7 @@ def build_visual_verification_request(
                 text=item.text,
                 mandatory=item.mandatory,
             )
-            for item in request.preservation
+            for item in preservation
         ),
         applicable_knowledge=context.applicable_knowledge,
         region_scope_summary=region_scope,
