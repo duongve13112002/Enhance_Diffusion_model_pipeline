@@ -193,6 +193,7 @@ from tests.support.repin_638 import pre_638_authorization
 from tests.support.reviewed_fork_profile import affirmative_items
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit import test_support_preview as plural_fixtures
+from tests.unit.test_deterministic_composite import _inputs, _rgba, _strategy
 from tests.unit.test_plural_decision_codec import decision_document
 from tests.unit.test_relation_reader import _settings as reader_settings
 from tests.unit.test_reviewed_ledger_simulation import _attempts as reader_attempts
@@ -614,7 +615,6 @@ def test_positive_envelope_is_added_and_reported() -> None:
 
 def test_composite_restricts_final_to_envelope() -> None:
     from image_correction.deterministic_composite import deterministic_composite
-    from tests.unit.test_deterministic_composite import _inputs, _rgba, _strategy
     from tests.unit.test_support_assembly import _png
 
     case = base_case()
@@ -1127,8 +1127,6 @@ def test_dilation_reaches_a_bystander_that_the_undilated_hull_clears() -> None:
 
 
 def test_permission_and_transform_table() -> None:
-    from tests.unit.test_deterministic_composite import _strategy
-
     case = base_case()
     pose_off = relation_policy(allow_pose_change=False, placement_approval="approved_scope")
     work = assemble(with_plan(case, lambda payload: None, policy=pose_off))

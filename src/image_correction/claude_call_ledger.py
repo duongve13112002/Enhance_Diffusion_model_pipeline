@@ -1,8 +1,9 @@
 """Durable single-attempt Claude budgets; in-flight/ambiguous calls consume spend.
 
-One ledger holds two budgets, told apart by ``purpose``: the lifetime evaluation budget
+The ledger separates its call-count budgets by ``purpose``: the lifetime evaluation budget
 (decision 189) and the escalation budget (decision 236: per job and per rolling 24 h).
-Both purposes share one monthly USD credit (decisions 297c, 301b): every reservation prices its
+Claude OCR has its own grant window. All purposes share one monthly USD credit
+(decisions 297c, 301b): every reservation prices its
 worst case inside the same transaction as its call caps. Schema v2 adds the escalation columns
 and the failure-rate window tables; every v1 row reads as ``purpose='evaluation'`` and is never
 rewritten. An evaluation row written before the USD guard has no admission record and is
@@ -19,7 +20,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import tzinfo
+from datetime import UTC, datetime, tzinfo
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
@@ -39,6 +40,7 @@ from image_correction.claude_settings import (
     CLAUDE_NAMED_PRIMARY_ROLES,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_REWRITE_ROLE,
+    CLAUDE_PROVIDER_ID,
     CLAUDE_ROLES,
     CLAUDE_SAM_CONCEPT_ROLE,
     ClaudeCallRole,
@@ -57,6 +59,7 @@ from image_correction.claude_settings import (
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
 from image_correction.job_manifest import reject_constant, reject_duplicate_keys
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.ocr_call_window import reserve_ocr_count
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.sqlite_driver import (
@@ -74,7 +77,7 @@ _WINDOW_CLOSED = "window_closed"
 _NAMED_ADMISSION_ROLES = frozenset({CLAUDE_SAM_CONCEPT_ROLE, *CLAUDE_NAMED_PRIMARY_ROLES})
 
 if TYPE_CHECKING:
-    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.config import OcrCloudReaderSettings, ResolvedRuntimeSettings
 
 ClaudeCallState = Literal[
     "reserved",
@@ -400,7 +403,7 @@ class EscalationBatchCapacity:
 class ClaudeReservation:
     call_id: str
     request_sha256: str
-    role: ClaudeCallRole
+    role: ClaudeCallRole | Literal["ocr_cloud"]
     commit_token: str
 
 
@@ -420,16 +423,18 @@ class ClaudeCallLedger:
         settings: ClaudeLedgerSettings,
         *,
         clock: Callable[[], float] = time.time,
+        require_existing: bool = False,
     ) -> None:
         self._paths = paths
         self._clock = clock
         self._settings = ClaudeLedgerSettings.model_validate(settings.model_dump())
         self._sqlite = SqliteDriver(self._settings.sqlite_policy())
         self._path = paths.resolve(settings.path.replace("\\", "/"), approved_directories={"runs"})
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        if not require_existing:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path = paths.resolve(self._path, approved_directories={"runs"})
         self._parent_identity = self._identity(self._path.parent)
-        self._file_identity: tuple[int, int] | None = None
+        self._file_identity = _ledger_file_identity(self._path) if require_existing else None
         self._instance_id: str | None = None
         self._windows = _arm_windows(self._path)
         if self._settings.role_ceiling_raise is not None and not self._path.is_file():
@@ -455,6 +460,8 @@ class ClaudeCallLedger:
                 "SELECT value FROM claude_ledger_meta WHERE key='instance_id'"
             ).fetchone()
             if row is None:
+                if require_existing:
+                    raise ClaudeLedgerError()
                 self._instance_id = uuid4().hex
                 connection.execute(
                     "INSERT INTO claude_ledger_meta VALUES ('instance_id', ?)", (self._instance_id,)
@@ -664,6 +671,13 @@ class ClaudeCallLedger:
                 )
                 if settings.reader_window is not None:
                     valid = valid and bool(_named_role_limit(settings, role))
+            elif purpose == "ocr":
+                valid = (
+                    role == "ocr_cloud"
+                    and state in _EVALUATION_STATES
+                    and isinstance(job_id, str)
+                    and _IDENTIFIER.fullmatch(job_id) is not None
+                )
             else:
                 valid = False
             if not valid:
@@ -818,6 +832,60 @@ class ClaudeCallLedger:
                 role=limit_label(role_limit),
             )
             return reservation
+
+    def reserve_ocr(
+        self,
+        call_id: str,
+        request_sha256: str,
+        grant: OcrCloudReaderSettings,
+        usd: ClaudeUsdBudget,
+        usd_call: ClaudeUsdCall,
+    ) -> ClaudeReservation:
+        """Reserve the count and priced USD hold in the owner's one transaction."""
+        binding = grant.claude_usd
+        if (
+            not grant.authorize_ocr_verification
+            or binding is None
+            or binding.role != "ocr_cloud"
+            or not _IDENTIFIER.fullmatch(call_id)
+            or not _DIGEST.fullmatch(request_sha256)
+            or usd_call.model_id != grant.expected_upstream_model
+            or usd_call.max_output_tokens != grant.max_output_tokens
+            or usd_call.attempts != 1
+        ):
+            raise ClaudeLedgerError()
+        zone, worst_case = self._usd_bound(usd, usd_call)
+        reservation = ClaudeReservation(call_id, request_sha256, binding.role, uuid4().hex)
+        with self._transaction() as connection:
+            self._check_rows(connection, self._settings)
+            _refuse_closed(connection)
+            now = self._now()
+            reserve_ocr_count(
+                connection, CLAUDE_PROVIDER_ID, grant, datetime.fromtimestamp(now, UTC)
+            )
+            status = self._admit_usd(connection, usd, zone, now, worst_case)
+            connection.execute(
+                "INSERT INTO claude_call_reservations "
+                "(call_id, request_sha256, role, commit_token, state, "
+                "reserved_at, purpose, job_id) "
+                "VALUES (?, ?, ?, ?, 'reserved', ?, 'ocr', ?)",
+                (
+                    call_id,
+                    request_sha256,
+                    binding.role,
+                    reservation.commit_token,
+                    now,
+                    grant.window_id,
+                ),
+            )
+            self._record_admission(connection, call_id, usd_call)
+            self._record_limits(
+                connection,
+                call_id,
+                usd_credit=status.credit_label,
+                role=limit_label(grant.max_calls),
+            )
+        return reservation
 
     def reserve_escalation(
         self,
@@ -1245,6 +1313,8 @@ class ClaudeCallLedger:
             if state in {"api_error", "cancelled"}:
                 continue
             if model_id is None:
+                if purpose == "ocr":
+                    raise ClaudeLedgerError()
                 if purpose == "escalation":
                     spends.append(UsdSpend(reserved_at, unknown))
                     continue
@@ -1575,7 +1645,7 @@ class ClaudeCallLedger:
         now = self._now()
         with self._transaction() as connection:
             row = connection.execute(
-                "SELECT state, receipt_json, purpose FROM claude_call_reservations WHERE "
+                "SELECT state, receipt_json, purpose, job_id FROM claude_call_reservations WHERE "
                 "call_id=? AND request_sha256=? AND role=? AND commit_token=?",
                 (
                     reservation.call_id,
@@ -1616,6 +1686,14 @@ class ClaudeCallLedger:
                 or (state == "no_response" and row[0] != "dispatch_started")
             ):
                 raise ClaudeLedgerError()
+            if row[2] == "ocr" and state == "cancelled":
+                released = connection.execute(
+                    "UPDATE ocr_windows SET used=used-1 "
+                    "WHERE provider=? AND window_id=? AND used>0",
+                    (CLAUDE_PROVIDER_ID, row[3]),
+                )
+                if released.rowcount != 1:
+                    raise ClaudeLedgerError()
             connection.execute(
                 "UPDATE claude_call_reservations SET state=?, receipt_json=?, settled_at=? "
                 "WHERE call_id=?",
@@ -2327,9 +2405,10 @@ def _window_spent(
     """Weighted window spend: the total, per ``(purpose, role)``, and held evaluation errors."""
 
     expanded = settings.named_escalation_role_limits is not None
-    rows = connection.execute(
-        _WINDOW_COUNTERS + ("" if expanded else "WHERE r.purpose='evaluation'")
-    ).fetchall()
+    purpose_filter = (
+        "r.purpose IN ('evaluation', 'escalation')" if expanded else "r.purpose='evaluation'"
+    )
+    rows = connection.execute(_WINDOW_COUNTERS + "WHERE " + purpose_filter).fetchall()
     spent = errors_held = 0
     by_role: dict[tuple[str, str], int] = {}
     for stored_purpose, stored_role, state, attempts in rows:

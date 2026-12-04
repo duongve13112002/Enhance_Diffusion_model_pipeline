@@ -40,6 +40,7 @@ from image_correction.object_fit import (
     fit_object,
 )
 from image_correction.support_assembly import assemble_correction_pipeline_input
+from tests.unit.test_deterministic_composite import _strategy
 from tests.unit.test_support_assembly import (
     SamExecutor,
     _approved,
@@ -411,8 +412,6 @@ def test_unsupported_shapes_are_refused_by_name_never_skipped(label: str, reason
         if label == "hint":
             capabilities = _capabilities(MaskTransport.VISUAL_HINT)
         if label == "dilation":
-            from tests.unit.test_deterministic_composite import _strategy
-
             strategy = replace(_strategy(), mask_dilation_px=2)
         work = assemble_correction_pipeline_input(
             replace(request, object_fit_settings=settings(2.0), capabilities=capabilities),

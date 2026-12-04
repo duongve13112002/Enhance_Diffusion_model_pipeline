@@ -589,8 +589,11 @@ BASE_LEDGER_STACK: Final = {
     # Decision 798 binds named edit receipts to reserved slots and counts resumed attempts.
     # V2-2 adds read-only window capacity and named rewrite demand checks (AUD-025/027).
     # The ordinary receipt and table-row assertions below still cover the pre-existing ledger.
+    # ci16c adds the approved Claude OCR purpose and role under the shared USD owner.
+    # Old rows remain readable and keep their evaluation or escalation quotas. The row
+    # compatibility test below and the OCR configured-role test exercise both behaviors.
     "src/image_correction/claude_call_ledger.py": (
-        "42fdd0fb4d513c71d7d0901993d0c185a7be0a7c27a1d8348449042e5eb9aebd"
+        "444e1619e654133fe0e9686b5903daed3fe3058f97186c0373c33b92a4925416"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"

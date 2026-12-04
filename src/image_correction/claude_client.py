@@ -14,7 +14,8 @@ import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
+from uuid import uuid4
 
 from PIL import Image, ImageCms, UnidentifiedImageError
 from pydantic import ValidationError
@@ -72,6 +73,7 @@ from image_correction.image_transfer import (
 )
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.ocr_contracts import OcrError, unique_ocr_pairs
 from image_correction.paths import ProjectPaths
 from image_correction.planner_failure_capture import (
     CaptureAttempt,
@@ -88,6 +90,10 @@ from image_correction.requirement_planner import PlannerProviderError, provider_
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 from image_correction.wait_limits import bounded_wait
+
+if TYPE_CHECKING:
+    from image_correction.config import OcrCloudReaderSettings, ResolvedOcrClaudeOwner
+    from image_correction.ocr_image import PreparedImage
 
 _LOG = logging.getLogger(__name__)
 # Protocol-bound SDK origin when the profile explicitly selects null.
@@ -143,12 +149,15 @@ class ClaudeHttp200Error(RuntimeError):
 
 
 class _OfficialClaudeClient:
-    def __init__(self, sdk: Any, max_response_bytes: int, http_transport: Any = None) -> None:
+    def __init__(
+        self, sdk: Any, max_response_bytes: int, http_transport: Any = None, *, ocr: bool = False
+    ) -> None:
         self._sdk = sdk
         self._max_response_bytes = max_response_bytes
         self._http_transport = http_transport
         self._http_200_received = False
         self._response_received = False
+        self._ocr = ocr
         self.messages = self
 
     @property
@@ -183,7 +192,11 @@ class _OfficialClaudeClient:
                     if len(body) + len(chunk) > self._max_response_bytes:
                         raise ValueError("Claude HTTP response exceeds the configured byte bound")
                     body.extend(chunk)
-                payload = loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)
+                payload = loads_bounded(
+                    bytes(body),
+                    max_depth=MAX_REQUEST_JSON_DEPTH,
+                    object_pairs_hook=unique_ocr_pairs if self._ocr else None,
+                )
                 message = anthropic.types.Message.model_validate(payload)
                 message._request_id = response.headers.get("request-id")
                 return message
@@ -208,7 +221,9 @@ async def _response_chunks(response: Any) -> AsyncIterator[bytes]:
             yield chunk
 
 
-def safe_claude_http_transport(secret: str, max_response_bytes: int, inner: Any = None) -> Any:
+def safe_claude_http_transport(
+    secret: str, max_response_bytes: int, inner: Any = None, *, ocr: bool = False
+) -> Any:
     """Own the HTTP boundary before SDK DEBUG logging or error decoding.
 
     SDK 1.12.1 logs arbitrary response headers and transport exceptions at DEBUG
@@ -248,10 +263,25 @@ def safe_claude_http_transport(secret: str, max_response_bytes: int, inner: Any 
                 safe_response = httpx2.Response(response.status_code, request=request)
                 encoding = response.headers.get("content-encoding", "identity")
                 if encoding != "identity":
+                    if ocr:
+                        raise OcrError("reader_output_invalid")
                     raise ValueError("Claude compressed HTTP responses are unsupported")
+                if (
+                    ocr
+                    and (declared := response.headers.get("content-length")) is not None
+                    and (
+                        not declared.isascii()
+                        or not declared.isdecimal()
+                        or len(declared) > len(str(max_response_bytes))
+                        or int(declared) > max_response_bytes
+                    )
+                ):
+                    raise OcrError("response_too_large")
                 body = bytearray()
                 async for chunk in _response_chunks(response):
                     if len(body) + len(chunk) > max_response_bytes:
+                        if ocr:
+                            raise OcrError("response_too_large")
                         raise ValueError("Claude HTTP body exceeds the configured limit")
                     body.extend(chunk)
                 headers = {"content-type": "application/json"}
@@ -285,6 +315,8 @@ def safe_claude_http_transport(secret: str, max_response_bytes: int, inner: Any 
                 return httpx2.Response(
                     response.status_code, headers=headers, content=bytes(body), request=request
                 )
+            except OcrError:
+                raise
             except Exception as error:
                 if isinstance(error, httpx2.TimeoutException):
                     raise httpx2.ReadTimeout(
@@ -323,14 +355,20 @@ def safe_claude_http_transport(secret: str, max_response_bytes: int, inner: Any 
 
 
 async def official_claude_client(
-    *, api_key: str, base_url: str, timeout: float, max_retries: int, max_response_bytes: int
+    *,
+    api_key: str,
+    base_url: str,
+    timeout: float,
+    max_retries: int,
+    max_response_bytes: int,
+    ocr: bool = False,
 ) -> _OfficialClaudeClient:
     refuse_sdk_environment()
     if type(max_retries) is not int or max_retries < 0:
         raise ClaudeSetupError("Claude SDK retries must be a non-negative integer")
     import anthropic
 
-    safe_transport = safe_claude_http_transport(api_key, max_response_bytes)
+    safe_transport = safe_claude_http_transport(api_key, max_response_bytes, ocr=ocr)
     http_client = anthropic.DefaultAsyncHttpxClient(
         follow_redirects=False,
         trust_env=False,
@@ -346,10 +384,119 @@ async def official_claude_client(
             http_client=http_client,
             default_headers={"Accept-Encoding": "identity"},
         )
-        return _OfficialClaudeClient(sdk, max_response_bytes, safe_transport)
+        return _OfficialClaudeClient(sdk, max_response_bytes, safe_transport, ocr=ocr)
     except BaseException:
         await wait_non_abandonable_task(asyncio.create_task(http_client.aclose()))
         raise ClaudeSetupError("Claude SDK client construction failed") from None
+
+
+async def claude_ocr_message(
+    *,
+    ledger: ClaudeCallLedger,
+    owner: ResolvedOcrClaudeOwner,
+    grant: OcrCloudReaderSettings,
+    key: str,
+    image: PreparedImage,
+    seconds: float,
+    on_dispatch: Callable[[], None],
+) -> Any:
+    """Send an OCR request only after one owner transaction admitted both budgets."""
+    import anthropic
+
+    width, height = image.reader_input
+    # Same conservative image patches and UTF-8 text bound as ClaudeStageClient.prepare.
+    input_tokens = len(grant.prompt.encode()) + ((width + 27) // 28) * ((height + 27) // 28)
+    model = owner.capabilities
+    if input_tokens + grant.max_output_tokens > model.max_input_tokens:
+        raise OcrError("image_too_large")
+    kwargs: dict[str, Any] = {
+        "model": model.model_id,
+        "max_tokens": grant.max_output_tokens,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": base64.b64encode(image.png).decode("ascii"),
+                        },
+                    },
+                    {"type": "text", "text": grant.prompt},
+                ],
+            }
+        ],
+    }
+    geo = owner.settings.inference_geo
+    if geo is not None:
+        kwargs["inference_geo"] = geo
+    encoded = _canonical(kwargs)
+    if len(encoded) > model.max_request_bytes:
+        raise OcrError("image_too_large")
+    usd = owner.settings.escalation.budget.usd
+    call = ClaudeUsdCall(model.model_id, input_tokens, grant.max_output_tokens, geo == "us", 1)
+    hold = asyncio.create_task(
+        asyncio.to_thread(
+            ledger.reserve_ocr,
+            f"ocr:{uuid4().hex}",
+            hashlib.sha256(encoded).hexdigest(),
+            grant,
+            usd,
+            call,
+        )
+    )
+    client: _OfficialClaudeClient | None = None
+    state: ClaudeCallState = "cancelled"
+    receipt: dict[str, object] = {}
+    try:
+        reservation = await wait_non_abandonable_task(hold)
+        client = await official_claude_client(
+            api_key=key,
+            base_url=CLAUDE_API_ORIGIN,
+            timeout=seconds,
+            max_retries=0,
+            max_response_bytes=grant.max_response_bytes,
+            ocr=True,
+        )
+        dispatch = asyncio.create_task(ledger.adispatch(reservation))
+        try:
+            await wait_non_abandonable_task(dispatch)
+        finally:
+            if dispatch.done() and not dispatch.cancelled() and dispatch.exception() is None:
+                state = "ambiguous"
+        on_dispatch()
+        message = await client.messages.create(**kwargs)
+        if message.model == grant.expected_upstream_model:
+            receipt = _safe_receipt(message, key)
+            state = "succeeded"
+        return message
+    except ClaudeUsdBudgetExhaustedError:
+        raise OcrError("reader_budget_exhausted") from None
+    except ClaudeLedgerError:
+        raise OcrError("setup_refused") from None
+    except anthropic.APITimeoutError:
+        raise OcrError("request_timeout") from None
+    except anthropic.APIConnectionError as error:
+        if isinstance(error.__cause__, OcrError):
+            raise OcrError(error.__cause__.code) from None
+        raise OcrError("reader_failed") from None
+    except ClaudeHttp200Error:
+        raise OcrError("reader_output_invalid") from None
+    except anthropic.APIStatusError as error:
+        if error.status_code != 200:
+            state = "api_error"
+        raise OcrError("reader_failed") from None
+    finally:
+        try:
+            if hold.done() and not hold.cancelled() and hold.exception() is None:
+                await wait_non_abandonable_task(
+                    asyncio.create_task(ledger.asettle(hold.result(), state, receipt))
+                )
+        finally:
+            if client is not None:
+                await wait_non_abandonable_task(asyncio.create_task(client.close()))
 
 
 @dataclass(frozen=True, slots=True, repr=False)

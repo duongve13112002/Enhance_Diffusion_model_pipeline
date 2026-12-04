@@ -3,8 +3,10 @@
 import asyncio
 import hashlib
 import json
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,12 +14,15 @@ from typing import Any
 import httpx
 import httpx2
 import pytest
+import yaml
 from anthropic.types import Message, TextBlock
 from google.genai import types
 from pydantic import ValidationError
 
-from image_correction import ocr_cloud_reader
-from image_correction.config import TextVerificationSettings
+from image_correction import claude_client, ocr_cloud_reader
+from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_usd_budget import ClaudeUsdCall
+from image_correction.config import ConfigurationError, TextVerificationSettings
 from image_correction.ocr_client import OcrClientError, OcrTextReader, text_readers_from_settings
 from image_correction.ocr_contracts import OcrError, OcrResponse, response_bytes
 from image_correction.ocr_server import build_backend, create_ocr_app
@@ -93,8 +98,14 @@ def cloud_profile(provider: str):
     return load_ocr_service_settings(ROOT / f"configs/services/ocr-{provider}.example.yaml", ROOT)
 
 
-def active_settings(provider: str, **changes: object) -> OcrSettings:
+def active_settings(
+    provider: str, *, minimum_request_timeout_seconds: float | None = None, **changes: object
+) -> OcrSettings:
     raw = raw_profile(f"ocr-{provider}")
+    if minimum_request_timeout_seconds is not None:
+        raw["request_timeout_seconds"] = max(
+            raw["request_timeout_seconds"], minimum_request_timeout_seconds
+        )
     now = datetime.now(UTC)
     raw["cloud"].update(
         {
@@ -111,16 +122,82 @@ def active_settings(provider: str, **changes: object) -> OcrSettings:
     return OcrSettings.model_validate(raw)
 
 
-def authorize(provider: str, root: Path):
+def authorize(provider: str, root: Path, *, credit: float = 100.0, initialize_owner: bool = True):
     resolved = cloud_profile(provider)
     verification = resolved.settings.verification.model_copy(
         update={"attesting_providers": (provider,)}
     )
+    paths = ProjectPaths(root)
+    owner = resolved.ocr_claude_owner
+    if owner is not None:
+        source = owner.settings
+        usd = source.escalation.budget.usd.model_copy(
+            update={
+                "monthly_credit_usd": {datetime.now(UTC).strftime("%Y-%m"): credit},
+                "time_zone": "UTC",
+                "pacing": "off",
+            }
+        )
+        budget = source.escalation.budget.model_copy(update={"usd": usd})
+        escalation = source.escalation.model_copy(update={"budget": budget})
+        owner = replace(
+            owner,
+            profile=root / "configs/dev.yaml",
+            settings=source.model_copy(update={"escalation": escalation}),
+        )
+        if initialize_owner:
+            ClaudeCallLedger(paths, owner.settings.ledger)
     return replace(
         resolved,
-        project_paths=ProjectPaths(root),
+        project_paths=paths,
         settings=resolved.settings.model_copy(update={"verification": verification}),
+        ocr_claude_owner=owner,
     )
+
+
+def claude_double(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    async def create(**kwargs: Any) -> Message:
+        calls.append(kwargs)
+        return Message.model_construct(
+            model=kwargs["model"],
+            content=[TextBlock(type="text", text=GROUNDED)],
+            stop_reason="end_turn",
+            usage=SimpleNamespace(input_tokens=2, output_tokens=3),
+        )
+
+    async def close() -> None:
+        pass
+
+    async def official(**kwargs: Any):
+        assert kwargs["api_key"] == "TEST_ONLY_OCR"
+        assert kwargs["base_url"] == "https://api.anthropic.com"
+        assert kwargs["max_retries"] == 0 and kwargs["ocr"]
+        return SimpleNamespace(messages=SimpleNamespace(create=create), close=close)
+
+    monkeypatch.setattr(claude_client, "official_claude_client", official)
+    return calls
+
+
+def ledger_rows(resolved: Any, query: str) -> list[Any]:
+    owner = resolved.ocr_claude_owner
+    assert owner is not None
+    ledger = owner.settings.ledger
+    path = resolved.project_paths.root / ledger.path
+    with closing(SqliteDriver(ledger.sqlite_policy()).connect(path)) as db:
+        return db.execute(query).fetchall()
+
+
+def cloud_backend(resolved: Any, settings: OcrSettings):
+    return ocr_cloud_reader.cloud_backend_from_settings(
+        resolved, settings, read_service_key=lambda _: "TEST_ONLY_OCR"
+    )
+
+
+async def read_one(backend: ocr_cloud_reader.CloudOcrBackend):
+    (result,) = await backend._read_batch([prepared()], asyncio.get_running_loop().time() + 10)
+    return result
 
 
 @pytest.mark.parametrize("provider", ["gemini", "claude"])
@@ -188,8 +265,16 @@ def test_invalid_cloud_overrides_are_refused(changes: dict[str, object]) -> None
 
 
 @pytest.mark.parametrize("provider", ["gemini", "claude"])
+@pytest.mark.parametrize(
+    ("seconds", "busy_timeout_ms"),
+    [(1.25, 1250), (1e300, (((2**31) - 1) // 1000) * 1000)],
+)
 def test_cloud_sqlite_override_selects_the_ledger_driver(
-    provider: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    provider: str,
+    seconds: float,
+    busy_timeout_ms: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     policy = SqlitePolicy("stdlib", "3.0.0", "Test-only SQLite engine override.")
     settings = active_settings(
@@ -197,11 +282,13 @@ def test_cloud_sqlite_override_selects_the_ledger_driver(
         sqlite_driver=policy.driver,
         sqlite_minimum_version=policy.minimum_version,
         sqlite_accepted_risk=policy.accepted_risk,
+        call_timeout_seconds=seconds,
+        minimum_request_timeout_seconds=seconds * 2,
     )
     grant = settings.cloud
     assert grant is not None
     selected: list[SqlitePolicy] = []
-    opened: list[tuple[Path, float]] = []
+    opened: list[tuple[Path, int]] = []
 
     def capture_policy(selected_policy: SqlitePolicy) -> SqliteDriver:
         selected.append(selected_policy)
@@ -209,19 +296,21 @@ def test_cloud_sqlite_override_selects_the_ledger_driver(
         connect = driver.connect
 
         def capture_connection(path: Path, *, timeout: float) -> Any:
-            opened.append((path, timeout))
-            return connect(path, timeout=timeout)
+            connection = connect(path, timeout=timeout)
+            opened.append((path, connection.execute("PRAGMA busy_timeout").fetchone()[0]))
+            return connection
 
         monkeypatch.setattr(driver, "connect", capture_connection)
         return driver
 
     monkeypatch.setattr(ocr_cloud_reader, "SqliteDriver", capture_policy, raising=False)
-    backend = ocr_cloud_reader.cloud_backend_from_settings(
-        authorize(provider, tmp_path), settings, read_service_key=lambda _: "TEST_ONLY_OCR"
+    # This is the independent driver check for the standalone count DB (including
+    # the historical Claude DB). Live Claude count writes now use the owner driver.
+    ocr_cloud_reader.OcrCallWindow(tmp_path / grant.ledger_path, provider, grant).reserve(
+        grant.call_timeout_seconds
     )
-    backend._window.reserve(1.0)
     assert selected == [policy]
-    assert opened == [(tmp_path / grant.ledger_path, 1.0)]
+    assert opened == [(tmp_path / grant.ledger_path, busy_timeout_ms)]
 
 
 def test_cloud_sqlite_setup_failure_is_refused(
@@ -233,8 +322,8 @@ def test_cloud_sqlite_setup_failure_is_refused(
     monkeypatch.setattr(ocr_cloud_reader, "SqliteDriver", unavailable, raising=False)
     with pytest.raises(OcrError, match="setup_refused"):
         ocr_cloud_reader.cloud_backend_from_settings(
-            authorize("claude", tmp_path),
-            active_settings("claude"),
+            authorize("gemini", tmp_path),
+            active_settings("gemini"),
             read_service_key=lambda _: "TEST_ONLY_OCR",
         )
     assert not (tmp_path / "runs").exists()
@@ -246,10 +335,14 @@ async def test_cloud_factory_dispatches_verified_sdk_shape_and_persistent_budget
     provider: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     resolved = authorize(provider, tmp_path)
-    settings = active_settings(provider, expected_upstream_model="observed-model")
+    settings = (
+        active_settings(provider, expected_upstream_model="observed-model")
+        if provider == "gemini"
+        else active_settings(provider)
+    )
     grant = settings.cloud
     assert grant is not None
-    calls: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = claude_double(monkeypatch) if provider == "claude" else []
 
     async def generate(**kwargs: Any) -> types.GenerateContentResponse:
         calls.append(kwargs)
@@ -263,14 +356,6 @@ async def test_cloud_factory_dispatches_verified_sdk_shape_and_persistent_budget
             ],
         )
 
-    async def create(**kwargs: Any) -> Message:
-        calls.append(kwargs)
-        return Message.model_construct(
-            model="observed-model",
-            content=[TextBlock(type="text", text=GROUNDED)],
-            stop_reason="end_turn",
-        )
-
     async def aclose() -> None:
         pass
 
@@ -282,20 +367,7 @@ async def test_cloud_factory_dispatches_verified_sdk_shape_and_persistent_budget
             aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate), aclose=aclose),
         )
 
-    class ClaudeClient:
-        def __init__(self, **kwargs: Any) -> None:
-            assert kwargs["api_key"] == "TEST_ONLY_OCR" and kwargs["max_retries"] == 0
-            assert kwargs["base_url"] == "https://api.anthropic.com"
-            self.messages = SimpleNamespace(create=create)
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            pass
-
     monkeypatch.setattr(ocr_cloud_reader, "pinned_gemini_client", gemini_client)
-    monkeypatch.setattr(ocr_cloud_reader.anthropic, "AsyncAnthropic", ClaudeClient)
     monkeypatch.setattr(
         ocr_cloud_reader,
         "project_service_secret_loader",
@@ -313,7 +385,7 @@ async def test_cloud_factory_dispatches_verified_sdk_shape_and_persistent_budget
             ).read(source)
             observation = reply.results[0].observation
             assert observation is not None and observation.status == "matched"
-            assert observation.model == "observed-model"
+            assert observation.model == grant.expected_upstream_model
             assert observation.source_sha256 == hashlib.sha256(source).hexdigest()
             assert reply.results[0].lines[0].text == "SALE"
         finally:
@@ -395,6 +467,196 @@ async def test_concurrent_replicas_share_the_same_provider_call_cap(tmp_path: Pa
     (refusal,) = [value for value in results if value is not None]
     assert isinstance(refusal, OcrError) and refusal.code == "reader_budget_exhausted"
     ocr_cloud_reader.OcrCallWindow(path, "claude", grant).reserve(1.0)
+
+
+@pytest.mark.asyncio
+async def test_claude_usd_refusal_does_not_spend_the_ocr_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = claude_double(monkeypatch)
+    resolved = authorize("claude", tmp_path, credit=0)
+    settings = active_settings("claude", max_calls=1)
+    refused = await read_one(cloud_backend(resolved, settings))
+    assert isinstance(refused, OcrError) and refused.code == "reader_budget_exhausted"
+    assert calls == []
+    assert ledger_rows(resolved, "SELECT * FROM claude_call_reservations") == []
+    assert ledger_rows(resolved, "SELECT name FROM sqlite_schema WHERE name='ocr_windows'") == []
+    # The exact same grant is still available when the USD owner approves credit.
+    topped_up = authorize("claude", tmp_path)
+    assert isinstance(await read_one(cloud_backend(topped_up, settings)), dict)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_claude_count_refusal_leaves_shared_usd_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = claude_double(monkeypatch)
+    resolved = authorize("claude", tmp_path)
+    settings = active_settings("claude", max_calls=1)
+    clients = [cloud_backend(resolved, settings), cloud_backend(resolved, settings)]
+    responses = await asyncio.gather(*(read_one(backend) for backend in clients))
+    (refused,) = [response for response in responses if isinstance(response, OcrError)]
+    assert refused.code == "reader_budget_exhausted"
+    assert sum(isinstance(response, dict) for response in responses) == len(calls) == 1
+    before = ledger_rows(resolved, "SELECT * FROM claude_escalation_spend")
+    denied_again = await read_one(clients[0])
+    assert isinstance(denied_again, OcrError) and denied_again.code == "reader_budget_exhausted"
+    assert ledger_rows(resolved, "SELECT * FROM claude_escalation_spend") == before
+    assert len(before) == len(calls) == 1
+    assert ledger_rows(resolved, "SELECT used FROM ocr_windows") == [(1,)]
+
+
+@pytest.mark.asyncio
+async def test_claude_ocr_books_configured_role_and_ordinary_reader_can_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude_double(monkeypatch)
+    resolved = authorize("claude", tmp_path)
+    settings = active_settings("claude")
+    assert isinstance(await read_one(cloud_backend(resolved, settings)), dict)
+    (row,) = ledger_rows(
+        resolved,
+        "SELECT r.role,r.purpose,r.state,r.receipt_json,s.model_id,s.attempts,s.max_output_tokens "
+        "FROM claude_call_reservations r JOIN claude_escalation_spend s USING(call_id)",
+    )
+    assert row[:3] == ("ocr_cloud", "ocr", "succeeded")
+    assert row[4:] == (settings.model, 1, 71)
+    assert json.loads(row[3]) == {"input_tokens": 2, "output_tokens": 3, "stop_reason": "end_turn"}
+    owner = resolved.ocr_claude_owner
+    assert owner is not None
+    ledger = ClaudeCallLedger(resolved.project_paths, owner.settings.ledger)
+    budget = owner.settings.escalation.budget
+    assert all(value == 0 for value in ledger.counts().values())
+    assert ledger.usd_status(budget).month_spend == Fraction(17, 10_000_000)
+    assert (
+        ledger.reserve(
+            "existing-evaluation-reader",
+            "0" * 64,
+            "planner",
+            budget.usd,
+            ClaudeUsdCall.models_request(settings.model),
+        ).role
+        == "planner"
+    )
+
+
+def ocr_config_fixture(root: Path) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    config = root / "configs"
+    (config / "providers").mkdir(parents=True)
+    approved = cloud_profile("claude").ocr_claude_owner
+    assert approved is not None
+    source = Path(approved.settings.capability_snapshot_path)
+    (root / source).write_bytes((ROOT / source).read_bytes())
+    owner = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    ocr = yaml.safe_load((ROOT / "configs/services/ocr-claude.example.yaml").read_text())
+    return config, owner, ocr
+
+
+@pytest.mark.parametrize("missing", ["role", "price"])
+def test_claude_ocr_refuses_missing_role_or_price_at_profile_load(
+    missing: str, tmp_path: Path
+) -> None:
+    config, owner, ocr = ocr_config_fixture(tmp_path)
+    if missing == "role":
+        del ocr["ocr"]["cloud"]["claude_usd"]["role"]
+    else:
+        owner["claude"]["escalation"]["budget"]["usd"]["prices_usd_per_mtok"].clear()
+    (config / "dev.yaml").write_text(yaml.safe_dump(owner), encoding="utf-8")
+    profile = config / "ocr.yaml"
+    profile.write_text(yaml.safe_dump(ocr), encoding="utf-8")
+    with pytest.raises(ConfigurationError):
+        load_ocr_service_settings(profile, tmp_path)
+
+
+def test_claude_ocr_refuses_used_historical_count_file_at_profile_load(tmp_path: Path) -> None:
+    config, owner, ocr = ocr_config_fixture(tmp_path)
+    (config / "dev.yaml").write_text(yaml.safe_dump(owner), encoding="utf-8")
+    grant = active_settings("claude").cloud
+    assert grant is not None
+    ocr["ocr"]["cloud"].update(grant.model_dump())
+    profile = config / "ocr.yaml"
+    profile.write_text(yaml.safe_dump(ocr), encoding="utf-8")
+    historical = tmp_path / grant.ledger_path
+    load_ocr_service_settings(profile, tmp_path)
+    assert not historical.exists()
+    historical.parent.mkdir(parents=True)
+    historical.touch()
+    load_ocr_service_settings(profile, tmp_path)
+    ocr_cloud_reader.OcrCallWindow(historical, "claude", grant).reserve(1)
+    with pytest.raises(ConfigurationError, match="historical grant exists") as error:
+        load_ocr_service_settings(profile, tmp_path)
+    assert str(historical) in str(error.value)
+
+
+def test_claude_ocr_does_not_create_a_new_owner_or_load_key(tmp_path: Path) -> None:
+    resolved = authorize("claude", tmp_path, initialize_owner=False)
+    with pytest.raises(OcrError, match="setup_refused"):
+        ocr_cloud_reader.cloud_backend_from_settings(
+            resolved,
+            active_settings("claude"),
+            read_service_key=lambda _: pytest.fail("missing owner reached credential loading"),
+        )
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.asyncio
+async def test_claude_ocr_uses_overridden_owner_profile_credit_and_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, owner, ocr = ocr_config_fixture(tmp_path)
+    usd = owner["claude"]["escalation"]["budget"]["usd"]
+    usd.update(
+        {"time_zone": "UTC", "monthly_credit_usd": {datetime.now(UTC).strftime("%Y-%m"): 0.0}}
+    )
+    owner["claude"]["ledger"]["path"] = "runs/other-owner/claude.sqlite"
+    owner_path = config / "other-owner.yaml"
+    owner_path.write_text(yaml.safe_dump(owner), encoding="utf-8")
+    grant = active_settings("claude").cloud
+    assert grant is not None
+    ocr["ocr"]["cloud"].update(grant.model_dump())
+    ocr["ocr"]["cloud"]["claude_usd"]["owner_profile"] = "configs/other-owner.yaml"
+    ocr["verification"]["attesting_providers"] = ["local", "claude"]
+    profile = config / "ocr.yaml"
+    profile.write_text(yaml.safe_dump(ocr), encoding="utf-8")
+    resolved = load_ocr_service_settings(profile, tmp_path)
+    priced = resolved.ocr_claude_owner
+    assert priced is not None and priced.profile == owner_path
+    ClaudeCallLedger(resolved.project_paths, priced.settings.ledger)
+    calls = claude_double(monkeypatch)
+    refused = await read_one(cloud_backend(resolved, require_ocr_service_settings(resolved)))
+    assert isinstance(refused, OcrError) and refused.code == "reader_budget_exhausted"
+    assert calls == []
+    assert (tmp_path / "runs/other-owner/claude.sqlite").is_file()
+    assert not (tmp_path / "runs/claude-provider/call-ledger.sqlite3").exists()
+
+
+@pytest.mark.asyncio
+async def test_claude_ocr_cancellation_before_transport_releases_both_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = authorize("claude", tmp_path)
+    settings = active_settings("claude", max_calls=1)
+    entered = asyncio.Event()
+
+    async def opening(**kwargs: Any) -> None:
+        entered.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(claude_client, "official_claude_client", opening)
+    task = asyncio.create_task(read_one(cloud_backend(resolved, settings)))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert ledger_rows(resolved, "SELECT used FROM ocr_windows") == [(0,)]
+    assert ledger_rows(resolved, "SELECT state FROM claude_call_reservations") == [("cancelled",)]
+    owner = resolved.ocr_claude_owner
+    assert owner is not None
+    ledger = ClaudeCallLedger(resolved.project_paths, owner.settings.ledger)
+    assert ledger.usd_status(owner.settings.escalation.budget).month_spend == 0
 
 
 @pytest.mark.parametrize(
@@ -495,7 +757,7 @@ async def test_provider_sdk_input_is_bounded_and_has_unique_keys(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["gemini", "claude"])
 async def test_pinned_sdk_parses_mock_transport_and_applies_profile_response_cap(
-    provider: str, monkeypatch: pytest.MonkeyPatch
+    provider: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     settings = active_settings(provider)
     grant = settings.cloud
@@ -531,14 +793,24 @@ async def test_pinned_sdk_parses_mock_transport_and_applies_profile_response_cap
     gemini_transport = httpx.MockTransport(gemini)
     claude_transport = httpx2.MockTransport(claude)
     monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda *_: gemini_transport)
-    monkeypatch.setattr(httpx2.AsyncClient, "_transport_for_url", lambda *_: claude_transport)
-    adapter = (
-        ocr_cloud_reader._gemini_read if provider == "gemini" else ocr_cloud_reader._claude_read
+    safe_transport = claude_client.safe_claude_http_transport
+    monkeypatch.setattr(
+        claude_client,
+        "safe_claude_http_transport",
+        lambda key, limit, **kw: safe_transport(key, limit, claude_transport, **kw),
     )
-    result = await adapter("TEST_ONLY_OCR", settings.model, grant, prepared())
+    resolved = authorize(provider, tmp_path)
+
+    async def invoke(current: OcrSettings):
+        result = await read_one(cloud_backend(resolved, current))
+        if isinstance(result, OcrError):
+            raise result
+        return result
+
+    result = await invoke(settings)
     assert result == {"model": "reported-model", "finish_reason": "stop", "text": GROUNDED}
     small = grant.model_copy(update={"max_response_bytes": 9})
     with pytest.raises(OcrError, match="response_too_large"):
-        await adapter("TEST_ONLY_OCR", settings.model, small, prepared())
+        await invoke(settings.model_copy(update={"cloud": small}))
     host = {"gemini": "generativelanguage.googleapis.com", "claude": "api.anthropic.com"}[provider]
     assert seen == [host, host]

@@ -448,7 +448,10 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "prompt_segments.py",
     "text_carriers.py",
     "text_check.py",
+    # Shared Claude admission and its prepared OCR image dependency.
+    "ocr_call_window.py",
     "ocr_contracts.py",
+    "ocr_image.py",
     "prompts.py",
     "qwen_requirement_provider.py",
     "qwen_process_custody.py",

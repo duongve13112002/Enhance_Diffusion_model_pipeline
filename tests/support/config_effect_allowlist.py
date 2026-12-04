@@ -2264,6 +2264,13 @@ EXEMPTIONS: tuple[Exemption, ...] = (
 
 
 PINS: tuple[Exemption, ...] = (
+    Exemption(
+        "config.OcrClaudeUsdSettings.role",
+        SCHEMA_PINNED,
+        "The shared Claude ledger accepts only the OCR role for an OCR reservation. "
+        "The role identifies the stored reservation. The owner profile supplies its pricing.",
+        "315,821|claude_call_ledger.py|ClaudeCallLedger.reserve_ocr",
+    ),
     # The vast_flow_profile entry point now loads this client section at runtime, so the key is
     # effective (it was an exemption while only scripts read it); the marker stays single-valued.
     Exemption(

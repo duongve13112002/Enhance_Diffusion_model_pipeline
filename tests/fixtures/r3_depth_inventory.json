@@ -440,10 +440,10 @@
     "function": "create",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "call": "loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique_ocr_pairs if self._ocr else None)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Claude snapshot/schema/HTTP parsing uses the shared bounded JSON guard.",
+    "reason": "The shared Claude SDK response parser enforces the request depth limit and rejects duplicate JSON keys in OCR replies.",
     "upstream": "Project json_depth guard; installed anthropic 1.12.1 uses the materialized bounded tree.",
     "byte_cap": "snapshot 262144; HTTP configured <=1048576; wire request <=snapshot max_request_bytes"
   },

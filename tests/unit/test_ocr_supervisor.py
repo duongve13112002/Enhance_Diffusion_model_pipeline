@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -838,7 +839,8 @@ def test_a_hard_killed_front_does_not_leave_a_busy_worker_behind(tmp_path: Path)
             front.kill()
             front.wait(timeout=30)
         if worker is not None and sup.process_alive(worker):
-            os.kill(worker, signal.SIGTERM)  # a failed assertion must not leave the worker
+            with suppress(ProcessLookupError):
+                os.kill(worker, signal.SIGTERM)  # a failed assertion must not leave the worker
 
 
 def test_the_worker_is_inside_the_job_of_its_front_on_windows(tmp_path: Path, mode: Any) -> None:

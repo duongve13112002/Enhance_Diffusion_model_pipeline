@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import closing, suppress
@@ -12,12 +10,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
-import anthropic
-import certifi
 import httpx
-import httpx2
 from google.genai import types
 
+from .claude_call_ledger import ClaudeCallLedger, ClaudeLedgerError
+from .claude_client import claude_ocr_message
 from .config import (
     ConfigurationError,
     OcrCloudReaderSettings,
@@ -26,15 +23,16 @@ from .config import (
 )
 from .gemini_client_pin import pinned_gemini_client
 from .json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from .ocr_call_window import reserve_ocr_count
 from .ocr_contracts import OcrError, unique_ocr_pairs
 from .ocr_image import PreparedImage
 from .ocr_settings import OcrSettings
 from .ocr_vlm_reader import OcrRemoteResult, RemoteOcrBackend
 from .secrets import SecretLoadError
 from .sqlite_driver import SqliteDriver, SqliteSetupError
+from .wait_limits import bounded_wait
 
-# Protocol-bound upstream origin and media type. The service supplies prepared PNG bytes.
-_CLAUDE_ORIGIN: Final = "https://api.anthropic.com"
+# Protocol-bound media type. The service supplies prepared PNG bytes.
 _PNG: Final = "image/png"
 
 
@@ -51,47 +49,11 @@ class OcrCallWindow:
             raise OcrError("setup_refused") from None
 
     def reserve(self, seconds: float) -> None:
-        grant = self._grant
-        start = grant.window_start.isoformat(timespec="microseconds")
-        end = grant.window_end.isoformat(timespec="microseconds")
-        key = (self._provider, grant.window_id)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(self._sqlite.connect(self._path, timeout=seconds)) as db, db:
+            with closing(self._sqlite.connect(self._path, timeout=bounded_wait(seconds))) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                now = datetime.now(UTC)
-                if not grant.window_start <= now < grant.window_end:
-                    raise OcrError("reader_budget_exhausted")
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS ocr_windows (
-                    provider TEXT NOT NULL, window_id TEXT NOT NULL, starts TEXT NOT NULL,
-                    ends TEXT NOT NULL, cap INTEGER NOT NULL, used INTEGER NOT NULL,
-                    PRIMARY KEY (provider, window_id))"""
-                )
-                window = db.execute(
-                    "SELECT starts, ends, cap FROM ocr_windows WHERE provider=? AND window_id=?",
-                    key,
-                ).fetchone()
-                if window is None:
-                    overlap = db.execute(
-                        "SELECT 1 FROM ocr_windows WHERE provider=? AND starts < ? AND ends > ?",
-                        (self._provider, end, start),
-                    ).fetchone()
-                    if overlap is not None:
-                        raise OcrError("setup_refused")
-                    db.execute(
-                        "INSERT INTO ocr_windows VALUES (?, ?, ?, ?, ?, 0)",
-                        (*key, start, end, grant.max_calls),
-                    )
-                elif window != (start, end, grant.max_calls):
-                    raise OcrError("setup_refused")
-                reserved = db.execute(
-                    "UPDATE ocr_windows SET used=used+1 "
-                    "WHERE provider=? AND window_id=? AND used<cap",
-                    key,
-                )
-                if reserved.rowcount != 1:
-                    raise OcrError("reader_budget_exhausted")
+                reserve_ocr_count(db, self._provider, self._grant, datetime.now(UTC))
         except (OSError, self._sqlite.Error, SqliteSetupError):
             raise OcrError("setup_refused") from None
 
@@ -120,18 +82,7 @@ class _GeminiStream(httpx.AsyncByteStream):
         await self._stream.aclose()
 
 
-class _ClaudeStream(httpx2.AsyncByteStream):
-    def __init__(self, stream: httpx2.AsyncByteStream, limit: int) -> None:
-        self._stream, self._limit = stream, limit
-
-    def __aiter__(self) -> AsyncIterator[bytes]:
-        return _bounded_chunks(self._stream.__aiter__(), self._limit)
-
-    async def aclose(self) -> None:
-        await self._stream.aclose()
-
-
-def _check_headers(headers: httpx.Headers | httpx2.Headers, limit: int) -> None:
+def _check_headers(headers: httpx.Headers, limit: int) -> None:
     if headers.get("content-encoding", "identity") != "identity":
         raise OcrError("reader_output_invalid")
     declared = headers.get("content-length")
@@ -201,71 +152,6 @@ async def _gemini_read(
     )
 
 
-async def _claude_read(
-    key: str, model: str, grant: OcrCloudReaderSettings, image: PreparedImage
-) -> dict[str, object]:
-    async def limit_response(response: httpx2.Response) -> None:
-        try:
-            _check_headers(response.headers, grant.max_response_bytes)
-            if not isinstance(response.stream, httpx2.AsyncByteStream):
-                raise OcrError("reader_output_invalid")
-            response.stream = _ClaudeStream(response.stream, grant.max_response_bytes)
-        except OcrError:
-            await response.aclose()
-            raise
-
-    try:
-        async with (
-            httpx2.AsyncClient(
-                trust_env=False,
-                follow_redirects=False,
-                verify=ssl.create_default_context(cafile=certifi.where()),
-                event_hooks={"response": [limit_response]},
-            ) as http,
-            anthropic.AsyncAnthropic(
-                api_key=key,
-                base_url=_CLAUDE_ORIGIN,
-                max_retries=0,
-                http_client=http,
-                default_headers={"Accept-Encoding": "identity"},
-            ) as client,
-        ):
-            message = await client.messages.create(
-                model=model,
-                max_tokens=grant.max_output_tokens,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "image",
-                                "source": {
-                                    "type": "base64",
-                                    "media_type": _PNG,
-                                    "data": base64.b64encode(image.png).decode("ascii"),
-                                },
-                            },
-                            {"type": "text", "text": grant.prompt},
-                        ],
-                    }
-                ],
-            )
-    except anthropic.APIConnectionError as error:
-        # The SDK wraps transport-hook refusals as connection errors.
-        if isinstance(error.__cause__, OcrError):
-            raise OcrError(error.__cause__.code) from None
-        raise
-    if not message.content or any(part.type != "text" for part in message.content):
-        raise OcrError("reader_output_invalid")
-    return _reply(
-        "".join(part.text for part in message.content if part.type == "text"),
-        message.stop_reason,
-        "end_turn",
-        "max_tokens",
-        message.model,
-    )
-
-
 def _reply(
     text: str, finish: object, complete: str, truncated: str, model: object
 ) -> dict[str, object]:
@@ -280,9 +166,7 @@ def _reply(
     return result
 
 
-_CloudRead = Callable[
-    [str, str, OcrCloudReaderSettings, PreparedImage], Awaitable[dict[str, object]]
-]
+_CloudRead = Callable[[PreparedImage, float, Callable[[], None]], Awaitable[dict[str, object]]]
 
 
 class CloudOcrBackend(RemoteOcrBackend):
@@ -290,20 +174,21 @@ class CloudOcrBackend(RemoteOcrBackend):
         self,
         settings: OcrSettings,
         grant: OcrCloudReaderSettings,
-        key: str,
-        window: OcrCallWindow,
+        window: OcrCallWindow | None,
         read: _CloudRead,
     ) -> None:
         super().__init__(settings, time.monotonic)
-        self._grant, self._key, self._window, self._read = grant, key, window, read
+        self._grant, self._window, self._read = grant, window, read
 
     async def _reserve(self, seconds: float) -> None:
-        task = asyncio.create_task(asyncio.to_thread(self._window.reserve, seconds))
+        window = self._window
+        if window is None:
+            return
+        task = asyncio.create_task(asyncio.to_thread(window.reserve, seconds))
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:
-            # SQLite cannot be cancelled from the event loop. Drain the reservation before
-            # releasing this slot so no write can outlive the backend that owns it.
+            # The ledger write must finish before the owning request releases its slot.
             with suppress(OcrError):
                 await task
             raise
@@ -318,23 +203,22 @@ class CloudOcrBackend(RemoteOcrBackend):
                 replies.append(OcrError("request_timeout"))
                 continue
             dispatched = False
+
+            def on_dispatch() -> None:
+                nonlocal dispatched
+                self._calls += 1
+                dispatched = True
+
             try:
                 async with asyncio.timeout(seconds):
-                    await self._reserve(seconds)
-                    self._calls += 1
-                    dispatched = True
-                    replies.append(
-                        await self._read(self._key, self._settings.model, self._grant, image)
-                    )
+                    if self._window is not None:
+                        await self._reserve(seconds)
+                        on_dispatch()
+                    replies.append(await self._read(image, seconds, on_dispatch))
             except OcrError as error:
                 self._failed_calls += int(dispatched)
                 replies.append(error)
-            except (
-                TimeoutError,
-                anthropic.APITimeoutError,
-                httpx.TimeoutException,
-                httpx2.TimeoutException,
-            ):
+            except (TimeoutError, httpx.TimeoutException):
                 self._failed_calls += int(dispatched)
                 replies.append(OcrError("request_timeout"))
             except Exception:
@@ -356,21 +240,70 @@ def cloud_backend_from_settings(
         or settings.reader not in resolved.settings.verification.attesting_providers
     ):
         raise OcrError("setup_refused")
-    readers: dict[str, _CloudRead] = {"gemini": _gemini_read, "claude": _claude_read}
-    reader = readers.get(settings.reader)
-    if reader is None:
-        raise OcrError("setup_refused")
+    window = None
+    owner = resolved.ocr_claude_owner
+    shared = None
     try:
-        path = resolved.project_paths.resolve(grant.ledger_path, approved_directories={"runs"})
+        if settings.reader == "claude":
+            if (
+                owner is None
+                or grant.claude_usd is None
+                or owner.settings.model_id != settings.model
+                or grant.expected_upstream_model != settings.model
+                or owner.settings.ledger.sqlite_policy() != grant.sqlite_policy
+                or resolved.project_paths.resolve(
+                    grant.claude_usd.owner_profile, approved_directories={"configs"}
+                )
+                != owner.profile
+            ):
+                raise OcrError("setup_refused")
+            shared = ClaudeCallLedger(
+                resolved.project_paths, owner.settings.ledger, require_existing=True
+            )
+        elif settings.reader == "gemini":
+            path = resolved.project_paths.resolve(grant.ledger_path, approved_directories={"runs"})
+            window = OcrCallWindow(path, settings.reader, grant)
+        else:
+            raise OcrError("setup_refused")
         key = (
             project_service_secret_loader(resolved).load(grant.api_key_file).value
             if read_service_key is None
             else read_service_key(grant.api_key_file)
         )
-    except (SecretLoadError, ConfigurationError, ValueError):
+    except (
+        SecretLoadError,
+        ConfigurationError,
+        ClaudeLedgerError,
+        SqliteSetupError,
+        OSError,
+        ValueError,
+    ):
         raise OcrError("setup_refused") from None
     if not key or not key.strip():
         raise OcrError("setup_refused")
-    return CloudOcrBackend(
-        settings, grant, key, OcrCallWindow(path, settings.reader, grant), reader
-    )
+
+    async def read(
+        image: PreparedImage, seconds: float, on_dispatch: Callable[[], None]
+    ) -> dict[str, object]:
+        if shared is not None and owner is not None:
+            message = await claude_ocr_message(
+                ledger=shared,
+                owner=owner,
+                grant=grant,
+                key=key,
+                image=image,
+                seconds=seconds,
+                on_dispatch=on_dispatch,
+            )
+            if not message.content or any(part.type != "text" for part in message.content):
+                raise OcrError("reader_output_invalid")
+            return _reply(
+                "".join(part.text for part in message.content),
+                message.stop_reason,
+                "end_turn",
+                "max_tokens",
+                message.model,
+            )
+        return await _gemini_read(key, settings.model, grant, image)
+
+    return CloudOcrBackend(settings, grant, window, read)

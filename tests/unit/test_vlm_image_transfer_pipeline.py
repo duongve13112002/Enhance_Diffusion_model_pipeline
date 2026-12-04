@@ -13,6 +13,7 @@ import base64
 import hashlib
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -47,6 +48,9 @@ from image_correction.image_transfer import (
     IMAGE_TRANSFER_UNDECODABLE,
     IMAGE_TRANSFER_UNFITTABLE,
 )
+from image_correction.ocr_contracts import OcrError
+from image_correction.ocr_image import OcrImageLimits, prepare_images
+from image_correction.ocr_service import OcrService
 from image_correction.qwen_client import QwenClientError
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierError
 from tests.support.network_guard import no_network  # noqa: F401
@@ -58,6 +62,13 @@ from tests.unit.generation_acceptance_doubles import (
     observation_reply,
     tags_ledger,
     verifier_settings,
+)
+from tests.unit.test_ocr_provenance_cloud import (
+    active_settings,
+    authorize,
+    claude_double,
+    cloud_backend,
+    ledger_rows,
 )
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -291,6 +302,26 @@ def _called_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     return names
 
 
+def _assert_ocr_wire_image_is_bound(builder: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    data = [
+        ast.unparse(value)
+        for node in ast.walk(builder)
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant) and key.value == "data"
+    ]
+    assert data == ["base64.b64encode(image.png).decode('ascii')"], "OCR wire raster"
+
+    cap = "if len(encoded) > model.max_request_bytes:\n    raise OcrError('image_too_large')"
+    body = [ast.unparse(statement) for statement in builder.body]
+    reserve = next(
+        index for index, statement in enumerate(body) if "ledger.reserve_ocr" in statement
+    )
+    assert cap in body and body.index("encoded = _canonical(kwargs)") < body.index(cap) < reserve, (
+        "OCR request cap must bound the serialized request before reservation"
+    )
+
+
 def test_every_claude_and_local_wire_image_goes_through_the_transfer_fit() -> None:
     src = ROOT / "src/image_correction"
     # Ordinary Anthropic images are fit. Manifest-bound edit images preserve approved bytes.
@@ -303,7 +334,8 @@ def test_every_claude_and_local_wire_image_goes_through_the_transfer_fit() -> No
             for child in ast.walk(function)
         )
     ]
-    assert builders == ["_normalise_image", "_exact_edit_image"]
+    assert builders == ["claude_ocr_message", "_normalise_image", "_exact_edit_image"]
+    _assert_ocr_wire_image_is_bound(next(f for f in claude if f.name == "claude_ocr_message"))
     callers = [
         function.name for function in claude if "_normalise_image" in _called_names(function)
     ]
@@ -333,3 +365,100 @@ def test_every_claude_and_local_wire_image_goes_through_the_transfer_fit() -> No
         names = _called_names(function)
         if "b64encode" in names:
             assert "_fit_wire_set" in names, function.name
+
+
+@pytest.mark.parametrize(
+    ("original", "mutation", "reason"),
+    [
+        (
+            "base64.b64encode(image.png)",
+            "base64.b64encode(b'unprepared raster')",
+            "OCR wire raster",
+        ),
+        (
+            "len(encoded) > model.max_request_bytes",
+            "len(image.png) > model.max_request_bytes",
+            "OCR request cap",
+        ),
+    ],
+    ids=["unprepared-bytes", "raw-byte-cap-allows-oversized-request"],
+)
+def test_ocr_wire_inventory_rejects_unbound_or_unbounded_builder(
+    original: str, mutation: str, reason: str
+) -> None:
+    builder = next(
+        f
+        for f in _functions(ROOT / "src/image_correction/claude_client.py")
+        if f.name == "claude_ocr_message"
+    )
+    source = ast.unparse(builder)
+    assert source.count(original) == 1
+    (mutant,) = ast.parse(source.replace(original, mutation)).body
+    assert isinstance(mutant, ast.AsyncFunctionDef)
+    with pytest.raises(AssertionError, match=reason):
+        _assert_ocr_wire_image_is_bound(mutant)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spare_bytes", [0, -1], ids=["at-request-cap", "one-byte-over-cap"])
+async def test_claude_ocr_sends_only_the_prepared_raster_within_the_request_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spare_bytes: int
+) -> None:
+    resolved = authorize("claude", tmp_path)
+    owner = resolved.ocr_claude_owner
+    assert owner is not None
+    settings = active_settings("claude").model_copy(update={"max_long_side": 6})
+    grant = settings.cloud
+    assert grant is not None
+    with io.BytesIO() as buffer:
+        Image.new("RGB", (12, 8), "red").save(buffer, format="JPEG")
+        jpeg = buffer.getvalue()
+    uri = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+    (prepared,) = prepare_images([uri], OcrImageLimits.from_settings(settings))
+    assert prepared.reader_input == (6, 4) and prepared.png != jpeg
+    with Image.open(io.BytesIO(prepared.png)) as raster:
+        assert raster.format == "PNG" and raster.size == (6, 4)
+
+    source = {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": base64.b64encode(prepared.png).decode("ascii"),
+    }
+    expected = {
+        "model": owner.capabilities.model_id,
+        "max_tokens": grant.max_output_tokens,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": source},
+                    {"type": "text", "text": grant.prompt},
+                ],
+            }
+        ],
+    }
+    if owner.settings.inference_geo is not None:
+        expected["inference_geo"] = owner.settings.inference_geo
+    request_size = len(json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode())
+    capabilities = owner.capabilities.model_copy(
+        update={"max_request_bytes": request_size + spare_bytes}
+    )
+    resolved = replace(resolved, ocr_claude_owner=replace(owner, capabilities=capabilities))
+    calls = claude_double(monkeypatch)
+    service = OcrService(settings, cloud_backend(resolved, settings))
+    try:
+        if spare_bytes == 0:
+            await service.read([uri])
+            assert calls == [expected]
+        else:
+            with pytest.raises(OcrError) as refused:
+                await service.read([uri])
+            assert refused.value.code == "image_too_large"
+            assert calls == []
+            assert ledger_rows(resolved, "SELECT call_id FROM claude_call_reservations") == []
+            assert (
+                ledger_rows(resolved, "SELECT name FROM sqlite_schema WHERE name='ocr_windows'")
+                == []
+            )
+    finally:
+        await service.close()

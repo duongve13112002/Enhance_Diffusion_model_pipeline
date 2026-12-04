@@ -36,6 +36,7 @@ from image_correction.support_preview import (
     validate_frozen_preview,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.unit.test_deterministic_composite import _inputs, _rgba, _strategy
 from tests.unit.test_support_assembly import SamExecutor, _mask, _request
 
 
@@ -437,7 +438,6 @@ def test_composite_uses_envelope_gap_and_keeps_outside_pixels_exact():
         CorrectionPipeline,
     )
     from image_correction.deterministic_composite import deterministic_composite
-    from tests.unit.test_deterministic_composite import _inputs, _rgba, _strategy
     from tests.unit.test_support_assembly import _png
 
     request, _, preview = frozen_request(operation=EditOperationKind.INTERACTION)
@@ -481,8 +481,6 @@ def test_composite_uses_envelope_gap_and_keeps_outside_pixels_exact():
 
 
 def test_secondary_composite_dilation_cannot_expand_approved_envelope():
-    from tests.unit.test_deterministic_composite import _strategy
-
     request, _, _ = frozen_request(operation=EditOperationKind.INTERACTION)
     work = assemble_correction_pipeline_input(
         request, preservation_strategy=replace(_strategy(), mask_dilation_px=1)

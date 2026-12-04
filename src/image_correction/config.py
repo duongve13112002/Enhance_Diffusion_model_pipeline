@@ -53,7 +53,7 @@ from .call_limits import (
 )
 from .capture_directory_guard import CaptureNeighbours, directory_parts, parts_overlap
 from .change_kinds import GrantList, flags_from_pairs, grant_pairs, validate_grants
-from .claude_capabilities import load_capabilities, resolve_claude_storage
+from .claude_capabilities import ClaudeModelCapabilities, load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
@@ -6555,6 +6555,13 @@ OCR_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+class OcrClaudeUsdSettings(FrozenConfigModel):
+    """Reference the project profile that owns the shared monthly credit."""
+
+    role: Literal["ocr_cloud"]
+    owner_profile: Annotated[StrictStr, Field(min_length=1)]
+
+
 class OcrCloudReaderSettings(SqliteSettings):
     """An explicit, finite OCR-only grant for one paid reader."""
 
@@ -6568,6 +6575,9 @@ class OcrCloudReaderSettings(SqliteSettings):
     call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1)
     ledger_path: str = Field(min_length=1)
+    claude_usd: OcrClaudeUsdSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     window_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
     window_start: AwareDatetime
     window_end: AwareDatetime
@@ -15949,6 +15959,14 @@ class ResolvedRuntimeSettings:
     config_path: Path | None = None
     service_credential_root: Path | None = None
     vlm_source_config_json: str | None = None
+    ocr_claude_owner: ResolvedOcrClaudeOwner | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedOcrClaudeOwner:
+    profile: Path
+    settings: ClaudeSettings
+    capabilities: ClaudeModelCapabilities
 
 
 def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:

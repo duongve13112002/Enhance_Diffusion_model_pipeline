@@ -81,6 +81,7 @@ from tests.unit.test_count_removal import (
     sam_candidates,
     t1_ledger,
 )
+from tests.unit.test_deterministic_composite import _strategy
 from tests.unit.test_missing_object_placement import SAT, WRONG, validate_plan, verdicts
 from tests.unit.test_support_assembly import SamExecutor, _capabilities, _mask, _request
 from tests.unit.test_support_preview import settings as preview_settings
@@ -274,8 +275,6 @@ def test_a_route_without_a_native_mask_refuses_by_name(transport: MaskTransport)
 
 
 def test_a_dilated_composite_mask_refuses() -> None:
-    from tests.unit.test_deterministic_composite import _strategy
-
     request, _, _ = count_request()
     work = assemble(request, replace(_strategy(), mask_dilation_px=1))
     assert (work.support_status, work.support_reason_code) == (

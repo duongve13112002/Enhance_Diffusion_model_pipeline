@@ -4,22 +4,28 @@ from __future__ import annotations
 
 import math
 import os
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Final
 
 from pydantic import model_validator
 
+from .claude_capabilities import load_capabilities
+from .claude_usd_budget import price_for, resolve_time_zone
 from .config import (
     ConfigurationError,
     OcrPaddleSettings,
     OcrSuryaSettings,
+    ResolvedOcrClaudeOwner,
     ResolvedRuntimeSettings,
     ServiceProfileKind,
+    load_runtime_settings,
     load_service_settings,
     validate_resource_lease,
 )
 from .config import OcrSettings as OcrProfileShape
+from .ocr_call_window import grant_bounds
 from .ocr_identity import (
     ReaderIdentity,
     cloud_identity_sha256,
@@ -27,7 +33,10 @@ from .ocr_identity import (
     reader_identity,
     vlm_identity_sha256,
 )
+from .paths import ProjectPaths
 from .resource_settings import ResourceCapabilities, check_capabilities
+from .sqlite_driver import SqliteDriver, SqliteSetupError, sqlite_ledger_file_identity
+from .wait_limits import bounded_wait
 
 # What the OCR service can honour today (decisions 364, 366): the worker caps the CUDA
 # allocator or runs on the CPU, drains on idle, and proves release by process exit.
@@ -104,6 +113,10 @@ class OcrSettings(OcrProfileShape):
         remote = self.vlm or self.cloud
         if remote is not None:
             self._validate_remote_reader(remote.call_timeout_seconds)
+            if self.cloud is not None and (self.cloud.claude_usd is not None) != (
+                self.reader == "claude"
+            ):
+                raise ValueError("OCR Claude requires its shared USD role and owner profile")
             if self.cloud is not None and (self.cloud.temperature is None) != (
                 self.reader == "claude"
             ):
@@ -327,7 +340,78 @@ def load_ocr_service_settings(
         raise ConfigurationError("OCR service configuration did not pass validation") from error
     # model_copy performs no validation: only install the freshly validated subtype.
     settings = resolved.settings.model_copy(update={"ocr": validated})
-    return replace(resolved, settings=settings)
+    owner = _resolve_claude_ocr_owner(resolved.project_paths, validated)
+    return replace(resolved, settings=settings, ocr_claude_owner=owner)
+
+
+def _resolve_claude_ocr_owner(
+    paths: ProjectPaths, settings: OcrSettings
+) -> ResolvedOcrClaudeOwner | None:
+    if settings.reader != "claude":
+        return None
+    grant = settings.cloud
+    if grant is None or grant.claude_usd is None:
+        raise ConfigurationError("OCR Claude requires its shared USD role and owner profile")
+    profile = paths.resolve(
+        grant.claude_usd.owner_profile, approved_directories={"configs"}, require_exists=True
+    )
+    owner = load_runtime_settings(profile, paths.root).settings.claude
+    if (
+        owner is None
+        or settings.model != owner.model_id
+        or grant.expected_upstream_model != owner.model_id
+        or owner.ledger.sqlite_policy() != grant.sqlite_policy
+    ):
+        raise ConfigurationError("OCR Claude model or SQLite policy does not match its USD owner")
+    usd = owner.escalation.budget.usd
+    if owner.model_id not in usd.prices_usd_per_mtok:
+        raise ConfigurationError("OCR Claude USD owner has no price for the configured model")
+    try:
+        price_for(usd, owner.model_id)
+        resolve_time_zone(usd.time_zone)
+        capability = load_capabilities(paths, owner)
+    except ValueError as error:
+        raise ConfigurationError(
+            "OCR Claude USD pricing or capability snapshot is invalid"
+        ) from error
+    if grant.max_output_tokens > capability.max_output_tokens:
+        raise ConfigurationError("OCR Claude output limit exceeds the approved model capability")
+    historical = paths.resolve(grant.ledger_path, approved_directories={"runs"})
+    if historical == paths.resolve(owner.ledger.path, approved_directories={"runs"}):
+        raise ConfigurationError("OCR Claude historical path must differ from its USD ledger")
+    if historical.exists():
+        driver = None
+        try:
+            sqlite_ledger_file_identity(historical)
+            driver = SqliteDriver(grant.sqlite_policy)
+            start, end = grant_bounds(grant)
+            with closing(
+                driver.connect(
+                    f"{historical.as_uri()}?mode=ro",
+                    uri=True,
+                    timeout=bounded_wait(grant.call_timeout_seconds),
+                )
+            ) as db:
+                table = db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ocr_windows'"
+                ).fetchone()
+                if (
+                    table is not None
+                    and db.execute(
+                        "SELECT 1 FROM ocr_windows WHERE provider='claude' "
+                        "AND (window_id=? OR (starts < ? AND ends > ?)) LIMIT 1",
+                        (grant.window_id, end, start),
+                    ).fetchone()
+                    is not None
+                ):
+                    raise ConfigurationError(f"OCR Claude historical grant exists in {historical}")
+        except (OSError, SqliteSetupError) as error:
+            raise ConfigurationError(f"OCR Claude cannot inspect {historical}") from error
+        except Exception as error:
+            if driver is not None and isinstance(error, driver.Error):
+                raise ConfigurationError(f"OCR Claude cannot inspect {historical}") from error
+            raise
+    return ResolvedOcrClaudeOwner(profile, owner, capability)
 
 
 def require_ocr_service_settings(resolved: ResolvedRuntimeSettings) -> OcrSettings:

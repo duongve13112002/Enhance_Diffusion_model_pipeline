@@ -18,10 +18,12 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import suppress
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, ClassVar
+from unittest.mock import Mock
 
 import pytest
 from hypothesis import given, settings
@@ -2076,6 +2078,40 @@ def _member_gone(member: int, *, deadline_seconds: float = 5.0) -> bool:
     return True
 
 
+def _cleanup_stubborn_group(process: Any, member: int) -> None:
+    try:
+        if vast_host._pid_alive(member):
+            with suppress(ProcessLookupError):
+                vast_host.os.kill(member, _KILL)
+    finally:
+        try:
+            process.wait(timeout=10)
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
+
+
+def test_stubborn_group_cleanup_reaps_the_leader_when_the_member_disappears(monkeypatch) -> None:
+    process = Mock()
+    kill = Mock(side_effect=ProcessLookupError)
+    monkeypatch.setattr(vast_host, "_pid_alive", lambda _: True)
+    monkeypatch.setattr(vast_host.os, "kill", kill)
+    _cleanup_stubborn_group(process, 123)
+    kill.assert_called_once_with(123, _KILL)
+    process.wait.assert_called_once_with(timeout=10)
+    process.stdout.close.assert_called_once_with()
+
+
+def test_stubborn_group_cleanup_propagates_other_signal_errors(monkeypatch) -> None:
+    process = Mock()
+    monkeypatch.setattr(vast_host, "_pid_alive", lambda _: True)
+    monkeypatch.setattr(vast_host.os, "kill", Mock(side_effect=PermissionError))
+    with pytest.raises(PermissionError):
+        _cleanup_stubborn_group(process, 123)
+    process.wait.assert_called_once_with(timeout=10)
+    process.stdout.close.assert_called_once_with()
+
+
 @needs_posix_groups
 def test_terminate_process_group_kills_a_term_ignoring_member_after_the_leader_exits(
     tmp_path: Path,
@@ -2088,10 +2124,7 @@ def test_terminate_process_group_kills_a_term_ignoring_member_after_the_leader_e
         assert process.poll() is not None
         assert _member_gone(member), "the SIGTERM-ignoring member survived"
     finally:
-        if vast_host._pid_alive(member):
-            vast_host.os.kill(member, _KILL)
-        if process.stdout is not None:
-            process.stdout.close()
+        _cleanup_stubborn_group(process, member)
 
 
 @needs_posix_groups
@@ -2109,11 +2142,7 @@ def test_stop_group_by_pid_kills_a_term_ignoring_member_after_the_leader_exits(
         assert result == "killed"
         assert _member_gone(member), "the SIGTERM-ignoring member survived"
     finally:
-        if vast_host._pid_alive(member):
-            vast_host.os.kill(member, _KILL)
-        process.wait(timeout=10)
-        if process.stdout is not None:
-            process.stdout.close()
+        _cleanup_stubborn_group(process, member)
 
 
 def test_the_default_group_probes_are_group_wide() -> None:

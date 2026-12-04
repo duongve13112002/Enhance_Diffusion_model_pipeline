@@ -1351,16 +1351,19 @@ async def test_api_request_deadline_wraps_the_complete_endpoint(project_tmp: Pat
     )
     started_import = threading.Event()
     finished = threading.Event()
+    release_import = threading.Event()
 
     def slow_import(*_args):  # type: ignore[no-untyped-def]
         started_import.set()
-        time.sleep(0.3)
-        finished.set()
+        try:
+            assert release_import.wait(timeout=15.0)
+        finally:
+            finished.set()
         return "authorization-1", True
 
     app = create_correction_jobs_app(
         runtime=runtime,
-        limits=replace(api_limits(), request_timeout_seconds=0.1),
+        limits=replace(api_limits(), request_timeout_seconds=1.0),
         planning_factory=lambda submission, source_bytes: gate_invocation(
             project_tmp,
             submission.planning_request,
@@ -1378,27 +1381,27 @@ async def test_api_request_deadline_wraps_the_complete_endpoint(project_tmp: Pat
             base_url="http://test",
         ) as client,
     ):
-        started = time.perf_counter()
-        response = await client.post(
-            "/v1/correction/jobs/slow-import/reviewed-authorizations",
-            content=b'{"manifest":"reviewed"}',
-            headers={
-                "x-actor": "actor-1",
-                "idempotency-key": "slow-import-1",
-                "content-type": (
-                    "application/vnd.image-correction.reviewed-authorization+json;version=1"
-                ),
-            },
-        )
-        elapsed = time.perf_counter() - started
-        assert response.status_code == 408
-        assert elapsed < 0.2
-
-    assert response.json() == {"error": "correction_request_timeout"}
-    if started_import.is_set():
-        assert finished.is_set()
-    else:
-        assert not finished.is_set()
+        try:
+            async with asyncio.timeout(10.0):
+                response = await client.post(
+                    "/v1/correction/jobs/slow-import/reviewed-authorizations",
+                    content=b'{"manifest":"reviewed"}',
+                    headers={
+                        "x-actor": "actor-1",
+                        "idempotency-key": "slow-import-1",
+                        "content-type": (
+                            "application/vnd.image-correction.reviewed-authorization+json;version=1"
+                        ),
+                    },
+                )
+            # Prove the HTTP response precedes the worker's release even on a loaded CI host.
+            assert started_import.is_set()
+            assert response.status_code == 408
+            assert response.json() == {"error": "correction_request_timeout"}
+            assert not finished.is_set()
+        finally:
+            release_import.set()
+    assert finished.is_set()
 
 
 @pytest.mark.asyncio
