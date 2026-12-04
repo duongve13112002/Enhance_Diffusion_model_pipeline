@@ -707,12 +707,12 @@ def reader_cmd(run: Run, mode: str, cell: str, path: str, names: bool = False) -
 A1_EXIT_ZERO_COMMAND = 'powershell -NoProfile -Command "exit 0"'
 A1_EXIT_THREE_COMMAND = 'powershell -NoProfile -Command "exit 3"'
 # protocol-bound (measured A67-MEAS H1, run ba423c): a finished run_command step carries its exit code only in
-# the header of `tool_info.output`, "Command exited with code N."; the agent's own output follows the
-# "Command output:" marker and is never read. `exit 3` and a curl exit 7 both read 1. Builds up to 02707ffb
-# put two timestamp lines first; build 1f9bb9c4 (2026-12-04, run f1dd52) starts with the code line. The
-# timestamp pair is optional only as a whole, and the `\A` anchor keeps an agent look-alike out.
+# the header of `tool_info.output`, "Command exited with code N.". `exit 3` and a curl exit 7 both read 1.
+# Builds through 02707ffb used a timestamp pair. Build 1f9bb9c4 emitted bare headers and whole-second
+# durations (A4 a5848b, stream lines 14 and 17). Allow one metadata variant at the start of the output.
 EXIT_HEADER = re.compile(
-    r"\A(?:Created At: [^\n]*\nCompleted At: [^\n]*\n)?Command exited with code (\d{1,5})\.(?:\n|\Z)"
+    r"\A(?:Created At: [^\n]*\nCompleted At: [^\n]*\n|Duration: (?:0|[1-9][0-9]*)s\n)?"
+    r"Command exited with code (\d{1,5})\.(?:\n|\Z)"
 )
 # protocol-bound (measured): the only reported values; any other value is a shape agy was never seen to report
 MEASURED_EXIT_CODES = frozenset((0, 1))

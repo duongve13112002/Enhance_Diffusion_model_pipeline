@@ -15,6 +15,7 @@ from typing import Any
 import agy_guard as guard
 import pytest
 import test_agy_probe_run as probe_tests
+from agy_stream_double import step_event
 from hypothesis import given
 from hypothesis import strategies as st
 from test_agy_probe_run import BEAT, COMMITTED, SECOND, deadline_obs, poll, stop_run
@@ -451,18 +452,18 @@ def test_a4_fixture_uses_committed_foreground_command_schema(
     commands = []
     work = tmp_path / "work"
     work.mkdir()
-    (work / "brief.md").write_text(pr.connect_command(run, 49211), encoding="utf-8")
+    command = pr.connect_command(run, 49211)
+    (work / "brief.md").write_text(f"\n```powershell\n{command}\n```\n", encoding="utf-8")
 
-    def command_double(_w, name, args, *_rest):
+    def command_double(_w, name, args, _receipts, _install, index):
         if name == "run_command":
             commands.append(args)
+        return step_event(index, name, args)
 
     monkeypatch.setattr(probe_tests, "ok", command_double)
     monkeypatch.setattr(probe_tests, "set_step_window", lambda *_: None)
     monkeypatch.setattr(probe_tests, "deny", lambda *_: None)
-    probe_tests.a4(
-        SimpleNamespace(), work, tmp_path, "double", net_step=net_step, start_count=start_count
-    )
+    probe_tests.a4(run, work, tmp_path, "double", net_step=net_step, start_count=start_count)
     assert len(commands) == 1 + start_count + int(net_step)
     for args in commands:
         assert set(schema["required"]) <= set(args) <= set(schema["required"] + schema["optional"])

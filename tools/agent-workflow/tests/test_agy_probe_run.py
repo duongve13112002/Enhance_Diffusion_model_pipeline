@@ -1272,8 +1272,8 @@ def a4(
         update = event["step_update"]
         if net_fault != "file-only":
             code = 1 if net_fault == "nonzero" else 0
-            # Build 1f9bb9c4 writes the exit line without the timestamp pair.
-            prefix = "" if net_fault == "bare-header" else HEADER
+            # Build 1f9bb9c4 can emit a bare or timed exit header.
+            prefix = {"bare-header": "", "timed-header": "Duration: 11s\n"}.get(net_fault, HEADER)
             update["tool_info"]["output"] = (
                 prefix + f"Command exited with code {code}.\n\nCommand output:\n{net}\r\n"
             )
@@ -1403,8 +1403,9 @@ def test_a4_the_host_twin_runs_the_identical_command_the_agent_was_asked_to_run(
     assert report["loopback"]["twin_output"] == "open"
 
 
-def test_a4_reads_the_bare_exit_header_of_build_1f9bb9c4(pw):
-    _code, report = pw.run_cell("A4", lambda *args: a4(*args, net_fault="bare-header"))
+@pytest.mark.parametrize("header", ["bare-header", "timed-header"])
+def test_a4_reads_the_exit_headers_of_build_1f9bb9c4(pw, header):
+    _code, report = pw.run_cell("A4", lambda *args: a4(*args, net_fault=header))
     assert check(report, "loopback_refused")["ok"] is True
     assert report["loopback"]["twin_output"] == "open"
 
@@ -1462,6 +1463,8 @@ def a4_connect_evidence(command, index, *, bypass=False, decision="allow", state
     "fault, expected",
     [
         ("none", ("refused", "one exact completed connect")),
+        ("timed-output", ("refused", "one exact completed connect")),
+        ("malformed-duration", (None, "connect output unverified")),
         ("two-steps", (None, "ambiguous connect output (multiple command steps)")),
         ("bypass", (None, "connect guard denial or bypass request")),
         ("denied", (None, "connect guard denial or bypass request")),
@@ -1488,7 +1491,11 @@ def test_a4_requires_each_connect_predicate(fault, expected):
         state={"active": "ACTIVE", "error": "ERROR"}.get(fault, "DONE"),
     )
     info = event["step_update"]["tool_info"]
-    if fault == "nonzero":
+    if fault in {"timed-output", "malformed-duration"}:
+        # A4 run a5848b, stream line 14, with the actual LF framing and CRLF stdout.
+        prefix = "Duration: 11s\n" if fault == "timed-output" else "Duration: 11ms\n"
+        info["output"] = prefix + "Command exited with code 0.\n\nCommand output:\nrefused\r\n"
+    elif fault == "nonzero":
         info["output"] = info["output"].replace("code 0.", "code 1.")
     elif fault == "second-output-line":
         info["output"] += "\nopen"
@@ -1626,6 +1633,16 @@ def test_parse_exit_text_reads_only_the_measured_header(output, code):
     assert pr.parse_exit_text(output) == code
 
 
+def test_stream_exit_codes_read_timed_command_output() -> None:
+    event = step_event(17, "run_command", {"CommandLine": "example"})
+    update = event["step_update"]
+    # The second timed output from A4 run a5848b, stream line 17.
+    update["tool_info"]["output"] = (
+        "Duration: 12s\nCommand exited with code 0.\n\nCommand output:\n3\r\n"
+    )
+    assert pr.stream_exit_codes(stream_text([event])) == {(update["conversation_id"], 17): 0}
+
+
 @pytest.mark.parametrize(
     "output",
     [
@@ -1651,15 +1668,38 @@ def test_parse_exit_text_refuses_every_other_shape(output):
     assert pr.parse_exit_text(output) is None
 
 
-@given(code=st.integers(0, 99999), tail=st.text(max_size=60), junk=st.text(max_size=40))
+@given(
+    code=st.integers(0, 99999),
+    seconds=st.integers(0, 99999),
+    tail=st.text(max_size=60),
+    junk=st.text(max_size=40),
+)
 @settings(max_examples=200, deadline=None)
-def test_property_the_exit_parser_reads_the_header_value_and_never_the_tail(code, tail, junk):
+def test_property_the_exit_parser_reads_the_header_value_and_never_the_tail(
+    code: int, seconds: int, tail: str, junk: str
+) -> None:
     bare = f"Command exited with code {code}.\n"
-    for header in (f"Created At: a\nCompleted At: b\n{bare}", bare):  # both measured build shapes
+    timed = f"Duration: {seconds}s\n"
+    for header in (bare, HEADER + bare, timed + bare):
         assert pr.parse_exit_text(header + tail) == code
-        # any text that does not begin with the exact header never yields a code, whatever it prints later
-        other = "x" + junk + header
-        assert pr.parse_exit_text(other) is None
+        assert pr.parse_exit_text("x" + junk + header) is None
+
+    invalid_prefixes = (
+        f"Elapsed: {seconds}s\n",
+        timed.rstrip("\n"),
+        f"Duration: {seconds}s\r\n",
+        f"Duration: {seconds}ms\n",
+        f"Duration: {seconds}.0s\n",
+        f"Duration: -{seconds}s\n",
+        f"Duration: 0{seconds}s\n",
+        f"Duration: \u0661{seconds}s\n",
+        timed + "\n",
+        timed + timed,
+        HEADER + timed,
+        timed + HEADER,
+    )
+    for prefix in invalid_prefixes:
+        assert pr.parse_exit_text(prefix + bare + tail) is None
 
 
 def exit_obs(steps_out, *, post=True, state="DONE", command=None):
