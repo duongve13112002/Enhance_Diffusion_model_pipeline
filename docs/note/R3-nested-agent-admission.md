@@ -1,8 +1,8 @@
 # Nested-agent shell admission (R-267, decision 772)
 
 The guard inspects both shell dialects for Claude and Codex and the PowerShell path
-for agy. A configured program name remains visible unless the launch profile enables
-its exact data position in a standalone literal command.
+for agy. A launch profile can exempt configured names in the data positions of a
+standalone literal command. The parser still inspects the command and its executable arguments.
 
 | Profile grammar | Data positions |
 |---|---|
@@ -18,15 +18,21 @@ its exact data position in a standalone literal command.
 The existing `search_pattern`, `pytest_selection`, `git_message` and `output`
 grammars remain available. The required setting is `worker_runtime.nested_agent_exemptions`
 in Claude's `guard_config.json`, and `runtime.nested_agent_exemptions` in
-`codex_profiles.json` and `agy_profiles.json`. The committed agy mentions policy uses
-an empty list. Unknown options, explicit helper launches, compound commands and
-expansions keep the full scan. The lexical boundary covers submitted command text and
-decoded children. Files and values constructed at execution time are outside it.
+`codex_profiles.json` and `agy_profiles.json`. The committed agy profile uses launch
+scope with the same 15 grammar IDs as Codex. Unknown options, unrecognized wrappers,
+compound commands and expansions keep the full scan. The lexical boundary covers
+submitted command text and decoded children. Files and values constructed at execution
+time are outside it.
 
 Module inspection accepts an optional `-B` before `-m ruff` or `-m mypy`.
 The venv form accepts the PowerShell call operator with a literal interpreter path.
 On Windows the path can use forward slashes or single-quoted native separators.
-The existing pytest slot guard still applies to worker test commands.
+The agy guard recognizes literal pytest selections after the canonical root
+`test_slot.py -- <host venv Python> -m pytest` prefix when the outer interpreter is
+also the host venv and the script is a configured launcher. It keeps pytest plugin
+names and all launcher arguments before the selection visible. The guard digest binds
+the policy and parser source. Existing local agy profiles need the updated policy
+values and a corresponding qualification record before use.
 Ruff and mypy syntax was checked against the installed Ruff 0.16.7 and mypy 2.3.1
 module help under CPython 3.12.10.
 

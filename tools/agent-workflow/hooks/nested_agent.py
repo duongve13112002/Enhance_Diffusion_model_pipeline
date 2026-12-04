@@ -105,6 +105,7 @@ _PYTEST_SWITCHES = {
     "--strict-config",
 }
 _PYTEST_VALUES = {"-n", "-o", "--maxfail", "--basetemp", "--tb", "--import-mode"}
+_PYTEST_SLOT_VALUES = _PYTEST_VALUES | {"-p"}
 _GIT_READ = {"diff", "log", "show", "status", "ls-files", "ls-tree", "rev-parse", "blame", "grep"}
 _GIT_READ_FLAGS = {
     "-s",
@@ -384,9 +385,7 @@ def lint_module_start(
     words: list[str], enabled: Sequence[str], project_python: str | None
 ) -> int | None:
     head = words[0]
-    project_head = project_python is not None and head == project_python
-    if project_python is not None and sys.platform == "win32":
-        project_head = head.replace("\\", "/") == project_python.replace("\\", "/")
+    project_head = project_python is not None and same_path(head, project_python)
     if not (
         (PYTHON_LINT_PATHS in enabled and head == "python")
         or (VENV_PYTHON_LINT_PATHS in enabled and project_head)
@@ -394,6 +393,33 @@ def lint_module_start(
         return None
     option = 2 if words[1:2] == ["-B"] else 1
     return option + 1 if words[option : option + 2] in (["-m", "ruff"], ["-m", "mypy"]) else None
+
+
+def same_path(word: str, expected: str) -> bool:
+    if sys.platform == "win32":
+        return word.replace("\\", "/") == expected.replace("\\", "/")
+    return word == expected
+
+
+def pytest_slot_start(words: list[str], project_python: str, project_test_slot: str) -> int:
+    """Recognize the root test limiter with a literal, same-venv pytest child."""
+    script = 2 if words[1:2] == ["-B"] else 1
+    child = script + 2
+    if (
+        len(words) <= child
+        or words[script + 1] != "--"
+        or not same_path(words[0], project_python)
+        or not same_path(words[script], project_test_slot)
+        or not same_path(words[child], project_python)
+    ):
+        return 0
+    module = child + (2 if words[child + 1 : child + 2] == ["-B"] else 1)
+    return module + 2 if words[module : module + 2] == ["-m", "pytest"] else 0
+
+
+def pytest_positions(words: list[str], start: int, value_options: set[str]) -> dict[int, int]:
+    found = arguments(words, start, _PYTEST_SWITCHES, value_options, {"-k", "-m"})
+    return data_positions(found, all_operands=True)
 
 
 def lint_positions(words: list[str], start: int, enabled: Sequence[str]) -> dict[int, int]:
@@ -453,8 +479,7 @@ def exempt_positions(words: list[str], enabled: Sequence[str]) -> dict[int, int]
     if "pytest_selection" in enabled:
         start = 1 if head == "pytest" else 3 if words[:3] == ["python", "-m", "pytest"] else 0
         if start:
-            found = arguments(words, start, _PYTEST_SWITCHES, _PYTEST_VALUES, {"-k", "-m"})
-            return data_positions(found, all_operands=True)
+            return pytest_positions(words, start, _PYTEST_VALUES)
     if head != "git" or len(words) < 2:
         return {}
     if "git_read" in enabled and words[1] in _GIT_READ:
@@ -468,7 +493,12 @@ def exempt_positions(words: list[str], enabled: Sequence[str]) -> dict[int, int]
     return {}
 
 
-def mask_data(command: str, exemptions: Sequence[str], project_python: str | None = None) -> str:
+def mask_data(
+    command: str,
+    exemptions: Sequence[str],
+    project_python: str | None = None,
+    project_test_slot: str | None = None,
+) -> str:
     call = _PS_CALL_PREFIX.match(command)
     offset = call.end() if call is not None else 0
     tokens = simple_words(command[offset:])
@@ -476,8 +506,17 @@ def mask_data(command: str, exemptions: Sequence[str], project_python: str | Non
         return command
     words = [value for value, _start, _end in tokens]
     module = lint_module_start(words, exemptions, project_python)
+    slot_start = 0
+    if (
+        "pytest_selection" in exemptions
+        and project_python is not None
+        and project_test_slot is not None
+    ):
+        slot_start = pytest_slot_start(words, project_python, project_test_slot)
     if module is not None:
         positions = lint_positions(words, module, exemptions)
+    elif slot_start:
+        positions = pytest_positions(words, slot_start, _PYTEST_SLOT_VALUES)
     elif call is not None:
         return command
     else:
@@ -523,6 +562,7 @@ def check(
     max_chars: int,
     max_operators: int,
     project_python: str | None = None,
+    project_test_slot: str | None = None,
 ) -> None:
     stage = "command_input"
     try:
@@ -538,7 +578,9 @@ def check(
         names = set(profile["nested_agent_programs"])
         if profile["match_scope"] == LAUNCH:
             stage = "mask_data"
-            command = mask_data(command, profile["nested_agent_exemptions"], project_python)
+            command = mask_data(
+                command, profile["nested_agent_exemptions"], project_python, project_test_slot
+            )
         for shell in shells:
             stage = "shell_walk"
             walk = st.walk(command, shell, launchers, strict_encoded=True)

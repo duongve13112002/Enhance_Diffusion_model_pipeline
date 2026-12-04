@@ -2,8 +2,8 @@
 
 Decision 722: the parsed shell-command check is gone from this path. The sandbox is the command boundary and the host
 tree diff (agy_turn_check.py) is the detector; this hook decides file-tool targets, value rules and the closed key set.
-One command rule remains (R-226, live R2): a run_command that starts or names a profile-listed agent CLI
-(`runtime.nested_agent_programs`) is a protected deny, read through the shared shell parser (`shell_targets.walk`).
+One command rule remains (R-226, live R2): the shared shell parser applies the bound nested-agent policy
+to `run_command` and reports a protected denial when a listed program remains visible.
 Every refusal is typed. The receipt records its code. The model's wait refusal also includes the role's required wait.
 """
 
@@ -56,14 +56,18 @@ class InspectionDenial(Denial):
 
 
 def nested_agent_check(command: str, runtime: dict[str, Any]) -> None:
+    launchers = runtime["nested_agent_launchers"]
+    test_slot = HOST / "test_slot.py"
     try:
         nested_agent.check(
             command,
             runtime,
             shells=(COMMAND_SHELL,),
-            launchers=runtime["nested_agent_launchers"],
+            launchers=launchers,
             max_chars=MAX_COMMAND_CHARS,
             max_operators=MAX_COMMAND_OPERATORS,
+            project_python=sys.executable if sys.prefix != sys.base_prefix else None,
+            project_test_slot=str(test_slot) if test_slot.name in launchers else None,
         )
     except nested_agent.InspectionError as exc:
         raise InspectionDenial(exc) from (exc.__cause__ or exc)

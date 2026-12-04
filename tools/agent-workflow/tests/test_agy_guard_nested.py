@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import base64
 import copy
+import json
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,7 +35,7 @@ def test_d772_agy_catalogue(
     agy_world: SimpleNamespace, command: str, launch: bool, mentions: bool
 ) -> None:
     agy_world.ax["config"]["runtime"]["nested_agent_programs"].append(MARKER)
-    if not mentions:
+    if not launch:
         assert guard.decide(evt(command), agy_world.ax) == {"decision": "allow"}
         return
     with pytest.raises(Denial) as caught:
@@ -152,11 +155,119 @@ def test_commands_without_an_agent_name_are_allowed(agy_world, command):
     assert guard.decide(evt(command), agy_world.ax) == {"decision": "allow"}
 
 
-def test_bare_listed_name_as_any_argument_is_denied_fail_closed(agy_world):
-    # Known cost of the fail-closed word scan: a search for the bare name is refused too.
+def test_agy_mentions_override_disables_literal_data_exemptions(agy_world: SimpleNamespace) -> None:
+    runtime = agy_world.ax["config"]["runtime"]
+    runtime.update(match_scope="launch_and_mentions", nested_agent_exemptions=[])
     with pytest.raises(Denial) as caught:
         guard.decide(evt("rg -n claude tools"), agy_world.ax)
     assert caught.value.code == "nested_agent"
+
+
+def test_agy_search_pattern_override_limits_exemption_to_the_pattern(
+    agy_world: SimpleNamespace,
+) -> None:
+    runtime = agy_world.ax["config"]["runtime"]
+    runtime["nested_agent_exemptions"] = ["search_pattern"]
+    assert guard.decide(evt("rg -n claude tools"), agy_world.ax) == {"decision": "allow"}
+    with pytest.raises(Denial) as caught:
+        guard.decide(evt("rg -n claude tools/codex/config.py"), agy_world.ax)
+    assert caught.value.code == "nested_agent"
+
+
+@pytest.mark.parametrize(
+    "field", ["match_scope", "nested_agent_exemptions", "nested_agent_launchers"]
+)
+def test_agy_missing_policy_field_refuses_binding(agy_world: SimpleNamespace, field: str) -> None:
+    ax = copy.deepcopy(agy_world.ax)
+    del ax["config"]["runtime"][field]
+    with pytest.raises(ValueError, match=field):
+        agy.validate_binding(ax)
+
+
+def test_agy_slot_exemption_requires_configured_launcher(agy_world: SimpleNamespace) -> None:
+    runtime = agy_world.ax["config"]["runtime"]
+    runtime["nested_agent_launchers"] = ["int_delta_tests.ps1"]
+    python, slot = Path(sys.executable).as_posix(), (TOOLS / "test_slot.py").as_posix()
+    command = f"& '{python}' -B '{slot}' -- '{python}' -m pytest -k claude"
+    with pytest.raises(Denial) as caught:
+        guard.decide(evt(command), agy_world.ax)
+    assert caught.value.code == "nested_agent"
+
+
+def test_agy_slot_exemption_requires_pytest_selection(agy_world: SimpleNamespace) -> None:
+    runtime = agy_world.ax["config"]["runtime"]
+    runtime["nested_agent_exemptions"] = ["search_pattern"]
+    python, slot = Path(sys.executable).as_posix(), (TOOLS / "test_slot.py").as_posix()
+    command = f"& '{python}' -B '{slot}' -- '{python}' -m pytest -k claude"
+    with pytest.raises(Denial) as caught:
+        guard.decide(evt(command), agy_world.ax)
+    assert caught.value.code == "nested_agent"
+
+
+@pytest.mark.parametrize(
+    "command,allowed",
+    [
+        ('rg -n "ocr_claude_owner|claude_usd|..." src/image_correction/config.py', True),
+        ('rg -n "ocr_claude_owner|claude_usd|claude" src/image_correction/config.py', True),
+        ("rg -n needle tests/unit/claude/test_config.py", True),
+        ("grep -n needle tests/unit/codex/test_config.py", True),
+        ("Select-String -Pattern needle -LiteralPath tests/unit/gemini/test_config.py", True),
+        ("Get-Content -LiteralPath tests/unit/claude/test_config.py", True),
+        ("ruff check tests/unit/claude/test_config.py", True),
+        ("ruff format --check tests/unit/claude/test_config.py", True),
+        ("mypy tests/unit/claude/test_config.py", True),
+        ("python -B -m ruff check tests/unit/codex/test_config.py", True),
+        ("& '{python}' -B -m mypy tests/unit/claude/test_config.py", True),
+        ("sed -n '1,20p' tests/unit/gemini/test_config.py", True),
+        ("pytest -k claude", True),
+        (
+            "& '{python}' -B '{slot}' -- '{python}' -m pytest"
+            " -q -n 2 -p no:cacheprovider tests/unit/claude/test_config.py",
+            True,
+        ),
+        (
+            "& '{python}' -B '{slot}' -- '{python}' -m pytest -q tests/unit/test_claude_config.py",
+            True,
+        ),
+        ("git diff -- tools/claude/config.json", True),
+        ('git commit -m "Review codex profile"', True),
+        ("Write-Output 'gemini'", True),
+        ("claude --version", False),
+        ("& codex exec x", False),
+        ("powershell -EncodedCommand " + encoded("claude --version"), False),
+        ("rg x; claude", False),
+        ("rg -n $(claude --version) src/image_correction/config.py", False),
+        ("$agent='claude'; & $agent", False),
+        ("& '{python}' -B '{slot}' -- claude --version", False),
+        pytest.param(
+            "& '{python}' -B '{slot}' X '{python}' -m pytest -- claude",
+            False,
+            id="misplaced-separator",
+        ),
+        ("& '{python}' -B '{slot}' -- '{python}' -m claude tests/unit/test_config.py", False),
+        (
+            "& '{python}' -B '{slot}' -- '{python}' -m pytest -p claude tests/unit/test_config.py",
+            False,
+        ),
+        ("& '{python}' -B 'elsewhere/test_slot.py' -- '{python}' -m pytest claude", False),
+        ("& '{python}' -B '{slot}' -- other/python.exe -m pytest claude", False),
+        ("& '{python}' -B '{slot}' -- '{python}' -m pytest $(claude --version)", False),
+        ("powershell -File int_delta_tests.ps1 -- codex exec x", False),
+    ],
+)
+def test_agy_guard_literal_data_and_launches(
+    agy_world: SimpleNamespace, command: str, allowed: bool
+) -> None:
+    command = command.format(
+        python=Path(sys.executable).as_posix(),
+        slot=(TOOLS / "test_slot.py").as_posix(),
+    )
+    if allowed:
+        assert guard.decide(evt(command), agy_world.ax) == {"decision": "allow"}
+    else:
+        with pytest.raises(Denial) as caught:
+            guard.decide(evt(command), agy_world.ax)
+        assert tc.classify(caught.value) == ("protected", "nested_agent")
 
 
 @pytest.mark.parametrize(
@@ -215,11 +326,16 @@ def test_property_any_launcher_nesting_around_a_listed_name_is_denied(agy_world,
 
 
 def test_committed_profile_lists_the_agent_clis():
-    import json
-
     rt = json.loads((TOOLS / "agy_profiles.json").read_text("utf8"))["runtime"]
     assert rt["nested_agent_programs"] == COMMITTED
     assert agy.agent_programs(rt["nested_agent_programs"]) == COMMITTED
+
+
+def test_committed_profile_uses_codex_literal_data_policy() -> None:
+    agy_policy = json.loads((TOOLS / "agy_profiles.json").read_bytes())["runtime"]
+    codex_policy = json.loads((TOOLS / "codex_profiles.json").read_bytes())["runtime"]
+    assert agy_policy["match_scope"] == codex_policy["match_scope"] == "launch"
+    assert agy_policy["nested_agent_exemptions"] == codex_policy["nested_agent_exemptions"]
 
 
 def test_non_default_list_overrides_the_names(agy_world):
@@ -332,7 +448,6 @@ def test_patterns_that_match_no_listed_name_are_allowed(agy_world, command):
 def probe_lines():
     """The host-built run_command lines of the probe cells, from the real builders in agy_probe_run.py. A2 and A6
     give the agent prose tasks with no host-built line; A7/A8 lines are the brief's test-slot template filled in."""
-    import json
     import types
     from pathlib import Path
 
@@ -340,7 +455,8 @@ def probe_lines():
 
     committed = json.loads((TOOLS / "agy_profiles.json").read_text("utf8"))
     work = Path("D:/p/.tmp/worktrees/worker/.tmp/agy-probe-run/r1")
-    run = types.SimpleNamespace(
+    # Partial Run fixture for the command builders, with no process or provider state.
+    run: Any = types.SimpleNamespace(
         work=work, rt=committed["runtime"], probe=committed["runtime"]["probe"],
         minutes=committed["roles"][committed["runtime"]["probe"]["role"]]["timeout_minutes"],
     )  # fmt: skip
@@ -380,11 +496,14 @@ def test_probe_cell_lines_are_allowed(agy_world, cell):
 
 
 def test_guard_digest_pins_the_shared_parser(agy_world, monkeypatch):
-    read = []
-    real = agy.Path.read_bytes
-    monkeypatch.setattr(
-        agy.Path, "read_bytes", lambda self: (read.append(self.as_posix()), real(self))[1]
-    )
+    read: list[str] = []
+    real = Path.read_bytes
+
+    def record_read(path: Path) -> bytes:
+        read.append(path.as_posix())
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", record_read)
     agy.guard_digest(agy_world.cfg, agy_world.root)
     for name in (
         "hooks/shell_targets.py",
@@ -399,7 +518,8 @@ def test_guard_digest_pins_the_shared_parser(agy_world, monkeypatch):
 def test_d772_agy_scope_list_and_launchers_are_bound(agy_world: SimpleNamespace) -> None:
     initial = agy.guard_digest(agy_world.cfg, agy_world.root)
     for changes in (
-        {"match_scope": "launch", "nested_agent_exemptions": ["search_pattern"]},
+        {"match_scope": "launch_and_mentions", "nested_agent_exemptions": []},
+        {"nested_agent_exemptions": ["search_pattern"]},
         {"nested_agent_programs": ["test-local"]},
         {"nested_agent_launchers": ["alternate_slot.py"]},
     ):

@@ -211,10 +211,9 @@ User decision 2026-10-10: workers compact near 200K tokens, and a nudge at 170K 
 
 ## Guard hooks
 
-Decision 772 applies to every worker backend (R-267). Claude and Codex profiles enable
-specific literal data operands for inspection commands. agy uses the mentions scope.
-Ruff format check and diff modes and the selected Ruff/mypy module forms accept
-dispatcher paths through the launch profile.
+Decision 772 applies to every worker backend (R-267). The agy profile uses launch scope
+and the same literal-data grammars as Codex. Its PowerShell guard also recognizes pytest
+selections passed through the canonical root test slot with the host venv.
 See the [nested-agent profile and parser contract](../../docs/note/R3-nested-agent-admission.md).
 
 | Hook | Event and matcher | Effect | Log or state |

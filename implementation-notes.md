@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Agy nested-agent admission (2026-12-04, R-267)
+
+The PowerShell adapter supplies its host venv identity and binds the pytest selection exemption to the canonical test slot. The lexical boundary and local profile update are documented in the [admission note](docs/note/R3-nested-agent-admission.md).
+
 ## cifix11 CI recovery (2026-12-03, R-267, R-261)
 
 Preserve exact representable generation deadlines and the decision-798 shipped UI budget. Bind moved recovery exits and keep single-fetch diagnostics under the existing Vast contract. [CI repair note](docs/note/CI-cifix11.md)

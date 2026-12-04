@@ -10,9 +10,10 @@ import agy_guard as guard
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from test_cli_worker_agy import TOOLS, agy
+from test_cli_worker_agy import TOOLS
 from test_cli_worker_agy import agy_world as agy_world
 
+import agy_backend as agy
 import agy_turn_check as tc
 
 
@@ -39,7 +40,6 @@ def test_invalid_or_unknown_tool_arguments_deny(agy_world, event):
 def test_an_unlisted_offered_tool_gets_the_ordinary_tool_not_allowed_receipt(agy_world):
     """`manage_task` (offered by agy 1.5.18, peer measurement PEER-AGY-LIMITS.md:4) -> the exact
     receipt reason the A1 `unknown_tool_denied` judge counts."""
-    tc = guard.tc  # the module run_pre classifies with
     with pytest.raises(tc.Denial) as caught:
         guard.decide(payload("manage_task", {}), agy_world.ax)
     reason = tc.reason_text(*tc.classify(caught.value))
@@ -201,12 +201,17 @@ def test_command_check_is_gone_from_the_dev_decision_path(agy_world):
     # Decision 722: the sandbox and the host tree diff are the command boundary; the parsed check is deleted. The one
     # nested-agent rule is still protected. The tool wait is checked separately from shell parsing.
     assert not hasattr(guard, "command_check")
-    for line in ["agy -p hello", "python -m agy", "grep agy docs/x.md"]:
+    for line in ["agy -p hello", "python -m agy"]:
         event = payload("run_command", {"CommandLine": line})
         with pytest.raises(tc.Denial) as caught:
             guard.decide(event, agy_world.ax)
         assert tc.classify(caught.value) == ("protected", "nested_agent")
-    for line in ["python -m pytest -q", "grep agy-work docs/x.md", "Get-Content docs/agy.md"]:
+    for line in [
+        "python -m pytest -q",
+        "grep agy docs/x.md",
+        "grep agy-work docs/x.md",
+        "Get-Content docs/agy.md",
+    ]:
         event = payload("run_command", {"CommandLine": line, "WaitMsBeforeAsync": 14_400_000})
         assert guard.decide(event, agy_world.ax) == {"decision": "allow"}
 

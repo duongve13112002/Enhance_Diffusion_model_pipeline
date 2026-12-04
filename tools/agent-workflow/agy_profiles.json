@@ -20,8 +20,13 @@
     "shared_write_paths": [".tmp/pm-state/test-slots"],
     "protected_read_allow": [".agents/skills"],
     "nested_agent_programs": ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli"],
-    "match_scope": "launch_and_mentions",
-    "nested_agent_exemptions": [],
+    "match_scope": "launch",
+    "nested_agent_exemptions": [
+      "search_pattern", "rg_paths", "grep_paths", "select_string_paths", "get_content_paths",
+      "ruff_check_paths", "ruff_format_paths", "mypy_paths", "python_lint_paths",
+      "venv_python_lint_paths", "sed_print_paths", "pytest_selection", "git_read", "git_message",
+      "output"
+    ],
     "nested_agent_launchers": ["test_slot.py", "int_delta_tests.ps1"],
     "external_deny_paths": ["<absolute denied auth-file path>", "<absolute denied CLI-state path>", "<absolute user-profile .codex directory>", "<absolute user-profile .claude directory>", "<absolute user-profile .gemini directory>", "<absolute user-profile .ssh directory>"],
     "profile_shell_residual": [
