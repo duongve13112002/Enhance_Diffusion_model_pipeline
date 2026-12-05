@@ -55,6 +55,8 @@ from image_correction.vlm_provider_ids import (
 LEDGER_CONTRACT_VERSION: Literal["3"] = "3"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
+# A single selector fits the same protocol text budget as all selector excerpts together.
+MAX_SOURCE_SELECTOR_CHARACTERS = MAX_LEDGER_TEXT
 # Protocol-bound evidence schema bound; the configured cap is ``requirement_planner.max_attempts``.
 MAX_PLANNER_ATTEMPTS = PLANNER_ATTEMPT_PROTOCOL_LIMIT
 # Protocol identity of the local provider selected by requirement_planner.provider (decision 456).
@@ -1269,13 +1271,18 @@ def negative_scope_fold(
                 seeds.pop(negative.id, None)
 
 
+SourceSelectorExcerpt = Annotated[
+    str, Field(min_length=1, max_length=MAX_SOURCE_SELECTOR_CHARACTERS, repr=False)
+]
+
+
 class BoundSourceSelector(LedgerModel):
     """Original-prompt grounding keyed by durable requirement identities."""
 
     segment: StrictInt = Field(ge=0)
     start: StrictInt = Field(ge=0)
     end: StrictInt = Field(gt=0)
-    excerpt: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
+    excerpt: SourceSelectorExcerpt
     edit_carrier: RegistryId
     source_target: RegistryId
     retained_anchors: tuple[RegistryId, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
@@ -1782,6 +1789,7 @@ _SelectorIndex = Annotated[StrictInt, Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)]
 class PlannerSourceSelector(PlannerNonVisualItem):
     """A source-only quote with explicit indices into the reply's requirements."""
 
+    excerpt: SourceSelectorExcerpt
     edit_carrier: _SelectorIndex
     source_target: _SelectorIndex
     retained_anchors: tuple[_SelectorIndex, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
@@ -3104,6 +3112,12 @@ def _bind_source_selectors(
             and row.change_kind in {ChangeKind.OBJECT_ADD, ChangeKind.OBJECT_REPLACE}
         }
         | {item.source_target for item in proposals}
+        | {
+            target
+            for row in rows
+            if row.kind is RequirementKind.COUNT and row.change_kind is ChangeKind.OBJECT_REMOVE
+            for target in row.depends_on or ()
+        }
     )
     selected: list[BoundSourceSelector] = []
     issues: list[PlannerIssue] = []
@@ -3210,7 +3224,7 @@ def _bind_source_selectors(
         if conflict is not None:
             issues.append(replace(issue, role="final_dependent", dependent_item=conflict))
             continue
-        if span_chars > MAX_LEDGER_TEXT or any(
+        if span_chars > MAX_SOURCE_SELECTOR_CHARACTERS or any(
             _selector_overlap(span, (item.start, item.end)) for item in selected
         ):
             issues.append(issue)
@@ -3272,7 +3286,14 @@ def _validate_stored_selectors(
     replacements = replacement_bindings(ledger)
     touched = {
         item.negative_target for item in ledger.requirements if item.negative_target is not None
-    } | {item.source_target for item in ledger.source_selectors}
+    }
+    touched.update(item.source_target for item in ledger.source_selectors)
+    touched.update(
+        target
+        for row in ledger.requirements
+        if row.kind is RequirementKind.COUNT and row.change_kind is ChangeKind.OBJECT_REMOVE
+        for target in row.depends_on
+    )
     end = 0
     span_chars = 0
     carriers: dict[str, str] = {}
@@ -3284,7 +3305,7 @@ def _validate_stored_selectors(
         if (
             selector.start < end
             or selector.end - selector.start != len(selector.excerpt)
-            or span_chars > MAX_LEDGER_TEXT
+            or span_chars > MAX_SOURCE_SELECTOR_CHARACTERS
             or carrier is None
             or target is None
             or carrier.model_atomic is not True
@@ -3418,6 +3439,8 @@ def _prepare_planner_admission(
     payload: RequirementPlannerPayload,
     edit_instruction: bool,
     order_verdicts: OrderCheckVerdicts | None,
+    *,
+    fold_edit: bool = True,
 ) -> _PlannerAdmission:
     bound, issues, credited, trace = _resolve_planner_reply(
         original, payload, edit_instruction=edit_instruction, order_verdicts=order_verdicts
@@ -3425,7 +3448,7 @@ def _prepare_planner_admission(
     requirements = bound
     folded: tuple[FoldedFragment, ...] = ()
     if edit_instruction:
-        if not any(issue.blocking for issue in issues):
+        if fold_edit and not any(issue.blocking for issue in issues):
             requirements, _, folded = fold_edit_fragments(
                 original, requirements, credited, order_verdicts=order_verdicts
             )
@@ -4261,7 +4284,8 @@ def ledger_from_planner_payload(
     ``edit_instruction`` (T-LEDGER-FOLD, decision 559) says the prompt is an instruction to edit
     an existing image, not a description of one; required, no default, so a caller that cannot
     know passes ``False`` and keeps the unfolded ledger. Only an edit instruction folds
-    (``fold_edit_fragments``): a generation or described-image ledger is built exactly as before.
+    (``fold_edit_fragments``). Reviewed replays keep the edit marker and selectors but never fold
+    without a live order-check evidence path.
     ``order_verdicts`` (T-FOLD-RISKS) is the second key of the fold: ``None`` when the profile's
     ``edit_fold_check`` is ``off``, else the checker's verdicts (possibly none); required, no
     default. An edit instruction also marks the ledger ``edit_job`` (exemption authority).
@@ -4273,7 +4297,13 @@ def ledger_from_planner_payload(
     if type(edit_instruction) is not bool:
         raise ValueError("edit_instruction must be a boolean")
     admission = (
-        _prepare_planner_admission(original, payload, edit_instruction, order_verdicts)
+        _prepare_planner_admission(
+            original,
+            payload,
+            edit_instruction,
+            order_verdicts,
+            fold_edit=extraction_method is not ExtractionMethod.REVIEWED_REPLAY,
+        )
         if analysis is None
         else analysis._admission
     )
@@ -4282,6 +4312,7 @@ def ledger_from_planner_payload(
         or admission.payload is not payload
         or admission.edit_instruction != edit_instruction
         or admission.order_verdicts is not order_verdicts
+        or (extraction_method is ExtractionMethod.REVIEWED_REPLAY and bool(admission.folded))
     ):
         raise ValueError("planner analysis belongs to a different admission")
     requirements, issues, trace = admission.requirements, admission.issues, admission.trace

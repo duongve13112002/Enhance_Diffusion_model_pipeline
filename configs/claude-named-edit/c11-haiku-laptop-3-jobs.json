@@ -25,6 +25,9 @@
       "arm": "flux",
       "case_id": "edit-obj-02",
       "mode": "edit",
+      "planner_rerun_grants": [
+        "858"
+      ],
       "prompt_sha256": "fd6471cc26443724c9146e569a8498462f9155501a56997ceff4b089a9ce00e0",
       "source_sha256": "f39d9e0be05d20d62e0f4b6d0295c08e847a040714e64d9506be5c4c9f522e7a"
     },
@@ -41,6 +44,9 @@
       "arm": "flux",
       "case_id": "edit-attr-02",
       "mode": "edit",
+      "planner_rerun_grants": [
+        "858"
+      ],
       "prompt_sha256": "027f0d0d5a32907003ed45c005eb68a9ed8a2830ea75134bcd1943dcd4465c3a",
       "source_sha256": "a3d7d4ad50d9c53b54ce018cbf415e6af2734f230fe44b44a20d505c9218c778"
     },

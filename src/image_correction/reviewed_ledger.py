@@ -227,8 +227,8 @@ def construct_reviewed_ledger(
             != unicodedata.normalize("NFC", item.excerpt)
         ):
             raise ReviewedLedgerError("ledger_excerpt_not_exact")
-    # Bind selectors only on a typed edit job. Selector-free reviewed ledgers retain
-    # their original unfolded digest when independently replayed.
+    # Bind selectors only on a typed edit job. The reviewed extraction method also keeps
+    # command rows in the ledger because this path has no recorded order-check evidence.
     edit_selector_plan = edit_instruction and bool(proposal.payload.source_selectors)
     _bound, issues = resolve_planner_payload(
         original, proposal.payload, edit_instruction=edit_selector_plan

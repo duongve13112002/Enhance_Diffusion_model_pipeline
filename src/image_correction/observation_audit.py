@@ -912,12 +912,14 @@ def parse_edit_proposals(
         scope, operation = _ACTIONS[action]
         if scope == "whole_image" and not _global_action_allowed(ledger, index, policy):
             raise ObservationAuditError("global_edit_not_permitted")
+        selector_review = (
+            bool(selectors) and scope == "needs_human" and item[_SOURCE_SELECTOR_BOX] == []
+        )
         remove_count: int | None = None
         if offered:
             remove_count = _remove_count(item["remove_count"])
-            if remove_count is not None and (
-                scope != "existing_object" or operation is not EditOperationKind.REMOVE
-            ):
+            accepts_count = scope == "existing_object" and operation is EditOperationKind.REMOVE
+            if remove_count is not None and not (accepts_count or selector_review):
                 raise ObservationAuditError("remove_count belongs only to an existing removal")
         selector_box = None
         if selectors and scope == "existing_object":
@@ -931,8 +933,11 @@ def parse_edit_proposals(
                 raise ObservationAuditError(
                     "source selector removal count disagrees with the carrier"
                 )
-        elif selectors and (action != "needs_human" or item[_SOURCE_SELECTOR_BOX] != []):
-            raise ObservationAuditError("unresolved source selector requires review")
+        elif selectors:
+            if not selector_review or remove_count not in {None, selectors[0].remove_count}:
+                raise ObservationAuditError("unresolved source selector requires review")
+            # A refusal may echo the bound count. It carries no removal authority.
+            remove_count = None
         proposals[index] = EditProposal(
             scope=scope,
             target=_text(item["target"], limit=MAX_TARGET_CHARACTERS, label="target"),

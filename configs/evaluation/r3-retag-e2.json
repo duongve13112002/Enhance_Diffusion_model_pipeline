@@ -1,0 +1,14 @@
+{
+  "schema_version": "r3-retag-e2-config-v1",
+  "decision": "857",
+  "window_id": "retag-e2-857",
+  "ledger_path": "runs/claude-provider/retag-e2/retag-e2-857.sqlite3",
+  "call_cap": 300,
+  "max_api_errors": 1,
+  "model_id": "claude-haiku-5-5",
+  "manifest_path": "configs/evaluation/r3-retag-e2-cases.json",
+  "manifest_sha256": "6bdea27fc375aea2763f1f0980e33117f6a0564e03f1771c1dbacc31f565b92a",
+  "request_timeout_seconds": 45.0,
+  "cleanup_timeout_seconds": 2.0,
+  "minimum_trials_per_class": 30
+}

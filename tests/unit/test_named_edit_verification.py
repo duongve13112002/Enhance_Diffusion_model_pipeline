@@ -470,12 +470,20 @@ def test_planner_repair_reader_and_round_slots_use_disjoint_ids(
     assert candidate != source
 
 
-def test_laptop_manifest_grants_only_the_registered_flux_job_and_preserves_legacy_id() -> None:
+def test_laptop_manifest_grants_only_registered_flux_jobs_and_preserves_legacy_id() -> None:
     root = Path(__file__).resolve().parents[2]
     data = (root / "configs/claude-named-edit/c11-haiku-laptop-3-jobs.json").read_bytes()
     manifest = NamedEditManifest.model_validate(edit_document(data))
-    (job,) = [job for job in manifest.jobs if job.planner_rerun_grants]
-    assert (job.arm, job.case_id, job.planner_rerun_grants) == ("flux", "edit-obj-01", ("854",))
+    assert {
+        (job.arm, job.case_id): job.planner_rerun_grants
+        for job in manifest.jobs
+        if job.planner_rerun_grants
+    } == {
+        ("flux", "edit-obj-01"): ("854",),
+        ("flux", "edit-attr-02"): ("858",),
+        ("flux", "edit-obj-02"): ("858",),
+    }
+    job = next(job for job in manifest.jobs if job.planner_rerun_grants == ("854",))
     legacy = NamedEditJob.model_validate(
         {name: value for name, value in job.model_dump().items() if name != "planner_rerun_grants"}
     )
@@ -487,7 +495,8 @@ def test_laptop_manifest_grants_only_the_registered_flux_job_and_preserves_legac
 
 
 @pytest.mark.parametrize(
-    ("grants", "expected_indices"), [((), (0, 1)), (("854",), (2, 3)), (("854", "900"), (4, 5))]
+    ("grants", "expected_indices"),
+    [((), (0, 1)), (("854",), (2, 3)), (("858",), (2, 3)), (("854", "900"), (4, 5))],
 )
 def test_planner_reruns_allocate_collision_free_normal_and_repair_slots(
     owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
@@ -511,10 +520,12 @@ def test_planner_reruns_allocate_collision_free_normal_and_repair_slots(
         named_edit_call_id(legacy, "planner", index, None) for index in range(expected_indices[0])
     }
     assert normal != repair and earlier.isdisjoint((normal, repair))
-    for phase, reader in (("verification", None), ("reader", "reviewed_second_reader")):
-        assert named_edit_call_id(bound, phase, 0, reader) == named_edit_call_id(
-            legacy, phase, 0, reader
-        )
+    assert named_edit_call_id(bound, "verification", 0, None) == named_edit_call_id(
+        legacy, "verification", 0, None
+    )
+    assert named_edit_call_id(bound, "reader", 0, "reviewed_second_reader") == named_edit_call_id(
+        legacy, "reader", 0, "reviewed_second_reader"
+    )
 
 
 def test_planner_rerun_cannot_enable_repair_outside_the_configured_cap(

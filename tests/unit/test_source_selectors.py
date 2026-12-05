@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from copy import deepcopy
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from hypothesis import example, given
@@ -23,8 +23,10 @@ from image_correction.contracts import CorrectionPolicy
 from image_correction.merged_vlm_contract import MergedReplyError, validate_merged_plan
 from image_correction.observation_audit import (
     EditProposal,
+    ObservationAuditError,
     ObservationVerdict,
     assemble_audit_plan,
+    parse_edit_proposals,
 )
 from image_correction.planner_attribution import classify_ledger_failure_cause
 from image_correction.planner_wire_schema import (
@@ -32,10 +34,13 @@ from image_correction.planner_wire_schema import (
     project_requirement_planner_wire_schema,
 )
 from image_correction.requirement_ledger import (
+    MAX_SOURCE_SELECTOR_CHARACTERS,
     SELECTOR_REPAIR_SKIPPED,
+    BoundSourceSelector,
     CoverageVerdict,
     ExtractionMethod,
     PlannerAttemptKind,
+    PlannerSourceSelector,
     RequirementLedger,
     RequirementPlannerPayload,
     _validate_stored_selectors,
@@ -48,6 +53,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import (
     PlannerProviderKind,
     PlannerServiceDecision,
+    RequirementPlannerService,
     _reply_negative_scopes,
 )
 from image_correction.reviewed_ledger import (
@@ -163,7 +169,7 @@ async def test_conflicting_selector_stops_before_repair_dispatch() -> None:
     body = _reply()
     body["source_selectors"][0]["source_target"] = 1
     provider = ScriptedProvider(PlannerProviderKind.LOCAL, [json.dumps(body)])
-    service = make_requirement_planner_service(
+    service: RequirementPlannerService = make_requirement_planner_service(
         qwen=provider, include_source_image=False, primary_repair_attempts=0, max_attempts=4
     )
     request = invocation(raw=PROMPT).model_copy(update={"edit_instruction": True})
@@ -181,7 +187,7 @@ async def test_conflicting_selector_stops_before_repair_dispatch() -> None:
 async def test_generation_with_valid_edit_selector_cannot_dispatch_repair() -> None:
     body = _reply()
     provider = ScriptedProvider(PlannerProviderKind.LOCAL, [json.dumps(body)])
-    service = make_requirement_planner_service(
+    service: RequirementPlannerService = make_requirement_planner_service(
         qwen=provider, include_source_image=False, primary_repair_attempts=0, max_attempts=4
     )
     result = await service.plan(invocation(raw=PROMPT))
@@ -223,6 +229,8 @@ def test_reviewed_selector_requires_a_typed_edit_request(edit_instruction: bool)
         ledger = build()
         assert _trusted(ledger) and ledger.edit_job == "edit-v1"
         assert ledger.source_selectors == _ledger(_reply()).source_selectors
+        assert any(row.kind is RequirementKind.EVENT for row in ledger.requirements)
+        assert not any(row.kind is RequirementKind.EVENT for row in _ledger(_reply()).requirements)
     else:
         with pytest.raises(ReviewedLedgerError, match="ledger_planner_validation_failed"):
             build()
@@ -243,8 +251,8 @@ def test_selector_quote_refuses_ambiguous_midword_or_unbound(quote: str) -> None
     repeated=st.booleans(),
 )
 def test_selector_nfc_span_is_unique_and_preserves_authority(
-    form: str,
-    quote_form: str,
+    form: Literal["NFC", "NFD"],
+    quote_form: Literal["NFC", "NFD"],
     repeated: bool,
 ) -> None:
     prompt = unicodedata.normalize(form, PROMPT.replace("wall", "tường"))
@@ -691,6 +699,45 @@ def test_stored_selector_anchor_cannot_be_targeted_by_another_negative() -> None
         _validate_stored_selectors(tampered, {**by_id, added.id: added})
 
 
+def test_selectorless_count_removal_cannot_consume_a_retained_anchor() -> None:
+    prompt = "Remove one of the birds from the wire."
+    body = _count_reply()
+    other_count = deepcopy(body["requirements"][2])
+    other_count.update(excerpt="wire", depends_on=[1], count_noun_quote="wire")
+    body["requirements"].append(other_count)
+    detail = analyse_planner_reply(
+        prompt_envelope(prompt),
+        RequirementPlannerPayload.model_validate(body),
+        edit_instruction=True,
+    ).detail
+    assert any(
+        issue.code == "binding_selector_scope" and issue.role == "retained_anchor"
+        for issue in detail.issues
+    )
+    ledger = _ledger(_count_reply(), prompt)
+    (selector,) = ledger.source_selectors
+    (anchor,) = selector.retained_anchors
+    by_id = {row.id: row for row in ledger.requirements}
+    added = by_id[selector.edit_carrier].model_copy(
+        update={"id": "another-count", "depends_on": (anchor,)}
+    )
+    tampered = ledger.model_copy(update={"requirements": (*ledger.requirements, added)})
+    with pytest.raises(ValueError, match="source selector evidence is inconsistent"):
+        _validate_stored_selectors(tampered, {**by_id, added.id: added})
+
+
+def test_source_selector_excerpt_protocol_limit_matches_ledger_bound() -> None:
+    ledger = _ledger(_reply())
+    (bound,) = ledger.source_selectors
+    for model, values in (
+        (PlannerSourceSelector, _reply()["source_selectors"][0]),
+        (BoundSourceSelector, bound.model_dump()),
+    ):
+        assert model.model_validate({**values, "excerpt": "x" * MAX_SOURCE_SELECTOR_CHARACTERS})
+        with pytest.raises(ValidationError, match="excerpt"):
+            model.model_validate({**values, "excerpt": "x" * (MAX_SOURCE_SELECTOR_CHARACTERS + 1)})
+
+
 def test_selector_repair_digest_freezes_unrelated_requirement_metadata() -> None:
     prompt = PROMPT + " At dusk."
     body = _reply()
@@ -804,3 +851,50 @@ def test_counted_selector_audit_uses_typed_decrement(count: int) -> None:
         assert region["selection"] == "count"
         assert region["selection_count"] == 1
         assert region["source_selector_box_xyxy_norm"] == (0.1, 0.2, 0.7, 0.8)
+
+
+def test_counted_selector_empty_box_and_echoed_count_route_to_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger = _ledger(_count_reply(), "Remove one of the birds from the wire.")
+    index = next(
+        i for i, row in enumerate(ledger.requirements) if row.kind is RequirementKind.COUNT
+    )
+    # Exercise the parser when the existing language-fields offer includes a count.
+    monkeypatch.setattr(
+        "image_correction.observation_audit.remove_count_offered", lambda *a, **k: True
+    )
+    row = {
+        "requirement": ledger.requirements[index].text,
+        "instruction": "Check the anchor.",
+        "action": "needs_human",
+        "target": "birds",
+        "remove_count": 1,
+        "target_requirement_id": ledger.source_selectors[0].source_target,
+        "source_selector_box_xyxy_norm": [],
+    }
+
+    def parse(candidate: dict[str, Any]) -> dict[int, EditProposal]:
+        return parse_edit_proposals(
+            ledger, {f"r{index}": candidate}, (index,), CorrectionPolicy(), count_removal=True
+        )
+
+    proposals = parse(row)
+    assert proposals[index].scope == "needs_human" and proposals[index].remove_count is None
+    verdicts = tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED if i == index else RequirementStatus.SATISFIED,
+            ObservationType.VISIBLE,
+            "fixture",
+        )
+        for i in range(len(ledger.requirements))
+    )
+    plan = assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=proposals)
+    assert plan["recommendation"] == "review" and not plan["regions"]
+    for updates in (
+        {"remove_count": 2},
+        {"source_selector_box_xyxy_norm": [0.1, 0.2, 0.7, 0.8]},
+        {"action": "existing_object:remove"},
+    ):
+        with pytest.raises(ObservationAuditError):
+            parse({**row, **updates})
