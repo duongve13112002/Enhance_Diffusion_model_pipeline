@@ -1648,6 +1648,7 @@ def planner_stage(
             _bound, issues = resolve_planner_payload(
                 invocation.original_prompt,
                 parsed,
+                edit_instruction=invocation.edit_instruction,
             )
             ledger = ledger_from_planner_payload(
                 original=invocation.original_prompt,
@@ -1656,8 +1657,7 @@ def planner_stage(
                 extraction_method=method,
                 provider_id=provider_id,
                 attempts=(),
-                # T-LEDGER-FOLD: a diagnostic case carries no job kind; the fold stays off.
-                edit_instruction=False,
+                edit_instruction=invocation.edit_instruction,
                 order_verdicts=None,
             )
             return PlannerStageValue(

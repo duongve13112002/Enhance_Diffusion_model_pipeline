@@ -36,7 +36,8 @@ from image_correction.requirement_ledger import (
 # the dependent branch, which is the only one that admits a negative item (a reply that omits it
 # means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
 # clear).
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v14"
+PLANNER_WIRE_SCHEMA_REVISION_V14 = "requirement-planner-wire-v14"
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v15"
 # Historical language-field revisions: v8 added optional flat scalars
 # (LMF-1 run 1: the hosted provider accepted it, but its structured-output projection drops
 # ``minLength``/``minimum``, so a model could fill an optional quote with ``""`` or the image index
@@ -240,8 +241,8 @@ def project_requirement_planner_wire_schema(
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
-    Every projection uses wire-v14 model coverage, atomicity and typed negation. The configured
-    language-field mode controls its additional semantic fields.
+    Wire v15 carries coverage, atomicity, typed negation and source selectors in every mode.
+    The configured language-field mode controls additional semantic fields.
     """
 
     if not isinstance(excerpt_pattern, str) or not excerpt_pattern:
@@ -268,6 +269,7 @@ def project_requirement_planner_wire_schema(
             "requirements",
             "non_visual",
             "coverage_complete",
+            "source_selectors",
         ],
         "properties": {
             "coverage_complete": {"type": "boolean"},
@@ -295,6 +297,7 @@ def project_requirement_planner_wire_schema(
                     "properties": {"segment": segment, "excerpt": excerpt},
                 },
             },
+            "source_selectors": project_source_selectors_schema(segment, excerpt),
             "clarification": {
                 "type": "object",
                 "additionalProperties": False,
@@ -317,6 +320,30 @@ def project_requirement_planner_wire_schema(
             "items": {"type": "string", "pattern": LANGUAGE_TAG_PATTERN},
         }
     return schema
+
+
+def project_source_selectors_schema(
+    segment: dict[str, Any], excerpt: dict[str, Any]
+) -> dict[str, Any]:
+    """A required array with closed, all-required rows keeps the hosted optional budget."""
+    index = {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_REQUIREMENTS - 1}
+    properties = {
+        "segment": segment,
+        "excerpt": excerpt,
+        "edit_carrier": index,
+        "source_target": index,
+        "retained_anchors": {"type": "array", "items": index, "maxItems": MAX_LEDGER_REQUIREMENTS},
+    }
+    return {
+        "type": "array",
+        "maxItems": MAX_LEDGER_REQUIREMENTS,
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": list(properties),
+            "properties": properties,
+        },
+    }
 
 
 def requirement_planner_wire_schema_sha256(

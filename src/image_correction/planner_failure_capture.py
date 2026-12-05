@@ -22,7 +22,10 @@ from image_correction.capture_directory_guard import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.planner_schema_diagnostics import PlannerSchemaClassification
-from image_correction.requirement_ledger import PlannerCaptureLabel
+from image_correction.requirement_ledger import (
+    PLANNER_PAYLOAD_CONTRACT_VERSION,
+    PlannerCaptureLabel,
+)
 
 if TYPE_CHECKING:
     from image_correction.config import RequirementPlannerSettings
@@ -140,6 +143,7 @@ def _record(reply: FailedReply) -> bytes:
         "call_id": reply.call_id,
         "attempt": reply.attempt,
         "path": reply.path,
+        "planner_payload_version": PLANNER_PAYLOAD_CONTRACT_VERSION,
         "failure_code": reply.failure_code,
         "classification": (
             None

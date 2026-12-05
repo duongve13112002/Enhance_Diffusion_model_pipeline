@@ -267,7 +267,7 @@ def test_all_current_planner_modes_use_v14_and_pin_the_mode_revision() -> None:
             assert (
                 planner_wire_schema_revision(language_fields, count_noun=count_noun)
                 == PLANNER_WIRE_SCHEMA_REVISION
-                == "requirement-planner-wire-v14"
+                == "requirement-planner-wire-v15"
             )
             assert planner_prompt_revision(language_fields, count_noun=count_noun) == revision
             schema = project_requirement_planner_wire_schema(

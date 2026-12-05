@@ -2764,6 +2764,10 @@ class ReviewedExecutionRegistry:
                 )
             )
             or parent_request.policy != request.policy
+            or (
+                bool(review.proposal.payload.source_selectors)
+                and parent_request.edit_instruction != request.edit_instruction
+            )
         ):
             raise ReviewedAuthorizationError("ledger lineage prompt or permission changed")
         evidence_bytes, media_type = self._artifact_bytes(
@@ -2809,6 +2813,7 @@ class ReviewedExecutionRegistry:
             settings=planner,
             policy=parent_request.policy,
             provider_id=review.planner_provider_id,
+            edit_instruction=parent_request.edit_instruction,
         )
         # A legacy review (no authority_basis) stored a ledger without the checked record.
         legacy = review.authority_basis is None

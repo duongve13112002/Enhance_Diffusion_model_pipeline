@@ -2,7 +2,10 @@
 
 The [rewrite same-intent contract](PROMPT_REWRITE_SAME_INTENT.md) defines direct rewrite admission and candidate-reader fallback for decisions 787 and 790.
 
-The [requirement planner contract](REQUIREMENT_PLANNER.md) uses payload v4 and wire v14 with required typed negative scope on dependent items. Claude, Gemini and the local grammar share the binding contract. Ambiguous scope and historical untyped model negatives require review. Application audit wire versions remain 0.5–0.7. Provider projection and CPU tests qualify the protocol. Historical evidence retains its original bindings.
+The [requirement planner contract](REQUIREMENT_PLANNER.md) uses payload v5
+and wire v15 for typed negatives and source-only selectors. Claude, Gemini and
+the local grammar share the binding contract. Historical evidence retains its
+original bindings. Application audit wire versions remain 0.5–0.7.
 
 Read [the architecture](../docs/architecture.md), [the data model](DATA_MODEL.md), and [AuditPlan](AUDIT_PLAN.md) before implementing adapters.
 

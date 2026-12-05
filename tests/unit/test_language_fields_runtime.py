@@ -99,7 +99,8 @@ def reply(**overrides: Any) -> str:
     items[3].update(overrides)
     return json.dumps(
         {
-            "contract_version": "4",
+            "contract_version": "5",
+            "source_selectors": [],
             "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": items,

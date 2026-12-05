@@ -484,6 +484,47 @@ def test_visible_support_builds_exact_capability_and_plan_bound_request() -> Non
     assert _request_binding_problem(work, work.edit_request) is None
 
 
+@pytest.mark.parametrize("bounds,ready", [((1, 1, 5, 6), True), ((0, 0, 8, 8), False)])
+def test_source_selector_support_keeps_only_grounded_instance(
+    bounds: tuple[int, int, int, int], ready: bool
+) -> None:
+    request = _request()
+    assert request.evidence is not None
+    replay = request.reviewed_plan
+    data = replay.plan.model_dump(mode="json")
+    # The enclosing scene can contain the target box. It gives no extra mask authority.
+    box = [0.125, 0.125, 0.625, 0.75]
+    data["regions"][0].update(
+        selection="roi",
+        selector_box_xyxy_norm=box,
+        source_selector_box_xyxy_norm=box,
+    )
+    plan = AuditPlan.validate_payload(
+        data, context=AuditPlanValidationContext(original_prompt=PROMPT, policy=request.policy)
+    )
+    digest = canonical_plan_sha256(plan)
+    request = replace(
+        request,
+        reviewed_plan=ReviewedPlanReplay(
+            plan=plan, provenance=replay.provenance.model_copy(update={"plan_sha256": digest})
+        ),
+        evidence=replace(request.evidence, plan_sha256=digest),
+    )
+    sam = SamExecutor((_mask(bounds),))
+    work = assemble_correction_pipeline_input(
+        _approved(request, sam), sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert sam.calls == 1
+    if ready:
+        assert work.support_status is SupportStatus.READY
+        assert work.edit_request is not None and work.edit_request.native_mask is not None
+        assert work.edit_request.native_mask.image.data == _mask(bounds)
+    else:
+        assert work.support_status is SupportStatus.NEEDS_REVIEW
+        assert work.support_reason_code == "source_selector_mask_scope"
+        assert work.edit_request is None
+
+
 def test_text_scope_is_the_admitted_rendered_rectangle_keyed_by_requirement_id() -> None:
     executor = SamExecutor((_mask((1, 1, 5, 6)),))
     request = _approved(_request(), executor)

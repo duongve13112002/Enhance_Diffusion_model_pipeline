@@ -92,13 +92,13 @@ def test_the_flag_moved_to_the_new_object_or_relation_item_is_still_refused() ->
 
 def test_the_planner_text_puts_the_flag_on_the_negative_and_the_command_event() -> None:
     instructions = (
-        "Flag requested_edit only on a removal/swap negative and its command event, with "
-        "object_remove, object_replace or text.",
-        "Omit or use false per schema for depicted actions, relations, new items, absence, "
-        "preservation, exceptions and double negation.",
-        "Only flagged command events give covered_by: distinct retained non-command indexes "
-        "covering the command.",
-        "Missing or unbound coverage means review.",
+        "requested_edit only on removal/swap negatives and their command events "
+        "(object_remove/object_replace/text)",
+        "omit/false per schema for depicted actions, relations, new items, absence, "
+        "preservation, exceptions, double negation.",
+        "covered_by only for flagged command events: "
+        "distinct retained non-command indexes covering it.",
+        "Review missing/unbound coverage.",
     )
     offsets = [_PLANNER_SYSTEM_TEXT.index(instruction) for instruction in instructions]
     assert offsets == sorted(offsets)

@@ -47,7 +47,8 @@ BINDING_SIBLINGS = (
 
 def _reply(failure: str) -> dict[str, Any]:
     reply: dict[str, Any] = {
-        "contract_version": "4",
+        "contract_version": "5",
+        "source_selectors": [],
         "stage": "requirement_planning",
         "requirements": [
             {"segment": 0, "excerpt": "cup", "kind": "entity", "change_kind": "object_add"},
@@ -209,6 +210,7 @@ def test_new_schema_requires_non_dependent_field_omission_but_keeps_legacy_parsi
     schema = _schema(provider)
     assert not _accepts(schema, reply, schema.get("$defs", {}))
     reply["contract_version"] = "3"
+    reply.pop("source_selectors")
     reply["requirements"][1].pop("negative_target")
     if not binding:
         # Existing v3 empty/null replies remain backward-compatible locally.
@@ -261,7 +263,8 @@ def test_every_generated_schema_shaped_payload_excludes_kind_and_version_failure
             )
         requirements.append(item)
     reply = {
-        "contract_version": "4",
+        "contract_version": "5",
+        "source_selectors": [],
         "coverage_complete": True,
         "stage": "requirement_planning",
         "requirements": requirements,
@@ -352,7 +355,7 @@ async def test_precise_schema_repair_can_return_a_complete_v4_payload() -> None:
         max_attempts=4,
     ).plan(invocation(raw="red cup table"))
     assert result.decision is PlannerServiceDecision.COMPLETE
-    assert result.ledger.planner_payload_version == "4"
+    assert result.ledger.planner_payload_version == "5"
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     entity = next(item for item in result.ledger.requirements if item.text == "cup")
     attribute = next(item for item in result.ledger.requirements if item.text == "red")
@@ -389,10 +392,10 @@ def test_schema_feedback_is_only_admissible_on_repair_and_prompt_states_omission
         previous_content=None,
         include_source_image=False,
     )
-    assert "Entity/global omit depends_on, negative_target and covered_by" in rendered.system_text
-    assert "distinct zero-based depends_on entity indexes from this reply" in rendered.system_text
+    assert "Entity/global omit depends_on, negative_target, covered_by." in rendered.system_text
+    assert "distinct zero-based depends_on entity indexes" in rendered.system_text
     assert "(any segment)" in rendered.system_text
-    assert "No self, non-entity, out-of-range or cyclic binding" in rendered.system_text
+    assert "no self, non-entity, out-of-range or cycles." in rendered.system_text
 
 
 @pytest.mark.parametrize("provider", ["qwen", "gemini"])

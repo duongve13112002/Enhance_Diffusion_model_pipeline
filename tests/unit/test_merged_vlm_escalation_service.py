@@ -97,6 +97,7 @@ async def execute(
     *,
     concepts: tuple[RetrievedConcept, ...] = (CAT, HAT),
     mode: Any = "generate",
+    edit_instruction: bool = False,
     allow_cloud: bool = True,
     job_id: str | None = ESCALATION_JOB,
     **updates: Any,
@@ -107,6 +108,7 @@ async def execute(
         step_for(
             text,
             mode=mode,
+            edit_instruction=edit_instruction,
             concepts=concepts,
             allow_cloud=allow_cloud,
             escalation_job_id=job_id,
@@ -958,6 +960,7 @@ def test_a_decomposed_excerpt_is_judged_the_same_on_both_routes() -> None:
                         ]
                     ),
                     "non_visual": [],
+                    "source_selectors": [],
                 },
                 "concepts": [
                     {"concept_id": name, "reason": "double", "verdict": GOLD[name]}

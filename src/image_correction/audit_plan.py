@@ -381,6 +381,9 @@ class RegionProposal(AuditModel):
     target_quotes: tuple[BoundedText, ...] | None = Field(
         default=None, max_length=MAX_PLAN_ITEMS, exclude_if=lambda value: value is None
     )
+    source_selector_box_xyxy_norm: NormalizedBox | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("sam_text", "purpose")
     @classmethod
@@ -396,6 +399,16 @@ class RegionProposal(AuditModel):
 
     @model_validator(mode="after")
     def validate_kind_shape(self) -> Self:
+        if self.source_selector_box_xyxy_norm is not None and (
+            self.kind is not RegionKind.EXISTING
+            or self.selection not in {RegionSelection.ROI, RegionSelection.COUNT}
+            or len(self.target_entity_ids) != 1
+            or (
+                self.selection is RegionSelection.ROI
+                and self.selector_box_xyxy_norm != self.source_selector_box_xyxy_norm
+            )
+        ):
+            raise ValueError("source selector region must bind one grounded target")
         # Non-existing kinds forbid ``selection``, so this also confines the count field.
         if (self.selection is RegionSelection.COUNT) != (self.selection_count is not None):
             raise ValueError("selection_count is required exactly for a count selection")

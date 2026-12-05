@@ -88,8 +88,8 @@ def test_the_prompt_document_mirrors_the_code_rule_block() -> None:
     block = re.search(r"## Rule block\s+```text\n(.*?)\n```", document, re.DOTALL)
 
     assert block is not None and block.group(1) == REPAIR_RULES
-    assert "MERGED_VLM_REPAIR_V02" in (ROOT / "prompts/README.md").read_text(encoding="utf-8")
-    assert MERGED_VLM_REPAIR_TEMPLATE_ID == "merged_vlm_repair_v02"
+    assert "MERGED_VLM_REPAIR_V03" in (ROOT / "prompts/README.md").read_text(encoding="utf-8")
+    assert MERGED_VLM_REPAIR_TEMPLATE_ID == "merged_vlm_repair_v03"
 
 
 def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> None:
@@ -112,7 +112,7 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    current = "19b33578a23681dba966656e816ea9fc5e79592afa570330b2312ba3f1cf2f14"
+    current = "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
     assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v15"

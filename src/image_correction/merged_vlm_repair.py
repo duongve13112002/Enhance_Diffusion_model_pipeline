@@ -45,7 +45,7 @@ from image_correction.requirement_ledger import (
 )
 
 # Artifact-bound: the repair template id and its digest are recorded with the repaired call.
-MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v02"
+MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v03"
 # Protocol-bound wire version of the repair payload.
 MERGED_VLM_REPAIR_CONTRACT_VERSION: Final = "merged-vlm-repair-v1"
 # Protocol-bound closed code of a repaired reply that loosened a verdict of the first reply.
@@ -74,6 +74,8 @@ REPAIR_RULES: Final = (
     "concept into 'wanted' because of this repair, because the application refuses such a "
     "reply. Keep every negative's exact clause, scope, excluded entity or required participants "
     "and edit flag. Reply-local indexes may change only to preserve those bindings. "
+    "For a plan, keep source selector quotes, edit carriers, targets, anchors and final "
+    "relations. Remap indexes only to preserve those bindings. "
     "Answer with the JSON object of the original output_schema only."
 )
 MERGED_VLM_REPAIR_TEMPLATE_SHA256: Final = hashlib.sha256(

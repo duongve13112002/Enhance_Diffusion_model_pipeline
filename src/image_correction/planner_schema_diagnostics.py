@@ -15,10 +15,12 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     NEGATIVE_TARGET_ERRORS,
+    TYPED_NEGATIVE_PAYLOAD_VERSIONS,
     PlannerCaptureLabel,
     PlannerNonVisualItem,
     PlannerRequirementItem,
     PlannerSchemaCode,
+    PlannerSourceSelector,
     RequirementPlannerPayload,
     planner_binding_failures,
 )
@@ -73,6 +75,7 @@ _LOCATION_FIELDS = (
     _SAFE_FIELDS
     | frozenset(PlannerRequirementItem.model_fields)
     | frozenset(PlannerNonVisualItem.model_fields)
+    | frozenset(PlannerSourceSelector.model_fields)
     | frozenset(RequirementPlannerPayload.model_fields)
 )
 _ROOT_CODES: dict[str, PlannerSchemaCode] = {
@@ -448,7 +451,9 @@ def planner_field_problems_of_text(content: str, max_response_bytes: int) -> tup
                 problems = (
                     *problems,
                     *planner_binding_problems(
-                        items, typed_negatives=parsed.get("contract_version") == "4"
+                        items,
+                        typed_negatives=parsed.get("contract_version")
+                        in TYPED_NEGATIVE_PAYLOAD_VERSIONS,
                     ),
                 )
         return problems[:MAX_REFUSAL_PROBLEMS]

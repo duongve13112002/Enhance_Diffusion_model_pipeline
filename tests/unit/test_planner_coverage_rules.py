@@ -164,13 +164,13 @@ def test_a_command_with_valid_coverage_is_accepted_and_empty_coverage_on_a_plain
 @pytest.mark.parametrize(
     "fragment",
     [
-        "Entity/global omit depends_on, negative_target and covered_by.",
-        "No self, non-entity, out-of-range or cyclic binding.",
-        "distinct zero-based depends_on entity indexes from this reply",
-        "Only flagged command events give covered_by",
-        "distinct retained non-command indexes covering the command",
-        "Every dependent item sets negative_target: none except on a negative.",
-        "Use one negative per excluded entity",
+        "Entity/global omit depends_on, negative_target, covered_by.",
+        "no self, non-entity, out-of-range or cycles.",
+        "distinct zero-based depends_on entity indexes (any segment)",
+        "covered_by only for flagged command events",
+        "distinct retained non-command indexes covering it",
+        "Nonnegative dependents set negative_target: none.",
+        "One negative per excluded entity",
     ],
 )
 def test_the_system_text_states_each_binding_rule(fragment: str) -> None:

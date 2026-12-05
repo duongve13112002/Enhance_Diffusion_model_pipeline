@@ -153,7 +153,8 @@ def payload_with(*items: tuple[str, str], coverage_complete: bool) -> str:
 
     return json.dumps(
         {
-            "contract_version": "4",
+            "contract_version": "5",
+            "source_selectors": [],
             "coverage_complete": coverage_complete,
             "stage": "requirement_planning",
             "requirements": [

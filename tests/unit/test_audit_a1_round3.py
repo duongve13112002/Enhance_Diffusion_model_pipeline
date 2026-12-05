@@ -171,7 +171,7 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
     assert "entity" not in payload["segments"][0]["text"]
     assert len(calls) == 1 and calls[0][0] is original
     assert not RETIRED.intersection(calls[0][1])
-    assert payload["output_schema_revision"] == "merged-vlm-v5+requirement-planner-wire-v14"
+    assert payload["output_schema_revision"] == "merged-vlm-v5+requirement-planner-wire-v15"
     plan = rendered.response_schema["properties"]["plan"]
     assert "coverage_complete" in plan["required"]
     plan_wire = json.dumps(plan)
@@ -221,11 +221,11 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
     expected_id, expected_digest = {
         "off": (
             "merged_vlm_v15",
-            "19b33578a23681dba966656e816ea9fc5e79592afa570330b2312ba3f1cf2f14",
+            "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd",
         ),
         "required": (
             "merged_vlm_v17",
-            "3d2e136ca4b12565e71acb30ea67fe01f27c6ff81af50e8515b5d403907ce32a",
+            "7d6a39f6bd649e0febc3acd10e3e59ae4e3b58d7d5497a2e0bcf3cf4c10dbac0",
         ),
     }[mode]
     assert merged.merged_template_id(language_fields) == expected_id

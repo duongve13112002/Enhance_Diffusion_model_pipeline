@@ -422,7 +422,8 @@ def test_an_overrun_through_the_service_keeps_the_ledger_untrusted(
     monkeypatch.setattr(ledger_module, "DETAIL_MAX_ISSUES", 1)
     over = json.dumps(
         {
-            "contract_version": "4",
+            "contract_version": "5",
+            "source_selectors": [],
             "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": [

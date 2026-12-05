@@ -2513,6 +2513,7 @@ def fork_reviewed_child(
                 settings=planner,
                 policy=parent.assets.request.policy,
                 provider_id=packet.planner_provider_id,
+                edit_instruction=parent.assets.request.edit_instruction,
             )
             ledger_review = ReviewedLedgerLineage(
                 source=cast(
@@ -3069,6 +3070,7 @@ def _verify_child_lineage(
                 settings=planner,
                 policy=parent.assets.request.policy,
                 provider_id=review.planner_provider_id,
+                edit_instruction=parent.assets.request.edit_instruction,
             )
         except (TypeError, ValueError) as error:
             raise OperatorReviewError("ledger_reverification_failed") from error

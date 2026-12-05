@@ -1,9 +1,9 @@
-# Requirement planner V30 and V31
+# Requirement planner V32
 
-V31 applies when language fields are required and retains wire-v14. Language fields off preserves the V30 bytes.
+V32 uses wire v15 in both language-field modes. V30 and V31 describe historical replies.
 
 The runtime source is `_PLANNER_SYSTEM_TEXT` in
-`src/image_correction/requirement_planner.py`, projected with wire v14 in every
+`src/image_correction/requirement_planner.py`, projected with wire v15 in every
 language-field mode. The model declares `coverage_complete` and each item's
 `atomic` boolean from meaning. Missing/false declarations produce review, with no
 width or character-count substitute. Dependent items explicitly list participant
@@ -15,7 +15,7 @@ letters, captions, logos and watermarks without a concrete string use entity sco
 Other dependent items use
 `"none"`. Each forbidden entity gets its own negative row. Keep context outside
 the indexed exclusion's span and keep the scope identical during repair.
-Binding rules the validator enforces, each stated in the runtime text (V30; the
+Binding rules the validator enforces, each stated in the runtime text (the
 application names the broken one by item position in a repair): `depends_on`
 lists distinct entity positions of the reply, never the item's own, never one outside
 the reply, no cycle; entity and global items omit `depends_on` and `covered_by`.
@@ -28,6 +28,20 @@ across source segments is allowed (the validator has no segment rule; the legacy
 `binding_segment` label is never raised).
 Missing, empty, invalid or unbound coverage goes to review.
 No carrier is inferred from words, proximity, containment or operation tags.
+
+Give `source_selectors: []` when there is no source-only qualifier. A selector
+gives the exact quote and segment, the existing `edit_carrier` index, its
+`source_target` index and the entity indexes in `retained_anchors`. The qualifier
+locates the old source instance. Give preservation, quantity and final-state
+relations their own explicit bindings.
+
+| Prompt | Selector and final obligations |
+| --- | --- |
+| Remove the bicycle leaning against the wall. | Bind the removal to the bicycle. Use “leaning against the wall” to locate it. Keep the wall as an anchor, and bind the command through `covered_by`. |
+| Remove one of the birds from the wire. | Bind a typed decrement of one bird. Use “from the wire” to ground the eligible source group. Keep the wire and remaining birds. |
+| Đổi bát mì trên bàn thành một bát phở bò. | Use “trên bàn” to locate the old bowl. The table stays. A final relation using the same quote can bind the new bowl to the table. |
+| Remove the bicycle and keep it leaning against the wall. | Keep the relation as a final obligation with the bicycle as a participant. The conflict blocks admission. |
+
 See the [requirement planner contract](../../contracts/REQUIREMENT_PLANNER.md)
 for the application's order-check admission after the planner reply.
 The request carries the entire original prompt, including structure, comments and

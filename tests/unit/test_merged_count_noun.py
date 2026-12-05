@@ -99,6 +99,7 @@ def reply_payload(prompt: str, number: str, noun: str | None, tag: str = "und") 
             "coverage_complete": True,
             "requirements": [item],
             "non_visual": [],
+            "source_selectors": [],
             "language": [tag],
         },
         "concepts": [],
@@ -138,7 +139,7 @@ def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
     )
     assert (
         MERGED_VLM_TEMPLATE_SHA256_V2
-        == "3d2e136ca4b12565e71acb30ea67fe01f27c6ff81af50e8515b5d403907ce32a"
+        == "32c4e2403525490ce0d87bc0725341c16617def7bf5818f503ca6b28a47b0e92"
     )
     assert merged_template_sha256(False) != MERGED_VLM_TEMPLATE_SHA256_V2
     for retired in (
@@ -165,7 +166,7 @@ def test_the_merged_wire_is_v14_and_asks_for_the_noun(
 ) -> None:
     rendered = render_merged_request(request(prompt))
     payload = json.loads(rendered.user_text)
-    assert payload["output_schema_revision"] == "merged-vlm-v5+requirement-planner-wire-v14"
+    assert payload["output_schema_revision"] == "merged-vlm-v5+requirement-planner-wire-v15"
     branches = payload["output_schema"]["properties"]["plan"]["properties"]["requirements"][
         "items"
     ]["anyOf"]

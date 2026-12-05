@@ -80,6 +80,7 @@ from .masking import (
     combine_masks,
     intersect_masks,
     masks_overlap,
+    normalized_box_to_pixels,
     select_candidate_masks,
     validate_mask_png,
 )
@@ -749,6 +750,21 @@ def _assemble_support(
             None,
         )
     region_masks, object_fit = fitted
+    if any(
+        region.source_selector_box_xyxy_norm is not None
+        and region.id in region_masks
+        and not _within_selector_box(region_masks[region.id], region.source_selector_box_xyxy_norm)
+        for region in plan.regions
+    ):
+        return _pipeline_input(
+            request,
+            strategy,
+            requirements,
+            frozen_preservation,
+            SupportStatus.NEEDS_REVIEW,
+            "source_selector_mask_scope",
+            None,
+        )
     dropped_requirements = withheld_requirement_ids(plan, dropped)
     if dropped:
         # Narrow after full-plan admission (evidence, approvals and SAM bind the full plan):
@@ -1004,6 +1020,10 @@ def _preflight(
         MaskTransport.VISUAL_HINT,
     }:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
+    if any(item.source_selector_box_xyxy_norm is not None for item in plan.regions) and (
+        capabilities.mask_transport is not MaskTransport.NATIVE_MASK or strategy.mask_dilation_px
+    ):
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "source_selector_mask_transform")
     if any(item.selection is RegionSelection.COUNT for item in plan.regions):
         # F2, safety-bound: only a hard mask keeps the kept instances out of the edit; a
         # mask-free or hint route would remove an unapproved instance or none, and a
@@ -1312,6 +1332,13 @@ def _resolve_regions(
                     validated = validate_mask_png(mask_bytes, width=size.width, height=size.height)
                 except (ValueError, binascii.Error):
                     return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+                selector_box = region.source_selector_box_xyxy_norm
+                if (
+                    selector_box is not None
+                    and region.selection is RegionSelection.ROI
+                    and not _within_selector_box(validated, selector_box)
+                ):
+                    continue
                 # The mask bytes are the edit authority and are bound by digest and area.
                 # ``candidate.box`` is the detector box that the SAM 3 contract carries for
                 # ordering and parity evidence; post-processing makes it differ from the
@@ -1338,6 +1365,12 @@ def _resolve_regions(
                 return _SupportFailure(
                     SupportStatus.NEEDS_REVIEW, "count_selection_approval_mismatch"
                 )
+            if (
+                region.source_selector_box_xyxy_norm is not None
+                and region.selection is RegionSelection.ROI
+                and len(candidates) != 1
+            ):
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, "source_selector_mask_scope")
             if region.selection is RegionSelection.COUNT:
                 count_problem = _count_selection_problem(
                     request, region.id, result.candidates, width=size.width, height=size.height
@@ -1362,6 +1395,15 @@ def _resolve_regions(
                 selected = select_candidate_masks(
                     tuple(candidates), selection=selection, width=size.width, height=size.height
                 )
+                if (box := region.source_selector_box_xyxy_norm) is not None:
+                    if selected.mask is None:
+                        return _SupportFailure(
+                            SupportStatus.NEEDS_REVIEW, "source_selector_unverified"
+                        )
+                    if not _within_selector_box(selected.mask, box):
+                        return _SupportFailure(
+                            SupportStatus.NEEDS_REVIEW, "source_selector_mask_scope"
+                        )
                 sam_results[region.id] = build_edit_support(
                     selected,
                     width=size.width,
@@ -2585,6 +2627,15 @@ def _protected_mask(masks: tuple[bytes, ...], size: ImageSize) -> ValidatedMask 
     if not masks:
         return None
     return combine_masks(masks, width=size.width, height=size.height)
+
+
+def _within_selector_box(mask: ValidatedMask, box: tuple[float, float, float, float]) -> bool:
+    allowed = normalized_box_to_pixels(_normalized_box(box), mask.width, mask.height)
+    actual = mask.box
+    return (
+        allowed.x0 <= actual.x0 < actual.x1 <= allowed.x1
+        and allowed.y0 <= actual.y0 < actual.y1 <= allowed.y1
+    )
 
 
 def _normalized_box(value: tuple[float, float, float, float]) -> NormalizedBox:

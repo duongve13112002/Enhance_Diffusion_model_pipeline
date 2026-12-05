@@ -115,16 +115,16 @@ def wire(items: list[Item], *, segment: int = 0, version: str = "3") -> dict[str
             entry["atomic"] = True
             if kind in {"attribute", "count", "identity", "relation", "event", "negative"}:
                 entry["depends_on"] = [] if deps is None else deps
-                # The current wire is v4: a dependent item declares its negative scope. The
+                # A dependent item declares its negative scope. The
                 # fixture negatives keep their participant outside the span (predicate).
                 entry["negative_target"] = "predicate" if kind == "negative" else "none"
         if deps is not None:
             entry["depends_on"] = deps
         requirements.append(entry)
     return {
-        "contract_version": "4" if version == "3" else version,
+        "contract_version": "5" if version == "3" else version,
         "requirements": requirements,
-        **({"coverage_complete": True} if version == "3" else {}),
+        **({"coverage_complete": True, "source_selectors": []} if version == "3" else {}),
     }
 
 
@@ -173,7 +173,7 @@ def is_trusted(value: RequirementLedger) -> bool:
 
 
 def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V30"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V32"
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,
@@ -194,11 +194,7 @@ def test_v27_asks_the_model_to_declare_named_and_cultural_identity() -> None:
         previous_content=None,
         include_source_image=False,
     )
-    # The current prompt (V30) words the same two declarations more tersely.
-    assert (
-        "identity (named person, character, brand, design, place, cultural identity; "
-        "bare names also need an entity with the same excerpt)"
-    ) in prompt.system_text
+    assert "bare names need same-excerpt entity" in prompt.system_text
 
 
 @pytest.mark.parametrize(

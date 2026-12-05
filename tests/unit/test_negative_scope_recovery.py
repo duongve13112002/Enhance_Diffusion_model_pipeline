@@ -58,11 +58,12 @@ MAX_REPLY_BYTES = 8192
 
 
 def repaired_payload():
-    return json.loads(
+    body = json.loads(
         reply(entity("hat"), dependent("no hat", "negative", 0, 0)).model_dump_json(
             exclude_unset=True
         )
     )
+    return {**body, "contract_version": "5", "non_visual": [], "source_selectors": []}
 
 
 def first_payload(case):

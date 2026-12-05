@@ -80,6 +80,7 @@ def reply(
             "coverage_complete": "yes" if schema_invalid else True,
             "requirements": [{"segment": segment, **entry} for entry in items],
             "non_visual": [],
+            "source_selectors": [],
         }
         return json.dumps(body)
 

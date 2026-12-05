@@ -70,7 +70,7 @@ MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v15"
 MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v17"
-MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v14"
+MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v15"
 
 
 def merged_template_id(language_fields: bool) -> str:
@@ -120,7 +120,7 @@ _PLAN_WIRE_ONLY_KEYS = ("contract_version", "stage")
 # The shared planner text speaks to a standalone planner reply; the merged reply nests the plan
 # and has no contract_version of its own, so these two sentences are replaced for this render
 # only (the planner prompt itself is not changed).
-_PLANNER_VERSION_SENTENCE: Final = "Use contract_version 4. "
+_PLANNER_VERSION_SENTENCE: Final = "Use contract_version 5. "
 _PLANNER_REPLY_SENTENCE: Final = "Return exactly one JSON object matching OUTPUT_SCHEMA."
 # Protocol-bound names in the shipped planner instructions, never user prompt text.
 _PLANNER_SCHEMA_TOKEN: Final = "OUTPUT_SCHEMA"
@@ -632,7 +632,7 @@ def _plan_schema(request: MergedRequest) -> dict[str, Any]:
         relation=request.language_fields,
     )
     if revision != MERGED_PLANNER_WIRE_REVISION:
-        raise RuntimeError("merged intent requires the planner wire-v14 contract")
+        raise RuntimeError("merged intent requires its pinned planner wire contract")
 
     wire = project_requirement_planner_wire_schema(
         [item.index for item in request.plan_segments],
@@ -871,21 +871,26 @@ def _validate_image_references(value: object) -> tuple[EnhancerImageReference, .
         raise MergedReplyError("image_references_invalid") from None
 
 
-def _validate_plan(plan: object, *, language_fields: bool = False) -> RequirementPlannerPayload:
+def _validate_plan(
+    plan: object, *, language_fields: bool = False, historical: bool = False
+) -> RequirementPlannerPayload:
     # V13 requires the model's coverage declaration; no span/width rule supplies it.
     optional = {"clarification", "language"} if language_fields else {"clarification"}
-    if not isinstance(plan, dict) or set(plan) - optional != {
+    keys = {
         "requirements",
         "non_visual",
         "coverage_complete",
-    }:
+    }
+    if not historical:
+        keys.add("source_selectors")
+    if not isinstance(plan, dict) or set(plan) - optional != keys:
         raise MergedReplyError("plan_invalid")
     try:
         # The planner model refuses a lone surrogate in any plan string (pydantic str type);
         # test_a_lone_surrogate_anywhere_in_the_plan_is_refused pins it.
         parsed = RequirementPlannerPayload.model_validate(
             {
-                "contract_version": PLANNER_PAYLOAD_CONTRACT_VERSION,
+                "contract_version": "4" if historical else PLANNER_PAYLOAD_CONTRACT_VERSION,
                 "stage": "requirement_planning",
                 **plan,
             }

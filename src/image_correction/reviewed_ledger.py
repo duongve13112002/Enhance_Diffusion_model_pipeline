@@ -199,6 +199,7 @@ def construct_reviewed_ledger(
     settings: RequirementPlannerSettings,
     policy: CorrectionPolicy,
     provider_id: str,
+    edit_instruction: bool = False,
 ) -> RequirementLedger:
     """Construct source-bound coverage; edit policy is enforced with the plan.
 
@@ -226,7 +227,12 @@ def construct_reviewed_ledger(
             != unicodedata.normalize("NFC", item.excerpt)
         ):
             raise ReviewedLedgerError("ledger_excerpt_not_exact")
-    _bound, issues = resolve_planner_payload(original, proposal.payload)
+    # Bind selectors only on a typed edit job. Selector-free reviewed ledgers retain
+    # their original unfolded digest when independently replayed.
+    edit_selector_plan = edit_instruction and bool(proposal.payload.source_selectors)
+    _bound, issues = resolve_planner_payload(
+        original, proposal.payload, edit_instruction=edit_selector_plan
+    )
     if any(
         item.blocking or item.code in {"excerpt_not_found", "segment_invalid"} for item in issues
     ):
@@ -245,9 +251,7 @@ def construct_reviewed_ledger(
         extraction_method=ExtractionMethod.REVIEWED_REPLAY,
         provider_id=provider_id,
         attempts=(),
-        # T-LEDGER-FOLD: a reviewed replay is bound to the saved proposal digest, which holds no
-        # job kind; the fold stays off so the replayed ledger is exactly the reviewed one.
-        edit_instruction=False,
+        edit_instruction=edit_selector_plan,
         order_verdicts=None,
     )
     if (

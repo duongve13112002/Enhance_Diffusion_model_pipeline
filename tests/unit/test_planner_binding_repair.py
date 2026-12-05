@@ -59,7 +59,8 @@ def _item(kind: str, excerpt: str, *, segment: int = 0, **extra: Any) -> dict[st
 
 def _reply(items: list[dict[str, Any]]) -> dict[str, Any]:
     return {
-        "contract_version": "4",
+        "contract_version": "5",
+        "source_selectors": [],
         "stage": "requirement_planning",
         "requirements": items,
         "non_visual": [],

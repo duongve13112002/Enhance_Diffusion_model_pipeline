@@ -112,6 +112,7 @@ class MergedVlmDouble:
                         for item in request.plan_segments
                     ],
                     "non_visual": [],
+                    "source_selectors": [],
                 }
             )
         payload["concepts"] = [
@@ -152,7 +153,12 @@ class MergedVlmDouble:
         elif kind == "plan_missing":
             payload.pop("plan", None)
         elif kind == "plan_unexpected":
-            payload["plan"] = {"coverage_complete": True, "requirements": [], "non_visual": []}
+            payload["plan"] = {
+                "coverage_complete": True,
+                "requirements": [],
+                "non_visual": [],
+                "source_selectors": [],
+            }
         elif kind == "extra_key":
             payload["note"] = "x"
         return json.dumps(payload, ensure_ascii=False)

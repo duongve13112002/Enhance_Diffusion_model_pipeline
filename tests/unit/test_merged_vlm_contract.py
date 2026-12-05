@@ -118,7 +118,7 @@ def test_request_render_with_plan_adds_segments_and_the_planner_rules() -> None:
     )
     assert "coverage_complete" in rendered.system_text
     assert payload["original_prompt"] == EDIT_PROMPT
-    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v14")
+    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v15")
     assert payload["output_schema"] == rendered.response_schema
 
 
@@ -143,11 +143,17 @@ def test_reply_schema_is_projected_per_request() -> None:
     ]
     assert with_plan["required"] == list(with_plan["properties"])
     plan = with_plan["properties"]["plan"]
-    assert plan["required"] == ["requirements", "non_visual", "coverage_complete"]
+    assert plan["required"] == [
+        "requirements",
+        "non_visual",
+        "coverage_complete",
+        "source_selectors",
+    ]
     assert set(plan["properties"]) == {
         "requirements",
         "non_visual",
         "coverage_complete",
+        "source_selectors",
         "clarification",
     }
     item = with_plan["properties"]["concepts"]["items"]
@@ -424,11 +430,12 @@ def test_plan_goes_through_the_planner_payload_model() -> None:
             },
         ],
         "non_visual": [{"segment": 0, "excerpt": "Cho"}],
+        "source_selectors": [],
     }
     payload = json.loads(json.dumps(base))
     payload["plan"] = good
     plan = validate_merged_payload(payload, req, reply_sha256="0" * 64).plan
-    assert plan is not None and plan.contract_version == "4" and len(plan.requirements) == 2
+    assert plan is not None and plan.contract_version == "5" and len(plan.requirements) == 2
 
 
 def test_outage_raises_before_any_reply_exists() -> None:
@@ -884,7 +891,7 @@ def test_the_payload_validator_refuses_a_non_mapping_with_a_closed_code() -> Non
 def test_the_merged_planner_rules_do_not_contradict_the_merged_contract() -> None:
     req = request(plan_required=True)
     system = render_merged_request(req).system_text
-    assert "contract_version 4" not in system and "OUTPUT_SCHEMA" not in system
+    assert "contract_version 5" not in system and "OUTPUT_SCHEMA" not in system
     assert contract._MERGED_PLAN_REPLY_SENTENCE in system
     # The planner prompt itself keeps both sentences: the fix is scoped to the merged render.
     planner = render_requirement_planner_prompt_for_envelopes(
@@ -898,7 +905,7 @@ def test_the_merged_planner_rules_do_not_contradict_the_merged_contract() -> Non
     assert contract._PLANNER_REPLY_SENTENCE in planner.system_text
     # A change of the shared planner text is noticed, never silently skipped.
     with pytest.raises(RuntimeError, match="planner system text changed"):
-        contract._merged_planner_rules(planner.system_text.replace("contract_version 4", "x"))
+        contract._merged_planner_rules(planner.system_text.replace("contract_version 5", "x"))
 
 
 @pytest.mark.parametrize("language_fields", [False, True])

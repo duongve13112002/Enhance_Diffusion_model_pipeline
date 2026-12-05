@@ -1,4 +1,4 @@
-"""Current planner instruction pins, wire-v14 and offline tokenizer evidence."""
+"""Current planner instruction pins, wire-v15 and offline tokenizer evidence."""
 
 import hashlib
 import json
@@ -14,6 +14,7 @@ from image_correction.claude_schema import project_claude_response_schema
 from image_correction.config import VisionSettings
 from image_correction.gemini_flash_lite_planner import _project_provider_json_schema
 from image_correction.merged_vlm_contract import render_merged_request
+from image_correction.merged_vlm_repair import render_merged_repair
 from image_correction.planner_wire_schema import requirement_planner_wire_schema_sha256
 from image_correction.requirement_ledger import PlannerAttemptKind
 from image_correction.requirement_planner import render_requirement_planner_prompt
@@ -29,14 +30,14 @@ from tests.unit.test_requirement_planner import invocation
 
 GOLDENS = {
     False: (
-        3005,
-        "3fabe52bb9dbca4d0b20a947e14f7bbb39bfdbb812c0817ced290141e62f3de7",
-        "6e2953fa90dd34b46ef3e932e37576ef1c7b06a5d6a4526c2fc880a07c4a9b2f",
+        2804,
+        "8ec8b1043509b65034d669901ab84a6ffaf319a646fd8cc90d9cb1b7d5cc6f84",
+        "f451f830ff2b373be18ee87357978cafe167eaa28183ce2fc6ae78e5e8edc1e6",
     ),
     True: (
-        4585,
-        "17099813839064dd0e29dc2cb1d428b34933b659fdbb37320de8e645d07ec1e9",
-        "069fd2f9165fd2a4e5276d3eee8884dedc18e2f0d01aebf3c298204bc599a108",
+        4384,
+        "ed2e50157b9c69f03bd72eb99ba5f2de14b16e88dc19e6e2b77f7e9a7c4f089e",
+        "e9748235e56ea00b354713e8ce7df98473acf637aa01ea6e21e5afd4855d0358",
     ),
 }
 PROBES = ("red cup plate", "蓝色杯子", "cốc xanh")
@@ -93,14 +94,14 @@ def _render(prompt, *, required, include_image=False, full_language_fields=False
 
 
 @pytest.mark.parametrize("required", [False, True])
-def test_planner_prompt_and_v14_schema_goldens(required, record_property):
+def test_planner_prompt_and_v15_schema_goldens(required, record_property):
     rendered = _render(PROBES[0], required=required)
     size, prompt_hash, wire_hash = GOLDENS[required]
     schema_bytes = json.dumps(
         rendered.response_schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode()
     request = json.loads(rendered.user_text)
-    versioned_hash = hashlib.sha256(b"requirement-planner-wire-v14\n" + schema_bytes).hexdigest()
+    versioned_hash = hashlib.sha256(b"requirement-planner-wire-v15\n" + schema_bytes).hexdigest()
     actual = (
         len(rendered.system_text.encode()),
         hashlib.sha256(rendered.system_text.encode()).hexdigest(),
@@ -108,24 +109,22 @@ def test_planner_prompt_and_v14_schema_goldens(required, record_property):
     )
     record_property("golden", actual)
     record_property("versioned_wire_sha256", versioned_hash)
-    assert rendered.prompt_revision == (
-        "REQUIREMENT_LEDGER_V31" if required else "REQUIREMENT_LEDGER_V30"
-    )
-    assert request["output_schema_revision"] == "requirement-planner-wire-v14"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V32"
+    assert request["output_schema_revision"] == "requirement-planner-wire-v15"
     assert request["output_schema_sha256"] == versioned_hash
     assert (
         rendered.sha256
         == {
-            False: "f872b4c192d3153aa77772edff501eb4032273d2da45dcf4e0e4384e69e26551",
-            True: "e30db272711f5ef21b2f6907708656844b6d8526901fd6d145854111f17dab71",
+            False: "ea89c95ba316d69c77296dcf85a7a961577ba7d9e0b6c1de07e341f509090d4f",
+            True: "4941333dbd0f7d2bc00de0e92289de341da27035e26dfef7cb3549eee1886746",
         }[required]
     )
     assert actual == (size, prompt_hash, wire_hash)
     assert (
         versioned_hash
         == {
-            False: "348e87a188f19027c90e5d67280fb16b78764a00d2ac9d4e28525b4bb30e21af",
-            True: "02e2c489b45a5584dd86df37ef7684c05c0f89fa9d26b60c192329ef5f497d0d",
+            False: "c42c04b027a890b9426f2303376f6c7a5a70e5962def96d25c7da711361aea45",
+            True: "fd2046a5cd9c047f6db5769a576f0b55f46ea8e3d01f968be605701bdb015d30",
         }[required]
     )
 
@@ -147,6 +146,53 @@ def test_current_off_prompt_byte_bound_in_each_configured_slot(profile: Path):
     if required and min(margins) < 0:
         pytest.skip("required mode exceeds the conservative byte bound")
     assert min(margins) >= 0, (profile.name, min(margins))
+
+
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("mode", ["edit", "generate"])
+def test_v15_keeps_v14_rules_on_shared_and_repair_surfaces(required, mode):
+    work = invocation(raw=PROBES[0]).model_copy(update={"edit_instruction": mode == "edit"})
+    standalone, standalone_repair = (
+        render_requirement_planner_prompt(
+            work,
+            attempt=kind,
+            previous_content="{}" if kind is PlannerAttemptKind.REPAIR else None,
+            include_source_image=mode == "edit",
+            language_fields=required,
+            count_noun=required,
+            relation=required,
+        ).system_text
+        for kind in (PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR)
+    )
+    base = render_merged_request(replace(merged_request(mode=mode), language_fields=required))
+    merged_repair = render_merged_repair(
+        base, previous_reply="{}", issue_codes=("plan_untrusted",)
+    ).system_text
+    fragments = (
+        "Missing/false means review.",
+        "Kinds: entity (thing/person/animal/place), attribute (property), count, identity",
+        "relation (spatial/physical), event (action), global (scene/style/view/layout), negative.",
+        "Bind and choose change_kind by meaning.",
+        "One negative per excluded entity: index in depends_on, "
+        "entity and excluded qualifiers in scope",
+        "predicate, visible participants, never flagged.",
+        "Text with change_kind text: one verbatim quoted display string.",
+        "Writing/letters/captions/logos/watermarks without a concrete string "
+        "are entity exclusions.",
+        "requested_edit only on removal/swap negatives and their command events "
+        "(object_remove/object_replace/text); omit/false per schema for depicted actions, "
+        "relations, new items, absence, preservation, exceptions, double negation.",
+        "distinct retained non-command indexes",
+        "Text identity shows a string; text negative excludes it.",
+        "source_selectors: [] except solely to locate removal/swap targets in source.",
+    )
+    for system_text in (standalone, standalone_repair, base.system_text, merged_repair):
+        assert all(fragment in system_text for fragment in fragments)
+        assert ("negation_quote" in system_text) is required
+    assert "keeps every other item's excerpt and kind unchanged" in standalone_repair
+    assert "Preserve source selector quotes" in standalone_repair
+    assert "Keep every negative's exact clause" in merged_repair
+    assert "keep source selector quotes" in merged_repair
 
 
 def test_offline_negative_target_token_delta(record_property):

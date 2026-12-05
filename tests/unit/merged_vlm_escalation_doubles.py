@@ -88,6 +88,7 @@ def reply_for_payload(
                 for item in request["segments"]
             ],
             "non_visual": [],
+            "source_selectors": [],
         }
     chosen = {**gold, **(verdicts or {})}
     payload["concepts"] = [

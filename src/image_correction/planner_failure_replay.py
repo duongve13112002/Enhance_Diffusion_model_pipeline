@@ -51,6 +51,7 @@ class SavedReply:
     path: str
     classification: dict[str, Any] | None
     response_text: str
+    planner_payload_version: str | None = None
 
     def __repr__(self) -> str:
         return f"SavedReply(sha256={self.response_sha256!r}, text=<redacted>)"
@@ -86,10 +87,12 @@ def load_saved_reply(raw: bytes) -> SavedReply:
     text = _text_field(record, "response_text")
     call_id = record.get("call_id")
     classification = record.get("classification")
+    planner_payload_version = record.get("planner_payload_version")
     if (
         SHA256_PATTERN.fullmatch(sha) is None
         or not (call_id is None or isinstance(call_id, str))
         or not (classification is None or isinstance(classification, dict))
+        or planner_payload_version not in (None, PLANNER_PAYLOAD_CONTRACT_VERSION)
     ):
         raise ValueError("saved reply has an invalid shape")
     if reply_sha256(text) != sha:
@@ -103,6 +106,7 @@ def load_saved_reply(raw: bytes) -> SavedReply:
         path=_text_field(record, "path"),
         classification=classification,
         response_text=text,
+        planner_payload_version=planner_payload_version,
     )
 
 
@@ -124,7 +128,7 @@ def replay_saved_reply(saved: SavedReply, *, max_response_bytes: int) -> ReplayR
         # owns the key check and adds the version and stage.
         plan = parsed.get("plan") if isinstance(parsed, dict) else None
         try:
-            validate_merged_plan(plan)
+            validate_merged_plan(plan, historical=saved.planner_payload_version is None)
         except MergedReplyError as refused:
             if not isinstance(plan, dict) or set(plan) - {"clarification"} != {
                 "requirements",
@@ -135,7 +139,9 @@ def replay_saved_reply(saved: SavedReply, *, max_response_bytes: int) -> ReplayR
                 )
             merged_refusal = refused.code
             candidate = {
-                "contract_version": PLANNER_PAYLOAD_CONTRACT_VERSION,
+                "contract_version": "4"
+                if saved.planner_payload_version is None
+                else PLANNER_PAYLOAD_CONTRACT_VERSION,
                 "stage": "requirement_planning",
                 **plan,
             }

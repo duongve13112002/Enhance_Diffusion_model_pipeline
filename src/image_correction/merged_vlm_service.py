@@ -73,7 +73,6 @@ from image_correction.qwen_requirement_provider import (
 )
 from image_correction.qwen_service import QwenServiceError
 from image_correction.requirement_ledger import (
-    NEGATIVE_REPAIR_SKIPPED,
     ExtractionMethod,
     LedgerStatus,
     NegativeScopeBaseline,
@@ -89,7 +88,8 @@ from image_correction.requirement_ledger import (
     build_structured_requirement_ledger,
     carry_unbound_text,
     planner_order_candidates,
-    record_negative_repair_skip,
+    record_repair_skip,
+    repair_changes_selectors,
     repair_supplied_negative_targets,
     require_attempt_evidence,
     text_baseline,
@@ -1364,12 +1364,14 @@ class MergedVlmService:
                         step.original,
                         first_content,
                         max_response_bytes=self._planning.max_response_bytes,
+                        edit_instruction=step.edit_instruction,
                         merged=True,
                         decoded_plan=None if first is None else first.plan,
                     )
-                    if negative_scopes.state == "unsafe":
-                        record_negative_repair_skip(state.attempts)
-                        state.claude_failure = state.failure = NEGATIVE_REPAIR_SKIPPED
+                    skip_reason = negative_scopes.repair_skip_reason
+                    if skip_reason is not None:
+                        record_repair_skip(state.attempts, skip_reason)
+                        state.claude_failure = state.failure = skip_reason
                         return
                 try:
                     repair_request = render_merged_repair(
@@ -1623,6 +1625,7 @@ class MergedVlmService:
                     detail_fields: dict[str, Any] = analyse_planner_reply(
                         step.original,
                         reply.plan,
+                        edit_instruction=step.edit_instruction,
                     ).evidence_fields()
                 else:
                     detail_fields = {"no_detail_reason": "no_plan_requested"}
@@ -1674,11 +1677,15 @@ class MergedVlmService:
             if hold and binding.trusted and binding.ledger is not None:
                 # F-REMOVAL: a repair may keep an edit flag of the first reply, never raise one;
                 # Scope and text must stay bound to the exact declarations in the first reply.
-                refusal = repair_flag_refusal(
-                    step.original,
-                    first,
-                    binding.ledger,
-                    negative_scopes=negative_scopes,
+                refusal = (
+                    "repair_changed_source_selectors"
+                    if repair_changes_selectors(negative_scopes, step.original, reply.plan)
+                    else repair_flag_refusal(
+                        step.original,
+                        first,
+                        binding.ledger,
+                        negative_scopes=negative_scopes,
+                    )
                 ) or repair_text_refusal(
                     step.original,
                     state.repair_text,

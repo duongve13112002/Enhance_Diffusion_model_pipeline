@@ -1,7 +1,7 @@
-# Requirement planner payload v4, wire v14 (R-261, R-267)
+# Requirement planner payload v5, wire v15 (R-261, R-267)
 
-Current requests use `requirement-planner-wire-v14` in both language-field modes.
-Required mode renders `REQUIREMENT_LEDGER_V31`. Off mode preserves the V30 bytes.
+Current requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V32`
+in both language-field modes.
 The model can mark a common or proper name of a thing to depict as
 `plain_noun_phrase: true`. Writing the image must show, input image pointers and
 deixis receive `false`. The application checks the model's evidence structurally.
@@ -9,6 +9,23 @@ deixis receive `false`. The application checks the model's evidence structurally
 The request includes the complete `original_prompt` verbatim alongside structural
 segments and its source hash. Keys, comments, symbols and formatting remain visible
 to the model; code never substitutes character coverage for semantic completeness.
+
+Payload v5 requires the closed `source_selectors` array, including `[]` when
+unused. Each row gives `segment`, `excerpt`, `edit_carrier`, `source_target`
+and `retained_anchors`. Only an exact unique source quote of an edit can bind.
+The edit carrier determines the target and operation. The selector supplies
+source grounding and coverage for its own span. It must stay in the edit
+carrier's segment and clear of other obligations, except for contained retained
+anchors and an exact final relation binding the replacement destination to
+retained anchors. The negative fold still sees all final requirements.
+
+The ledger binds the selector spans and resolved IDs to its canonical digest.
+Repair preserves the first reply's selector graph, including edit flags, counts,
+dependencies and coverage declarations. An unreadable or conflicting selector
+baseline refuses. Historical payloads and capture records use their historical
+bindings. A source audit can use admitted selector context to ground a target
+box. The reviewed plan and its SAM evidence bind the selected mask to that box.
+Ambiguous grounding and masks outside the target box require review.
 
 Repairs retain every bound obligation's exact source span, kind and any
 declared change tag. Tagged entities likewise retain their exact declaration.

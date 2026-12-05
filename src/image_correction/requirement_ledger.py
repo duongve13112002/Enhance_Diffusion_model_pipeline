@@ -32,7 +32,9 @@ from image_correction.fold_order_types import OrderCheckVerdicts, Span
 from image_correction.prompt_segments import (
     PromptSegment,
     excerpt_is_ambiguous,
+    excerpt_occurrences,
     locate_excerpt,
+    nfc_occurrences,
     segment_prompt,
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
@@ -220,6 +222,9 @@ PlannerIssueCode = Literal[
     "binding_duplicate_conflict",
     "binding_negative_target_span",
     "binding_negative_scope",
+    "binding_selector_target_missing",
+    "binding_selector_target_conflict",
+    "binding_selector_scope",
     "binding_inference_conflict",
     "binding_fan_out",
     "binding_entity_in_identity",
@@ -238,6 +243,9 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_duplicate_conflict",
         "binding_negative_target_span",
         "binding_negative_scope",
+        "binding_selector_target_missing",
+        "binding_selector_target_conflict",
+        "binding_selector_scope",
         "binding_inference_conflict",
         "binding_fan_out",
         "binding_entity_in_identity",
@@ -264,6 +272,10 @@ _PARSED_OUTCOMES: Final = frozenset(
 )
 NoDetailReason = Literal["no_plan_requested", "identity_mismatch", "provider_reported"]
 NEGATIVE_REPAIR_SKIPPED: Final = "planner_repair_skipped_undeclared_negative"
+SELECTOR_REPAIR_SKIPPED: Final = "planner_repair_skipped_source_selector"
+RepairSkipReason = Literal[
+    "planner_repair_skipped_undeclared_negative", "planner_repair_skipped_source_selector"
+]
 # Protocol-bound grammar of ``provider_failure_detail``: a class name, then an optional HTTP status.
 PROVIDER_FAILURE_DETAIL_PATTERN: Final = r"^[A-Za-z][A-Za-z0-9]{0,47}(:[1-5][0-9]{2})?$"
 
@@ -331,6 +343,11 @@ class PlannerDetailItem(LedgerModel):
         return self
 
 
+SelectorIssueRole = Literal[
+    "selector", "edit_carrier", "source_target", "retained_anchor", "final_dependent"
+]
+
+
 class PlannerDetailIssue(LedgerModel):
     """One planner issue as a code and coordinates; the issue text is never kept."""
 
@@ -340,6 +357,16 @@ class PlannerDetailIssue(LedgerModel):
     segment: StrictInt = Field(ge=0)
     start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    role: SelectorIssueRole | None = Field(default=None, exclude_if=lambda value: value is None)
+    target_item: StrictInt | None = Field(
+        default=None, ge=0, lt=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
+    dependent_item: StrictInt | None = Field(
+        default=None, ge=0, lt=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
+    selector_index: StrictInt | None = Field(
+        default=None, ge=0, lt=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_issue(self) -> Self:
@@ -547,7 +574,7 @@ class PlannerAttemptEvidence(LedgerModel):
     no_detail_reason: NoDetailReason | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    repair_skip_reason: Literal["planner_repair_skipped_undeclared_negative"] | None = Field(
+    repair_skip_reason: RepairSkipReason | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     negative_repair_baseline: Literal["absent", "recoverable"] | None = Field(
@@ -1206,11 +1233,26 @@ def negative_scope_fold(
                 seeds.pop(negative.id, None)
 
 
+class BoundSourceSelector(LedgerModel):
+    """Original-prompt grounding keyed by durable requirement identities."""
+
+    segment: StrictInt = Field(ge=0)
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(gt=0)
+    excerpt: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
+    edit_carrier: RegistryId
+    source_target: RegistryId
+    retained_anchors: tuple[RegistryId, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
+    remove_count: StrictInt | None = Field(
+        default=None, gt=0, le=MAX_FIELD_COUNT_VALUE, exclude_if=lambda value: value is None
+    )
+
+
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
     contract_version: Literal["3"]
-    planner_payload_version: Literal["3", "4"] | None = Field(
+    planner_payload_version: Literal["3", "4", "5"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # Recomputed replay marker makes a missing/downgraded lineage fail downstream,
@@ -1233,6 +1275,12 @@ class RequirementLedger(LedgerModel):
     requirements: Annotated[
         tuple[LedgerRequirement, ...], Field(max_length=MAX_LEDGER_REQUIREMENTS)
     ]
+    source_selectors: tuple[BoundSourceSelector, ...] = Field(
+        default=(), max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: not value
+    )
+    source_selector_count: StrictInt = Field(
+        default=0, ge=0, le=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value == 0
+    )
     diagnostics: Annotated[
         tuple[LedgerDiagnostic, ...], Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS)
     ]
@@ -1386,17 +1434,17 @@ class RequirementLedger(LedgerModel):
         by_id = {item.id: item for item in self.requirements}
         for item in self.requirements:
             if item.negative_target is not None and (
-                self.planner_payload_version != "4"
+                self.planner_payload_version not in TYPED_NEGATIVE_PAYLOAD_VERSIONS
                 or item.source.start is None
                 or item.source.end is None
                 or any(
                     by_id[target].kind is not RequirementKind.ENTITY for target in item.depends_on
                 )
             ):
-                raise ValueError("typed negative scope requires exact v4 entity bindings")
+                raise ValueError("typed negative scope requires exact entity bindings")
             if item.binding_evidence is None:
                 continue
-            if self.planner_payload_version not in ("3", "4"):
+            if self.planner_payload_version not in ("3", "4", "5"):
                 raise ValueError("explicit binding evidence requires planner bindings")
             if item.kind not in _DEPENDENT_KINDS:
                 raise ValueError("explicit binding evidence requires a dependent kind")
@@ -1456,6 +1504,10 @@ class RequirementLedger(LedgerModel):
                     raise ValueError("a folded fragment names an order check no attempt completed")
             elif completed_checks and fragment.reason == "edit_verb_event":
                 raise ValueError("an event dropped after a completed order check must name it")
+        if len(self.source_selectors) != self.source_selector_count:
+            raise ValueError("source selector evidence count disagrees")
+        if self.source_selectors:
+            _validate_stored_selectors(self, by_id)
         return self
 
     @property
@@ -1516,7 +1568,8 @@ def negative_requirement_label(
     return f"{text} [{scope}{suffix}]"
 
 
-PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["4"] = "4"
+PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["5"] = "5"
+TYPED_NEGATIVE_PAYLOAD_VERSIONS: Final = frozenset({"4", PLANNER_PAYLOAD_CONTRACT_VERSION})
 
 # Protocol-bound closed vocabularies of the wire-v8 language fields (T-LANG-MODEL-FIRST). They are
 # the enums the grammar offers the model; the profile chooses whether the fields are asked for
@@ -1625,6 +1678,17 @@ class PlannerNonVisualItem(LedgerModel):
     excerpt: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
 
 
+_SelectorIndex = Annotated[StrictInt, Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)]
+
+
+class PlannerSourceSelector(PlannerNonVisualItem):
+    """A source-only quote with explicit indices into the reply's requirements."""
+
+    edit_carrier: _SelectorIndex
+    source_target: _SelectorIndex
+    retained_anchors: tuple[_SelectorIndex, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
+
+
 class RequirementPlannerPayload(LedgerModel):
     """Strict planner reply shared by local and external planner providers.
 
@@ -1635,11 +1699,14 @@ class RequirementPlannerPayload(LedgerModel):
     coverage_complete: StrictBool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    contract_version: Literal["2", "3", "4"] = "2"
+    contract_version: Literal["2", "3", "4", "5"] = "2"
     stage: Literal["requirement_planning"] = "requirement_planning"
     requirements: Annotated[
         tuple[PlannerRequirementItem, ...], Field(max_length=MAX_LEDGER_REQUIREMENTS)
     ]
+    source_selectors: tuple[PlannerSourceSelector, ...] | None = Field(
+        default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
     non_visual: Annotated[
         tuple[PlannerNonVisualItem, ...], Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS)
     ]
@@ -1659,6 +1726,12 @@ class RequirementPlannerPayload(LedgerModel):
 
     @model_validator(mode="after")
     def validate_bindings(self) -> Self:
+        if (self.contract_version == PLANNER_PAYLOAD_CONTRACT_VERSION) != (
+            "source_selectors" in self.model_fields_set
+        ) or ("source_selectors" in self.model_fields_set and self.source_selectors is None):
+            raise PydanticCustomError(
+                "planner_binding_version", "payload v5 requires a source_selectors array"
+            )
         if self.contract_version == "2" and (
             "coverage_complete" in self.model_fields_set
             or any("atomic" in item.model_fields_set for item in self.requirements)
@@ -1676,7 +1749,8 @@ class RequirementPlannerPayload(LedgerModel):
         ):
             raise PydanticCustomError("planner_binding_version", "bindings require payload v3")
         failures = planner_binding_failures(
-            self.requirements, typed_negatives=self.contract_version == "4"
+            self.requirements,
+            typed_negatives=self.contract_version in TYPED_NEGATIVE_PAYLOAD_VERSIONS,
         )
         if failures:
             # The first failure in rule order is the one error (and fixed code) of the refusal.
@@ -1866,6 +1940,10 @@ class PlannerIssue:
     # Rendered into a repair prompt as the item index and, read from the previous reply, its
     # excerpt (``_feedback_text``); the issue itself never stores the excerpt.
     item: int | None = None
+    role: SelectorIssueRole | None = None
+    target_item: int | None = None
+    dependent_item: int | None = None
+    selector_index: int | None = None
 
     @property
     def blocking(self) -> bool:
@@ -1997,6 +2075,7 @@ class PlannerReplyTrace:
     duplicate_of: tuple[int | None, ...]
     segment_spans: tuple[tuple[int, int, int], ...]
     uncovered: tuple[tuple[int, int, int], ...]
+    source_selectors: tuple[BoundSourceSelector, ...] = ()
 
 
 CreditedSpan = tuple[int, int, int]
@@ -2004,11 +2083,16 @@ CreditedSpan = tuple[int, int, int]
 
 
 def resolve_planner_payload(
-    original: PromptEnvelope, payload: RequirementPlannerPayload
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    *,
+    edit_instruction: bool = False,
 ) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...]]:
     """Bind a planner reply to source spans; see ``_resolve_planner_reply`` for the contract."""
 
-    bound, issues, _credited, _trace = _resolve_planner_reply(original, payload)
+    bound, issues, _credited, _trace = _resolve_planner_reply(
+        original, payload, edit_instruction=edit_instruction
+    )
     return bound, issues
 
 
@@ -2035,18 +2119,132 @@ UntypedNegativeScope = tuple[int, int, tuple[str, ...], bool, ChangeKind | None]
 
 
 @dataclass(frozen=True, slots=True)
+class SelectorBaseline:
+    state: Literal["present", "absent", "unreadable"]
+    selectors: tuple[BoundSourceSelector, ...] = ()
+    declaration_sha256: str | None = None
+
+
+ABSENT_SELECTORS = SelectorBaseline("absent")
+UNREADABLE_SELECTORS = SelectorBaseline("unreadable")
+
+
+@dataclass(frozen=True, slots=True)
 class NegativeScopeBaseline:
     declared: frozenset[NegativeScopeBinding]
     missing: tuple[tuple[int, UntypedNegativeScope], ...] = ()
     state: Literal["absent", "recoverable", "unsafe"] = "recoverable"
+    selectors: SelectorBaseline = ABSENT_SELECTORS
 
     @property
     def repair_evidence(self) -> Literal["absent", "recoverable"] | None:
         return None if self.state == "unsafe" else self.state
 
+    @property
+    def repair_skip_reason(self) -> RepairSkipReason | None:
+        if self.state != "unsafe":
+            return None
+        if self.selectors.state == "unreadable":
+            return SELECTOR_REPAIR_SKIPPED
+        return NEGATIVE_REPAIR_SKIPPED
+
 
 ABSENT_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="absent")
 UNSAFE_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="unsafe")
+UNSAFE_SELECTOR_SCOPE = replace(UNSAFE_NEGATIVE_SCOPE, selectors=UNREADABLE_SELECTORS)
+
+
+def selector_baseline(
+    original: PromptEnvelope, payload: RequirementPlannerPayload
+) -> SelectorBaseline:
+    if payload.source_selectors is None:
+        return ABSENT_SELECTORS
+    if not payload.source_selectors:
+        return SelectorBaseline("present")
+    _, issues, _, trace = _resolve_planner_reply(original, payload, edit_instruction=True)
+    if (
+        any(
+            issue.blocking and (issue.item is not None or issue.selector_index is not None)
+            for issue in issues
+        )
+        or not trace.source_selectors
+    ):
+        return UNREADABLE_SELECTORS
+    keys = [
+        (span, row.kind.value)
+        for span, row in zip(trace.item_spans, payload.requirements, strict=True)
+    ]
+    declarations = []
+    for row in payload.requirements:
+        if row.relation_anchor is not None and row.relation_anchor >= len(keys):
+            return UNREADABLE_SELECTORS
+        item = row.model_dump(
+            mode="json",
+            exclude={
+                "depends_on",
+                "covered_by",
+                "negative_target",
+                "relation_anchor",
+            },
+        )
+        for field, indexes in (("depends_on", row.depends_on), ("covered_by", row.covered_by)):
+            if indexes is not None:
+                item[field] = sorted(keys[i] for i in indexes)
+        for field, value in (
+            ("negative_target", row.negative_target),
+            ("relation_anchor", row.relation_anchor),
+        ):
+            item[field] = keys[value] if isinstance(value, int) else value
+        item = {
+            key: unicodedata.normalize("NFC", value) if isinstance(value, str) else value
+            for key, value in item.items()
+        }
+        declarations.append(json.dumps(item, sort_keys=True, ensure_ascii=False))
+    digest = hashlib.sha256("\n".join(sorted(declarations)).encode()).hexdigest()
+    return SelectorBaseline("present", trace.source_selectors, digest)
+
+
+def raw_selector_baseline(original: PromptEnvelope, plan: object) -> SelectorBaseline:
+    """Read the same declarations from standalone or nested JSON after an unrelated refusal."""
+    if not isinstance(plan, dict):
+        return ABSENT_SELECTORS
+    if "source_selectors" not in plan:
+        return (
+            UNREADABLE_SELECTORS
+            if plan.get("contract_version") == PLANNER_PAYLOAD_CONTRACT_VERSION
+            else ABSENT_SELECTORS
+        )
+    if plan["source_selectors"] == []:
+        return SelectorBaseline("present")
+    if "contract_version" in plan and plan["contract_version"] != PLANNER_PAYLOAD_CONTRACT_VERSION:
+        return UNREADABLE_SELECTORS
+    try:
+        payload = RequirementPlannerPayload.model_validate(
+            {
+                "contract_version": PLANNER_PAYLOAD_CONTRACT_VERSION,
+                "requirements": plan.get("requirements"),
+                "source_selectors": plan["source_selectors"],
+                "non_visual": plan.get("non_visual", ()),
+            }
+        )
+    except ValidationError:
+        return UNREADABLE_SELECTORS
+    return selector_baseline(original, payload)
+
+
+def repair_changes_selectors(
+    baseline: NegativeScopeBaseline | None,
+    original: PromptEnvelope,
+    repaired: RequirementPlannerPayload,
+) -> bool:
+    first = ABSENT_SELECTORS if baseline is None else baseline.selectors
+    after = selector_baseline(original, repaired)
+    return (
+        first.state == "unreadable"
+        or after.state == "unreadable"
+        or first.selectors != after.selectors
+        or first.declaration_sha256 != after.declaration_sha256
+    )
 
 
 def negative_scope_baseline(
@@ -2076,8 +2274,13 @@ def negative_scope_baseline(
         for index in negative_indices
         for participant in payload.requirements[index].depends_on or ()
     }
-    bound, issues, _, trace = _resolve_planner_reply(original, payload)
-    if any(issue.blocking and issue.item in protected for issue in issues):
+    bound, issues, _, trace = _resolve_planner_reply(
+        original, payload, edit_instruction=bool(payload.source_selectors)
+    )
+    if any(
+        issue.blocking and (issue.item in protected or issue.selector_index is not None)
+        for issue in issues
+    ):
         return None
     ids = {_bound_key(item): _bound_requirement_id(original, item) for item in bound}
     declared: set[NegativeScopeBinding] = set()
@@ -2108,7 +2311,10 @@ def negative_scope_baseline(
             # A text exclusion is the only type that can bind with no participants.
             return None
         missing.append((index if reply_indices is None else reply_indices[index], scope))
-    return NegativeScopeBaseline(frozenset(declared), tuple(missing))
+    selectors = selector_baseline(original, payload)
+    if selectors.state == "unreadable":
+        return None
+    return NegativeScopeBaseline(frozenset(declared), tuple(missing), selectors=selectors)
 
 
 def raw_negative_scope_baseline(
@@ -2159,14 +2365,14 @@ def raw_negative_scope_baseline(
     # This internal projection binds scope only. The entire repaired reply still
     # goes through the strict payload model and the ordinary coverage gate.
     payload = RequirementPlannerPayload.model_construct(
-        contract_version=PLANNER_PAYLOAD_CONTRACT_VERSION, requirements=tuple(remapped)
+        contract_version="4", requirements=tuple(remapped)
     )
     return negative_scope_baseline(original, payload, reply_indices=tuple(parsed))
 
 
-def record_negative_repair_skip(attempts: list[PlannerAttemptEvidence]) -> None:
+def record_repair_skip(attempts: list[PlannerAttemptEvidence], reason: RepairSkipReason) -> None:
     """Annotate the first call without inventing an attempt or provider charge."""
-    attempts[-1] = attempts[-1].model_copy(update={"repair_skip_reason": NEGATIVE_REPAIR_SKIPPED})
+    attempts[-1] = attempts[-1].model_copy(update={"repair_skip_reason": reason})
 
 
 def repair_changes_negative_scope(
@@ -2303,6 +2509,7 @@ def _resolve_planner_reply(
                     index,
                 )
             )
+    nonvisual_spans: list[Span] = []
     for nonvisual in payload.non_visual:
         located = _locate(raw, by_index, nonvisual.segment, nonvisual.excerpt, issues)
         if located is None or excerpt_is_ambiguous(
@@ -2313,6 +2520,7 @@ def _resolve_planner_reply(
             )
         else:
             represented.add(nonvisual.segment)
+            nonvisual_spans.append((located[1], located[2]))
     if payload.coverage_complete is not True:
         issues.append(
             PlannerIssue("segment_uncovered", 0, "Model coverage is missing or incomplete.")
@@ -2460,13 +2668,33 @@ def _resolve_planner_reply(
         else ()
     )
     issues.extend(_scope_issues(original, bound, first, discharged))
+    selectors, selector_issues = _bind_source_selectors(
+        original,
+        payload,
+        edit_instruction,
+        by_index,
+        places,
+        {
+            index: bound[key]
+            for index, key in keys.items()
+            if index in bound_items and index not in conflicting_items and index not in duplicate
+        },
+        nonvisual_spans,
+    )
+    issues.extend(selector_issues)
     trace = PlannerReplyTrace(
         item_spans=tuple(places.get(index) for index in range(len(payload.requirements))),
         duplicate_of=tuple(duplicate.get(index) for index in range(len(payload.requirements))),
         segment_spans=tuple((item.index, item.start, item.end) for item in segments),
         uncovered=(),
+        source_selectors=selectors,
     )
-    return ordered, tuple(issues), (), trace
+    return (
+        ordered,
+        tuple(issues),
+        tuple((item.segment, item.start, item.end) for item in selectors),
+        trace,
+    )
 
 
 def _splits_combining_sequence(raw: str, start: int, end: int) -> bool:
@@ -2474,6 +2702,315 @@ def _splits_combining_sequence(raw: str, start: int, end: int) -> bool:
         0 < offset < len(raw) and unicodedata.category(raw[offset]).startswith("M")
         for offset in (start, end)
     )
+
+
+def _selector_span(raw: str, segment: PromptSegment, excerpt: str) -> Span | None:
+    matches = excerpt_occurrences(raw, segment, excerpt)
+    if not excerpt.strip() or len(matches) != 1:
+        return None
+    ((start, end),) = matches
+    if _splits_combining_sequence(raw, start, end):
+        return None
+    for offset in (start, end):
+        if segment.start < offset < segment.end and all(
+            char.isalnum() or unicodedata.category(char)[0] == "M"
+            for char in raw[offset - 1 : offset + 1]
+        ):
+            return None
+    return start, end
+
+
+def _selector_overlap(a: Span, b: Span) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _selector_destinations(payload: RequirementPlannerPayload, source: int) -> frozenset[int]:
+    rows = payload.requirements
+    return frozenset(
+        target
+        for row in rows
+        if row.change_kind is ChangeKind.OBJECT_REPLACE
+        and row.kind in (RequirementKind.RELATION, RequirementKind.EVENT)
+        and source in (row.depends_on or ())
+        for target in row.depends_on or ()
+        if 0 <= target < len(rows)
+        and rows[target].kind is RequirementKind.ENTITY
+        and rows[target].change_kind is ChangeKind.OBJECT_ADD
+    )
+
+
+def _selector_count(
+    raw: str, carrier: PlannerRequirementItem, bound: BoundRequirement
+) -> int | None:
+    if (
+        carrier.kind is not RequirementKind.COUNT
+        or carrier.change_kind is not ChangeKind.OBJECT_REMOVE
+        or carrier.count_basis != "removed"
+        or carrier.count_value is None
+        or carrier.count_value <= 0
+        or carrier.count_unit != "single"
+        or carrier.count_quote is None
+        or carrier.count_noun_quote is None
+    ):
+        return None
+    excerpt = raw[bound.start : bound.end]
+    return (
+        carrier.count_value
+        if all(
+            len(nfc_occurrences(excerpt, quote)) == 1
+            for quote in (carrier.count_quote, carrier.count_noun_quote)
+        )
+        else None
+    )
+
+
+def _bind_source_selectors(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    edit_instruction: bool,
+    segments: Mapping[int, PromptSegment],
+    places: Mapping[int, Span],
+    bound: Mapping[int, BoundRequirement],
+    nonvisual: Sequence[Span],
+) -> tuple[tuple[BoundSourceSelector, ...], tuple[PlannerIssue, ...]]:
+    proposals = payload.source_selectors or ()
+    if not proposals:
+        return (), ()
+    raw = original.raw_content
+    rows = payload.requirements
+    targets = {
+        (row.negative_target, index)
+        for index, row in enumerate(rows)
+        if type(row.negative_target) is int
+    }
+    edited = (
+        {target for target, _ in targets}
+        | {
+            index
+            for index, row in enumerate(rows)
+            if row.kind is RequirementKind.ENTITY
+            and row.change_kind in {ChangeKind.OBJECT_ADD, ChangeKind.OBJECT_REPLACE}
+        }
+        | {item.source_target for item in proposals}
+    )
+    selected: list[BoundSourceSelector] = []
+    issues: list[PlannerIssue] = []
+    span_chars = 0
+    for index, selector in enumerate(proposals):
+        carrier = selector.edit_carrier
+        target = selector.source_target
+        anchors = set(selector.retained_anchors)
+        issue = PlannerIssue(
+            "binding_selector_scope",
+            selector.segment,
+            "Source selector scope is unbound.",
+            carrier if carrier < len(rows) else None,
+            "selector",
+            target,
+            selector_index=index,
+        )
+        if target not in bound:
+            issues.append(
+                replace(issue, code="binding_selector_target_missing", role="source_target")
+            )
+            continue
+        if (
+            not edit_instruction
+            or carrier not in bound
+            or bound[carrier].segment.index != selector.segment
+        ):
+            issues.append(replace(issue, role="edit_carrier"))
+            continue
+        op = rows[carrier]
+        count = _selector_count(raw, op, bound[carrier])
+        destinations = (
+            _selector_destinations(payload, target)
+            if op.change_kind is ChangeKind.OBJECT_REPLACE
+            else frozenset()
+        )
+        if (
+            rows[target].kind is not RequirementKind.ENTITY
+            or op.depends_on != (target,)
+            or not all(bound[i].atomic for i in (carrier, target))
+            or any(peer != carrier for other, peer in targets if other == target)
+            or any(
+                other.source_target == target and other.edit_carrier != carrier
+                for other in proposals
+            )
+            or not (
+                (
+                    op.kind is RequirementKind.NEGATIVE
+                    and bound[carrier].requested_edit
+                    and op.negative_target == target
+                    and (
+                        op.change_kind is ChangeKind.OBJECT_REMOVE
+                        or (len(destinations) == 1 and destinations <= bound.keys())
+                    )
+                )
+                or (
+                    count is not None
+                    and op.negative_target == "none"
+                    and any(
+                        row.requested_edit and carrier in (row.covered_by or ())
+                        for row in rows
+                        if row.kind is RequirementKind.EVENT
+                    )
+                )
+            )
+        ):
+            issues.append(
+                replace(issue, code="binding_selector_target_conflict", role="source_target")
+            )
+            continue
+        if (
+            len(anchors) != len(selector.retained_anchors)
+            or not anchors <= bound.keys()
+            or anchors & edited
+            or any(
+                rows[i].kind is not RequirementKind.ENTITY or not bound[i].atomic for i in anchors
+            )
+        ):
+            issues.append(replace(issue, role="retained_anchor"))
+            continue
+        segment = segments[selector.segment]
+        span = _selector_span(raw, segment, selector.excerpt)
+        if span is None or any(_selector_overlap(span, other) for other in nonvisual):
+            issues.append(issue)
+            continue
+        conflict = next(
+            (
+                peer
+                for peer, other in places.items()
+                if _selector_overlap(span, other)
+                and not (peer in anchors and span[0] <= other[0] < other[1] <= span[1])
+                and not (
+                    span == other
+                    and rows[peer].kind is RequirementKind.RELATION
+                    and rows[peer].depends_on
+                    and destinations.intersection(rows[peer].depends_on or ())
+                    and set(rows[peer].depends_on or ()) <= anchors | destinations
+                )
+            ),
+            None,
+        )
+        start, end = span
+        span_chars += end - start
+        if conflict is not None:
+            issues.append(replace(issue, role="final_dependent", dependent_item=conflict))
+            continue
+        if span_chars > MAX_LEDGER_TEXT or any(
+            _selector_overlap(span, (item.start, item.end)) for item in selected
+        ):
+            issues.append(issue)
+            continue
+        selected.append(
+            BoundSourceSelector(
+                segment=selector.segment,
+                start=start,
+                end=end,
+                excerpt=raw[start:end],
+                edit_carrier=_bound_requirement_id(original, bound[carrier]),
+                source_target=_bound_requirement_id(original, bound[target]),
+                retained_anchors=tuple(
+                    sorted(_bound_requirement_id(original, bound[i]) for i in anchors)
+                ),
+                remove_count=count,
+            )
+        )
+    # Detect omitted material between declarations on selector-bearing segments. This is a
+    # structural rejection only. A complete set of spans cannot establish semantic coverage.
+    for admitted in selected:
+        segment = segments[admitted.segment]
+        evidence = sorted(
+            [*places.values(), *nonvisual, *((item.start, item.end) for item in selected)]
+        )
+        cursor = segment.start
+        gaps = []
+        for start, end in evidence:
+            if end <= cursor or start >= segment.end:
+                continue
+            gaps.append(raw[cursor : max(cursor, start)])
+            cursor = min(segment.end, max(cursor, end))
+        gaps.append(raw[cursor : segment.end])
+        if any(char.isalnum() for gap in gaps for char in gap):
+            issues.append(
+                PlannerIssue(
+                    "binding_selector_scope",
+                    admitted.segment,
+                    "Selector segment has undeclared text.",
+                    role="selector",
+                    selector_index=next(
+                        index
+                        for index, item in enumerate(proposals)
+                        if item.segment == admitted.segment
+                    ),
+                )
+            )
+    return (() if issues else tuple(sorted(selected, key=lambda item: item.start))), tuple(issues)
+
+
+def _validate_stored_selectors(
+    ledger: RequirementLedger, by_id: Mapping[str, LedgerRequirement]
+) -> None:
+    if (
+        ledger.edit_job is None
+        or ledger.planner_payload_version != PLANNER_PAYLOAD_CONTRACT_VERSION
+    ):
+        raise ValueError("source selectors require a current edit ledger")
+    replacements = replacement_bindings(ledger)
+    touched = {
+        item.negative_target for item in ledger.requirements if item.negative_target is not None
+    } | {item.source_target for item in ledger.source_selectors}
+    end = 0
+    span_chars = 0
+    carriers: dict[str, str] = {}
+    for selector in ledger.source_selectors:
+        carrier = by_id.get(selector.edit_carrier)
+        target = by_id.get(selector.source_target)
+        anchors = set(selector.retained_anchors)
+        span_chars += len(selector.excerpt)
+        if (
+            selector.start < end
+            or selector.end - selector.start != len(selector.excerpt)
+            or span_chars > MAX_LEDGER_TEXT
+            or carrier is None
+            or target is None
+            or carrier.model_atomic is not True
+            or target.model_atomic is not True
+            or target.kind is not RequirementKind.ENTITY
+            or carrier.depends_on != (target.id,)
+            or carriers.setdefault(target.id, carrier.id) != carrier.id
+            or not anchors <= by_id.keys()
+            or anchors & touched
+            or len(anchors) != len(selector.retained_anchors)
+            or any(
+                by_id[i].kind is not RequirementKind.ENTITY
+                or by_id[i].model_atomic is not True
+                or by_id[i].change_kind in {ChangeKind.OBJECT_ADD, ChangeKind.OBJECT_REPLACE}
+                for i in anchors
+            )
+        ):
+            raise ValueError("source selector evidence is inconsistent")
+        if selector.remove_count is not None:
+            if (
+                carrier.kind is not RequirementKind.COUNT
+                or carrier.change_kind is not ChangeKind.OBJECT_REMOVE
+            ):
+                raise ValueError("count selector has no counted edit carrier")
+        elif (
+            not carrier.requested_edit
+            or carrier.negative_target != target.id
+            or not (
+                carrier.change_kind is ChangeKind.OBJECT_REMOVE
+                or (
+                    carrier.change_kind is ChangeKind.OBJECT_REPLACE
+                    and not replacements.unresolved
+                    and replacements.sources.get(carrier.id) == target.id
+                )
+            )
+        ):
+            raise ValueError("source selector has no authorized edit carrier")
+        end = selector.end
 
 
 def _scope_issues(
@@ -2636,7 +3173,7 @@ def analyse_planner_reply(
         span = None
         if issue.code in {"segment_uncovered", "segment_not_atomic"}:
             span = segment_spans.get(issue.segment)
-        elif issue.item is not None:
+        elif issue.item is not None and issue.item < len(trace.item_spans):
             span = trace.item_spans[issue.item]
         entries.append(
             PlannerDetailIssue(
@@ -2646,6 +3183,10 @@ def analyse_planner_reply(
                 segment=issue.segment,
                 start=None if span is None else span[0],
                 end=None if span is None else span[1],
+                role=issue.role,
+                target_item=issue.target_item,
+                dependent_item=issue.dependent_item,
+                selector_index=issue.selector_index,
             )
         )
     entries.sort(key=PlannerDetailIssue.sort_key)
@@ -2681,7 +3222,7 @@ def analyse_planner_reply(
         uncovered_count=len(runs),
         entity_negative_target_count=(
             sum(isinstance(item.negative_target, int) for item in items)
-            if payload.contract_version == "4"
+            if payload.contract_version in TYPED_NEGATIVE_PAYLOAD_VERSIONS
             else None
         ),
         truncation=(
@@ -3094,10 +3635,32 @@ def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
     if not core and not unbound_fold:
         return ReplacementBindings({}, False)
 
+    # A destination relation may use a retained entity as context. Keep the relation
+    # in the group without pulling that entity into the edit. This applies to the v5
+    # final-state graph whether or not the planner also declared a source selector.
+    destination_context: dict[str, str] = {}
+    if ledger.planner_payload_version == PLANNER_PAYLOAD_CONTRACT_VERSION:
+        retained = {
+            row.id
+            for row in ledger.requirements
+            if row.kind is RequirementKind.ENTITY and row.id not in participants
+        } - {row.negative_target for row in ledger.requirements if row.negative_target is not None}
+        for row in ledger.requirements:
+            targets = set(row.depends_on)
+            if row.kind is not RequirementKind.RELATION or row.change_kind is not ChangeKind.LAYOUT:
+                continue
+            endpoints = targets & destinations
+            if len(endpoints) == 1 and targets - endpoints <= retained:
+                endpoint = next(iter(endpoints))
+                if core.get(endpoint) is not None:
+                    destination_context[row.id] = endpoint
+
     # Traverse bindings in both directions so a stored obligation cannot hide behind another row.
     neighbors: dict[str, set[str]] = {row.id: set() for row in ledger.requirements}
     for row in ledger.requirements:
-        targets = set(row.depends_on)
+        targets = (
+            {destination_context[row.id]} if row.id in destination_context else set(row.depends_on)
+        )
         if row.negative_target in neighbors:
             targets.add(row.negative_target)
         neighbors[row.id].update(targets)
@@ -3117,7 +3680,11 @@ def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
     result = core.copy()
     for row in ledger.requirements:
         if row.id in connected and row.id not in core:
-            result[row.id] = _replacement_attachment_source(row, core, destinations)
+            result[row.id] = (
+                core[destination_context[row.id]]
+                if row.id in destination_context
+                else _replacement_attachment_source(row, core, destinations)
+            )
     mixed = any(
         source != result[peer] for row_id, source in result.items() for peer in neighbors[row_id]
     )
@@ -3170,7 +3737,7 @@ def ledger_from_planner_payload(
         raise ValueError("provider payloads require a provider extraction method")
     if type(edit_instruction) is not bool:
         raise ValueError("edit_instruction must be a boolean")
-    requirements, issues, credited, _trace = _resolve_planner_reply(
+    requirements, issues, credited, trace = _resolve_planner_reply(
         original, payload, edit_instruction=edit_instruction, order_verdicts=order_verdicts
     )
     folded: tuple[FoldedFragment, ...] = ()
@@ -3227,6 +3794,9 @@ def ledger_from_planner_payload(
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
         folded_fragments=() if invalid_binding else folded,
         edit_job=edit_instruction,
+        source_selectors=trace.source_selectors
+        if coverage_verdict is CoverageVerdict.TRUSTED
+        else (),
     )
 
 
@@ -3408,11 +3978,12 @@ def _ledger(
     extraction_method: ExtractionMethod,
     coverage_verdict: CoverageVerdict,
     model_coverage_complete: bool | None = None,
-    planner_payload_version: Literal["3", "4"] | None = None,
+    planner_payload_version: Literal["3", "4", "5"] | None = None,
     clarification: PlannerClarification | None = None,
     unbound_text_items: int = 0,
     folded_fragments: tuple[FoldedFragment, ...] = (),
     edit_job: bool = False,
+    source_selectors: tuple[BoundSourceSelector, ...] = (),
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -3462,6 +4033,8 @@ def _ledger(
         coverage_verdict=coverage_verdict if complete else CoverageVerdict.NEEDS_REVIEW,
         model_coverage_complete=model_coverage_complete,
         requirements=tuple(ledger_requirements),
+        source_selectors=source_selectors,
+        source_selector_count=len(source_selectors),
         diagnostics=tuple(diagnostics),
         planner_attempts=attempts,
         clarification=clarification,

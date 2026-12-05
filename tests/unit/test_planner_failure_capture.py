@@ -214,6 +214,7 @@ def test_one_record_per_digest_with_identity_and_classification(tmp_path: Path) 
         "call_id": "call-1",
         "attempt": "first",
         "path": "claude",
+        "planner_payload_version": "5",
         "failure_code": None,
         "classification": {
             "category": "payload_validation",
@@ -306,6 +307,7 @@ def test_the_record_holds_no_credential_header_or_request(tmp_path: Path) -> Non
         "call_id",
         "attempt",
         "path",
+        "planner_payload_version",
         "failure_code",
         "classification",
         "response_text",
@@ -475,6 +477,7 @@ def _bad_plan_double() -> MergedVlmDouble:
             }
         ],
         "non_visual": [],
+        "source_selectors": [],
     }
     return MergedVlmDouble.oracle(GOLD, prompt="a red cat", plan=plan)
 

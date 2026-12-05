@@ -621,7 +621,7 @@ PRODUCERS: dict[str, Callable[[], dict[str, Any]]] = {
 
 # Revision pins: SHA-256 over canonical sorted-key JSON of each producer's schema.
 PINNED_DIGESTS: dict[str, str] = {
-    "audit-plan-legacy": "43440009d6ba4e5dd0006d2d1c5dfac5d6e5c7f25658b9c8057746b1a2afe414",
+    "audit-plan-legacy": "ae1eda1994bcdc1a340b7295d967bea1a0600b5b2ff7c475d032c0bc04ce0e38",
     "auto-reference-audit": "0a49887abf8d9bc3cac17c21a265e2d0d7a75169326458401ddcb886a0c3b404",
     "auto-reference-negation-judge": (
         "36686218bd291a78335c7f9857fddacbf77636fc83ee0027acf255b91c282833"
@@ -644,20 +644,20 @@ PINNED_DIGESTS: dict[str, str] = {
     "fold-order-check": "c517253e5a63d6c579a477e394db5300bc8987069d6c25dafa6058dc5c8a8dfa",
     "merged-equivalence": "4c37f4e042dffc4a086d425fdd7acb80ca8e7777b996a44c5f1726b2d6e8e347",
     "merged-no-plan": "ab7b86a01966b7e91e8161500100ce2c16abb8632626d43b5d2d77e17b7dc29b",
-    "merged-plan": "87a54e9b02df4a92bf05f92edf30d2c776a2a1fc17f579dcc801455118421105",
+    "merged-plan": "037ef48f70f734fc37499af3298c34a133c4046e61b8750b02904801767ef45b",
     "model-memory": "7c22f2d71ee747c1b363dc721d7a137b0c3b3406c357f7df78fc17c55e20ecb8",
     "model-text-reading": "6e50f95eb6975bcb9b165679bb00f9b68bd52264ff220357cdc76abb80579e76",
     "observation-verdicts": "8b51ae45c7ab11c352870dfaee03802d0f295acf5f275ae6c4ea3af280683592",
     "placement-batch": "67d7c6131c5aa3e6634a9c08ee3f1d4f6fe955e63ad846fc2d75ddc1a48b0c0f",
-    "planner-all-fields": "35e18acb4e1f63ceb837bde1551b16014883fe78127847772bda25a23b8334f0",
+    "planner-all-fields": "0cadd6050c64ee6a5235f2d74b87f6b4d2f06067d2cdd694b9fab933ba376549",
     "planner-candidate-language": (
-        "069fd2f9165fd2a4e5276d3eee8884dedc18e2f0d01aebf3c298204bc599a108"
+        "e9748235e56ea00b354713e8ce7df98473acf637aa01ea6e21e5afd4855d0358"
     ),
-    "planner-candidate-plain": "6e2953fa90dd34b46ef3e932e37576ef1c7b06a5d6a4526c2fc880a07c4a9b2f",
-    "planner-count-noun": "5c2a7bece1c983c53c1db57800ba1302c36fcdec264125a0ab750918bb501929",
-    "planner-language": "2daf554e11944566caaa700e1d8e297273c9e847947738986836a8e6f2633e8f",
-    "planner-plain": "1b614fdc78d886d0d0145f989e6a81a4674c970c7cd1b504b3fff6f90b8ec047",
-    "planner-relation": "281ac8f2e95a469c67713d1dbd91784b4d032b24ce6dbedd027bd4669f290f3f",
+    "planner-candidate-plain": "f451f830ff2b373be18ee87357978cafe167eaa28183ce2fc6ae78e5e8edc1e6",
+    "planner-count-noun": "ff412292e06f13c3446e54526f77b5945f38000618949834bc6b3562b33e6b64",
+    "planner-language": "15040f221d8618aa93f167a362fccb154b0d4a028f3b441dee32029e7c580c0b",
+    "planner-plain": "01580756b3c4a391ceb96fa1c06086619944a42d41acbb0d4f2fd7a8ba9ac51e",
+    "planner-relation": "2f12c8fed98fbc6813e481a58ec135072fec558851a220386aac1db7a722b849",
     "placement-no-ordinal": "575da545770a5f322f4a6b465dfa0d3cd147006efb88c69cd62f7bd3d0c976af",
     "placement-ordinal": "30faa556c418eb9d0153000604da3289f2734f24882c330304f1f3fe78734343",
     "prompt-enhancement": "fa566b4f081205e691263d15e3d6d262d68caf95081936d30aea14e5861303e4",
@@ -691,7 +691,7 @@ PINNED_DIGESTS: dict[str, str] = {
 
 # Structure pins: (distinct $refs, nullable anyOf unions, recursive $defs) per producer.
 PINNED_STRUCTURE: dict[str, tuple[int, int, int]] = {
-    "audit-plan-legacy": (17, 10, 0),
+    "audit-plan-legacy": (17, 11, 0),
     "auto-reference-audit": (0, 0, 0),
     "auto-reference-negation-judge": (0, 0, 0),
     "concept-card": (0, 0, 0),
@@ -788,7 +788,7 @@ def test_every_producer_has_exactly_one_pin_of_each_kind() -> None:
 def test_the_planner_wire_revision_is_the_intended_one() -> None:
     from image_correction.planner_wire_schema import PLANNER_WIRE_SCHEMA_REVISION
 
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v14"
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v15"
 
 
 def test_every_local_profile_is_selected_by_a_parametrize_id() -> None:

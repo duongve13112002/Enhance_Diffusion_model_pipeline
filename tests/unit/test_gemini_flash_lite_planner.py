@@ -381,7 +381,7 @@ async def test_gemini_modes_keep_local_wire_prompt_and_separate_provider_project
 
     user_payload = json.loads(prompt.user_text)
     assert user_payload["output_schema"] == prompt.response_schema
-    assert user_payload["output_schema"]["properties"]["contract_version"]["const"] == "4"
+    assert user_payload["output_schema"]["properties"]["contract_version"]["const"] == "5"
     config = models.calls[0]["config"]
     if mode == "provider_json_schema":
         assert config.response_json_schema == _provider_response_json_schema()
@@ -648,7 +648,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
             }
         return
     schema = body["generationConfig"]["responseJsonSchema"]
-    assert schema["properties"]["contract_version"]["enum"] == ["4"]
+    assert schema["properties"]["contract_version"]["enum"] == ["5"]
     assert schema["properties"]["stage"]["enum"] == ["requirement_planning"]
     assert schema["additionalProperties"] is False
     branches = schema["$defs"]["PlannerRequirementItem"]["anyOf"]
@@ -663,6 +663,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
         "requirements",
         "non_visual",
         "coverage_complete",
+        "source_selectors",
     }
     assert set(branches[0]["required"]) == {"segment", "excerpt", "kind", "change_kind", "atomic"}
     assert set(branches[1]["required"]) == {
@@ -767,7 +768,7 @@ def test_provider_projection_keeps_strict_objects_and_required_identity() -> Non
     assert projected["additionalProperties"] is False
     branches = projected["$defs"]["PlannerRequirementItem"]["anyOf"]
     assert all(branch["additionalProperties"] is False for branch in branches)
-    assert projected["properties"]["contract_version"]["enum"] == ["4"]
+    assert projected["properties"]["contract_version"]["enum"] == ["5"]
     assert "depends_on" not in branches[0]["properties"]
     assert "depends_on" in branches[1]["properties"]
     assert "negative_target" not in branches[0]["properties"]

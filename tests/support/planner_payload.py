@@ -35,6 +35,7 @@ from image_correction.prompts import (
 )
 from image_correction.requirement_ledger import (
     _DEPENDENT_KINDS,
+    PLANNER_PAYLOAD_CONTRACT_VERSION,
     ExtractionMethod,
     RequirementLedger,
     RequirementPlannerPayload,
@@ -67,10 +68,11 @@ MISSING: Final = _Missing()
 
 
 def current_planner_reply(body: Mapping[str, Any]) -> dict[str, Any]:
-    """Project a live provider double to v4. Negative fixtures declare their scope explicitly."""
+    """Project a live provider double to the current wire."""
     return {
         **body,
-        "contract_version": "4",
+        "contract_version": PLANNER_PAYLOAD_CONTRACT_VERSION,
+        "source_selectors": body.get("source_selectors", []),
         "requirements": [
             {"negative_target": "none", **row}
             if row["kind"] in _DEPENDENT_KINDS and row["kind"] != RequirementKind.NEGATIVE

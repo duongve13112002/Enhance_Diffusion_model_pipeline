@@ -297,16 +297,16 @@ def test_the_current_prompt_carries_both_instructions_in_the_agreed_order() -> N
     )
     text = rendered.system_text
     instructions = (
-        "Flag requested_edit only on a removal/swap negative and its command event",
-        "command events give covered_by: distinct retained non-command indexes",
-        "For genuine ambiguity, clarification asks one short question in the prompt language",
-        "usable if a best reading is executable; none if none is executable",
+        "requested_edit only on removal/swap negatives and their command events",
+        "covered_by only for flagged command events: distinct retained non-command indexes",
+        "Genuine ambiguity: one short clarification in prompt language",
+        "usable if best reading executable, else none",
     )
     offsets = [text.index(instruction) for instruction in instructions]
     assert offsets == sorted(offsets)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V30"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V32"
     assert (
-        json.loads(rendered.user_text)["output_schema_revision"] == "requirement-planner-wire-v14"
+        json.loads(rendered.user_text)["output_schema_revision"] == "requirement-planner-wire-v15"
     )
 
     schema = rendered.response_schema

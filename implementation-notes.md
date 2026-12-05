@@ -1,5 +1,13 @@
 # Implementation Notes
 
+## Source selectors (R-261, R-267)
+
+The planner supplies source-only qualifiers separately from its final obligations.
+Selector admission uses exact spans and typed edit-carrier bindings. Selection
+and mask evidence remain subject to the existing audit. First-reply adherence
+and semantic misclassification rates need paired live measurements.
+[Planner contract](contracts/REQUIREMENT_PLANNER.md)
+
 ## Agy multi-edit admission (2026-12-05, R-261, R-267)
 
 G8 keeps one authorized path per call. A mixed edit form is an ordinary denial. Unknown nested keys and spoofed text remain protected. A1 uses a separate owned file so the existing single-edit check stays independent. [Profile and qualification](docs/note/R3-agy-parity.md#pm-qualification-and-adoption)

@@ -6,6 +6,12 @@ Status: implemented and live-probed on 2026-09-24 (Windows, RTX 5070 Laptop 8 GB
 
 ## Question and purpose
 
+Wire v15 carries source-only selectors alongside final obligations. Use the
+[current planner contract](../../contracts/REQUIREMENT_PLANNER.md) to trace
+selector admission and source-mask binding. Previous live results below used
+earlier contracts. Wire v15 provider compilation, adherence and edit quality
+need separate live qualification.
+
 The R1 C06 correction case (`lakeside_house, mountains, lake, twilight_lighting`) never produced an edit plan, and the previous agent kept changing planner schemas without a confirmed root cause. The user asked for a verified root cause, a fix that works for any prompt language and format (tags, JSON, XML, prose), a live end-to-end run through the durable service, and honest reporting of what still fails.
 
 ## Sources and evidence

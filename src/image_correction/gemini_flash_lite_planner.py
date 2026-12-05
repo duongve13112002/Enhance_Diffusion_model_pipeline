@@ -35,11 +35,15 @@ from image_correction.gemini_models import (
     GeminiModelKind,
     require_reviewed_gemini_model,
 )
-from image_correction.planner_wire_schema import project_planner_requirement_item_schema
+from image_correction.planner_wire_schema import (
+    project_planner_requirement_item_schema,
+    project_source_selectors_schema,
+)
 from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerSourceSelector,
     RequirementPlannerPayload,
 )
 from image_correction.requirement_planner import (
@@ -381,6 +385,7 @@ def _provider_response_json_schema() -> dict[str, Any]:
         "requirements",
         "non_visual",
         "coverage_complete",
+        "source_selectors",
     ]
     # R-260 (wire v7): an optional property, not a nullable one, so the projection carries no
     # null alternative; absent means the prompt is clear.
@@ -389,6 +394,10 @@ def _provider_response_json_schema() -> dict[str, Any]:
     if not isinstance(definitions, dict):
         raise ValueError("Gemini planner schema definitions must be an object")
     item = definitions["PlannerRequirementItem"]["properties"]
+    schema["properties"]["source_selectors"] = project_source_selectors_schema(
+        item["segment"], item["excerpt"]
+    )
+    del definitions[PlannerSourceSelector.__name__]
     definitions["PlannerRequirementItem"] = project_planner_requirement_item_schema(
         item["segment"], item["excerpt"]
     )

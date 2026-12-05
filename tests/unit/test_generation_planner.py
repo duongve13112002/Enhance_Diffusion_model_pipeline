@@ -162,7 +162,12 @@ def entity_reply(excerpts: tuple[tuple[int, str], ...], corrupt: Any = None) -> 
     if corrupt is not None:
         requirements = corrupt(requirements)
     return json.dumps(
-        {"contract_version": "4", "coverage_complete": True, "requirements": requirements}
+        {
+            "contract_version": "5",
+            "source_selectors": [],
+            "coverage_complete": True,
+            "requirements": requirements,
+        }
     )
 
 
@@ -460,7 +465,8 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
         envelope(PROSE),
         RequirementPlannerPayload.model_validate(
             {
-                "contract_version": "4",
+                "contract_version": "5",
+                "source_selectors": [],
                 "coverage_complete": True,
                 "stage": "requirement_planning",
                 "requirements": [

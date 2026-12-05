@@ -30,7 +30,16 @@ from itertools import combinations, pairwise
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    TypeAdapter,
+    ValidationError,
+    create_model,
+)
 
 from image_correction.add_counts import (
     COUNT_VALUE_MAX,
@@ -49,9 +58,11 @@ from image_correction.audit_plan import (
     MAX_SHORT_TEXT,
     CountRemovalIdentity,
     EditOperationKind,
+    NormalizedBox,
     ObservationType,
     Recommendation,
     RegionKind,
+    RegionSelection,
     RequirementKind,
     RequirementStatus,
     count_removal_names,
@@ -63,6 +74,7 @@ from image_correction.global_edits import global_requirement_allowed, global_sco
 from image_correction.immutables import deep_freeze
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import (
+    BoundSourceSelector,
     CoverageVerdict,
     LedgerRequirement,
     LedgerStatus,
@@ -255,6 +267,42 @@ class EditProposal:
     remove_count: int | None = None
     # G2h: the requirement's own words this reply row renders as ``target`` (its source quote).
     target_quote: str | None = None
+    source_selector_box: NormalizedBox | None = None
+
+
+_SOURCE_SELECTOR_BOX = "source_selector_box_xyxy_norm"
+_SOURCE_SELECTOR_BOX_ADAPTER: TypeAdapter[NormalizedBox] = TypeAdapter(NormalizedBox)
+
+
+def _source_selectors_for(
+    ledger: RequirementLedger, requirement_id: str, replacement_source: str | None
+) -> tuple[BoundSourceSelector, ...]:
+    return tuple(
+        selector
+        for selector in ledger.source_selectors
+        if selector.edit_carrier == requirement_id
+        or (replacement_source is not None and selector.source_target == replacement_source)
+    )
+
+
+def _source_selector_context(
+    ledger: RequirementLedger, indices: tuple[int, ...]
+) -> list[dict[str, Any]]:
+    replacements = replacement_sources(ledger)
+    rows = []
+    for index in indices:
+        row = ledger.requirements[index]
+        for selector in _source_selectors_for(ledger, row.id, replacements.get(row.id)):
+            rows.append(
+                {
+                    "requirement_id": row.id,
+                    "edit_carrier": selector.edit_carrier,
+                    "source_target": selector.source_target,
+                    "retained_anchors": selector.retained_anchors,
+                    "excerpt": selector.excerpt,
+                }
+            )
+    return rows
 
 
 def _key(index: int) -> str:
@@ -490,6 +538,13 @@ def edit_schema(
                 "type": "string",
                 "const": target_id,
             }
+        if _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id)):
+            properties[_key(index)]["required"].append(_SOURCE_SELECTOR_BOX)
+            properties[_key(index)]["properties"][_SOURCE_SELECTOR_BOX] = {
+                "type": "array",
+                "maxItems": 4,
+                "items": {"type": "number"},
+            }
         if remove_count_offered(ledger, index, count_removal=count_removal):
             properties[_key(index)]["required"].append("remove_count")
             properties[_key(index)]["properties"]["remove_count"] = {
@@ -590,6 +645,18 @@ def render_observation_prompt(
         "output_schema": schema,
     }
     system_text = _OBSERVE_SYSTEM_TEXT
+    if ledger.source_selectors:
+        payload["source_selectors"] = _source_selector_context(
+            ledger,
+            tuple(
+                index
+                for index in range(len(ledger.requirements))
+                if _key(index) in schema["required"]
+            ),
+        )
+        system_text += (
+            " Source selectors locate before-state targets only. Judge retained anchors separately."
+        )
     if any("replacement_source_id" in row for row in payload["requirements"]):
         system_text += _REPLACEMENT_OBSERVE_TEXT
     if any("replacement_binding" in row for row in payload["requirements"]):
@@ -663,6 +730,16 @@ def render_edit_prompt(
     if bound_context:
         payload["binding_context"] = _requirement_rows(ledger, bound_context)
     system_text = _EDIT_SYSTEM_TEXT + _REMOVE_COUNT_TEXT if offers_count else _EDIT_SYSTEM_TEXT
+    selector_context = _source_selector_context(ledger, violated_indices)
+    if selector_context:
+        payload["source_selectors"] = selector_context
+        system_text += (
+            " For a source selector, ground the named old target in SOURCE and return its tight "
+            "normalized [x0,y0,x1,y1] in source_selector_box_xyxy_norm. A counted removal gives "
+            "the box containing only the eligible group. Keep the anchors intact. If a target "
+            "and anchor look like the same instance, or grounding is ambiguous, use needs_human "
+            "and an empty box array."
+        )
     if replacement_targets:
         system_text += _REPLACEMENT_EDIT_TEXT
     if any("replacement_binding" in row for row in rows):
@@ -754,6 +831,9 @@ def parse_edit_proposals(
         offered = remove_count_offered(ledger, index, count_removal=count_removal)
         expected_keys = {"requirement", "instruction", "action", "target"}
         target_id = _target_requirement_id(requirement, added_entities, replacements)
+        selectors = _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id))
+        if selectors:
+            expected_keys.add(_SOURCE_SELECTOR_BOX)
         if target_id is not None:
             expected_keys.add("target_requirement_id")
         quoted = offered and target_quote_offered(ledger)
@@ -783,6 +863,20 @@ def parse_edit_proposals(
                 scope != "existing_object" or operation is not EditOperationKind.REMOVE
             ):
                 raise ObservationAuditError("remove_count belongs only to an existing removal")
+        selector_box = None
+        if selectors and scope == "existing_object":
+            try:
+                selector_box = _SOURCE_SELECTOR_BOX_ADAPTER.validate_python(
+                    item[_SOURCE_SELECTOR_BOX]
+                )
+            except ValidationError:
+                raise ObservationAuditError("source selector target box is invalid") from None
+            if remove_count != selectors[0].remove_count:
+                raise ObservationAuditError(
+                    "source selector removal count disagrees with the carrier"
+                )
+        elif selectors and (action != "needs_human" or item[_SOURCE_SELECTOR_BOX] != []):
+            raise ObservationAuditError("unresolved source selector requires review")
         proposals[index] = EditProposal(
             scope=scope,
             target=_text(item["target"], limit=MAX_TARGET_CHARACTERS, label="target"),
@@ -791,6 +885,7 @@ def parse_edit_proposals(
                 item["instruction"], limit=MAX_INSTRUCTION_CHARACTERS, label="instruction"
             ),
             remove_count=remove_count,
+            source_selector_box=selector_box,
             target_quote=(
                 _text(item["target_quote"], limit=MAX_TARGET_CHARACTERS, label="target_quote")
                 if quoted
@@ -1028,6 +1123,36 @@ def assemble_audit_plan(
         )
         base["open_questions"] = open_questions
         return base
+    for index in violated:
+        identifier = ledger.requirements[index].id
+        source_target = replacements.get(identifier)
+        selectors = _source_selectors_for(ledger, identifier, source_target)
+        if not selectors:
+            continue
+        proposal = proposals.get(index)
+        source_proposal = proposals.get(by_id[source_target]) if source_target is not None else None
+        if (
+            proposal is None
+            or proposal.source_selector_box is None
+            or proposal.remove_count != selectors[0].remove_count
+            or (
+                source_proposal is not None
+                and source_proposal.source_selector_box != proposal.source_selector_box
+            )
+            or (
+                source_target is not None
+                and any(
+                    member not in proposals
+                    or proposals[member].source_selector_box != proposal.source_selector_box
+                    for member in replacement_edits[source_target]
+                )
+            )
+        ):
+            base.update(
+                recommendation=Recommendation.REVIEW.value,
+                open_questions=["The source selector has no verified target region."],
+            )
+            return base
     if editor_placed and not all(
         replacements.get(ledger.requirements[index].id) for index in violated
     ):
@@ -1137,7 +1262,7 @@ def assemble_audit_plan(
                 **_edit_change_kind(ledger, global_indices),
             }
         )
-    targets: dict[tuple[bool, str], int] = {}
+    targets: dict[tuple[bool, str, NormalizedBox | None], int] = {}
     for index in violated:
         proposal = proposals[index]
         if proposal.scope != "existing_object" or proposal.operation is None:
@@ -1164,7 +1289,7 @@ def assemble_audit_plan(
         grounding = proposals.get(by_id[source], proposal) if source is not None else proposal
         identity = _target_key(grounding.target) if source is None else source
         # A replacement's stable ID and a model-authored target label are distinct namespaces.
-        target_key = (source is not None, identity)
+        target_key = (source is not None, identity, grounding.source_selector_box)
         slot = targets.setdefault(target_key, len(targets))
         entity_id = f"entity_target_{slot}"
         region_id = f"region_target_{slot}"
@@ -1183,8 +1308,17 @@ def assemble_audit_plan(
                     "kind": "existing",
                     "target_entity_ids": [entity_id],
                     "sam_text": grounding.target,
-                    "selection": "all",
-                    "selector_box_xyxy_norm": None,
+                    "selection": (
+                        RegionSelection.ROI.value
+                        if grounding.source_selector_box is not None
+                        else RegionSelection.ALL.value
+                    ),
+                    "selector_box_xyxy_norm": grounding.source_selector_box,
+                    **(
+                        {_SOURCE_SELECTOR_BOX: grounding.source_selector_box}
+                        if grounding.source_selector_box is not None
+                        else {}
+                    ),
                     "parent_region_id": None,
                     "box_xyxy_norm": None,
                     "purpose": f"Visible {grounding.target} selected for the edit.",
@@ -1291,6 +1425,7 @@ def _mergeable(
     counts = [proposals[index].remove_count or 0 for index in cluster]
     return (
         len(identities) == 1
+        and all(proposals[index].source_selector_box is None for index in cluster)
         and all(change is not None and change < 0 for change in changes)
         and all(
             ledger.requirements[index].kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
@@ -1341,6 +1476,11 @@ def _append_count_removal(
             "selection": "count",
             "selection_count": remove_count,
             "selector_box_xyxy_norm": None,
+            **(
+                {_SOURCE_SELECTOR_BOX: proposal.source_selector_box}
+                if proposal.source_selector_box is not None
+                else {}
+            ),
             "parent_region_id": None,
             "box_xyxy_norm": None,
             "purpose": f"{remove_count} of the visible {proposal.target} selected for removal.",
