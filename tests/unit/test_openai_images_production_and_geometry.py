@@ -403,10 +403,14 @@ def _probe_edit(
             optional_policy: Any,
             global_structure: Any,
             global_structure_decides: Any,
+            text_mark_shadow: Any,
+            text_plan_sha256: str | None,
         ) -> None:
             self.route_resolver = route_resolver
             # The route hands support assembly its configured placement host contact.
             assert min_host_contact_fraction == 0.37
+            assert text_mark_shadow is None
+            assert text_plan_sha256 is None
 
         def compose(self, *_args: Any, **_kwargs: Any) -> Any:
             route = self.route_resolver(capabilities)

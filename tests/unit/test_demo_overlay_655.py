@@ -6,8 +6,8 @@ CPU only: schema validation of composed dictionaries and file hashes. No provide
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from tests.support.generation_polarity import (
     with_renderer_reuse_stand_in,
 )
 from tests.support.profile_identity_history import (
+    assert_v1g8_profile_pin,
     pre_575_base_profile_bytes,
     pre_672_base_profile_bytes,
     pre_683_base_profile_bytes,
@@ -37,7 +38,9 @@ from tests.support.profile_identity_history import (
     pre_760_base_profile_bytes,
     pre_787_base_profile_bytes,
     pre_reffix_base_profile_bytes,
+    pre_v1g8_base_profile_bytes,
     pre_vnfix804_base_profile_bytes,
+    restore_pre_v1g8_source_marks,
 )
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.claude_fixtures import legacy_budget_sha
@@ -92,7 +95,9 @@ def _with_auto_references(settings: RuntimeSettings) -> RuntimeSettings:
 
 
 @pytest.mark.parametrize("name", sorted(BASES))
-def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
+def test_the_committed_8gb_profile_bytes_are_unchanged(
+    name: str, record_property: Callable[[str, str], None]
+) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
     # Decisions 683 (fa868a3e), 731, 735 and 744 added lines to each profile after this pin; the
@@ -100,7 +105,7 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
     before_same_intent = pre_787_base_profile_bytes(
         pre_vnfix804_base_profile_bytes(pre_reffix_base_profile_bytes(path.read_bytes()))
     )
-    historical = pre_672_base_profile_bytes(
+    with_source_marks = pre_672_base_profile_bytes(
         pre_683_base_profile_bytes(
             pre_735_base_profile_bytes(
                 pre_731_base_profile_bytes(
@@ -115,7 +120,11 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
             )
         )
     )
-    assert hashlib.sha256(historical).hexdigest() == BASES[name]
+    historical = pre_v1g8_base_profile_bytes(with_source_marks)
+    assert restore_pre_v1g8_source_marks(yaml.safe_load(with_source_marks)) == yaml.safe_load(
+        historical
+    )
+    assert_v1g8_profile_pin(with_source_marks, historical, BASES[name], record_property)
 
 
 def test_the_overlay_is_a_labelled_fragment_that_adds_only_the_reader() -> None:

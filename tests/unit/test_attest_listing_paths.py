@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -326,7 +327,7 @@ def test_the_arm_stacks_list_claude_with_the_tracked_overlay_and_their_count_beh
     [("439-attest", "439"), ("451-attest", "451"), ("claude-escalation", None)],
 )
 def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
-    attest_stack: str, stack: str | None
+    attest_stack: str, stack: str | None, record_property: Callable[[str, str], None]
 ) -> None:
     # The three-way proof of the moved and added pins, kept as a test: the attested stack minus
     # its list leaf is the previously pinned stack (decision 537: behaviour kept, evidence moved
@@ -360,15 +361,12 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
     # Decision 638: these pins froze the A1 (eba0ce82) dump. The listed moves rebuild it (order
     # kept); the reverted attest dump is its stack's dump, so it takes that stack's row. The
     # archived A1 witness then restores the retired fields, as test_call_limit_null does.
-    current = pins.restore_pre_672_values(
-        reverted.model_dump(mode="json", exclude=exclude), attest_stack
-    )
     row = ("claude-escalation", "attest_root") if stack is None else (stack, "granted")
-    assert (
-        hashlib.sha256(
-            json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
-        == stack_row(*row)["new"]
+    current = pins.restore_pinned_stack_payload(
+        reverted.model_dump(mode="json", exclude=exclude),
+        attest_stack,
+        stack_row(*row)["new"],
+        record_property,
     )
     dump = json.dumps(
         retired_a1_payload(pre_638_stack(current, *row)),

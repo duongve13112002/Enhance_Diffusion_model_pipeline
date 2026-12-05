@@ -73,12 +73,14 @@ from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.profile_identity_history import (
+    assert_v1g8_profile_pin,
     pre_672_676_arm_overlay_bytes,
     pre_672_verifier_overlay_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
     restore_pre_755,
     restore_pre_760,
+    restore_pre_v1g8_source_marks,
 )
 from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.tracked_configs import tracked_configs
@@ -1381,8 +1383,13 @@ def test_active_haiku_stack_differs_from_historical_replay_only_by_attesters(
     assert active == historical
 
 
-def restore_pre_672_values(payload: dict[str, Any], name: str) -> dict[str, Any]:
-    """Project a fresh dump onto the candidate-check values used by the saved digests."""
+def restore_pinned_stack_payload(
+    payload: dict[str, Any],
+    name: str,
+    previous_pin: str,
+    record_property: Callable[[str, str], None],
+) -> dict[str, Any]:
+    """Project an ordered stack dump onto the input pinned by the decision-638 witness."""
     # Reffix required both declarations. These historical stacks retained legacy authority.
     assert payload["correction"]["references"].pop("catalogue") is None
     assert payload["generation_pipeline"]["retrieval"].pop("catalogue_required") is False
@@ -1395,9 +1402,20 @@ def restore_pre_672_values(payload: dict[str, Any], name: str) -> dict[str, Any]
         "max_output_tokens": 256,
     }
     previous_cap = {"412": 3, "429": 3, "439": 4, "439-attest": 4}.get(name)
-    return restore_pre_672_candidate_check(
+    current = restore_pre_672_candidate_check(
         restore_pre_755(restore_pre_760(payload)), previous_claude_cap=previous_cap
     )
+    with_source_marks = json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    reconstructed = restore_pre_v1g8_source_marks(current)
+    assert_v1g8_profile_pin(
+        with_source_marks,
+        json.dumps(reconstructed, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        previous_pin,
+        record_property,
+    )
+    return reconstructed
 
 
 # model_dump_json sha256 of each resolved stack, minus the new ``granted_roles`` leaf. Before the
@@ -1675,13 +1693,18 @@ _GRANTED_ROLES = {
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
-def test_only_retired_a1_fields_moved_the_historical_stack_identity(name: str) -> None:
+def test_only_retired_a1_fields_moved_the_historical_stack_identity(
+    name: str, record_property: Callable[[str, str], None]
+) -> None:
     settings = STACKS[name]()
-    current = restore_pre_672_values(settings.model_dump(mode="json", exclude=_GRANTED_ROLES), name)
-    encoded = json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    # Decision 638: the A1 stack pins froze the eba0ce82 dump; the listed moves alone rebuild it
-    # (order kept) from today's dump, whose digest is the row's ``new``.
-    assert hashlib.sha256(encoded).hexdigest() == stack_row(name, "granted")["new"]
+    # Decision 638: the listed moves reproduce the eba0ce82 dump from the restored stack,
+    # whose ordered digest is the row's new field.
+    current = restore_pinned_stack_payload(
+        settings.model_dump(mode="json", exclude=_GRANTED_ROLES),
+        name,
+        stack_row(name, "granted")["new"],
+        record_property,
+    )
     branch = pre_638_stack(current, name, "granted")
     encoded = json.dumps(branch, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     assert hashlib.sha256(encoded).hexdigest() == _A1_STACK_PINS[name]["current"]
@@ -1791,7 +1814,9 @@ def test_the_prompt_text_hold_of_every_shipped_stack_is_todays_value(name: str) 
 
 
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))
-def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> None:
+def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(
+    name: str, record_property: Callable[[str, str], None]
+) -> None:
     # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key moved the current
     # pins too, so this older table is rebuilt without it.
     exclude = {
@@ -1807,8 +1832,11 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
     }
     # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
     # Decision 638: the moves after the A1 tree are undone first (order kept).
-    dump_before_672 = restore_pre_672_values(
-        revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude), name
+    dump_before_672 = restore_pinned_stack_payload(
+        revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude),
+        name,
+        stack_row(name, "untrusted")["new"],
+        record_property,
     )
     dump = json.dumps(
         retired_a1_payload(pre_638_stack(dump_before_672, name, "untrusted")),

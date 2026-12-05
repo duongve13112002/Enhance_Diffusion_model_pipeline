@@ -54,6 +54,7 @@ from image_correction.ocr_contracts import (
 from image_correction.result_gate import FinalResultStatus
 from image_correction.text_check import TextExpectation
 from tests.config_factories import text_reader_payload, text_verification_payload
+from tests.support.tracked_profiles import SOURCE_MARKS_SHADOW_OVERLAY, is_partial_overlay
 from tests.unit import test_correction_pipeline as correction
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, tags_ledger
 from tests.unit.test_generation_correction_stage import ACTOR, StubCorrector, corrected, run_job
@@ -250,13 +251,21 @@ def test_profile_required_fields_and_refusals_for_source_marks() -> None:
     assert raw["correction"].pop("source_marks") == {"mode": "off"}
     with pytest.raises(ValidationError, match="source_marks"):
         RuntimeSettings.model_validate(raw)
+    raw["correction"]["source_marks"] = {}
+    with pytest.raises(ValidationError, match=r"source_marks\.mode"):
+        RuntimeSettings.model_validate(raw)
     raw["correction"]["source_marks"] = {"mode": "enforce"}
     with pytest.raises(ValidationError, match="source_marks_inventory_authority_required"):
         RuntimeSettings.model_validate(raw)
     with pytest.raises(ValidationError, match="shadow requires max_marks"):
         raw["correction"]["source_marks"] = {"mode": "shadow"}
         RuntimeSettings.model_validate(raw)
-    overlay = yaml.safe_load(Path("configs/overlays/source-marks-shadow.example.yaml").read_text())
+    raw["correction"]["source_marks"]["max_marks"] = 0
+    with pytest.raises(ValidationError, match=r"source_marks\.max_marks"):
+        RuntimeSettings.model_validate(raw)
+    path = Path("configs/overlays") / SOURCE_MARKS_SHADOW_OVERLAY
+    assert is_partial_overlay(path.as_posix())
+    overlay = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["correction"].update(overlay["correction"])
     raw["text_verification"] = overlay["text_verification"]
     loaded = RuntimeSettings.model_validate(raw)

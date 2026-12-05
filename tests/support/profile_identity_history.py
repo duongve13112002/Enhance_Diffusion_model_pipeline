@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from typing import Any
 
 from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
@@ -107,6 +108,37 @@ def restore_pre_755(payload: dict[str, Any]) -> dict[str, Any]:
 def _replace_overlay_bytes(data: bytes, current: bytes, historical: bytes) -> bytes:
     assert data.count(current) == 1, current
     return data.replace(current, historical)
+
+
+def restore_pre_v1g8_source_marks(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the single off leaf added by 4007e6a0 from an ordered profile dump."""
+    correction = payload["correction"]
+    assert correction["source_marks"] == {"mode": "off"}
+    del correction["source_marks"]
+    return payload
+
+
+def pre_v1g8_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the exact two added lines beneath the top-level correction key."""
+    return _replace_overlay_bytes(
+        data, b'\ncorrection:\n  source_marks:\n    mode: "off"\n', b"\ncorrection:\n"
+    )
+
+
+def assert_v1g8_profile_pin(
+    current: bytes,
+    reconstructed: bytes,
+    previous_pin: str,
+    record_property: Callable[[str, str], None],
+) -> None:
+    """Record both digests at the same historical boundary and check the existing pin."""
+    current_sha = hashlib.sha256(current).hexdigest()
+    reconstructed_sha = hashlib.sha256(reconstructed).hexdigest()
+    record_property("v1g8_old_sha256", previous_pin)
+    record_property("v1g8_current_sha256", current_sha)
+    record_property("v1g8_reconstructed_sha256", reconstructed_sha)
+    assert reconstructed_sha == previous_pin
+    assert current_sha != previous_pin
 
 
 def pre_672_base_profile_bytes(data: bytes) -> bytes:

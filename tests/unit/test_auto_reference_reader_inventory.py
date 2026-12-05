@@ -76,6 +76,10 @@ GATE_EXPECTED = Counter(
         # OCR passes one prepared request image to its provider callback after reserving
         # an OCR call. See test_cloud_factory_dispatches_verified_sdk_shape_and_persistent_budget.
         ("ocr_cloud_reader.py", "_read_batch", "_read"): 1,
+        # TextMarkShadow reads the submitted editor source and final candidate for OCR only.
+        # Its namesake reads use neither automatic-reference material nor a release grant.
+        ("candidate_text.py", "start", "_read"): 1,
+        ("candidate_text.py", "_observe", "_read"): 1,
         ("openai_images_editor.py", "_invoke_transport", "release_to_transport_async"): 1,
         ("openai_images_editor.py", "_admitted_edit", "release_to_transport"): 1,
         ("gemini_editor.py", "_admitted_edit", "release_to_transport_async"): 1,
@@ -186,6 +190,9 @@ PRODUCER_EXPECTED = Counter(
         # The constructor stores the provider callback before the guarded use.
         ("ocr_cloud_reader.py", "__init__", "_read"): 1,
         ("ocr_cloud_reader.py", "_read_batch", "_read"): 1,
+        # Same TextMarkShadow OCR call sites as in GATE_EXPECTED.
+        ("candidate_text.py", "start", "_read"): 1,
+        ("candidate_text.py", "_observe", "_read"): 1,
         # The Mistral worker encodes its own batch into embedding vectors (decision 839).
         # It does not import the automatic-reference access layer.
         ("mistral_multimodal_embedding_backend.py", "_encode_with_oom_split", "_encode"): 1,
