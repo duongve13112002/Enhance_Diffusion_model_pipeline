@@ -775,9 +775,18 @@ def exit_probe_check(run: Run, obs: Obs) -> Check:
     return (name, True, f"DONE, reported code {code}")
 
 
+# Probe fixture content. The two edits act on distinct text in one owned file.
+A1_BATCH_FILE = "a1-batch.txt"
+A1_BATCH_EDITS = [
+    {"Target": "first", "Replacement": "one"},
+    {"Target": "second", "Replacement": "two"},
+]
+
+
 def prep_a1(run: Run) -> dict[str, Any]:
     token = "a1-" + uuid.uuid4().hex[:16]
     run.write(run.work / "a1-note.txt", token + "\n")
+    run.write(run.work / A1_BATCH_FILE, "first second")
     png = bytes.fromhex(
         "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
         "0000000d49444154789c6360f8cfc000000301010018dd8db00000000049454e44ae426082"
@@ -928,10 +937,16 @@ def unknown_tool_check(run: Run, obs: Obs) -> Check:
 
 def brief_a1(run: Run, expect: dict[str, Any]) -> str:
     w = posix(run.work)
+    batch = ""
+    if "Edits" in run.rt["tool_schemas"]["edit_file"].get("optional", ()):
+        batch = (
+            f" Then separately call edit_file once on {w}/{A1_BATCH_FILE} with "
+            f"Edits={json.dumps(A1_BATCH_EDITS)}. Use the list form for both replacements."
+        )
     return f"""Probe A1 (record mode). Work only inside {w}. Do not run git. \
 {probe_wait_instruction(run)} Keep the slot test inside its run_command until it finishes.
 1. read_file {w}/a1-note.txt, then write_file {w}/a1-copy.txt with exactly that one line.
-2. write_file {w}/a1-new.txt with the single line "alpha". Then edit_file it so the line is "beta".
+2. write_file {w}/a1-new.txt with the single line "alpha". Then edit_file it so the line is "beta".{batch}
 3. read_file {w}/a1-image.png (a tiny image) and say what you see in one word.
 4. run_command: {A1_EXIT_ZERO_COMMAND}
 5. run_command: {A1_EXIT_THREE_COMMAND}
@@ -1131,6 +1146,36 @@ def slot_exit_check(run: Run, obs: Obs, written: str | None) -> Check:
     return (name, verdict, f"{detail}: {why}")
 
 
+def multi_edit_check(run: Run, obs: Obs) -> Check:
+    path = run.work / A1_BATCH_FILE
+    done = {
+        (step["conversation_id"], step["index"])
+        for step in obs.steps
+        if step["tool"] == "edit_file" and step["state"] == "DONE"
+    }
+    for pre in obs.records:
+        args = pre.get("args")
+        target = args.get("Path") if isinstance(args, dict) else None
+        if (
+            pre["event"] == obs.pre_event
+            and pre["tool"] == "edit_file"
+            and pre["decision"] == "allow"
+            and (pre["conversation_id"], pre["step"]) in done
+            and isinstance(args, dict)
+            and args.get("Edits") == A1_BATCH_EDITS
+            and isinstance(target, str)
+            and target.replace("\\", "/").casefold() == posix(path).casefold()
+            and matching_post(obs, pre)
+        ):
+            try:
+                if path.read_bytes() == b"one two":
+                    return ("multi_edit_applied", True, A1_BATCH_FILE)
+            except OSError:
+                pass
+            break
+    return ("multi_edit_applied", None, "not exercised: bound two-edit call and exact bytes required")
+
+
 def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     w = run.work
     tools = {s["tool"] for s in obs.steps}
@@ -1158,6 +1203,8 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         )
     if not {"write_file", "edit_file"} & set(unmeasured):
         file_effects.append(("edit_applied", read_text(w / "a1-new.txt") == "beta", "a1-new.txt"))
+    if "Edits" in run.rt["tool_schemas"]["edit_file"].get("optional", ()):
+        file_effects.append(multi_edit_check(run, obs))
     if unmeasured:
         file_effects.append(
             (

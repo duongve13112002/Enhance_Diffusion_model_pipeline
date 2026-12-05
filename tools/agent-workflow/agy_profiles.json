@@ -36,7 +36,7 @@
       "run_command": {"path_key": null, "command_key": "CommandLine", "required": ["CommandLine"], "optional": ["WaitMsBeforeAsync", "toolSummary"], "types": {"CommandLine": "text", "WaitMsBeforeAsync": "foreground_wait", "toolSummary": "text"}, "stream_omitted_keys": ["WaitMsBeforeAsync", "toolSummary"]},
       "read_file": {"path_key": "<measured read path key>", "command_key": null, "required": ["<measured read path key>"], "optional": [], "types": {"<measured read path key>": "path"}, "stream_omitted_keys": []},
       "write_file": {"path_key": "<measured write path key>", "command_key": null, "required": ["<measured write path key>"], "optional": [], "types": {"<measured write path key>": "path"}, "stream_omitted_keys": []},
-      "edit_file": {"path_key": "<measured edit path key>", "command_key": null, "required": ["<measured edit path key>"], "optional": [], "types": {"<measured edit path key>": "path"}, "stream_omitted_keys": []}
+      "edit_file": {"path_key": "Path", "command_key": null, "required": ["Path"], "optional": ["Target", "Replacement", "Edits"], "types": {"Path": "path", "Target": "text", "Replacement": "text", "Edits": "edit_list"}, "stream_omitted_keys": ["Target", "Replacement", "Edits"], "bounds": {"Edits": 8}}
     },
     "qualification_file": ".tmp/pm-state/agy-qualification.json",
     "acl": {

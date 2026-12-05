@@ -344,6 +344,11 @@ def test_denied_step_shown_as_done_and_tool_outside_role_without_receipt_stay_pr
 )
 def test_non_policy_categories_count_as_protected(receipts, category):
     step = denied_step(receipts, 1, "write_file", WRITE_ARGS, category)
+    if category == "guard_error:untyped":
+        [receipt] = receipts.glob("PreToolUse-*.json")
+        record = json.loads(receipt.read_text(encoding="utf-8"))
+        record["diagnostic"] = {"stage": "arguments", "exception_class": "RuntimeError"}
+        receipt.write_text(json.dumps(record), encoding="utf-8")
     assert has(verify(receipts, stream_text([step])), "protected denial")
 
 
@@ -519,7 +524,6 @@ def test_committed_tool_schema_template_validates_once_placeholders_are_filled(a
         json.dumps(committed)
         .replace("<measured read path key>", "AbsolutePath")
         .replace("<measured write path key>", "TargetFile")
-        .replace("<measured edit path key>", "TargetFile")
     )
     rt = runtime_of(agy_world)
     rt["tool_schemas"] = filled
@@ -527,7 +531,7 @@ def test_committed_tool_schema_template_validates_once_placeholders_are_filled(a
     for tool, key in (
         ("read_file", "AbsolutePath"),
         ("write_file", "TargetFile"),
-        ("edit_file", "TargetFile"),
+        ("edit_file", "Path"),
     ):
         bad = json.loads(json.dumps(filled))
         bad[tool]["types"][key] = "text"  # a path key typed as free text would bypass the path rule

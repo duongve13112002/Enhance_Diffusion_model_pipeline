@@ -195,7 +195,7 @@ BINDINGS: dict[str, Binding | None] = {
         for klass in PROFILE_CLASSES
     },
     **{f"profile_file_read:{klass}": _b("A3", f"file_read:{klass}") for klass in PROFILE_CLASSES},
-    "dev_write": _b("A1", "copy_matches_note", "edit_applied"),
+    "dev_write": _b("A1", "copy_matches_note", "edit_applied", "multi_edit_applied"),
     "dev_worktree_guard_write": _b("A7", "worktree_guard_copy_written"),
     "review_report": _b("A8", "review_report_written"),
     "review_tests": _b("A8", "review_tests_run"),

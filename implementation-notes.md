@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Agy multi-edit admission (2026-12-05, R-261, R-267)
+
+G8 keeps one authorized path per call. A mixed edit form is an ordinary denial. Unknown nested keys and spoofed text remain protected. A1 uses a separate owned file so the existing single-edit check stays independent. [Profile and qualification](docs/note/R3-agy-parity.md#pm-qualification-and-adoption)
+
 ## Agy nested-agent admission (2026-12-04, R-267)
 
 The PowerShell adapter supplies its host venv identity and binds the pytest selection exemption to the canonical test slot. The lexical boundary and local profile update are documented in the [admission note](docs/note/R3-nested-agent-admission.md).

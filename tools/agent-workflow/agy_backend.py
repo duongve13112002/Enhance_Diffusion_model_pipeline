@@ -297,30 +297,40 @@ BOUNDED_ARGUMENTS: dict[str, frozenset[str]] = {
 }
 COMMAND_WAIT_KEY = "WaitMsBeforeAsync"  # Agy hook wire argument name.
 COMMAND_WAIT_KIND = "foreground_wait"  # Adapter schema kind, evaluated against the role.
+# Protocol-bound vocabulary of the measured edit_file forms.
+EDIT_PATH_KEY = "Path"
+EDIT_LIST_KEY = "Edits"
+EDIT_LIST_KIND = "edit_list"
+EDIT_FIELDS = frozenset({"Target", "Replacement"})
 MILLISECONDS_PER_MINUTE = 60_000
 DEADLINE_PROBE_CELL = "A5"
 
 
 def tool_bounds(schema: dict[str, Any]) -> dict[str, int]:
-    """The inclusive upper bound of every `bounded_int` argument (decision 786: agy 1.5.19 adds
-    `NotificationTimeoutSeconds` to long commands). A profile value: `bounds` must name exactly the
-    `bounded_int` keys, each with a positive integer (never a bool); a `bounded_int` key without a bound, an
-    orphan bound, an empty, null or non-object `bounds` is refused."""
-    bounded = {k for k, kind in schema["types"].items() if kind == "bounded_int"}
+    """Require a positive profile bound for every bounded integer or edit list, with no orphan bounds."""
+    bounded = {k for k, kind in schema["types"].items() if kind in ("bounded_int", EDIT_LIST_KIND)}
     if "bounds" not in schema:
         if bounded:
-            raise ValueError("bounded_int arguments need a bound in the tool schema's bounds")
+            raise ValueError("bounded_int and edit_list arguments need a bound in the tool schema's bounds")
         return {}
     raw = schema["bounds"]
     if not isinstance(raw, dict) or not raw or set(raw) != bounded:
-        raise ValueError("tool schema bounds must name exactly its bounded_int arguments")
+        raise ValueError("tool schema bounds must name exactly its bounded_int and edit_list arguments")
     return {k: positive(v, f"tool schema bound {k}") for k, v in raw.items()}
 
 
 def valid_kind(kind: object) -> bool:
     """A value rule: a scalar kind, or a nonempty list of exact allowed text values (an enum)."""
     if isinstance(kind, str):
-        return kind in {"text", "positive_int", "bounded_int", "bool", "path", COMMAND_WAIT_KIND}
+        return kind in {
+            "text",
+            "positive_int",
+            "bounded_int",
+            "bool",
+            "path",
+            COMMAND_WAIT_KIND,
+            EDIT_LIST_KIND,
+        }
     return (
         isinstance(kind, list)
         and bool(kind)
@@ -584,6 +594,24 @@ def validate_runtime(value: object) -> dict[str, Any]:
             raise ValueError("tool must bind a required typed command/path argument")
         if name == "run_command" and schema[selected] != "CommandLine":
             raise ValueError("unmeasured command key")
+        edit_lists = {key for key, kind in types.items() if kind == EDIT_LIST_KIND}
+        if edit_lists and (name != "edit_file" or edit_lists != {EDIT_LIST_KEY}):
+            raise ValueError("edit_list is only valid for edit_file.Edits")
+        if (
+            name == "edit_file"
+            and (schema[selected] == EDIT_PATH_KEY or EDIT_LIST_KEY in types)
+            and (
+                schema[selected] != EDIT_PATH_KEY
+                or required != [EDIT_PATH_KEY]
+                or set(optional) != EDIT_FIELDS | {EDIT_LIST_KEY}
+                or set(omitted) != set(optional)
+                or types[EDIT_LIST_KEY] != EDIT_LIST_KIND
+                or any(types[key] != "text" for key in EDIT_FIELDS)
+            )
+        ):
+            raise ValueError(
+                "edit_file must declare the measured Path, text pair and bounded Edits forms"
+            )
     rt["acl"] = module("worktree_acl").validate(rt["acl"])
     return rt
 

@@ -30,7 +30,7 @@ import agy_probe_run as pr
 import agy_turn_check as tc
 
 FILE_TOOLS = ("read_file", "write_file", "edit_file")
-SCHEMAS = COMMITTED["runtime"]["tool_schemas"]
+SCHEMAS = {**COMMITTED["runtime"]["tool_schemas"], "edit_file": agy.placeholder_schema("edit_file")}
 
 
 def with_placeholders(world, tools=FILE_TOOLS):

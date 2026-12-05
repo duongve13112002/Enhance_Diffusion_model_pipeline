@@ -21,10 +21,11 @@ HOST = Path(__file__).resolve().parents[1]
 # Imports resolve only against the host-owned tools directory, never cwd/stdin.
 sys.path.insert(0, str(HOST))
 sys.path.insert(0, str(HOST / "hooks"))
-import agy_backend as backend  # noqa: E402 - host-only import path established above
-import agy_turn_check as tc  # noqa: E402
 import nested_agent  # noqa: E402 - guarded host dependency
 from guard_config import is_unc  # noqa: E402 - explicit host-only bootstrap
+
+import agy_backend as backend  # noqa: E402 - host-only import path established above
+import agy_turn_check as tc  # noqa: E402
 
 Denial = tc.Denial
 PRE, POST = "PreToolUse", "PostToolUse"
@@ -253,15 +254,37 @@ def check_value(field: str, value: object, kind: object, tool: str, ax: dict[str
     elif kind == "positive_int":
         if type(value) is not int or value <= 0:
             raise Denial("malformed_call", "positive integer required")
-    elif kind == "bounded_int":
-        # the bound is a profile value (`tool_schemas.<tool>.bounds`, validated by `agy_backend.tool_bounds`); an
-        # absent or non-integer bound denies, so a hand-edited policy can never open the value
+    elif kind in ("bounded_int", backend.EDIT_LIST_KIND):
+        # An unsigned or malformed bound cannot open a bounded argument.
         bounds = ax["config"]["runtime"]["tool_schemas"][tool].get("bounds")
         bound = bounds.get(field) if isinstance(bounds, dict) else None
         if type(bound) is not int or bound <= 0:
             raise Denial("value_rule", f"{field}: no bound")
-        if type(value) is not int or not 1 <= value <= bound:
-            raise Denial("malformed_call", f"{field}: integer in 1..{bound} required")
+        if kind == "bounded_int":
+            if type(value) is not int or not 1 <= value <= bound:
+                raise Denial("malformed_call", f"{field}: integer in 1..{bound} required")
+            return
+        if type(value) is not list or not 1 <= len(value) <= bound:
+            raise Denial("malformed_call", f"{field}: list with 1..{bound} edits required")
+        malformed = False
+        for edit in value:
+            if type(edit) is not dict:
+                malformed = True
+                continue
+            keys = edit.keys()
+            if keys - backend.EDIT_FIELDS:
+                raise Denial("unmeasured_key", "unqualified edit argument key")
+            if keys != backend.EDIT_FIELDS:
+                malformed = True
+            for key, text in edit.items():
+                try:
+                    check_value(key, text, "text", tool, ax)
+                except Denial as exc:
+                    if exc.code != "malformed_call":
+                        raise
+                    malformed = True
+        if malformed:
+            raise Denial("malformed_call", "each edit requires Target and Replacement text")
     elif kind == "bool":
         if type(value) is not bool:
             raise Denial("malformed_call", "boolean argument required")
@@ -334,6 +357,11 @@ def decide(payload: object, ax: dict[str, Any], *, hook_stop_probe: bool = False
         )
     if not required <= set(args):
         raise Denial("malformed_call", "required tool argument missing")
+    if name == "edit_file" and backend.EDIT_LIST_KEY in optional:
+        present = backend.EDIT_FIELDS.intersection(args)
+        batch = backend.EDIT_LIST_KEY in args
+        if (batch and present) or (not batch and present != backend.EDIT_FIELDS):
+            raise Denial("malformed_call", "use either Edits or Target and Replacement")
     if ordinary is not None:
         raise ordinary
     if name == "run_command" and not backend.command_wait_admitted(
