@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import inspect
+import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -323,14 +324,22 @@ async def test_a_tag_style_prompt_is_planned_by_the_model_and_names_its_planner(
     provider = ScriptedProvider(
         PlannerProviderKind.LOCAL,
         [
-            planner_reply(
-                (
-                    ("entity", "horse"),
-                    ("attribute", "brown mane"),
-                    ("entity", "spoon"),
-                    ("negative", "spoon", 2),
-                    ("attribute", "black fur"),
-                )
+            json.dumps(
+                {
+                    **json.loads(
+                        planner_reply(
+                            (
+                                ("entity", "horse"),
+                                ("attribute", "brown mane"),
+                                ("entity", "spoon"),
+                                ("negative", "spoon", 2),
+                                ("attribute", "black fur"),
+                            )
+                        )
+                    ),
+                    "contract_version": "5",
+                    "source_selectors": [],
+                }
             )
         ],
     )

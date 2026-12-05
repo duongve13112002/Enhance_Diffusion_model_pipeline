@@ -77,7 +77,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar
@@ -100,6 +100,7 @@ from image_correction.concept_selection_schema import selection_outcome_availabl
 from image_correction.config import (
     GenerationPipelineSettings,
 )
+from image_correction.count_reader import CountReaderReceipt
 from image_correction.deliverable_label import (
     LABEL_AWAITING_REVIEW,
     LABEL_UNVERIFIED,
@@ -231,6 +232,7 @@ from image_correction.generation_resume import (
     CLOUD_RIGHTS_UNAVAILABLE,
     GENERATOR_CHANGED,
     GENERATOR_UNAVAILABLE,
+    PLAN_COUNT_SCHEMA,
     PLAN_INTENT_SCHEMA,
     PLAN_SCHEMA,
     PLAN_UNAVAILABLE,
@@ -990,6 +992,7 @@ class PlanOutcome:
     keyword_judge_record: Mapping[str, Any] | None = None
     mixed_span_record: Mapping[str, Any] | None = None
     restored_likeness_intent: IntentReading | None = None
+    count_receipt: CountReaderReceipt | None = None
 
     @property
     def ledger_trusted(self) -> bool:
@@ -1111,6 +1114,7 @@ class CorrectionHandoff:
     user_references: tuple[UserSuppliedReference, ...] = ()
     edit_reference_plan: EditReferencePlan | None = None
     text_plan_sha256: str | None = None
+    count_receipt: CountReaderReceipt | None = None
 
     @property
     def frozen_service_ids(self) -> tuple[str | None, str | None]:
@@ -2100,6 +2104,7 @@ class _Run:
     prompt_texts: PromptTexts | None = field(default=None, repr=False)
     edit_reference_plan: EditReferencePlan | None = None
     text_plan: FrozenTextPlan | None = None
+    count_receipt: CountReaderReceipt | None = None
 
     def context(self) -> StageContext:
         return StageContext(
@@ -3204,6 +3209,13 @@ class GenerationPipelineService:
             if self._settings.likeness.block_named_persons and reply is not None
             else None
         )
+        counts = None if plan.count_receipt is None else asdict(plan.count_receipt)
+        if counts is None:
+            run.record.pop("prompt_count_receipt_sha256", None)
+        else:
+            run.record["prompt_count_receipt_sha256"] = hashlib.sha256(
+                encode_document(counts)
+            ).hexdigest()
         await self._store_stage_document(
             run,
             "plan",
@@ -3213,6 +3225,7 @@ class GenerationPipelineService:
                 provider_id=plan.planner_provider_id,
                 model_id=plan.planner_model_id,
                 likeness_intent=None if intent is None else intent.model_dump(mode="json"),
+                prompt_counts=counts,
             ),
         )
 
@@ -3512,7 +3525,10 @@ class GenerationPipelineService:
 
     async def _restore_plan(self, job: GenerationJob, run: _Run) -> tuple[PlanOutcome, str]:
         document = await self._stored_document(
-            job, "plan", schema=(PLAN_SCHEMA, PLAN_INTENT_SCHEMA), reason=PLAN_UNAVAILABLE
+            job,
+            "plan",
+            schema=(PLAN_SCHEMA, PLAN_INTENT_SCHEMA, PLAN_COUNT_SCHEMA),
+            reason=PLAN_UNAVAILABLE,
         )
         ledger_json, provider, model = parse_plan(document)
         try:
@@ -3538,11 +3554,39 @@ class GenerationPipelineService:
         ):
             raise ResumeRefusedError(PLAN_UNAVAILABLE)
         intent = None
-        if document["schema"] == PLAN_INTENT_SCHEMA:
+        if (
+            document["schema"] in {PLAN_INTENT_SCHEMA, PLAN_COUNT_SCHEMA}
+            and "likeness_intent" in document
+        ):
             try:
                 intent = validate_intent_reading(document["likeness_intent"], run.submission.prompt)
             except MergedReplyError:
                 raise ResumeRefusedError(PLAN_UNAVAILABLE) from None
+        receipt = None
+        count_digest = record.get("prompt_count_receipt_sha256")
+        has_counts = document["schema"] == PLAN_COUNT_SCHEMA
+        if has_counts != ("prompt_count_receipt_sha256" in record):
+            raise ResumeRefusedError(PLAN_UNAVAILABLE)
+        if has_counts:
+            from pydantic import TypeAdapter
+
+            stored_counts = document["prompt_counts"]
+            try:
+                receipt = TypeAdapter(CountReaderReceipt).validate_python(stored_counts)
+            except ValueError:
+                raise ResumeRefusedError(PLAN_UNAVAILABLE) from None
+            if (
+                count_digest != hashlib.sha256(encode_document(stored_counts)).hexdigest()
+                or receipt.job_id != run.job_id
+                or receipt.ledger_sha256 != ledger.sha256
+                or hashlib.sha256(run.submission.prompt.encode()).hexdigest()
+                != ledger.original_prompt_sha256
+                or any(
+                    item.prompt_sha256 != ledger.original_prompt_sha256 for item in receipt.verdicts
+                )
+            ):
+                raise ResumeRefusedError(PLAN_UNAVAILABLE)
+            run.count_receipt = receipt
         # The keyword set only feeds retrieval, which is never re-run from here on.
         return (
             PlanOutcome(
@@ -3551,6 +3595,7 @@ class GenerationPipelineService:
                 planner_provider_id=provider,
                 planner_model_id=model,
                 restored_likeness_intent=intent,
+                count_receipt=receipt,
             ),
             ledger_digest,
         )
@@ -4028,6 +4073,7 @@ class GenerationPipelineService:
                 run.caps.update(plan.keyword_set.cap_reasons)
             if self._resume:
                 await self._store_plan(run, plan)
+            run.count_receipt = plan.count_receipt
 
             await self._advance(run, GenerationJobState.RETRIEVING)
             if not trusted and plan.untrusted is None:
@@ -6332,6 +6378,7 @@ class GenerationPipelineService:
             frozen_bundle_withheld=withheld,
             user_references=user_references,
             edit_reference_plan=run.edit_reference_plan,
+            count_receipt=run.count_receipt,
             text_plan_sha256=(
                 run.text_plan.sha256
                 if run.text_plan is not None and run.text_plan.problem == "text_scope_unverified"

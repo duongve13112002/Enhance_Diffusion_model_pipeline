@@ -296,6 +296,7 @@ IMPLEMENTATION_FILES = (
     # R3-COUNT-FIX: the verifier count observation and comparison.
     "count_observation.py",
     # G2d: the checked count readings the edit path carries in its evidence.
+    "count_reader.py",
     "count_reading_carrier.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",

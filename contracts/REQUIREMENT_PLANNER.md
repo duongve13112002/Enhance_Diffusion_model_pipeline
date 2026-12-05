@@ -1,6 +1,50 @@
-# Requirement planner payload v5, wire v15 (R-261, R-267)
+# Requirement planner (R-261, R-267)
 
-Current requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V33`
+## Payload v6, wire v16
+
+`requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16`
+and `REQUIREMENT_LEDGER_V35` for the standalone Claude, Gemini and local Qwen
+planner. They share one validator. Committed base profiles pin v15. Profile
+load refuses merged/nested v16 with `planner_wire_revision_unsupported`.
+See [profile setup](../configs/README.md#requirement-planner-wire-and-count-verdict).
+
+Each requirement, non-visual row and source selector includes `left_context`
+and `right_context`. The focal `excerpt` plus this adjacent context must
+match once in the selected source segment under NFC. Use empty context when
+the focal quote already identifies one occurrence. Offsets point into the raw
+prompt. Only the focal span binds a requirement or earns coverage. Count,
+language and retrieval bindings use these checked spans where the wire
+supplies them. The selector boundary check still applies.
+
+Requirement roles are `final`, `retained`, `negative`, `preservation`,
+`command`, `counted_removal` and `swap`. The validator checks the roles and
+lowers them to the v5-shaped graph before running the existing scope,
+dependency and edit-authorization checks. Source qualifiers belong in
+selectors, and a command uses explicit `covered_by` edges. Every untyped edit
+segment is scanned for uncovered material after checked coverage is applied.
+Uncovered material requires review.
+
+Repair compares a role-keyed projection of checked focal spans, declarations
+and links. Reply-local reorderings may preserve the same graph. Unreadable or
+unsafe protected scope refuses repair. An otherwise eligible repair can use a
+bounded raw first reply that establishes the absence of selector and negative
+scope, even if ordinary binding failed. Decisions 795 and 856 retain their
+specific repair exceptions. Evidence binds the wire and the checked spans.
+
+A v6 quantitative edit needs a matching prompt-count verdict. The opt-in
+`count_verdict.route: reader` asks the configured Claude `reviewed_second_reader`
+for an integer, unit and exact quantity and noun quotes. The request withholds
+the planner's value. The verdict binds the prompt digest, source spans and
+target IDs. Missing, mismatched or unavailable verdicts require review.
+Unquantified additions, preservation constraints and `remove all` stay under
+their own existing checks. The count cohort rides an existing eligible reader
+call when available. Otherwise one count-only invocation can use the same role
+and existing consent, deadline and budget gates. See the
+[acceptance evidence and limits](../docs/note/R3-planner-v16-binding.md).
+
+## Payload v5, wire v15 and shared graph rules
+
+v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V33`
 in both language-field modes.
 The model can mark a common or proper name of a thing to depict as
 `plain_noun_phrase: true`. Writing the image must show, input image pointers and
@@ -113,10 +157,10 @@ semantic accuracy remains unmeasured.
 
 All source evidence binds by exact text after Unicode NFC only, with raw offsets
 preserved. Case, whitespace, accents and compatibility characters remain distinct.
-A repeated quote must be extended by the model until it identifies one occurrence.
+A v5 repeated quote must be extended by the model until it identifies one occurrence.
 Count/image/negation field quotes bind against the complete prompt, without a
 neighbour-segment radius; segmentation cannot overrule the model's declared scope.
-There are no word-edge, script, numeral-value or alphabet gates. Integers, polarity,
+The source-selector boundary check applies separately. Integers, polarity,
 count basis/unit/noun, relations, anchors and image indexes come from structured
 model fields; absent necessary fields remain unverified. Numeric proper names are
 valid nouns. A model source noun may differ from an execution label in another
@@ -134,7 +178,7 @@ every eligible non-target row, and `visible_keep_indices` an ordered subset of t
 A missing, partial, reordered, duplicate or non-integer tuple refuses as
 `PlacementCode.RESPONSE_INVALID`; a ledger with no negative still admits `()`.
 Provider, attestation, call-budget and language-field authority policy remain
-explicit configuration. This migration adds no model call.
+explicit configuration.
 
 The following sections describe **historical revisions**, not current admission
 rules or evidence for V27. Old wire identifiers, measurements and run evidence are

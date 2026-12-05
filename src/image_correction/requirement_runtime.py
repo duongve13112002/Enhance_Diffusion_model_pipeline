@@ -469,6 +469,8 @@ def requirement_audit_runtime_from_settings(
         ),
         order_check_timeout_seconds=order_check_timeout,
         language_fields_mode=language_fields.mode,
+        wire_revision=planner_settings.wire_revision,
+        stage_count_review=planner_settings.count_verdict.route == "reader",
         language_fields_max_quote_characters=(
             language_fields.max_quote_characters if language_fields.mode == "required" else None
         ),
@@ -716,6 +718,11 @@ def requirement_audit_runtime_from_settings(
             image_reader=image_reader,
             image_reader_settings=language_fields_block.image_reader,
             image_reader_identity=image_reader_identity,
+            count_reader=second_reader,
+            count_reader_identity=second_reader_identity,
+            count_reader_settings=(
+                planner_settings if planner_settings.count_verdict.route == "reader" else None
+            ),
         ),
         planner=planner,
         auditor=auditor,

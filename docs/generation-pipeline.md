@@ -36,6 +36,12 @@ Caps (`CAP_*` in `generation_pipeline.py`): `deadline_exceeded`, `n_incomplete`,
 
 `generation_pipeline.store.interruption_policy`: `fail` (default) or `resume`. Task: [GEN-RESUME](../tasks/R3_GEN_RESUME_TASK.md).
 
+For a restored plan with a v6 prompt-count receipt, the job record's separate
+digest must match the receipt in the plan artifact. The receipt must also bind
+the job, current prompt and ledger. Missing or inconsistent bindings fail with
+`resume_plan_unavailable` before correction. The receipt stores the reader
+reply digest. See the [planner acceptance note](note/R3-planner-v16-binding.md#limits).
+
 | Situation after a restart | `fail` | `resume` |
 |---|---|---|
 | Running stage | `failed` / `interrupted` | continued (below) |

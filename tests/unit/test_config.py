@@ -2759,3 +2759,21 @@ def test_projection_context_outcome_follows_the_policy_coupling(
     if present == set(_PROJECTION_POLICIES):
         # With every policy recorded the context changes nothing: full validation agrees.
         assert parsed == LocalEditorSettings.model_validate(payload)
+
+
+def test_requirement_planner_wire_revision_is_explicit_and_standalone() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    planner = payload["requirement_planner"]
+    assert planner.pop("wire_revision") == "v15"
+    with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+    planner["wire_revision"] = "v17"
+    with pytest.raises(ValueError, match="wire_revision"):
+        RuntimeSettings.model_validate(payload)
+    planner["wire_revision"] = "v16"
+    validated = RuntimeSettings.model_validate(payload)
+    assert validated.requirement_planner is not None
+    assert validated.requirement_planner.wire_revision == "v16"
+    payload["merged_vlm"]["mode"] = "on"
+    with pytest.raises(ValueError, match="planner_wire_revision_unsupported"):
+        RuntimeSettings.model_validate(payload)

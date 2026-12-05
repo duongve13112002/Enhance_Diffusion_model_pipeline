@@ -274,6 +274,9 @@ model_setup:
   bootstrap_max_extracted_bytes: 4294967296
   release_download_timeout_seconds: 600.0
 requirement_planner:
+  wire_revision: v15
+  count_verdict:
+    route: none
   max_stated_items: 64
   # Decision 551: save a schema-failing planner reply under runs/ (off in committed profiles).
   schema_failure_capture:

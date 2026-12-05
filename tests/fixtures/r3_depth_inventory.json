@@ -954,6 +954,16 @@
     "reason": "Same-object bounded entry point at MAX_STORED_JSON_DEPTH; the caller reads at most the per-document byte cap + 1 first and refuses duplicate keys and non-finite numbers (count-verifier set and qualification report)."
   },
   {
+    "file": "count_reader.py",
+    "function": "__call__",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(user_text, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reopens the application-rendered reader request under the shared depth ceiling before adding the count cohort."
+  },
+  {
     "file": "count_reading_carrier.py",
     "function": "stored_carrier",
     "parser": "validate_json_bounded",

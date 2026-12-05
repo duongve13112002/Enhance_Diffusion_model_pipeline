@@ -48,7 +48,7 @@ from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 from .audit_plan import RequirementKind
-from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
+from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS, PlannerWireRevision
 from .gemini_vlm_settings import (
     GEMINI_ENHANCEMENT_STAGE,
     GEMINI_VLM_RUNTIME_REVISION,
@@ -80,6 +80,7 @@ from .reference_image_text import (
 )
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
@@ -92,6 +93,7 @@ from .requirement_ledger import (
     RequirementPlannerPayload,
     analyse_planner_reply,
     build_structured_requirement_ledger,
+    decode_planner_reply,
     ledger_from_planner_payload,
 )
 from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
@@ -316,6 +318,7 @@ class LedgerExtractionLimits:
     # When set, candidate extraction asks for V27's additional language fields and the
     # candidate ledger carries the same record the planner's ledger does.
     language_fields_max_quote_characters: int | None = None
+    wire_revision: PlannerWireRevision = "v15"
 
     def __post_init__(self) -> None:
         bound = self.language_fields_max_quote_characters
@@ -681,6 +684,7 @@ def candidate_ledger_from_reply(
     runtime_revision: str | None,
     method: ExtractionMethod,
     language_fields_max_quote_characters: int | None = None,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> tuple[RequirementLedger | None, str]:
     """The candidate ledger a model's planner-payload reply describes, or the closed refusal.
 
@@ -696,9 +700,14 @@ def candidate_ledger_from_reply(
     from .qwen_client import parse_single_json_object
 
     try:
-        payload = RequirementPlannerPayload.model_validate(
-            parse_single_json_object(content, max_response_bytes)
-        )
+        raw = parse_single_json_object(content, max_response_bytes)
+        if (
+            wire_revision == "v16"
+            or raw.get("contract_version") == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        ):
+            payload = decode_planner_reply(raw, wire_revision)
+        else:
+            payload = RequirementPlannerPayload.model_validate(raw)
     except (ValueError, ValidationError):
         return None, "candidate_verification_invalid_json"
     except Exception as error:
@@ -743,6 +752,7 @@ def candidate_ledger_from_reply(
             payload,
             envelope,
             max_quote_characters=language_fields_max_quote_characters,
+            source_spans=analysis.source_spans if wire_revision == "v16" else None,
         )
     return extracted, ""
 
@@ -1155,6 +1165,7 @@ class PromptEnhancer:
             else LedgerExtractionLimits(
                 max_response_bytes=planner.max_response_bytes,
                 image_reference_max_quote_characters=planner.language_fields.max_quote_characters,
+                wire_revision=planner.wire_revision,
                 language_fields_max_quote_characters=(
                     planner.language_fields.max_quote_characters
                     if planner.language_fields.mode == "required"
@@ -2610,6 +2621,7 @@ class PromptEnhancer:
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
             language_fields=limits.language_fields_max_quote_characters is not None,
+            wire_revision=limits.wire_revision,
         )
         lineage["verification_prompt"] = {
             "revision": rendered.prompt_revision,
@@ -2689,6 +2701,7 @@ class PromptEnhancer:
             runtime_revision=runtime_revision,
             method=method,
             language_fields_max_quote_characters=limits.language_fields_max_quote_characters,
+            wire_revision=limits.wire_revision,
         )
 
     @staticmethod

@@ -277,6 +277,7 @@ class InProcessGenerationCorrector:
             ledger_sha256=handoff.ledger.sha256,
             frozen_bundle=self._frozen(handoff),
             edit_reference_plan=plan,
+            count_receipt=handoff.count_receipt,
         )
         return envelope, prior
 

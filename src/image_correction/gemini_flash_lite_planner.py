@@ -237,7 +237,11 @@ class GeminiFlashLitePlannerProvider:
                         # subset. Keep the complete Pydantic contract for local
                         # validation after generation.
                         response_json_schema=(
-                            _provider_response_json_schema()
+                            (
+                                _project_provider_json_schema(prompt.response_schema, {})
+                                if prompt.wire_revision == "v16"
+                                else _provider_response_json_schema()
+                            )
                             if self._settings.response_format_mode == "provider_json_schema"
                             else None
                         ),
@@ -393,6 +397,9 @@ def _provider_response_json_schema() -> dict[str, Any]:
     definitions = schema.get("$defs", {})
     if not isinstance(definitions, dict):
         raise ValueError("Gemini planner schema definitions must be an object")
+    non_visual = definitions["PlannerNonVisualItem"]["properties"]
+    for name in ("left_context", "right_context"):
+        del non_visual[name]
     item = definitions["PlannerRequirementItem"]["properties"]
     schema["properties"]["source_selectors"] = project_source_selectors_schema(
         item["segment"], item["excerpt"]

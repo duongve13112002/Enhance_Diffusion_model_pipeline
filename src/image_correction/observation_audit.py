@@ -20,6 +20,7 @@ outcomes with a reason code.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import unicodedata
@@ -43,9 +44,11 @@ from pydantic import (
 
 from image_correction.add_counts import (
     COUNT_VALUE_MAX,
+    EDIT_COUNT_VERDICT_REQUIRED,
     MAX_COUNT_SPAN_CHARACTERS,
     CountForm,
     CountReading,
+    PromptCountVerdict,
     count_above_bound,
     objects_to_add,
     prompt_numerals_covered,
@@ -72,14 +75,17 @@ from image_correction.change_kinds import ChangeKind, ChangeScope
 from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
+from image_correction.prompt_segments import nfc_occurrences
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     BoundSourceSelector,
     CoverageVerdict,
     LedgerRequirement,
     LedgerStatus,
     ReplacementBindings,
     RequirementLedger,
+    effective_count_edit,
     ledger_carrier_row,
     negative_requirement_label,
     operation_facts,
@@ -1081,6 +1087,8 @@ def assemble_audit_plan(
     proposals: Mapping[int, EditProposal] | None = None,
     placements: PlacementOutcome | None = None,
     editor_placed: bool = False,
+    original_prompt: str = "",
+    count_verdicts: tuple[PromptCountVerdict, ...] = (),
 ) -> dict[str, Any]:
     """Build an ``AuditPlan`` payload; validation stays with ``AuditPlan.validate_payload``.
 
@@ -1168,6 +1176,17 @@ def assemble_audit_plan(
         # Open point 1 (decision 562): the plan says it came from an edit job, so the readers
         # of a replaced entity exempt it; no marker, no exemption.
         base["edit_job"] = ledger.edit_job
+    if (
+        ledger.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        and not _audit_counts_authorized(
+            ledger, violated, proposals, accepted, original_prompt, count_verdicts
+        )
+    ):
+        base.update(
+            recommendation=Recommendation.REVIEW.value,
+            open_questions=[EDIT_COUNT_VERDICT_REQUIRED],
+        )
+        return base
     if replacement.review_required:
         if replacement.bindings.unresolved:
             question = "Replacement bindings or dependent requirements require review."
@@ -1893,6 +1912,7 @@ class PlacementCode(StrEnum):
     TARGET_UNBOUND = "placement_target_unbound"
     TARGET_AMBIGUOUS = "placement_target_ambiguous"
     COUNT_UNESTABLISHED = "placement_count_unestablished"
+    COUNT_VERDICT_REQUIRED = "placement_count_verdict_required"
     RELATION_UNESTABLISHED = "placement_relation_unestablished"
     RELATION_UNSUPPORTED = "placement_relation_unsupported"
     RESPONSE_INVALID = "placement_response_invalid"
@@ -3049,6 +3069,159 @@ def _verified_host_boxes(
     )
 
 
+def _placement_count_authorized(
+    ledger: RequirementLedger,
+    group: PlacementGroup,
+    reading: CountReading,
+    original_prompt: str,
+    verdicts: tuple[PromptCountVerdict, ...],
+) -> bool:
+    if ledger.planner_payload_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+        return True
+    from image_correction.language_fields import ledger_count_readings, ledger_relation_readings
+
+    declared = ledger_count_readings(ledger)
+    rows = tuple(ledger.requirements[index] for index in group.indices)
+    group_ids = {row.id for row in rows}
+    claims = tuple(claim for claim in ledger.bound_edit_counts if claim.requirement_id in group_ids)
+    generation_counts = tuple(
+        declared[row.id]
+        for row in rows
+        if ledger.edit_job is None and row.kind is RequirementKind.COUNT and row.id in declared
+    )
+    if reading.form is CountForm.UNQUANTIFIED:
+        return (
+            reading.value == 1
+            and not claims
+            and not generation_counts
+            and not any(effective_count_edit(row, declared) for row in rows)
+        )
+    if (
+        not verdicts
+        or hashlib.sha256(original_prompt.encode()).hexdigest() != ledger.original_prompt_sha256
+    ):
+        return False
+    locations = nfc_occurrences(original_prompt, reading.span)
+    if len(locations) != 1:
+        return False
+    participants = _added_entities(ledger) | {
+        row.id
+        for row in ledger.requirements
+        if row.kind is RequirementKind.ENTITY and not ledger.edit_job
+    }
+    relations = ledger_relation_readings(ledger)
+    targets = {
+        target
+        for row in rows
+        for target in (row.id, *row.depends_on)
+        if target in participants
+        and (row.id not in relations or target != relations[row.id].anchor_id)
+    }
+    if len(targets) != 1:
+        return False
+    target_id = next(iter(targets))
+    target = next(row.source for row in ledger.requirements if row.id == target_id)
+    basis = "added" if reading.form is CountForm.DELTA else reading.form.value
+    if any(
+        (count.basis, count.value, count.unit, count.value_high)
+        != (basis, reading.value, "single", None)
+        for count in generation_counts
+    ):
+        return False
+    return any(
+        verdict.matches(
+            prompt_sha256=ledger.original_prompt_sha256,
+            target_ids=(target_id,),
+            basis=basis,
+            value=reading.value,
+            owner=locations[0],
+        )
+        and target.start is not None
+        and target.end is not None
+        and target.start <= verdict.noun_span[0] < verdict.noun_span[1] <= target.end
+        and all(claim.agrees_with(ledger.original_prompt_sha256, verdict) for claim in claims)
+        for verdict in verdicts
+    )
+
+
+def _audit_counts_authorized(
+    ledger: RequirementLedger,
+    violated: Sequence[int],
+    proposals: Mapping[int, EditProposal],
+    accepted: Mapping[int, PlacementDecision],
+    original_prompt: str,
+    verdicts: tuple[PromptCountVerdict, ...],
+) -> bool:
+    from image_correction.language_fields import ledger_count_readings
+
+    readings = ledger_count_readings(ledger)
+    claims = {claim.requirement_id: claim for claim in ledger.bound_edit_counts}
+    selectors = {
+        selector.edit_carrier: selector.remove_count
+        for selector in ledger.source_selectors
+        if selector.remove_count is not None
+    }
+    for index in violated:
+        row = ledger.requirements[index]
+        proposal = proposals.get(index)
+        declared = readings.get(row.id)
+        placement = accepted.get(index)
+        if placement is not None:
+            if placement.reading is None or not _placement_count_authorized(
+                ledger, placement.group, placement.reading, original_prompt, verdicts
+            ):
+                return False
+            continue
+        count = None if proposal is None else proposal.remove_count
+        if (
+            count is None
+            and row.id not in claims
+            and row.id not in selectors
+            and not effective_count_edit(row, readings)
+        ):
+            continue
+        if (
+            count is None
+            or proposal is None
+            or proposal.operation is not EditOperationKind.REMOVE
+            or type(count) is not int
+            or count <= 0
+            or (row.id in selectors and selectors[row.id] != count)
+            or (
+                declared is not None
+                and (declared.basis, declared.value, declared.unit, declared.value_high)
+                != ("removed", count, "single", None)
+            )
+            or row.source.start is None
+            or row.source.end is None
+            or not verdicts
+            or hashlib.sha256(original_prompt.encode()).hexdigest() != ledger.original_prompt_sha256
+        ):
+            return False
+        quote = proposal.target_quote
+        if (
+            quote is None
+            or (declared is not None and quote != declared.noun)
+            or not any(
+                verdict.matches(
+                    prompt_sha256=ledger.original_prompt_sha256,
+                    target_ids=tuple(sorted(row.depends_on)),
+                    basis="removed",
+                    value=count,
+                    owner=(row.source.start, row.source.end),
+                )
+                and nfc_occurrences(original_prompt, quote).count(verdict.noun_span) == 1
+                and (
+                    row.id not in claims
+                    or claims[row.id].agrees_with(ledger.original_prompt_sha256, verdict)
+                )
+                for verdict in verdicts
+            )
+        ):
+            return False
+    return True
+
+
 def validate_placement(
     ledger: RequirementLedger,
     group: PlacementGroup,
@@ -3056,6 +3229,7 @@ def validate_placement(
     limits: PlacementLimits,
     *,
     original_prompt: str,
+    count_verdicts: tuple[PromptCountVerdict, ...] = (),
 ) -> PlacementDecision:
     """Apply the deterministic placement checks in a fixed order; the first failure wins.
 
@@ -3067,7 +3241,13 @@ def validate_placement(
     """
 
     return _validate_placement(
-        ledger, group, reply, limits, original_prompt=original_prompt, mode="single"
+        ledger,
+        group,
+        reply,
+        limits,
+        original_prompt=original_prompt,
+        mode="single",
+        count_verdicts=count_verdicts,
     )
 
 
@@ -3082,6 +3262,7 @@ def _validate_placement(
     *,
     original_prompt: str,
     mode: _ValidationMode,
+    count_verdicts: tuple[PromptCountVerdict, ...],
 ) -> PlacementDecision:
     """``first_chunk`` checks the first ``MAX_ADDED_INSTANCES`` boxes of a larger count;
     ``merged`` checks every chunk's boxes together on the first reply's scene evidence."""
@@ -3150,6 +3331,8 @@ def _validate_placement(
         )
     if not reading_supported(reading, original_prompt):
         return reject(PlacementCode.COUNT_UNESTABLISHED)
+    if not _placement_count_authorized(ledger, group, reading, original_prompt, count_verdicts):
+        return reject(PlacementCode.COUNT_VERDICT_REQUIRED)
     if len(reply.existing_boxes) != reply.visible_count:
         return reject(PlacementCode.COUNT_INCONSISTENT)
     count = objects_to_add(reading, reply.visible_count)
@@ -3394,11 +3577,13 @@ class PlacementSession:
         plan: PlacementPlan,
         limits: PlacementLimits,
         original_prompt: str,
+        count_verdicts: tuple[PromptCountVerdict, ...] = (),
     ) -> None:
         self._ledger = ledger
         self._plan = plan
         self._limits = limits
         self._prompt = original_prompt
+        self._count_verdicts = count_verdicts
         self._batches = _placement_batches(ledger, plan.groups, limits)
         self._next_batch = 0
         self._calls = 0
@@ -3461,6 +3646,12 @@ class PlacementSession:
         if call.index != self._calls or call != self.next_call():
             raise ValueError("placement call is not the session's next call")
 
+    def bind_prompt_count_verdicts(self, verdicts: tuple[PromptCountVerdict, ...]) -> None:
+        """Bind the job's reader response before its first quantitative reply is admitted."""
+        if self._count_verdicts and self._count_verdicts != verdicts:
+            raise ValueError("placement session count verdict changed")
+        self._count_verdicts = verdicts
+
     def record(self, call: PlacementCall, replies: tuple[PlacementReply, ...]) -> None:
         """Judge the parsed replies of the current call."""
 
@@ -3499,6 +3690,9 @@ class PlacementSession:
             or reading.form.value not in _count_forms(self._limits)
             or count_above_bound(reading)
             or not reading_supported(reading, self._prompt)
+            or not _placement_count_authorized(
+                self._ledger, group, reading, self._prompt, self._count_verdicts
+            )
         ):
             return None
         count = objects_to_add(reading, reply.visible_count)
@@ -3510,7 +3704,13 @@ class PlacementSession:
         count = self._chunk_count(group, reply)
         mode: _ValidationMode = "single" if count is None else "first_chunk"
         decision = _validate_placement(
-            self._ledger, group, reply, self._limits, original_prompt=self._prompt, mode=mode
+            self._ledger,
+            group,
+            reply,
+            self._limits,
+            original_prompt=self._prompt,
+            mode=mode,
+            count_verdicts=self._count_verdicts,
         )
         if count is None or decision.code is not None:
             self._decisions[group.slot] = decision
@@ -3553,7 +3753,13 @@ class PlacementSession:
             return
         merged = replace(state.first, new_boxes=tuple(state.boxes))
         self._decisions[group.slot] = _validate_placement(
-            self._ledger, group, merged, self._limits, original_prompt=self._prompt, mode="merged"
+            self._ledger,
+            group,
+            merged,
+            self._limits,
+            original_prompt=self._prompt,
+            mode="merged",
+            count_verdicts=self._count_verdicts,
         )
 
     def first_reply(self, slot: int) -> PlacementReply | None:

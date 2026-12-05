@@ -1,0 +1,5 @@
+# Standalone planner contract opt-in for an approved evaluation profile.
+requirement_planner:
+  wire_revision: v16
+  count_verdict:
+    route: reader

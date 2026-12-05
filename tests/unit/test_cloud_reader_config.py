@@ -69,6 +69,35 @@ def refused(payload: dict[str, Any], match: str) -> None:
         RuntimeSettings.model_validate(payload)
 
 
+def test_count_verdict_route_profile_override() -> None:
+    payload = claude_reader()
+    planner = payload["requirement_planner"]
+    assert planner["count_verdict"]["route"] == "none"
+    wire_overlay = yaml.safe_load(
+        (ROOT / "configs/overlays/planner-wire-v16.example.yaml").read_text(encoding="utf-8")
+    )
+    planner.update(wire_overlay["requirement_planner"])
+    parsed = RuntimeSettings.model_validate(payload).requirement_planner
+    assert parsed is not None and parsed.wire_revision == "v16"
+    assert parsed.count_verdict.route == "reader"
+
+
+@pytest.mark.parametrize("failure", ["missing", "invalid", "v15", "disabled"])
+def test_count_verdict_route_load_refusals(failure: str) -> None:
+    payload = dev() if failure == "disabled" else claude_reader()
+    planner = payload["requirement_planner"]
+    planner["wire_revision"] = "v15" if failure == "v15" else "v16"
+    if failure == "missing":
+        del planner["count_verdict"]
+        refused(payload, "declare every setting explicitly")
+    elif failure == "invalid":
+        planner["count_verdict"] = {"route": "fallback"}
+        refused(payload, "count_verdict.route")
+    else:
+        planner["count_verdict"] = {"route": "reader"}
+        refused(payload, "planner_count_reader_unavailable")
+
+
 def test_a_claude_reader_loads_with_a_local_audit_and_its_own_window() -> None:
     parsed = RuntimeSettings.model_validate(claude_reader(limit=9))
 

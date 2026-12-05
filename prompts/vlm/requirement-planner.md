@@ -1,4 +1,9 @@
-# Requirement planner V33
+# Requirement planner prompts
+
+V35 is the standalone v16 opt-in. It adds focal-quote context and typed roles
+before the shared graph checks. See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
+
+## V33 (wire v15)
 
 V33 uses wire v15 in both language-field modes. V30 through V32 describe historical replies.
 

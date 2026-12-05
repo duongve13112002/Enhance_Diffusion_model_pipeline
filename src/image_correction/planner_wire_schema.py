@@ -16,6 +16,7 @@ from typing import Any, get_args
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
+from image_correction.contracts import PlannerWireRevision
 from image_correction.requirement_ledger import (
     _DEPENDENT_KINDS,
     LANGUAGE_TAG_PATTERN,
@@ -27,8 +28,10 @@ from image_correction.requirement_ledger import (
     CountBasisName,
     CountUnitName,
     NegativeTargetTag,
+    PlannerRole,
     PolarityName,
     RelationTypeName,
+    planner_payload_version,
 )
 
 # v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
@@ -38,6 +41,7 @@ from image_correction.requirement_ledger import (
 # clear).
 PLANNER_WIRE_SCHEMA_REVISION_V14 = "requirement-planner-wire-v14"
 PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v15"
+CONTEXTUAL_PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v16"
 # Historical language-field revisions: v8 added optional flat scalars
 # (LMF-1 run 1: the hosted provider accepted it, but its structured-output projection drops
 # ``minLength``/``minimum``, so a model could fill an optional quote with ``""`` or the image index
@@ -68,11 +72,19 @@ PLANNER_WIRE_SCHEMA_REVISION_V13 = "requirement-planner-wire-v13"
 
 
 def planner_wire_schema_revision(
-    language_fields: bool, *, count_noun: bool = False, relation: bool = False
+    language_fields: bool,
+    *,
+    count_noun: bool = False,
+    relation: bool = False,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> str:
     """The wire revision a request with (or without) the language fields is projected under."""
 
-    return PLANNER_WIRE_SCHEMA_REVISION
+    return (
+        CONTEXTUAL_PLANNER_WIRE_SCHEMA_REVISION
+        if wire_revision == "v16"
+        else PLANNER_WIRE_SCHEMA_REVISION
+    )
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -238,6 +250,7 @@ def project_requirement_planner_wire_schema(
     language_fields: bool = False,
     count_noun: bool = False,
     relation: bool = False,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
@@ -319,7 +332,37 @@ def project_requirement_planner_wire_schema(
             "maxItems": MAX_PAYLOAD_LANGUAGES,
             "items": {"type": "string", "pattern": LANGUAGE_TAG_PATTERN},
         }
+    if wire_revision == "v16":
+        properties = schema["properties"]
+        properties["contract_version"]["const"] = planner_payload_version(wire_revision)
+        for array in ("requirements", "non_visual", "source_selectors"):
+            items = properties[array]["items"]
+            for branch in items.get("anyOf", (items,)):
+                _add_context_properties(branch)
+                if array == "requirements":
+                    branch["properties"]["role"] = {
+                        "type": "string",
+                        "enum": list(get_args(PlannerRole)),
+                    }
+                    branch["required"].append("role")
+                    if "depends_on" in branch["properties"] and not language_fields:
+                        count_fields = _language_field_properties(
+                            excerpt, dependent=True, count_noun=True
+                        )
+                        branch["properties"].update(
+                            {
+                                key: value
+                                for key, value in count_fields.items()
+                                if key.startswith("count_") and key != "count_value_high"
+                            }
+                        )
     return schema
+
+
+def _add_context_properties(row: dict[str, Any]) -> None:
+    for name in ("left_context", "right_context"):
+        row["properties"][name] = {"type": "string"}
+        row["required"].append(name)
 
 
 def project_source_selectors_schema(

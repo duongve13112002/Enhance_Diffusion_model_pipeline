@@ -142,6 +142,7 @@ from image_correction.contracts import (
     ExtraVlmCallsUnresolvedError,
 )
 from image_correction.correction_jobs import AUTO_REFERENCE_RECORDS_CURRENT
+from image_correction.count_reader import StagedCountReview
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.generation_concept_selection import (
     ConceptSelectionStage,
@@ -375,6 +376,34 @@ class AutoReferenceStage:
         self._placement_transport = placement_transport
         self._clock = clock
 
+    def count_review_questions(
+        self,
+        *,
+        original: PromptEnvelope,
+        ledger: RequirementLedger,
+        removed: frozenset[str],
+    ) -> tuple[NegationQuestion, ...]:
+        """Use the same keyword eligibility as the ordinary reference-stage reader."""
+
+        if not self._second_reader:
+            return ()
+        cohort: list[NegationQuestion] = []
+
+        def capture(questions: tuple[NegationQuestion, ...]) -> None:
+            cohort.extend(questions)
+
+        extract_reference_keywords(
+            ledger,
+            None,
+            original=original,
+            planner_settings=self._planner_settings,
+            max_keywords=self._settings.max_keywords,
+            removed_requirement_ids=removed,
+            negation_judge=capture,
+            second_reader=True,
+        )
+        return tuple(cohort)
+
     def run(
         self,
         *,
@@ -389,6 +418,7 @@ class AutoReferenceStage:
         frozen: FrozenBundleInput | None = None,
         merged: MergedConceptInput | None = None,
         model_writer: ReaderIdentity | None = None,
+        count_review: StagedCountReview | None = None,
     ) -> AutoReferenceStageResult:
         cloud = self._cloud
         if cloud is None:
@@ -404,6 +434,7 @@ class AutoReferenceStage:
                 frozen=frozen,
                 merged=merged,
                 model_writer=model_writer,
+                count_review=count_review,
             )
         prompt_sha256 = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
         if prompt_sha256 != ledger.original_prompt_sha256:
@@ -427,6 +458,7 @@ class AutoReferenceStage:
                 frozen=frozen,
                 merged=merged,
                 model_writer=model_writer,
+                count_review=count_review,
             )
         receipt = cloud.finish(session)
         evidence = result.evidence
@@ -763,6 +795,7 @@ class AutoReferenceStage:
         frozen: FrozenBundleInput | None,
         merged: MergedConceptInput | None,
         model_writer: ReaderIdentity | None,
+        count_review: StagedCountReview | None,
     ) -> AutoReferenceStageResult:
         settings = self._settings
         if merged is not None:
@@ -810,6 +843,16 @@ class AutoReferenceStage:
 
         def judge_negation(questions: tuple[NegationQuestion, ...]) -> Mapping[str, str] | None:
             assert negation_judge is not None and self._negation_timeout > 0
+            if second_reader and count_review is not None and count_review.run is not None:
+                run = count_review.run
+                if questions != count_review.questions:
+                    run = replace(
+                        run, verdicts=None, failure="count_reader_polarity_cohort_mismatch"
+                    )
+                elif cancelled():
+                    run = replace(run, verdicts=None, failure="cancelled")
+                negation_runs.append(run)
+                return run.verdicts
             # The cloud policy is bound where the call is made (a ContextVar is per thread); a
             # request without it makes the cloud reader refuse before any provider call.
             with bound_reader_request_policy(request.policy.allow_cloud is True):
@@ -1482,8 +1525,10 @@ class AutoReferenceStage:
             reader=None
             if self._reader_identity is None
             else AutoNegationReader(**self._reader_identity),
-            template_id=CORRECTION_NEGATION_JUDGE_TEMPLATE_ID,
-            template_sha256=CORRECTION_NEGATION_JUDGE_TEMPLATE_SHA256,
+            template_id=(None if run is None else run.template_id)
+            or CORRECTION_NEGATION_JUDGE_TEMPLATE_ID,
+            template_sha256=(None if run is None else run.template_sha256)
+            or CORRECTION_NEGATION_JUDGE_TEMPLATE_SHA256,
             request_sha256=ledger.original_prompt_sha256,
             calls=0 if run is None else run.calls,
             reply_sha256s=() if run is None else tuple(item.sha256 for item in run.replies),

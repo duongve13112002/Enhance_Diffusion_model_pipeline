@@ -489,11 +489,16 @@ def derive_selection(
     if not grouped.groups or grouped.failures:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     payloads = evidence.reply_payloads
+    try:
+        count_verdicts = evidence.count_verdicts(request, ledger)
+    except ValueError as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
     session = PlacementSession(
         ledger=ledger,
         plan=grouped,
         limits=placement_limit,
         original_prompt=request.original_prompt,
+        count_verdicts=count_verdicts,
     )
     pending = list(payloads)
     while (call := session.next_call()) is not None:
@@ -521,7 +526,12 @@ def derive_selection(
         expected_counts.append(len(decision.new_boxes))
         reply_digests.append(hashlib.sha256(canonical_data(payloads[call_index])).hexdigest())
     regenerated = assemble_audit_plan(
-        ledger=ledger, verdicts=verdicts, proposals=edits, placements=outcome
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=edits,
+        placements=outcome,
+        original_prompt=request.original_prompt,
+        count_verdicts=count_verdicts,
     )
     # The regenerated plan must equal the candidate plan the planner stopped with.
     plan_sha256 = hashlib.sha256(canonical_data(regenerated)).hexdigest()
@@ -1179,6 +1189,10 @@ def _record_selection(
         )
     except (ValidationError, ValueError):
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
+    if evidence.prompt_counts is not None:
+        plan._prompt_count_authority = evidence.prompt_counts.audit_authority(
+            request.request_id, derived.plan_sha256
+        )
     return CorrectionReviewBundle(
         request_id=request.request_id,
         original_prompt_id=ledger.original_prompt_id,
@@ -1193,6 +1207,7 @@ def _record_selection(
         audit_plan_sha256=derived.plan_sha256,
         audit_plan=plan,
         reconciliation=reconcile_audit_plan(ledger, plan),
+        prompt_count_authority=plan._prompt_count_authority,
         # The placement receipt binds the stopped plan and stays in PLANNING_EVIDENCE;
         # as in the human child bundle, the bundle's own receipt slot stays empty.
         qwen_live_receipt=None,

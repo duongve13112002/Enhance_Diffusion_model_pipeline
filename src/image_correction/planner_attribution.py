@@ -304,6 +304,7 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_binding_selector_target_missing": _MODEL,
     "planner_binding_selector_target_conflict": _MODEL,
     "planner_binding_selector_scope": _MODEL,
+    "planner_edit_count_verdict_required": _SYSTEM,
     "planner_repair_changed_source_selectors": _MODEL,
     "repair_changed_source_selectors": _MODEL,
     "operation_repair_changed_binding": _MODEL,
@@ -313,6 +314,7 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_repair_changed_negative_scope": _MODEL,
     "planner_repair_skipped_undeclared_negative": _MODEL,
     "planner_repair_skipped_source_selector": _MODEL,
+    "planner_repair_skipped_unreadable_scope": _MODEL,
     # T-E2d: a repair added, moved or dropped a text carrier of the first reply (model).
     "planner_repair_changed_text": _MODEL,
     COVERAGE_NOT_TRUSTED_CODE: _MODEL,

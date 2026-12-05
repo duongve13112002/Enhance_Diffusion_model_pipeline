@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
 from image_correction.audit_plan import (
     AuditPlan,
     EditOperationKind,
@@ -22,10 +23,12 @@ from image_correction.audit_plan import (
 )
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     CarrierRow,
     CoverageVerdict,
     LedgerStatus,
     RequirementLedger,
+    effective_count_edit,
     negative_carrier_rows,
     operation_facts,
 )
@@ -419,6 +422,17 @@ def predicate_only_participants(ledger: RequirementLedger) -> frozenset[str]:
     return frozenset(participants - positive_dependencies)
 
 
+def has_prompt_count_authority(ledger: RequirementLedger, plan: AuditPlan) -> bool:
+    from image_correction.evaluation_replay import canonical_plan_sha256
+
+    grant = plan._prompt_count_authority
+    return (
+        grant is not None
+        and grant.ledger_sha256 == ledger.sha256
+        and grant.plan_sha256 == canonical_plan_sha256(plan)
+    )
+
+
 def reconcile_audit_plan(
     ledger: RequirementLedger,
     plan: AuditPlan,
@@ -426,6 +440,36 @@ def reconcile_audit_plan(
     """Project an AuditPlan into the restricted observation contract and reconcile it."""
 
     ledger_by_id = {item.id: item for item in ledger.requirements}
+    if (
+        ledger.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        and not has_prompt_count_authority(ledger, plan)
+    ):
+        # A stored or full audit plan carries no independent prompt count verdict.
+        # An observation that a count is wrong still permits review or a no-op.
+        from image_correction.language_fields import ledger_count_readings
+
+        count_readings = ledger_count_readings(ledger)
+        count_requirements = {
+            item.id for item in ledger.requirements if effective_count_edit(item, count_readings)
+        }
+        count_requirements.update(item.requirement_id for item in ledger.bound_edit_counts)
+        count_requirements.update(
+            selector.edit_carrier
+            for selector in ledger.source_selectors
+            if selector.remove_count is not None
+        )
+        placement_ids = {
+            region.id for region in plan.regions if region.kind is RegionKind.PLACEMENT
+        }
+        if any(region.selection is RegionSelection.COUNT for region in plan.regions) or any(
+            count_requirements.intersection(edit.requirement_ids)
+            or (
+                edit.operation is EditOperationKind.ADD
+                and len(placement_ids.intersection(edit.region_ids)) > 1
+            )
+            for edit in plan.edits
+        ):
+            return _review((EDIT_COUNT_VERDICT_REQUIRED,))
     operations = operation_facts(ledger)
     replacement = operations.replacements
     if replacement.unresolved and plan.recommendation is not Recommendation.REVIEW:

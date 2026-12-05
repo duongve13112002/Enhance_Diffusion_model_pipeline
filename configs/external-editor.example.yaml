@@ -388,6 +388,9 @@ editor:
       expected_model_revision: operator-qualified-model-revision
       expected_runtime_revision: operator-qualified-runtime-revision
 requirement_planner:
+  wire_revision: v15
+  count_verdict:
+    route: none
   max_stated_items: 64
   # Decision 551: save a schema-failing planner reply under runs/ (off in committed profiles).
   schema_failure_capture:

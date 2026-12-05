@@ -11,6 +11,63 @@ from typing import Final, Literal
 # Protocol-bound: integer and quote fields of the bounded placement reply.
 COUNT_VALUE_MAX: Final = 999
 MAX_COUNT_SPAN_CHARACTERS: Final = 256
+EDIT_COUNT_VERDICT_REQUIRED: Final = "planner_edit_count_verdict_required"
+
+
+@dataclass(frozen=True, slots=True)
+class AuditCountAuthority:
+    """In-process grant for the exact plan assembled with verified count evidence."""
+
+    job_id: str
+    ledger_sha256: str
+    plan_sha256: str
+    reader_model_id: str
+    reader_reply_sha256: str
+    reader_request_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class PromptCountVerdict:
+    """In-process evidence from an independent configured reader of the original prompt.
+
+    The application binds the reader's evidence to raw offsets and target IDs. A planner
+    reply, historical ledger, and image-count receipt cannot deserialize this capability.
+    """
+
+    prompt_sha256: str
+    target_ids: tuple[str, ...]
+    basis: str
+    unit: str
+    value: int
+    value_high: int | None
+    quantity_span: tuple[int, int]
+    noun_span: tuple[int, int]
+
+    def matches(
+        self,
+        *,
+        prompt_sha256: str,
+        target_ids: tuple[str, ...],
+        basis: str,
+        value: int,
+        owner: tuple[int, int],
+    ) -> bool:
+        start, end = owner
+        return (
+            self.prompt_sha256 == prompt_sha256
+            and bool(target_ids)
+            and self.target_ids == target_ids
+            and self.basis == basis
+            and self.unit == "single"
+            and type(self.value) is int
+            and self.value == value
+            and self.value_high is None
+            and all(start <= a < b <= end for a, b in (self.quantity_span, self.noun_span))
+            and (
+                self.quantity_span[1] <= self.noun_span[0]
+                or self.noun_span[1] <= self.quantity_span[0]
+            )
+        )
 
 
 class CountForm(StrEnum):

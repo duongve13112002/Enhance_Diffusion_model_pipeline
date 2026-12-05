@@ -37,10 +37,16 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
 from image_correction.claude_capabilities import ClaudePreDispatchError
-from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
+from image_correction.contracts import (
+    PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    PlannerWireRevision,
+    RegistryId,
+    Sha256Digest,
+)
 from image_correction.fold_order_check import (
     OrderCheckProvider,
     OrderCheckRun,
@@ -81,7 +87,7 @@ from image_correction.requirement_ledger import (
     NEGATIVE_REPAIR_SKIPPED,
     OPERATION_ISSUE_CODES,
     OPERATION_REPAIR_CHANGED,
-    PLANNER_PAYLOAD_CONTRACT_VERSION,
+    UNREADABLE_REPAIR_SCOPE,
     UNSAFE_NEGATIVE_SCOPE,
     UNSAFE_SELECTOR_SCOPE,
     BoundRequirement,
@@ -110,6 +116,8 @@ from image_correction.requirement_ledger import (
     analyse_planner_reply,
     build_structured_requirement_ledger,
     carry_unbound_text,
+    decode_contextual_repair_baseline,
+    decode_planner_reply,
     escalation_failure_code_matches_outcome,
     flagged_event_spans,
     flagged_negative_spans,
@@ -118,6 +126,7 @@ from image_correction.requirement_ledger import (
     operation_issue_from_attempts,
     operation_retag_baseline,
     planner_order_candidates,
+    planner_payload_version,
     qwen_failure_code_matches_outcome,
     raw_negative_scope_baseline,
     raw_selector_baseline,
@@ -176,6 +185,7 @@ REPAIR_UNTRUSTED_CODE = "planner_repair_untrusted"
 _REPAIR_LINEAGE_CODES = frozenset(
     {
         OPERATION_REPAIR_CHANGED,
+        EDIT_COUNT_VERDICT_REQUIRED,
         REPAIR_DROPPED_REQUIREMENT_CODE,
         REPAIR_CHANGED_NEGATIVE_SCOPE_CODE,
         REPAIR_CHANGED_TEXT_CODE,
@@ -374,6 +384,7 @@ class RenderedPlannerPrompt:
     prompt_revision: str
     sha256: str
     include_source_image: bool
+    wire_revision: PlannerWireRevision = "v15"
 
 
 def require_prompt_source_image(
@@ -599,6 +610,8 @@ class RequirementPlannerService:
         order_check_timeout_seconds: float | None,
         language_fields_mode: LanguageFieldsMode,
         language_fields_max_quote_characters: int | None = None,
+        wire_revision: PlannerWireRevision = "v15",
+        stage_count_review: bool = False,
     ) -> None:
         if language_fields_mode not in LANGUAGE_FIELDS_MODES:
             raise ValueError("language_fields_mode must be off or required")
@@ -715,6 +728,8 @@ class RequirementPlannerService:
         # ``requirement_planner.language_fields.mode``: ``required`` renders prompt V24 / wire-v10.
         self._language_fields_mode: LanguageFieldsMode = language_fields_mode
         self._language_fields_max_quote = language_fields_max_quote_characters
+        self._wire_revision = wire_revision
+        self._stage_count_review = stage_count_review
         self._state_lock = threading.Lock()
         self._admitted = 0
         self._completed = 0
@@ -1025,6 +1040,10 @@ class RequirementPlannerService:
             deadline=deadline,
             work_deadline=work_deadline,
         )
+        if _repair_lineage_held(ledger):
+            return RequirementPlanningResult(
+                ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
+            )
         if self._primary_repair_due(outcome, ledger, previous_content, attempts):
             # One configured repair of a Claude primary. The new reply replays the full
             # contract; `_attempt` trusts it only if every non-entity obligation of the
@@ -1140,6 +1159,12 @@ class RequirementPlannerService:
                     work_deadline=work_deadline,
                     escalation_trigger="per_request",
                 )
+                if _repair_lineage_held(escalated):
+                    return RequirementPlanningResult(
+                        ledger=escalated,
+                        decision=PlannerServiceDecision.NEEDS_REVIEW,
+                        fallback_used=True,
+                    )
                 if (
                     escalated_content is not None
                     and (
@@ -1280,6 +1305,10 @@ class RequirementPlannerService:
                 deadline=deadline,
                 work_deadline=work_deadline,
             )
+            if _repair_lineage_held(ledger):
+                return RequirementPlanningResult(
+                    ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
+                )
             if self._primary_repair_due(outcome, ledger, content, attempts):
                 repair_outcome, repaired, _, _ = await self._attempt(
                     provider=self._primary,
@@ -1449,6 +1478,7 @@ class RequirementPlannerService:
                 previous_content,
                 self._max_response_bytes,
                 edit_instruction=invocation.edit_instruction,
+                wire_revision=self._wire_revision,
             )
             skip_reason = negative_scopes.repair_skip_reason
             if skip_reason is not None:
@@ -1496,6 +1526,7 @@ class RequirementPlannerService:
             count_noun=self._language_fields_mode == "required",
             relation=self._language_fields_mode == "required",
             operation_retag_allowed=retag is not None,
+            wire_revision=self._wire_revision,
         )
         try:
             completion = await provider.complete(
@@ -1574,16 +1605,18 @@ class RequirementPlannerService:
         wrong_payload_version = False
         try:
             raw = parse_single_json_object(completion.content, self._max_response_bytes)
-            payload = RequirementPlannerPayload.model_validate(raw)
-            if payload.contract_version != PLANNER_PAYLOAD_CONTRACT_VERSION:
-                wrong_payload_version = True
-                payload = None
-                outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
-            elif refuse_ignored_fields(payload, self._language_fields_mode):
+            payload = decode_planner_reply(raw, self._wire_revision)
+            if refuse_ignored_fields(payload, self._language_fields_mode):
                 unrequested_fields = True
                 payload = None
                 outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
-        except (JsonStructureError, ValidationError):
+        except ValidationError as error:
+            wrong_payload_version = any(
+                item["type"] == "planner_binding_version" and item["loc"] == ("contract_version",)
+                for item in error.errors(include_input=False)
+            )
+            outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
+        except JsonStructureError:
             outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
         except QwenClientError as error:
             outcome = PlannerAttemptOutcome.RESPONSE_FAILURE
@@ -1623,6 +1656,7 @@ class RequirementPlannerService:
                             attempt=("repair" if attempt is PlannerAttemptKind.REPAIR else "first"),
                             path="local",
                             classification=classified,
+                            planner_payload_version=planner_payload_version(self._wire_revision),
                         ),
                         max_bytes=self._max_response_bytes,
                     )
@@ -1708,6 +1742,7 @@ class RequirementPlannerService:
                 edit_instruction=invocation.edit_instruction,
                 order_verdicts=order_verdicts,
                 analysis=analysis,
+                stage_count_review=self._stage_count_review,
             )
         except (ValueError, ValidationError):
             outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
@@ -1805,7 +1840,9 @@ class RequirementPlannerService:
             attempts[-1] = stamped.model_copy(update={"operation_retag": proof})
             ledger = _with_attempts(ledger, tuple(attempts))
         if self._language_fields_max_quote is not None:
-            ledger = self._with_language_record(ledger, payload, invocation.original_prompt)
+            ledger = self._with_language_record(
+                ledger, payload, invocation.original_prompt, analysis.source_spans
+            )
         return outcome, ledger, completion.content, issues
 
     def _with_language_record(
@@ -1813,12 +1850,17 @@ class RequirementPlannerService:
         ledger: RequirementLedger,
         payload: RequirementPlannerPayload,
         original: PromptEnvelope,
+        source_spans: tuple[tuple[int, int] | None, ...],
     ) -> RequirementLedger:
         """Carry the structure verdict of a ``required`` reply on the ledger it minted."""
 
         assert self._language_fields_max_quote is not None
         return attach_language_record(
-            ledger, payload, original, max_quote_characters=self._language_fields_max_quote
+            ledger,
+            payload,
+            original,
+            max_quote_characters=self._language_fields_max_quote,
+            source_spans=source_spans,
         )
 
 
@@ -2202,25 +2244,30 @@ def _reply_negative_scopes(
     edit_instruction: bool = False,
     merged: bool = False,
     decoded_plan: RequirementPlannerPayload | None = None,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> NegativeScopeBaseline:
     """Distinguish absent declarations from a scope that cannot safely be recovered."""
     plan = None
     if decoded_plan is None:
         if content is None:
-            return ABSENT_NEGATIVE_SCOPE
+            return UNREADABLE_REPAIR_SCOPE if wire_revision == "v16" else ABSENT_NEGATIVE_SCOPE
         try:
             raw = parse_single_json_object(content, max_response_bytes)
         except JsonStructureError as error:
             # Preserve refusals from the depth, encoding and duplicate-key guards.
+            if wire_revision == "v16":
+                return UNREADABLE_REPAIR_SCOPE
             if '"source_selectors"' in content:
                 return UNSAFE_SELECTOR_SCOPE
             if error.__cause__ is None or isinstance(error.__cause__, json.JSONDecodeError):
                 return ABSENT_NEGATIVE_SCOPE
             return UNSAFE_NEGATIVE_SCOPE
         except QwenClientError:
-            return UNSAFE_NEGATIVE_SCOPE
+            return UNREADABLE_REPAIR_SCOPE if wire_revision == "v16" else UNSAFE_NEGATIVE_SCOPE
         plan = raw.get("plan") if merged else raw
-        if not merged:
+        if wire_revision == "v16":
+            decoded_plan = decode_contextual_repair_baseline(plan)
+        elif not merged:
             with suppress(ValidationError):
                 decoded_plan = RequirementPlannerPayload.model_validate(plan)
     if decoded_plan is not None:
@@ -2229,9 +2276,32 @@ def _reply_negative_scopes(
         bindings = negative_scope_baseline(original, decoded_plan)
         if bindings is not None:
             return bindings
-        if selector_baseline(original, decoded_plan).state == "unreadable":
+        if wire_revision == "v16" and plan is None:
+            plan = decoded_plan.model_dump(mode="json")
+        if wire_revision != "v16":
+            if selector_baseline(original, decoded_plan).state == "unreadable":
+                return UNSAFE_SELECTOR_SCOPE
+            return UNSAFE_NEGATIVE_SCOPE
+    if wire_revision == "v16":
+        if not isinstance(plan, dict) or plan.get("contract_version") != "6":
+            return UNREADABLE_REPAIR_SCOPE
+        if "source_selectors" in plan and plan["source_selectors"] != []:
             return UNSAFE_SELECTOR_SCOPE
-        return UNSAFE_NEGATIVE_SCOPE
+        selectors = raw_selector_baseline(original, plan)
+        if selectors.protected_declarations is not None:
+            return replace(ABSENT_NEGATIVE_SCOPE, selectors=selectors)
+        requirements = plan.get("requirements")
+        if isinstance(requirements, list) and any(
+            isinstance(row, dict)
+            and (
+                row.get("kind") == RequirementKind.NEGATIVE.value
+                or row.get("polarity") in ("negative", "mixed")
+                or row.get("negation_quote") is not None
+            )
+            for row in requirements
+        ):
+            return UNSAFE_NEGATIVE_SCOPE
+        return UNREADABLE_REPAIR_SCOPE
     selectors = raw_selector_baseline(original, plan)
     if selectors.state == "unreadable" or (selectors.selectors and not edit_instruction):
         return UNSAFE_SELECTOR_SCOPE
@@ -2442,6 +2512,25 @@ _PLANNER_SYSTEM_TEXT = (
 )
 
 
+_CONTEXTUAL_PLANNER_TEXT = (
+    " Wire v16: every requirement, non_visual row and source selector carries left_context and"
+    " right_context. Copy those adjacent strings verbatim from the same segment. Use empty"
+    " strings when unnecessary. If the focal excerpt occurs more than once, supply enough"
+    " adjacent context to identify one occurrence. Only the focal excerpt states an obligation."
+    " On each requirement declare role: final for a depicted or resulting fact; retained for"
+    " a context entity; negative for an exclusion; preservation for a separate constraint"
+    " against changing or adding content; command for a requested edit event with covered_by;"
+    " counted_removal for a removed count with its count and noun quotations; swap for a"
+    " replacement relation linking its separately tagged source and destination. A requested"
+    " replacement event is a command with explicit coverage and both endpoints."
+    " A preservation constraint is an unflagged negative. A selector references a removal"
+    " negative or a counted_removal carrier, never a command. Keep source-only qualifiers"
+    " in selectors and represent their retained anchors separately. Keep actual final"
+    " obligations, counts and preservation in requirements. Cover all meaningful edit text"
+    " with bound excerpts, especially constraints on unchanged content."
+)
+
+
 _PLANNER_IMAGE_TEXT = (
     " SOURCE is shown only as context: report what the prompt requires, never what the image shows."
 )
@@ -2625,6 +2714,7 @@ def render_requirement_planner_prompt(
     count_noun: bool = False,
     relation: bool = False,
     operation_retag_allowed: bool = False,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> RenderedPlannerPrompt:
     """Serialize untrusted prompt segments only as JSON data.
 
@@ -2648,6 +2738,7 @@ def render_requirement_planner_prompt(
         count_noun=count_noun,
         relation=relation,
         operation_retag_allowed=operation_retag_allowed,
+        wire_revision=wire_revision,
     )
 
 
@@ -2666,6 +2757,7 @@ def render_requirement_planner_prompt_for_envelopes(
     count_noun: bool = False,
     relation: bool = False,
     operation_retag_allowed: bool = False,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> RenderedPlannerPrompt:
     """Render the planner prompt for prompt envelopes; the image is optional context."""
 
@@ -2697,8 +2789,17 @@ def render_requirement_planner_prompt_for_envelopes(
         language_fields=language_fields,
         count_noun=language_fields and count_noun,
         relation=language_fields and relation,
+        wire_revision=wire_revision,
     )
-    system_text = _PLANNER_SYSTEM_TEXT.format(illustrations=_render_illustrations())
+    if wire_revision == "v16":
+        system_text = (
+            _PLANNER_SYSTEM_TEXT.format(illustrations="").replace(
+                "extend until unique", "use adjacent context to locate repeated excerpts"
+            )
+            + _CONTEXTUAL_PLANNER_TEXT
+        )
+    else:
+        system_text = _PLANNER_SYSTEM_TEXT.format(illustrations=_render_illustrations())
     if edit_instruction:
         system_text += _PLANNER_EDIT_OPERATION_TEXT
     if language_fields:
@@ -2720,13 +2821,19 @@ def render_requirement_planner_prompt_for_envelopes(
                 else _PLANNER_OPERATION_REPAIR_TEXT
             )
     schema_revision = planner_wire_schema_revision(
-        language_fields, count_noun=count_noun, relation=relation
+        language_fields, count_noun=count_noun, relation=relation, wire_revision=wire_revision
     )
     prompt_revision = planner_prompt_revision(
         language_fields, count_noun=count_noun, relation=relation
     )
     if operation_retag_allowed:
         prompt_revision = PLANNER_RETAG_REPAIR_REVISION
+    if wire_revision == "v16":
+        prompt_revision = (
+            "REQUIREMENT_LEDGER_RETAG_REPAIR_V36"
+            if operation_retag_allowed
+            else "REQUIREMENT_LEDGER_V35"
+        )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,
@@ -2788,6 +2895,7 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision=prompt_revision,
         sha256=digest,
         include_source_image=include_source_image,
+        wire_revision=wire_revision,
     )
 
 

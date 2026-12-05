@@ -41,6 +41,7 @@ WIRE_SCHEMA_VERSION_V06: Literal["0.6"] = "0.6"
 # allows no other fallback, so no sequence is longer. ``requirement_planner.max_attempts``
 # may lower it, never raise it.
 PLANNER_ATTEMPT_PROTOCOL_LIMIT = 4
+PlannerWireRevision = Literal["v15", "v16"]
 # Capability-bound (decision 322): the cloud planner fallback and each cloud editor route
 # execute one ledger-reserved logical call per job or candidate and have no multi-call loop,
 # so a configured count above this is refused by name instead of being accepted without

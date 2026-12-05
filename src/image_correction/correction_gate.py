@@ -28,10 +28,12 @@ from pydantic import (
     SkipValidation,
     StrictFloat,
     StrictStr,
+    TypeAdapter,
     model_validator,
 )
 
-from image_correction.audit_plan import AuditPlan, RequirementKind
+from image_correction.add_counts import AuditCountAuthority
+from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     AuditReceiptError,
@@ -48,7 +50,11 @@ from image_correction.audit_service import (
 )
 from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
-from image_correction.auto_reference_negation_judge import NegationJudgeCallable
+from image_correction.auto_reference_keywords import NegationQuestion
+from image_correction.auto_reference_negation_judge import (
+    NegationJudgeCallable,
+    run_negation_judgement,
+)
 from image_correction.auto_reference_stage import (
     AutoReferenceStage,
     AutoReferenceStageResult,
@@ -58,15 +64,27 @@ from image_correction.auto_reference_synthesis import verify_auto_plan
 from image_correction.change_kinds import ChangeKind, ChangeScope, grant_pairs
 from image_correction.claude_call_ledger import StoreTransferWindowError
 from image_correction.concept_retrieval_client import IDENTITY_UNBOUND, ConceptRetrievalClientError
-from image_correction.config import ImageReaderSettings
+from image_correction.config import (
+    ImageReaderSettings,
+    RequirementPlannerSettings,
+    ResolvedRuntimeSettings,
+)
 from image_correction.contracts import (
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
     CorrectionRequest,
+    ExtraVlmCallsUnresolvedError,
     RegistryId,
     Sha256Digest,
 )
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
+from image_correction.count_reader import (
+    COUNT_READER_REVISION,
+    CountReader,
+    CountReaderReceipt,
+    StagedCountReview,
+    count_targets,
+)
 from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
 from image_correction.editor_contracts import RewrittenIntent
 from image_correction.evaluation_replay import canonical_plan_sha256
@@ -93,6 +111,7 @@ from image_correction.merged_vlm_edit import (
 )
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.model_text_reader import bound_model_text_job
+from image_correction.observation_audit import EditProposal
 from image_correction.planner_attribution import (
     MAX_EDIT_PROVIDER_FAILURES,
     EditProviderFailure,
@@ -116,6 +135,7 @@ from image_correction.region_replan import (
 )
 from image_correction.requirement_ledger import (
     CLARIFICATION_NONE,
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     OPERATION_RETAG_GRANT_REFUSED,
     PROVIDER_FAILURE_DETAIL_PATTERN,
     CoverageVerdict,
@@ -208,6 +228,9 @@ class CorrectionReviewBundle(GateModel):
     audit_plan_sha256: Sha256Digest
     audit_plan: SkipValidation[AuditPlan]
     reconciliation: SkipValidation[ObservationReconciliation]
+    prompt_count_authority: AuditCountAuthority | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     qwen_live_receipt: QwenAuditExecutionReceipt | None = None
     # Decision 555: the receipt of a Claude or Gemini audit. Omitted while absent, so every
     # bundle of a local audit keeps its bytes; at most one of the two receipt slots is set.
@@ -412,6 +435,7 @@ class PriorGenerationMaterial:
     ledger_sha256: Sha256Digest
     frozen_bundle: FrozenBundleInput
     edit_reference_plan: EditReferencePlan | None = None
+    count_receipt: CountReaderReceipt | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ledger, RequirementLedger):
@@ -420,6 +444,16 @@ class PriorGenerationMaterial:
             raise ValueError("prior generation ledger digest does not match")
         if not isinstance(self.frozen_bundle, FrozenBundleInput):
             raise TypeError("prior generation bundle is invalid")
+        receipt = self.count_receipt
+        if receipt is not None and (
+            receipt.job_id != self.frozen_bundle.job_id
+            or receipt.ledger_sha256 != self.ledger_sha256
+            or any(
+                item.prompt_sha256 != self.ledger.original_prompt_sha256
+                for item in receipt.verdicts
+            )
+        ):
+            raise ValueError("prior generation count receipt does not match")
         plan = self.edit_reference_plan
         retrieved = self.frozen_bundle.retrieved
         if plan is not None and (
@@ -501,8 +535,14 @@ class RequirementAuditCoordinator:
         image_reader_settings: ImageReaderSettings | None = None,
         image_reader_identity: Mapping[str, Any] | None = None,
         transfer_window_check: Callable[[], None] | None = None,
+        count_reader: NegationJudgeCallable | None = None,
+        count_reader_identity: Mapping[str, Any] | None = None,
+        count_reader_settings: RequirementPlannerSettings | None = None,
     ) -> None:
         self._transfer_window_check = transfer_window_check
+        self._count_reader = count_reader
+        self._count_reader_identity = count_reader_identity
+        self._count_reader_settings = count_reader_settings
         # Reader 2 of a model-stated image number (decision 589): ``None`` settings is the off
         # state (``language_fields.image_reader.mode`` off or ``language_fields`` off); with
         # settings in mode ``judge`` a missing ``image_reader`` sends a request with attached
@@ -677,6 +717,109 @@ class RequirementAuditCoordinator:
 
         return await run_non_abandonable_thread(read)
 
+    def _read_edit_counts(
+        self,
+        invocation: CorrectionGateInvocation,
+        ledger: RequirementLedger,
+        violated: tuple[int, ...],
+        proposals: Mapping[int, EditProposal],
+        placement_quantitative: bool,
+    ) -> StagedCountReview | None:
+        settings, judge, identity = (
+            self._count_reader_settings,
+            self._count_reader,
+            self._count_reader_identity,
+        )
+        if settings is None or judge is None or identity is None:
+            return None
+        if ledger.planner_payload_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+            return None
+        original = invocation.planning.original_prompt
+        obligated = frozenset(ledger.requirements[index].id for index in violated)
+        if not placement_quantitative and not count_targets(ledger, obligated):
+            return None
+        targets = count_targets(
+            ledger,
+            obligated,
+            placement_ids=frozenset(
+                ledger.requirements[index].id
+                for index, proposal in proposals.items()
+                if proposal.scope == "add_missing_object"
+            ),
+        )
+        if not targets or original.sha256 != ledger.original_prompt_sha256:
+            return None
+        if invocation.prior is not None:
+            receipt = invocation.prior.count_receipt
+            if receipt is None or receipt.model_id != identity["model_id"]:
+                return None
+            return StagedCountReview(
+                (),
+                None,
+                receipt.verdicts,
+                receipt.request_sha256,
+                receipt.reply_sha256,
+                receipt.model_id,
+            )
+        request = invocation.request
+        try:
+            request.policy.extra_vlm_calls_limit()
+        except ExtraVlmCallsUnresolvedError:
+            return None
+        timeout = settings.language_fields.reviewed_second_reader.timeout_seconds
+        deadline = invocation.deadline_monotonic
+        if timeout is None or deadline is None or deadline <= time.monotonic():
+            return None
+        removed = frozenset(
+            ledger.requirements[index].id
+            for index, item in proposals.items()
+            if item.operation is EditOperationKind.REMOVE
+        )
+        stage = self._auto_references
+        questions: tuple[NegationQuestion, ...] = ()
+        if stage is not None and not (
+            request.explicit_reference_ids
+            or invocation.audit.reference_images
+            or invocation.curator_reference_bundle
+        ):
+            questions = stage.count_review_questions(
+                original=original, ledger=ledger, removed=removed
+            )
+        reader = CountReader(
+            judge,
+            prompt=original.raw_content,
+            job_id=request.request_id,
+            model=identity["model_id"],
+            targets=targets,
+            max_reply_bytes=settings.max_response_bytes,
+        )
+        with bound_reader_request_policy(request.policy.allow_cloud is True):
+            result = run_negation_judgement(
+                reader,
+                questions=questions,
+                request_text=original.raw_content,
+                ledger=ledger,
+                timeout_seconds=min(timeout, deadline - time.monotonic()),
+                owner_run_id=f"{request.request_id}.auto-reference-negation"[:256],
+                cancelled=lambda: deadline <= time.monotonic(),
+                count_enabled=True,
+            )
+        if reader.user_sha256 is not None:
+            result = replace(
+                result,
+                request_sha256=reader.user_sha256,
+                template_id=COUNT_READER_REVISION,
+                template_sha256=reader.template_sha256,
+            )
+        return StagedCountReview(
+            questions,
+            result,
+            reader.verdicts if result.failure is None and deadline > time.monotonic() else (),
+            reader.request_sha256,
+            reader.reply_sha256,
+            identity["model_id"],
+        )
+
     async def _run(
         self, invocation: CorrectionGateInvocation, trace: _MergedTrace
     ) -> PreEditorOutcome:
@@ -808,7 +951,15 @@ class RequirementAuditCoordinator:
             # R-260: no usable reading, so no audit call is spent and no edit is attempted;
             # the question is the result (the runtime settles it as ``request_ambiguous``).
             return _blocked(invocation.request.request_id, REASON_REQUEST_AMBIGUOUS, ledger=ledger)
-        bound_audit = replace(invocation.audit, trusted_requirement_ledger=ledger)
+        bound_audit = replace(
+            invocation.audit,
+            trusted_requirement_ledger=ledger,
+            read_prompt_counts=lambda violated, proposals, placement_quantitative: (
+                self._read_edit_counts(
+                    invocation, ledger, violated, proposals, placement_quantitative
+                )
+            ),
+        )
         try:
             execution = await run_non_abandonable_thread(self._auditor.audit, bound_audit)
         except AuditExecutionError as error:
@@ -909,6 +1060,22 @@ class RequirementAuditCoordinator:
                         ledger=ledger,
                         audit_plan_sha256=plan_sha256,
                     )
+                review = execution.count_review
+                placement_counts = (
+                    CountReaderReceipt(
+                        invocation.request.request_id,
+                        ledger.sha256,
+                        review.count_request_sha256,
+                        review.reply_sha256,
+                        review.model_id,
+                        review.verdicts,
+                    )
+                    if review is not None
+                    and review.count_request_sha256 is not None
+                    and review.reply_sha256 is not None
+                    and review.verdicts
+                    else None
+                )
                 return PreEditorOutcome(
                     status=PreEditorStatus.NEEDS_REVIEW,
                     reason_codes=("placement_not_permitted",),
@@ -917,7 +1084,7 @@ class RequirementAuditCoordinator:
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
                     placement_proposal=PendingPlacementEvidence.from_execution(
-                        execution.placement_proposal
+                        execution.placement_proposal, prompt_counts=placement_counts
                     ),
                     placement_receipt=placement_receipt,
                     placement_answerers=execution.answerers,
@@ -1362,6 +1529,7 @@ class RequirementAuditCoordinator:
             audit_plan_sha256=plan_sha256,
             audit_plan=plan,
             reconciliation=reconciliation,
+            prompt_count_authority=plan._prompt_count_authority,
             qwen_live_receipt=(
                 execution.qwen_live_receipt if type(self._auditor) is QwenAuditService else None
             ),
@@ -1446,6 +1614,7 @@ class RequirementAuditCoordinator:
                 frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
                 merged=merged_input,
                 model_writer=writer,
+                count_review=execution.count_review,
             )
         )
         try:
@@ -1635,6 +1804,42 @@ def _milliseconds(seconds: float) -> int:
     return max(0, round(seconds * 1000))
 
 
+def restore_stored_count_authority(
+    value: object,
+    *,
+    plan: AuditPlan,
+    ledger: RequirementLedger,
+    job_id: str,
+    resolved: object,
+    allow_cloud: bool,
+) -> None:
+    """Restore an application-issued grant from a hash-verified, job-owned store record."""
+
+    if value is None:
+        return
+    grant = TypeAdapter(AuditCountAuthority).validate_python(value)
+    settings = resolved.settings if isinstance(resolved, ResolvedRuntimeSettings) else None
+    planner = None if settings is None else settings.requirement_planner
+    claude = None if settings is None else settings.claude
+    if (
+        ledger.planner_payload_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        or planner is None
+        or planner.count_verdict.route != "reader"
+        or not allow_cloud
+        or claude is None
+        or grant.reader_model_id != claude.model_id
+        or grant.job_id != job_id
+        or grant.ledger_sha256 != ledger.sha256
+        or grant.plan_sha256 != canonical_plan_sha256(plan)
+        or any(
+            re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            for digest in (grant.reader_request_sha256, grant.reader_reply_sha256)
+        )
+    ):
+        raise ValueError("stored prompt count authority binding changed")
+    plan._prompt_count_authority = grant
+
+
 def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     """Recompute every model-derived bundle claim before an edit path is reachable."""
 
@@ -1671,6 +1876,11 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         raise ValueError("review bundle requires a validated audit plan")
     if canonical_plan_sha256(bundle.audit_plan) != bundle.audit_plan_sha256:
         raise ValueError("review bundle audit plan hash does not match")
+    grant = bundle.prompt_count_authority
+    if grant != bundle.audit_plan._prompt_count_authority or (
+        grant is not None and grant.job_id != bundle.request_id
+    ):
+        raise ValueError("review bundle prompt count authority is not verified")
     if not isinstance(bundle.reconciliation, ObservationReconciliation):
         raise ValueError("review bundle requires a deterministic reconciliation")
     recomputed = reconcile_audit_plan(bundle.ledger, bundle.audit_plan)

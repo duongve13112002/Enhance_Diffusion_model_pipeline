@@ -25,6 +25,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 # Protocol-bound: schema names of the stored resume documents.
 PLAN_SCHEMA: Final = "generation_plan_v1"
 PLAN_INTENT_SCHEMA: Final = "generation_plan_v2"
+PLAN_COUNT_SCHEMA: Final = "generation_plan_v3"
 PROMPT_SCHEMA: Final = "generation_prompt_v1"
 REQUEST_SCHEMA: Final = "generation_request_v2"
 # Request schemas of a retired request contract (``generation-jobs/1``).
@@ -239,8 +240,9 @@ def plan_document(
     provider_id: str,
     model_id: str,
     likeness_intent: Mapping[str, Any] | None = None,
+    prompt_counts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    document = {
+    document: dict[str, Any] = {
         "schema": PLAN_SCHEMA if likeness_intent is None else PLAN_INTENT_SCHEMA,
         "job_id": job_id,
         "ledger_json": ledger_json,
@@ -248,7 +250,9 @@ def plan_document(
         "planner_model_id": model_id,
     }
     if likeness_intent is not None:
-        return {**document, "likeness_intent": dict(likeness_intent)}
+        document["likeness_intent"] = dict(likeness_intent)
+    if prompt_counts is not None:
+        document.update(schema=PLAN_COUNT_SCHEMA, prompt_counts=dict(prompt_counts))
     return document
 
 
@@ -260,11 +264,17 @@ def parse_plan(document: Mapping[str, Any]) -> tuple[str, str, str]:
     model = document.get("planner_model_id")
     fields = {"schema", "job_id", "ledger_json", "planner_provider_id", "planner_model_id"}
     schema = document.get("schema")
-    if schema == PLAN_INTENT_SCHEMA:
+    if schema == PLAN_COUNT_SCHEMA:
+        fields.add("prompt_counts")
+        if not isinstance(document.get("prompt_counts"), Mapping):
+            raise ResumeRefusedError(PLAN_UNAVAILABLE)
+    if schema == PLAN_INTENT_SCHEMA or (
+        schema == PLAN_COUNT_SCHEMA and "likeness_intent" in document
+    ):
         fields.add("likeness_intent")
         if not isinstance(document.get("likeness_intent"), Mapping):
             raise ResumeRefusedError(PLAN_UNAVAILABLE)
-    elif schema != PLAN_SCHEMA:
+    elif schema not in {PLAN_SCHEMA, PLAN_COUNT_SCHEMA}:
         raise ResumeRefusedError(PLAN_UNAVAILABLE)
     if (
         set(document) != fields

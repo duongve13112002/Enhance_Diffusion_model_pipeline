@@ -11,15 +11,20 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction import requirement_ledger as ledger_module
+from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED, PromptCountVerdict
 from image_correction.audit_plan import (
+    AuditPlan,
+    AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
     RequirementKind,
     RequirementStatus,
 )
+from image_correction.automatic_review import AutomaticRefusal
 from image_correction.change_kinds import ChangeKind
 from image_correction.claude_schema import project_claude_response_schema
 from image_correction.contracts import CorrectionPolicy
+from image_correction.correction_review_operator import _count_selection_approval
 from image_correction.merged_vlm_contract import MergedReplyError, validate_merged_plan
 from image_correction.observation_audit import (
     EditProposal,
@@ -56,6 +61,7 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
     _reply_negative_scopes,
 )
+from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_ledger import (
     ReviewedLedgerError,
     ReviewedLedgerProposal,
@@ -113,7 +119,13 @@ def _reply() -> dict[str, Any]:
     }
 
 
-def _ledger(body: dict[str, Any], prompt: str = PROMPT, *, edit: bool = True) -> RequirementLedger:
+def _ledger(
+    body: dict[str, Any],
+    prompt: str = PROMPT,
+    *,
+    edit: bool = True,
+    count_verdicts: tuple[PromptCountVerdict, ...] = (),
+) -> RequirementLedger:
     return ledger_from_planner_payload(
         original=prompt_envelope(prompt),
         enhanced=None,
@@ -123,6 +135,7 @@ def _ledger(body: dict[str, Any], prompt: str = PROMPT, *, edit: bool = True) ->
         attempts=(),
         edit_instruction=edit,
         order_verdicts=None,
+        count_verdicts=count_verdicts,
     )
 
 
@@ -597,7 +610,6 @@ def test_unchanged_cases_can_use_empty_selectors() -> None:
     for prompt, kind in (
         ("Add a plant on the windowsill", ChangeKind.OBJECT_ADD),
         ("Change her jacket to dark green", ChangeKind.ATTRIBUTE),
-        ("Add three more oranges", ChangeKind.COUNT),
         ("Put Landmark 81 behind her", ChangeKind.OBJECT_ADD),
         ("doi nen phia sau thanh Vinh Ha Long", ChangeKind.BACKGROUND),
     ):
@@ -635,6 +647,39 @@ def _count_reply() -> dict[str, Any]:
     ]
     body["source_selectors"][0]["excerpt"] = "from the wire"
     return body
+
+
+def _read_count_fixture() -> tuple[str, RequirementLedger, PromptCountVerdict]:
+    """The independent-reader double supplies the one amount for the fixture prompt."""
+    prompt = "Remove one of the birds from the wire."
+    body = _count_reply()
+    source = prompt_envelope(prompt)
+    trace = analyse_planner_reply(
+        source, RequirementPlannerPayload.model_validate(body), edit_instruction=True
+    )._admission.trace
+    (selector,) = trace.source_selectors
+    one, birds = prompt.index("one"), prompt.index("birds")
+    verdict = PromptCountVerdict(
+        source.sha256,
+        (selector.source_target,),
+        "removed",
+        "single",
+        1,
+        None,
+        (one, one + 3),
+        (birds, birds + 5),
+    )
+    return prompt, _ledger(body, prompt, count_verdicts=(verdict,)), verdict
+
+
+def test_count_change_kind_without_a_count_verdict_requires_review() -> None:
+    raw = "Add three more oranges"
+    body = _reply()
+    body.update(requirements=[_row(raw, "global", ChangeKind.COUNT.value)], source_selectors=[])
+    # v15 historically treats this declaration like an ordinary operation.
+    assert EDIT_COUNT_VERDICT_REQUIRED not in {
+        issue.code for issue in _ledger(body, raw).diagnostics
+    }
 
 
 def test_count_selector_issue_blocks_negative_baseline_before_selector_recovery(
@@ -714,7 +759,7 @@ def test_selectorless_count_removal_cannot_consume_a_retained_anchor() -> None:
         issue.code == "binding_selector_scope" and issue.role == "retained_anchor"
         for issue in detail.issues
     )
-    ledger = _ledger(_count_reply(), prompt)
+    _, ledger, _ = _read_count_fixture()
     (selector,) = ledger.source_selectors
     (anchor,) = selector.retained_anchors
     by_id = {row.id: row for row in ledger.requirements}
@@ -816,7 +861,7 @@ def test_generated_selectors_preserve_ledger_authority(
 
 @pytest.mark.parametrize("count", [0, 1, 2])
 def test_counted_selector_audit_uses_typed_decrement(count: int) -> None:
-    ledger = _ledger(_count_reply(), "Remove one of the birds from the wire.")
+    prompt, ledger, verdict = _read_count_fixture()
     assert _trusted(ledger)
     index = next(
         i for i, row in enumerate(ledger.requirements) if row.kind is RequirementKind.COUNT
@@ -843,6 +888,8 @@ def test_counted_selector_audit_uses_typed_decrement(count: int) -> None:
                 (0.1, 0.2, 0.7, 0.8),
             )
         },
+        original_prompt=prompt,
+        count_verdicts=(verdict,),
     )
     if count != 1:
         assert plan["recommendation"] == "review" and not plan["regions"]
@@ -853,10 +900,75 @@ def test_counted_selector_audit_uses_typed_decrement(count: int) -> None:
         assert region["source_selector_box_xyxy_norm"] == (0.1, 0.2, 0.7, 0.8)
 
 
+def test_stored_selector_count_is_held_without_an_independent_prompt_verdict() -> None:
+    prompt, ledger, verdict = _read_count_fixture()
+    ledger = ledger.model_copy(update={"planner_payload_version": "6"})
+    ledger = RequirementLedger.model_validate_json(ledger.model_dump_json())
+    index = next(
+        i for i, row in enumerate(ledger.requirements) if row.kind is RequirementKind.COUNT
+    )
+    verdicts = tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED if i == index else RequirementStatus.SATISFIED,
+            ObservationType.VISIBLE,
+            "fixture",
+        )
+        for i in range(len(ledger.requirements))
+    )
+    proposals = {
+        index: EditProposal(
+            "existing_object",
+            "birds",
+            EditOperationKind.REMOVE,
+            "Remove one bird.",
+            1,
+            "birds",
+            (0.1, 0.2, 0.7, 0.8),
+        )
+    }
+    plan = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts,
+        original_prompt=prompt,
+        proposals=proposals,
+    )
+    assert plan["recommendation"] == "review"
+    assert plan["open_questions"] == [EDIT_COUNT_VERDICT_REQUIRED]
+    assert not plan["regions"]
+    # A replay can carry a counted plan along with its v6 ledger, but the raw
+    # plan and ledger have no way to convey the ephemeral independent verdict.
+    old_plan = AuditPlan.validate_payload(
+        assemble_audit_plan(
+            ledger=ledger,
+            verdicts=verdicts,
+            original_prompt=prompt,
+            proposals=proposals,
+            count_verdicts=(verdict,),
+        ),
+        context=AuditPlanValidationContext(original_prompt=prompt, policy=CorrectionPolicy()),
+    )
+    assert reconcile_audit_plan(ledger, old_plan).reason_codes == (EDIT_COUNT_VERDICT_REQUIRED,)
+
+    def unexpected_selector(*args: Any) -> Any:
+        pytest.fail("a stored planner count spent a selection call without a prompt verdict")
+
+    with pytest.raises(AutomaticRefusal, match=EDIT_COUNT_VERDICT_REQUIRED):
+        _count_selection_approval(
+            old_plan,
+            ledger,
+            old_plan.regions[0].id,
+            None,
+            unexpected_selector,  # type: ignore[arg-type]
+            width=10,
+            height=10,
+            deadline_seconds=1,
+        )
+
+
 def test_counted_selector_empty_box_and_echoed_count_route_to_review(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ledger = _ledger(_count_reply(), "Remove one of the birds from the wire.")
+    _, ledger, _ = _read_count_fixture()
     index = next(
         i for i, row in enumerate(ledger.requirements) if row.kind is RequirementKind.COUNT
     )

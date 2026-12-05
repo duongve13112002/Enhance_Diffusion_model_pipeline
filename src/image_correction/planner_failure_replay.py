@@ -31,8 +31,10 @@ from image_correction.qwen_client import (
     parse_single_json_object,
 )
 from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     RequirementPlannerPayload,
+    decode_planner_reply,
 )
 
 # Protocol-bound: the most Pydantic errors one replay lists (the saved classification keeps 8).
@@ -85,6 +87,7 @@ def load_saved_reply(raw: bytes) -> SavedReply:
         raise ValueError("saved reply has an unknown schema version")
     sha = _text_field(record, "response_sha256")
     text = _text_field(record, "response_text")
+    path = _text_field(record, "path")
     call_id = record.get("call_id")
     classification = record.get("classification")
     planner_payload_version = record.get("planner_payload_version")
@@ -92,7 +95,9 @@ def load_saved_reply(raw: bytes) -> SavedReply:
         SHA256_PATTERN.fullmatch(sha) is None
         or not (call_id is None or isinstance(call_id, str))
         or not (classification is None or isinstance(classification, dict))
-        or planner_payload_version not in (None, PLANNER_PAYLOAD_CONTRACT_VERSION)
+        or planner_payload_version
+        not in (None, PLANNER_PAYLOAD_CONTRACT_VERSION, CONTEXTUAL_PLANNER_PAYLOAD_VERSION)
+        or (path == "merged" and planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION)
     ):
         raise ValueError("saved reply has an invalid shape")
     if reply_sha256(text) != sha:
@@ -103,7 +108,7 @@ def load_saved_reply(raw: bytes) -> SavedReply:
         model_id=_text_field(record, "model_id"),
         call_id=call_id,
         attempt=_text_field(record, "attempt"),
-        path=_text_field(record, "path"),
+        path=path,
         classification=classification,
         response_text=text,
         planner_payload_version=planner_payload_version,
@@ -124,6 +129,10 @@ def replay_saved_reply(saved: SavedReply, *, max_response_bytes: int) -> ReplayR
     candidate: object = parsed
     merged_refusal: str | None = None
     if saved.path == "merged":
+        if saved.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+            return ReplayReport(
+                "merged_plan_shape", "merged_planner_wire_v16_unsupported", None, ()
+            )
         # The merged reply nests the planner payload under ``plan``; ``validate_merged_plan``
         # owns the key check and adds the version and stage.
         plan = parsed.get("plan") if isinstance(parsed, dict) else None
@@ -148,7 +157,17 @@ def replay_saved_reply(saved: SavedReply, *, max_response_bytes: int) -> ReplayR
         else:
             return ReplayReport("valid", "the plan passes the current validator", None, ())
     try:
-        RequirementPlannerPayload.model_validate(candidate)
+        if saved.path == "merged":
+            RequirementPlannerPayload.model_validate(candidate)
+        elif saved.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+            decode_planner_reply(candidate, wire_revision="v16")
+        elif saved.planner_payload_version is not None or (
+            isinstance(candidate, dict)
+            and candidate.get("contract_version") == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        ):
+            decode_planner_reply(candidate, wire_revision="v15")
+        else:
+            RequirementPlannerPayload.model_validate(candidate)
     except ValidationError as invalid:
         return ReplayReport(
             "payload_validation",

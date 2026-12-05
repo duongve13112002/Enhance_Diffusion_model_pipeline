@@ -34,6 +34,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.add_counts import PromptCountVerdict
 from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
@@ -49,6 +50,7 @@ from image_correction.contracts import (
     RegistryId,
     Sha256Digest,
 )
+from image_correction.count_reader import CountReaderReceipt
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tag import LanguageTag
@@ -176,6 +178,24 @@ class PendingPlacementEvidence(_PlacementData):
     additional_reply_payloads: Annotated[
         tuple[dict[str, JsonValue], ...], Field(max_length=MAX_PLACEMENT_CALLS - 1)
     ] = Field(default=(), exclude_if=lambda value: not value)
+    prompt_counts: CountReaderReceipt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    def count_verdicts(
+        self, request: CorrectionRequest | CorrectionRequestV06, ledger: RequirementLedger
+    ) -> tuple[PromptCountVerdict, ...]:
+        receipt = self.prompt_counts
+        if receipt is None:
+            return ()
+        if (
+            receipt.job_id != request.request_id
+            or receipt.ledger_sha256 != ledger.sha256
+            or request.policy.allow_cloud is not True
+            or any(item.prompt_sha256 != ledger.original_prompt_sha256 for item in receipt.verdicts)
+        ):
+            raise ValueError("placement prompt count evidence belongs to another request")
+        return receipt.verdicts
 
     @property
     def reply_payloads(self) -> tuple[dict[str, JsonValue], ...]:
@@ -183,7 +203,9 @@ class PendingPlacementEvidence(_PlacementData):
         return (self.reply_payload, *self.additional_reply_payloads)
 
     @classmethod
-    def from_execution(cls, evidence: PlacementProposalEvidence) -> PendingPlacementEvidence:
+    def from_execution(
+        cls, evidence: PlacementProposalEvidence, *, prompt_counts: CountReaderReceipt | None = None
+    ) -> PendingPlacementEvidence:
         replies = evidence.placement_reply_payloads
         if not 1 <= len(replies) <= MAX_PLACEMENT_CALLS:
             raise ValueError("a placement proposal requires one original reply per call")
@@ -209,6 +231,7 @@ class PendingPlacementEvidence(_PlacementData):
             reply_payload=deep_thaw(replies[0]),
             candidate_plan_payload=deep_thaw(evidence.candidate_plan_payload),
             additional_reply_payloads=tuple(deep_thaw(item) for item in replies[1:]),
+            prompt_counts=prompt_counts,
         )
 
 
@@ -368,12 +391,20 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
     group = grouped.groups[0]
     reply = parse_placement_reply(ledger, group, limits, evidence.reply_payload)
     original_prompt = proposal.parent_request.original_prompt
-    decision = validate_placement(ledger, group, reply, limits, original_prompt=original_prompt)
+    count_verdicts = evidence.count_verdicts(proposal.parent_request, ledger)
+    decision = validate_placement(
+        ledger, group, reply, limits, original_prompt=original_prompt, count_verdicts=count_verdicts
+    )
     outcome = finalize_placements(grouped, (decision,), limits, original_prompt=original_prompt)
     if decision.code is not None or not outcome.accepted_by_index():
         raise ValueError("placement geometry or binding no longer validates")
     regenerated = assemble_audit_plan(
-        ledger=ledger, verdicts=verdicts, proposals=edits, placements=outcome
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=edits,
+        placements=outcome,
+        original_prompt=original_prompt,
+        count_verdicts=count_verdicts,
     )
     if regenerated != proposal.plan_payload:
         raise ValueError("placement regenerated plan differs from the accepted plan")

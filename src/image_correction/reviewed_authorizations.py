@@ -2469,6 +2469,16 @@ class ReviewedExecutionRegistry:
             plan_sha256 = canonical_plan_sha256(plan)
             if plan_sha256 != payload["audit_plan_sha256"]:
                 raise ReviewedAuthorizationError("stored review audit plan canonical hash mismatch")
+            from image_correction.correction_gate import restore_stored_count_authority
+
+            restore_stored_count_authority(
+                payload.get("prompt_count_authority"),
+                plan=plan,
+                ledger=ledger,
+                job_id=job_id,
+                resolved=self._resolved,
+                allow_cloud=audit_context.policy.allow_cloud is True,
+            )
             bundle = CorrectionReviewBundle.model_validate(
                 {
                     **payload,

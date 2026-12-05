@@ -697,7 +697,8 @@ def test_visible_kept_object_without_boxes_is_missing_evidence() -> None:
     assert codes_for(ledger, unseen, proposals, reply) == ()
 
 
-def test_next_to_within_the_adjacency_gap_is_accepted() -> None:
+@pytest.mark.parametrize("version", ["5", "6"])
+def test_unquantified_cat_beside_bench_on_v5_and_v6(version: str) -> None:
     prompt = "a cat beside the bench"
     ledger = make_ledger(
         prompt,
@@ -705,6 +706,7 @@ def test_next_to_within_the_adjacency_gap_is_accepted() -> None:
         max_excerpt_units=8,
         relations={1: ("next to", 0)},
     )
+    ledger = ledger.model_copy(update={"planner_payload_version": version})
     case = (ledger, verdicts(MISSING, ABSENT), {0: add("cat")})
     reply = {
         "object": "cat",

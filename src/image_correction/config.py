@@ -70,6 +70,7 @@ from .contracts import (
     ENHANCER_LEDGER_CALLS,
     ENHANCER_REWRITE_CALLS,
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    PlannerWireRevision,
     RegistryId,
     Sha256Digest,
 )
@@ -5456,6 +5457,12 @@ class AuditFailureCaptureSettings(PlannerSchemaFailureCaptureSettings):
     max_bytes: StrictInt = Field(ge=1)
 
 
+class PlannerCountVerdictSettings(FrozenConfigModel):
+    """Select the configured prompt reader for contextual edit quantities."""
+
+    route: Literal["none", "reader"]
+
+
 class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
@@ -5464,6 +5471,8 @@ class RequirementPlannerSettings(SqliteSettings):
     # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True]
     provider: str = Field(min_length=1)
+    wire_revision: PlannerWireRevision
+    count_verdict: PlannerCountVerdictSettings
     # No source defaults: ``require_explicit_profile`` refuses any construction that omits a
     # field, so a default here could never apply and only hid the deployment value.
     max_concurrent_requests: StrictInt = Field(ge=2)
@@ -13488,6 +13497,20 @@ class RuntimeSettings(FrozenConfigModel):
 
         planner = self.requirement_planner
         fields = None if planner is None else planner.language_fields
+        if planner is not None and planner.count_verdict.route == "reader":
+            count_reader = planner.language_fields.reviewed_second_reader
+            if (
+                planner.wire_revision != "v16"
+                or (self.merged_vlm is not None and self.merged_vlm.mode == "on")
+                or count_reader.mode != "judge"
+                or count_reader.provider_id != PROVIDER_CLAUDE
+                or self.claude is None
+                or not self.claude.roles.reader.enabled
+            ):
+                raise ValueError(
+                    "planner_count_reader_unavailable: count_verdict.route reader requires "
+                    "standalone v16 and an enabled Claude reviewed_second_reader"
+                )
         calls: dict[str, int] = {}
         if fields is not None:
             for reader, per_request in (
@@ -15464,6 +15487,13 @@ class RuntimeSettings(FrozenConfigModel):
         """
 
         merged = self.merged_vlm
+        if (
+            merged is not None
+            and merged.mode == "on"
+            and self.requirement_planner is not None
+            and self.requirement_planner.wire_revision == "v16"
+        ):
+            raise ValueError("planner_wire_revision_unsupported: merged VLM requires v15")
         claude_block = self.claude
         gemini_block = self.gemini_vlm
         # The cloud-first routes of the merged step make no local call: the Haiku arm (decision

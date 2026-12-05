@@ -15,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    PrivateAttr,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -25,7 +26,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from image_correction.add_counts import COUNT_VALUE_MAX
+from image_correction.add_counts import COUNT_VALUE_MAX, AuditCountAuthority
 from image_correction.change_kinds import ChangeKind, ChangeKindGate, ChangeScope
 from image_correction.contracts import CorrectionPolicy, RegistryId
 from image_correction.immutables import deep_freeze, deep_thaw
@@ -1101,6 +1102,8 @@ def _validate_count_regions(plan: _PlanData) -> None:
 
 class AuditPlan(_PlanData):
     """An executable plan whose contextual placement permission was checked."""
+
+    _prompt_count_authority: AuditCountAuthority | None = PrivateAttr(default=None)
 
     @classmethod
     def validate_model_reply(cls, payload: object, *, context: AuditPlanValidationContext) -> Self:

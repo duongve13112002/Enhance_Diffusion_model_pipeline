@@ -20,6 +20,12 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator
 
+from image_correction.add_counts import (
+    EDIT_COUNT_VERDICT_REQUIRED,
+    AuditCountAuthority,
+    CountForm,
+    PromptCountVerdict,
+)
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
@@ -53,6 +59,7 @@ from image_correction.contracts import (
     RegistryId,
     Sha256Digest,
 )
+from image_correction.count_reader import StagedCountReview
 from image_correction.count_removal import (
     CountRemovalLimits,
     CountRemovalTask,
@@ -189,6 +196,10 @@ class AuditInvocation:
     system_default_sources: Mapping[str, str] = MappingProxyType({})
     reference_requirement_allowlist: Mapping[str, frozenset[str]] = MappingProxyType({})
     trusted_requirement_ledger: RequirementLedger | None = None
+    read_prompt_counts: (
+        Callable[[tuple[int, ...], Mapping[int, EditProposal], bool], StagedCountReview | None]
+        | None
+    ) = None
 
     def __post_init__(self) -> None:
         ceiling = self.change_kind_ceiling
@@ -325,6 +336,7 @@ class AuditExecution:
     answerers: tuple[str, ...] = ()
     # Normalized proposals remain available to audit-only evidence consumers on review exits.
     proposals: Mapping[int, EditProposal] | None = None
+    count_review: StagedCountReview | None = None
 
 
 def execution_audit_receipt(
@@ -569,6 +581,19 @@ class QwenAuditService:
         source = invocation.source_image.manifest
         responses: list[OwnedRawResponse] = []
         proposals: dict[int, EditProposal] | None = None
+        count_review = None
+        count_verdicts: tuple[PromptCountVerdict, ...] = ()
+
+        def read_counts(
+            draft: Mapping[int, EditProposal], indices: tuple[int, ...], *, placement: bool
+        ) -> tuple[PromptCountVerdict, ...]:
+            nonlocal count_review, count_verdicts
+            if count_review is None and invocation.read_prompt_counts is not None:
+                count_review = invocation.read_prompt_counts(indices, draft, placement)
+                if count_review is not None:
+                    count_verdicts = count_review.verdicts
+            return count_verdicts
+
         # Q4: placement calls are refused by name once their worst case would end past the
         # planning budget, counted from here (time before the audit is the stage timeout's).
         started = time.monotonic()
@@ -624,6 +649,7 @@ class QwenAuditService:
                         )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
+                        read_counts(proposals, violated, placement=False)
                         if self._editor_placed or any(
                             item.remove_count is not None for item in proposals.values()
                         ):
@@ -642,6 +668,10 @@ class QwenAuditService:
                                 prompt=prompt,
                                 started=started,
                                 extra_call_budget=_policy_limit(request.policy),
+                                count_verdicts=count_verdicts,
+                                read_placement_counts=lambda: read_counts(
+                                    planned.value, violated, placement=True
+                                ),
                             )
                     else:
                         placements = None
@@ -656,9 +686,26 @@ class QwenAuditService:
                     proposals=proposals,
                     placements=placements,
                     editor_placed=self._editor_placed,
+                    original_prompt=request.original_prompt,
+                    count_verdicts=count_verdicts,
                 ),
                 context=context,
             )
+            if (
+                count_review is not None
+                and count_verdicts
+                and plan.recommendation is Recommendation.EDIT
+                and count_review.count_request_sha256 is not None
+                and count_review.reply_sha256 is not None
+            ):
+                plan._prompt_count_authority = AuditCountAuthority(
+                    request.request_id,
+                    ledger.sha256,
+                    canonical_plan_sha256(plan),
+                    count_review.model_id,
+                    count_review.reply_sha256,
+                    count_review.count_request_sha256,
+                )
         except QwenClientError as error:
             raise self._client_failure(request, error, responses) from error
         except (ObservationAuditError, ValidationError) as error:
@@ -669,10 +716,22 @@ class QwenAuditService:
             prompt=prompt,
             raw_responses=tuple(responses),
             repaired=False,
-            review_reason_codes=(() if placements is None else placements.review_reason_codes()),
+            review_reason_codes=tuple(
+                dict.fromkeys(
+                    (
+                        *(() if placements is None else placements.review_reason_codes()),
+                        *(
+                            (EDIT_COUNT_VERDICT_REQUIRED,)
+                            if EDIT_COUNT_VERDICT_REQUIRED in plan.open_questions
+                            else ()
+                        ),
+                    )
+                )
+            ),
             placement_proposal=placement_proposal,
             observation=verdicts,
             proposals=proposals,
+            count_review=count_review,
         )
 
     def replan_region(
@@ -990,6 +1049,8 @@ class QwenAuditService:
         started: float,
         extra_call_budget: int | None,
         budget_seconds: float | None = None,
+        count_verdicts: tuple[PromptCountVerdict, ...] = (),
+        read_placement_counts: Callable[[], tuple[PromptCountVerdict, ...]] | None = None,
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
         """Spend the placement calls of the plan, each with at most the configured repair.
 
@@ -1025,7 +1086,11 @@ class QwenAuditService:
                 blocked.update(dict.fromkeys(group.indices, PlacementCode.NOT_PERMITTED))
             return PlacementOutcome(failures=blocked, details=plan.details), prompt, None
         session = PlacementSession(
-            ledger=ledger, plan=plan, limits=limits, original_prompt=request.original_prompt
+            ledger=ledger,
+            plan=plan,
+            limits=limits,
+            original_prompt=request.original_prompt,
+            count_verdicts=count_verdicts,
         )
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
@@ -1095,6 +1160,12 @@ class QwenAuditService:
             responses.extend(placed.raw_responses)
             if remaining_extra_calls is not None:
                 remaining_extra_calls -= len(placed.raw_responses) - 1
+            if read_placement_counts is not None and any(
+                item.status == "proposed" and item.reading.form is not CountForm.UNQUANTIFIED
+                for item in placed.value
+            ):
+                count_verdicts = read_placement_counts()
+                session.bind_prompt_count_verdicts(count_verdicts)
             session.record(call, placed.value)
             assert captured_payload is not None
             reply_payloads.append(captured_payload)
@@ -1111,7 +1182,12 @@ class QwenAuditService:
             and len(reply_payloads) == session.calls
         ):
             candidate = assemble_audit_plan(
-                ledger=ledger, verdicts=verdicts, proposals=proposals, placements=outcome
+                ledger=ledger,
+                verdicts=verdicts,
+                proposals=proposals,
+                placements=outcome,
+                original_prompt=request.original_prompt,
+                count_verdicts=count_verdicts,
             )
             if (
                 candidate["recommendation"] == Recommendation.EDIT.value
@@ -1154,6 +1230,7 @@ class QwenAuditService:
         region_attempt: int | None = None,
         observation: tuple[ObservationVerdict, ...] | None = None,
         proposals: Mapping[int, EditProposal] | None = None,
+        count_review: StagedCountReview | None = None,
     ) -> AuditExecution:
         artifacts = self._persist_raw_responses_redacted(
             invocation.request,
@@ -1216,6 +1293,7 @@ class QwenAuditService:
             placement_proposal=placement_proposal,
             observation=observation,
             proposals=None if proposals is None else MappingProxyType(dict(proposals)),
+            count_review=count_review,
             answerers=tuple(
                 dict.fromkeys(item.model_identity or item.model for item in raw_responses)
             ),

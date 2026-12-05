@@ -1,6 +1,7 @@
 # Research Note Index and Manager
 
-- [Planner selectors and source audit](N026-language-neutral-planner-observation-audit.md#question-and-purpose) links the wire v15 binding and mask contract. Use it to trace a contextual removal or replacement. Hosted compilation and live edit quality remain unmeasured.
+- [Standalone planner v6/v16 acceptance](R3-planner-v16-binding.md) links the opt-in setup, the six scripted planner replays and the count-reader and resume checks. Use it to trace binding and authorization. Live agreement and false-refusal rates remain unmeasured.
+- [Planner selectors and source audit](N026-language-neutral-planner-observation-audit.md#question-and-purpose) traces source-only selectors and mask binding. Earlier live results used older contracts.
 
 - [Agy command-output headers](R3-agy-command-output-headers.md) records the measured exit framing and A4 pairing rule for R-261. Use it when diagnosing an unverified connect result. The captured headers have offline regression coverage.
 

@@ -24,6 +24,7 @@ from image_correction.prompt_segments import (
 )
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     LanguageCountRecord,
     LanguageFieldsRecord,
     LanguageImageRecord,
@@ -209,6 +210,21 @@ def refuse_ignored_fields(payload: RequirementPlannerPayload, mode: str) -> bool
 
     if mode not in LANGUAGE_FIELDS_MODES:
         raise ValueError("language fields mode must be off or required")
+    if mode == "off" and payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+        # A counted removal needs its exact number and noun quote even without a language record.
+        intrinsic_count_fields = {
+            "count_basis",
+            "count_value",
+            "count_unit",
+            "count_quote",
+            "count_noun_quote",
+        }
+        return payload.language is not None or any(
+            getattr(item, name) is not None
+            for item in payload.requirements
+            for name in _FIELD_NAMES
+            if item.role != "counted_removal" or name not in intrinsic_count_fields
+        )
     return mode == "off" and payload_has_fields(payload)
 
 
@@ -337,6 +353,7 @@ def evaluate_fields(
     *,
     max_quote_characters: int,
     windows: Mapping[int, QuoteWindow] | None = None,
+    owner_spans: tuple[tuple[int, int] | None, ...] | None = None,
 ) -> FieldsEvaluation:
     """Check every item's fields against the segment texts; the result is data, never a raise.
 
@@ -349,16 +366,38 @@ def evaluate_fields(
     if type(max_quote_characters) is not int or max_quote_characters < 1:
         raise ValueError("max_quote_characters must be a positive integer")
     items = payload.requirements
+    contextual = payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
     spans: list[tuple[int, int] | None] = []
-    for item in items:
+    for index, item in enumerate(items):
         raw = segment_texts.get(item.segment)
-        located = None if raw is None else _unique_span(raw, item.excerpt)
-        spans.append(located if isinstance(located, tuple) else None)
+        if contextual:
+            owner = (
+                owner_spans[index] if owner_spans is not None and index < len(owner_spans) else None
+            )
+            if (
+                owner is not None
+                and raw is not None
+                and (
+                    not 0 <= owner[0] < owner[1] <= len(raw)
+                    or unicodedata.normalize("NFC", raw[owner[0] : owner[1]])
+                    != unicodedata.normalize("NFC", item.excerpt)
+                )
+            ):
+                owner = None
+            spans.append(owner)
+        else:
+            located = None if raw is None else _unique_span(raw, item.excerpt)
+            spans.append(located if isinstance(located, tuple) else None)
     verdicts: list[ItemVerdict] = []
     for index, item in enumerate(items):
         raw = segment_texts.get(item.segment)
         window = None if windows is None else windows.get(item.segment)
         span = spans[index]
+        quote_offset = 0 if window is None else -window[1]
+        if contextual:
+            window = None
+            raw = None if raw is None or span is None else raw[span[0] : span[1]]
+            quote_offset = 0 if span is None else span[0]
         reasons: list[str] = []
         quote_span: tuple[int, int] | None = None
         count: CountReading | None = None
@@ -395,8 +434,7 @@ def evaluate_fields(
                 elif located == "ambiguous":
                     reasons.append("quote_ambiguous")
                 else:
-                    base = 0 if window is None else window[1]
-                    quote_span = (located[0] - base, located[1] - base)
+                    quote_span = (located[0] + quote_offset, located[1] + quote_offset)
         if raw is not None:
             problem, count = _count_problem(item, raw, span, max_quote_characters, window)
             if problem:
@@ -784,6 +822,7 @@ def attach_language_record(
     original: PromptEnvelope,
     *,
     max_quote_characters: int,
+    source_spans: tuple[tuple[int, int] | None, ...] | None = None,
 ) -> RequirementLedger:
     """Carry the structure verdict of a ``required`` reply on the ledger it minted.
 
@@ -795,16 +834,24 @@ def attach_language_record(
 
     parts = segment_prompt(original)
     segments = {item.index: item.text for item in parts}
+    starts = {item.index: item.start for item in parts}
+    owner_spans = None
+    if source_spans is not None and payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+        owner_spans = tuple(
+            None if span is None else (span[0] - starts[row.segment], span[1] - starts[row.segment])
+            for row, span in zip(payload.requirements, source_spans, strict=True)
+        )
     evaluation = evaluate_fields(
         payload,
         segments,
         max_quote_characters=max_quote_characters,
         windows=segment_windows(original.raw_content, parts),
+        owner_spans=owner_spans,
     )
     record = ledger_record(
         evaluation,
         max_quote_characters=max_quote_characters,
-        segment_starts={item.index: item.start for item in parts},
+        segment_starts=starts,
     )
     return ledger.model_copy(update={"language_fields": record})
 

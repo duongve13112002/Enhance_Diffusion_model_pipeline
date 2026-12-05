@@ -365,6 +365,7 @@ def judge_segments(
     cancelled: Callable[[], bool],
     caller_prompt: str | None = None,
     entity_span_rows: bool = False,
+    count_enabled: bool = False,
 ) -> JudgeOutcome:
     """Ask the VLM once for a verdict per requested segment; any defect is one closed failure.
 
@@ -428,7 +429,7 @@ def judge_segments(
     if not _bound(reply):
         return JudgeOutcome(None, JUDGE_REPLY_UNBOUND, calls=1, entity_rows=entity_rows)
     assert isinstance(reply, VerifierReply)
-    verdicts = _parse(reply.content, digest, ids)
+    verdicts = _parse(reply.content, digest, ids, count_enabled=count_enabled)
     if verdicts is None:
         return JudgeOutcome(None, JUDGE_REPLY_INVALID, 1, reply.model, reply.sha256, entity_rows)
     return JudgeOutcome(verdicts, None, 1, reply.model, reply.sha256, entity_rows)
@@ -445,11 +446,18 @@ def _bound(reply: object) -> bool:
     )
 
 
-def _parse(content: str, digest: str, ids: Mapping[str, str]) -> dict[str, JudgeVerdict] | None:
+def _parse(
+    content: str, digest: str, ids: Mapping[str, str], *, count_enabled: bool = False
+) -> dict[str, JudgeVerdict] | None:
     payload, code = read_strict_reply(content, _MAX_REPLY_BYTES)
     if code is not None or not isinstance(payload, dict):
         return None
-    if set(payload) != {"request_sha256", "verdicts"} or payload["request_sha256"] != digest:
+    keys = {"request_sha256", "verdicts"}
+    if count_enabled:
+        from image_correction.count_reader import COUNT_REPLY_FIELDS
+
+        keys.update(COUNT_REPLY_FIELDS)
+    if set(payload) != keys or payload["request_sha256"] != digest:
         return None
     entries = payload["verdicts"]
     if not isinstance(entries, list) or len(entries) != len(ids):

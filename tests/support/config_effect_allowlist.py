@@ -167,6 +167,7 @@ _RECORD_CLASSES = (
     "references.ReferenceBinding",
     "references.ReferenceBindingCandidate",
     "references.ReferenceConcept",
+    "requirement_ledger.PlannerNonVisualItem",
     "requirement_ledger.PlannerRequirementItem",
     "requirement_ledger.RequirementLedger",
     "requirement_ledger.RequirementPlannerPayload",

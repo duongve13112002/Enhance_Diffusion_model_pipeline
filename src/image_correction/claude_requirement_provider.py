@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from functools import partial
 from typing import Any, Literal
 
 from image_correction.claude_call_ledger import ClaudeLedgerError, ClaudeNamedEditSlotReservedError
@@ -23,7 +24,8 @@ from image_correction.fold_order_check import ORDER_CHECK_STAGE, RenderedOrderCh
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
-    RequirementPlannerPayload,
+    decode_planner_reply,
+    planner_payload_version,
 )
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
@@ -122,11 +124,12 @@ class ClaudeRequirementPlannerProvider:
             schema=prompt.response_schema,
             images=_source_images(invocation, prompt),
             attempt="repair" if attempt is PlannerAttemptKind.REPAIR else "first",
+            planner_payload_version=planner_payload_version(prompt.wire_revision),
         )
         try:
             completion = await self._client.complete(
                 request,
-                RequirementPlannerPayload.model_validate,
+                partial(decode_planner_reply, wire_revision=prompt.wire_revision),
                 deadline=work_deadline or deadline,
             )
         except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
@@ -276,11 +279,12 @@ class ClaudeEscalationPlannerProvider:
             schema=prompt.response_schema,
             images=_source_images(invocation, prompt),
             attempt="repair" if repair else "first",
+            planner_payload_version=planner_payload_version(prompt.wire_revision),
         )
         try:
             completion = await self._controller.complete(
                 request,
-                RequirementPlannerPayload.model_validate,
+                partial(decode_planner_reply, wire_revision=prompt.wire_revision),
                 job_id=job_id,
                 trigger=self._trigger,
                 deadline=work_deadline or deadline,

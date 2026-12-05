@@ -28,6 +28,7 @@ from image_correction.production_prompt_formats import build_verified_prompt_env
 from image_correction.prompt_segments import locate_excerpt, segment_prompt
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptRole
 from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     LEDGER_CONTRACT_VERSION,
     LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
@@ -41,7 +42,7 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
     ledger_from_planner_payload,
     planner_segments,
-    resolve_planner_payload,
+    resolve_planner_payload_traced,
 )
 from image_correction.vlm_provider_ids import same_stored_identity
 
@@ -216,21 +217,25 @@ def construct_reviewed_ledger(
         raise ReviewedLedgerError("ledger_prompt_identity_mismatch")
     if original.parse_status is not ParseStatus.PARSED:
         raise ReviewedLedgerError("ledger_structure_unparsed")
-    by_index = {item.index: item for item in planner_segments(original)}
-    for item in proposal.payload.requirements:
-        segment = by_index.get(item.segment)
-        if segment is None or segment.declared_kind is not None:
-            raise ReviewedLedgerError("ledger_segment_invalid")
-        span = locate_excerpt(original.raw_content, segment, item.excerpt)
-        if span is None or (
-            unicodedata.normalize("NFC", original.raw_content[span[0] : span[1]])
-            != unicodedata.normalize("NFC", item.excerpt)
-        ):
-            raise ReviewedLedgerError("ledger_excerpt_not_exact")
+    contextual = proposal.payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+    if not contextual:
+        by_index = {item.index: item for item in planner_segments(original)}
+        for item in proposal.payload.requirements:
+            segment = by_index.get(item.segment)
+            if segment is None or segment.declared_kind is not None:
+                raise ReviewedLedgerError("ledger_segment_invalid")
+            span = locate_excerpt(original.raw_content, segment, item.excerpt)
+            if span is None or (
+                unicodedata.normalize("NFC", original.raw_content[span[0] : span[1]])
+                != unicodedata.normalize("NFC", item.excerpt)
+            ):
+                raise ReviewedLedgerError("ledger_excerpt_not_exact")
     # Bind selectors only on a typed edit job. The reviewed extraction method also keeps
     # command rows in the ledger because this path has no recorded order-check evidence.
-    edit_selector_plan = edit_instruction and bool(proposal.payload.source_selectors)
-    _bound, issues = resolve_planner_payload(
+    edit_selector_plan = edit_instruction and (
+        contextual or bool(proposal.payload.source_selectors)
+    )
+    _bound, issues, trace = resolve_planner_payload_traced(
         original, proposal.payload, edit_instruction=edit_selector_plan
     )
     if any(
@@ -253,6 +258,7 @@ def construct_reviewed_ledger(
         attempts=(),
         edit_instruction=edit_selector_plan,
         order_verdicts=None,
+        stage_count_review=settings.count_verdict.route == "reader",
     )
     if (
         ledger.status is not LedgerStatus.COMPLETE
@@ -277,7 +283,11 @@ def construct_reviewed_ledger(
     if fields.mode == "off":
         return reviewed
     return attach_language_record(
-        reviewed, proposal.payload, original, max_quote_characters=fields.max_quote_characters
+        reviewed,
+        proposal.payload,
+        original,
+        max_quote_characters=fields.max_quote_characters,
+        source_spans=trace.item_spans if contextual else None,
     )
 
 

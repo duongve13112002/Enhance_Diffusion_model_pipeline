@@ -46,7 +46,10 @@ from pydantic import ValidationError
 
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
-from image_correction.auto_reference_negation_judge import NegationJudgeCallable
+from image_correction.auto_reference_negation_judge import (
+    NegationJudgeCallable,
+    run_negation_judgement,
+)
 from image_correction.call_limits import admits
 from image_correction.candidate_text import candidate_text_from_settings
 from image_correction.claude_call_ledger import (
@@ -62,6 +65,7 @@ from image_correction.config import (
     RequirementPlannerSettings,
     ResolvedRuntimeSettings,
 )
+from image_correction.count_reader import CountReader, count_targets
 from image_correction.dino_identity_client import DinoIdentityClient, DinoIdentityClientError
 from image_correction.gemini_generator import (
     GeminiGenerator,
@@ -508,6 +512,7 @@ class ProductionGenerationStages:
         concept_stage: ConceptSelectionStage | None = None,
         model_memory: ModelMemoryStage | None = None,
         second_reader: NegationJudgeCallable | None = None,
+        second_reader_identity: Mapping[str, Any] | None = None,
         image_reader: NegationJudgeCallable | None = None,
         image_reader_identity: Mapping[str, Any] | None = None,
         transfer_reader_policy: StoreReaderPolicy | None = None,
@@ -525,6 +530,7 @@ class ProductionGenerationStages:
         # The profile's ``language_fields.reviewed_second_reader`` judge (provider by its role, the
         # reader factory); None unless the reader mode is ``judge``.
         self._second_reader = second_reader
+        self._second_reader_identity = second_reader_identity
         # T-E2f: the optional model-memory confirmers (None unless the profile has the pass on).
         self._model_memory = model_memory
         # R3-ROUTE-A-W2: the experimental concept pick (None unless the profile carries
@@ -770,6 +776,7 @@ class ProductionGenerationStages:
                 partial(self._judge_untrusted, context, untrusted)
             )
         fields = self._planner_settings.language_fields
+        count_reader = self._prompt_count_reader(context, ledger) if untrusted is None else None
         if (
             untrusted is None
             and keyword_set is not None
@@ -780,11 +787,24 @@ class ProductionGenerationStages:
             # C11 e3: the second reader runs here, before route A and retrieval, so a keyword it
             # does not affirm can be split by the planner identity and judged again.
             keyword_set, judge_record, mixed_record = await self._judge_and_repair(
-                context, ledger, keyword_set, identity=(provider_id, model_id), merged=merged
+                context,
+                ledger,
+                keyword_set,
+                identity=(provider_id, model_id),
+                merged=merged,
+                count_reader=count_reader,
             )
             if mixed_record is not None and merged is not None:
                 merged = replace(merged, rewrite_withdrawn=REWRITE_WITHDRAWN_MIXED_SPAN)
                 mixed_record["rewrite_withdrawn"] = True
+        elif (
+            count_reader is not None
+            and self._settings.correction is not None
+            and self._settings.correction.mode == "after_generation"
+        ):
+            await run_non_abandonable_thread(
+                partial(self._read_counts_without_retrieval, context, ledger, count_reader)
+            )
         return PlanOutcome(
             ledger,
             keyword_set,
@@ -796,7 +816,51 @@ class ProductionGenerationStages:
             image_reading=image_reading,
             keyword_judge_record=judge_record,
             mixed_span_record=mixed_record,
+            count_receipt=(
+                None
+                if count_reader is None or context.cancelled()
+                else count_reader.receipt(ledger)
+            ),
         )
+
+    def _prompt_count_reader(
+        self, context: StageContext, ledger: RequirementLedger
+    ) -> CountReader | None:
+        if self._planner_settings.count_verdict.route != "reader":
+            return None
+        judge, identity = self._second_reader, self._second_reader_identity
+        targets = count_targets(ledger)
+        if judge is None or identity is None or not targets:
+            return None
+        return CountReader(
+            judge,
+            prompt=context.submission.prompt,
+            job_id=context.job_id,
+            model=identity["model_id"],
+            targets=targets,
+            max_reply_bytes=self._planner_settings.max_response_bytes,
+        )
+
+    def _read_counts_without_retrieval(
+        self, context: StageContext, ledger: RequirementLedger, reader: CountReader
+    ) -> None:
+        timeout = self._planner_settings.language_fields.reviewed_second_reader.timeout_seconds
+        remaining = context.deadline_monotonic - time.monotonic()
+        if timeout is None or remaining <= 0:
+            return
+        with bound_reader_request_policy(context.submission.allow_cloud is True):
+            result = run_negation_judgement(
+                reader,
+                questions=(),
+                request_text=context.submission.prompt,
+                ledger=ledger,
+                timeout_seconds=min(remaining, timeout),
+                owner_run_id=context.job_id,
+                cancelled=context.cancelled,
+                count_enabled=True,
+            )
+        if result.failure is not None or context.deadline_monotonic <= time.monotonic():
+            reader.discard_verdict()
 
     def _span_splitter(
         self, context: StageContext, merged: MergedGenerationPlan | None
@@ -842,6 +906,7 @@ class ProductionGenerationStages:
         *,
         identity: tuple[str, str],
         merged: MergedGenerationPlan | None,
+        count_reader: CountReader | None = None,
     ) -> tuple[GenerationKeywordSet, dict[str, Any], dict[str, Any] | None]:
         """Reader call 1, then at most ``mixed_span_repair_max_calls`` splits and one re-judge.
 
@@ -856,8 +921,12 @@ class ProductionGenerationStages:
         fields = self._planner_settings.language_fields
         cap = fields.reviewed_second_reader.max_calls_per_job or 0
         first = await run_non_abandonable_thread(
-            partial(self._reader_outcome, context, before, frozenset())
+            partial(self._reader_outcome, context, before, frozenset(), count_reader=count_reader)
         )
+        if count_reader is not None and (
+            first.failure is not None or context.deadline_monotonic <= time.monotonic()
+        ):
+            count_reader.discard_verdict()
         after = apply_judgement(before, first, exposed=frozenset(), unknown_policy="exclude")
         record = judgement_record(
             before, after, first, policy="exclude", ledger_mode=TRUSTED_JUDGE_MODE
@@ -1023,7 +1092,12 @@ class ProductionGenerationStages:
         return result, record, mixed
 
     def _reader_outcome(
-        self, context: StageContext, before: GenerationKeywordSet, exposed: frozenset[str]
+        self,
+        context: StageContext,
+        before: GenerationKeywordSet,
+        exposed: frozenset[str],
+        *,
+        count_reader: CountReader | None = None,
     ) -> JudgeOutcome:
         """One second-reader call over ``before``'s requested keywords (blocking)."""
 
@@ -1037,7 +1111,8 @@ class ProductionGenerationStages:
                 prompt=context.submission.prompt,
                 exposed=exposed,
                 verifier=reader_as_verifier(
-                    self._second_reader, request_sha256=before.original_prompt_sha256
+                    count_reader or self._second_reader,
+                    request_sha256=before.original_prompt_sha256,
                 ),
                 owner_run_id=context.job_id,
                 timeout_seconds=reader.timeout_seconds,
@@ -1045,6 +1120,7 @@ class ProductionGenerationStages:
                 cancelled=context.cancelled,
                 caller_prompt=context.submission.enhanced_prompt,
                 entity_span_rows=self._settings.retrieval.entity_span_rows,
+                count_enabled=count_reader is not None,
             )
 
     async def _read_image_numbers(
@@ -2369,6 +2445,7 @@ def build_production_stages(
         count_gate=generation_count_gate(resolved, source=verifier_source),
         concept_stage=concept_stage,
         second_reader=getattr(requirement_runtime, "second_reader", None),
+        second_reader_identity=getattr(requirement_runtime, "second_reader_identity", None),
         image_reader=getattr(requirement_runtime, "image_reader", None),
         image_reader_identity=getattr(requirement_runtime, "image_reader_identity", None),
         model_memory=model_memory_stage_from_settings(

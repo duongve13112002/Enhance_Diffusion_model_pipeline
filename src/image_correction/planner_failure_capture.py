@@ -53,6 +53,7 @@ class FailedReply:
     classification: PlannerSchemaClassification | None
     # The merged reply's closed refusal code (it may name a failure other than the plan's).
     failure_code: str | None = None
+    planner_payload_version: Literal["5", "6"] = PLANNER_PAYLOAD_CONTRACT_VERSION
 
     def __repr__(self) -> str:
         return f"FailedReply(path={self.path!r}, attempt={self.attempt!r}, content=<redacted>)"
@@ -143,7 +144,7 @@ def _record(reply: FailedReply) -> bytes:
         "call_id": reply.call_id,
         "attempt": reply.attempt,
         "path": reply.path,
-        "planner_payload_version": PLANNER_PAYLOAD_CONTRACT_VERSION,
+        "planner_payload_version": reply.planner_payload_version,
         "failure_code": reply.failure_code,
         "classification": (
             None

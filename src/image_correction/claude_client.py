@@ -14,7 +14,7 @@ import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from uuid import uuid4
 
 from PIL import Image, ImageCms, UnidentifiedImageError
@@ -573,6 +573,7 @@ class ClaudeStageRequest:
     # Decision 755 (D4): this call's own completion bound (a profile value), or ``None`` for
     # ``claude.max_output_tokens``. Inside ``max_tokens`` of the request hash.
     max_output_tokens: int | None = None
+    planner_payload_version: Literal["5", "6"] = "5"
 
     def __post_init__(self) -> None:
         if self.max_output_tokens is not None and (
@@ -1360,6 +1361,7 @@ class ClaudeStageClient:
                             attempt=request.attempt,
                             path="claude",
                             classification=classified,
+                            planner_payload_version=request.planner_payload_version,
                         ),
                         max_bytes=self.settings.max_response_bytes,
                     )

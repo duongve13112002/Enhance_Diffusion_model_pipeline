@@ -96,6 +96,7 @@ from image_correction.correction_gate import (
     CorrectionReviewBundle,
     PreEditorOutcome,
     PreEditorStatus,
+    restore_stored_count_authority,
 )
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
@@ -168,6 +169,7 @@ from image_correction.reference_pipeline import BoundReferenceContext, Reference
 from image_correction.region_replan import RegionCheckError, RegionVerdict, hint_box_percent
 from image_correction.region_scope import edit_has_support_in_mask
 from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     LEDGER_CONTRACT_VERSION,
     LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
@@ -1842,6 +1844,15 @@ def _count_selection_approval(
     a kept instance is bound, and the pass and whole verifications decide.
     """
 
+    from image_correction.requirement_reconciliation import has_prompt_count_authority
+
+    if (
+        ledger.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        and not has_prompt_count_authority(ledger, plan)
+    ):
+        from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
+
+        raise AutomaticRefusal("G29", EDIT_COUNT_VERDICT_REQUIRED)
     results = (
         ()
         if preview.response is None
@@ -2377,6 +2388,7 @@ def require_reviewed_second_reader(
     parent_job_id: str,
     second_reader: NegationJudgeCallable | None,
     request_allow_cloud: bool,
+    count_reader_model: str | None = None,
 ) -> bool:
     """Refuse a reviewed child whose wanted requirements no second reader affirmed.
 
@@ -2400,6 +2412,48 @@ def require_reviewed_second_reader(
         return False
     if second_reader is None:
         raise OperatorReviewError("reviewed_second_reader_unavailable")
+    if count_reader_model is not None and ledger.bound_edit_counts:
+        from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
+        from image_correction.auto_reference_negation_judge import (
+            reviewed_second_reader_questions,
+            run_negation_judgement,
+        )
+        from image_correction.count_reader import CountReader, count_targets
+
+        if planner.count_verdict.route != "reader":
+            raise OperatorReviewError(EDIT_COUNT_VERDICT_REQUIRED)
+        reader = CountReader(
+            second_reader,
+            prompt=request_text,
+            job_id=parent_job_id,
+            model=count_reader_model,
+            targets=count_targets(ledger),
+            max_reply_bytes=planner.max_response_bytes,
+        )
+        questions = reviewed_second_reader_questions(ledger)
+        with bound_reader_request_policy(request_allow_cloud):
+            run = run_negation_judgement(
+                reader,
+                questions=questions,
+                request_text=request_text,
+                ledger=ledger,
+                timeout_seconds=fields.reviewed_second_reader.timeout_seconds,
+                owner_run_id=f"{parent_job_id}.reviewed-second-reader"[:256],
+                count_enabled=True,
+            )
+        if run.verdicts is None or any(
+            run.verdicts.get(item.requirement_id) != "affirmed" for item in questions
+        ):
+            raise OperatorReviewError("reviewed_second_reader_not_affirmed")
+        if any(
+            not any(
+                claim.agrees_with(ledger.original_prompt_sha256, verdict)
+                for verdict in reader.verdicts
+            )
+            for claim in ledger.bound_edit_counts
+        ):
+            raise OperatorReviewError(EDIT_COUNT_VERDICT_REQUIRED)
+        return True
     with bound_reader_request_policy(request_allow_cloud):
         affirmed = run_reviewed_second_reader(
             second_reader,
@@ -2535,6 +2589,7 @@ def fork_reviewed_child(
     if ledger is None:
         raise OperatorReviewError("ledger_replacement_required")
     if ledger_review is not None:
+        claude = resolved.settings.claude
         affirmed = require_reviewed_second_reader(
             planner,
             ledger,
@@ -2542,6 +2597,7 @@ def fork_reviewed_child(
             parent_job_id=packet.parent_job_id,
             second_reader=second_reader if second_reader is not None else composition.second_reader,
             request_allow_cloud=parent.assets.request.policy.allow_cloud is True,
+            count_reader_model=None if claude is None else claude.model_id,
         )
         required = planner.language_fields.mode == "required"
         ledger_review = ledger_review.model_copy(
@@ -3429,6 +3485,14 @@ def _durable_review_bundle(
             ),
         )
         typed["reconciliation"] = ObservationReconciliation.model_validate(raw["reconciliation"])
+        restore_stored_count_authority(
+            raw.get("prompt_count_authority"),
+            plan=typed["audit_plan"],
+            ledger=typed["ledger"],
+            job_id=job_id,
+            resolved=resolved,
+            allow_cloud=context.policy.allow_cloud is True,
+        )
         bundle = CorrectionReviewBundle.model_validate(typed)
     except (KeyError, TypeError, ValueError) as error:
         raise OperatorReviewError("stored review bundle cannot be revalidated") from error
@@ -3824,6 +3888,10 @@ def _fork_accepted_placement(
         )
         ledger = proposal.ledger
         request = proposal.child_request
+        if proposal.evidence.prompt_counts is not None:
+            plan._prompt_count_authority = proposal.evidence.prompt_counts.audit_authority(
+                request.request_id, proposal.plan_sha256
+            )
         bundle = CorrectionReviewBundle(
             request_id=request.request_id,
             original_prompt_id=ledger.original_prompt_id,
@@ -3838,6 +3906,7 @@ def _fork_accepted_placement(
             audit_plan_sha256=proposal.plan_sha256,
             audit_plan=plan,
             reconciliation=reconcile_audit_plan(ledger, plan),
+            prompt_count_authority=plan._prompt_count_authority,
             qwen_live_receipt=None,
             auto_references=proposal.auto_references,
         )

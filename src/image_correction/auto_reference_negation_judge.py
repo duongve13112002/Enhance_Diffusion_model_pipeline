@@ -162,6 +162,8 @@ class NegationRun:
     replies: tuple[NegationJudgeReply, ...]
     # The sha256 of the request text sent to the judge; ``None`` when nothing was sent.
     request_sha256: str | None = None
+    template_id: str | None = None
+    template_sha256: str | None = None
 
 
 def negation_wire_ids(questions: Sequence[NegationQuestion]) -> list[str]:
@@ -171,7 +173,11 @@ def negation_wire_ids(questions: Sequence[NegationQuestion]) -> list[str]:
 
 
 def negation_request_text(
-    questions: Sequence[NegationQuestion], *, request_text: str, ledger: RequirementLedger
+    questions: Sequence[NegationQuestion],
+    *,
+    request_text: str,
+    ledger: RequirementLedger,
+    count_only: bool = False,
 ) -> str:
     """The exact user text of one judgement request (pure; the replay renders it again)."""
 
@@ -182,7 +188,7 @@ def negation_request_text(
         "request_sha256": request_sha256,
         "requirements": [
             {"id": item.id, "kind": item.kind.value, "text": item.text}
-            for item in ledger.requirements
+            for item in (() if count_only else ledger.requirements)
         ],
         "keywords": [
             {
@@ -206,6 +212,7 @@ def run_negation_judgement(
     timeout_seconds: float,
     owner_run_id: str,
     cancelled: Callable[[], bool] = lambda: False,
+    count_enabled: bool = False,
 ) -> NegationRun:
     """Ask once for every question; return verdicts only from a fully valid reply."""
 
@@ -216,11 +223,13 @@ def run_negation_judgement(
     owners = {wire_id: item.requirement_id for wire_id, item in zip(ids, questions, strict=True)}
     if len(set(owners.values())) != len(owners):
         raise ValueError("each negation question names one requirement")
-    if not questions:
+    if not questions and not count_enabled:
         return NegationRun({}, None, 0, None, ())
     if cancelled():
         return NegationRun(None, "cancelled", 0, None, ())
-    user_text = negation_request_text(questions, request_text=request_text, ledger=ledger)
+    user_text = negation_request_text(
+        questions, request_text=request_text, ledger=ledger, count_only=not questions
+    )
     sent = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
     try:
         reply = judge(
@@ -238,7 +247,9 @@ def run_negation_judgement(
         return NegationRun(None, "vlm_failed", 1, None, (), sent)
     if not _bound(reply):
         return NegationRun(None, "vlm_reply_unbound", 1, None, (), sent)
-    parsed = parse_negation_verdicts(reply.content, ids, request_sha256)
+    parsed = parse_negation_verdicts(
+        reply.content, ids, request_sha256, count_enabled=count_enabled
+    )
     if parsed is None:
         return NegationRun(None, "vlm_reply_invalid", 1, reply.model, (reply,), sent)
     return NegationRun(
@@ -293,7 +304,10 @@ def response_schema(keyword_ids: Sequence[str], request_sha256: str) -> dict[str
                     "additionalProperties": False,
                     "required": ["keyword_id", "verdict", "reason"],
                     "properties": {
-                        "keyword_id": {"type": "string", "enum": list(keyword_ids)},
+                        "keyword_id": {
+                            "type": "string",
+                            **({"enum": list(keyword_ids)} if keyword_ids else {}),
+                        },
                         "verdict": {"type": "string", "enum": list(NEGATION_VERDICTS)},
                         "reason": {
                             "type": "string",
@@ -308,7 +322,7 @@ def response_schema(keyword_ids: Sequence[str], request_sha256: str) -> dict[str
 
 
 def parse_negation_verdicts(
-    content: str, keyword_ids: Sequence[str], request_sha256: str
+    content: str, keyword_ids: Sequence[str], request_sha256: str, *, count_enabled: bool = False
 ) -> dict[str, str] | None:
     """The verdict per id of a strictly valid reply naming every id once, else None."""
 
@@ -335,7 +349,12 @@ def parse_negation_verdicts(
         )
     except (ValueError, RecursionError):
         return None
-    if not isinstance(payload, dict) or set(payload) != {"request_sha256", "verdicts"}:
+    keys = {"request_sha256", "verdicts"}
+    if count_enabled:
+        from image_correction.count_reader import COUNT_REPLY_FIELDS
+
+        keys.update(COUNT_REPLY_FIELDS)
+    if not isinstance(payload, dict) or set(payload) != keys:
         return None
     if payload["request_sha256"] != request_sha256:
         return None

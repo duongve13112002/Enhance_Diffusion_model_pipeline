@@ -464,6 +464,34 @@ def occurs_as_whole_words(text: str, quote: str) -> bool:
     return bool(quote) and unicodedata.normalize("NFC", quote) in unicodedata.normalize("NFC", text)
 
 
+def contextual_excerpt_occurrences(
+    raw: str, segment: PromptSegment, excerpt: str, left: str, right: str
+) -> tuple[tuple[int, int], ...]:
+    """Resolve a verbatim context window and a contiguous focus with raw provenance."""
+    normalize = unicodedata.normalize
+    prefix, focus, suffix = (normalize("NFC", text) for text in (left, excerpt, right))
+    window = left + excerpt + right
+    if not focus or normalize("NFC", window) != prefix + focus + suffix:
+        return ()
+    text = raw[segment.start : segment.end]
+    matches: set[tuple[int, int]] = set()
+    for start, end in nfc_occurrences(text, window):
+        actual = text[start:end]
+        for first, last in nfc_occurrences(actual, focus):
+            if normalize("NFC", actual[:first]) != prefix:
+                continue
+            if normalize("NFC", actual[last:]) != suffix:
+                continue
+            first_raw, last_raw = start + first, start + last
+            if any(
+                offset < len(text) and unicodedata.category(text[offset]).startswith("M")
+                for offset in (first_raw, last_raw)
+            ):
+                continue
+            matches.add((segment.start + first_raw, segment.start + last_raw))
+    return tuple(sorted(matches))
+
+
 def excerpt_is_ambiguous(
     raw: str,
     segment: PromptSegment,

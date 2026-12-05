@@ -79,7 +79,6 @@ _LOCATION_FIELDS = (
     | frozenset(RequirementPlannerPayload.model_fields)
 )
 _ROOT_CODES: dict[str, PlannerSchemaCode] = {
-    "planner_binding_version": "binding_version",
     "planner_binding_duplicate": "binding_duplicate",
     "planner_binding_self": "binding_self",
     "planner_binding_range": "binding_range",
@@ -99,6 +98,8 @@ _ROOT_CODES: dict[str, PlannerSchemaCode] = {
 # ``RequirementPlannerPayload`` or the models it nests must be listed here or in ``_ROOT_CODES``
 # (test_planner_schema_codes pins that), so a new validator cannot fall to ``other_validation``.
 _CUSTOM_CODES: dict[str, PlannerSchemaCode] = {
+    # The active decoder places a wire mismatch on contract_version.
+    "planner_binding_version": "binding_version",
     "planner_source_offset_pair": "source_offset_pair",
     "planner_source_offset_order": "source_offset_order",
     "planner_duplicate_dependency_index": "duplicate_dependency_index",

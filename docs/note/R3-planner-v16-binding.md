@@ -1,0 +1,47 @@
+# Standalone planner v6/v16 acceptance (R-261, R-267)
+
+The laptop round had 0 of 10 FLUX edit deliverables (`runs/lr779/edit-arms/`).
+The R4 `gen-cnt-01` planner reply also failed binding (`runs/lr779/arms-r4/`).
+Its focal `on` matched twice. Other replies assigned edit coverage to the
+wrong graph role. The [wire contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16)
+defines how context selects a raw span and typed roles lower to the existing
+checks. Use the [profile keys and overlay](../../configs/README.md#requirement-planner-wire-and-count-verdict)
+to select the standalone revision and reader route.
+
+## Offline evidence
+
+- Evidence-derived fixtures for `gen-cnt-01`, `obj-02-r3`, `cnt-02`, `vn-02`,
+  `neg-01` and `neg-03` produced 6 trusted graphs. All 6 unsafe twins refused.
+  The observed false-refusal count was 0 of 6 on the scripted positives.
+  [Replay tests](../../tests/unit/test_planner_v16_binding.py)
+- The generation replay binds `on` at raw offsets `[43,45)` and checks the
+  total of four. A matching count reading admits placement. Abstention and
+  disagreement hold. The fixture makes one retrieval reader invocation with
+  or without the count cohort. Separate edit fixtures cover coalescing and the
+  count-only fallback. [Generation replay](../../tests/unit/test_v16_generation_count_replay.py) ·
+  [Edit reader tests](../../tests/unit/test_v16_count_reader.py)
+- SQLite restart restores an intact receipt. A separately sealed receipt with a
+  foreign job ID fails inside plan restoration. The resume and correction gates
+  each check the job binding. [Resume checks](../../tests/unit/test_v16_generation_count_replay.py)
+
+## Limits
+
+- The laptop overlays use Claude Haiku 5.5 for both roles (`same_model`).
+  The count verdict comes from a separate reading that omits the planner
+  value. Independent-model agreement, live same-model agreement, false
+  refusals, and reader-quota headroom remain unmeasured. Measure on paired,
+  pre-registered generation and edit cases with adjudicated counts and
+  per-job call receipts. [Laptop generation](../../configs/overlays/c11-haiku-laptop-gen.example.yaml) ·
+  [Laptop edit](../../configs/overlays/c11-haiku-laptop-edit.example.yaml)
+- The selector boundary guard can refuse an interior match in unspaced text
+  (DC7). Locators check exact NFC and valid raw seams, including combining
+  sequences. Whole extended grapheme segmentation remains out of scope.
+  The impact outside the offline Unicode fixtures is unmeasured.
+  [Locator and boundary cases](../../tests/unit/test_planner_v16_binding.py)
+- v15 retains the pre-existing F1b behavior. Some model-declared quantitative
+  edits can gain authority without a prompt-count reader verdict. The v6
+  count requirement applies only to v6 ledgers.
+- Merged v16 and non-Claude count-reader transport are unsupported. The
+  owned-store receipt seal detects inconsistency across the job record and
+  plan artifact. An actor able to rewrite both is outside that integrity
+  boundary. Raw reader replies are not persisted.
