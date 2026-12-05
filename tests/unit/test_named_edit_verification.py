@@ -223,6 +223,33 @@ def owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
     return resolved, source, candidate
 
 
+def with_planner_reruns(
+    resolved: ResolvedRuntimeSettings, grants: tuple[str, ...], *, planner_cap: int = 2
+) -> ResolvedRuntimeSettings:
+    block = resolved.settings.named_edit_verification
+    assert block is not None
+    manifest, _ = load_edit_manifest(resolved.project_paths, block)
+    jobs = [
+        NamedEditJob.model_validate(job.model_dump() | {"planner_rerun_grants": grants})
+        if job.arm == "flux"
+        else job
+        for job in manifest.jobs
+    ]
+    slots = tuple(
+        slot.model_copy(update={"planner": planner_cap}) if slot.arm == "flux" else slot
+        for slot in block.slots
+    )
+    updated = register(
+        resolved.project_paths.root,
+        block.model_copy(update={"slots": slots}),
+        jobs,
+        path="configs/edit-rerun-jobs.json",
+    )
+    return replace(
+        resolved, settings=resolved.settings.model_copy(update={"named_edit_verification": updated})
+    )
+
+
 def admit(resolved: ResolvedRuntimeSettings, source: bytes, **options: Any) -> EditSourceBinding:
     values: dict[str, Any] = {
         "arm": "flux",
@@ -441,6 +468,102 @@ def test_planner_repair_reader_and_round_slots_use_disjoint_ids(
         bound, "verification", 1, None
     )
     assert candidate != source
+
+
+def test_laptop_manifest_grants_only_the_registered_flux_job_and_preserves_legacy_id() -> None:
+    root = Path(__file__).resolve().parents[2]
+    data = (root / "configs/claude-named-edit/c11-haiku-laptop-3-jobs.json").read_bytes()
+    manifest = NamedEditManifest.model_validate(edit_document(data))
+    (job,) = [job for job in manifest.jobs if job.planner_rerun_grants]
+    assert (job.arm, job.case_id, job.planner_rerun_grants) == ("flux", "edit-obj-01", ("854",))
+    legacy = NamedEditJob.model_validate(
+        {name: value for name, value in job.model_dump().items() if name != "planner_rerun_grants"}
+    )
+    assert legacy.planner_rerun_grants == () and "planner_rerun_grants" not in legacy.model_dump()
+    binding = EditSourceBinding(legacy, sha256(data), manifest.window.reader_window, "test")
+    assert named_edit_call_id(binding, "planner", 0, None) == (
+        "claude-named-edit:c379a8a25dd99456e1b5d7d2ef584235ab8721c2723580e1d9784a103be169bf"
+    )
+
+
+@pytest.mark.parametrize(
+    ("grants", "expected_indices"), [((), (0, 1)), (("854",), (2, 3)), (("854", "900"), (4, 5))]
+)
+def test_planner_reruns_allocate_collision_free_normal_and_repair_slots(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+    grants: tuple[str, ...],
+    expected_indices: tuple[int, int],
+) -> None:
+    resolved, source, _ = owned_edit
+    legacy = admit(resolved, source)
+    granted = with_planner_reruns(resolved, grants)
+    bound = admit(granted, source)
+    deadline = time.monotonic() + 30
+    with bind_edit_source(bound):
+        normal, _, _ = admit_edit_call(granted, request(), phase="planner", deadline=deadline)
+        repair, _, _ = admit_edit_call(
+            granted, request(attempt="repair"), phase="planner", deadline=deadline
+        )
+    assert (normal, repair) == tuple(
+        named_edit_call_id(bound, "planner", index, None) for index in expected_indices
+    )
+    earlier = {
+        named_edit_call_id(legacy, "planner", index, None) for index in range(expected_indices[0])
+    }
+    assert normal != repair and earlier.isdisjoint((normal, repair))
+    for phase, reader in (("verification", None), ("reader", "reviewed_second_reader")):
+        assert named_edit_call_id(bound, phase, 0, reader) == named_edit_call_id(
+            legacy, phase, 0, reader
+        )
+
+
+def test_planner_rerun_cannot_enable_repair_outside_the_configured_cap(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, source, _ = owned_edit
+    granted = with_planner_reruns(resolved, ("854",), planner_cap=1)
+    bound = admit(granted, source)
+    deadline = time.monotonic() + 30
+    with bind_edit_source(bound):
+        slot, _, _ = admit_edit_call(granted, request(), phase="planner", deadline=deadline)
+        assert slot == named_edit_call_id(bound, "planner", 2, None)
+        with pytest.raises(ClaudeSetupError, match="slot_refused"):
+            admit_edit_call(granted, request(attempt="repair"), phase="planner", deadline=deadline)
+
+
+@pytest.mark.parametrize(
+    ("modifier", "error"),
+    [
+        ({"planner_rerun_grants": ["854", "854"]}, "unique"),
+        ({"planner_rerun_grants": ["900", "854"]}, "decision order"),
+        ({"planner_rerun_grants": ["854", "0854"]}, "unique"),
+        ({"planner_rerun_grants": ["\uff18\uff15\uff14"]}, "decision numbers"),
+        ({"planner_rerun_grants": ["854a"]}, "decision numbers"),
+        ({"planner_rerun_grants": [854]}, "valid string"),
+        ({"planner_rerun_grants": "854"}, "valid tuple"),
+        ({"arm": "codex"}, "FLUX edit arm"),
+        ({"mode": "generation"}, "Input should be 'edit'"),
+    ],
+)
+def test_manifest_load_refuses_malformed_or_misplaced_planner_grants(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+    modifier: dict[str, object],
+    error: str,
+) -> None:
+    resolved, _, _ = owned_edit
+    block = resolved.settings.named_edit_verification
+    assert block is not None
+    manifest, _ = load_edit_manifest(resolved.project_paths, block)
+    document = manifest.model_dump(mode="json", by_alias=True)
+    job = next(job for job in document["jobs"] if job["arm"] == "flux")
+    job.update({"planner_rerun_grants": ["854"], **modifier})
+    pin = write(
+        resolved.project_paths.root,
+        "configs/edit-invalid-rerun.json",
+        json.dumps(document).encode(),
+    )
+    with pytest.raises(ValueError, match=error):
+        load_edit_manifest(resolved.project_paths, block.model_copy(update={"manifest": pin}))
 
 
 def test_generation_headroom_is_checked_before_edit_registration(
@@ -1075,9 +1198,15 @@ def test_aud040_setup_refuses_multiple_grants_for_one_named_reader_phase(
         pytest.fail(f"the loader admitted two reader slots but both calls bind {ids!r}")
 
 
-@pytest.mark.parametrize(("role", "ceiling"), [("planner", 5), ("reader", 2)])
+@pytest.mark.parametrize(
+    ("role", "ceiling", "rerun_granted"),
+    [("planner", 5, False), ("reader", 2, False), ("planner", 6, True)],
+)
 def test_aud040_shared_capacity_includes_registered_generation_planner_and_reader(
-    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes], role: str, ceiling: int
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+    role: str,
+    ceiling: int,
+    rerun_granted: bool,
 ) -> None:
     resolved, _, _ = owned_edit
     current = resolved.settings
@@ -1119,6 +1248,9 @@ def test_aud040_shared_capacity_includes_registered_generation_planner_and_reade
             "claude": current.claude.model_copy(update={"ledger": generation.claude.ledger}),
         }
     )
+    if rerun_granted:
+        validate_edit_capacity(resolved.project_paths, settings)
+        settings = with_planner_reruns(replace(resolved, settings=settings), ("854",)).settings
     with pytest.raises(ValueError, match=f"registered slots exceed the {role} ceiling"):
         validate_edit_capacity(resolved.project_paths, settings)
 

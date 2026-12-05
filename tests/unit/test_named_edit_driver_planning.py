@@ -22,7 +22,11 @@ from test_r3_e2e_edit_driver import (
 
 import image_correction
 from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
-from image_correction.claude_call_ledger import read_named_edit_counts
+from image_correction.claude_call_ledger import (
+    ClaudeCallLedger,
+    read_ledger_call_ids,
+    read_named_edit_counts,
+)
 from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
 from image_correction.claude_runtime import NamedEditStageClient
 from image_correction.config import ResolvedRuntimeSettings
@@ -41,7 +45,7 @@ from image_correction.correction_jobs import (
 from image_correction.correction_jobs_api import planning_details
 from image_correction.edit_e2e_service import EditJob, EditOutputs, EditSubmission
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.named_edit_verification import bind_edit_source
+from image_correction.named_edit_verification import bind_edit_source, named_edit_call_id
 from image_correction.planner_attribution import (
     collect_edit_provider_failures,
     record_claude_refusal,
@@ -55,8 +59,14 @@ from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import make_requirement_planner_service
 from tests.unit import test_named_edit_verification
-from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory
-from tests.unit.test_named_edit_verification import CASE, PROMPT, SOURCE_PATH, admit
+from tests.unit.claude_fixtures import USD_CALL, DummySecretLoader, FakeClient, FakeFactory
+from tests.unit.test_named_edit_verification import (
+    CASE,
+    PROMPT,
+    SOURCE_PATH,
+    admit,
+    with_planner_reruns,
+)
 
 owned_edit = test_named_edit_verification.owned_edit
 
@@ -216,6 +226,74 @@ def test_sibling_and_pre_attempt_failure_details_are_content_free() -> None:
     assert all(recorded[role]["request_sent"] is False for role in sibling_codes)
     assert "request_sent" not in recorded["planner"]
     assert all(value not in json.dumps(details) for value in sensitive.split())
+
+
+def test_preflight_reports_current_planner_slot_free_and_original_spent(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    resolved, source, _ = owned_edit
+    paths = resolved.project_paths
+    named = resolved.settings.named_edit_verification
+    claude = resolved.settings.claude
+    assert named is not None and claude is not None
+    plan_path = _write_plan(
+        paths.root,
+        _edit_plan(
+            provider_profile_id=named.editor_route,
+            policy={**POLICY, "allow_cloud": True},
+            cases=[
+                _edit_case(
+                    CASE,
+                    PROMPT,
+                    source_image=SOURCE_PATH,
+                    source_sha256=hashlib.sha256(source).hexdigest(),
+                )
+            ],
+        ),
+    )
+    plan, _ = drv.read_plan(paths, plan_path)
+    original = admit(resolved, source)
+    old_normal = named_edit_call_id(original, "planner", 0, None)
+    ledger = ClaudeCallLedger(paths, claude.ledger)
+    ledger.reserve(old_normal, "a" * 64, "planner", claude.escalation.budget.usd, USD_CALL)
+    with pytest.raises(drv.E2EError, match="named_edit_slot_already_reserved"):
+        drv._require_edit_profile(resolved, None, plan)
+
+    granted = with_planner_reruns(resolved, ("854",))
+    monkeypatch.setattr(drv, "load_runtime_settings", lambda *_: granted)
+    argv = [
+        "--project-root",
+        str(paths.root),
+        "--config",
+        str(paths.root / "configs/edit-jobs.json"),
+        "--plan",
+        str(plan_path),
+        "--check-named-edit-slots",
+    ]
+    ledger_path = paths.root / claude.ledger.path
+    assert drv.main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "ready",
+        "planner_slots": [
+            {
+                "case_id": CASE,
+                "normal_slots": [
+                    {"generation": 0, "grant_id": None, "status": "spent"},
+                    {"generation": 1, "grant_id": "854", "status": "free"},
+                ],
+            }
+        ],
+    }
+    assert read_ledger_call_ids(ledger_path, claude.ledger) == {old_normal}
+    new_normal = named_edit_call_id(original, "planner", 2, None)
+    ledger.reserve(new_normal, "b" * 64, "planner", claude.escalation.budget.usd, USD_CALL)
+    assert drv.main(argv) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "named_edit_slot_already_reserved"
+    assert result["planner_slots"][0]["normal_slots"][1]["status"] == "spent"
+    assert read_ledger_call_ids(ledger_path, claude.ledger) == {old_normal, new_normal}
 
 
 @pytest.mark.parametrize("condition", ["valid", "invalid-settings", "reserved-slot"])

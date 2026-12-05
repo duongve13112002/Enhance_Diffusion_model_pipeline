@@ -2017,7 +2017,11 @@ def require_edit_cloud_permission(settings: Any, plan: RunPlan) -> None:
 
 
 def _require_edit_profile(
-    resolved: ResolvedRuntimeSettings, service_client: Path | None, plan: RunPlan
+    resolved: ResolvedRuntimeSettings,
+    service_client: Path | None,
+    plan: RunPlan,
+    *,
+    planner_slots: list[dict[str, object]] | None = None,
 ) -> None:
     """An edit plan runs the profile's correction service in this process, automatically."""
 
@@ -2044,7 +2048,11 @@ def _require_edit_profile(
     )
     from image_correction.claude_capabilities import ClaudeSetupError
     from image_correction.named_edit_manifest import read_edit_artifact
-    from image_correction.named_edit_verification import admit_edit_source, named_edit_call_id
+    from image_correction.named_edit_verification import (
+        admit_edit_source,
+        named_edit_call_id,
+        named_edit_planner_normal_index,
+    )
 
     if plan.edit is None or plan.edit.provider_profile_id != block.editor_route:
         raise E2EError("named_edit_route_refused")
@@ -2081,7 +2089,26 @@ def _require_edit_profile(
             )
         except (ClaudeSetupError, OSError, ValueError):
             raise E2EError("named_edit_case_refused") from None
-        if named_edit_call_id(binding, "planner", 0, None) in held:
+        if not claude.roles.planner_primary.enabled:
+            continue
+        grants = binding.job.planner_rerun_grants
+        current = named_edit_call_id(
+            binding, "planner", named_edit_planner_normal_index(len(grants)), None
+        )
+        if planner_slots is not None:
+            normal_slots = []
+            for generation, decision in enumerate((None, *grants)):
+                index = named_edit_planner_normal_index(generation)
+                slot_id = named_edit_call_id(binding, "planner", index, None)
+                normal_slots.append(
+                    {
+                        "generation": generation,
+                        "grant_id": decision,
+                        "status": "spent" if slot_id in held else "free",
+                    }
+                )
+            planner_slots.append({"case_id": case.case_id, "normal_slots": normal_slots})
+        if current in held:
             raise E2EError(ClaudeNamedEditSlotReservedError.code)
 
 
@@ -2413,6 +2440,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    planner_slots: list[dict[str, object]] = []
     try:
         if args.check_named_edit_slots:
             paths = ProjectPaths(args.project_root)
@@ -2422,8 +2450,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise E2EError("named_edit_profile_required")
             if args.source_approval is not None or args.approved_subset:
                 raise E2EError("named_edit_uses_profile_approvals")
-            _require_edit_profile(resolved, args.service_client, plan)
-            print(json.dumps({"status": "ready"}))
+            _require_edit_profile(resolved, args.service_client, plan, planner_slots=planner_slots)
+            print(json.dumps({"status": "ready", "planner_slots": planner_slots}))
             return 0
         if not args.confirm_live:
             raise E2EError("confirm_live_required")
@@ -2448,10 +2476,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
     except E2EError as error:
-        failure = {"status": "failed", "reason": error.code}
+        failure: dict[str, object] = {"status": "failed", "reason": error.code}
         if error.reason is not None:
             # The closed rung of the refusal (e.g. the edit-cloud gate), beside the stable code.
             failure["detail"] = error.reason
+        if planner_slots:
+            failure["planner_slots"] = planner_slots
         print(json.dumps(failure))
         return 2
     except (ConfigurationError, OSError, ValueError):

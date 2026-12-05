@@ -232,6 +232,11 @@ def named_edit_call_id(
     return f"{NAMED_EDIT_CALL_PREFIX}{sha256(chr(0).join(parts).encode('utf-8'))}"
 
 
+def named_edit_planner_normal_index(generation: int) -> int:
+    """The wire layout reserves even normal and odd repair indices per generation."""
+    return 2 * generation
+
+
 def named_edit_visual_slot(suffix: str) -> int:
     """Map correction's whole and focused checks to distinct registered call slots."""
     if not suffix:
@@ -311,8 +316,9 @@ def admit_edit_call(
     elif source.job.arm != "flux":
         raise ClaudePreDispatchError("request_admission", "named_edit_role_refused")
     elif phase == "planner":
-        cap = grant.planner
-        index = int(request.attempt == "repair")
+        offset = named_edit_planner_normal_index(len(source.job.planner_rerun_grants))
+        cap = offset + grant.planner
+        index = offset + int(request.attempt == "repair")
         if images:
             expected = (("SOURCE", source.job.source_sha256),)
     else:

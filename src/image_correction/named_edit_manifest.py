@@ -5,15 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+    model_validator,
+)
 
 from image_correction.claude_arm_manifest import load_named_primary_manifest
 from image_correction.claude_call_ledger import claude_window_budget_hash
-from image_correction.claude_settings import normalized_ledger_path
+from image_correction.claude_settings import CLAUDE_ARM_DECISION, normalized_ledger_path
 from image_correction.edit_source_approval import (
     MAX_APPROVAL_BYTES,
     MAX_ENTRIES,
@@ -92,6 +101,22 @@ class NamedEditJob(EditDocument):
     source_sha256: Digest
     prompt_sha256: Digest
     approval_sha256: Digest
+    planner_rerun_grants: tuple[StrictStr, ...] = Field(
+        default=(), exclude_if=lambda grants: not grants
+    )
+
+    @model_validator(mode="after")
+    def validate_planner_reruns(self) -> NamedEditJob:
+        grants = self.planner_rerun_grants
+        if not grants:
+            return self
+        if self.arm != "flux":
+            raise ValueError("planner rerun grants require the FLUX edit arm")
+        if any(CLAUDE_ARM_DECISION.fullmatch(grant) is None for grant in grants):
+            raise ValueError("planner rerun grants must be decision numbers")
+        if any(int(first) >= int(second) for first, second in pairwise(grants)):
+            raise ValueError("planner rerun grants must be unique and in decision order")
+        return self
 
 
 class NamedEditManifest(EditDocument):
@@ -304,14 +329,16 @@ def validate_edit_capacity(paths: ProjectPaths, settings: RuntimeSettings) -> No
         for role, calls in generation.named_generation_call_demand(max_candidates=True).items()
     }
     for grant in block.slots:
-        count = sum(job.arm == grant.arm for job in manifest.jobs) * claude.attempts_per_call
+        jobs = [job for job in manifest.jobs if job.arm == grant.arm]
+        # Budget for potentially spent earlier generations as well as the active one.
+        planner_generations = len(jobs) + sum(len(job.planner_rerun_grants) for job in jobs)
         for role, calls in (
-            ("verification", grant.verification),
-            ("planner", grant.planner),
-            ("reader", sum(grant.readers.values())),
+            ("verification", len(jobs) * grant.verification),
+            ("planner", planner_generations * grant.planner),
+            ("reader", len(jobs) * sum(grant.readers.values())),
         ):
             key = ("evaluation", role)
-            costs[key] = costs.get(key, 0) + count * calls
+            costs[key] = costs.get(key, 0) + calls * claude.attempts_per_call
     for (purpose, role), cost in costs.items():
         limits = claude.ledger.named_escalation_role_limits
         ceiling = (
