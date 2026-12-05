@@ -314,7 +314,9 @@ class EditServiceLike(Protocol):
 
     async def cancel(self, actor_id: str, job_id: str) -> EditJob: ...
 
-    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs: ...
+    async def outputs(
+        self, actor_id: str, job_id: str, *, diagnostics: bool = False
+    ) -> EditOutputs: ...
 
 
 class CallCounter(Protocol):
@@ -1367,7 +1369,7 @@ async def _run_edit_case(
             return _service_error(
                 case, case_dir, totals, "edit_receipt_id_mismatch", idempotency_key=request_id
             )
-        outputs = await service.outputs(ACTOR_ID, job.job_id)
+        outputs = await service.outputs(ACTOR_ID, job.job_id, diagnostics=True)
     except EditServiceError as error:
         return _service_error(case, case_dir, totals, error.code, job_id=job.job_id)
     files = _write_edit_images(outputs, case_dir)
@@ -1389,6 +1391,7 @@ async def _run_edit_case(
         "unverified_reason": outputs.unverified_reason,
         "caps": list(outputs.cap_reasons),
         "planner_attribution": planning.get("planner_attribution"),
+        "provider_failures": planning.get("provider_failures", []),
         "audit_reason_codes": planning.get("audit_codes", []),
         "planning_evidence_status": planning.get("status", "unavailable"),
         "driver_wall_seconds": round(wall, 3),
@@ -1397,7 +1400,10 @@ async def _run_edit_case(
         "claude_job_escalation": claude_job,
         **files,
     }
-    _write_json(case_dir / "job.json", edit_job_document(job, record))
+    _write_json(
+        case_dir / "job.json",
+        {**edit_job_document(job, record), "provider_failures": row["provider_failures"]},
+    )
     _write_json(case_dir / "terminal.json", row)
     _write_json(
         case_dir / "timing.json",
@@ -2032,12 +2038,27 @@ def _require_edit_profile(
     if block is None:
         require_edit_cloud_permission(resolved.settings, plan)
         return
+    from image_correction.claude_call_ledger import (
+        ClaudeNamedEditSlotReservedError,
+        read_ledger_call_ids,
+    )
     from image_correction.claude_capabilities import ClaudeSetupError
     from image_correction.named_edit_manifest import read_edit_artifact
-    from image_correction.named_edit_verification import admit_edit_source
+    from image_correction.named_edit_verification import admit_edit_source, named_edit_call_id
 
     if plan.edit is None or plan.edit.provider_profile_id != block.editor_route:
         raise E2EError("named_edit_route_refused")
+    claude = resolved.settings.claude
+    assert claude is not None
+    held: frozenset[str] = frozenset()
+    if claude.roles.planner_primary.enabled:
+        try:
+            ledger_path = resolved.project_paths.resolve(
+                block.window.ledger_path, approved_directories={"runs"}
+            )
+            held = read_ledger_call_ids(ledger_path, claude.ledger)
+        except (OSError, RuntimeError, ValueError):
+            raise E2EError("named_edit_slot_check_failed") from None
     for case in plan.cases:
         if not isinstance(case, EditCaseSpec):
             raise E2EError("named_edit_case_refused")
@@ -2048,7 +2069,7 @@ def _require_edit_profile(
                 {"data"},
                 correction.service.max_image_bytes,
             )
-            admit_edit_source(
+            binding = admit_edit_source(
                 resolved,
                 arm="flux",
                 owner=case.case_id,
@@ -2060,6 +2081,8 @@ def _require_edit_profile(
             )
         except (ClaudeSetupError, OSError, ValueError):
             raise E2EError("named_edit_case_refused") from None
+        if named_edit_call_id(binding, "planner", 0, None) in held:
+            raise E2EError(ClaudeNamedEditSlotReservedError.code)
 
 
 async def _run_edit_live(
@@ -2337,7 +2360,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True, help="runtime profile under configs/")
     parser.add_argument("--plan", type=Path, required=True, help="generation or edit plan JSON")
-    parser.add_argument("--gpu-probe-timeout-seconds", type=float, required=True)
+    parser.add_argument("--gpu-probe-timeout-seconds", type=float)
     parser.add_argument("--run-id", default=None, help="evidence folder name (default: UTC stamp)")
     parser.add_argument(
         "--service-client",
@@ -2373,22 +2396,43 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--verdict-gate",
         type=Path,
-        required=True,
         help=(
             "verdict-gate YAML under configs/ (configs/evaluation/r3-verdict-gate.example.yaml): "
             "the run is refused while an earlier job has no PM verdict (S08) or sent no "
             "reference without an allowed reason (S25)"
         ),
     )
-    add_preflight_argument(parser)
+    parser.add_argument(
+        "--check-named-edit-slots",
+        action="store_true",
+        help="Check registered edit source and planner slots before starting services.",
+    )
+    add_preflight_argument(parser, required=False)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.check_named_edit_slots:
+            paths = ProjectPaths(args.project_root)
+            plan, _ = read_plan(paths, args.plan)
+            resolved = load_runtime_settings(args.config, paths.root)
+            if plan.edit is None or resolved.settings.named_edit_verification is None:
+                raise E2EError("named_edit_profile_required")
+            if args.source_approval is not None or args.approved_subset:
+                raise E2EError("named_edit_uses_profile_approvals")
+            _require_edit_profile(resolved, args.service_client, plan)
+            print(json.dumps({"status": "ready"}))
+            return 0
         if not args.confirm_live:
             raise E2EError("confirm_live_required")
+        if (
+            args.gpu_probe_timeout_seconds is None
+            or args.verdict_gate is None
+            or args.preflight_profile is None
+        ):
+            raise E2EError("live_preflight_arguments_required")
         run_id = args.run_id or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         _preflight_refusal(args, run_id)
         code, summary = asyncio.run(

@@ -775,6 +775,16 @@
   },
   {
     "file": "correction_jobs_api.py",
+    "function": "planning_details",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(result, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Verify the job-owned result summary digest before projecting bounded failure diagnostics."
+  },
+  {
+    "file": "correction_jobs_api.py",
     "function": "_job_details",
     "parser": "loads_bounded",
     "ordinal": 1,

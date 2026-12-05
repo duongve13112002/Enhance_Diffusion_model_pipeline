@@ -185,7 +185,9 @@ class EditReceiptDouble:
     async def cancel(self, actor_id: str, job_id: str) -> EditJob:
         raise AssertionError("settled double must not cancel")
 
-    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs:
+    async def outputs(
+        self, actor_id: str, job_id: str, *, diagnostics: bool = False
+    ) -> EditOutputs:
         return EditOutputs(
             self.image,
             None,

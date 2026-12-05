@@ -204,6 +204,14 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "planner_attribution.EditProviderFailure",
+        "Closed provider failure wire evidence projected after job and artifact verification.",
+    ),
+    (
+        "requirement_ledger.PlannerAttemptEvidence",
+        "Durable planner attempt evidence parsed after the job artifact digest is verified.",
+    ),
+    (
         "candidate_text.ReviewedTextScope",
         "versioned final-report evidence under the correction store's parse and digest bounds; "
         "test_v1g8f_ownership.py verifies selected-report identity and rejects tampering",

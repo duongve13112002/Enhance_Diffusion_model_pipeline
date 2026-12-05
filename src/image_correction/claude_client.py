@@ -27,6 +27,7 @@ from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     ClaudeCallState,
     ClaudeLedgerError,
+    ClaudeNamedEditSlotReservedError,
     ClaudeNamedSamAdmission,
     ClaudeReservation,
     ClaudeUsdBudgetExhaustedError,
@@ -34,6 +35,7 @@ from image_correction.claude_call_ledger import (
 from image_correction.claude_capabilities import (
     ClaudeImageTransferError,
     ClaudeModelCapabilities,
+    ClaudePreDispatchError,
     ClaudeSetupError,
     ClaudeSpatialEvidenceError,
     load_capabilities,
@@ -75,6 +77,7 @@ from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.ocr_contracts import OcrError, unique_ocr_pairs
 from image_correction.paths import ProjectPaths
+from image_correction.planner_attribution import record_claude_refusal
 from image_correction.planner_failure_capture import (
     CaptureAttempt,
     FailedReply,
@@ -88,7 +91,7 @@ from image_correction.qwen_client import QwenClientError, parse_single_json_obje
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError, provider_failure_detail
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
-from image_correction.secrets import SecretLoader
+from image_correction.secrets import SecretLoader, SecretLoadError
 from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
@@ -1043,23 +1046,29 @@ class ClaudeStageClient:
         return kwargs, receipt
 
     async def _open_client(
-        self, kwargs: dict[str, Any], timeout: float
+        self, kwargs: dict[str, Any], timeout: float, *, role: str, named_edit: bool
     ) -> tuple[ClaudeAsyncClient, str]:
-        loaded = await run_non_abandonable_thread(
-            self._secret_loader.load,
-            self.settings.api_key_file.replace("\\", "/").removeprefix("./"),
-        )
-        refuse_sdk_environment()
-        if loaded.value in _canonical(kwargs).decode("utf-8"):
-            raise ClaudeSetupError("Claude request contains credential material")
-        created = self._client_factory(
-            api_key=loaded.value,
-            base_url=self.settings.base_url or CLAUDE_API_ORIGIN,
-            timeout=timeout,
-            max_retries=self.settings.sdk_max_retries,
-            max_response_bytes=self.settings.max_response_bytes,
-        )
-        client = await created if inspect.isawaitable(created) else created
+        try:
+            loaded = await run_non_abandonable_thread(
+                self._secret_loader.load,
+                self.settings.api_key_file.replace("\\", "/").removeprefix("./"),
+            )
+            refuse_sdk_environment()
+            if loaded.value in _canonical(kwargs).decode("utf-8"):
+                raise ClaudeSetupError("Claude request contains credential material")
+            created = self._client_factory(
+                api_key=loaded.value,
+                base_url=self.settings.base_url or CLAUDE_API_ORIGIN,
+                timeout=timeout,
+                max_retries=self.settings.sdk_max_retries,
+                max_response_bytes=self.settings.max_response_bytes,
+            )
+            client = await created if inspect.isawaitable(created) else created
+        except (ClaudeSetupError, SecretLoadError) as error:
+            record_claude_refusal(role, "client_setup", "claude_setup_refused", error)
+            if not named_edit:
+                raise
+            raise ClaudePreDispatchError("client_setup", "claude_setup_refused", error) from None
         return client, loaded.value
 
     async def complete[T](
@@ -1134,13 +1143,25 @@ class ClaudeStageClient:
             grant = self.settings.escalation.named_sam_concept
             if grant is None or escalation.named_sam.manifest_sha256 != grant.job_manifest_sha256:
                 raise ClaudeSetupError("named SAM concept requires the profile's manifest grant")
-        kwargs, receipt = await run_non_abandonable_thread(
-            lambda: (
-                self.prepare(request, escalation=escalation is not None, exact_images=True)
-                if named_edit_binding is not None
-                else self.prepare(request, escalation=escalation is not None)
+        try:
+            kwargs, receipt = await run_non_abandonable_thread(
+                lambda: (
+                    self.prepare(request, escalation=escalation is not None, exact_images=True)
+                    if named_edit_binding is not None
+                    else self.prepare(request, escalation=escalation is not None)
+                )
             )
-        )
+        except (ClaudeImageTransferError, ClaudeSpatialEvidenceError):
+            raise
+        except ClaudeSetupError as error:
+            record_claude_refusal(
+                request.role, "request_preparation", "claude_request_preparation_refused", error
+            )
+            if named_edit_binding is None:
+                raise
+            raise ClaudePreDispatchError(
+                "request_preparation", "claude_request_preparation_refused", error
+            ) from None
         if escalation is not None:
             receipt["escalation_trigger"] = escalation.trigger
         remaining = (
@@ -1154,7 +1175,9 @@ class ClaudeStageClient:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False)
         # Named evaluation routes prove durable admission before loading the credential.
         client, credential = (
-            (None, "") if reserve_before_credentials else await self._open_client(kwargs, remaining)
+            (None, "")
+            if reserve_before_credentials
+            else await self._open_client(kwargs, remaining, role=request.role, named_edit=False)
         )
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
@@ -1189,7 +1212,30 @@ class ClaudeStageClient:
             )
         )
         try:
-            reservation = await wait_non_abandonable_task(reserve_task)
+            try:
+                reservation = await wait_non_abandonable_task(reserve_task)
+            except ClaudeNamedEditSlotReservedError as error:
+                record_claude_refusal(request.role, "ledger_reservation", error.code, error)
+                raise
+            except ClaudeBudgetExhaustedError as error:
+                code = (
+                    PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED
+                    if isinstance(error, ClaudeUsdBudgetExhaustedError)
+                    else PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED
+                    if isinstance(error, ClaudeArmWindowExhaustedError)
+                    else PlannerEscalationFailureCode.BUDGET_EXHAUSTED
+                )
+                record_claude_refusal(request.role, "ledger_reservation", code.value, error)
+                raise
+            except ClaudeLedgerError as error:
+                record_claude_refusal(
+                    request.role, "ledger_reservation", "claude_ledger_refused", error
+                )
+                if named_edit_binding is None:
+                    raise
+                raise ClaudePreDispatchError(
+                    "ledger_reservation", "claude_ledger_refused", error
+                ) from None
             if client is None:
                 if deadline is not None:
                     remaining = min(remaining, deadline - asyncio.get_running_loop().time())
@@ -1197,9 +1243,21 @@ class ClaudeStageClient:
                         raise PlannerProviderError(
                             PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
                         )
-                client, credential = await self._open_client(kwargs, remaining)
+                client, credential = await self._open_client(
+                    kwargs, remaining, role=request.role, named_edit=named_edit_binding is not None
+                )
             state = "ambiguous"
-            await self._ledger.adispatch(reservation)
+            try:
+                await self._ledger.adispatch(reservation)
+            except ClaudeLedgerError as error:
+                record_claude_refusal(
+                    request.role, "ledger_dispatch", "claude_ledger_refused", error
+                )
+                if named_edit_binding is None:
+                    raise
+                raise ClaudePreDispatchError(
+                    "ledger_dispatch", "claude_ledger_refused", error
+                ) from None
             remaining = (
                 min(remaining, self.settings.request_timeout_seconds)
                 if deadline is None
@@ -1333,16 +1391,19 @@ class ClaudeStageClient:
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,
                 escalation_failure_code=PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+                request_sent=False,
             ) from None
         except ClaudeArmWindowExhaustedError:
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,
                 escalation_failure_code=PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
+                request_sent=False,
             ) from None
         except ClaudeBudgetExhaustedError:
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,
                 escalation_failure_code=PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+                request_sent=False,
             ) from None
         finally:
             # Settlement and close are owned tasks: repeated cancellation cannot

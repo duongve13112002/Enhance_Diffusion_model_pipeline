@@ -26,6 +26,7 @@ from pydantic_core import PydanticCustomError
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ALLOWED_NEGATIVE_CHANGE_KINDS, ChangeKind
+from image_correction.claude_capabilities import ClaudeRefusalCode, ClaudeRefusalStage
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.fold_order_types import OrderCheckVerdicts, Span
 from image_correction.prompt_segments import (
@@ -568,6 +569,12 @@ class PlannerAttemptEvidence(LedgerModel):
     provider_failure_detail: (
         Annotated[str, Field(pattern=PROVIDER_FAILURE_DETAIL_PATTERN)] | None
     ) = Field(default=None, exclude_if=lambda value: value is None)
+    provider_refusal_stage: ClaudeRefusalStage | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    provider_refusal_code: ClaudeRefusalCode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:
@@ -580,6 +587,14 @@ class PlannerAttemptEvidence(LedgerModel):
             raise ValueError("a skipped repair belongs to the preceding attempt")
         if self.provider_failure_detail is not None and self.outcome in _PARSED_OUTCOMES:
             raise ValueError("a provider failure detail needs a failed attempt")
+        if (self.provider_refusal_stage is None) != (self.provider_refusal_code is None) or (
+            self.provider_refusal_stage is not None
+            and (
+                self.outcome is not PlannerAttemptOutcome.PROVIDER_FAILURE
+                or self.response_sha256 is not None
+            )
+        ):
+            raise ValueError("a local refusal needs both labels and no response")
         if self.detail is not None:
             if (
                 self.detail.negative_target_from_repair

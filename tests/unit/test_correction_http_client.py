@@ -649,6 +649,36 @@ def test_details_are_read_only_when_exactly_the_documented_document() -> None:
     asyncio.run(run())
 
 
+def test_planning_details_diagnostics_require_explicit_opt_in() -> None:
+    planning = {"status": "missing", "planner_attribution": None, "audit_codes": []}
+    document = {
+        "schema": "correction-job-details/2",
+        "job_id": JOB,
+        "state": "completed",
+        "verdict": None,
+        "requirements": None,
+        "preservation": None,
+        "stage_timings": None,
+        "planning": {**planning, "provider_failures": []},
+    }
+    queries: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        queries.append(request.url.query.decode("ascii"))
+        return json_reply(document)
+
+    async def run() -> None:
+        async with started(info_or(respond)) as service:
+            assert await service.details(JOB, planning=True) == {
+                **document,
+                "planning": planning,
+            }
+            assert await service.details(JOB, planning=True, diagnostics=True) == document
+
+    asyncio.run(run())
+    assert queries == ["version=2", "version=2&diagnostics=1"]
+
+
 # --- the real routes ---------------------------------------------------------------------
 
 
@@ -686,8 +716,14 @@ def test_the_client_drives_the_real_edit_and_details_routes(project_tmp: Path) -
             assert details["schema"] == "correction-job-details/1" and "planning" not in details
             extended = await svc.details(JOB, planning=True)
             assert extended is not None and extended["schema"] == "correction-job-details/2"
+            assert "provider_failures" not in extended["planning"]
             outputs = await svc.outputs("a", JOB)
             assert outputs.planning == extended["planning"]
+            diagnostic_outputs = await svc.outputs("a", JOB, diagnostics=True)
+            assert diagnostic_outputs.planning == {
+                **extended["planning"],
+                "provider_failures": [],
+            }
             with pytest.raises(EditRefusedError):
                 await svc.submit_edit(actor_id="ignored", submission=submission())
 

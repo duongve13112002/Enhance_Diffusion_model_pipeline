@@ -24,7 +24,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Final
+from typing import Any, Final, cast
 
 _DRIVER_MODULE: Final = "run_generation_e2e"
 _DRIVER_FILE: Final = "run_generation_e2e.py"
@@ -215,8 +215,8 @@ class TrackedEdit:
     async def cancel(self, actor_id: str, job_id: str) -> Any:
         return await self._inner.cancel(actor_id, job_id)
 
-    async def outputs(self, actor_id: str, job_id: str) -> Any:
-        outputs = await self._inner.outputs(actor_id, job_id)
+    async def outputs(self, actor_id: str, job_id: str, *, diagnostics: bool = False) -> Any:
+        outputs = await self._inner.outputs(actor_id, job_id, diagnostics=diagnostics)
         self.details[job_id] = await self._inner.details(job_id)
         return outputs
 
@@ -553,17 +553,19 @@ def make_window_reader(ui: Any, paths: Any) -> Any:
             if flow == "generate_edit"
             else ("generate" if flow == "generation" else "edit",)
         )
-        legs = []
+        legs: list[WindowReading] = []
         try:
             for mode in modes:
                 if mode == "generate":
-                    client = load_generation_http_client_settings(
+                    generation_client = load_generation_http_client_settings(
                         paths, profile.generation_client_config
                     )
-                    url, name = client.base_url, profile.generation_runtime_profile
+                    url, name = generation_client.base_url, profile.generation_runtime_profile
                 else:
-                    client = load_correction_http_client_settings(paths, profile.edit_client_config)
-                    url, name = client.url, profile.edit_runtime_profile
+                    edit_client = load_correction_http_client_settings(
+                        paths, profile.edit_client_config
+                    )
+                    url, name = edit_client.url, profile.edit_runtime_profile
                 if not loopback_endpoint(url):
                     raise WindowUnreadableError
                 resolved = load_runtime_settings(
@@ -605,7 +607,7 @@ def make_window_reader(ui: Any, paths: Any) -> Any:
                 frozenset({flow}),
                 tuple(part for leg in legs for part in leg.binding),
                 tuple(capacities.values()),
-                sum(leg.calls for leg in legs),
+                sum(cast(int, leg.calls) for leg in legs),
                 first.unit,
             )
         except (OSError, ValueError, RuntimeError, LookupError, TypeError, AttributeError):
@@ -714,6 +716,7 @@ def _claude_window_leg(
         resolved.project_paths, claude.ledger, arm=arm, budget=budget, unpriced_call_cost=call_cost
     )
     ledger_key = ("claude", resolved_path_key(reading.path))
+    entitlement: tuple[str, ...]
     if arm is None:
         scope = (*ledger_key, "named", claude.ledger.reader_window)
         entitlement = (

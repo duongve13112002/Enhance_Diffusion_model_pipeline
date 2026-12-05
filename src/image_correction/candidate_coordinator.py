@@ -4499,6 +4499,10 @@ def _result_summary(
             for item in result.edit_rounds
         ]
     timings = () if nested else attempt_stage_timings(result)
+    if not nested and result.provider_failures:
+        summary["provider_failures"] = [
+            item.model_dump(mode="json", exclude_none=True) for item in result.provider_failures
+        ]
     if timings:
         # Decision 305.1: the attempt's stage calls once each, scoped; observations for the
         # method comparison report, never a gate input. Present only when timed.

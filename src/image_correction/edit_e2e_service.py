@@ -285,8 +285,12 @@ class CorrectionEditService:
             break
         return await self.get(actor_id, job_id)
 
-    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs:
-        return await asyncio.to_thread(self._read_outputs, actor_id, job_id)
+    async def outputs(
+        self, actor_id: str, job_id: str, *, diagnostics: bool = False
+    ) -> EditOutputs:
+        return await asyncio.to_thread(
+            self._read_outputs, actor_id, job_id, diagnostics=diagnostics
+        )
 
     def _envelope(self, submission: EditSubmission) -> CorrectionJobSubmissionEnvelope:
         from image_correction.correction_jobs_api import CorrectionJobSubmissionEnvelope
@@ -325,7 +329,7 @@ class CorrectionEditService:
             raise EditServiceError("edit_job_missing")
         return job
 
-    def _read_outputs(self, actor_id: str, job_id: str) -> EditOutputs:
+    def _read_outputs(self, actor_id: str, job_id: str, *, diagnostics: bool) -> EditOutputs:
         from image_correction.correction_jobs_api import planning_details
         from image_correction.generation_correction import (
             automatic_cap_reasons,
@@ -384,7 +388,7 @@ class CorrectionEditService:
             images=tuple(images),
             final_reports=tuple(reports),
             error=error,
-            planning=planning_details(self._store, job),
+            planning=planning_details(self._store, job, diagnostics=diagnostics),
         )
 
 

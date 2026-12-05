@@ -7,8 +7,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_call_ledger import ClaudeCallLedger, ClaudeLedgerError
+from image_correction.claude_capabilities import ClaudePreDispatchError, ClaudeSetupError
 from image_correction.claude_client import (
     ClaudeClientFactory,
     ClaudeEscalationTicket,
@@ -17,6 +17,7 @@ from image_correction.claude_client import (
     ClaudeStageRequest,
 )
 from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION, CLAUDE_SDK_VERSION
+from image_correction.planner_attribution import record_claude_refusal
 from image_correction.planner_failure_capture import planner_failure_capture_from_settings
 from image_correction.secrets import SecretLoader
 
@@ -114,11 +115,15 @@ class NamedEditStageClient(ClaudeStageClient):
         from image_correction.named_edit_verification import admit_edit_call
         from image_correction.resources import run_non_abandonable_thread
 
-        if escalation is not None or deadline is None or named_edit_binding is not None:
-            raise ClaudeSetupError("named_edit_call_refused")
-        call_id, source, candidate = admit_edit_call(
-            self._resolved, request, phase=self._phase, deadline=deadline, reader=self._reader
-        )
+        try:
+            if escalation is not None or deadline is None or named_edit_binding is not None:
+                raise ClaudePreDispatchError("request_admission", "named_edit_call_refused")
+            call_id, source, candidate = admit_edit_call(
+                self._resolved, request, phase=self._phase, deadline=deadline, reader=self._reader
+            )
+        except ClaudePreDispatchError as error:
+            record_claude_refusal(self._phase, error.stage, error.refusal_code, error)
+            raise
         binding: dict[str, object] = {
             "slot_id": call_id,
             "window": source.window,
@@ -137,14 +142,23 @@ class NamedEditStageClient(ClaudeStageClient):
                 intake_sha256=candidate.intake_sha256,
                 receipt_sha256=candidate.receipt_sha256,
             )
-        client = await run_non_abandonable_thread(
-            lambda: _stage_client(
-                self._resolved,
-                client_factory=self._factory,
-                secret_loader=self._loader,
-                ledger=None,
+        try:
+            client = await run_non_abandonable_thread(
+                lambda: _stage_client(
+                    self._resolved,
+                    client_factory=self._factory,
+                    secret_loader=self._loader,
+                    ledger=None,
+                )
             )
-        )
+        except ClaudeLedgerError as error:
+            record_claude_refusal(self._phase, "ledger_reservation", "claude_ledger_refused", error)
+            raise ClaudePreDispatchError(
+                "ledger_reservation", "claude_ledger_refused", error
+            ) from None
+        except ClaudeSetupError as error:
+            record_claude_refusal(self._phase, "client_setup", "claude_setup_refused", error)
+            raise ClaudePreDispatchError("client_setup", "claude_setup_refused", error) from None
         completion = await client.complete(
             replace(request, call_id=call_id),
             validator,

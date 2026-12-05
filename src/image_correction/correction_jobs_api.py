@@ -9,7 +9,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -72,15 +72,21 @@ from image_correction.json_depth import (
     require_json_depth,
 )
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
-from image_correction.planner_attribution import attribute_ledger
+from image_correction.planner_attribution import (
+    MAX_EDIT_PROVIDER_FAILURES,
+    EditProviderFailure,
+    attribute_ledger,
+)
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256
 from image_correction.requirement_ledger import (
     CLARIFICATION_NONE,
     CLARIFICATION_USABLE,
     MAX_LEDGER_TEXT,
+    MAX_PLANNER_ATTEMPTS,
     CoverageVerdict,
     LedgerStatus,
+    PlannerAttemptEvidence,
     RequirementLedger,
 )
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
@@ -1341,6 +1347,7 @@ def create_correction_jobs_app(
                     runtime.store,
                     job,
                     planning=request.query_params.get("version") == "2",
+                    diagnostics=request.query_params.get("diagnostics") == "1",
                 ),
                 deadline_monotonic=deadline,
             )
@@ -2250,17 +2257,22 @@ def _details_timings(value: object) -> list[Any] | None:
     return list(value)
 
 
-def planning_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> dict[str, Any]:
+def planning_details(
+    store: CorrectionJobStore, job: DurableCorrectionJob, *, diagnostics: bool = False
+) -> dict[str, Any]:
     """Project one owned planning artifact without forwarding its prompt or replies."""
     unavailable: dict[str, Any] = {
         "status": "missing",
         "planner_attribution": None,
         "audit_codes": [],
     }
+    if diagnostics:
+        unavailable["provider_failures"] = []
     try:
+        artifacts = store.artifacts_for_job(job.job_id)
         records = [
             record
-            for record in store.artifacts_for_job(job.job_id)
+            for record in artifacts
             if record.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
         ]
         if not records:
@@ -2280,6 +2292,7 @@ def planning_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> di
             return unavailable
         raw_ledger = document.get("ledger")
         attribution = None
+        attempts: tuple[PlannerAttemptEvidence, ...] = ()
         if raw_ledger is not None:
             ledger = RequirementLedger.model_validate(raw_ledger)
             if ledger.sha256 != document.get("ledger_sha256"):
@@ -2290,21 +2303,71 @@ def planning_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> di
                 and ledger.upgraded_from_version is None
             )
             attribution = attribute_ledger(ledger, trusted=trusted).as_record()
+            attempts = ledger.planner_attempts
         elif document.get("ledger_sha256") is not None:
             return unavailable
+        elif diagnostics:
+            raw_attempts = document.get("planner_attempts", [])
+            if not isinstance(raw_attempts, list) or len(raw_attempts) > MAX_PLANNER_ATTEMPTS:
+                return unavailable
+            attempts = tuple(PlannerAttemptEvidence.model_validate(item) for item in raw_attempts)
+        failures: dict[str, Any] = {}
+        if diagnostics:
+            projected = [
+                failure
+                for attempt in attempts
+                if (failure := EditProviderFailure.from_attempt(attempt)) is not None
+            ]
+            if not attempts and "planner_execution_failed" in reasons:
+                projected.append(
+                    EditProviderFailure.model_validate(
+                        {
+                            "role": "planner",
+                            "phase": "planner_execution",
+                            "reason": "planner_execution_failed",
+                            "exception_class": document.get("planner_error_class"),
+                        }
+                    )
+                )
+            projected.extend(_stored_provider_failures(document))
+            if any(item.kind is CorrectionArtifactKind.FINAL_REPORT for item in artifacts):
+                for candidate in store.candidates_for_job(job.job_id):
+                    result = store.read_artifact(candidate.result_artifact_id)
+                    if hashlib.sha256(result).hexdigest() != candidate.result_sha256:
+                        return unavailable
+                    summary = loads_bounded(result, max_depth=MAX_STORED_JSON_DEPTH)
+                    if not isinstance(summary, dict) or summary.get("job_id") != job.job_id:
+                        return unavailable
+                    projected.extend(_stored_provider_failures(summary))
+            failures["provider_failures"] = [
+                item.model_dump(mode="json", exclude_none=True)
+                for item in projected[:MAX_EDIT_PROVIDER_FAILURES]
+            ]
         return {
             "status": "available",
             "planner_attribution": attribution,
             "audit_codes": [
                 code for code in reasons if len(code) <= 128 and _AUDIT_DETAIL_CODE.fullmatch(code)
             ],
+            **failures,
         }
     except (CorrectionJobStoreError, OSError, ValueError, TypeError):
         return {**unavailable, "status": "unreadable"}
 
 
+def _stored_provider_failures(document: Mapping[str, Any]) -> list[EditProviderFailure]:
+    raw = document.get("provider_failures", [])
+    if not isinstance(raw, list) or len(raw) > MAX_EDIT_PROVIDER_FAILURES:
+        raise ValueError("invalid stored provider failures")
+    return [EditProviderFailure.model_validate(item) for item in raw]
+
+
 def _job_details(
-    store: CorrectionJobStore, job: DurableCorrectionJob, *, planning: bool = False
+    store: CorrectionJobStore,
+    job: DurableCorrectionJob,
+    *,
+    planning: bool = False,
+    diagnostics: bool = False,
 ) -> dict[str, Any]:
     """The read-only details document of one job (R-267): everything is read from what the
     job already stored, hash-checked against its candidate record; a part that cannot be read
@@ -2320,7 +2383,7 @@ def _job_details(
         "stage_timings": None,
     }
     if planning:
-        document["planning"] = planning_details(store, job)
+        document["planning"] = planning_details(store, job, diagnostics=diagnostics)
     try:
         deliverable = store.current_deliverable(job.job_id)
         if deliverable is None:

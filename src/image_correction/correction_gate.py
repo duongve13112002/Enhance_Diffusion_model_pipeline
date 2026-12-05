@@ -92,6 +92,11 @@ from image_correction.merged_vlm_edit import (
 )
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.model_text_reader import bound_model_text_job
+from image_correction.planner_attribution import (
+    MAX_EDIT_PROVIDER_FAILURES,
+    EditProviderFailure,
+    collect_edit_provider_failures,
+)
 from image_correction.reader_judges import ReaderIdentity, bound_reader_request_policy
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, EditReferencePlan
 from image_correction.region_replan import (
@@ -110,6 +115,7 @@ from image_correction.region_replan import (
 )
 from image_correction.requirement_ledger import (
     CLARIFICATION_NONE,
+    PROVIDER_FAILURE_DETAIL_PATTERN,
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptEvidence,
@@ -122,6 +128,7 @@ from image_correction.requirement_planner import (
     PlannerSourceImageMissingError,
     RequirementPlannerService,
     RequirementPlanningInvocation,
+    provider_failure_detail,
 )
 from image_correction.requirement_reconciliation import (
     ObservationReconciliation,
@@ -251,6 +258,12 @@ class PreEditorOutcome(GateModel):
     # ``requirement_planner.max_attempts`` share, so a run at that profile limit is recordable.
     planner_attempts: tuple[PlannerAttemptEvidence, ...] = Field(
         default=(), max_length=PLANNER_ATTEMPT_PROTOCOL_LIMIT, exclude_if=lambda value: not value
+    )
+    planner_error_class: Annotated[str, Field(pattern=PROVIDER_FAILURE_DETAIL_PATTERN)] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
+    provider_failures: tuple[EditProviderFailure, ...] = Field(
+        default=(), max_length=MAX_EDIT_PROVIDER_FAILURES, exclude_if=lambda value: not value
     )
     audit_plan_sha256: Sha256Digest | None = None
     review_bundle: CorrectionReviewBundle | None = None
@@ -535,19 +548,22 @@ class RequirementAuditCoordinator:
                 return _blocked(invocation.request.request_id, error.code)
         trace = _MergedTrace()
         cancellation = threading.Event()
-        with bound_model_text_job(
-            request_id=invocation.request.request_id,
-            request_sha256=hashlib.sha256(
-                invocation.request.original_prompt.encode("utf-8")
-            ).hexdigest(),
-            allow_cloud=invocation.request.policy.allow_cloud is True,
-            cancelled=cancellation.is_set,
-            remaining_seconds=lambda: (
-                0.0
-                if invocation.deadline_monotonic is None
-                else invocation.deadline_monotonic - time.monotonic()
+        with (
+            collect_edit_provider_failures() as provider_failures,
+            bound_model_text_job(
+                request_id=invocation.request.request_id,
+                request_sha256=hashlib.sha256(
+                    invocation.request.original_prompt.encode("utf-8")
+                ).hexdigest(),
+                allow_cloud=invocation.request.policy.allow_cloud is True,
+                cancelled=cancellation.is_set,
+                remaining_seconds=lambda: (
+                    0.0
+                    if invocation.deadline_monotonic is None
+                    else invocation.deadline_monotonic - time.monotonic()
+                ),
+                replay=invocation.prior is not None,
             ),
-            replay=invocation.prior is not None,
         ):
             try:
                 outcome = await self._run(invocation, trace)
@@ -564,6 +580,8 @@ class RequirementAuditCoordinator:
                 invocation.request.request_id, "edit_reference_plan_mismatch", ledger=outcome.ledger
             )
         update: dict[str, object] = {}
+        if provider_failures:
+            update["provider_failures"] = tuple(provider_failures)
         honoured = None if outcome.ledger is None else self._honoured_clarification(outcome.ledger)
         if honoured is not None:
             update["clarification"] = honoured
@@ -691,6 +709,7 @@ class RequirementAuditCoordinator:
                     invocation.request.request_id,
                     "planner_execution_failed",
                     *(() if self._merged is None else (_merged_unavailable_detail(error),)),
+                    planner_error_class=provider_failure_detail(error).partition(":")[0],
                 )
             ledger = planned.ledger
             unbound = merged_plan is not None and merged_plan.concepts_unbound
@@ -1818,6 +1837,7 @@ def _blocked(
     ledger: RequirementLedger | None = None,
     audit_plan_sha256: str | None = None,
     region_replan: RegionReplanEvidence | None = None,
+    planner_error_class: str | None = None,
 ) -> PreEditorOutcome:
     unique = tuple(dict.fromkeys(reason_codes)) or ("pre_editor_blocked",)
     return PreEditorOutcome(
@@ -1826,6 +1846,7 @@ def _blocked(
         request_id=request_id,
         ledger_sha256=None if ledger is None else ledger.sha256,
         ledger=ledger,
+        planner_error_class=planner_error_class,
         audit_plan_sha256=audit_plan_sha256,
         region_replan=region_replan,
     )

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from image_correction.claude_call_ledger import NAMED_EDIT_CALL_PREFIX, claude_window_budget_hash
-from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_capabilities import ClaudePreDispatchError, ClaudeSetupError
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_ROLES,
     CLAUDE_PROVIDER_ID,
@@ -282,13 +282,15 @@ def admit_edit_call(
         or not math.isfinite(deadline)
         or deadline <= time.monotonic()
     ):
-        raise ClaudeSetupError("named_edit_call_refused")
+        raise ClaudePreDispatchError("request_admission", "named_edit_call_refused")
     try:
         manifest, _ = load_edit_manifest(resolved.project_paths, block)
     except (OSError, ValueError) as error:
-        raise ClaudeSetupError("named_edit_registration_refused") from error
+        raise ClaudePreDispatchError(
+            "request_admission", "named_edit_registration_refused", error
+        ) from None
     if source.job not in manifest.jobs:
-        raise ClaudeSetupError("named_edit_job_not_registered")
+        raise ClaudePreDispatchError("request_admission", "named_edit_job_not_registered")
     grant = next(slot for slot in manifest.slots if slot.arm == source.job.arm)
     images = request.images
     expected: tuple[tuple[str, str], ...] = ()
@@ -302,12 +304,12 @@ def admit_edit_call(
             or (source.job.arm == "flux" and (candidate.intake_sha256 or candidate.receipt_sha256))
             or candidate.candidate_sha256 == source.job.source_sha256
         ):
-            raise ClaudeSetupError("named_edit_candidate_refused")
+            raise ClaudePreDispatchError("request_admission", "named_edit_candidate_refused")
         cap = grant.verification
         index = candidate.round_index
         expected = (("SOURCE", source.job.source_sha256), ("CANDIDATE", candidate.candidate_sha256))
     elif source.job.arm != "flux":
-        raise ClaudeSetupError("named_edit_role_refused")
+        raise ClaudePreDispatchError("request_admission", "named_edit_role_refused")
     elif phase == "planner":
         cap = grant.planner
         index = int(request.attempt == "repair")
@@ -321,12 +323,12 @@ def admit_edit_call(
         if images:
             expected = (("SOURCE", source.job.source_sha256),)
     if type(index) is not int or not 0 <= index < cap:
-        raise ClaudeSetupError("named_edit_slot_refused")
+        raise ClaudePreDispatchError("request_admission", "named_edit_slot_refused")
     if tuple((image.label, image.sha256) for image in images) != expected:
-        raise ClaudeSetupError("named_edit_attachment_refused")
+        raise ClaudePreDispatchError("request_preparation", "named_edit_attachment_refused")
     for image in images:
         if len(image.data) > correction.service.max_image_bytes:
-            raise ClaudeSetupError("named_edit_attachment_refused")
+            raise ClaudePreDispatchError("request_preparation", "named_edit_attachment_refused")
         try:
             validate_encoded_image_header(
                 image.data,
@@ -336,6 +338,8 @@ def admit_edit_call(
                 expected_media_type=image.media_type,
                 max_image_pixels=correction.service.max_image_pixels,
             )
-        except (OSError, ValueError):
-            raise ClaudeSetupError("named_edit_attachment_refused") from None
+        except (OSError, ValueError) as error:
+            raise ClaudePreDispatchError(
+                "request_preparation", "named_edit_attachment_refused", error
+            ) from None
     return named_edit_call_id(source, phase, index, reader), source, candidate

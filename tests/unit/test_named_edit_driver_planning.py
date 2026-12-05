@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -30,10 +32,21 @@ from image_correction.correction_gate import (
     PreEditorOutcome,
     RequirementAuditCoordinator,
 )
-from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobState,
+    CorrectionJobStore,
+    DurableCorrectionJob,
+)
+from image_correction.correction_jobs_api import planning_details
 from image_correction.edit_e2e_service import EditJob, EditOutputs, EditSubmission
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.named_edit_verification import bind_edit_source
+from image_correction.planner_attribution import (
+    collect_edit_provider_failures,
+    record_claude_refusal,
+    record_edit_provider_failure,
+)
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptRole
 from image_correction.qwen_client import LocalImageAttachment
@@ -138,16 +151,78 @@ class PlanningServiceDouble(_LiveService):
         job = await super().submit_edit(actor_id=actor_id, submission=submission)
         return replace(job, state=CorrectionJobState.COMPLETED_UNVERIFIED)
 
-    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs:
+    async def outputs(
+        self, actor_id: str, job_id: str, *, diagnostics: bool = False
+    ) -> EditOutputs:
         assert actor_id == drv.ACTOR_ID and job_id in self._case
-        return EditOutputs(False, None, (), None, (), (), None)
+        assert diagnostics
+        assert self.outcome is not None
+        projected = project_outcome(self.outcome)
+        return EditOutputs(False, None, (), None, (), (), None, planning=projected)
 
 
-@pytest.mark.parametrize("invalid_settings", [False, True], ids=["valid", "invalid"])
+def project_outcome(outcome: PreEditorOutcome, *, tamper: bool = False) -> dict[str, Any]:
+    data = outcome.model_dump_json().encode("utf-8")
+    stored = SimpleNamespace(
+        kind=CorrectionArtifactKind.PLANNING_EVIDENCE,
+        job_id=outcome.request_id,
+        artifact_id="planning-evidence",
+        sha256=hashlib.sha256(data).hexdigest(),
+    )
+    store = SimpleNamespace(
+        artifacts_for_job=lambda _: (stored,),
+        read_artifact=lambda _: data + b" " if tamper else data,
+    )
+    return planning_details(
+        cast(CorrectionJobStore, store),
+        cast(DurableCorrectionJob, SimpleNamespace(job_id=outcome.request_id)),
+        diagnostics=True,
+    )
+
+
+def test_sibling_and_pre_attempt_failure_details_are_content_free() -> None:
+    sensitive = "sk-dummy-example https://vendor.invalid/private C:/private/key raw prompt"
+    error = RuntimeError(sensitive)
+    sibling_codes = {
+        "verification": "named_edit_slot_already_reserved",
+        "reader": "named_edit_attachment_refused",
+        "count": "claude_setup_refused",
+    }
+    with collect_edit_provider_failures() as failures:
+        for role, code in sibling_codes.items():
+            record_claude_refusal(role, "request_admission", code, error)
+        record_edit_provider_failure(
+            provider="local",
+            role="placement",
+            phase="placement",
+            reason="placement_transport_refused",
+            error=error,
+        )
+    outcome = PreEditorOutcome(
+        status="needs_review",
+        reason_codes=("planner_execution_failed",),
+        request_id="fixture-job",
+        planner_error_class=type(error).__name__,
+        provider_failures=tuple(failures),
+    )
+    details = project_outcome(outcome)
+    recorded = {entry["role"]: entry for entry in details["provider_failures"]}
+    assert {role: entry["reason"] for role, entry in recorded.items()} == {
+        "planner": "planner_execution_failed",
+        **sibling_codes,
+        "placement": "placement_transport_refused",
+    }
+    assert all(entry["exception_class"] == "RuntimeError" for entry in recorded.values())
+    assert all(recorded[role]["request_sent"] is False for role in sibling_codes)
+    assert "request_sent" not in recorded["planner"]
+    assert all(value not in json.dumps(details) for value in sensitive.split())
+
+
+@pytest.mark.parametrize("condition", ["valid", "invalid-settings", "reserved-slot"])
 def test_named_edit_planner_keeps_attempt_evidence(
     owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
     monkeypatch: pytest.MonkeyPatch,
-    invalid_settings: bool,
+    condition: str,
 ) -> None:
     worktree = Path(__file__).resolve().parents[2]
     assert Path(image_correction.__file__).resolve().is_relative_to(worktree / "src")
@@ -175,7 +250,7 @@ def test_named_edit_planner_keeps_attempt_evidence(
     configured = resolved.settings.requirement_planner
     claude = resolved.settings.claude
     assert configured is not None and claude is not None
-    if invalid_settings:
+    if condition == "invalid-settings":
         # Emulate a changed value after profile validation. The inner stage must revalidate
         # without disclosing the invalid input or constructing a transport.
         bad_claude = claude.model_copy(update={"max_prompt_bytes": -1})
@@ -208,14 +283,52 @@ def test_named_edit_planner_keeps_attempt_evidence(
     )
     monkeypatch.setattr(drv, "_claude_counter", lambda _resolved: None)
     monkeypatch.setattr(drv, "vlm_arm_from_settings", lambda _settings: None)
-    asyncio.run(
-        drv._run_edit_live(resolved, resolved.project_paths, plan, digest, "cpu", environment={})
-    )
+
+    async def run() -> None:
+        if condition == "reserved-slot":
+            drv._require_edit_profile(resolved, None, plan)
+            await drv.run_plan(
+                plan,
+                paths=resolved.project_paths,
+                service=service,
+                claude=None,
+                run_id="cpu-first",
+                environment={},
+                plan_sha256=digest,
+            )
+            with pytest.raises(drv.E2EError, match="named_edit_slot_already_reserved"):
+                drv._require_edit_profile(resolved, None, plan)
+        await drv._run_edit_live(
+            resolved, resolved.project_paths, plan, digest, "cpu", environment={}
+        )
+
+    asyncio.run(run())
     assert service.started and service.closed
     assert service.outcome is not None
     assert service.outcome.reason_codes == ("planner_incomplete",)
     assert service.outcome.ledger is not None
-    if invalid_settings:
+    if condition == "reserved-slot":
+        (attempt,) = service.outcome.ledger.planner_attempts
+        assert attempt.provider_failure_detail == "ClaudeNamedEditSlotReservedError"
+        assert attempt.provider_refusal_code == "named_edit_slot_already_reserved"
+        expected = [
+            {
+                "provider": "claude",
+                "role": "planner",
+                "attempt": "normal",
+                "phase": "ledger_reservation",
+                "reason": "named_edit_slot_already_reserved",
+                "exception_class": "ClaudeNamedEditSlotReservedError",
+                "request_sent": False,
+            }
+        ]
+        run_path = root / plan.output_root / "cpu"
+        for artifact in (f"{CASE}/job.json", f"{CASE}/terminal.json", "run-summary.json"):
+            record = json.loads((run_path / artifact).read_bytes())
+            row = record["cases"][0] if artifact == "run-summary.json" else record
+            assert row["provider_failures"] == expected
+        assert project_outcome(service.outcome, tamper=True)["provider_failures"] == []
+    if condition == "invalid-settings":
         (attempt,) = service.outcome.ledger.planner_attempts
         assert attempt.outcome == "provider_failure"
         assert attempt.provider_failure_detail == "ClaudeSetupError"

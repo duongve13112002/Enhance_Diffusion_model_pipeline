@@ -91,6 +91,7 @@ from image_correction.orchestration import (
     ArtifactRegistry,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.planner_attribution import record_edit_provider_failure
 from image_correction.qwen_client import (
     LocalImageAttachment,
     ManagedClientContextBuilder,
@@ -1293,14 +1294,25 @@ class QwenAuditService:
     def _ask(self, client: QwenClient, kind: str, **arguments: Any) -> Any:
         """One validated call; a cloud adapter is also told which call of the audit this is."""
 
-        if self._provider_id == PROVIDER_LOCAL:
-            return client.request_validated(**arguments)
-        return cast(Any, client).request_validated(
-            call_kind=kind,
-            original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(),
-            allow_cloud=_ALLOW_CLOUD.get(),
-            **arguments,
-        )
+        try:
+            if self._provider_id == PROVIDER_LOCAL:
+                return client.request_validated(**arguments)
+            return cast(Any, client).request_validated(
+                call_kind=kind,
+                original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(),
+                allow_cloud=_ALLOW_CLOUD.get(),
+                **arguments,
+            )
+        except QwenClientError as error:
+            if kind == STAGE_PLACEMENT:
+                record_edit_provider_failure(
+                    provider=self._provider_id,
+                    role="placement",
+                    phase="placement",
+                    reason="placement_transport_refused",
+                    error=error,
+                )
+            raise
 
     def _client_failure(
         self,

@@ -34,7 +34,11 @@ from image_correction.auto_reference_evidence import (
 )
 from image_correction.candidate_text import Box, ReviewedTextScope, ShadowSource, TextMarkShadow
 from image_correction.composite_transport import SentEdit, plan_sent_edit
-from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.contracts import (
+    ImageSize,
+    RegistryId,
+    Sha256Digest,
+)
 from image_correction.correction_jobs import (
     AutoReferenceHandoffBusyError,
     AutoReferenceRevokedError,
@@ -99,6 +103,11 @@ from image_correction.global_structure_metrics import (
 )
 from image_correction.masking import combine_masks
 from image_correction.object_fit import ObjectFitEvidence
+from image_correction.planner_attribution import (
+    MAX_EDIT_PROVIDER_FAILURES,
+    EditProviderFailure,
+    collect_edit_provider_failures,
+)
 from image_correction.reference_dispatch import (
     EDIT_DISPATCH,
     EDIT_REFERENCE_PLAN,
@@ -564,6 +573,9 @@ class CorrectionPipelineResult(PipelineModel):
     # keep theirs in their own results); observations only, never read by a gate.
     stage_timings: tuple[StageTiming, ...] = Field(
         default=(), max_length=32, exclude_if=lambda value: not value
+    )
+    provider_failures: tuple[EditProviderFailure, ...] = Field(
+        default=(), max_length=MAX_EDIT_PROVIDER_FAILURES, exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")
@@ -1258,7 +1270,11 @@ class CorrectionPipeline:
 
         token = _STAGE_TIMINGS.set([])
         try:
-            return self._run(work, replay=replay)
+            with collect_edit_provider_failures() as failures:
+                result = self._run(work, replay=replay)
+            if failures:
+                return result.model_copy(update={"provider_failures": tuple(failures)})
+            return result
         finally:
             _STAGE_TIMINGS.reset(token)
 

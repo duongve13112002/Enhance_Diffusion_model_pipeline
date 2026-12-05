@@ -76,6 +76,7 @@ from image_correction.outbound_tls import (
     validate_ca_bundle_setting,
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.planner_attribution import MAX_EDIT_PROVIDER_FAILURES, EditProviderFailure
 from image_correction.secrets import SecretLoadError
 from image_correction.wait_limits import bounded_wait
 
@@ -118,11 +119,23 @@ _PLANNING_DETAILS_SCHEMA: Final = "correction-job-details/2"
 
 def _planning_shape(value: object) -> bool:
     """Check the bounded v2 projection before forwarding it into an edit run row."""
-    if not isinstance(value, dict) or set(value) != {
+    required = {
         "status",
         "planner_attribution",
         "audit_codes",
-    }:
+    }
+    if not isinstance(value, dict) or set(value) not in (
+        required,
+        required | {"provider_failures"},
+    ):
+        return False
+    failures = value.get("provider_failures", [])
+    if not isinstance(failures, list) or len(failures) > MAX_EDIT_PROVIDER_FAILURES:
+        return False
+    try:
+        for item in failures:
+            EditProviderFailure.model_validate(item)
+    except ValueError:
         return False
     status, attribution, codes = value["status"], value["planner_attribution"], value["audit_codes"]
     if status not in ("available", "missing", "unreadable") or not isinstance(codes, list):
@@ -135,7 +148,7 @@ def _planning_shape(value: object) -> bool:
     ):
         return False
     if status != "available":
-        return attribution is None and not codes
+        return attribution is None and not codes and not failures
     if attribution is None:
         return True
     text_fields = {"untrusted_reason", "untrusted_cause", "deciding_scope", "deciding_provider"}
@@ -513,7 +526,9 @@ class HttpEditService:
             return self._job(reply.body, expected_job_id=job_id)
         return await self.get("", job_id)
 
-    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs:
+    async def outputs(
+        self, actor_id: str, job_id: str, *, diagnostics: bool = False
+    ) -> EditOutputs:
         """What a settled job delivered: the pass flag, the deliverable bytes (digest-checked
         against the label) and the stage timings of its details document."""
 
@@ -561,7 +576,7 @@ class HttpEditService:
                     reason = document["label"]
         elif state == "completed":
             error = "final_image_unreadable"
-        details = await self.details(job_id, planning=True)
+        details = await self.details(job_id, planning=True, diagnostics=diagnostics)
         timings = None if details is None else details["stage_timings"]
         report: dict[str, Any] = {
             "report_sha256": None,
@@ -582,12 +597,16 @@ class HttpEditService:
             planning=planning if isinstance(planning, dict) else None,
         )
 
-    async def details(self, job_id: str, *, planning: bool = False) -> dict[str, Any] | None:
+    async def details(
+        self, job_id: str, *, planning: bool = False, diagnostics: bool = False
+    ) -> dict[str, Any] | None:
         """The read-only details document of the job, or ``None`` when the service has none
         (an older server, a refusal) or it is not exactly the documented shape."""
 
         try:
             suffix = "?version=2" if planning else ""
+            if planning and diagnostics:
+                suffix += "&diagnostics=1"
             reply = await self._exchange(
                 "GET",
                 f"{_JOBS_PREFIX}/{_checked(job_id)}/details{suffix}",
@@ -608,8 +627,11 @@ class HttpEditService:
         if schema == DETAILS_SCHEMA and keys == _DETAILS_KEYS:
             return document
         if planning and schema == _PLANNING_DETAILS_SCHEMA and keys == _DETAILS_KEYS | {"planning"}:
-            if not _planning_shape(document["planning"]):
+            evidence = document["planning"]
+            if not _planning_shape(evidence):
                 return {key: value for key, value in document.items() if key != "planning"}
+            if not diagnostics:
+                evidence.pop("provider_failures", None)
             return document
         return None
 

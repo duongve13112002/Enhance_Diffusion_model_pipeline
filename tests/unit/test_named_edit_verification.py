@@ -24,6 +24,7 @@ from image_correction.claude_arm_manifest import named_primary_manifest_document
 from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     ClaudeLedgerError,
+    ClaudeNamedEditSlotReservedError,
     read_named_edit_counts,
 )
 from image_correction.claude_capabilities import ClaudeSetupError
@@ -198,7 +199,8 @@ def owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
     # This fixture tests the booking handoff below the profile validator. Generation's
     # configuration and authorization files are real, with project-owned doubles only.
     correction = SimpleNamespace(
-        service=SimpleNamespace(max_image_bytes=65_536, max_image_pixels=4096),
+        service=SimpleNamespace(enabled=True, max_image_bytes=65_536, max_image_pixels=4096),
+        review=SimpleNamespace(mode="automatic"),
         store=SimpleNamespace(
             artifact_root="runs/correction-store", database_path="data/correction-store.sqlite3"
         ),
@@ -341,6 +343,9 @@ async def test_named_slots_reserve_before_credentials_and_send_the_original_byte
 
     resolved, source, candidate = owned_edit
     stage: Final = "verification"
+    assert resolved.settings.claude is not None
+    # Initialize the test-owned window before racing requests for the same slot.
+    ClaudeCallLedger(resolved.project_paths, resolved.settings.claude.ledger)
     fake = FakeClient()
     loader = DummySecretLoader()
     adapter = NamedEditStageClient(
@@ -380,7 +385,9 @@ async def test_named_slots_reserve_before_credentials_and_send_the_original_byte
     )
     if all(isinstance(value, BaseException) for value in outcomes):
         raise outcomes[0]
-    assert sum(isinstance(value, ClaudeLedgerError) for value in outcomes) == 1, outcomes
+    refused = [value for value in outcomes if isinstance(value, ClaudeLedgerError)]
+    assert len(refused) == 1, outcomes
+    assert isinstance(refused[0], ClaudeNamedEditSlotReservedError)
     assert loader.calls == len(fake.calls) == 1
     assert fake.closed
     images = [
@@ -1194,7 +1201,9 @@ async def test_cancelled_named_slot_is_not_available_to_a_resumed_job(
     }
     with (
         bind_edit_source(admit(resolved, source, owner="resumed")),
-        pytest.raises(ClaudeLedgerError),
+        pytest.raises(
+            ClaudeNamedEditSlotReservedError,
+        ),
     ):
         await stage.complete(request(), dict, deadline=time.monotonic() + 30)
     assert loader.calls == 1

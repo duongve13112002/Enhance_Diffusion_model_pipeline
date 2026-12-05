@@ -6,8 +6,12 @@ import hashlib
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from image_correction.claude_call_ledger import ClaudeLedgerError
-from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_call_ledger import ClaudeLedgerError, ClaudeNamedEditSlotReservedError
+from image_correction.claude_capabilities import (
+    NAMED_EDIT_SLOT_RESERVED,
+    ClaudePreDispatchError,
+    ClaudeSetupError,
+)
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import (
@@ -87,7 +91,11 @@ class ClaudeRequirementPlannerProvider:
                 or not invocation.edit_instruction
             ):
                 raise PlannerProviderError(
-                    PlannerAttemptOutcome.PROVIDER_FAILURE, request_sent=False
+                    PlannerAttemptOutcome.PROVIDER_FAILURE,
+                    request_sent=False,
+                    pre_dispatch=ClaudePreDispatchError(
+                        "request_admission", "named_edit_binding_refused"
+                    ),
                 )
         switch = self._client.settings.roles.planner_primary
         permitted = (
@@ -98,7 +106,13 @@ class ClaudeRequirementPlannerProvider:
             else {PlannerAttemptKind.FALLBACK}
         )
         if not invocation.allow_cloud or attempt not in permitted:
-            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                request_sent=False,
+                pre_dispatch=ClaudePreDispatchError("request_admission", "named_edit_call_refused")
+                if isinstance(self._client, NamedEditStageClient)
+                else None,
+            )
         request = ClaudeStageRequest(
             role="planner",
             call_id=f"{planner_call_id_prefix(invocation.request_id)}{attempt.value}",
@@ -118,10 +132,19 @@ class ClaudeRequirementPlannerProvider:
         except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
             # The class name tells a refused reservation (a call id already in the ledger, no
             # request sent) from a transport failure; no text of the error is kept.
+            refusal = error if isinstance(error, ClaudePreDispatchError) else None
+            if isinstance(error, ClaudeNamedEditSlotReservedError):
+                refusal = ClaudePreDispatchError(
+                    "ledger_reservation", NAMED_EDIT_SLOT_RESERVED, error
+                )
+            elif isinstance(error, SecretLoadError):
+                refusal = ClaudePreDispatchError("client_setup", "claude_setup_refused", error)
             raise PlannerProviderError(
                 PlannerAttemptOutcome.PROVIDER_FAILURE,
                 provider_detail=provider_failure_detail(error),
-                request_sent=not isinstance(error, (ClaudeSetupError, SecretLoadError)),
+                request_sent=refusal is None
+                and not isinstance(error, (ClaudeSetupError, SecretLoadError)),
+                pre_dispatch=refusal,
             ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,

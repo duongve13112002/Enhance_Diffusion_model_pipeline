@@ -30,6 +30,7 @@ from uuid import uuid4
 from image_correction import claude_usd_budget as usd_budget
 from image_correction.arm_window_store import ArmWindowStore, WindowTables
 from image_correction.call_limits import admits, fits_within, limit_label, remaining, valid_limit
+from image_correction.claude_capabilities import NAMED_EDIT_SLOT_RESERVED
 from image_correction.claude_settings import (
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
@@ -131,6 +132,12 @@ _V2_COLUMNS = (
 class ClaudeLedgerError(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Claude call ledger refused the operation")
+
+
+class ClaudeNamedEditSlotReservedError(ClaudeLedgerError):
+    """The named slot has a durable reservation and cannot authorize another send."""
+
+    code = NAMED_EDIT_SLOT_RESERVED
 
 
 class StoreTransferWindowError(RuntimeError):
@@ -808,6 +815,8 @@ class ClaudeCallLedger:
             ).fetchone()
             if existing is not None:
                 # No duplicate caller can reacquire an existing transport authorization.
+                if call_id.startswith(NAMED_EDIT_CALL_PREFIX):
+                    raise ClaudeNamedEditSlotReservedError()
                 raise ClaudeLedgerError()
             self._check_rows(connection, self._settings)
             _refuse_closed(connection)
@@ -2691,14 +2700,17 @@ def read_ledger_call_ids(path: Path, settings: ClaudeLedgerSettings) -> frozense
     if not path.exists():
         return frozenset()
     driver = SqliteDriver(settings.sqlite_policy())
-    with closing(
-        driver.connect(
-            f"{path.as_uri()}?mode=ro",
-            uri=True,
-            timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
-        )
-    ) as connection:
-        rows = connection.execute("SELECT call_id FROM claude_call_reservations").fetchall()
+    try:
+        with closing(
+            driver.connect(
+                f"{path.as_uri()}?mode=ro",
+                uri=True,
+                timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+            )
+        ) as connection:
+            rows = connection.execute("SELECT call_id FROM claude_call_reservations").fetchall()
+    except driver.Error:
+        raise ClaudeLedgerError() from None
     return frozenset(str(call_id) for (call_id,) in rows)
 
 

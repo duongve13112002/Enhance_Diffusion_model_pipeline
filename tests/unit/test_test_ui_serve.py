@@ -147,7 +147,7 @@ class _Inner:
     async def submit_edit(self, *, actor_id: str, submission: Any) -> Any:
         return SimpleNamespace(job_id=submission)
 
-    async def outputs(self, _actor: str, job_id: str) -> Any:
+    async def outputs(self, _actor: str, job_id: str, *, diagnostics: bool = False) -> Any:
         return SimpleNamespace(job_id=job_id)
 
     async def details(self, job_id: str) -> Any:

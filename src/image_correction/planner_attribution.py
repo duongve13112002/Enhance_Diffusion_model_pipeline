@@ -7,16 +7,25 @@ never ``model``, so an unforeseen failure cannot be blamed on a model by default
 
 from __future__ import annotations
 
+import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, get_args
 
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from image_correction.claude_capabilities import ClaudeRefusalCode, ClaudeRefusalStage
+from image_correction.contracts import RegistryId
 from image_correction.requirement_ledger import (
+    MAX_PLANNER_ATTEMPTS,
     LedgerStatus,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     RequirementLedger,
 )
 from image_correction.vlm_provider_ids import (
@@ -29,6 +38,116 @@ from image_correction.vlm_provider_ids import (
 )
 
 LedgerCause = Literal["model", "prompt_or_system", "unclassified"]
+EditDiagnosticRole = Literal["planner", "reader", "verification", "count", "placement"]
+# Each role has a bounded share of the diagnostic wire record.
+MAX_EDIT_PROVIDER_FAILURES: Final = MAX_PLANNER_ATTEMPTS * len(get_args(EditDiagnosticRole))
+
+
+class EditProviderFailure(BaseModel):
+    """Content-free diagnostic projected from one job's durable evidence."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    provider: RegistryId | None = None
+    role: EditDiagnosticRole
+    attempt: PlannerAttemptKind | None = None
+    phase: ClaudeRefusalStage | Literal["provider", "planner_execution", "placement"]
+    reason: (
+        ClaudeRefusalCode
+        | PlannerAttemptOutcome
+        | PlannerEscalationFailureCode
+        | Literal[
+            "planner_execution_failed",
+            "count_route_claude_budget_refused",
+            "count_route_cloud_forbidden",
+            "placement_transport_refused",
+        ]
+    )
+    exception_class: Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]{0,47}$")] | None = None
+    status: Annotated[StrictInt, Field(ge=100, le=599)] | None = None
+    request_sent: Literal[False] | None = None
+
+    @classmethod
+    def from_attempt(cls, attempt: PlannerAttemptEvidence) -> EditProviderFailure | None:
+        detail = attempt.provider_failure_detail
+        refusal = attempt.provider_refusal_code
+        budget = attempt.escalation_failure_code
+        if detail is None and refusal is None and budget is None:
+            return None
+        name, _, status = (detail or "").partition(":")
+        return cls(
+            provider=attempt.provider_id,
+            role="planner",
+            attempt=attempt.attempt,
+            phase=attempt.provider_refusal_stage
+            or ("ledger_reservation" if budget else "provider"),
+            reason=refusal or budget or attempt.outcome,
+            exception_class=name or None,
+            status=int(status) if status else None,
+            request_sent=False if refusal is not None else None,
+        )
+
+
+_EDIT_FAILURES: ContextVar[list[EditProviderFailure] | None] = ContextVar(
+    "edit_provider_failures", default=None
+)
+
+
+@contextmanager
+def collect_edit_provider_failures() -> Iterator[list[EditProviderFailure]]:
+    """Own diagnostics for one planning or candidate execution, including its worker calls."""
+    failures: list[EditProviderFailure] = []
+    token = _EDIT_FAILURES.set(failures)
+    try:
+        yield failures
+    finally:
+        _EDIT_FAILURES.reset(token)
+
+
+def record_edit_provider_failure(
+    *,
+    provider: str,
+    role: str,
+    phase: str,
+    reason: str,
+    error: BaseException | None = None,
+    request_sent: Literal[False] | None = None,
+) -> None:
+    failures = _EDIT_FAILURES.get()
+    if failures is None:
+        return
+    name = None if error is None else type(error).__name__
+    if name is not None and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,47}", name) is None:
+        name = "Exception"
+    failure = EditProviderFailure.model_validate(
+        {
+            "provider": provider,
+            "role": role,
+            "phase": phase,
+            "reason": reason,
+            "exception_class": name,
+            "request_sent": request_sent,
+        }
+    )
+    if failure not in failures and sum(item.role == failure.role for item in failures) < (
+        MAX_PLANNER_ATTEMPTS
+    ):
+        failures.append(failure)
+
+
+def record_claude_refusal(role: str, phase: str, reason: str, error: BaseException) -> None:
+    # Planner refusals already have attempt-bound evidence in the requirement ledger.
+    if role in {"verification", "reader", "count"}:
+        record_edit_provider_failure(
+            provider=PROVIDER_CLAUDE,
+            role=role,
+            phase=phase,
+            reason=reason,
+            error=error,
+            request_sent=False,
+        )
+
+
 LEDGER_CAUSES: Final[tuple[LedgerCause, ...]] = ("model", "prompt_or_system", "unclassified")
 # Protocol-bound wire labels of the stored attribution, never a closed type of provider names: a
 # provider label is the stored provider id (one rule, ``provider_label``), so a new provider id of

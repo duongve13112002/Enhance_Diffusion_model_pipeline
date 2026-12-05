@@ -320,6 +320,25 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
         edit_schema(trusted, (), policy())
 
 
+def test_existing_object_scope_requires_a_known_operation_in_the_wire_action() -> None:
+    trusted = ledger()
+    schema = edit_schema(trusted, (0,), policy())
+    action = schema["properties"]["r0"]["properties"]["action"]["enum"]
+    assert "existing_object" not in action
+    assert "existing_object:attribute" in action
+    row = {
+        "requirement": schema["properties"]["r0"]["properties"]["requirement"]["const"],
+        "instruction": "Change the animal's coat to red.",
+        "action": "existing_object",
+        "target": "animal",
+    }
+    with pytest.raises(ObservationAuditError, match="operation"):
+        parse_edit_proposals(trusted, {"r0": row}, (0,), policy())
+    row["action"] = "existing_object:attribute"
+    proposals = parse_edit_proposals(trusted, {"r0": row}, (0,), policy())
+    assert proposals[0].operation is not None and proposals[0].operation.value == "attribute"
+
+
 def test_preservation_goals_use_satisfied_positive_requirements_or_a_fixed_fallback() -> None:
     trusted = ledger()
     assert preservation_goals(trusted, _verdicts(WRONG, SAT, ABSENT, WRONG)) == ("fox",)

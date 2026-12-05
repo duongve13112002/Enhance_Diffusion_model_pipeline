@@ -27,10 +27,50 @@ class ClaudeSetupError(ValueError):
     code: str = "claude_setup_refused"
 
 
+# Closed diagnostic vocabulary. These values describe execution and never grant a call.
+ClaudeRefusalStage = Literal[
+    "request_admission",
+    "request_preparation",
+    "client_setup",
+    "ledger_reservation",
+    "ledger_dispatch",
+]
+ClaudeRefusalCode = Literal[
+    "named_edit_binding_refused",
+    "named_edit_call_refused",
+    "named_edit_registration_refused",
+    "named_edit_job_not_registered",
+    "named_edit_candidate_refused",
+    "named_edit_role_refused",
+    "named_edit_slot_refused",
+    "named_edit_attachment_refused",
+    "named_edit_slot_already_reserved",
+    "claude_request_preparation_refused",
+    "claude_setup_refused",
+    "claude_ledger_refused",
+]
+NAMED_EDIT_SLOT_RESERVED: Final = "named_edit_slot_already_reserved"
+
+
+class ClaudePreDispatchError(ClaudeSetupError):
+    """A closed local refusal observed before transport authorization was used."""
+
+    def __init__(
+        self, stage: ClaudeRefusalStage, code: ClaudeRefusalCode, cause: BaseException | None = None
+    ) -> None:
+        super().__init__(code)
+        self.stage = stage
+        self.refusal_code = code
+        self.code = code
+        self.failure_type = type(cause if cause is not None else self).__name__
+
+
 WINDOW_EXHAUSTED_CODE: Final = "window_exhausted"
 # Protocol-bound: why an arm-window call (an edit verification) was not made; every one of them
 # leaves the result unverified, never a pass and never a local fallback (decisions 412, 527).
-ARM_WINDOW_REFUSAL_CODES: Final = frozenset({WINDOW_EXHAUSTED_CODE, "arm_job_not_registered"})
+ARM_WINDOW_REFUSAL_CODES: Final = frozenset(
+    {WINDOW_EXHAUSTED_CODE, "arm_job_not_registered", NAMED_EDIT_SLOT_RESERVED}
+)
 
 
 class ClaudeWindowRefusedError(ClaudeSetupError):

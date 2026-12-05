@@ -305,20 +305,44 @@ class ClaudeCountRouteReader:
         from image_correction.claude_call_ledger import ClaudeLedgerError
         from image_correction.claude_count_route import ClaudeCountBudgetRefusedError
         from image_correction.count_qualification import CountRouteStopError
+        from image_correction.planner_attribution import record_edit_provider_failure
         from image_correction.visual_verifier import VisualVerifierError
+        from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
         items = tuple(rows)
         if not items:
             return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
         if allow_cloud is not True:
+            record_edit_provider_failure(
+                provider=PROVIDER_CLAUDE,
+                role="count",
+                phase="request_admission",
+                reason=COUNT_ROUTE_CLOUD_FORBIDDEN,
+                request_sent=False,
+            )
             return CountRouteReadings((), COUNT_ROUTE_CLOUD_FORBIDDEN)
         try:
             spent = self._reader.calls_spent(job_id)
-        except ClaudeLedgerError:
+        except ClaudeLedgerError as error:
+            record_edit_provider_failure(
+                provider=PROVIDER_CLAUDE,
+                role="count",
+                phase="ledger_reservation",
+                reason="claude_ledger_refused",
+                error=error,
+                request_sent=False,
+            )
             return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
         if not admits(
             spent + len(items) * self._reader.attempts_per_call, self._reader.max_calls_per_job
         ):
+            record_edit_provider_failure(
+                provider=PROVIDER_CLAUDE,
+                role="count",
+                phase="ledger_reservation",
+                reason=COUNT_ROUTE_CLAUDE_BUDGET_REFUSED,
+                request_sent=False,
+            )
             return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
         readings: list[CountRouteReading] = []
         for row in items:

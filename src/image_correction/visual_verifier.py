@@ -32,6 +32,7 @@ from image_correction.auto_reference_access import (
     refuse_direct_read,
     verify_material,
 )
+from image_correction.claude_call_ledger import ClaudeNamedEditSlotReservedError
 from image_correction.claude_capabilities import (
     ClaudeSetupError,
     ClaudeSpatialEvidenceError,
@@ -1054,6 +1055,10 @@ class VisualVerifier:
                 refuse_noncanonical_spatial_exif(spatial.data)
         except ClaudeSpatialEvidenceError as error:
             raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except ClaudeNamedEditSlotReservedError as error:
+            raise VisualVerifierError(
+                "claude_request_refused", "The named slot is already reserved.", reason=error.code
+            ) from None
         except ClaudeSetupError:
             raise VisualVerifierError(
                 "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."

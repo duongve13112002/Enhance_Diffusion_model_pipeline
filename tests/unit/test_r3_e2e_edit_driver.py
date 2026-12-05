@@ -186,7 +186,9 @@ class MethodEditService:
         self._cancelled.add(job_id)
         return self._job(job_id)
 
-    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs:
+    async def outputs(
+        self, actor_id: str, job_id: str, *, diagnostics: bool = False
+    ) -> EditOutputs:
         assert actor_id == drv.ACTOR_ID
         if self.outputs_error is not None:
             raise self.outputs_error

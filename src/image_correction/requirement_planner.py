@@ -27,6 +27,7 @@ from pydantic import (
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
+from image_correction.claude_capabilities import ClaudePreDispatchError
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.fold_order_check import (
     OrderCheckProvider,
@@ -387,7 +388,7 @@ def provider_failure_detail(error: BaseException) -> str:
     status that is not an HTTP status code, is dropped to the safe part (``Exception``).
     """
 
-    name = type(error).__name__
+    name = error.failure_type if isinstance(error, ClaudePreDispatchError) else type(error).__name__
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,47}", name) is None:
         name = "Exception"
     status = getattr(error, "status_code", None)
@@ -413,6 +414,7 @@ class PlannerProviderError(RuntimeError):
         refused_content: str | None = None,
         provider_detail: str | None = None,
         request_sent: bool = True,
+        pre_dispatch: ClaudePreDispatchError | None = None,
     ) -> None:
         if outcome is PlannerAttemptOutcome.SUCCEEDED:
             raise ValueError("provider failures cannot use a succeeded outcome")
@@ -422,6 +424,9 @@ class PlannerProviderError(RuntimeError):
         # checked where the evidence is built, so a malformed value is refused there.
         self.provider_detail = provider_detail
         self.request_sent = request_sent
+        self.pre_dispatch = pre_dispatch
+        if pre_dispatch is not None and request_sent:
+            raise ValueError("a pre-dispatch refusal cannot have sent a request")
         self.response_sha256 = response_sha256
         # The text of a reply the payload model refused, so one repair can show it back (decision
         # 580). Held in memory for that repair only: never logged, never part of the message.
@@ -1429,6 +1434,7 @@ class RequirementPlannerService:
                 work_deadline=work_deadline,
             )
         except PlannerProviderError as error:
+            refusal = error.pre_dispatch
             evidence = PlannerAttemptEvidence(
                 provider_id=provider.descriptor.provider_id,
                 model_id=provider.descriptor.model_id,
@@ -1443,6 +1449,8 @@ class RequirementPlannerService:
                 escalation_failure_code=error.escalation_failure_code,
                 no_detail_reason=unparsed_domain_reason(error.outcome),
                 provider_failure_detail=error.provider_detail,
+                provider_refusal_stage=None if refusal is None else refusal.stage,
+                provider_refusal_code=None if refusal is None else refusal.refusal_code,
                 negative_repair_baseline=repair_baseline,
                 **schema_evidence_fields(error.schema_classification, error.schema_capture),
             )
