@@ -88,8 +88,8 @@ def test_the_prompt_document_mirrors_the_code_rule_block() -> None:
     block = re.search(r"## Rule block\s+```text\n(.*?)\n```", document, re.DOTALL)
 
     assert block is not None and block.group(1) == REPAIR_RULES
-    assert "MERGED_VLM_REPAIR_V03" in (ROOT / "prompts/README.md").read_text(encoding="utf-8")
-    assert MERGED_VLM_REPAIR_TEMPLATE_ID == "merged_vlm_repair_v03"
+    assert "MERGED_VLM_REPAIR_V04" in (ROOT / "prompts/README.md").read_text(encoding="utf-8")
+    assert MERGED_VLM_REPAIR_TEMPLATE_ID == "merged_vlm_repair_v04"
 
 
 def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> None:
@@ -97,6 +97,7 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
     assert (
         hashlib.sha256(f"{MERGED_VLM_REPAIR_TEMPLATE_ID}\0{REPAIR_RULES}".encode()).hexdigest()
         == MERGED_VLM_REPAIR_TEMPLATE_SHA256
+        == "1770e32b62d5fac8f7954a80308095c0ac4544bfbd4809ed4d44414911300ca6"
     )
     parts = [
         contract.MERGED_VLM_TEMPLATE_ID,
@@ -107,15 +108,16 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
         contract._render_illustrations(),
         contract._PLANNER_SCHEMA_TOKEN,
         contract._MERGED_PLAN_SCHEMA_PATH,
+        contract._PLANNER_EDIT_OPERATION_TEXT,
     ]
 
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    current = "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd"
+    current = "3846152ef2e043222f283d4330652649ada801111d62e99191dca820aec186d3"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
-    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v15"
+    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v18"
 
 
 def test_the_repair_rule_block_forbids_loosening_and_names_no_deployment_choice() -> None:

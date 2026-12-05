@@ -12,7 +12,18 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self, TypeGuard, cast, get_args
+from typing import (
+    Annotated,
+    Any,
+    Final,
+    Literal,
+    NamedTuple,
+    Protocol,
+    Self,
+    TypeGuard,
+    cast,
+    get_args,
+)
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
@@ -68,6 +79,8 @@ from image_correction.qwen_client import (
 from image_correction.requirement_ledger import (
     ABSENT_NEGATIVE_SCOPE,
     NEGATIVE_REPAIR_SKIPPED,
+    OPERATION_ISSUE_CODES,
+    OPERATION_REPAIR_CHANGED,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     UNSAFE_NEGATIVE_SCOPE,
     UNSAFE_SELECTOR_SCOPE,
@@ -78,6 +91,8 @@ from image_correction.requirement_ledger import (
     LedgerRequirement,
     LedgerStatus,
     NegativeScopeBaseline,
+    OperationRetagBaseline,
+    OperationRetagEvidence,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -85,11 +100,13 @@ from image_correction.requirement_ledger import (
     PlannerEscalationFailureCode,
     PlannerIssue,
     PlannerQwenFailureCode,
+    PlannerReplyAnalysis,
     PlannerSchemaCode,
     RepairSkipReason,
     RequirementLedger,
     RequirementPlannerPayload,
     TextBaseline,
+    admit_operation_retag,
     analyse_planner_reply,
     build_structured_requirement_ledger,
     carry_unbound_text,
@@ -98,6 +115,8 @@ from image_correction.requirement_ledger import (
     flagged_negative_spans,
     ledger_from_planner_payload,
     negative_scope_baseline,
+    operation_issue_from_attempts,
+    operation_retag_baseline,
     planner_order_candidates,
     qwen_failure_code_matches_outcome,
     raw_negative_scope_baseline,
@@ -125,7 +144,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V32"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V33"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
@@ -156,6 +175,7 @@ REPAIR_CHANGED_TEXT_CODE = "planner_repair_changed_text"
 REPAIR_UNTRUSTED_CODE = "planner_repair_untrusted"
 _REPAIR_LINEAGE_CODES = frozenset(
     {
+        OPERATION_REPAIR_CHANGED,
         REPAIR_DROPPED_REQUIREMENT_CODE,
         REPAIR_CHANGED_NEGATIVE_SCOPE_CODE,
         REPAIR_CHANGED_TEXT_CODE,
@@ -548,6 +568,14 @@ class _RepairSkippedError(RuntimeError):
         self.fallback_used = fallback_used
 
 
+class _OperationPlanningStoppedError(RuntimeError):
+    """An incomplete operation has no further authorized call."""
+
+
+class _PlanningAttempts(list[PlannerAttemptEvidence]):
+    retag: OperationRetagBaseline | None = None
+
+
 class RequirementPlannerService:
     """Run the configured primary, its bounded retry or repair, then one eligible fallback."""
 
@@ -742,7 +770,7 @@ class RequirementPlannerService:
                 raise PlannerBusyError("planner queue capacity is exhausted")
             self._inflight += 1
             self._admitted += 1
-        attempts: list[PlannerAttemptEvidence] = []
+        attempts = _PlanningAttempts()
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout_seconds
         work_deadline = deadline - self._cleanup_timeout_seconds
@@ -776,6 +804,22 @@ class RequirementPlannerService:
                     decision=PlannerServiceDecision.NEEDS_REVIEW,
                     fallback_used=skipped.fallback_used,
                 )
+            except _OperationPlanningStoppedError as stopped:
+                result = RequirementPlanningResult(
+                    ledger=_review_ledger(
+                        build_structured_requirement_ledger(
+                            invocation.original_prompt, invocation.enhanced_prompt
+                        ),
+                        attempts=tuple(attempts),
+                        code=str(stopped),
+                        message="The permitted repair did not resolve the declared operation.",
+                    ),
+                    decision=PlannerServiceDecision.NEEDS_REVIEW,
+                    fallback_used=any(
+                        item.provider_id != self._primary.descriptor.provider_id
+                        for item in attempts
+                    ),
+                )
             except TimeoutError:
                 ledger = _review_ledger(
                     build_structured_requirement_ledger(
@@ -801,7 +845,7 @@ class RequirementPlannerService:
     async def _plan_with_slot(
         self,
         invocation: RequirementPlanningInvocation,
-        attempts: list[PlannerAttemptEvidence],
+        attempts: _PlanningAttempts,
         *,
         deadline: float,
         work_deadline: float,
@@ -893,7 +937,7 @@ class RequirementPlannerService:
     async def _plan_admitted(
         self,
         invocation: RequirementPlanningInvocation,
-        attempts: list[PlannerAttemptEvidence],
+        attempts: _PlanningAttempts,
         *,
         deadline: float,
         work_deadline: float,
@@ -1063,6 +1107,8 @@ class RequirementPlannerService:
                     fallback_used=False,
                 )
 
+        if (issue := operation_issue_from_attempts(attempts)) is not None:
+            raise _OperationPlanningStoppedError(issue)
         fallback_used = False
         # The bounded local attempt (one call plus at most one retry) failed. Only an
         # allowlisted model failure enters the window or escalates; a refusal, a rate
@@ -1204,7 +1250,7 @@ class RequirementPlannerService:
     async def _plan_cloud_first(
         self,
         invocation: RequirementPlanningInvocation,
-        attempts: list[PlannerAttemptEvidence],
+        attempts: _PlanningAttempts,
         structured: RequirementLedger,
         *,
         deadline: float,
@@ -1376,7 +1422,7 @@ class RequirementPlannerService:
         extraction_method: ExtractionMethod,
         previous_content: str | None,
         feedback: tuple[PlannerIssue, ...],
-        attempts: list[PlannerAttemptEvidence],
+        attempts: _PlanningAttempts,
         deadline: float,
         work_deadline: float,
         escalation_trigger: Literal["per_request", "failure_rate_window"] | None = None,
@@ -1386,6 +1432,16 @@ class RequirementPlannerService:
         str | None,
         tuple[PlannerIssue, ...],
     ]:
+        first_operation_issue = operation_issue_from_attempts(attempts)
+        retag = attempts.retag if first_operation_issue is not None else None
+        if first_operation_issue is not None and (
+            attempt is not PlannerAttemptKind.REPAIR
+            or retag is None
+            or not retag.replays(previous_content, attempts)
+            or attempts[-1].provider_id != provider.descriptor.provider_id
+            or attempts[-1].model_id != provider.descriptor.model_id
+        ):
+            raise _OperationPlanningStoppedError(first_operation_issue)
         negative_scopes = None
         if attempt is PlannerAttemptKind.REPAIR:
             negative_scopes = _reply_negative_scopes(
@@ -1439,6 +1495,7 @@ class RequirementPlannerService:
             language_fields=self._language_fields_mode == "required",
             count_noun=self._language_fields_mode == "required",
             relation=self._language_fields_mode == "required",
+            operation_retag_allowed=retag is not None,
         )
         try:
             completion = await provider.complete(
@@ -1595,13 +1652,15 @@ class RequirementPlannerService:
             return outcome, None, completion.content, ()
         # Check the reply's evidence bounds before asking for a checker verdict. If a
         # verdict is returned, record scope with the same command discharge as the ledger.
+        order_verdicts = None if retag is None else retag.order_verdicts
         analysis = analyse_planner_reply(
             invocation.original_prompt,
             payload,
             edit_instruction=invocation.edit_instruction,
+            order_verdicts=order_verdicts,
         )
         order_run = None
-        if analysis.outcome is not PlannerAttemptOutcome.DOMAIN_FAILURE:
+        if retag is None and analysis.outcome is not PlannerAttemptOutcome.DOMAIN_FAILURE:
             order_run = await self._order_check(
                 provider=provider,
                 invocation=invocation,
@@ -1611,6 +1670,7 @@ class RequirementPlannerService:
                 work_deadline=work_deadline,
             )
             if order_run is not None:
+                order_verdicts = order_run.verdicts
                 analysis = analyse_planner_reply(
                     invocation.original_prompt,
                     payload,
@@ -1646,7 +1706,8 @@ class RequirementPlannerService:
                 provider_id=provider.descriptor.provider_id,
                 attempts=prospective_attempts,
                 edit_instruction=invocation.edit_instruction,
-                order_verdicts=None if order_run is None else order_run.verdicts,
+                order_verdicts=order_verdicts,
+                analysis=analysis,
             )
         except (ValueError, ValidationError):
             outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
@@ -1659,7 +1720,29 @@ class RequirementPlannerService:
             else None
         )
         stamped = with_repaired_negative_targets(evidence, supplied)
+        proof = None
+        if retag is not None:
+            proof = admit_operation_retag(retag, analysis, ledger)
+            if proof is None and not retag.keeps_declarations(analysis):
+                outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
+                _record_attempt(attempts, stamped.model_copy(update={"outcome": outcome}))
+                return (
+                    outcome,
+                    _review_ledger(
+                        ledger,
+                        attempts=tuple(attempts),
+                        code=OPERATION_REPAIR_CHANGED,
+                        message="The repair changed the first reply's operation declarations.",
+                        coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
+                    ),
+                    completion.content,
+                    issues,
+                )
         _record_attempt(attempts, stamped)
+        if first_operation_issue is None and any(
+            issue.code in OPERATION_ISSUE_CODES for issue in issues
+        ):
+            attempts.retag = operation_retag_baseline(analysis, ledger, attempts)
         if stamped is not evidence:
             ledger = _with_attempts(ledger, tuple(attempts))
         if attempt is PlannerAttemptKind.REPAIR:
@@ -1696,10 +1779,20 @@ class RequirementPlannerService:
                 ),
             )
             ledger = _hold_repair_to_first_reply(
-                ledger, bindings, tuple(attempts), invocation.original_prompt, supplied
+                ledger,
+                bindings,
+                tuple(attempts),
+                invocation.original_prompt,
+                supplied,
+                retag=proof,
+                edit_instruction=invocation.edit_instruction,
+                declarations=None if proof is None else analysis.declared_requirements(),
             )
-            if _trusted(ledger) and repair_changes_selectors(
-                negative_scopes, invocation.original_prompt, payload
+            # The exact graph comparison includes all selector bindings for the approved retag.
+            if (
+                _trusted(ledger)
+                and proof is None
+                and repair_changes_selectors(negative_scopes, invocation.original_prompt, payload)
             ):
                 ledger = _review_ledger(
                     ledger,
@@ -1708,6 +1801,9 @@ class RequirementPlannerService:
                     message="The repair changed source-selector bindings or their declarations.",
                     coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
                 )
+        if proof is not None and _trusted(ledger):
+            attempts[-1] = stamped.model_copy(update={"operation_retag": proof})
+            ledger = _with_attempts(ledger, tuple(attempts))
         if self._language_fields_max_quote is not None:
             ledger = self._with_language_record(ledger, payload, invocation.original_prompt)
         return outcome, ledger, completion.content, issues
@@ -1849,34 +1945,49 @@ class FirstReplyBindings(NamedTuple):
 
 
 def _unmet_obligations(
-    obligations: frozenset[ReplyObligation], requirements: Iterable[LedgerRequirement]
+    obligations: frozenset[ReplyObligation],
+    requirements: Iterable[LedgerRequirement],
+    *,
+    retagged_entity: str | None = None,
 ) -> frozenset[ReplyObligation]:
     kept = [
-        (item.source.start, item.source.end, item.kind, item.change_kind)
+        (item.source.start, item.source.end, item.kind, item.change_kind, item.id)
         for item in requirements
         if item.source.start is not None and item.source.end is not None
     ]
 
-    def tag_ok(obligation: ReplyObligation, tag: ChangeKind | None) -> bool:
-        return obligation.change_kind is None or tag is obligation.change_kind
+    def tag_ok(obligation: ReplyObligation, tag: ChangeKind | None, identifier: str) -> bool:
+        return (
+            obligation.change_kind is None
+            or tag is obligation.change_kind
+            or (
+                identifier == retagged_entity
+                and obligation.kind is RequirementKind.ENTITY
+                and obligation.change_kind is ChangeKind.OBJECT_REPLACE
+                and tag is ChangeKind.ATTRIBUTE
+            )
+        )
 
     def met(obligation: ReplyObligation) -> bool:
         return any(
             (start, end, kind) == (obligation.start, obligation.end, obligation.kind)
-            and tag_ok(obligation, tag)
-            for start, end, kind, tag in kept
+            and tag_ok(obligation, tag, identifier)
+            for start, end, kind, tag, identifier in kept
         )
 
     return frozenset(obligation for obligation in obligations if not met(obligation))
 
 
 def _retagged_entities(
-    bindings: frozenset[EntityKindBinding], requirements: Iterable[LedgerRequirement]
+    bindings: frozenset[EntityKindBinding],
+    requirements: Iterable[LedgerRequirement],
+    *,
+    retagged_entity: str | None = None,
 ) -> frozenset[EntityKindBinding]:
     """First-reply change bindings without an identical retained declaration."""
 
     entities = [
-        (item.source.start, item.source.end, item.change_kind)
+        (item.source.start, item.source.end, item.change_kind, item.id)
         for item in requirements
         if item.kind is RequirementKind.ENTITY
         and item.source.start is not None
@@ -1886,9 +1997,66 @@ def _retagged_entities(
         binding
         for binding in bindings
         if not any(
-            (start, end, tag) == (binding.start, binding.end, binding.change_kind)
-            for start, end, tag in entities
+            (start, end) == (binding.start, binding.end)
+            and (
+                tag is binding.change_kind
+                or (
+                    identifier == retagged_entity
+                    and binding.change_kind is ChangeKind.OBJECT_REPLACE
+                    and tag is ChangeKind.ATTRIBUTE
+                )
+            )
+            for start, end, tag, identifier in entities
         )
+    )
+
+
+def _repair_drops_bindings(
+    bindings: FirstReplyBindings,
+    requirements: tuple[LedgerRequirement, ...],
+    retag: OperationRetagEvidence | None,
+    edit_instruction: bool,
+) -> bool:
+    target = retag.entity_id if edit_instruction and retag is not None else None
+    return bool(
+        _unmet_obligations(bindings.obligations, requirements, retagged_entity=target)
+        or _retagged_entities(bindings.entity_kinds, requirements, retagged_entity=target)
+    )
+
+
+def merged_repair_drops_bindings(
+    original: PromptEnvelope,
+    first: RequirementPlannerPayload | None,
+    repaired: RequirementLedger,
+    retag: OperationRetagEvidence | None,
+    *,
+    edit_instruction: bool,
+    declarations: tuple[LedgerRequirement, ...] | None = None,
+) -> bool:
+    """Apply the standalone obligation and entity-tag hold to a parsed hosted first reply."""
+    if first is None:
+        return False
+    rows, _ = resolve_planner_payload(original, first)
+    bindings = FirstReplyBindings(
+        frozenset(
+            ReplyObligation(row.start, row.end, row.kind, row.atomic, row.change_kind)
+            for row in rows
+            if row.provider_authored
+        ),
+        frozenset(
+            EntityKindBinding(row.start, row.end, row.change_kind)
+            for row in rows
+            if row.provider_authored
+            and row.kind is RequirementKind.ENTITY
+            and row.change_kind is not None
+        ),
+        frozenset(),
+    )
+    return _repair_drops_bindings(
+        bindings,
+        declarations if declarations is not None else repaired.requirements,
+        retag,
+        edit_instruction,
     )
 
 
@@ -1898,6 +2066,10 @@ def _hold_repair_to_first_reply(
     attempts: tuple[PlannerAttemptEvidence, ...],
     original: PromptEnvelope,
     supplied_negative_targets: Mapping[str, tuple[int, ...]] | None,
+    *,
+    retag: OperationRetagEvidence | None = None,
+    edit_instruction: bool = False,
+    declarations: tuple[LedgerRequirement, ...] | None = None,
 ) -> RequirementLedger:
     """Trust a repaired ledger only if it keeps every obligation of the first reply.
 
@@ -1920,8 +2092,12 @@ def _hold_repair_to_first_reply(
             coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
         )
     dropped = bool(
-        _unmet_obligations(bindings.obligations, repaired.requirements)
-        or _retagged_entities(bindings.entity_kinds, repaired.requirements)
+        _repair_drops_bindings(
+            bindings,
+            declarations if declarations is not None else repaired.requirements,
+            retag,
+            edit_instruction,
+        )
         or repair_raises_edit_flag(
             bindings.flagged_negatives,
             (item for item in repaired.requirements if item.negative_target is None),
@@ -2163,9 +2339,15 @@ def _select_repair_ledger(
     """Keep a readable first reply when a repair fails to establish trusted coverage."""
     if first is None or _trusted(repaired) or _repair_lineage_held(repaired):
         return repaired
-    if not first.unbound_text_items and not any(
-        row.negative_target is not None or row.requested_edit or row.change_kind is ChangeKind.TEXT
-        for row in first.requirements
+    if (
+        not operation_issue_from_attempts(first.planner_attempts)
+        and not first.unbound_text_items
+        and not any(
+            row.negative_target is not None
+            or row.requested_edit
+            or row.change_kind is ChangeKind.TEXT
+            for row in first.requirements
+        )
     ):
         return repaired
     return _review_ledger(
@@ -2262,6 +2444,21 @@ _PLANNER_SYSTEM_TEXT = (
 
 _PLANNER_IMAGE_TEXT = (
     " SOURCE is shown only as context: report what the prompt requires, never what the image shows."
+)
+_PLANNER_EDIT_OPERATION_TEXT = (
+    " Bind an object_replace source to a distinct object_add destination through a swap link "
+    "(áo cũ → áo mới). An in-place attribute binds one retained entity (coat → green; áo → xanh)."
+)
+_PLANNER_OPERATION_REPAIR_TEXT = (
+    " Preserve all declared operation roles and their bindings, including the edit kind."
+)
+# Artifact-bound instructions for the first repair of an eligible operation.
+PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V34"
+OPERATION_RETAG_REPAIR_TEXT: Final = (
+    " Reread the original request independently. If it asks for an in-place property change, "
+    "you may change only the indicated entity's change_kind from object_replace to attribute. "
+    "Keep the same entity and every other declaration. If the request is a swap or unclear, "
+    "keep the first declarations."
 )
 # T-LANG-MODEL-FIRST (decisions 576/577): appended only under ``language_fields.mode: required``.
 # The model reads the prompt in whatever language it is written and reports structure; the
@@ -2392,7 +2589,7 @@ def _feedback_text(issue: PlannerIssue, excerpts: Mapping[int, str] | None = Non
             f"{where}: {issue.code}: two items on the same span and kind name different "
             "change_kind or requested_edit values; give both the same values or drop one"
         )
-    if issue.code.startswith("binding_"):
+    if issue.code.startswith("binding_") or issue.code in OPERATION_ISSUE_CODES:
         return f"{where}: {issue.code}: {issue.detail}"
     if issue.code == "segment_not_atomic":
         return (
@@ -2427,6 +2624,7 @@ def render_requirement_planner_prompt(
     language_fields: bool = False,
     count_noun: bool = False,
     relation: bool = False,
+    operation_retag_allowed: bool = False,
 ) -> RenderedPlannerPrompt:
     """Serialize untrusted prompt segments only as JSON data.
 
@@ -2440,6 +2638,7 @@ def render_requirement_planner_prompt(
         invocation.original_prompt,
         invocation.enhanced_prompt,
         source_image=invocation.source_image if include_source_image else None,
+        edit_instruction=invocation.edit_instruction,
         attempt=attempt,
         previous_content=previous_content,
         feedback=feedback,
@@ -2448,6 +2647,7 @@ def render_requirement_planner_prompt(
         language_fields=language_fields,
         count_noun=count_noun,
         relation=relation,
+        operation_retag_allowed=operation_retag_allowed,
     )
 
 
@@ -2456,6 +2656,7 @@ def render_requirement_planner_prompt_for_envelopes(
     enhanced_prompt: PromptEnvelope | None,
     *,
     source_image: PlannerImage | None,
+    edit_instruction: bool = False,
     attempt: PlannerAttemptKind,
     previous_content: str | None,
     feedback: tuple[PlannerIssue, ...] = (),
@@ -2464,6 +2665,7 @@ def render_requirement_planner_prompt_for_envelopes(
     language_fields: bool = False,
     count_noun: bool = False,
     relation: bool = False,
+    operation_retag_allowed: bool = False,
 ) -> RenderedPlannerPrompt:
     """Render the planner prompt for prompt envelopes; the image is optional context."""
 
@@ -2472,6 +2674,10 @@ def render_requirement_planner_prompt_for_envelopes(
         raise ValueError("normal planning must not receive previous output")
     if attempt is PlannerAttemptKind.REPAIR and previous_content is None:
         raise ValueError("schema repair requires the previous output")
+    if operation_retag_allowed and (
+        not edit_instruction or attempt is not PlannerAttemptKind.REPAIR
+    ):
+        raise ValueError("the operation retag prompt requires an edit repair")
     if (feedback or schema_error_codes or schema_field_problems) and (
         attempt is not PlannerAttemptKind.REPAIR
     ):
@@ -2493,6 +2699,8 @@ def render_requirement_planner_prompt_for_envelopes(
         relation=language_fields and relation,
     )
     system_text = _PLANNER_SYSTEM_TEXT.format(illustrations=_render_illustrations())
+    if edit_instruction:
+        system_text += _PLANNER_EDIT_OPERATION_TEXT
     if language_fields:
         system_text += _PLANNER_FIELDS_TEXT
         if count_noun:
@@ -2505,12 +2713,20 @@ def render_requirement_planner_prompt_for_envelopes(
         system_text += _PLANNER_REPAIR_TEXT
         if schema_field_problems:
             system_text += _PLANNER_FIELD_REPAIR_TEXT
+        if edit_instruction:
+            system_text += (
+                OPERATION_RETAG_REPAIR_TEXT
+                if operation_retag_allowed
+                else _PLANNER_OPERATION_REPAIR_TEXT
+            )
     schema_revision = planner_wire_schema_revision(
         language_fields, count_noun=count_noun, relation=relation
     )
     prompt_revision = planner_prompt_revision(
         language_fields, count_noun=count_noun, relation=relation
     )
+    if operation_retag_allowed:
+        prompt_revision = PLANNER_RETAG_REPAIR_REVISION
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,
@@ -2587,6 +2803,7 @@ class MergedPlanBinding:
     ledger: RequirementLedger | None
     trusted: bool
     attempt: PlannerAttemptEvidence
+    analysis: PlannerReplyAnalysis
 
 
 def bind_merged_plan(
@@ -2631,7 +2848,7 @@ def bind_merged_plan(
     )
     if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
         # The detail overran a protocol bound (recorded as cut): no ledger, never trusted.
-        return MergedPlanBinding(ledger=None, trusted=False, attempt=evidence)
+        return MergedPlanBinding(ledger=None, trusted=False, attempt=evidence, analysis=analysis)
     if order_check is not None and order_check.evidence is not None:
         evidence = evidence.model_copy(update={"order_check": order_check.evidence})
     try:
@@ -2644,15 +2861,17 @@ def bind_merged_plan(
             attempts=(*previous_attempts, evidence),
             edit_instruction=edit_instruction,
             order_verdicts=None if order_check is None else order_check.verdicts,
+            analysis=analysis,
         )
     except (ValueError, ValidationError):
         return MergedPlanBinding(
             ledger=None,
             trusted=False,
             attempt=evidence.model_copy(update={"outcome": PlannerAttemptOutcome.DOMAIN_FAILURE}),
+            analysis=analysis,
         )
     trusted = _trusted(ledger) and outcome is PlannerAttemptOutcome.SUCCEEDED
-    return MergedPlanBinding(ledger=ledger, trusted=trusted, attempt=evidence)
+    return MergedPlanBinding(ledger=ledger, trusted=trusted, attempt=evidence, analysis=analysis)
 
 
 def merged_review_ledger(

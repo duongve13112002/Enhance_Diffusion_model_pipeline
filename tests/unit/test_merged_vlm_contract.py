@@ -658,7 +658,8 @@ def test_the_prompt_contract_mirrors_the_code_owned_template() -> None:
         f"{contract.MERGED_VLM_TEMPLATE_ID}\0{contract._SYSTEM_WITH_PLAN}\0"
         f"{contract._SYSTEM_WITHOUT_PLAN}\0{contract.MERGED_PLANNER_WIRE_REVISION}\0"
         f"{contract._PLANNER_SYSTEM_TEXT}\0{contract._render_illustrations()}\0"
-        f"{contract._PLANNER_SCHEMA_TOKEN}\0{contract._MERGED_PLAN_SCHEMA_PATH}".encode()
+        f"{contract._PLANNER_SCHEMA_TOKEN}\0{contract._MERGED_PLAN_SCHEMA_PATH}\0"
+        f"{contract._PLANNER_EDIT_OPERATION_TEXT}".encode()
     ).hexdigest()
     assert expected == contract.MERGED_VLM_TEMPLATE_SHA256
     assert "MERGED_VLM_V01" in (ROOT / "prompts" / "README.md").read_text(encoding="utf-8")

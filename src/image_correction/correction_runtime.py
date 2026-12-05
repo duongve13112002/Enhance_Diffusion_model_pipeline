@@ -94,6 +94,7 @@ from image_correction.reference_pipeline import (
     bind_schema_06_request,
 )
 from image_correction.references import StoreReaderPolicy
+from image_correction.requirement_ledger import OPERATION_ISSUE_CODES, OPERATION_RETAG_GRANT_REFUSED
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.reviewed_plan_lineage import (
@@ -1567,7 +1568,15 @@ class DurableCorrectionRuntime:
                         )
                         or "planning_requires_review"
                     ),
-                    extra_reasons=effort_refusal,
+                    extra_reasons=(
+                        *effort_refusal,
+                        *(
+                            code
+                            for code in outcome.reason_codes
+                            if code in OPERATION_ISSUE_CODES
+                            or code == OPERATION_RETAG_GRANT_REFUSED
+                        ),
+                    ),
                 )
             return self._store.transition(
                 job_id,

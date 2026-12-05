@@ -11,9 +11,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from image_correction.audit_plan import (
     AuditPlan,
+    EditOperationKind,
     NormalizedBox,
     ObservationType,
     Recommendation,
+    RegionKind,
+    RegionSelection,
     RequirementKind,
     RequirementStatus,
 )
@@ -24,7 +27,7 @@ from image_correction.requirement_ledger import (
     LedgerStatus,
     RequirementLedger,
     negative_carrier_rows,
-    replacement_bindings,
+    operation_facts,
 )
 
 # Application-owned evidence for an inapplicable carrier row in a frozen edit plan.
@@ -423,7 +426,8 @@ def reconcile_audit_plan(
     """Project an AuditPlan into the restricted observation contract and reconcile it."""
 
     ledger_by_id = {item.id: item for item in ledger.requirements}
-    replacement = replacement_bindings(ledger)
+    operations = operation_facts(ledger)
+    replacement = operations.replacements
     if replacement.unresolved and plan.recommendation is not Recommendation.REVIEW:
         return _review(("audit_replacement_binding_changed",))
     replacements = replacement.sources
@@ -434,6 +438,44 @@ def reconcile_audit_plan(
                 edit.replacement_source_id is not None and source != edit.replacement_source_id
             ) or (identifier in replacements and source != edit.replacement_source_id):
                 return _review(("audit_replacement_binding_changed",))
+    if operations.attribute_targets:
+        observed = {item.id: item for item in plan.requirements}
+        entities = {item.id: item for item in plan.entities}
+        regions = {item.id: item for item in plan.regions}
+        for edit in plan.edits:
+            for identifier in edit.requirement_ids:
+                target = operations.attribute_targets.get(identifier)
+                if target is None:
+                    continue
+                source_observation = observed.get(target)
+                source_text = ledger_by_id[target].text
+                if (
+                    source_observation is None
+                    or source_observation.status is not RequirementStatus.SATISFIED
+                    or source_observation.observation_type is not ObservationType.VISIBLE
+                    or edit.operation is not EditOperationKind.ATTRIBUTE
+                    or len(edit.target_entity_ids) != 1
+                    or len(edit.region_ids) != 1
+                ):
+                    return _review(("audit_attribute_binding_changed",))
+                (entity_id,) = edit.target_entity_ids
+                entity = entities.get(entity_id)
+                region = regions.get(edit.region_ids[0])
+                if (
+                    entity is None
+                    or entity.description != source_text
+                    or region is None
+                    or region.kind is not RegionKind.EXISTING
+                    or region.sam_text != source_text
+                    or region.target_entity_ids != (entity_id,)
+                    or region.selection
+                    not in {RegionSelection.ONE, RegionSelection.ALL, RegionSelection.ROI}
+                    or (
+                        region.selection is RegionSelection.ROI
+                        and region.selector_box_xyxy_norm is None
+                    )
+                ):
+                    return _review(("audit_attribute_binding_changed",))
     declared_carriers = {
         item.id
         for item in plan.requirements
@@ -462,7 +504,10 @@ def reconcile_audit_plan(
                 )
                 or (item.source.start is not None and item.source.start != trusted.source.start)
                 or (item.source.end is not None and item.source.end != trusted.source.end)
-                or (trusted.negative_target is not None and item.depends_on != trusted.depends_on)
+                or (
+                    (trusted.negative_target is not None or item.id in operations.attribute_targets)
+                    and item.depends_on != trusted.depends_on
+                )
             ):
                 return _review(("audit_requirement_semantics_changed",))
     edit_requirement_ids = tuple(

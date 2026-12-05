@@ -51,6 +51,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import (
     _PLANNER_COUNT_NOUN_TEXT,
+    _PLANNER_EDIT_OPERATION_TEXT,
     _PLANNER_FIELDS_TEXT,
     _PLANNER_RELATION_TEXT,
     _PLANNER_SYSTEM_TEXT,
@@ -68,8 +69,12 @@ if TYPE_CHECKING:
 # every ``language_fields`` mode).
 MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v15"
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v17"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v18"
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v19"
+_SELECTOR_TEMPLATE_DIGESTS: Final = {
+    "merged_vlm_v15": "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd",
+    "merged_vlm_v17": "7d6a39f6bd649e0febc3acd10e3e59ae4e3b58d7d5497a2e0bcf3cf4c10dbac0",
+}
 MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v15"
 
 
@@ -250,6 +255,7 @@ def _template_fingerprint(template_id: str, language_fields: bool) -> str:
     )
     if language_fields:
         parts += (_PLANNER_FIELDS_TEXT, _PLANNER_COUNT_NOUN_TEXT, _PLANNER_RELATION_TEXT)
+    parts += (_PLANNER_EDIT_OPERATION_TEXT,)
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
@@ -272,6 +278,8 @@ def template_identity(prompt_revision: str) -> tuple[str, str]:
     for language_fields in (False, True):
         if merged_template_id(language_fields) == prompt_revision:
             return prompt_revision, merged_template_sha256(language_fields)
+    if prompt_revision in _SELECTOR_TEMPLATE_DIGESTS:
+        return prompt_revision, _SELECTOR_TEMPLATE_DIGESTS[prompt_revision]
     raise ValueError("merged VLM template revision is unknown")
 
 
@@ -706,7 +714,9 @@ def _merged_planner_rules(planner_system_text: str) -> str:
     )
 
 
-def render_merged_request(request: MergedRequest) -> RenderedMergedRequest:
+def render_merged_request(
+    request: MergedRequest, *, edit_instruction: bool | None = None
+) -> RenderedMergedRequest:
     """Serialize every untrusted text only as JSON data; the system text is code-owned.
 
     A text that no UTF-8 writer can hold (a lone surrogate in the prompt, a concept or the
@@ -714,12 +724,14 @@ def render_merged_request(request: MergedRequest) -> RenderedMergedRequest:
     """
 
     try:
-        return _render(request)
+        return _render(
+            request, request.mode == "edit" if edit_instruction is None else edit_instruction
+        )
     except UnicodeError:
         raise MergedRequestError("request_text") from None
 
 
-def _render(request: MergedRequest) -> RenderedMergedRequest:
+def _render(request: MergedRequest, edit_instruction: bool) -> RenderedMergedRequest:
     schema = project_merged_reply_schema(request)
     plan_wire = planner_wire_schema_revision(
         request.language_fields,
@@ -751,6 +763,7 @@ def _render(request: MergedRequest) -> RenderedMergedRequest:
             request.original,
             None,
             source_image=request.source_image,
+            edit_instruction=edit_instruction,
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
             language_fields=request.language_fields,

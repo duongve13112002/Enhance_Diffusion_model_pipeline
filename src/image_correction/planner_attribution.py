@@ -21,12 +21,14 @@ from image_correction.claude_capabilities import ClaudeRefusalCode, ClaudeRefusa
 from image_correction.contracts import RegistryId
 from image_correction.requirement_ledger import (
     MAX_PLANNER_ATTEMPTS,
+    OPERATION_ISSUE_CODES,
     LedgerStatus,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
     PlannerEscalationFailureCode,
     RequirementLedger,
+    operation_issue_from_attempts,
 )
 from image_correction.vlm_provider_ids import (
     PRIMARY_VLM_ROUTE_TRIGGER,
@@ -304,6 +306,8 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_binding_selector_scope": _MODEL,
     "planner_repair_changed_source_selectors": _MODEL,
     "repair_changed_source_selectors": _MODEL,
+    "operation_repair_changed_binding": _MODEL,
+    **{f"planner_{code}": _MODEL for code in OPERATION_ISSUE_CODES},
     "planner_binding_negative_target_span": _MODEL,
     "planner_repair_dropped_requirement": _MODEL,
     "planner_repair_changed_negative_scope": _MODEL,
@@ -534,6 +538,10 @@ def _reason_of(
 
     last = attempts[-1] if attempts else None
     codes = [item.code for item in ledger.diagnostics]
+    if ledger.status is not LedgerStatus.COMPLETE:
+        for attempt in reversed(attempts):
+            if operation := operation_issue_from_attempts((attempt,)):
+                return f"planner_{operation}", not _is_planner_role_local(attempt)
     if last is not None:
         non_local = not _is_planner_role_local(last)
         if non_local and last.outcome not in _LEDGER_BEARING:

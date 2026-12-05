@@ -80,8 +80,12 @@ def test_negative_target_provider_fit(required, record_property):
     assert "requirements-item-1-negative-target" in grammar
 
 
-def _render(prompt, *, required, include_image=False, full_language_fields=False):
-    work = invocation(raw=prompt).model_copy(update={"enhanced_prompt": None})
+def _render(
+    prompt, *, required, include_image=False, full_language_fields=False, edit_instruction=False
+):
+    work = invocation(raw=prompt).model_copy(
+        update={"enhanced_prompt": None, "edit_instruction": edit_instruction}
+    )
     return render_requirement_planner_prompt(
         work,
         attempt=PlannerAttemptKind.NORMAL,
@@ -109,14 +113,14 @@ def test_planner_prompt_and_v15_schema_goldens(required, record_property):
     )
     record_property("golden", actual)
     record_property("versioned_wire_sha256", versioned_hash)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V32"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V33"
     assert request["output_schema_revision"] == "requirement-planner-wire-v15"
     assert request["output_schema_sha256"] == versioned_hash
     assert (
         rendered.sha256
         == {
-            False: "ea89c95ba316d69c77296dcf85a7a961577ba7d9e0b6c1de07e341f509090d4f",
-            True: "4941333dbd0f7d2bc00de0e92289de341da27035e26dfef7cb3549eee1886746",
+            False: "380a91d91434a22833522789abf246910df0ef7a47c19bf96a4f0acbad4910c6",
+            True: "d368e629b91bcedd454b902fc01f6a1b804b9d0a24a086e0553fd5cc00198ebc",
         }[required]
     )
     assert actual == (size, prompt_hash, wire_hash)
@@ -189,10 +193,14 @@ def test_v15_keeps_v14_rules_on_shared_and_repair_surfaces(required, mode):
     for system_text in (standalone, standalone_repair, base.system_text, merged_repair):
         assert all(fragment in system_text for fragment in fragments)
         assert ("negation_quote" in system_text) is required
+        assert ("An in-place attribute binds one retained entity" in system_text) == (
+            mode == "edit"
+        )
     assert "keeps every other item's excerpt and kind unchanged" in standalone_repair
     assert "Preserve source selector quotes" in standalone_repair
     assert "Keep every negative's exact clause" in merged_repair
     assert "keep source selector quotes" in merged_repair
+    assert "For an operation refusal, preserve the declared edit kinds" in merged_repair
 
 
 def test_offline_negative_target_token_delta(record_property):
@@ -262,3 +270,50 @@ def test_offline_negative_target_token_delta(record_property):
         margin = slot - output - image - max(sizes)
         record_property(f"profile_margin:{path.name}", margin)
         assert margin >= 0, (path.name, margin)
+
+
+def test_operation_edit_guidance_fits_local_tokenizer_slots(record_property):
+    root_value = os.environ.get("NEG789_TOKENIZER_ROOT")
+    if root_value is None:
+        pytest.skip("local 2B tokenizer metadata not requested")
+    project = Path(root_value)
+    canonical = Path(__file__).resolve().parents[2]
+    if canonical.parent.name == "worktrees":
+        canonical = canonical.parents[2]
+    assert project.resolve() == canonical
+    profile = yaml.safe_load((canonical / "configs/dev.yaml").read_text(encoding="utf-8"))
+    model = profile["vision"]
+    counter = load_counter(counter_artifact(canonical, Path(model["gguf_model_path"])))
+    prompts = (
+        "Change her jacket from blue to dark green.",
+        "Đổi bát mì trên bàn thành một bát phở bò.",
+        "Doi bat mi tren ban thanh mot bat pho bo.",
+    )
+    for path in PROFILES:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        vision, planner = config["vision"], config["requirement_planner"]
+        if vision["gguf_sha256"] != model["gguf_sha256"]:
+            continue
+        slot = vision["context_size"] // vision["server_parallel_slots"]
+        output = (
+            VisionSettings.model_validate(vision).request_parameters("planner").max_output_tokens
+        )
+        image = vision["image_max_tokens"] if planner["include_source_image"] else 0
+        for required in (False, True):
+            totals = []
+            deltas = []
+            for prompt in prompts:
+                common = {
+                    "required": required,
+                    "full_language_fields": True,
+                    "include_image": planner["include_source_image"],
+                }
+                plain, edit = (
+                    _render(prompt, edit_instruction=flag, **common) for flag in (False, True)
+                )
+                assert plain.user_text == edit.user_text
+                totals.append(counter.count(edit.system_text) + counter.count(edit.user_text))
+                deltas.append(counter.count(edit.system_text) - counter.count(plain.system_text))
+            margin = slot - output - image - max(totals)
+            record_property(f"{path.name}:{required}", f"margin={margin}; delta={max(deltas)}")
+            assert margin >= 0, (path.name, required, margin)

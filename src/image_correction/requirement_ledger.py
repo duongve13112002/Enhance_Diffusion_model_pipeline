@@ -211,6 +211,19 @@ NegativeTargetTag = Literal["none", "predicate", "text"]
 NegativeTarget = Annotated[StrictInt, Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)] | NegativeTargetTag
 
 
+OperationIssueCode = Literal[
+    "operation_missing_destination", "operation_endpoint_conflict", "operation_attachment_conflict"
+]
+OPERATION_ISSUE_CODES: frozenset[OperationIssueCode] = frozenset(
+    {
+        "operation_missing_destination",
+        "operation_endpoint_conflict",
+        "operation_attachment_conflict",
+    }
+)
+OPERATION_REPAIR_CHANGED: Final = "operation_repair_changed_binding"
+OPERATION_RETAG_GRANT_REFUSED: Final = "operation_retag_grant_refused"
+
 PlannerIssueCode = Literal[
     "segment_invalid",
     "excerpt_not_found",
@@ -230,6 +243,7 @@ PlannerIssueCode = Literal[
     "binding_entity_in_identity",
     "change_kind_conflict",
     "text_unbound",
+    OperationIssueCode,
 ]
 # Missing atomic coverage and explicit binding refusals block the ledger. Other
 # unmatched excerpts, uncovered words and a text that did not bind (``text_unbound``, counted on
@@ -250,6 +264,7 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_fan_out",
         "binding_entity_in_identity",
         "change_kind_conflict",
+        *OPERATION_ISSUE_CODES,
     }
 )
 # Size bounds of one attempt's detail record (an evidence-schema limit, not a deployment choice).
@@ -346,6 +361,7 @@ class PlannerDetailItem(LedgerModel):
 SelectorIssueRole = Literal[
     "selector", "edit_carrier", "source_target", "retained_anchor", "final_dependent"
 ]
+OperationIssueRole = Literal["operation_source", "operation_destination", "operation_attachment"]
 
 
 class PlannerDetailIssue(LedgerModel):
@@ -357,7 +373,9 @@ class PlannerDetailIssue(LedgerModel):
     segment: StrictInt = Field(ge=0)
     start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
-    role: SelectorIssueRole | None = Field(default=None, exclude_if=lambda value: value is None)
+    role: SelectorIssueRole | OperationIssueRole | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     target_item: StrictInt | None = Field(
         default=None, ge=0, lt=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
     )
@@ -538,6 +556,14 @@ class OrderCheckEvidence(LedgerModel):
         return self
 
 
+class OperationRetagEvidence(LedgerModel):
+    """The accepted retag's source reply and stable application-owned entity identity."""
+
+    previous_reply_sha256: Sha256Digest
+    entity_id: RegistryId
+    first_item: StrictInt = Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)
+
+
 class PlannerAttemptEvidence(LedgerModel):
     """Redacted provider evidence; raw prompts and responses are never stored here."""
 
@@ -580,6 +606,9 @@ class PlannerAttemptEvidence(LedgerModel):
     negative_repair_baseline: Literal["absent", "recoverable"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    operation_retag: OperationRetagEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Decision 551: what the opt-in saved-reply write of a schema-failing attempt did. Omitted
     # while absent (switch off), so stored attempts keep their bytes.
     schema_failure_capture: PlannerCaptureLabel | None = Field(
@@ -605,6 +634,13 @@ class PlannerAttemptEvidence(LedgerModel):
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:
+        if self.operation_retag is not None and (
+            self.attempt is not PlannerAttemptKind.REPAIR
+            or self.outcome is not PlannerAttemptOutcome.SUCCEEDED
+            or self.response_sha256 is None
+            or self.detail is None
+        ):
+            raise ValueError("an operation retag requires a successful, bound repair")
         if (
             self.negative_repair_baseline is not None
             and self.attempt is not PlannerAttemptKind.REPAIR
@@ -1486,6 +1522,7 @@ class RequirementLedger(LedgerModel):
         attempt_pairs = [(item.provider_id, item.attempt) for item in self.planner_attempts]
         if len(attempt_pairs) != len(set(attempt_pairs)):
             raise ValueError("planner attempts must be unique per provider and attempt kind")
+        self._validate_operation_retag(by_id)
         # T-FOLD-RISKS (fix round 1): a fold names the checker reply it relied on, and the attempt
         # evidence must hold that reply, so a digest cannot be typed in or left out.
         completed_checks = {
@@ -1510,6 +1547,65 @@ class RequirementLedger(LedgerModel):
             _validate_stored_selectors(self, by_id)
         return self
 
+    def _validate_operation_retag(self, rows: Mapping[str, LedgerRequirement]) -> None:
+        stamped = tuple(
+            (position, stamp)
+            for position, attempt in enumerate(self.planner_attempts)
+            if (stamp := attempt.operation_retag) is not None
+        )
+        if not stamped:
+            return
+        (position, proof) = stamped[0]
+        if (
+            len(stamped) != 1
+            or position != len(self.planner_attempts) - 1
+            or position == 0
+            or self.edit_job is None
+        ):
+            raise ValueError("an edit ledger needs exactly one final operation repair proof")
+        first, repair = self.planner_attempts[position - 1 : position + 1]
+        if (
+            first.response_sha256 != proof.previous_reply_sha256
+            or (first.provider_id, first.model_id) != (repair.provider_id, repair.model_id)
+            or not _first_operation_reply(self.planner_attempts[:position])
+            or first.detail is None
+            or repair.detail is None
+            or len(first.detail.issues) != 1
+            or first.detail.issues[0].code != "operation_missing_destination"
+            or first.detail.issues[0].item != proof.first_item
+            or proof.first_item >= len(first.detail.items)
+        ):
+            raise ValueError("operation retag proof does not name the first refused operation")
+        item = first.detail.items[proof.first_item]
+        target = rows.get(proof.entity_id)
+        if (
+            item.kind is not RequirementKind.ENTITY
+            or item.change_kind is not ChangeKind.OBJECT_REPLACE
+            or target is None
+            or target.kind is not RequirementKind.ENTITY
+            or target.change_kind is not ChangeKind.ATTRIBUTE
+            or (target.source.start, target.source.end) != (item.start, item.end)
+            or sum(
+                row.kind is RequirementKind.ENTITY
+                and row.change_kind is ChangeKind.ATTRIBUTE
+                and (row.start, row.end) == (item.start, item.end)
+                for row in repair.detail.items
+            )
+            != 1
+        ):
+            raise ValueError("operation retag proof does not bind the repaired entity")
+
+    @property
+    def operation_retag(self) -> OperationRetagEvidence | None:
+        return next(
+            (
+                attempt.operation_retag
+                for attempt in self.planner_attempts
+                if attempt.operation_retag is not None
+            ),
+            None,
+        )
+
     @property
     def has_untyped_model_negative(self) -> bool:
         return any(
@@ -1524,6 +1620,8 @@ class RequirementLedger(LedgerModel):
         """Return a deterministic digest used to bind later observations."""
 
         payload = self.model_dump(mode="json", exclude={"planner_attempts"})
+        if (retag := self.operation_retag) is not None:
+            payload["operation_retag"] = retag.model_dump(mode="json")
         encoded = json.dumps(
             payload,
             ensure_ascii=False,
@@ -1940,7 +2038,7 @@ class PlannerIssue:
     # Rendered into a repair prompt as the item index and, read from the previous reply, its
     # excerpt (``_feedback_text``); the issue itself never stores the excerpt.
     item: int | None = None
-    role: SelectorIssueRole | None = None
+    role: SelectorIssueRole | OperationIssueRole | None = None
     target_item: int | None = None
     dependent_item: int | None = None
     selector_index: int | None = None
@@ -2170,14 +2268,21 @@ def selector_baseline(
         or not trace.source_selectors
     ):
         return UNREADABLE_SELECTORS
-    keys = [
-        (span, row.kind.value)
-        for span, row in zip(trace.item_spans, payload.requirements, strict=True)
-    ]
+    digest = _planner_declarations_sha256(payload, trace.item_spans)
+    if digest is None:
+        return UNREADABLE_SELECTORS
+    return SelectorBaseline("present", trace.source_selectors, digest)
+
+
+def _planner_declarations_sha256(
+    payload: RequirementPlannerPayload,
+    spans: tuple[Span | None, ...],
+    *,
+    retagged_item: int | None = None,
+) -> str | None:
+    keys = [(span, row.kind.value) for span, row in zip(spans, payload.requirements, strict=True)]
     declarations = []
-    for row in payload.requirements:
-        if row.relation_anchor is not None and row.relation_anchor >= len(keys):
-            return UNREADABLE_SELECTORS
+    for index, row in enumerate(payload.requirements):
         item = row.model_dump(
             mode="json",
             exclude={
@@ -2187,21 +2292,218 @@ def selector_baseline(
                 "relation_anchor",
             },
         )
+        if index == retagged_item:
+            item["change_kind"] = ChangeKind.ATTRIBUTE.value
         for field, indexes in (("depends_on", row.depends_on), ("covered_by", row.covered_by)):
             if indexes is not None:
+                if any(index >= len(keys) for index in indexes):
+                    return None
                 item[field] = sorted(keys[i] for i in indexes)
         for field, value in (
             ("negative_target", row.negative_target),
             ("relation_anchor", row.relation_anchor),
         ):
+            if isinstance(value, int) and value >= len(keys):
+                return None
             item[field] = keys[value] if isinstance(value, int) else value
         item = {
             key: unicodedata.normalize("NFC", value) if isinstance(value, str) else value
             for key, value in item.items()
         }
         declarations.append(json.dumps(item, sort_keys=True, ensure_ascii=False))
-    digest = hashlib.sha256("\n".join(sorted(declarations)).encode()).hexdigest()
-    return SelectorBaseline("present", trace.source_selectors, digest)
+    return hashlib.sha256("\n".join(sorted(declarations)).encode()).hexdigest()
+
+
+def operation_issue_from_attempts(attempts: Iterable[PlannerAttemptEvidence]) -> str | None:
+    """Select a closed operation refusal from already recorded evidence."""
+    for attempt in attempts:
+        if attempt.detail is not None:
+            for issue in attempt.detail.issues:
+                if issue.code in OPERATION_ISSUE_CODES:
+                    return issue.code
+    return None
+
+
+def _first_operation_reply(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
+    """Only the job's first attempt may grant a retag."""
+    return (
+        len(attempts) == 1
+        and attempts[0].attempt is PlannerAttemptKind.NORMAL
+        and attempts[0].outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OperationRetagBaseline:
+    """Frozen declarations from the first eligible provider reply."""
+
+    admission: _PlannerAdmission
+    proof: OperationRetagEvidence
+
+    @property
+    def order_verdicts(self) -> OrderCheckVerdicts | None:
+        return self.admission.order_verdicts
+
+    def replays(self, content: str | None, attempts: Sequence[PlannerAttemptEvidence]) -> bool:
+        return (
+            content is not None
+            and _first_operation_reply(attempts)
+            and attempts[-1].response_sha256 == self.proof.previous_reply_sha256
+            and hashlib.sha256(content.encode("utf-8")).hexdigest()
+            == self.proof.previous_reply_sha256
+        )
+
+    def keeps_declarations(self, analysis: PlannerReplyAnalysis) -> bool:
+        """Recognize a readable repair that leaves the original refusal in place."""
+        return (
+            analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+            and analysis.detail.truncation is None
+            and _same_operation_declarations(self.admission, analysis._admission)
+        )
+
+
+def operation_retag_baseline(
+    analysis: PlannerReplyAnalysis,
+    ledger: RequirementLedger,
+    attempts: Sequence[PlannerAttemptEvidence],
+) -> OperationRetagBaseline | None:
+    """Freeze one isolated missing destination before dispatching a configured repair."""
+    first = analysis._admission
+    if (
+        not first.edit_instruction
+        or not _first_operation_reply(attempts)
+        or analysis.detail.truncation is not None
+        or analysis.detail.uncovered_count != 0
+        or len(first.issues) != 1
+        or ledger.model_coverage_complete is not True
+        or ledger.unbound_text_items
+        or tuple(item.code for item in ledger.diagnostics)
+        != ("planner_operation_missing_destination",)
+        or any(row.atomic is not True for row in first.payload.requirements)
+        or any(item is None for item in first.trace.item_spans)
+        or any(item is not None for item in first.trace.duplicate_of)
+    ):
+        return None
+    (issue,) = first.issues
+    index = issue.item
+    digest = attempts[-1].response_sha256
+    if issue.code != "operation_missing_destination" or index is None or digest is None:
+        return None
+    span = first.trace.item_spans[index]
+    declared = first.payload.requirements[index]
+    segment = planner_segments(first.original)[declared.segment]
+    target = next(
+        (
+            row
+            for row in ledger.requirements
+            if row.kind is RequirementKind.ENTITY and (row.source.start, row.source.end) == span
+        ),
+        None,
+    )
+    if (
+        target is None
+        or target.change_kind is not ChangeKind.OBJECT_REPLACE
+        or _selector_span(first.original.raw_content, segment, declared.excerpt) != span
+        or any(
+            row.change_kind is ChangeKind.OBJECT_REPLACE
+            and row.id != target.id
+            and target.id in row.depends_on
+            for row in ledger.requirements
+        )
+        or any(
+            fragment.change_kind is ChangeKind.OBJECT_REPLACE
+            and target.id in (fragment.model_carriers or ())
+            for fragment in first.folded
+        )
+        or any(
+            target.id in (selector.edit_carrier, selector.source_target, *selector.retained_anchors)
+            for selector in first.trace.source_selectors
+        )
+    ):
+        return None
+    properties = [
+        row
+        for row in ledger.requirements
+        if row.kind is RequirementKind.ATTRIBUTE and target.id in row.depends_on
+    ]
+    if len(properties) != 1 or (
+        properties[0].change_kind is not ChangeKind.ATTRIBUTE
+        or properties[0].depends_on != (target.id,)
+    ):
+        return None
+    return OperationRetagBaseline(
+        first,
+        OperationRetagEvidence(previous_reply_sha256=digest, entity_id=target.id, first_item=index),
+    )
+
+
+def admit_operation_retag(
+    baseline: OperationRetagBaseline | None,
+    analysis: PlannerReplyAnalysis,
+    repaired: RequirementLedger,
+) -> OperationRetagEvidence | None:
+    """Accept only the one declared edit-kind delta on the same uniquely bound entity."""
+    after = analysis._admission
+    if (
+        baseline is None
+        or not after.edit_instruction
+        or analysis.issues
+        or analysis.detail.truncation is not None
+        or repaired.status is not LedgerStatus.COMPLETE
+        or repaired.coverage_verdict is not CoverageVerdict.TRUSTED
+    ):
+        return None
+    before, proof = baseline.admission, baseline.proof
+    if not _same_operation_declarations(before, after, retagged_item=proof.first_item):
+        return None
+    if tuple(operation_facts(repaired).attribute_targets.values()).count(proof.entity_id) != 1:
+        return None
+    return proof
+
+
+def _same_operation_declarations(
+    before: _PlannerAdmission,
+    after: _PlannerAdmission,
+    *,
+    retagged_item: int | None = None,
+) -> bool:
+    excluded = {"requirements", "source_selectors"}
+    if (
+        before.original != after.original
+        or before.payload.model_dump(exclude=excluded) != after.payload.model_dump(exclude=excluded)
+        or (before.payload.source_selectors is None) != (after.payload.source_selectors is None)
+        or before.trace.source_selectors != after.trace.source_selectors
+        or before.folded != after.folded
+        or any(span is None for span in after.trace.item_spans)
+        or any(index is not None for index in after.trace.duplicate_of)
+    ):
+        return False
+    expected = _planner_declarations_sha256(
+        before.payload, before.trace.item_spans, retagged_item=retagged_item
+    )
+    return expected is not None and expected == _planner_declarations_sha256(
+        after.payload, after.trace.item_spans
+    )
+
+
+def repair_changes_operation_declarations(
+    original: PromptEnvelope,
+    first: RequirementPlannerPayload | None,
+    repaired: RequirementPlannerPayload,
+) -> bool:
+    """Hold an incomplete operation to the first reply's exact declared graph."""
+    if first is None:
+        return True
+    _, _, _, before = _resolve_planner_reply(original, first, edit_instruction=True)
+    _, _, _, after = _resolve_planner_reply(original, repaired, edit_instruction=True)
+    if any(span is None for span in (*before.item_spans, *after.item_spans)):
+        return True
+    digest = _planner_declarations_sha256(first, before.item_spans)
+    return (
+        digest is None
+        or digest != _planner_declarations_sha256(repaired, after.item_spans)
+        or before.source_selectors != after.source_selectors
+    )
 
 
 def raw_selector_baseline(original: PromptEnvelope, plan: object) -> SelectorBaseline:
@@ -2642,12 +2944,22 @@ def _resolve_planner_reply(
             duplicate[index] = first[key]
             if bound[key] != value:
                 conflicting_items.update((index, first[key]))
+                same_endpoint = (
+                    edit_instruction
+                    and item.kind is RequirementKind.ENTITY
+                    and {bound[key].change_kind, change}
+                    == {ChangeKind.OBJECT_REPLACE, ChangeKind.OBJECT_ADD}
+                )
                 issues.append(
                     PlannerIssue(
-                        "binding_duplicate_conflict",
+                        "operation_endpoint_conflict"
+                        if same_endpoint
+                        else "binding_duplicate_conflict",
                         item.segment,
                         "Duplicate model declarations disagree.",
                         index,
+                        "operation_destination" if same_endpoint else None,
+                        first[key] if same_endpoint else None,
                     )
                 )
         else:
@@ -3089,12 +3401,103 @@ def _locate(
 
 
 @dataclass(frozen=True, slots=True)
+class _PlannerAdmission:
+    original: PromptEnvelope
+    payload: RequirementPlannerPayload
+    edit_instruction: bool
+    order_verdicts: OrderCheckVerdicts | None
+    bound: tuple[BoundRequirement, ...]
+    requirements: tuple[BoundRequirement, ...]
+    issues: tuple[PlannerIssue, ...]
+    trace: PlannerReplyTrace
+    folded: tuple[FoldedFragment, ...]
+
+
+def _prepare_planner_admission(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    edit_instruction: bool,
+    order_verdicts: OrderCheckVerdicts | None,
+) -> _PlannerAdmission:
+    bound, issues, credited, trace = _resolve_planner_reply(
+        original, payload, edit_instruction=edit_instruction, order_verdicts=order_verdicts
+    )
+    requirements = bound
+    folded: tuple[FoldedFragment, ...] = ()
+    if edit_instruction:
+        if not any(issue.blocking for issue in issues):
+            requirements, _, folded = fold_edit_fragments(
+                original, requirements, credited, order_verdicts=order_verdicts
+            )
+        if not any(issue.blocking and issue.code.startswith("binding_") for issue in issues):
+            issues += _planner_operation_issues(original, payload, requirements, folded, trace)
+    return _PlannerAdmission(
+        original,
+        payload,
+        edit_instruction,
+        order_verdicts,
+        bound,
+        requirements,
+        issues,
+        trace,
+        folded,
+    )
+
+
+def _planner_operation_issues(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    requirements: tuple[BoundRequirement, ...],
+    folded: tuple[FoldedFragment, ...],
+    trace: PlannerReplyTrace,
+) -> tuple[PlannerIssue, ...]:
+    rows = _mint_requirements(original, requirements, ExtractionMethod.STRUCTURED, None)
+    facts = _operation_facts(rows, folded, payload.contract_version)
+    if not facts.problems:
+        return ()
+    coordinates = {
+        (span, row.kind): index
+        for index, (span, row) in enumerate(
+            zip(trace.item_spans, payload.requirements, strict=True)
+        )
+        if span is not None and trace.duplicate_of[index] is None
+    }
+    positions = {
+        row.id: coordinates.get(((row.source.start, row.source.end), row.kind))
+        for row in rows
+        if row.source.start is not None and row.source.end is not None
+    }
+    issues = []
+    for problem in facts.problems:
+        item = positions.get(problem.row_id) if problem.row_id is not None else None
+        related = positions.get(problem.related_id) if problem.related_id is not None else None
+        issues.append(
+            PlannerIssue(
+                problem.code,
+                payload.requirements[item].segment if item is not None else 0,
+                "The declared edit does not have complete, distinct operation bindings.",
+                item,
+                problem.role,
+                related,
+            )
+        )
+    return tuple(issues)
+
+
+@dataclass(frozen=True, slots=True)
 class PlannerReplyAnalysis:
     """One resolution of a planner reply: its bound items, its issues and its recorded detail."""
 
     bound: tuple[BoundRequirement, ...]
     issues: tuple[PlannerIssue, ...]
     detail: PlannerAttemptDetail
+    _admission: _PlannerAdmission
+
+    def declared_requirements(self) -> tuple[LedgerRequirement, ...]:
+        """Exact bound rows including commands discharged by the edit fold."""
+        return _mint_requirements(
+            self._admission.original, self.bound, ExtractionMethod.STRUCTURED, None
+        )
 
     @property
     def outcome(self) -> PlannerAttemptOutcome:
@@ -3134,9 +3537,8 @@ def analyse_planner_reply(
     raises; a bound overrun is recorded as ``truncation`` and the outcome becomes a domain failure.
     """
 
-    bound, issues, _credited, trace = _resolve_planner_reply(
-        original, payload, edit_instruction=edit_instruction, order_verdicts=order_verdicts
-    )
+    admission = _prepare_planner_admission(original, payload, edit_instruction, order_verdicts)
+    bound, issues, trace = admission.bound, admission.issues, admission.trace
     raw = original.raw_content
     segment_spans = {index: (start, end) for index, start, end in trace.segment_spans}
     items: list[PlannerDetailItem] = []
@@ -3235,7 +3637,7 @@ def analyse_planner_reply(
             else None
         ),
     )
-    return PlannerReplyAnalysis(bound=bound, issues=issues, detail=detail)
+    return PlannerReplyAnalysis(bound=bound, issues=issues, detail=detail, _admission=admission)
 
 
 def require_attempt_evidence(attempt: PlannerAttemptEvidence) -> None:
@@ -3552,35 +3954,70 @@ class ReplacementBindings:
     unresolved: bool
 
 
-def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
-    """Resolve typed claims first, then classify all obligations connected to them."""
+@dataclass(frozen=True, slots=True)
+class OperationProblem:
+    code: OperationIssueCode
+    row_id: str | None
+    role: OperationIssueRole
+    related_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OperationFacts:
+    replacements: ReplacementBindings
+    attribute_targets: dict[str, str]
+    problems: tuple[OperationProblem, ...]
+
+
+def operation_facts(ledger: RequirementLedger, *, edit_instruction: bool = False) -> OperationFacts:
+    """Check a current or reused ledger when it is about to authorize an edit."""
     if (
-        ledger.edit_job is None
+        (ledger.edit_job is None and not edit_instruction)
         or ledger.status is not LedgerStatus.COMPLETE
         or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
         or ledger.upgraded_from_version is not None
+        or all(
+            row.source.extraction_method is ExtractionMethod.STRUCTURED
+            for row in ledger.requirements
+        )
     ):
-        return ReplacementBindings({}, False)
+        return OperationFacts(ReplacementBindings({}, False), {}, ())
+    return _operation_facts(
+        ledger.requirements, ledger.folded_fragments, ledger.planner_payload_version
+    )
+
+
+def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
+    return operation_facts(ledger).replacements
+
+
+def _operation_facts(
+    requirements: Sequence[LedgerRequirement],
+    folded_fragments: Sequence[FoldedFragment],
+    payload_version: str | None,
+) -> OperationFacts:
+    """Resolve typed claims and attached obligations without inferring edit kinds."""
+    by_id = {row.id: row for row in requirements}
     sources = {
         row.id
-        for row in ledger.requirements
+        for row in requirements
         if row.kind is RequirementKind.ENTITY and row.change_kind is ChangeKind.OBJECT_REPLACE
     }
     destinations = {
         row.id
-        for row in ledger.requirements
+        for row in requirements
         if row.kind is RequirementKind.ENTITY and row.change_kind is ChangeKind.OBJECT_ADD
     }
     participants = sources | destinations
     connector_kinds = {RequirementKind.EVENT, RequirementKind.RELATION}
     connectors = {
         row.id
-        for row in ledger.requirements
+        for row in requirements
         if row.kind in connector_kinds and row.change_kind is ChangeKind.OBJECT_REPLACE
     }
     negative_sources = {
         row.id: row.negative_target
-        for row in ledger.requirements
+        for row in requirements
         if row.kind is RequirementKind.NEGATIVE
         and row.change_kind is ChangeKind.OBJECT_REPLACE
         and row.requested_edit
@@ -3589,7 +4026,7 @@ def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
     }
     # Partial claims participate too. An explicit edge through either endpoint may complete one.
     claims: list[set[str]] = []
-    for row in ledger.requirements:
+    for row in requirements:
         bound = participants.intersection(row.depends_on)
         if (
             row.id in connectors
@@ -3602,7 +4039,7 @@ def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
             claims.append({row.id} if target is None else {row.id, target})
     folded = [
         fragment.model_carriers or ()
-        for fragment in ledger.folded_fragments
+        for fragment in folded_fragments
         if fragment.change_kind is ChangeKind.OBJECT_REPLACE and fragment.kind in connector_kinds
     ]
     unattached: set[str] = set()
@@ -3626,26 +4063,55 @@ def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
                 disjoint.append(component)
         components = [*disjoint, members]
     core: dict[str, str | None] = {}
+    problems: list[OperationProblem] = []
+    if unbound_fold:
+        problems.append(
+            OperationProblem(
+                "operation_endpoint_conflict", min(unattached, default=None), "operation_source"
+            )
+        )
     for members in components:
         source_ids = members & sources
-        source = (
-            next(iter(source_ids)) if len(source_ids) == len(members & destinations) == 1 else None
-        )
+        destination_ids = members & destinations
+        source = min(source_ids, default=None)
+        destination = min(destination_ids, default=None)
+        if len(source_ids) == 1 and not destination_ids:
+            problems.append(
+                OperationProblem("operation_missing_destination", source, "operation_source")
+            )
+            source = None
+        elif (
+            len(source_ids) != 1
+            or len(destination_ids) != 1
+            or len(members & negative_sources.keys()) > 1
+            or (
+                source is not None
+                and destination is not None
+                and _aliased_operation_endpoints(by_id[source], by_id[destination])
+            )
+        ):
+            problems.append(
+                OperationProblem(
+                    "operation_endpoint_conflict",
+                    source or min(members),
+                    "operation_destination",
+                    destination,
+                )
+            )
+            source = None
         core.update(dict.fromkeys(members, source))
-    if not core and not unbound_fold:
-        return ReplacementBindings({}, False)
 
     # A destination relation may use a retained entity as context. Keep the relation
     # in the group without pulling that entity into the edit. This applies to the v5
     # final-state graph whether or not the planner also declared a source selector.
     destination_context: dict[str, str] = {}
-    if ledger.planner_payload_version == PLANNER_PAYLOAD_CONTRACT_VERSION:
+    if payload_version == PLANNER_PAYLOAD_CONTRACT_VERSION:
         retained = {
             row.id
-            for row in ledger.requirements
+            for row in requirements
             if row.kind is RequirementKind.ENTITY and row.id not in participants
-        } - {row.negative_target for row in ledger.requirements if row.negative_target is not None}
-        for row in ledger.requirements:
+        } - {row.negative_target for row in requirements if row.negative_target is not None}
+        for row in requirements:
             targets = set(row.depends_on)
             if row.kind is not RequirementKind.RELATION or row.change_kind is not ChangeKind.LAYOUT:
                 continue
@@ -3656,8 +4122,8 @@ def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
                     destination_context[row.id] = endpoint
 
     # Traverse bindings in both directions so a stored obligation cannot hide behind another row.
-    neighbors: dict[str, set[str]] = {row.id: set() for row in ledger.requirements}
-    for row in ledger.requirements:
+    neighbors: dict[str, set[str]] = {row.id: set() for row in requirements}
+    for row in requirements:
         targets = (
             {destination_context[row.id]} if row.id in destination_context else set(row.depends_on)
         )
@@ -3678,17 +4144,85 @@ def replacement_bindings(ledger: RequirementLedger) -> ReplacementBindings:
         pending.extend(new)
 
     result = core.copy()
-    for row in ledger.requirements:
+    for row in requirements:
         if row.id in connected and row.id not in core:
             result[row.id] = (
                 core[destination_context[row.id]]
                 if row.id in destination_context
                 else _replacement_attachment_source(row, core, destinations)
             )
-    mixed = any(
-        source != result[peer] for row_id, source in result.items() for peer in neighbors[row_id]
+    conflict = next(
+        (
+            row.id
+            for row in requirements
+            if row.id in result and row.id not in core and result[row.id] is None
+        ),
+        None,
     )
-    return ReplacementBindings(result, unbound_fold or mixed or None in result.values())
+    crossed = next(
+        (
+            (row.id, peer)
+            for row in requirements
+            if row.id in result
+            for peer in sorted(neighbors[row.id])
+            if result[row.id] != result[peer]
+        ),
+        None,
+    )
+    if not problems and (conflict is not None or crossed is not None):
+        row_id, related = (conflict, None) if conflict is not None else crossed or (None, None)
+        problems.append(
+            OperationProblem(
+                "operation_attachment_conflict", row_id, "operation_attachment", related
+            )
+        )
+    replacements = ReplacementBindings(result, bool(problems))
+    consumed = {
+        row.negative_target
+        for row in requirements
+        if row.requested_edit and row.negative_target is not None
+    }
+    attributes: dict[str, str] = {}
+    for row in requirements:
+        if (
+            row.kind not in {RequirementKind.ATTRIBUTE, RequirementKind.COUNT}
+            or row.change_kind is not ChangeKind.ATTRIBUTE
+            or row.id in result
+        ):
+            continue
+        entity = by_id.get(row.depends_on[0]) if len(row.depends_on) == 1 else None
+        if (
+            # There is no approval contract for a count row selecting an attribute subset.
+            row.kind is RequirementKind.COUNT
+            or entity is None
+            or entity.kind is not RequirementKind.ENTITY
+            or entity.id in consumed
+            or entity.change_kind is ChangeKind.OBJECT_REMOVE
+        ):
+            problems.append(
+                OperationProblem(
+                    "operation_attachment_conflict",
+                    row.id,
+                    "operation_attachment",
+                    None if entity is None else entity.id,
+                )
+            )
+        elif entity.id not in destinations:
+            attributes[row.id] = entity.id
+    return OperationFacts(replacements, attributes, tuple(problems))
+
+
+def _aliased_operation_endpoints(source: LedgerRequirement, destination: LedgerRequirement) -> bool:
+    left, right = source.source, destination.source
+    return (
+        left.prompt_id == right.prompt_id
+        and left.start is not None
+        and left.end is not None
+        and right.start is not None
+        and right.end is not None
+        and left.start < right.end
+        and right.start < left.end
+    )
 
 
 def _replacement_attachment_source(
@@ -3720,6 +4254,7 @@ def ledger_from_planner_payload(
     attempts: tuple[PlannerAttemptEvidence, ...],
     edit_instruction: bool,
     order_verdicts: OrderCheckVerdicts | None,
+    analysis: PlannerReplyAnalysis | None = None,
 ) -> RequirementLedger:
     """Bind a provider reply to exact source spans and mint stable application IDs.
 
@@ -3737,17 +4272,19 @@ def ledger_from_planner_payload(
         raise ValueError("provider payloads require a provider extraction method")
     if type(edit_instruction) is not bool:
         raise ValueError("edit_instruction must be a boolean")
-    requirements, issues, credited, trace = _resolve_planner_reply(
-        original, payload, edit_instruction=edit_instruction, order_verdicts=order_verdicts
+    admission = (
+        _prepare_planner_admission(original, payload, edit_instruction, order_verdicts)
+        if analysis is None
+        else analysis._admission
     )
-    folded: tuple[FoldedFragment, ...] = ()
-    if edit_instruction and not any(item.blocking for item in issues):
-        requirements, credited, folded = fold_edit_fragments(
-            original,
-            requirements,
-            credited,
-            order_verdicts=order_verdicts,
-        )
+    if (
+        admission.original is not original
+        or admission.payload is not payload
+        or admission.edit_instruction != edit_instruction
+        or admission.order_verdicts is not order_verdicts
+    ):
+        raise ValueError("planner analysis belongs to a different admission")
+    requirements, issues, trace = admission.requirements, admission.issues, admission.trace
     coverage_verdict = (
         CoverageVerdict.TRUSTED
         if payload.coverage_complete is True
@@ -3760,7 +4297,7 @@ def ledger_from_planner_payload(
             code=f"planner_{code}",
             message=(
                 "The planner reply has an unresolved explicit binding refusal."
-                if code.startswith("binding_")
+                if code.startswith("binding_") or code in OPERATION_ISSUE_CODES
                 else "The planner reply left a prompt segment without an atomic requirement."
             ),
         )
@@ -3792,7 +4329,7 @@ def ledger_from_planner_payload(
         ),
         clarification=payload.clarification,
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
-        folded_fragments=() if invalid_binding else folded,
+        folded_fragments=() if invalid_binding else admission.folded,
         edit_job=edit_instruction,
         source_selectors=trace.source_selectors
         if coverage_verdict is CoverageVerdict.TRUSTED
@@ -3967,24 +4504,12 @@ _DEPENDENT_KINDS = frozenset(
 )
 
 
-def _ledger(
+def _mint_requirements(
     original: PromptEnvelope,
-    enhanced: PromptEnvelope | None,
-    *,
-    requirements: list[BoundRequirement],
-    diagnostics: list[LedgerDiagnostic],
-    attempts: tuple[PlannerAttemptEvidence, ...],
-    provider_id: str | None,
+    requirements: Sequence[BoundRequirement],
     extraction_method: ExtractionMethod,
-    coverage_verdict: CoverageVerdict,
-    model_coverage_complete: bool | None = None,
-    planner_payload_version: Literal["3", "4", "5"] | None = None,
-    clarification: PlannerClarification | None = None,
-    unbound_text_items: int = 0,
-    folded_fragments: tuple[FoldedFragment, ...] = (),
-    edit_job: bool = False,
-    source_selectors: tuple[BoundSourceSelector, ...] = (),
-) -> RequirementLedger:
+    provider_id: str | None,
+) -> tuple[LedgerRequirement, ...]:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
     for item in requirements:
@@ -4020,6 +4545,28 @@ def _ledger(
                 requested_edit=item.requested_edit,
             )
         )
+    return tuple(ledger_requirements)
+
+
+def _ledger(
+    original: PromptEnvelope,
+    enhanced: PromptEnvelope | None,
+    *,
+    requirements: list[BoundRequirement],
+    diagnostics: list[LedgerDiagnostic],
+    attempts: tuple[PlannerAttemptEvidence, ...],
+    provider_id: str | None,
+    extraction_method: ExtractionMethod,
+    coverage_verdict: CoverageVerdict,
+    model_coverage_complete: bool | None = None,
+    planner_payload_version: Literal["3", "4", "5"] | None = None,
+    clarification: PlannerClarification | None = None,
+    unbound_text_items: int = 0,
+    folded_fragments: tuple[FoldedFragment, ...] = (),
+    edit_job: bool = False,
+    source_selectors: tuple[BoundSourceSelector, ...] = (),
+) -> RequirementLedger:
+    ledger_requirements = _mint_requirements(original, requirements, extraction_method, provider_id)
     complete = bool(ledger_requirements) and not diagnostics
     return RequirementLedger(
         contract_version=LEDGER_CONTRACT_VERSION,
@@ -4032,7 +4579,7 @@ def _ledger(
         status=LedgerStatus.COMPLETE if complete else LedgerStatus.NEEDS_REVIEW,
         coverage_verdict=coverage_verdict if complete else CoverageVerdict.NEEDS_REVIEW,
         model_coverage_complete=model_coverage_complete,
-        requirements=tuple(ledger_requirements),
+        requirements=ledger_requirements,
         source_selectors=source_selectors,
         source_selector_count=len(source_selectors),
         diagnostics=tuple(diagnostics),

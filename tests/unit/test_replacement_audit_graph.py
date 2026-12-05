@@ -42,6 +42,20 @@ from tests.unit import ledger_fold_shapes as shapes
 from tests.unit.test_missing_object_placement import LIMITS
 
 
+def _stored_before_operation_admission(
+    prompt: str, rows: tuple[shapes.Row, ...], **kwargs: Any
+) -> RequirementLedger:
+    """Read a ledger carrying the trust stamp an older planner could have issued."""
+    ledger = shapes.ledger(prompt, rows, edit_instruction=True, **kwargs)
+    if ledger.diagnostics:
+        assert all(item.code.startswith("planner_operation_") for item in ledger.diagnostics)
+        ledger = RequirementLedger.model_validate(
+            ledger.model_dump(mode="python")
+            | {"status": "complete", "coverage_verdict": "trusted", "diagnostics": ()}
+        )
+    return ledger
+
+
 def _placement_reply(
     ledger: RequirementLedger, policy: CorrectionPolicy, add_rows: dict[str, str]
 ) -> tuple[tuple[ObservationVerdict, ...], dict[int, EditProposal]]:
@@ -81,7 +95,7 @@ def test_reviewer_graph_leaks_are_blocked_before_placement(shape: str, proposal_
     ]
     if shape == "destination_count":
         rows.append(("two", "count", "count", (1,)))
-    ledger = shapes.ledger(prompt, shapes.spans(prompt, *rows), edit_instruction=True)
+    ledger = _stored_before_operation_admission(prompt, shapes.spans(prompt, *rows))
     policy = CorrectionPolicy(
         placement_approval="review_required" if proposal_only else "approved_scope"
     )
@@ -120,7 +134,7 @@ def test_partial_connector_requires_a_typed_edge_to_finish_the_pair(
         ),
         ("event", 4, 11, "object_replace", storage == "folded", (0,)),
     )
-    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    ledger = _stored_before_operation_admission(prompt, rows)
     stored = ledger.model_dump(mode="python")
     by_text = {row["text"]: row for row in stored["requirements"]}
     source, destination = by_text["dog"], by_text["cat"]
@@ -176,7 +190,7 @@ def test_unresolved_connector_cannot_pass_without_an_edit_proposal(
             (1 if endpoint == "destination" else 2,),
         ),
     )
-    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    ledger = _stored_before_operation_admission(prompt, rows)
     if storage == "folded":
         stored = ledger.model_dump(mode="python")
         carrier = "cat" if endpoint == "destination" else "table"
@@ -222,7 +236,7 @@ def test_unsupported_obligation_refuses_even_a_direct_add_proposal(
         ("plus tree", "entity", "object_add", None),
         ("with detail", kind, change, depends_on),
     )
-    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    ledger = _stored_before_operation_admission(prompt, rows)
     policy = CorrectionPolicy(placement_approval="approved_scope")
     verdicts, proposals = _placement_reply(ledger, policy, {"plus tree": "tree"})
     index = next(i for i, row in enumerate(ledger.requirements) if row.text == "with detail")
@@ -330,8 +344,8 @@ def test_typed_dependents_never_form_add_groups(
         ),
         "independent": ("tree", "entity", "object_add", None),
     }
-    ledger = shapes.ledger(
-        prompt, shapes.spans(prompt, *(rows[role] for role in order)), edit_instruction=True
+    ledger = _stored_before_operation_admission(
+        prompt, shapes.spans(prompt, *(rows[role] for role in order))
     )
     policy = CorrectionPolicy(placement_approval="approved_scope")
     verdicts, proposals = _placement_reply(ledger, policy, {"tree": "tree"})
@@ -448,10 +462,9 @@ def test_explicit_replacement_negative_needs_a_proven_pair(proven_pair: bool) ->
     if proven_pair:
         # Cover the consumed source, the incoming entity and the exact removal evidence.
         wire["requirements"][4]["covered_by"] = (0, 1, 3)
-    ledger = shapes.ledger(
+    ledger = _stored_before_operation_admission(
         prompt,
         rows,
-        edit_instruction=True,
         negative_targets={3: 0},
         payload=RequirementPlannerPayload.model_validate(wire),
     )
@@ -616,8 +629,8 @@ def test_replace_graph_action_and_binding_property(
         "attribute": ("red", "attribute", "attribute", (order.index("destination"),)),
         "independent": ("tree", "entity", "object_add", None),
     }
-    ledger = shapes.ledger(
-        prompt, shapes.spans(prompt, *(rows[role] for role in order)), edit_instruction=True
+    ledger = _stored_before_operation_admission(
+        prompt, shapes.spans(prompt, *(rows[role] for role in order))
     )
     source_id = next(row.id for row in ledger.requirements if row.text == "dog")
     policy = CorrectionPolicy()
@@ -659,7 +672,7 @@ def test_alternate_replace_bindings(direction: str) -> None:
         rows = (*rows, ("event", 4, 8, "object_replace", True, (0, 1)))
     elif direction == "missing_source":
         rows = (*rows, ("relation", 4, 8, "object_replace", False, (1,)))
-    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    ledger = _stored_before_operation_admission(prompt, rows)
     payload = ledger.model_dump(mode="python")
     source = next(row for row in payload["requirements"] if row["text"] == "dog")
     destination = next(row for row in payload["requirements"] if row["text"] == "cat")

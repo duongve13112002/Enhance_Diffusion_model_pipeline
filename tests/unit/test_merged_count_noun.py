@@ -131,15 +131,19 @@ def minted_noun(prompt: str, payload: dict[str, Any]) -> tuple[str, ...]:
 
 
 def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
-    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v17"
-    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v15"
+    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v19"
+    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v18"
+    assert template_identity("merged_vlm_v15") == (
+        "merged_vlm_v15",
+        "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd",
+    )
     assert template_identity("merged_vlm_v17") == (
         "merged_vlm_v17",
-        MERGED_VLM_TEMPLATE_SHA256_V2,
+        "7d6a39f6bd649e0febc3acd10e3e59ae4e3b58d7d5497a2e0bcf3cf4c10dbac0",
     )
     assert (
         MERGED_VLM_TEMPLATE_SHA256_V2
-        == "32c4e2403525490ce0d87bc0725341c16617def7bf5818f503ca6b28a47b0e92"
+        == "bf4f0fb6104ca41c051647fac6ef8bdf00235ffdcfe55907f5cbe5987065233c"
     )
     assert merged_template_sha256(False) != MERGED_VLM_TEMPLATE_SHA256_V2
     for retired in (

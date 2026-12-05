@@ -1,6 +1,6 @@
-# Requirement planner V32
+# Requirement planner V33
 
-V32 uses wire v15 in both language-field modes. V30 and V31 describe historical replies.
+V33 uses wire v15 in both language-field modes. V30 through V32 describe historical replies.
 
 The runtime source is `_PLANNER_SYSTEM_TEXT` in
 `src/image_correction/requirement_planner.py`, projected with wire v15 in every
@@ -28,6 +28,15 @@ across source segments is allowed (the validator has no segment rule; the legacy
 `binding_segment` label is never raised).
 Missing, empty, invalid or unbound coverage goes to review.
 No carrier is inferred from words, proximity, containment or operation tags.
+
+A swap links one `object_replace` source to a distinct `object_add` destination.
+An in-place property attaches to one retained entity by `depends_on`. A property
+of an incoming entity attaches to that destination. A repair preserves the
+declared kinds, endpoints, and attachments through any index remapping.
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V34` applies decision 856 to the first eligible
+edit repair. The model rereads the original and may change the indicated
+entity's `object_replace` tag to `attribute` for an in-place property change.
+All other declarations must compare equal. Ambiguity or a true swap stays in review.
 
 Give `source_selectors: []` when there is no source-only qualifier. A selector
 gives the exact quote and segment, the existing `edit_carrier` index, its

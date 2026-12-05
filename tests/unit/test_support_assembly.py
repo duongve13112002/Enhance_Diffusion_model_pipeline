@@ -455,7 +455,7 @@ def _approved(
     evidence = replace(
         request.evidence,
         accepted_candidates={
-            "r-host": CandidateApproval(
+            regions[0].id: CandidateApproval(
                 candidate_id=candidate_id,
                 sam_response_sha256=assembly_module._sam_response_sha256(response),
             )

@@ -68,7 +68,7 @@ from image_correction.audit_plan import (
     count_removal_names,
     count_removals_meet,
 )
-from image_correction.change_kinds import ChangeKind
+from image_correction.change_kinds import ChangeKind, ChangeScope
 from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
@@ -82,6 +82,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     ledger_carrier_row,
     negative_requirement_label,
+    operation_facts,
     replacement_bindings,
     replacement_sources,
 )
@@ -101,6 +102,9 @@ OBSERVATION_AUDIT_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V05"
 COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V11"
 # The target quote is offered for eligible language-fields ledgers.
 COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_EDIT_V12"
+# Artifact-bound revisions for the typed, existing-entity attribute projection.
+ATTRIBUTE_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V06"
+ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V13"
 # Protocol-bound wire token: the proposal removes no counted subset.
 NO_REMOVE_COUNT: Literal["none"] = "none"
 # Bounded protocol limits for model-authored free text in this protocol.
@@ -175,6 +179,14 @@ _REPLACEMENT_EDIT_TEXT = (
     " Rows with replacement_source_id belong to one replacement. Name that visible source "
     "as the target and describe the requested replacement, including the detail required "
     "by this row. Use needs_human if the source cannot be located."
+)
+_ATTRIBUTE_OBSERVE_TEXT = (
+    " For attribute_target_id, judge the bound entity's presence separately from whether "
+    "its requested property is visible."
+)
+_ATTRIBUTE_EDIT_TEXT = (
+    " For attribute_target_id, use an existing-object attribute edit on that entity alone. "
+    "Use needs_human if the source is absent or cannot be identified uniquely."
 )
 _UNRESOLVED_REPLACEMENT_TEXT = (
     " A row with replacement_binding set to review_required needs human review. "
@@ -268,6 +280,7 @@ class EditProposal:
     # G2h: the requirement's own words this reply row renders as ``target`` (its source quote).
     target_quote: str | None = None
     source_selector_box: NormalizedBox | None = None
+    attribute_target_id: str | None = None
 
 
 _SOURCE_SELECTOR_BOX = "source_selector_box_xyxy_norm"
@@ -431,10 +444,17 @@ def _intent_actions(
     requirement: LedgerRequirement,
     added_entities: frozenset[str],
     replacements: Mapping[str, str | None],
+    *,
+    bound_attribute: bool = False,
+    allow_attribute: bool = False,
 ) -> frozenset[str] | None:
     if requirement.id in replacements:
         source = replacements[requirement.id]
         return frozenset({"existing_object:replace", "needs_human"} if source else {"needs_human"})
+    if bound_attribute:
+        return frozenset(
+            {"existing_object:attribute", "needs_human"} if allow_attribute else {"needs_human"}
+        )
     kind = requirement.change_kind
     if kind is not None and kind in _DIRECT_INTENT_ACTION:
         return frozenset({_DIRECT_INTENT_ACTION[kind], "needs_human"})
@@ -498,10 +518,20 @@ def edit_schema(
         raise ObservationAuditError("edit planning requires violated requirements")
     properties: dict[str, Any] = {}
     added_entities = _added_entities(ledger)
-    replacements = replacement_sources(ledger)
+    operations = operation_facts(ledger)
+    replacements = operations.replacements.sources
+    by_id = {row.id: row for row in ledger.requirements}
+    allow_attribute = (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in policy.effective_change_kinds()
     for index in violated_indices:
         requirement = ledger.requirements[index]
-        intent = _intent_actions(requirement, added_entities, replacements)
+        attribute = operations.attribute_targets.get(requirement.id)
+        intent = _intent_actions(
+            requirement,
+            added_entities,
+            replacements,
+            bound_attribute=attribute is not None,
+            allow_attribute=allow_attribute,
+        )
         allow_global = _global_action_allowed(ledger, index, policy)
         actions = [
             action
@@ -531,12 +561,17 @@ def edit_schema(
                 },
             },
         }
-        target_id = _target_requirement_id(requirement, added_entities, replacements)
+        target_id = attribute or _target_requirement_id(requirement, added_entities, replacements)
         if target_id is not None:
             properties[_key(index)]["required"].append("target_requirement_id")
             properties[_key(index)]["properties"]["target_requirement_id"] = {
                 "type": "string",
                 "const": target_id,
+            }
+        if attribute is not None:
+            properties[_key(index)]["properties"]["target"] = {
+                "type": "string",
+                "const": by_id[attribute].text,
             }
         if _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id)):
             properties[_key(index)]["required"].append(_SOURCE_SELECTOR_BOX)
@@ -570,7 +605,8 @@ def edit_schema(
 def _requirement_rows(ledger: RequirementLedger, indices: tuple[int, ...]) -> list[dict[str, Any]]:
     _require_complete(ledger)
     rows: list[dict[str, Any]] = []
-    replacements = replacement_sources(ledger)
+    operations = operation_facts(ledger)
+    replacements = operations.replacements.sources
     for index in indices:
         requirement = ledger.requirements[index]
         row = {
@@ -596,6 +632,8 @@ def _requirement_rows(ledger: RequirementLedger, indices: tuple[int, ...]) -> li
                 intent["replacement_binding"] = "review_required"
             else:
                 intent["replacement_source_id"] = source
+        if attribute := operations.attribute_targets.get(requirement.id):
+            intent["attribute_target_id"] = attribute
         rows.append({**row, **intent})
     return rows
 
@@ -661,6 +699,9 @@ def render_observation_prompt(
         system_text += _REPLACEMENT_OBSERVE_TEXT
     if any("replacement_binding" in row for row in payload["requirements"]):
         system_text += _UNRESOLVED_REPLACEMENT_TEXT
+    if any("attribute_target_id" in row for row in payload["requirements"]):
+        payload["protocol_revision"] = ATTRIBUTE_OBSERVE_REVISION
+        system_text += _ATTRIBUTE_OBSERVE_TEXT
     return (
         _render(stage="audit_plan", system_text=system_text, payload=payload, source=source),
         schema,
@@ -744,6 +785,9 @@ def render_edit_prompt(
         system_text += _REPLACEMENT_EDIT_TEXT
     if any("replacement_binding" in row for row in rows):
         system_text += _UNRESOLVED_REPLACEMENT_TEXT
+    if any("attribute_target_id" in row for row in rows):
+        payload["protocol_revision"] = ATTRIBUTE_EDIT_REVISION
+        system_text += _ATTRIBUTE_EDIT_TEXT
     if offers_quote:
         system_text += _TARGET_QUOTE_TEXT
     if region_hint is not None:
@@ -823,14 +867,18 @@ def parse_edit_proposals(
     if set(payload) != {_key(index) for index in violated_indices}:
         raise ObservationAuditError("edit proposal keys do not match violated requirements")
     added_entities = _added_entities(ledger)
-    replacements = replacement_sources(ledger)
+    operations = operation_facts(ledger)
+    replacements = operations.replacements.sources
+    by_id = {row.id: row for row in ledger.requirements}
+    allow_attribute = (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in policy.effective_change_kinds()
     proposals: dict[int, EditProposal] = {}
     for index in violated_indices:
         requirement = ledger.requirements[index]
         item = payload[_key(index)]
         offered = remove_count_offered(ledger, index, count_removal=count_removal)
         expected_keys = {"requirement", "instruction", "action", "target"}
-        target_id = _target_requirement_id(requirement, added_entities, replacements)
+        attribute = operations.attribute_targets.get(requirement.id)
+        target_id = attribute or _target_requirement_id(requirement, added_entities, replacements)
         selectors = _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id))
         if selectors:
             expected_keys.add(_SOURCE_SELECTOR_BOX)
@@ -847,10 +895,18 @@ def parse_edit_proposals(
             raise ObservationAuditError("edit proposal does not restate its requirement")
         if target_id is not None and item["target_requirement_id"] != target_id:
             raise ObservationAuditError("edit action conflicts with trusted target binding")
+        if attribute is not None and item["target"] != by_id[attribute].text:
+            raise ObservationAuditError("attribute action names a different source entity")
         action = item["action"]
         if not isinstance(action, str) or action not in _ACTIONS:
             raise ObservationAuditError("edit scope and operation action is invalid")
-        intent = _intent_actions(requirement, added_entities, replacements)
+        intent = _intent_actions(
+            requirement,
+            added_entities,
+            replacements,
+            bound_attribute=attribute is not None,
+            allow_attribute=allow_attribute,
+        )
         if intent is not None and action not in intent:
             raise ObservationAuditError("edit action conflicts with trusted planner intent")
         scope, operation = _ACTIONS[action]
@@ -886,6 +942,7 @@ def parse_edit_proposals(
             ),
             remove_count=remove_count,
             source_selector_box=selector_box,
+            attribute_target_id=attribute,
             target_quote=(
                 _text(item["target_quote"], limit=MAX_TARGET_CHARACTERS, label="target_quote")
                 if quoted
@@ -1038,12 +1095,14 @@ def assemble_audit_plan(
     accepted = {} if placements is None else placements.accepted_by_index()
     replacement = _replacement_placement_admission(ledger, verdicts, proposals, accepted)
     replacements = replacement.bindings.sources
+    attributes = operation_facts(ledger).attribute_targets
     overrides = {
         index: RequirementStatus.SATISFIED
         for index, proposal in proposals.items()
         if proposal.scope == "already_ok"
         and ledger.requirements[index].kind is not RequirementKind.NEGATIVE
         and ledger.requirements[index].id not in replacements
+        and ledger.requirements[index].id not in attributes
     }
     requirements = _requirement_payload(ledger, verdicts, overrides)
     statuses = [RequirementStatus(item["status"]) for item in requirements]
@@ -1123,6 +1182,28 @@ def assemble_audit_plan(
         )
         base["open_questions"] = open_questions
         return base
+    for index in violated:
+        attribute = attributes.get(ledger.requirements[index].id)
+        if attribute is None:
+            continue
+        proposal = proposals.get(index)
+        entity = verdicts[by_id[attribute]]
+        if (
+            proposal is None
+            or proposal.attribute_target_id != attribute
+            or proposal.scope != "existing_object"
+            or proposal.operation is not EditOperationKind.ATTRIBUTE
+            or proposal.remove_count is not None
+            or proposal.target != ledger.requirements[by_id[attribute]].text
+            or entity.status is not RequirementStatus.SATISFIED
+            or entity.observation_type is not ObservationType.VISIBLE
+            or verdicts[index].observation_type is not ObservationType.VISIBLE
+        ):
+            base.update(
+                recommendation=Recommendation.REVIEW.value,
+                open_questions=["The bound attribute has no verified, visible source entity."],
+            )
+            return base
     for index in violated:
         identifier = ledger.requirements[index].id
         source_target = replacements.get(identifier)
@@ -1287,9 +1368,10 @@ def assemble_audit_plan(
         if index != edit_members[0]:
             continue
         grounding = proposals.get(by_id[source], proposal) if source is not None else proposal
-        identity = _target_key(grounding.target) if source is None else source
-        # A replacement's stable ID and a model-authored target label are distinct namespaces.
-        target_key = (source is not None, identity, grounding.source_selector_box)
+        attribute = attributes.get(ledger.requirements[index].id)
+        bound_target = source or attribute
+        identity = bound_target or _target_key(grounding.target)
+        target_key = (bound_target is not None, identity, grounding.source_selector_box)
         slot = targets.setdefault(target_key, len(targets))
         entity_id = f"entity_target_{slot}"
         region_id = f"region_target_{slot}"

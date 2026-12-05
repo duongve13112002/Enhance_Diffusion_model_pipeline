@@ -220,12 +220,12 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
 
     expected_id, expected_digest = {
         "off": (
-            "merged_vlm_v15",
-            "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd",
+            "merged_vlm_v18",
+            "3846152ef2e043222f283d4330652649ada801111d62e99191dca820aec186d3",
         ),
         "required": (
-            "merged_vlm_v17",
-            "7d6a39f6bd649e0febc3acd10e3e59ae4e3b58d7d5497a2e0bcf3cf4c10dbac0",
+            "merged_vlm_v19",
+            "bf4f0fb6104ca41c051647fac6ef8bdf00235ffdcfe55907f5cbe5987065233c",
         ),
     }[mode]
     assert merged.merged_template_id(language_fields) == expected_id

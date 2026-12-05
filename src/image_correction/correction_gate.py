@@ -55,6 +55,7 @@ from image_correction.auto_reference_stage import (
     FrozenBundleInput,
 )
 from image_correction.auto_reference_synthesis import verify_auto_plan
+from image_correction.change_kinds import ChangeKind, ChangeScope, grant_pairs
 from image_correction.claude_call_ledger import StoreTransferWindowError
 from image_correction.concept_retrieval_client import IDENTITY_UNBOUND, ConceptRetrievalClientError
 from image_correction.config import ImageReaderSettings
@@ -115,12 +116,15 @@ from image_correction.region_replan import (
 )
 from image_correction.requirement_ledger import (
     CLARIFICATION_NONE,
+    OPERATION_RETAG_GRANT_REFUSED,
     PROVIDER_FAILURE_DETAIL_PATTERN,
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptEvidence,
     PlannerClarification,
     RequirementLedger,
+    operation_facts,
+    operation_issue_from_attempts,
 )
 from image_correction.requirement_planner import (
     PlannerBusyError,
@@ -734,7 +738,8 @@ class RequirementAuditCoordinator:
                 merged_detail = () if failure is None else (f"{MERGED_VLM_UNAVAILABLE}:{failure}",)
                 return _blocked(
                     invocation.request.request_id,
-                    "planner_incomplete",
+                    operation_issue_from_attempts(reversed(ledger.planner_attempts))
+                    or "planner_incomplete",
                     *merged_detail,
                     ledger=ledger,
                 )
@@ -743,6 +748,17 @@ class RequirementAuditCoordinator:
                     invocation.request.request_id,
                     "planner_identity_mismatch",
                     ledger=ledger,
+                )
+            operation = operation_facts(
+                ledger, edit_instruction=invocation.planning.edit_instruction
+            )
+            if operation.problems:
+                return _blocked(
+                    invocation.request.request_id, operation.problems[0].code, ledger=ledger
+                )
+            if not _retag_granted(invocation, ledger):
+                return _blocked(
+                    invocation.request.request_id, OPERATION_RETAG_GRANT_REFUSED, ledger=ledger
                 )
             if merged_plan is not None and self._merged is not None:
                 try:
@@ -775,6 +791,18 @@ class RequirementAuditCoordinator:
                 if reading.review is not None:
                     return _blocked(invocation.request.request_id, reading.review, ledger=ledger)
 
+        if invocation.prior is not None:
+            operation = operation_facts(
+                ledger, edit_instruction=invocation.planning.edit_instruction
+            )
+            if operation.problems:
+                return _blocked(
+                    invocation.request.request_id, operation.problems[0].code, ledger=ledger
+                )
+            if not _retag_granted(invocation, ledger):
+                return _blocked(
+                    invocation.request.request_id, OPERATION_RETAG_GRANT_REFUSED, ledger=ledger
+                )
         ambiguous = self._honoured_clarification(ledger)
         if ambiguous is not None and ambiguous.interpretation == CLARIFICATION_NONE:
             # R-260: no usable reading, so no audit call is spent and no edit is attempted;
@@ -1520,6 +1548,23 @@ def _validate_planning_identity(
         or image.height != request.source_size.height
     ):
         raise ValueError("planning image does not match correction request")
+
+
+def _retag_granted(invocation: CorrectionGateInvocation, ledger: RequirementLedger) -> bool:
+    if ledger.operation_retag is None:
+        return True
+    # A repair may resolve an ambiguous declaration. It cannot create permission to
+    # reinterpret a kind that the request or deployment already refused.
+    required = {
+        (ChangeKind.ATTRIBUTE, ChangeScope.TARGET),
+        (ChangeKind.OBJECT_REPLACE, ChangeScope.TARGET),
+    }
+    ceiling = invocation.audit.change_kind_ceiling
+    return (
+        invocation.planning.edit_instruction
+        and required <= invocation.request.policy.effective_change_kinds()
+        and (not isinstance(ceiling, tuple) or required <= grant_pairs(ceiling))
+    )
 
 
 def _prior_ledger_matches_request(ledger: RequirementLedger, request: CorrectionRequest) -> bool:

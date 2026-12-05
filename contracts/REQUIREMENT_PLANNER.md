@@ -1,6 +1,6 @@
 # Requirement planner payload v5, wire v15 (R-261, R-267)
 
-Current requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V32`
+Current requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V33`
 in both language-field modes.
 The model can mark a common or proper name of a thing to depict as
 `plain_noun_phrase: true`. Writing the image must show, input image pointers and
@@ -31,6 +31,19 @@ Repairs retain every bound obligation's exact source span, kind and any
 declared change tag. Tagged entities likewise retain their exact declaration.
 No contained fragment or overlapping item proves that a split preserved meaning;
 without an explicit model mapping the changed declaration goes to review.
+
+An edit swap requires a unique, distinct source and destination connected by
+the declared graph. A property edit requires an explicit entity binding. The
+codes `operation_missing_destination`, `operation_endpoint_conflict`, and
+`operation_attachment_conflict` refuse incomplete or conflicting operations
+before audit. Existing repairs preserve bound operation declarations. Decision
+856 permits the first configured edit repair to retag exactly one destination-less
+source entity to `attribute` when its one property and every other declaration
+stay bound. The baseline comes from the job's first attempt. The repair records
+the first reply SHA-256, stable entity ID, and
+original item coordinate. The ledger digest binds this proof. The edit gate
+requires target grants for both operation kinds, including on a reused ledger.
+Visual grounding, support and editor gates still apply.
 
 The reply must declare root `coverage_complete: true` and `atomic: true` on every
 requirement before it can produce a trusted ledger. These are semantic declarations

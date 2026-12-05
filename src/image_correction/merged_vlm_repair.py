@@ -30,6 +30,7 @@ from image_correction.qwen_client import (
     parse_single_json_object,
 )
 from image_correction.requirement_ledger import (
+    OPERATION_REPAIR_CHANGED,
     NegativeScopeBaseline,
     RequirementLedger,
     TextBaseline,
@@ -43,9 +44,11 @@ from image_correction.requirement_ledger import (
     text_baseline,
     unreadable_text_baseline,
 )
+from image_correction.requirement_planner import OPERATION_RETAG_REPAIR_TEXT
 
 # Artifact-bound: the repair template id and its digest are recorded with the repaired call.
-MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v03"
+MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v04"
+MERGED_VLM_RETAG_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v05"
 # Protocol-bound wire version of the repair payload.
 MERGED_VLM_REPAIR_CONTRACT_VERSION: Final = "merged-vlm-repair-v1"
 # Protocol-bound closed code of a repaired reply that loosened a verdict of the first reply.
@@ -56,8 +59,11 @@ REPAIR_RAISED_EDIT_FLAG: Final = "repair_raised_edit_flag"
 # Protocol-bound closed code of a repaired plan whose text carriers (the expected text of the
 # image) differ from the first reply's: added, moved, widened, re-polarised or dropped.
 REPAIR_CHANGED_TEXT: Final = "repair_changed_text"
+REPAIR_DROPPED_BINDING: Final = "repair_dropped_requirement"
 # Reply codes that no repair can cure: the reply was cut or too large to replay.
-UNREPAIRABLE_CODES: Final = frozenset({"response_too_large"})
+UNREPAIRABLE_CODES: Final = frozenset(
+    {"response_too_large", OPERATION_REPAIR_CHANGED, REPAIR_DROPPED_BINDING}
+)
 _ISSUE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 # Artifact-bound rule block (the .md file mirrors it; a test compares the bytes). It is appended
@@ -76,10 +82,20 @@ REPAIR_RULES: Final = (
     "and edit flag. Reply-local indexes may change only to preserve those bindings. "
     "For a plan, keep source selector quotes, edit carriers, targets, anchors and final "
     "relations. Remap indexes only to preserve those bindings. "
+    "For an operation refusal, preserve the declared edit kinds, endpoints and attachments. "
     "Answer with the JSON object of the original output_schema only."
 )
 MERGED_VLM_REPAIR_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{MERGED_VLM_REPAIR_TEMPLATE_ID}\0{REPAIR_RULES}".encode()
+).hexdigest()
+_OPERATION_HOLD = (
+    "For an operation refusal, preserve the declared edit kinds, endpoints and attachments."
+)
+MERGED_VLM_RETAG_REPAIR_RULES: Final = REPAIR_RULES.replace(
+    _OPERATION_HOLD, OPERATION_RETAG_REPAIR_TEXT.strip(), 1
+)
+MERGED_VLM_RETAG_REPAIR_TEMPLATE_SHA256: Final = hashlib.sha256(
+    f"{MERGED_VLM_RETAG_REPAIR_TEMPLATE_ID}\0{MERGED_VLM_RETAG_REPAIR_RULES}".encode()
 ).hexdigest()
 
 
@@ -97,7 +113,11 @@ class RenderedMergedRepair:
 
 
 def render_merged_repair(
-    base: RenderedMergedRequest, *, previous_reply: str, issue_codes: tuple[str, ...]
+    base: RenderedMergedRequest,
+    *,
+    previous_reply: str,
+    issue_codes: tuple[str, ...],
+    operation_retag_allowed: bool = False,
 ) -> RenderedMergedRepair:
     """Render the repair of ``previous_reply`` for the request ``base`` answered.
 
@@ -113,6 +133,10 @@ def render_merged_repair(
         raise ValueError("a repair names at least one closed, repairable issue code")
     if not isinstance(previous_reply, str):
         raise TypeError("the previous reply is text")
+    if operation_retag_allowed and (
+        base.request.mode != "edit" or issue_codes != ("operation_missing_destination",)
+    ):
+        raise ValueError("the operation retag prompt requires one missing destination on an edit")
     try:
         previous_sha256 = hashlib.sha256(previous_reply.encode("utf-8")).hexdigest()
         payload = {
@@ -127,15 +151,18 @@ def render_merged_repair(
         user_text.encode("utf-8")
     except UnicodeError:
         raise MergedRequestError("request_text") from None
-    system_text = f"{base.system_text}\n\n{REPAIR_RULES}"
-    digest = hashlib.sha256(
-        f"{MERGED_VLM_REPAIR_TEMPLATE_ID}\n{system_text}\n{user_text}".encode()
-    ).hexdigest()
+    revision, rules = (
+        (MERGED_VLM_RETAG_REPAIR_TEMPLATE_ID, MERGED_VLM_RETAG_REPAIR_RULES)
+        if operation_retag_allowed
+        else (MERGED_VLM_REPAIR_TEMPLATE_ID, REPAIR_RULES)
+    )
+    system_text = f"{base.system_text}\n\n{rules}"
+    digest = hashlib.sha256(f"{revision}\n{system_text}\n{user_text}".encode()).hexdigest()
     return RenderedMergedRepair(
         base=base,
         system_text=system_text,
         user_text=user_text,
-        prompt_revision=MERGED_VLM_REPAIR_TEMPLATE_ID,
+        prompt_revision=revision,
         sha256=digest,
         issue_codes=tuple(issue_codes),
         previous_reply_sha256=previous_sha256,

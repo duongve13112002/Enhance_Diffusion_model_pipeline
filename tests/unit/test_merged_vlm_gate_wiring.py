@@ -81,6 +81,7 @@ def _plan(*spans: str) -> dict[str, Any]:
             {"atomic": True, "segment": 0, "excerpt": span, "kind": "entity"} for span in spans
         ],
         "non_visual": [],
+        "source_selectors": [],
     }
 
 

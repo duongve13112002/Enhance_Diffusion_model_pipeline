@@ -501,3 +501,36 @@ async def test_the_real_runtime_keeps_g01_for_a_stop_outside_the_allowlist(
     assert disposition(runtime.store, job.job_id)["gate_id"] == "G01"
     assert planned.calls == 0
     await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_operation_refusal_stays_at_g01_with_typed_disposition(project_tmp: Path) -> None:
+    runtime, planned = effort_runtime(project_tmp)
+    try:
+        submission = runtime.submit(
+            request(SOURCE),
+            actor_id="actor-1",
+            source_bytes=SOURCE,
+            source_media_type="image/png",
+            reference_bundle=None,
+            idempotency_key="operation-incomplete",
+            evaluated_at=datetime.now(UTC),
+        )
+        job = runtime.store.transition(
+            submission.job.job_id, State.PLANNING, expected_etag=submission.job.etag
+        )
+        settled = runtime._persist_planning_outcome(
+            job.job_id, _blocked("runtime-job", "operation_missing_destination")
+        )
+        assert settled.state is State.FAILED
+        assert settled.reason_code == "planning_requires_review"
+        record = disposition(runtime.store, job.job_id)
+        assert record["gate_id"] == "G01"
+        assert record["reason_codes"] == [
+            "planning_requires_review",
+            "operation_missing_destination",
+        ]
+        assert planned.calls == 0
+        assert_no_image(runtime.store, job.job_id)
+    finally:
+        await runtime.close()

@@ -225,8 +225,8 @@ def test_the_prompt_text_asks_for_a_question_only_when_truly_unclear() -> None:
     prompt = (Path(__file__).resolve().parents[2] / "prompts/vlm/requirement-planner.md").read_text(
         encoding="utf-8"
     )
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V32"
-    assert prompt.splitlines()[0] == "# Requirement planner V32"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V33"
+    assert prompt.splitlines()[0] == "# Requirement planner V33"
     assert "clarification" in prompt and "wire v15" in prompt
 
 

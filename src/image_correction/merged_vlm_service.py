@@ -55,6 +55,7 @@ from image_correction.merged_vlm_contract import (
 )
 from image_correction.merged_vlm_references import ConceptBinding, MergedCallResult
 from image_correction.merged_vlm_repair import (
+    REPAIR_DROPPED_BINDING,
     UNREPAIRABLE_CODES,
     render_merged_repair,
     repair_flag_refusal,
@@ -73,9 +74,12 @@ from image_correction.qwen_requirement_provider import (
 )
 from image_correction.qwen_service import QwenServiceError
 from image_correction.requirement_ledger import (
+    OPERATION_ISSUE_CODES,
+    OPERATION_REPAIR_CHANGED,
     ExtractionMethod,
     LedgerStatus,
     NegativeScopeBaseline,
+    OperationRetagBaseline,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -84,9 +88,12 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     RequirementPlannerPayload,
     TextBaseline,
+    admit_operation_retag,
     analyse_planner_reply,
     build_structured_requirement_ledger,
     carry_unbound_text,
+    operation_issue_from_attempts,
+    operation_retag_baseline,
     planner_order_candidates,
     record_repair_skip,
     repair_changes_selectors,
@@ -107,6 +114,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
     _reply_negative_scopes,
     bind_merged_plan,
+    merged_repair_drops_bindings,
     merged_review_ledger,
     provider_failure_detail,
 )
@@ -1030,7 +1038,7 @@ class MergedVlmService:
             source_image=step.source_image if step.mode == "edit" else None,
             language_fields=planning.language_fields,
         )
-        rendered = render_merged_request(request)
+        rendered = render_merged_request(request, edit_instruction=step.edit_instruction)
         # Decision 236: escalation only under the request's own cloud permission. A service with
         # a route refuses a cloud-permitted step without the job id that every role shares (a
         # per-call id would split one job's caps and window).
@@ -1118,7 +1126,11 @@ class MergedVlmService:
                 "failure_rate_window",
                 stage_end - cleanup,
             )
-            if state.reply is None:
+            if (
+                state.reply is None
+                and state.failure not in UNREPAIRABLE_CODES
+                and operation_issue_from_attempts(state.attempts) is None
+            ):
                 await self._local(
                     step, rendered, structured, plan_required, state, stage_end - cleanup
                 )
@@ -1126,6 +1138,8 @@ class MergedVlmService:
         await self._local(step, rendered, structured, plan_required, state, local_end)
         if state.reply is not None:
             await route.record_local(job_id, failed=False)
+            return
+        if operation_issue_from_attempts(state.attempts) is not None:
             return
         # Only an allowlisted model failure enters the window or escalates; a refusal, a rate
         # limit, a setup failure, a busy queue or a spent stage records nothing.
@@ -1308,6 +1322,8 @@ class MergedVlmService:
                         state.route = "local"
                         return
                     state.failure = code
+                    if code in OPERATION_ISSUE_CODES:
+                        return
             finally:
                 with self._state_lock:
                     self._active -= 1
@@ -1348,6 +1364,7 @@ class MergedVlmService:
         for repair in (False, True):
             first_content = None
             negative_scopes = None
+            retag = None
             if repair:
                 # Decision 296b: one strict repair of a refused reply, only for the
                 # per-request trigger and only when the profile allows it.
@@ -1359,6 +1376,10 @@ class MergedVlmService:
                 ):
                     return
                 first_content, first = previous
+                if operation_issue_from_attempts(state.attempts) is not None:
+                    retag = state.retag
+                    if retag is None or not retag.replays(first_content, state.attempts):
+                        return
                 if plan_required:
                     negative_scopes = _reply_negative_scopes(
                         step.original,
@@ -1378,6 +1399,7 @@ class MergedVlmService:
                         rendered,
                         previous_reply=first_content,
                         issue_codes=(cast("str", state.claude_failure),),
+                        operation_retag_allowed=retag is not None,
                     )
                 except ValueError:
                     # Includes ``MergedRequestError``: an unrenderable repair leaves the first
@@ -1494,6 +1516,7 @@ class MergedVlmService:
                 first=first,
                 first_content=first_content,
                 negative_scopes=negative_scopes,
+                retag=retag,
             )
             if code is None:
                 state.model = completion.model_id
@@ -1552,6 +1575,7 @@ class MergedVlmService:
         first: MergedReply | None = None,
         first_content: str | None = None,
         negative_scopes: NegativeScopeBaseline | None = None,
+        retag: OperationRetagBaseline | None = None,
     ) -> str | None:
         """Parse one reply and, if a plan was asked for, bind it through the planner authority.
 
@@ -1645,7 +1669,14 @@ class MergedVlmService:
                 return refusal
         if plan_required:
             assert reply.plan is not None
-            order_run = await self._order_check_run(step, reply.plan, kind, local, work_end)
+            if retag is None:
+                order_run = await self._order_check_run(step, reply.plan, kind, local, work_end)
+            else:
+                order_run = (
+                    None
+                    if retag.order_verdicts is None
+                    else OrderCheckRun(retag.order_verdicts, None)
+                )
             binding = bind_merged_plan(
                 original=step.original,
                 enhanced=step.enhanced,
@@ -1667,6 +1698,21 @@ class MergedVlmService:
             evidence = with_repaired_negative_targets(binding.attempt, supplied)
             if repair_baseline is not None:
                 evidence = evidence.model_copy(update={"negative_repair_baseline": repair_baseline})
+            proof = (
+                admit_operation_retag(retag, binding.analysis, binding.ledger)
+                if retag is not None and binding.ledger is not None
+                else None
+            )
+            if (
+                retag is not None
+                and proof is None
+                and not retag.keeps_declarations(binding.analysis)
+            ):
+                _record_attempt(
+                    state.attempts,
+                    evidence.model_copy(update={"outcome": PlannerAttemptOutcome.DOMAIN_FAILURE}),
+                )
+                return OPERATION_REPAIR_CHANGED
             if hold and binding.ledger is not None and binding.ledger.unbound_text_items:
                 current_text = text_baseline(step.original, reply.plan)
                 state.repair_text = (
@@ -1679,7 +1725,8 @@ class MergedVlmService:
                 # Scope and text must stay bound to the exact declarations in the first reply.
                 refusal = (
                     "repair_changed_source_selectors"
-                    if repair_changes_selectors(negative_scopes, step.original, reply.plan)
+                    if proof is None
+                    and repair_changes_selectors(negative_scopes, step.original, reply.plan)
                     else repair_flag_refusal(
                         step.original,
                         first,
@@ -1692,6 +1739,15 @@ class MergedVlmService:
                     binding.ledger,
                     supplied_negative_ids=() if supplied is None else supplied,
                 )
+                if refusal is None and merged_repair_drops_bindings(
+                    step.original,
+                    None if first is None else first.plan,
+                    binding.ledger,
+                    proof,
+                    edit_instruction=step.edit_instruction,
+                    declarations=binding.analysis.declared_requirements(),
+                ):
+                    refusal = REPAIR_DROPPED_BINDING
                 if refusal is not None:
                     # The binding already holds the refused repair's detail.
                     _record_attempt(
@@ -1701,13 +1757,26 @@ class MergedVlmService:
                         ),
                     )
                     return refusal
+            if proof is not None:
+                evidence = evidence.model_copy(update={"operation_retag": proof})
             _record_attempt(state.attempts, evidence)
             if not binding.trusted or binding.ledger is None:
-                return PLAN_UNTRUSTED
+                operation_issue = operation_issue_from_attempts((evidence,))
+                if (
+                    operation_issue is not None
+                    and binding.ledger is not None
+                    and not local
+                    and not hold
+                ):
+                    state.retag = operation_retag_baseline(
+                        binding.analysis, binding.ledger, state.attempts
+                    )
+                return operation_issue or PLAN_UNTRUSTED
             state.ledger = carry_unbound_text(binding.ledger, state.repair_text)
             if evidence is not binding.attempt:
-                state.ledger = state.ledger.model_copy(
-                    update={"planner_attempts": tuple(state.attempts)}
+                state.ledger = RequirementLedger.model_validate(
+                    state.ledger.model_dump(mode="python", exclude={"planner_attempts"})
+                    | {"planner_attempts": tuple(state.attempts)}
                 )
             if planning.language_fields_max_quote_characters is not None:
                 # The merged plan is a ``required`` reply: it carries the same record the
@@ -1857,6 +1926,7 @@ class _CallState:
         "repaired",
         "replies",
         "reply",
+        "retag",
         "route",
         "trigger",
     )
@@ -1880,6 +1950,7 @@ class _CallState:
         self.repaired = False
         self.repair_baseline: RepairBaseline | None = None
         self.repair_text: TextBaseline | None = None
+        self.retag: OperationRetagBaseline | None = None
 
     @property
     def escalation_open(self) -> bool:
