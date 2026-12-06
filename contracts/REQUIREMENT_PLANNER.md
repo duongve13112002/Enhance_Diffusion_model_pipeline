@@ -9,12 +9,8 @@ They share one validator. Committed base profiles pin v15. Profile
 load refuses merged/nested v16 with `planner_wire_revision_unsupported`.
 See [profile setup](../configs/README.md#requirement-planner-wire-and-count-verdict).
 
-Claude `response_format_mode: prompt_only` sends the full schema in
-`output_schema` and requires one bare JSON object in its response text.
-Markdown fences, prose and extra objects fail parsing. Both Claude modes
-enforce the v16 kind-specific fields after local decoding. A parser refusal
-records `json_structure`. Opt-in schema failure capture can retain the
-bounded, credential-checked reply for offline diagnosis.
+Claude uses the [shared reply contract](../configs/README.md#claude-vlm-roles-and-verifier-trust).
+Both Claude response modes enforce the v16 kind-specific fields after local decoding.
 
 Each requirement, non-visual row and source selector includes `left_context`
 and `right_context`. The focal `excerpt` plus this adjacent context must
@@ -279,7 +275,7 @@ Cause: [R3_V20_ENH_TASK](../tasks/R3_V20_ENH_TASK.md). e2e-027 (`the single word
   | `string_not_unicode` | A string that is not valid Unicode (a lone surrogate). |
 
   The same classifier serves the local planner, the Claude planner client and the merged plan; a code is a fixed label, never input text.
-- **Saved failing reply (decision 551).** `requirement_planner.schema_failure_capture: {enabled, directory}` (both required; `enabled: false` and `./runs/planner-schema-failures` in every committed profile). On, a reply the payload model refuses is written once as `<response_sha256>.json` (opened `xb`, never overwritten) under a directory that must resolve inside `runs/` (`runs/` is Git-ignored). The record holds the reply text, its sha256, provider, model, call id, attempt (`first`/`repair`), path (`local`/`claude`/`merged`) and the classification; never headers, keys or the request. At most two files per job; a record over `max_response_bytes` is not saved (`too_large`). The bound is on the saved record, not the reply text: its ASCII escapes make a non-ASCII reply about 3x larger (a 10,000-byte reply gave 30,273 bytes). The result is the evidence label `schema_failure_capture` (`written`, `exists`, `too_large`, `failed`); a write error never changes the planning outcome. The Claude client saves only a payload-validation failure (a reply that is not one JSON object, or that carries a credential in its escapes, is not saved). Offline replay: `python scripts/replay_planner_schema_failure.py <record under runs/> --max-response-bytes N` prints codes, error types and locations, never a value ([note](../docs/note/N021-qwen-planner-private-failure-capture.md)).
+- **Saved failing reply (decision 551).** `requirement_planner.schema_failure_capture: {enabled, directory}` (both required; `enabled: false` and `./runs/planner-schema-failures` in every committed profile). On, a reply the payload model refuses is written once as `<response_sha256>.json` (opened `xb`, never overwritten) under a directory that must resolve inside `runs/` (`runs/` is Git-ignored). The record holds the reply text, its sha256, provider, model, call id, attempt (`first`/`repair`), path (`local`/`claude`/`merged`) and the classification; never headers, keys or the request. The planner can capture its first attempt and repair; a record over `max_response_bytes` is not saved (`too_large`). The bound is on the saved record, not the reply text: its ASCII escapes make a non-ASCII reply about 3x larger (a 10,000-byte reply gave 30,273 bytes). The result is the evidence label `schema_failure_capture` (`written`, `exists`, `too_large`, `failed`); a write error never changes the planning outcome. Claude stage client also captures bounded malformed JSON for other stage roles when this switch is on. Credential-bearing replies are withheld. Offline replay: `python scripts/replay_planner_schema_failure.py <record under runs/> --max-response-bytes N` prints codes, error types and locations, never a value ([note](../docs/note/N021-qwen-planner-private-failure-capture.md)).
 - **Not run.** The live effect of the V20 sentence is `not_run`: the e2e-027 retest is the two-call window `scripts/planner_effort_ab.py --design v20-e2e027` ([manifest](../configs/evaluation/planner-v20-e2e027-retest-20261031.json), [window overlay](../configs/overlays/planner-v20-retest-window.example.yaml)), run only on the user's per-run go.
 
 ## Where `requested_edit` goes (decision 554; V21, widened by decision 561)

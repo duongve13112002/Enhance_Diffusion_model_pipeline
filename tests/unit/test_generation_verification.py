@@ -10,16 +10,20 @@ import hashlib
 import json
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
 from image_correction.editor_contracts import ImageRole
 from image_correction.generation_acceptance import (
     GenerationCandidate,
     build_generation_verification_request,
 )
+from image_correction.immutables import deep_thaw
+from image_correction.language_fields import CountReading
 from image_correction.observation_verify import (
     GEN_COUNT_SYSTEM_TEXT,
     GEN_COUNT_VERIFY_REVISION,
@@ -36,9 +40,12 @@ from image_correction.visual_verifier import (
     GenerationVerificationRequest,
     VerificationReference,
     VerificationRequirementInput,
+    VisualVerifier,
     VisualVerifierError,
 )
+from tests.unit.claude_fixtures import ROOT, FakeClient, client, message, settings
 from tests.unit.generation_acceptance_doubles import (
+    DIFFERENT,
     JOB_ID,
     MISSING,
     NEGATIVE_VIOLATED,
@@ -198,6 +205,64 @@ def test_a_count_ledger_call_reads_counts() -> None:
     assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V02"
     assert call.system_text == GEN_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
     assert json.loads(call.user_text)["protocol_revision"] == GEN_COUNT_VERIFY_REVISION
+
+
+@pytest.mark.parametrize("mode", ["json_schema", "prompt_only"])
+@pytest.mark.parametrize("observed", [1, True], ids=["wrong-count", "wrong-type"])
+async def test_claude_generation_count_keeps_local_validation(
+    tmp_path: Path, mode: str, observed: int | bool
+) -> None:
+    prompt, ledger = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
+    request = build_generation_verification_request(
+        job_id=JOB_ID,
+        candidate=generation_candidate(0, "red"),
+        ledger=ledger,
+        original_prompt=prompt,
+        references=(),
+        planner_provider_id="qwen",
+        planner_model_id="qwen-planner",
+        allow_cloud=True,
+    )
+    fake = FakeClient()
+    stage, store, _ = client(tmp_path, configured=settings(response_format_mode=mode), fake=fake)
+    verifier = VisualVerifier(
+        ROOT,
+        verifier_settings(
+            verifier_provider_id="claude",
+            verifier_model_id=stage.settings.model_id,
+            verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
+        ),
+        ClaudeVisualVerifierTransport(stage, allow_cloud=True),
+    )
+    call = verifier.build_generation_call(request)
+    (key,) = (
+        k
+        for k, prop in call.response_schema["properties"].items()
+        if "counted" in prop["properties"]
+    )
+    fake.reply = message(
+        observation_reply(
+            call,
+            {key: DIFFERENT},
+            counts={key: {"requested_form": "exactly", "requested_number": 2, "counted": observed}},
+        )
+    )
+    if type(observed) is bool:
+        with pytest.raises(VisualVerifierError, match="strict validation"):
+            await verifier.verify_generation_live(request)
+    else:
+        report = await verifier.verify_generation_live(request)
+        (check,) = (check for check in report.payload.checks if check.count is not None)
+        assert check.count is not None and check.count.observed == observed
+        assert check.status.value == "violated"
+    (sent,) = fake.calls
+    if mode == "prompt_only":
+        assert "one bare JSON object" in sent["system"]
+        blocks = sent["messages"][0]["content"]
+        assert json.loads(blocks[-2]["text"].split("\n", 1)[1]) == deep_thaw(call.response_schema)
+    assert store.counts()["successful"] == 1 and fake.closed
 
 
 def test_generation_call_images_are_the_exact_unmodified_bytes() -> None:

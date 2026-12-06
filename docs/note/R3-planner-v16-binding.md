@@ -97,3 +97,24 @@ Claude prompt-only requests explicitly require a bare object. Parser failures
 keep a fixed evidence label and can use the opt-in `FailedReply` capture.
 The verification uses offline transport doubles. Live prompt-only acceptance
 remains unmeasured. [Prompt contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16)
+
+## r11 Claude reply contract across roles
+
+The r11 count job's planner completed. The FLUX.2 rewrite fell back with
+`claude_response_failure` and named Claude verification returned zero usable
+replies from one call. Both receipts show `end_turn`, verified model identity
+and response digests. They cannot identify the rejected text or its exact
+failure. [r11 job](../../runs/lr779/arms-r4/lr779-gen-cnt-01-r11/gen-cnt-01/job.json)
+
+Claude stage requests in `prompt_only` mode instruct the model to return one
+bare JSON object. A separate `REPLY_SCHEMA` data block carries the full local
+schema. Both enter the prompt hash, request hash and UTF-8 preflight budget.
+Strict object parsing precedes the stage's validator. Call receipts record the
+fixed `json_structure` category for malformed replies. The existing opt-in
+capture stores eligible bodies within the response byte limit and checks for
+raw and JSON-escaped credentials. [Configuration](../../configs/README.md)
+
+CPU doubles cover every stage role. The generation test exercises the real
+count validator and the FLUX.2 test exercises the named rewrite and same-intent
+check. Live reply acceptance and image quality remain unmeasured.
+[Wire tests](../../tests/unit/test_claude_prompt_only_roles.py)

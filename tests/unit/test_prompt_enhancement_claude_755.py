@@ -16,6 +16,7 @@ from image_correction.claude_client import (
 )
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.config import ResolvedRuntimeSettings
+from image_correction.immutables import deep_thaw
 from image_correction.model_text_reader import ModelTextReader
 from image_correction.paths import ProjectPaths
 from image_correction.prompt_enhancement import (
@@ -54,7 +55,10 @@ class RewriteAndVerdictDouble(FakeClient):
     async def create(self, **kwargs: Any) -> Any:
         text = kwargs["messages"][0]["content"][-1]["text"]
         if text == ORIGINAL:
-            content = rewrite(ORIGINAL if self.verdict == "unchanged" else CANDIDATE)
+            if self.verdict == "invalid":
+                content = json.dumps({"prompt": CANDIDATE})
+            else:
+                content = rewrite(ORIGINAL if self.verdict == "unchanged" else CANDIDATE)
         else:
             request = json.loads(text)
             assert request["original_prompt"] == ORIGINAL
@@ -84,10 +88,12 @@ class RecordingController(ClaudeEscalationController):
 
 
 @pytest.fixture
-def resolved(tmp_path: Path) -> ResolvedRuntimeSettings:
+def resolved(tmp_path: Path, request: pytest.FixtureRequest) -> ResolvedRuntimeSettings:
     old, digest = closed_old_window(tmp_path)
     document = r6e_document()
     document["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    if hasattr(request, "param"):
+        document["claude"]["response_format_mode"] = request.param
     ledger = document["claude"]["ledger"]
     ledger["path"] = f"runs/{NEW}.sqlite3"
     # The temp window is fresh and never rebinds an existing operator ledger.
@@ -140,7 +146,8 @@ async def enhance(
     )
 
 
-@pytest.mark.parametrize("verdict", ["unchanged", "same", "different"])
+@pytest.mark.parametrize("resolved", ["json_schema", "prompt_only"], indirect=True)
+@pytest.mark.parametrize("verdict", ["unchanged", "same", "different", "invalid"])
 async def test_from_resolved_claude_rewrites_and_books_named_role(
     resolved: ResolvedRuntimeSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
@@ -169,12 +176,13 @@ async def test_from_resolved_claude_rewrites_and_books_named_role(
         "unchanged": "preservation_proven",
         "same": "same_intent_verified",
         "different": "same_intent_different",
+        "invalid": "invalid_output",
     }
     assert result.lineage["reason"] == reasons[verdict]
-    prompts = {"unchanged": ORIGINAL, "same": CANDIDATE, "different": None}
+    prompts = {"unchanged": ORIGINAL, "same": CANDIDATE, "different": None, "invalid": None}
     assert result.enhanced_prompt == prompts[verdict]
     assert result.lineage["enhancer_provider_id"] == "claude"
-    checked = verdict != "unchanged"
+    checked = verdict in {"same", "different"}
     assert result.lineage["verification_calls"] == int(checked)
     request = controller.requests[0]
     assert request.role == REWRITE
@@ -192,6 +200,11 @@ async def test_from_resolved_claude_rewrites_and_books_named_role(
     count = 1 + int(checked)
     assert len(fake.calls) == count
     assert rows(tmp_path) == [(REWRITE, "succeeded")] * count
+    if settings.response_format_mode == "prompt_only":
+        for sent, stage in zip(fake.calls, controller.requests, strict=True):
+            assert "one bare JSON object" in sent["system"]
+            blocks = sent["messages"][0]["content"]
+            assert json.loads(blocks[-2]["text"].split("\n", 1)[1]) == deep_thaw(stage.schema)
 
     # A merged candidate requesting a VLM check needs its own session.
     merged = await enhance(enhancer, merged_candidate=ORIGINAL)

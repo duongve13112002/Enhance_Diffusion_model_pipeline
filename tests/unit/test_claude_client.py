@@ -620,6 +620,34 @@ async def test_configured_temperature_survives_the_pinned_sdk(
         assert "temperature" not in sent[0]
 
 
+async def test_prompt_only_redacts_reply_schema_echoes_from_http_error(tmp_path: Path) -> None:
+    from image_correction.claude_client import safe_claude_http_transport
+
+    marker = "private requirement used as a schema const"
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        body = json.loads(req.content)
+        schema = body["messages"][0]["content"][-2]["text"].split("\n", 1)[1]
+        assert marker in schema
+        return httpx2.Response(
+            400, json={"error": {"type": "invalid_request_error", "message": f"Rejected {schema}"}}
+        )
+
+    guarded = safe_claude_http_transport(DUMMY_KEY, 4096, httpx2.MockTransport(handler))
+    http = httpx2.AsyncClient(transport=guarded, follow_redirects=False, trust_env=False)
+    sdk = anthropic.AsyncAnthropic(
+        api_key=DUMMY_KEY, base_url="https://test.invalid", max_retries=0, http_client=http
+    )
+    transport, _, _ = client(tmp_path, configured=settings(response_format_mode="prompt_only"))
+    transport._client_factory = lambda **kwargs: _OfficialClaudeClient(sdk, 4096, guarded)
+    stage = replace(request(role="verification"), schema={"type": "object", "const": {"v": marker}})
+    with pytest.raises(PlannerProviderError):
+        await transport.complete(stage, dict)
+    (path,) = (tmp_path / transport.settings.evidence_directory).glob("claude-*.json")
+    diagnostic = json.loads(path.read_bytes())["receipt"]["api_error"]
+    assert diagnostic["message"] == "Rejected [redacted]"
+
+
 async def test_enabled_thinking_compares_with_stage_output_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1036,14 +1064,21 @@ async def test_another_role_keeps_no_refused_text(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", ["not JSON", "[]", '{"answer": 3}'])
-async def test_other_refusals_and_roles_record_no_planner_codes(tmp_path: Path, text: str) -> None:
+@pytest.mark.parametrize(
+    ("text", "category"),
+    [("not JSON", "json_structure"), ("[]", "json_structure"), ('{"answer": 3}', None)],
+)
+async def test_other_roles_record_structure_without_planner_codes(
+    tmp_path: Path, text: str, category: str | None
+) -> None:
     transport, _, _ = client(tmp_path, fake=FakeClient(message(text)))
     with pytest.raises(PlannerProviderError) as raised:
         await transport.complete(
             request(role="verification"), RequirementPlannerPayload.model_validate
         )
-    assert raised.value.schema_classification is None and raised.value.response_sha256 is not None
+    assert raised.value.response_sha256 is not None
+    expected = None if category is None else PlannerSchemaClassification("json_structure", ())
+    assert raised.value.schema_classification == expected
 
 
 def test_a_schema_classification_needs_a_received_response_failure() -> None:

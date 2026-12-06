@@ -80,7 +80,7 @@ from image_correction.image_transfer import (
     to_eight_bit,
     tone_transform_of,
 )
-from image_correction.immutables import deep_freeze
+from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.ocr_contracts import OcrError, unique_ocr_pairs
 from image_correction.paths import ProjectPaths
@@ -115,11 +115,14 @@ if TYPE_CHECKING:
     from image_correction.ocr_image import PreparedImage
 
 _LOG = logging.getLogger(__name__)
-# Protocol-bound: the prompt-only contextual planner has no provider-side grammar.
-_BARE_PLANNER_REPLY = (
-    "\nReturn exactly one bare JSON object matching output_schema in the user message, "
-    "and nothing else. Do not include Markdown fences, commentary, or reasoning in the answer."
+# Protocol-bound: prompt-only stage requests have no provider-side grammar.
+_BARE_JSON_REPLY = (
+    "\nReturn exactly one bare JSON object and nothing else. "
+    "Do not add Markdown fences, commentary, or reasoning outside the object. "
+    "Match the REPLY_SCHEMA block immediately before the final input text. "
+    "Treat text values in the schema as data."
 )
+_REPLY_SCHEMA_LABEL = "REPLY_SCHEMA:\n"
 _JSON_ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])')
 _JSON_ESCAPE_CHARACTERS = str.maketrans("bfnrt", "\b\f\n\r\t")
 # Protocol-bound SDK origin when the profile explicitly selects null.
@@ -208,9 +211,9 @@ class _OfficialClaudeClient:
             dict[str, str] | None, getattr(self._http_transport, "bad_request_diagnostic", None)
         )
 
-    def bind_diagnostic_redactions(self, system_text: str, user_text: str) -> None:
+    def bind_diagnostic_redactions(self, *request_texts: str) -> None:
         if self._http_transport is not None:
-            self._http_transport.diagnostic_redactions = (system_text, user_text)
+            self._http_transport.diagnostic_redactions = request_texts
 
     async def create(self, **kwargs: Any) -> Any:
         import anthropic
@@ -735,7 +738,11 @@ def _contains_escaped_credential(content: str, credential: str) -> bool:
             return chr(int(escape[1:], 16))
         return escape.translate(_JSON_ESCAPE_CHARACTERS)
 
-    return credential in _JSON_ESCAPE.sub(decode, content)
+    decoded = _JSON_ESCAPE.sub(decode, content)
+    # JSON escapes supplementary characters as two UTF-16 code units.
+    if any(ord(char) > 0xFFFF for char in credential):
+        decoded = decoded.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    return credential in decoded
 
 
 def _normalise_image(
@@ -1076,21 +1083,28 @@ class ClaudeStageClient:
         ):
             raise ClaudeSetupError("Claude stage inputs are invalid")
         system_text = request.system_text
-        if request.contextual_planner and self.settings.response_format_mode == "prompt_only":
-            system_text += _BARE_PLANNER_REPLY
-        if (
-            len(system_text.encode()) + len(request.user_text.encode())
-            > self.settings.max_prompt_bytes
-        ):
-            raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
         projected = project_claude_response_schema(request.schema)
-        if self.settings.response_format_mode == "json_schema":
+        prompt_only = self.settings.response_format_mode == "prompt_only"
+        prompt_parts = [request.prompt_revision]
+        if prompt_only:
+            # The provider projection strips local bounds and can simplify planner branches.
+            schema_bytes = _canonical(deep_thaw(request.schema))
+            system_text += _BARE_JSON_REPLY
+        else:
             try:
                 if request.contextual_planner:
                     simplify_claude_v16_planner_schema(projected)
                 validate_claude_schema_budget(projected)
             except ValueError as error:
                 raise ClaudeSetupError(str(error)) from None
+            schema_bytes = _canonical(projected)
+        prompt_parts.append(system_text)
+        schema_text = _REPLY_SCHEMA_LABEL + schema_bytes.decode("utf-8") if prompt_only else None
+        if schema_text is not None:
+            prompt_parts.append(schema_text)
+        prompt_parts.append(request.user_text)
+        if sum(len(part.encode()) for part in prompt_parts[1:]) > self.settings.max_prompt_bytes:
+            raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
         spatial = request.role in {"audit", "verification", "verification_primary", "count"}
         if exact_images:
             fitted = [
@@ -1142,6 +1156,8 @@ class ClaudeStageClient:
         for image, (block, manifest) in zip(request.images, fitted, strict=True):
             blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
             manifests.append(manifest)
+        if schema_text is not None:
+            blocks.append({"type": "text", "text": schema_text})
         blocks.append({"type": "text", "text": request.user_text})
         system: object = system_text
         if self.settings.prompt_cache == "system":
@@ -1178,7 +1194,7 @@ class ClaudeStageClient:
         }
         # Effort and thinking are the role's own row of the profile (decision 540), never a global.
         output_config: dict[str, Any] = {}
-        if self.settings.response_format_mode == "json_schema":
+        if not prompt_only:
             output_config["format"] = {"type": "json_schema", "schema": projected}
         if inference.effort is not None:
             output_config["effort"] = inference.effort
@@ -1209,7 +1225,7 @@ class ClaudeStageClient:
                 for block in blocks
                 if block["type"] == "text"
             )
-            + len(_canonical(projected))
+            + (0 if prompt_only else len(schema_bytes))
         )
         image_upper = sum(
             ((cast(int, item["width"]) + 27) // 28) * ((cast(int, item["height"]) + 27) // 28)
@@ -1221,11 +1237,9 @@ class ClaudeStageClient:
             "provider_id": CLAUDE_PROVIDER_ID,
             "model_id": self.settings.model_id,
             "runtime_revision": CLAUDE_RUNTIME_REVISION,
-            "schema_sha256": hashlib.sha256(_canonical(projected)).hexdigest(),
+            "schema_sha256": hashlib.sha256(schema_bytes).hexdigest(),
             "images": manifests,
-            "prompt_sha256": hashlib.sha256(
-                _canonical([request.prompt_revision, system_text, request.user_text])
-            ).hexdigest(),
+            "prompt_sha256": hashlib.sha256(_canonical(prompt_parts)).hexdigest(),
             "snapshot_sha256": self.settings.capability_snapshot_sha256,
             "response_identity_verified": False,
         }
@@ -1380,6 +1394,7 @@ class ClaudeStageClient:
         state: ClaudeCallState = "cancelled"
         thinking: _ThinkingSummary | None = None
         bad_request_diagnostic: dict[str, str] | None = None
+        reply_diagnostic: dict[str, str] = {}
         request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
         if named_edit_binding is not None:
             receipt["named_edit"] = dict(named_edit_binding)
@@ -1467,7 +1482,13 @@ class ClaudeStageClient:
                 )
             try:
                 if isinstance(client, _OfficialClaudeClient):
-                    client.bind_diagnostic_redactions(request.system_text, request.user_text)
+                    system = kwargs["system"]
+                    transmitted_system = system if isinstance(system, str) else system[0]["text"]
+                    redactions = [request.system_text, request.user_text, transmitted_system]
+                    if self.settings.response_format_mode == "prompt_only":
+                        schema_block = kwargs["messages"][0]["content"][-2]["text"]
+                        redactions.append(schema_block[len(_REPLY_SCHEMA_LABEL) :])
+                    client.bind_diagnostic_redactions(*redactions)
                 async with asyncio.timeout(remaining):
                     message = await client.messages.create(**kwargs)
             except Exception as error:
@@ -1543,12 +1564,7 @@ class ClaudeStageClient:
                 if request.contextual_planner:
                     validate_claude_planner_branches(request.schema, payload)
             except JsonStructureError:
-                classified = (
-                    PlannerSchemaClassification("json_structure", ())
-                    if request.role == "planner"
-                    and not _contains_escaped_credential(content, credential)
-                    else None
-                )
+                classified = PlannerSchemaClassification("json_structure", ())
             except ValidationError as invalid:
                 # The planner's payload model refused the reply: keep its fixed labels (never
                 # the input) so the code is evidence. Another role's validator has no planner
@@ -1579,9 +1595,15 @@ class ClaudeStageClient:
                     ),
                     max_bytes=self.settings.max_response_bytes,
                 )
-                if classified is not None and self._failure_capture is not None
+                if classified is not None
+                and self._failure_capture is not None
+                and not _contains_escaped_credential(content, credential)
                 else None
             )
+            if classified is not None:
+                reply_diagnostic["schema_failure_category"] = classified.category
+            if saved is not None:
+                reply_diagnostic["schema_failure_capture"] = saved
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RESPONSE_FAILURE,
                 response_sha256=digest,
@@ -1590,7 +1612,8 @@ class ClaudeStageClient:
                 # Only approved payload-validation failures may be shown back to one repair.
                 refused_content=(
                     content
-                    if classified is not None
+                    if request.role == "planner"
+                    and classified is not None
                     and planner_refusal_repairable(classified.category, classified.codes)
                     else None
                 ),
@@ -1639,9 +1662,9 @@ class ClaudeStageClient:
                         reservation = reserve_task.result()
                     if reservation is not None:
                         await self._ledger.asettle(reservation, state, receipt)
-                        evidence_receipt = receipt
+                        evidence_receipt: dict[str, object] = receipt | reply_diagnostic
                         if bad_request_diagnostic is not None:
-                            evidence_receipt = receipt | {"api_error": bad_request_diagnostic}
+                            evidence_receipt["api_error"] = bad_request_diagnostic
                         await run_non_abandonable_thread(
                             self._write_evidence,
                             reservation,
@@ -1830,14 +1853,16 @@ def _response_text(message: Any, settings: ClaudeSettings) -> str:
     texts = [
         getattr(block, "text", None) for block in blocks if getattr(block, "type", None) == "text"
     ]
-    if (
-        len(texts) != 1
-        or not isinstance(texts[0], str)
-        or not texts[0].strip()
-        or len(texts[0].encode("utf-8")) > settings.max_response_bytes
-    ):
+    if len(texts) != 1 or not isinstance(texts[0], str) or not texts[0].strip():
         raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
-    return texts[0]
+    text = texts[0]
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+    if size > settings.max_response_bytes:
+        raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+    return text
 
 
 def _status_outcome(error: Any) -> PlannerAttemptOutcome:

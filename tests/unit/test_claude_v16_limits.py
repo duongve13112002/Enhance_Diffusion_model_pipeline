@@ -261,15 +261,18 @@ def test_prompt_only_v16_sends_the_full_bare_object_contract(
     rendered = _planner_request(attempt, language_fields=True)
     kwargs, receipt = transport.prepare(rendered)
     assert "format" not in kwargs.get("output_config", {})
-    user_text = kwargs["messages"][0]["content"][-1]["text"]
+    blocks = kwargs["messages"][0]["content"]
+    user_text = blocks[-1]["text"]
+    schema_text = blocks[-2]["text"]
     schema = json.loads(user_text)["output_schema"]
     assert schema == deep_thaw(rendered.schema)
+    assert json.loads(schema_text.split("\n", 1)[1]) == schema
     payload_version = schema["properties"]["contract_version"]["const"]
     assert f"Use contract_version {payload_version}." in kwargs["system"]
     assert "one bare JSON object" in kwargs["system"]
     assert "nothing else" in kwargs["system"]
     expected = json.dumps(
-        [rendered.prompt_revision, kwargs["system"], user_text],
+        [rendered.prompt_revision, kwargs["system"], schema_text, user_text],
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode()

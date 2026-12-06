@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Claude prompt-only replies (R-261)
+
+The common stage client carries the full schema in a separate user data block because it can quote job text. The client budgets the extra bytes before dispatch and binds them into call evidence. [r11 diagnosis and offline checks](docs/note/R3-planner-v16-binding.md#r11-claude-reply-contract-across-roles)
+
 ## Admission and rented-host credential audit (R-261)
 
 The standalone embedding profile owns listener settings. Policies with unsupported rights restrictions are refused before any bundle can project their grants. Launcher request counts provide no finite bound on GPU lease holds. The Vast launch gate preserves the local credential authority and exposes the decision-649 deployment block. [Knowledge policy](docs/knowledge-platform.md) · [Vast decision-649 status](docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649)
