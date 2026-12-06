@@ -761,9 +761,15 @@ HISTORICAL_GATE_DIGESTS = (
 # Decision 789: v4 binds the planner revision and reply digest, counts typed entity
 # negatives, and omits the non-dependent entity's empty declaration in attempt detail.
 # Inverting those changes and recomputing the ledger binding reproduces the three C16 pins.
-BASE_EDIT_BUNDLE = "cb6b4e0ebea8b86aefb63036bfb7e8857ab7cac00a70522883777dfe7a0ce904"
-BASE_EDIT_OUTCOME = "ffc051f58663776be624469eefa513cd64d1a731af912b94f5d222826bce264c"
-BASE_NO_OP_OUTCOME = "1ed53a1e3c15eba2dad6a6997159a21da47d157b9f6155ec4dbb608f96ff8e19"
+HISTORICAL_V14_EDIT_BUNDLE = "cb6b4e0ebea8b86aefb63036bfb7e8857ab7cac00a70522883777dfe7a0ce904"
+HISTORICAL_V14_EDIT_OUTCOME = "ffc051f58663776be624469eefa513cd64d1a731af912b94f5d222826bce264c"
+HISTORICAL_V14_NO_OP_OUTCOME = "1ed53a1e3c15eba2dad6a6997159a21da47d157b9f6155ec4dbb608f96ff8e19"
+
+# SELECTOR wire v15 changes the reply to payload 5 with an explicit empty source_selectors array.
+# The reply hash, ledger version, and ledger hashes bound into the evidence move together.
+BASE_EDIT_BUNDLE = "24296d878e4e3168bee22805ad61adeb0387d1d873804e9a95ad0ed68a1ad44f"
+BASE_EDIT_OUTCOME = "f55bde87ff30994ca8056452639dcee81953e9f19ec9f34f8e639d0e1a30a8b8"
+BASE_NO_OP_OUTCOME = "ee7a29b6a53e416a43c1a3687334177cb9660d060e93f397adda2537271d844d"
 
 
 def _sha256(text: str) -> str:

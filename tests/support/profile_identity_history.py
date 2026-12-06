@@ -8,9 +8,8 @@ from typing import Any
 
 from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
 
-# Required profile keys added after the historical digest pins were taken (identity-payload paths).
-# Every historical restore drops exactly these; a new required key goes here once, never into a
-# single test, and a pin is never re-recorded for it.
+# Required profile keys whose historical rollback only depends on their presence.
+# Declarations with pinned values use an explicit rollback check below.
 POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("requirement_planner", "max_stated_items"),
     ("correction", "service", "max_prompt_characters"),
@@ -31,6 +30,14 @@ def drop_post_pin_keys(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def restore_pre_v16_planner_settings(payload: dict[str, Any]) -> None:
+    """Remove the two required declarations added by f38208ca to legacy planner profiles."""
+    planner = payload["requirement_planner"]
+    assert planner["wire_revision"] == "v15"
+    assert planner["count_verdict"] == {"route": "none"}
+    del planner["wire_revision"], planner["count_verdict"]
+
+
 def restore_pre_672_candidate_check(
     payload: dict[str, Any], *, previous_claude_cap: int | None = None
 ) -> dict[str, Any]:
@@ -43,6 +50,7 @@ def restore_pre_672_candidate_check(
     ):
         # C4a made the former implicit null explicit; historical dumps omitted it.
         qualification.pop("report_path", None)
+    restore_pre_v16_planner_settings(payload)
     drop_post_pin_keys(payload)
     merged = payload["merged_vlm"]
     assert merged["candidate_check"] == "structured_then_vlm"

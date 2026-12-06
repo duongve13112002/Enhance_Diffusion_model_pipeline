@@ -1,4 +1,4 @@
-"""T-LANG-MODEL-FIRST part 5e: wire v10 and the one repair of a refused field.
+"""Current planner projection and the repair of a refused field (T-LANG-MODEL-FIRST part 5e).
 
 LMF-1 run 1 lost 12 of 80 units because the hosted structured-output projection drops
 ``minLength``/``minimum``, Haiku filled optional quotes with ``""`` and ``image_index`` with ``0``,
@@ -10,6 +10,7 @@ branch, ``requested_edit`` required; ``image_index`` an integer ``enum``; a root
 ``minItems: 1``); an empty quote can still be written, so a payload refused for one field's
 presence or bound is repaired once.
 
+The projected fixtures exercise the active v15 schema, which adds explicit source selectors.
 The stdlib mini validator below checks the construct subset the projection keeps (``jsonschema`` is
 not installed); it is a test oracle, not the provider.
 """
@@ -44,6 +45,7 @@ from image_correction.planner_schema_diagnostics import (
 )
 from image_correction.planner_wire_schema import (
     PLANNER_WIRE_SCHEMA_REVISION,
+    PLANNER_WIRE_SCHEMA_REVISION_V14,
     excerpt_character_pattern,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
@@ -58,6 +60,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     RequirementLedger,
     RequirementPlannerPayload,
+    untyped_planner_segments,
 )
 from image_correction.requirement_planner import (
     PlannerProviderError,
@@ -66,7 +69,6 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
     _field_refusal_repairable,
     render_requirement_planner_prompt_for_envelopes,
-    untyped_planner_segments,
 )
 from scripts.claude_schema_complexity import DOCUMENTED_OPTIONAL_LIMIT, measure
 from tests.config_factories import make_requirement_planner_service
@@ -165,7 +167,7 @@ def segment_texts() -> dict[int, str]:
 
 def raw_schema() -> dict[str, Any]:
     texts = [item.text for item in segments()]
-    # The merged call projects the current wire (v12: count noun and relation fields).
+    # The merged call projects the current v15 wire with count noun and relation fields.
     return project_requirement_planner_wire_schema(
         [item.index for item in segments()],
         excerpt_character_pattern(texts),
@@ -187,7 +189,7 @@ def item_branches(schema: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def base_reply() -> dict[str, Any]:
     return {
-        "contract_version": "4",
+        "contract_version": "5",
         "stage": "requirement_planning",
         "coverage_complete": True,
         "requirements": [
@@ -220,6 +222,7 @@ def base_reply() -> dict[str, Any]:
             },
         ],
         "non_visual": [],
+        "source_selectors": [],
         "language": ["en"],
     }
 
@@ -348,26 +351,47 @@ def test_the_projected_wire_stays_within_the_providers_optional_parameter_limit(
     assert complexity.any_of_branches == 4
 
 
-def test_current_v13_schema_has_explicit_declarations_in_both_modes() -> None:
-    # Preserve historical v7 identities; v13 intentionally changes this wire contract.
+def test_v15_schema_preserves_the_v14_shape_and_adds_source_selectors() -> None:
+    # Preserve both historical digests while checking the precise v15 schema change.
     historical_v7 = {
         (0,): "0d036ae3a7a41e20f2aee81b1af81aa30ca18cdc66375eb121f1ded3ec462d67",
         (0, 2, 5): "1d940617a1b6017caf2bbfa94414d459704c4b798f80d932cc6d734546989235",
     }
-    golden = {
-        # Re-pinned for wire v14 (typed ``negative_target`` on dependent items), measured from the
-        # current projection by ``requirement_planner_wire_schema_sha256``.
+    historical_v14 = {
         (0,): "348e87a188f19027c90e5d67280fb16b78764a00d2ac9d4e28525b4bb30e21af",
         (0, 2, 5): "cfdd9e0cdc644ede487f413cfd68116797dcbe5ec7bc59e5d54a9c48ce84728f",
     }
-    for indices, digest in golden.items():
+    for indices, digest in historical_v14.items():
         schema = project_requirement_planner_wire_schema(
             list(indices), excerpt_character_pattern([PROMPT])
         )
-        assert requirement_planner_wire_schema_sha256(schema) == digest
+        assert schema["properties"]["contract_version"] == {"type": "string", "const": "5"}
+        assert schema["required"][-1] == "source_selectors"
+        selectors = schema["properties"]["source_selectors"]
+        assert selectors["type"] == "array"
+        selector = selectors["items"]
+        assert selector["additionalProperties"] is False
+        assert selector["required"] == [
+            "segment",
+            "excerpt",
+            "edit_carrier",
+            "source_target",
+            "retained_anchors",
+        ]
+        assert set(selector["properties"]) == set(selector["required"])
+        assert requirement_planner_wire_schema_sha256(schema) != digest
         assert digest != historical_v7[indices]
         assert len(item_branches(schema)) == 2
         assert "language" not in schema["properties"]
+
+        del schema["properties"]["source_selectors"]
+        schema["required"].remove("source_selectors")
+        schema["properties"]["contract_version"]["const"] = "4"
+        recovered = requirement_planner_wire_schema_sha256(
+            schema, revision=PLANNER_WIRE_SCHEMA_REVISION_V14
+        )
+        assert recovered == digest
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v15"
     assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION
     assert planner_wire_schema_revision(False) == PLANNER_WIRE_SCHEMA_REVISION
 
@@ -392,6 +416,8 @@ def test_the_merged_plan_carries_the_same_items() -> None:
         == raw_schema()["properties"]["requirements"]["items"]
     )
     assert plan["properties"]["language"] == raw_schema()["properties"]["language"]
+    assert "source_selectors" in plan["required"]
+    assert plan["properties"]["source_selectors"] == raw_schema()["properties"]["source_selectors"]
 
 
 # ---- the ten captured failure signatures (synthetic text; no held-out row) -----------------------
@@ -574,11 +600,12 @@ def wire_items(draw: st.DrawFn) -> dict[str, Any]:
 @st.composite
 def wire_replies(draw: st.DrawFn) -> dict[str, Any]:
     reply: dict[str, Any] = {
-        "contract_version": "4",
+        "contract_version": "5",
         "stage": "requirement_planning",
         "coverage_complete": True,
         "requirements": draw(st.lists(wire_items(), min_size=1, max_size=4)),
         "non_visual": [],
+        "source_selectors": [],
     }
     if draw(st.booleans()):
         reply["language"] = draw(st.lists(st.sampled_from(TAGS), min_size=1, max_size=8))
@@ -611,6 +638,7 @@ def test_dropping_a_required_field_leaves_the_wire_and_dropping_an_optional_one_
     reply: dict[str, Any], data: st.DataObject
 ) -> None:
     schema = projected()
+    assert wire_valid(reply, schema)
     index = data.draw(st.integers(0, len(reply["requirements"]) - 1))
     item = reply["requirements"][index]
     name = data.draw(st.sampled_from(sorted(item)))
@@ -630,6 +658,7 @@ def test_a_value_outside_a_closed_enum_or_a_property_outside_its_branch_leaves_t
     reply: dict[str, Any], data: st.DataObject
 ) -> None:
     schema = projected()
+    assert wire_valid(reply, schema)
     index = data.draw(st.integers(0, len(reply["requirements"]) - 1))
     probe = copy.deepcopy(reply)
     target = probe["requirements"][index]

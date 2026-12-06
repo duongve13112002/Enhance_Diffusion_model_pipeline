@@ -2686,8 +2686,34 @@ def agy_turn_evidence(
 # can leave its lease retained (row schema, same class as `worktree_quarantined`).
 NOT_PLAIN_CODE = "AGY_WORKTREE_NOT_PLAIN"
 AGY_TASK_STOP_STATUS = "error manage_task_action"
+AGY_TASK_STOP_EXIT = 6  # Protocol-bound CLI status for a manage_task stop.
 LEASE_REASONS = ("links", "acl")
 SETUP_DOC = "docs/note/R3-agy-parity.md"
+
+
+def require_agy_resume_verdict(entry: object) -> None:
+    """Only a clean, verified last turn permits reusing an agy conversation."""
+    if not isinstance(entry, dict) or entry.get("backend") != "agy":
+        return
+    message = "agy turn unverified; retire this worker"
+    if entry.get("status") == AGY_TASK_STOP_STATUS:
+        print(sibling("agy_turn_check").MANAGE_TASK_STOP, file=sys.stderr)
+        print(message, file=sys.stderr)
+        raise SystemExit(AGY_TASK_STOP_EXIT)
+    turn = entry.get("turns")
+    verdict = entry.get("agy_verified_turn")
+    if (
+        entry.get("status") != "idle"
+        or type(turn) is not int
+        or type(verdict) is not int
+        or turn <= 0
+        or verdict != turn
+    ):
+        if entry.get("tree_unverified"):
+            message += "; owned tree exit unverified, so the PM must inspect it before retirement"
+        elif "tree_recovered" in entry:
+            message += "; the owned tree was recovered, not verified"
+        raise SystemExit(message)
 
 
 def not_plain_message(tc: Any, findings: list[str]) -> str:
@@ -2945,6 +2971,8 @@ def run_agy_turn(
                     )
                 except (OSError, ValueError) as exc:
                     problems.append("workspace hooks cleanup: " + str(exc))
+    if not problems and not parsed:
+        problems.append("no completed post-turn verdict")
     ok = not problems
     task_action_stop = tc is not None and tc.MANAGE_TASK_STOP in problems
     status = AGY_TASK_STOP_STATUS if task_action_stop else ("idle" if ok else "error incomplete")
@@ -3017,6 +3045,10 @@ def run_agy_turn(
                 context_tokens=None,
                 minutes_last_turn=round((time.monotonic() - started) / 60, 1),
             )
+            if ok:
+                current["agy_verified_turn"] = turn
+            else:
+                current.pop("agy_verified_turn", None)
             if given is None:
                 current["agy_usage_gap"] = gap + 1
             else:
@@ -3050,8 +3082,11 @@ def run_agy_turn(
             if not exit_established
             else "worktree not proven free of links; lease retained for PM"
             if not links_verified
-            else "ACEs added by the turn or ACL inspection failed; no ACL reset, lease retained for PM"
+            else "ACEs added by the turn or ACL inspection failed; no ACL reset, lease retained for PM",
+            exit_code=AGY_TASK_STOP_EXIT if task_action_stop else 1,
         )
+    if task_action_stop:
+        return AGY_TASK_STOP_EXIT
     if interrupted is not None:
         raise interrupted
     return 0 if ok else 1
@@ -3399,6 +3434,8 @@ def leased_worker_command(
     native = codex_start is not None or agy_start is not None
     if a.cmd in {"send", "retire"}:
         selected = load().get(a.name)
+        if a.cmd == "send":
+            require_agy_resume_verdict(selected)
         if isinstance(selected, dict) and selected.get("tree_unverified"):
             raise SystemExit(
                 "owned tree exit unverified; PM must inspect its ownership before resume or retirement"
@@ -3427,7 +3464,7 @@ def leased_worker_command(
         return execute_leased_command(ap, a, codex_start, agy_start)
     except acl.TreeUnverifiedError as exc:
         print(str(exc), file=sys.stderr)
-        return 1
+        return int(exc.exit_code)
     except ValueError as exc:
         if a.cmd == "retire":
             held = load().get(a.name)
@@ -3638,6 +3675,7 @@ def worker_command(
     agy_checked: str | None = None
     send_snapshot = load().get(a.name) if a.cmd == "send" else None
     if a.cmd == "send":
+        require_agy_resume_verdict(send_snapshot)
         if lease_binding is not None and not lease_binding.matches(send_snapshot):
             raise SystemExit(
                 "worker lease binding changed; retry the command against the current row"
@@ -3672,6 +3710,8 @@ def worker_command(
         usage_settings = turn_usage_settings(a, codex_start)
     with RegistryLock():
         data = load()
+        if a.cmd == "send":
+            require_agy_resume_verdict(data.get(a.name))
         require_admission(data, guard_config()["worker_runtime"]["project_busy_cap"])
         if a.cmd == "send":
             selected = data.get(a.name)
@@ -3777,8 +3817,6 @@ def worker_command(
             if w.get("backend") == "codex":
                 sibling("codex_backend").require_worker(w)
             if w.get("backend") == "agy":
-                if w["status"] == AGY_TASK_STOP_STATUS:
-                    raise SystemExit(sibling("agy_turn_check").MANAGE_TASK_STOP)
                 if w.get("session_id") != agy_checked:
                     raise SystemExit("Agy worker changed after preflight; send refused")
                 sibling("agy_backend").require_worker(w)
@@ -3796,7 +3834,7 @@ def worker_command(
                 pid = as_pid(w.get("launcher_pid"))
                 if not pid:
                     raise SystemExit(f"worker {a.name} is not available")
-                # The launcher and its child are gone without recording the end of the turn: resumable.
+                # Claude and Codex can resume after launcher loss. The agy verdict gate has already run.
                 print(f"WARNING: {a.name} was busy but its launcher (pid {pid}) is gone; resuming")
             if a.effort:
                 w["effort"] = (
@@ -3818,6 +3856,8 @@ def worker_command(
                     )
         w = data[a.name]
         log_number = next_log_number(JOBS / a.name, w.get("turns", 0))
+        if w.get("backend") == "agy":
+            w.pop("agy_verified_turn", None)
         for key in (
             PROCESS_KEYS
         ):  # none of the previous turn's processes runs (checked above): drop stale identities

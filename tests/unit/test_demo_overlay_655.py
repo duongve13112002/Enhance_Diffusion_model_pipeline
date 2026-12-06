@@ -100,10 +100,14 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
 ) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
-    # Decisions 683 (fa868a3e), 731, 735 and 744 added lines to each profile after this pin; the
-    # inverse witnesses reproduce the old digest, so the pinned identity is unchanged.
+    # f38208ca made the legacy planner selections explicit. Reverse the exact byte addition.
+    data = path.read_bytes()
+    planner_header = b"\nrequirement_planner:\n"
+    declared = planner_header + b"  wire_revision: v15\n  count_verdict:\n    route: none\n"
+    assert data.count(declared) == 1
+    pre_v16 = data.replace(declared, planner_header)
     before_same_intent = pre_787_base_profile_bytes(
-        pre_vnfix804_base_profile_bytes(pre_reffix_base_profile_bytes(path.read_bytes()))
+        pre_vnfix804_base_profile_bytes(pre_reffix_base_profile_bytes(pre_v16))
     )
     with_source_marks = pre_672_base_profile_bytes(
         pre_683_base_profile_bytes(
@@ -362,9 +366,10 @@ def test_the_edit_flow_turns_references_and_merged_vlm_on_and_keeps_generation_o
     correction = settings.correction
     assert correction is not None and correction.service.enabled
     assert correction.review.mode == "automatic"
-    assert correction.references.mode == "auto"
-    assert correction.references.knowledge is not None
-    assert correction.references.knowledge.base_url == "http://127.0.0.1:8092"
+    references = correction.references
+    assert references is not None and references.mode == "auto"
+    assert references.knowledge is not None
+    assert references.knowledge.base_url == "http://127.0.0.1:8092"
     assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
     assert settings.claude is not None and not settings.claude.escalation.enabled
     assert references_without_store_reader(settings) is False

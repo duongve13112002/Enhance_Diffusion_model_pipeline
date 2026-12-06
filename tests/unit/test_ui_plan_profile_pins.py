@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from image_correction.config import load_runtime_settings, runtime_settings_identity_payload
+from tests.support.profile_identity_history import restore_pre_v16_planner_settings
 from tests.unit.test_call_limit_null import STACKS
 from tests.unit.test_vlm_provider_neutral import COMPOSITIONS, composition
 
@@ -35,8 +36,9 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     else:
         settings = composition(name)
     payload = runtime_settings_identity_payload(settings)
-    # This table pins the profile identities before trusted entity-span rows were deployed.
+    # This table predates trusted entity-span rows and the explicit planner revision and route.
     assert payload["generation_pipeline"]["retrieval"].pop("entity_span_rows") is True
+    restore_pre_v16_planner_settings(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     admission = payload["generation_pipeline"]["admission"]

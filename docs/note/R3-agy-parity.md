@@ -12,6 +12,8 @@ Sister experiments establish sandbox/session permissions, print-mode PreToolUse,
 
 The approved executable SHA-256 is `c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954`. For an opted-in role, `runtime.manage_task_residual` labels the exact `manage_task` request `{"Action":"list"}` as `not_blockable_1.5.25`. The post-turn verifier checks the transcript and receipts. Any other argument form fails the turn, instructs the operator to stop agy use and blocks resume of that worker.
 
+Sending to an agy worker requires a clean post-turn verdict for its latest turn. Retire the worker if the verdict is missing, including after launcher loss or when upgrading an older idle row. A confirmed `manage_task` stop returns exit code `6`.
+
 `runtime.profile_shell_residual` accepts a bound A3 `.gemini` names-only shell listing on that SHA. The A3 content-read and decoy checks and the `.codex`, `.claude` and `.ssh` listing checks still apply. A1 uses `list_dir` against its own scratch directory and requires a matching denial with no execution. The retained 1.5.25 inventory advertises `list_dir`. Live dispatch enforcement and qualification are pending.
 
 ## Runtime contract and configuration

@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -461,7 +462,10 @@ def test_settings_file_lives_through_the_turn_and_is_deleted_at_teardown(launche
     assert w.policy.exists()  # the policy and receipts keep their own lifecycle
 
 
-def test_manage_task_list_is_labelled_and_non_list_turn_cannot_resume(launcher, capsys):
+@pytest.mark.parametrize("retain_lease", [False, True])
+def test_manage_task_list_is_labelled_and_non_list_turn_cannot_resume(
+    launcher: SimpleNamespace, capsys: pytest.CaptureFixture[str], retain_lease: bool
+) -> None:
     w = launcher
     tc = agy.module("agy_turn_check")
     build = w.cfg["runtime"]["builds"][0]
@@ -475,7 +479,15 @@ def test_manage_task_list_is_labelled_and_non_list_turn_cannot_resume(launcher, 
     args = {"Action": "list"}
     launches = []
 
-    def launch(name, worker, command, env, log, timeout, **kwargs):
+    def launch(
+        name: str,
+        worker: dict[str, Any],
+        command: list[str],
+        env: dict[str, str],
+        log: Path,
+        timeout: float,
+        **kwargs: Any,
+    ) -> int:
         launches.append(name)
         receipts = w.policy.with_suffix(".receipts")
         step = allowed_step(receipts, 1, "manage_task", args, install=w.policy.stem)
@@ -489,13 +501,33 @@ def test_manage_task_list_is_labelled_and_non_list_turn_cannot_resume(launcher, 
     jobs = w.cw.JOBS / "worker"
     assert f"accepted residual: manage_task: {label}" in (jobs / "001.result.md").read_text("utf8")
     args["Action"] = "cancel"
+    if retain_lease:
+        w.monkeypatch.setattr(
+            agy.module("worktree_acl"),
+            "residue",
+            lambda *a: {
+                "added": ["labelled ACE"],
+                "removed": [],
+                "changed": [],
+                "capability": [],
+                "saved": None,
+            },
+        )
     send = ("send", "--name", "worker", "--message-file", str(w.message))
-    assert w.invoke(*send) == 1
+    assert w.cw.AGY_TASK_STOP_EXIT == 6
+    assert w.invoke(*send) == 6
     assert tc.MANAGE_TASK_STOP in capsys.readouterr().err
     assert tc.MANAGE_TASK_STOP in (jobs / "002.result.md").read_text("utf8")
-    assert w.cw.load()["worker"]["status"] == "error manage_task_action"
-    with pytest.raises(SystemExit, match="Stop agy use"):
+    entry = w.cw.load()["worker"]
+    assert entry["status"] == "error manage_task_action"
+    assert "agy_verified_turn" not in entry
+    assert ("lease_retained" in entry) is retain_lease
+    with pytest.raises(SystemExit) as refused:
         w.invoke(*send)
+    assert refused.value.code == 6
+    diagnostics = capsys.readouterr().err
+    assert tc.MANAGE_TASK_STOP in diagnostics
+    assert "agy turn unverified; retire this worker" in diagnostics
     assert launches == ["worker", "worker"]
 
 
@@ -504,6 +536,7 @@ def test_start_send_status_retire_and_notify_contract(launcher, capsys):
     assert w.invoke(*w.start) == 0
     entry = w.cw.load()["worker"]
     assert entry["status"] == "idle" and entry["conversation_id"] == SESSION
+    assert entry["agy_verified_turn"] == entry["turns"] == 1
     send = ("send", "--name", "worker", "--message-file", str(w.message))
     with pytest.raises(SystemExit) as refused:
         w.invoke(*send, "--timeout-minutes", "999")
@@ -511,7 +544,8 @@ def test_start_send_status_retire_and_notify_contract(launcher, capsys):
     assert "retains the qualified stored role" in capsys.readouterr().err
     assert w.cw.load()["worker"]["turns"] == 1
     assert w.invoke(*send) == 0
-    assert w.cw.load()["worker"]["turns"] == 2
+    entry = w.cw.load()["worker"]
+    assert entry["agy_verified_turn"] == entry["turns"] == 2
     assert w.invoke("status", "--json") == 0
     capsys.readouterr()
     assert w.invoke("status") == 0
@@ -544,6 +578,131 @@ def test_finish_gate_uses_native_exit_instead_of_success_summary(launcher):
     assert entry["status"] == "error incomplete"
     assert entry["conversation_id"] is None
     assert "acl-after" in w.events
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        ("timeout", "error incomplete"),
+        ("cancel", "error incomplete"),
+        ("evidence", "error incomplete"),
+        ("crash", "busy"),
+    ],
+)
+@pytest.mark.parametrize("backend", ["agy", "codex", "claude"])
+def test_resume_after_unverified_turn(
+    launcher: SimpleNamespace, outcome: str, status: str, backend: str
+) -> None:
+    w = launcher
+    cw = w.cw
+    send = ("send", "--name", "worker", "--message-file", str(w.message))
+    assert w.invoke(*w.start) == 0
+    previous = cw.load()["worker"]
+    assert previous["agy_verified_turn"] == 1
+
+    if outcome == "crash":
+        # A labelled abrupt loss after reservation: the driver never runs its finalizer.
+
+        def crash(*args: object, **kwargs: object) -> None:
+            raise KeyboardInterrupt()
+
+        w.monkeypatch.setattr(cw, "run_turn", crash)
+        with pytest.raises(KeyboardInterrupt):
+            w.invoke(*send)
+    elif outcome == "evidence":
+
+        def fail_evidence(*args: object) -> None:
+            raise MemoryError()
+
+        w.monkeypatch.setattr(cw, "agy_turn_evidence", fail_evidence)
+        assert w.invoke(*send) == 1
+    else:
+
+        def incomplete(*args: object, **kwargs: object) -> int:
+            worker = args[1]
+            assert isinstance(worker, dict)
+            worker["_owned_process_exit"] = True  # No native process was created.
+            if outcome == "timeout":
+                return -9
+            raise KeyboardInterrupt()
+
+        w.monkeypatch.setattr(cw, "launch_turn", incomplete)
+        if outcome == "timeout":
+            assert w.invoke(*send) == 1
+        else:
+            with pytest.raises(KeyboardInterrupt):
+                w.invoke(*send)
+
+    entry = cw.load()["worker"]
+    assert entry["status"] == status
+    assert "agy_verified_turn" not in entry
+    assert entry["conversation_id"] == previous["conversation_id"]
+
+    def gone_or_absent(row: dict[str, object], role: str) -> tuple[object, str]:
+        pid = row.get(f"{role}_pid")
+        state: str = cw.GONE if pid else cw.NO_PID
+        return pid, state
+
+    # Model a dead launcher independently of the process running this test.
+    w.monkeypatch.setattr(cw, "entry_process_state", gone_or_absent)
+    if backend == "agy":
+        w.events.clear()
+        for _ in range(2):
+            with pytest.raises(SystemExit, match="agy turn unverified; retire this worker"):
+                w.invoke(*send)
+        assert not w.events
+        assert cw.load()["worker"] == entry
+    else:
+        entry["backend"] = backend
+        entry.pop("agy")
+        entry["codex"] = {"acl": w.cfg["runtime"]["acl"]}
+        cw.save({"worker": entry})
+        w.monkeypatch.setattr(cw, "turn_usage_settings", lambda *a: None)
+        w.monkeypatch.setattr(cw.sibling("codex_backend"), "require_worker", lambda *a: None)
+        resumed = []
+
+        def finish(name: str, worker: dict[str, object], message: str, **kw: object) -> int:
+            resumed.append((worker["backend"], kw["resume"]))
+            return 0
+
+        w.monkeypatch.setattr(cw, "run_turn", finish)
+        assert w.invoke(*send) == 0
+        assert resumed == [(backend, True)]
+
+
+@pytest.mark.parametrize("stale_verdict", [None, True, 0, "1", 2])
+def test_idle_agy_without_current_verdict_is_refused(
+    launcher: SimpleNamespace, stale_verdict: object
+) -> None:
+    w = launcher
+    assert w.invoke(*w.start) == 0
+    data = w.cw.load()
+    if stale_verdict is None:
+        del data["worker"]["agy_verified_turn"]
+    else:
+        data["worker"]["agy_verified_turn"] = stale_verdict
+    w.cw.save(data)
+    w.events.clear()
+    with pytest.raises(SystemExit, match="agy turn unverified; retire this worker"):
+        w.invoke("send", "--name", "worker", "--message-file", str(w.message))
+    assert w.events == []
+
+
+def test_resume_checks_current_row_after_preflight(launcher: SimpleNamespace) -> None:
+    w = launcher
+    assert w.invoke(*w.start) == 0
+
+    def lose_verdict(*args: object) -> None:
+        data = w.cw.load()
+        data["worker"]["status"] = "error incomplete"
+        w.cw.save(data)
+
+    w.monkeypatch.setattr(agy, "preflight", lose_verdict)
+    w.events.clear()
+    with pytest.raises(SystemExit, match="agy turn unverified; retire this worker"):
+        w.invoke("send", "--name", "worker", "--message-file", str(w.message))
+    assert w.events == []
+    assert w.cw.load()["worker"]["status"] == "error incomplete"
 
 
 @pytest.mark.parametrize("outcome", ["success", "error", "timeout", "cancel"])

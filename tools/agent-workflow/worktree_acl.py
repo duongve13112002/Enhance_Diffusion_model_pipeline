@@ -60,6 +60,10 @@ READ_SDDL = "& { param($b) $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBas
 class TreeUnverifiedError(RuntimeError):
     """Retain the worktree lease until PM establishes complete tree exit."""
 
+    def __init__(self, message: str, *, exit_code: int = 1) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
 
 class TurnBinding(NamedTuple):
     """Immutable snapshot bound after acquiring the selected worktree's lease."""
