@@ -118,3 +118,10 @@ CPU doubles cover every stage role. The generation test exercises the real
 count validator and the FLUX.2 test exercises the named rewrite and same-intent
 check. Live reply acceptance and image quality remain unmeasured.
 [Wire tests](../../tests/unit/test_claude_prompt_only_roles.py)
+
+## Structured-output admission checks
+
+The Claude adapter regression checks the full v6 schema in the user message,
+the version 6 instruction in the system prompt, and the compact schema sent to
+structured output. A v5 reply still yields `binding_version` and a review
+decision in the CPU double. [Admission tests](../../tests/unit/test_planner_v16_admission.py)

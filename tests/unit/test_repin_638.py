@@ -47,7 +47,7 @@ def test_the_listed_moves_alone_reproduce_the_branch_pin(row: dict[str, Any]) ->
     resolved = type("Resolved", (), {"settings": settings})()
     assert runtime_config_sha256(resolved) == _sha(runtime_settings_identity_payload(settings))
     current = (
-        pre_candidate_check_profile_payload(settings)
+        pre_candidate_check_profile_payload(settings, row["key"])
         if row["key"].startswith("configs/")
         else historical_composition_payload(row["key"], settings)
     )

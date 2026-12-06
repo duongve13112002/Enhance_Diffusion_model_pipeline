@@ -4360,3 +4360,8 @@ T-VL-EMBED fix round 1, CPU part (reviews A F-1..F-9, B B-1..B-9; GPU part `not_
 ### Decision 860 planner-failure resolution (R-261, R-267)
 
 - Preserve the decision-728 receipt format for infrastructure resolutions and add an explicit discriminator for the planner case. The incoming gate check provides the rerun time bound. The actual job rerun remains PM-owned. [Record evidence and verification scope](docs/note/r3-e2e-acquisition-and-generation.md#s25-planner-resolution-decision-860-r-261-r-267)
+
+### R-261 offline regression expectations
+
+- AUD-040 (`1b16bf20`) retired the embedded listener on six pinned profiles. Pin their resolved settings and restore the exact predecessor listener block only for historical digest checks. [Digest tests](tests/unit/test_auto_reference_off_golden.py)
+- Decisions 869/870 (`5b740b39`) govern the standalone planner and reader labels. The count pairing test covers their primary-arm pairings and retains fallback and cross-role refusals. [Label tests](tests/unit/test_claude_count_route.py)

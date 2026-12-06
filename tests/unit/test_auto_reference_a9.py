@@ -351,7 +351,7 @@ def test_retry_digest_changes_only_in_auto_mode(profile):
             assert h1 != h2
         else:
             assert h1 == h2
-            historical = pre_candidate_check_profile_payload(base)
+            historical = pre_candidate_check_profile_payload(base, profile)
             assert (
                 hashlib.sha256(_canonical_json(historical)).hexdigest()
                 == repin_row("a2", profile)["new"]

@@ -170,7 +170,7 @@ def test_every_correction_capable_profile_declares_the_option_off(path: Path) ->
 @pytest.mark.parametrize("profile", sorted(PRE_BLOCK_DIGESTS))
 def test_the_disabled_block_leaves_each_pinned_config_digest_unchanged(profile: str) -> None:
     resolved = load_runtime_settings(profile, ROOT)
-    payload = pre_candidate_check_profile_payload(resolved.settings)
+    payload = pre_candidate_check_profile_payload(resolved.settings, profile)
     assert "object_fit" not in payload["correction"]
     from tests.support.hardcode_profile_history import without_worker_memory_poll
     from tests.support.qualification_migration import without_store_transfer_reader

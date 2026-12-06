@@ -37,7 +37,8 @@ def test_approved_queue_leaves_alone_change_each_bound_profile_and_composition(t
         current = runtime_config_sha256(resolved)
         # Decision 645: this pin predates cd343b60 and the A1 and A2 branches (bf4872d4 wrote it;
         # the payload at cd343b60^ still hashes to it), so the listed moves alone rebuild it.
-        payload = pre_638_all(pre_candidate_check_profile_payload(resolved.settings), profile)
+        payload = pre_candidate_check_profile_payload(resolved.settings, profile)
+        payload = pre_638_all(payload, profile)
         before = hashlib.sha256(_canonical_json(without_fixture_plan(payload))).hexdigest()
         assert before == previous, profile
         assert current != before, profile

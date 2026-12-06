@@ -200,12 +200,19 @@ def capture_preflight(reader: ClaudeCountReader, seen: list[EscalationBatchCapac
 )
 @example(role="sam_concept", trigger="named_sam_concept")
 @example(role="count", trigger="named_sam_concept")
+@example(role="planner", trigger="primary_vlm_route")
+@example(role="planner", trigger="per_request")
+@example(role="reader", trigger="primary_vlm_route")
+@example(role="reader", trigger="per_request")
+@example(role="count", trigger="primary_vlm_route")
+@example(role="reader", trigger="primary_count_route")
 def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
     role: str, trigger: str
 ) -> None:
     # Decision 130: the pairing as a property against an independent oracle.
     roles = {
         "planner",
+        "reader",
         "prompt_enhancement",
         "verification",
         "count",
@@ -227,6 +234,7 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
     # Decision 664 adds a named-window pairing alongside the primary and fallback labels.
     own = {
         "count": "primary_count_route",
+        "reader": "primary_vlm_route",  # Decisions 869/870: standalone arm only.
         "merged_vlm_primary": "primary_vlm_route",
         "verification_primary": "primary_vlm_route",
         "concept_select_primary": "primary_vlm_route",
@@ -240,12 +248,19 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "prompt_enhancement_primary",
         "reference_verify_primary",
     }
-    expected = ((role, trigger) == ("sam_concept", "named_sam_concept") or named_primary) or (
-        known
-        and (
-            trigger == own[role]
-            if role in own
-            else trigger in {"per_request", "failure_rate_window"}
+    # The standalone planner also takes the existing fallback labels.
+    standalone_planner = (role, trigger) == ("planner", "primary_vlm_route")
+    expected = (
+        (role, trigger) == ("sam_concept", "named_sam_concept")
+        or named_primary
+        or standalone_planner
+        or (
+            known
+            and (
+                trigger == own[role]
+                if role in own
+                else trigger in {"per_request", "failure_rate_window"}
+            )
         )
     )
     assert escalation_label_admitted(role, trigger) is expected

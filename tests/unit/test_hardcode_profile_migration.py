@@ -39,7 +39,8 @@ def test_only_the_explicit_worker_cadence_changes_the_profile_pin(row: dict[str,
     key = row["key"]
     if row["table"] == "EXPECTED_PROFILE_DIGESTS":
         table = "profiles"
-        current = pre_candidate_check_profile_payload(load_runtime_settings(key, ROOT).settings)
+        settings = load_runtime_settings(key, ROOT).settings
+        current = pre_candidate_check_profile_payload(settings, key)
     else:
         table = "compositions"
         current = historical_composition_payload(key, composition(key))

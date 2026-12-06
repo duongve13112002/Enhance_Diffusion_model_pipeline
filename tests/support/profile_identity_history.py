@@ -18,6 +18,62 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("generation_pipeline", "retrieval", "entity_span_rows"),
 )
 
+# AUD-040 (1b16bf20) retired these profiles' embedded listener. The current pins
+# hash the full resolved settings. The older A1/A2 witnesses use the block below.
+EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "e983d4917786c70ffaad85af04b51a01742f150ba5c7a647ffa4fa0c8832db50"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "8c1bd51a745a44182a43adb1ac49d0ee47db73adcde9e3469d6627fb0eef06e6"
+    ),
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "4dcf89d6da649216d79261987d7e010f7c024403530529971d75fe201b778b66"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "c97918caf6f0f61b887d5db74fb8db3890f878c158415f779e46e5a0bc9765c1"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "c611dc7d8bd7a4ec5d5431a87dcd7c351ead442e3f2f85bed15a97bdf0d9b124"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
+        "cea86ce2d026fd00ad7d7744a1f195dfd6c97643b2bc239f9e8ce8a7767f7e18"
+    ),
+}
+
+
+def _restore_pre_embedding_listener_retirement(payload: dict[str, Any], profile: str) -> None:
+    if profile not in EMBEDDING_LISTENER_RETIREMENT_DIGESTS:
+        return
+    # Values from the six identical blocks at 1b16bf20^, in the canonical profile dump.
+    active = {
+        "bind_host": "127.0.0.1",
+        "port": 8093,
+        "default_input_kind": "query",
+        "max_request_bytes": 2097152,
+        "max_response_bytes": 4194304,
+        "max_concurrent_requests": 4,
+        "request_timeout_seconds": 65.0,
+        "cleanup_timeout_seconds": 5.0,
+        "server_backlog": 128,
+        "keep_alive_timeout_seconds": 5,
+        "server_graceful_shutdown_seconds": 10,
+        "access_log_enabled": True,
+        "proxy_headers_enabled": False,
+        "tls": {
+            "mode": "none",
+            "certificate_file": None,
+            "private_key_file": None,
+            "trusted_proxy_addresses": [],
+        },
+        "server_header_enabled": False,
+    }
+    shared = {"allow_remote_bind": False, "inbound_api_key_file": None}
+    assert payload["knowledge"]["embedding_service"] == dict.fromkeys(active) | shared | {
+        "enabled": False
+    }
+    payload["knowledge"]["embedding_service"] = active | shared | {"enabled": True}
+
 
 def drop_post_pin_keys(payload: dict[str, Any]) -> dict[str, Any]:
     """Remove the keys of ``POST_PIN_ADDED_KEY_PATHS`` that a historical dump never carried."""
@@ -69,11 +125,11 @@ def restore_pre_676_attesters(payload: dict[str, Any]) -> None:
     verification["attesting_providers"] = ["local"]
 
 
-def pre_candidate_check_profile_payload(settings: RuntimeSettings) -> dict[str, Any]:
+def pre_candidate_check_profile_payload(settings: RuntimeSettings, profile: str) -> dict[str, Any]:
     """Project a standalone profile onto the identity before the candidate-check edit."""
-    return restore_pre_672_candidate_check(
-        restore_pre_755(restore_pre_760(runtime_settings_identity_payload(settings)))
-    )
+    payload = runtime_settings_identity_payload(settings)
+    _restore_pre_embedding_listener_retirement(payload, profile)
+    return restore_pre_672_candidate_check(restore_pre_755(restore_pre_760(payload)))
 
 
 def restore_pre_760(payload: dict[str, Any]) -> dict[str, Any]:

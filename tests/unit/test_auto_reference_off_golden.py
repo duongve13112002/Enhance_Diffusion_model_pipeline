@@ -110,16 +110,21 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_correction_gate import ScriptedAuditor, _coordinator, _gate_invocation
 
-from image_correction.config import load_runtime_settings
+from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.reviewed_authorizations import (
     _canonical_json,
+    runtime_config_sha256,
 )
 from tests.support.audit_a1_history import retired_a1_payload
-from tests.support.profile_identity_history import pre_candidate_check_profile_payload
+from tests.support.profile_identity_history import (
+    EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
+    pre_candidate_check_profile_payload,
+)
 from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
@@ -833,14 +838,14 @@ EXPECTED_PROFILE_DIGESTS = {
 }
 
 
-def _historical_identity_payload(settings, profile: str) -> dict:
+def _historical_identity_payload(settings: RuntimeSettings, profile: str) -> dict[str, Any]:
     """Restore frozen baseline keys for hash comparisons, never for runtime loading."""
 
     historical = json.loads((ROOT / "tests/fixtures/a2_profile_history.json").read_text("utf-8"))
     assert historical["source_commit"] == "1636b5f1"
     # Decision 638: the chain below predates the cd343b60 required leaves; it restores the A1
     # and A2 retired keys itself, so only the listed strips are applied here.
-    payload = strip_638(pre_candidate_check_profile_payload(settings), "a2", profile)
+    payload = strip_638(pre_candidate_check_profile_payload(settings, profile), "a2", profile)
     for section, retired in historical["retired_keys"][profile].items():
         if retired:
             assert not set(retired) & set(payload[section])
@@ -865,9 +870,11 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.mode == "off"
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
+    if profile in EMBEDDING_LISTENER_RETIREMENT_DIGESTS:
+        assert runtime_config_sha256(resolved) == EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
     # Decision 638: EXPECTED_PROFILE_DIGESTS pin the A2 (cbebd5be) tree; the listed moves alone
     # rebuild that tree's payload from the current one, whose identity is the row's ``new``.
-    current = pre_candidate_check_profile_payload(resolved.settings)
+    current = pre_candidate_check_profile_payload(resolved.settings, profile)
     assert hashlib.sha256(_canonical_json(current)).hexdigest() == repin_row("a2", profile)["new"]
     branch = pre_638(current, "a2", profile)
     assert hashlib.sha256(_canonical_json(branch)).hexdigest() == EXPECTED_PROFILE_DIGESTS[profile]

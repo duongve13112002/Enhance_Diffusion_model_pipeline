@@ -93,7 +93,16 @@ async def test_claude_adapter_sends_v16_and_refuses_downgraded_reply(
     transport, _, _ = client(project_tmp, fake=fake)
     result = await _plan_with(ClaudeRequirementPlannerProvider(transport), unsafe)
     (sent,) = fake.calls
-    _assert_v16_schema(sent["output_config"]["format"]["schema"])
+    prompt = json.loads(sent["messages"][0]["content"][-1]["text"])
+    _assert_v16_schema(prompt["output_schema"])
+    assert "Use contract_version 6." in sent["system"]
+    # Claude's compact grammar leaves literal domains and branch checks to local validation.
+    properties = sent["output_config"]["format"]["schema"]["properties"]
+    assert properties["contract_version"] == {"type": "string"}
+    items = properties["requirements"]["items"]
+    assert items["type"] == "object"
+    assert items["additionalProperties"] is False
+    assert {"role", "left_context", "right_context"} <= set(items["required"])
     assert fake.closed
     if unsafe:
         assert "binding_version" in result.ledger.planner_attempts[0].schema_error_codes
