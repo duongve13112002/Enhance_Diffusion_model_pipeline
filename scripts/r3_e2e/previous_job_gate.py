@@ -61,6 +61,9 @@ from image_correction.e2e_job_evidence import JOB_FILE as JOB_FILE
 from image_correction.e2e_job_evidence import TERMINAL_FILE as TERMINAL_FILE
 from image_correction.e2e_job_evidence import is_hash as _is_hash
 
+if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
+
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
         CAUSE_NONE_SENT,
@@ -515,6 +518,7 @@ def _resolution_findings(
     now_seconds: float,
     applied: list[AppliedResolution],
     ignored: list[dict[str, str]],
+    runtime_profile: ResolvedRuntimeSettings | None,
 ) -> list[Finding]:
     """The S25 findings of one final attempt, after the optional bound PM resolution."""
 
@@ -542,6 +546,7 @@ def _resolution_findings(
                 config=config.pm_resolution,
                 git=git,
                 now_seconds=now_seconds,
+                runtime_profile=runtime_profile,
             )
         )
         return []
@@ -558,6 +563,7 @@ def check_previous_jobs(
     output_root: str,
     run_id: str,
     references_enabled: bool,
+    runtime_profile: ResolvedRuntimeSettings | None = None,
     now: datetime | None = None,
     git_source: FixSource | None = None,
 ) -> dict[str, Any]:
@@ -619,7 +625,9 @@ def check_previous_jobs(
     for _, attempts in latest.values():
         for attempt in attempts:
             findings.extend(
-                _resolution_findings(root, attempt, config, git, seconds, applied, ignored)
+                _resolution_findings(
+                    root, attempt, config, git, seconds, applied, ignored, runtime_profile
+                )
             )
     return {
         **report,
@@ -675,7 +683,11 @@ def references_enabled_by(root: Path, runtime_profile: Path) -> bool:
 
     from image_correction.config import load_runtime_settings
 
-    pipeline = load_runtime_settings(runtime_profile, root).settings.generation_pipeline
+    return _references_enabled(load_runtime_settings(runtime_profile, root))
+
+
+def _references_enabled(runtime_profile: ResolvedRuntimeSettings) -> bool:
+    pipeline = runtime_profile.settings.generation_pipeline
     return pipeline is not None and pipeline.retrieval.mode == "auto"
 
 
@@ -690,10 +702,17 @@ def enforce(
 ) -> dict[str, Any]:
     """Driver entry: the report (also printed to ``stream``); the caller refuses on ``FAIL``."""
 
+    from image_correction.config import load_runtime_settings
+
     config = load_config(config_path)
-    enabled = config.required and references_enabled_by(root, runtime_profile)
+    loaded = load_runtime_settings(runtime_profile, root) if config.required else None
     report = check_previous_jobs(
-        root, config, output_root=output_root, run_id=run_id, references_enabled=enabled
+        root,
+        config,
+        output_root=output_root,
+        run_id=run_id,
+        references_enabled=loaded is not None and _references_enabled(loaded),
+        runtime_profile=loaded,
     )
     print(
         "previous_job_gate: " + json.dumps(report, ensure_ascii=False, sort_keys=True),

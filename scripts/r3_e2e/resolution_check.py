@@ -23,6 +23,8 @@ untrusted planner attribution, and integer zero automatic, user and wire sends. 
 adds a Claude HTTP 400 form with its own ``planner_provider_fix_paths``. With both reference
 blocks absent, that form also admits a bound failure whose only recorded stage was planning.
 Model failures use ``planner_fix_paths``. Both require the commit to predate the gate check.
+Decision 882 also accepts an archived-profile-bound change for a Claude planner compiler refusal.
+An evaluation timeout requires both its job-owned ambiguous receipt and the same-request 400.
 
 Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
 edit of a fix path counts as touching it; a later commit may revert the fix (the HEAD id and the
@@ -66,10 +68,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol, get_args
 
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 
+from image_correction.claude_requirement_provider import planner_call_id_prefix
+from image_correction.claude_settings import ClaudeSettings
 from image_correction.concept_mentions import MODEL_READING_MISSING
 from image_correction.e2e_job_evidence import (
     HASH as HASH,
@@ -88,8 +92,11 @@ from image_correction.e2e_job_evidence import (
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_untrusted_keywords import LEDGER_MODE
 from image_correction.planner_attribution import LEDGER_CAUSE_TABLE
-from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
+
+if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
 
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
@@ -103,7 +110,14 @@ if TYPE_CHECKING or __package__:
         is_link,
         row_of,
     )
-    from .tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
+    from .tool_config import (
+        StrictModel,
+        ToolError,
+        project_path,
+        read_bounded,
+        strict_json,
+        strict_yaml_mapping,
+    )
 else:
     from list_zero_reference_jobs import (
         CAUSE_NONE_SENT,
@@ -116,7 +130,14 @@ else:
         is_link,
         row_of,
     )
-    from tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
+    from tool_config import (
+        StrictModel,
+        ToolError,
+        project_path,
+        read_bounded,
+        strict_json,
+        strict_yaml_mapping,
+    )
 
 # Protocol-bound: the resolution record schema, its exact key sets and its writer.
 RESOLUTION_SCHEMA: Final = "pm-resolution/1"
@@ -141,6 +162,9 @@ RESOLUTION_KEYS: Final = frozenset(
     }
 )
 EVIDENCE_KEYS: Final = frozenset({"path", "sha256"})
+FIX_CONFIG_KEYS: Final = frozenset(
+    {"path", "key", "old_value", "new_value", "sha256", "archive", "environment_sha256"}
+)
 # Protocol-bound: plain file names, SHA-256 digests and full SHA-1 commit ids as git prints them.
 FILE_NAME: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$")
 # Safety-bound: Windows opens these names (with any extension) as devices, not files.
@@ -201,10 +225,21 @@ CODE_COMMIT_PARENTS: Final = "resolution_fix_commit_not_single_parent"
 CODE_FIX_PATH: Final = "resolution_fix_path_untouched"
 CODE_WORKTREE: Final = "resolution_fix_not_in_working_tree"
 CODE_INTERNAL: Final = "resolution_internal_error"
+CODE_CONFIG: Final = "resolution_config_fix_invalid"
 
 # Protocol-bound: the planner attribution reason and the SDK class/status the receipt serializes.
 CLAUDE_PROVIDER_FAILURE: Final = "claude_provider_failure"
 CLAUDE_BAD_REQUEST_DETAIL: Final = "BadRequestError:400"
+CLAUDE_DEADLINE_EXCEEDED: Final = "claude_deadline_exceeded"
+CLAUDE_FORMAT_KEY: Final = "claude.response_format_mode"
+CLAUDE_SCHEMA_MODE: Final = "json_schema"
+CLAUDE_FORMAT_MODES: Final = frozenset(
+    get_args(ClaudeSettings.model_fields["response_format_mode"].annotation)
+)
+CLAUDE_COMPILER_ERROR: Final = "Schema is too complex."
+CLAUDE_REQUEST_ID: Final = re.compile(r"req_[A-Za-z0-9_-]{1,128}")
+PLANNER_IDENTITY_MISSING: Final = "planner_identity_missing"
+ENVIRONMENT_FILE: Final = "environment.json"
 
 
 class ResolutionRefusal(Exception):  # noqa: N818 - a refusal result with a closed code
@@ -271,6 +306,7 @@ class PmResolutionConfig(StrictModel):
     eligible_failures: dict[StrictStr, tuple[StrictStr, ...]] = Field(min_length=1)
     planner_fix_paths: tuple[StrictStr, ...] = Field(min_length=1)
     planner_provider_fix_paths: tuple[StrictStr, ...] = Field(min_length=1)
+    planner_provider_config_fixes: dict[StrictStr, tuple[StrictStr, ...]] = Field(min_length=1)
     # Fewest path components a fix path needs, so a top-level file or a package directory cannot
     # make nearly any later commit qualify. A deployment choice (S23): the PM sets it.
     min_fix_path_depth: StrictInt = Field(ge=1)
@@ -331,6 +367,20 @@ class PmResolutionConfig(StrictModel):
     def _distinct_planner_paths(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len({path.casefold() for path in value}) != len(value):
             raise ValueError("fix_paths needs distinct project-relative files")
+        return value
+
+    @field_validator("planner_provider_config_fixes")
+    @classmethod
+    def _config_fixes(cls, value: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+        if set(value) != {CLAUDE_FORMAT_KEY}:
+            raise ValueError("planner_provider_config_fixes requires the supported profile key")
+        targets = value[CLAUDE_FORMAT_KEY]
+        if (
+            not targets
+            or len(set(targets)) != len(targets)
+            or not set(targets) <= CLAUDE_FORMAT_MODES
+        ):
+            raise ValueError("planner_provider_config_fixes needs distinct supported target values")
         return value
 
     @model_validator(mode="after")
@@ -639,6 +689,13 @@ class Git:
 
 
 @dataclass(frozen=True, slots=True)
+class ClaudeConfigFailure:
+    code: str
+    call_id: str
+    needs_diagnostic: bool
+
+
+@dataclass(frozen=True, slots=True)
 class JobBytes:
     """The job facts a resolution binds, from one read of each record."""
 
@@ -652,6 +709,8 @@ class JobBytes:
     terminal_at: object
     row: Mapping[str, Any]
     planner_failure: str | None
+    config_sha256: object
+    claude_config_failure: ClaudeConfigFailure | None
 
 
 def require_regular_file(path: Path, code: str) -> None:
@@ -736,27 +795,38 @@ def _untrusted_planner_attribution(evidence: Mapping[str, Any]) -> Mapping[str, 
     return attribution
 
 
-def _claude_planner_bad_request(
+def _deciding_claude_attempt(
     evidence: Mapping[str, Any], attribution: Mapping[str, Any]
-) -> bool:
+) -> Mapping[str, Any] | None:
     attempts = evidence.get("attempts")
     index = attribution.get("deciding_attempt")
     if (
         attribution.get("untrusted_cause") != "prompt_or_system"
-        or attribution.get("untrusted_reason") != CLAUDE_PROVIDER_FAILURE
         or not isinstance(attempts, list)
         or not attempts
         or type(index) is not int
         or index != len(attempts) - 1
         or attribution.get("deciding_provider") != PROVIDER_CLAUDE
     ):
-        return False
+        return None
     attempt = attempts[index]
+    if (
+        not isinstance(attempt, Mapping)
+        or type(attempt.get("index")) is not int
+        or attempt["index"] != index
+        or attempt.get("provider_id") != PROVIDER_CLAUDE
+    ):
+        return None
+    return attempt
+
+
+def _claude_planner_bad_request(
+    evidence: Mapping[str, Any], attribution: Mapping[str, Any]
+) -> bool:
+    attempt = _deciding_claude_attempt(evidence, attribution)
     return (
-        isinstance(attempt, Mapping)
-        and type(attempt.get("index")) is int
-        and attempt["index"] == index
-        and attempt.get("provider_id") == PROVIDER_CLAUDE
+        attribution.get("untrusted_reason") == CLAUDE_PROVIDER_FAILURE
+        and attempt is not None
         and attempt.get("outcome") == PlannerAttemptOutcome.PROVIDER_FAILURE.value
         and attempt.get("provider_failure_detail") == CLAUDE_BAD_REQUEST_DETAIL
     )
@@ -792,7 +862,7 @@ def _planner_failure_code(record: Mapping[str, Any], retrieval: Mapping[str, Any
     return None
 
 
-def _claude_planning_abort_code(receipt: BoundReceipt) -> str | None:
+def _planning_abort_evidence(receipt: BoundReceipt) -> Mapping[str, Any] | None:
     """A failed planning call precedes all reference sends in the generation pipeline."""
 
     record = receipt.job["record"]
@@ -808,11 +878,33 @@ def _claude_planning_abort_code(receipt: BoundReceipt) -> str | None:
     ):
         return None
     evidence = record.get("failure_evidence")
-    if not isinstance(evidence, Mapping):
+    return evidence if isinstance(evidence, Mapping) else None
+
+
+def _claude_config_failure(
+    evidence: Mapping[str, Any] | None, job_id: str, planner_failure: str | None
+) -> ClaudeConfigFailure | None:
+    if evidence is None:
         return None
     attribution = _untrusted_planner_attribution(evidence)
-    if attribution is not None and _claude_planner_bad_request(evidence, attribution):
-        return CLAUDE_PROVIDER_FAILURE
+    if attribution is None:
+        return None
+    attempt = _deciding_claude_attempt(evidence, attribution)
+    if attempt is None or attempt.get("attempt") not in (
+        PlannerAttemptKind.NORMAL.value,
+        PlannerAttemptKind.REPAIR.value,
+        PlannerAttemptKind.FALLBACK.value,
+    ):
+        return None
+    call_id = planner_call_id_prefix(job_id) + attempt["attempt"]
+    if planner_failure == CLAUDE_PROVIDER_FAILURE:
+        return ClaudeConfigFailure(CLAUDE_PROVIDER_FAILURE, call_id, False)
+    if (
+        attribution.get("untrusted_reason") == CLAUDE_DEADLINE_EXCEEDED
+        and attempt.get("outcome") == PlannerAttemptOutcome.DEADLINE_EXCEEDED.value
+        and attempt.get("provider_failure_detail") == "TimeoutError"
+    ):
+        return ClaudeConfigFailure(CLAUDE_DEADLINE_EXCEEDED, call_id, True)
     return None
 
 
@@ -845,6 +937,12 @@ def read_job(
         and retrieval.get("ledger_mode") == LEDGER_MODE
         and retrieval.get("cause") == MODEL_READING_MISSING
     )
+    abort_evidence = _planning_abort_evidence(receipt)
+    planner_failure = _planner_failure_code(record, retrieval) if planner_retrieval else None
+    if abort_evidence is not None:
+        attribution = _untrusted_planner_attribution(abort_evidence)
+        if attribution is not None and _claude_planner_bad_request(abort_evidence, attribution):
+            planner_failure = CLAUDE_PROVIDER_FAILURE
     return JobBytes(
         job_sha256=receipt.job_sha256,
         terminal_sha256=receipt.terminal_sha256,
@@ -855,10 +953,12 @@ def read_job(
         created_at=job.get("created_at"),
         terminal_at=job.get("terminal_at"),
         row=row_of(job, job_dir / job_file, job_dir.parent),
-        planner_failure=(
-            _planner_failure_code(record, retrieval)
-            if planner_retrieval
-            else _claude_planning_abort_code(receipt)
+        planner_failure=planner_failure,
+        config_sha256=job.get("config_sha256"),
+        claude_config_failure=_claude_config_failure(
+            abort_evidence if job.get("reason_code") == PLANNER_IDENTITY_MISSING else None,
+            receipt.job_id,
+            planner_failure,
         ),
     )
 
@@ -878,20 +978,27 @@ class AppliedResolution:
 
     job_id: str
     failure_code: str
-    fix_commit: str
+    fix_commit: str | None
     matched_fix_paths: tuple[str, ...]
-    head: str
+    head: str | None
     evidence_path: str
     evidence_sha256: str
     kind: str | None
+    fix_config: Mapping[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
         return {
             "job_id": self.job_id,
             "failure_code": self.failure_code,
-            "fix_commit": self.fix_commit,
-            "matched_fix_paths": list(self.matched_fix_paths),
-            "head": self.head,
+            **(
+                {"fix_config": dict(self.fix_config)}
+                if self.fix_config is not None
+                else {
+                    "fix_commit": self.fix_commit,
+                    "matched_fix_paths": list(self.matched_fix_paths),
+                    "head": self.head,
+                }
+            ),
             "evidence_path": self.evidence_path[:MAX_ECHO_CHARS],
             "evidence_sha256": self.evidence_sha256,
             **({"kind": self.kind} if self.kind is not None else {}),
@@ -902,10 +1009,34 @@ def _is_hash(value: object) -> bool:
     return isinstance(value, str) and HASH.fullmatch(value) is not None
 
 
+def _file_binding_ok(value: object) -> bool:
+    return (
+        isinstance(value, Mapping)
+        and set(value) == EVIDENCE_KEYS
+        and isinstance(value["path"], str)
+        and bool(value["path"])
+        and _is_hash(value["sha256"])
+    )
+
+
+def _config_shape_ok(value: object) -> bool:
+    return (
+        isinstance(value, Mapping)
+        and frozenset(value) in (FIX_CONFIG_KEYS, FIX_CONFIG_KEYS | {"failed_call"})
+        and _file_binding_ok({"path": value["path"], "sha256": value["sha256"]})
+        and all(isinstance(value[key], str) for key in ("key", "old_value", "new_value"))
+        and _is_hash(value["environment_sha256"])
+        and _file_binding_ok(value["archive"])
+        and ("failed_call" not in value or _file_binding_ok(value["failed_call"]))
+    )
+
+
 def _shape_problem(document: Mapping[str, Any]) -> list[str]:
-    if set(document) not in (RESOLUTION_KEYS, RESOLUTION_KEYS | {"kind"}):
+    config_fix = "fix_config" in document
+    config_keys = (RESOLUTION_KEYS - {"fix_commit"}) | {"kind", "fix_config"}
+    allowed = (config_keys,) if config_fix else (RESOLUTION_KEYS, RESOLUTION_KEYS | {"kind"})
+    if frozenset(document) not in allowed:
         return ["keys"]
-    evidence = document["evidence"]
     reason = document["reason"]
     checks = {
         "schema": document["schema"] == RESOLUTION_SCHEMA,
@@ -920,20 +1051,20 @@ def _shape_problem(document: Mapping[str, Any]) -> list[str]:
         "job_id": isinstance(document["job_id"], str),
         "case_id": isinstance(document["case_id"], str),
         "failure_code": isinstance(document["failure_code"], str),
-        "fix_commit": isinstance(document["fix_commit"], str)
-        and COMMIT.fullmatch(document["fix_commit"]) is not None,
-        "evidence": isinstance(evidence, Mapping)
-        and set(evidence) == EVIDENCE_KEYS
-        and isinstance(evidence["path"], str)
-        and bool(evidence["path"])
-        and _is_hash(evidence["sha256"]),
+        "evidence": _file_binding_ok(document["evidence"]),
     }
+    if config_fix:
+        checks["fix_config"] = _config_shape_ok(document["fix_config"])
+    else:
+        checks["fix_commit"] = isinstance(document["fix_commit"], str) and (
+            COMMIT.fullmatch(document["fix_commit"]) is not None
+        )
     return sorted(name for name, ok in checks.items() if not ok)
 
 
 def _evidence(
     root: Path, job_dir: Path, evidence: Mapping[str, Any], config: PmResolutionConfig
-) -> Path:
+) -> tuple[Path, bytes]:
     """The evidence file: configured root, regular, non-empty, outside the job directory."""
 
     located: Path | None = None
@@ -963,10 +1094,151 @@ def _evidence(
         raise ResolutionRefusal(CODE_EVIDENCE, error=type(error).__name__) from error
     if hashlib.sha256(data).hexdigest() != evidence["sha256"]:
         raise ResolutionRefusal(CODE_EVIDENCE_HASH)
-    return located
+    return located, data
 
 
-def check_resolution(
+def _profile_format(data: bytes) -> str:
+    try:
+        profile = strict_yaml_mapping(data, code=CODE_CONFIG)
+    except ToolError as error:
+        raise ResolutionRefusal(CODE_CONFIG, error="profile_yaml_invalid") from error
+    claude = profile.get("claude")
+    value = claude.get("response_format_mode") if isinstance(claude, Mapping) else None
+    if not isinstance(value, str) or value not in CLAUDE_FORMAT_MODES:
+        raise ResolutionRefusal(CODE_CONFIG, error="profile_value_invalid")
+    return value
+
+
+def _current_profile(root: Path, name: str, limit: int) -> tuple[str, bytes]:
+    try:
+        path = project_path(root, name, area=Path("configs"))
+    except ToolError as error:
+        raise ResolutionRefusal(CODE_CONFIG, error="profile_path_invalid") from error
+    return path.relative_to(root.resolve()).as_posix(), _regular_bytes(path, limit, CODE_CONFIG)
+
+
+def _run_environment(root: Path, job_dir: Path, limit: int) -> bytes:
+    try:
+        path = project_path(root, job_dir.parent / ENVIRONMENT_FILE)
+    except ToolError as error:
+        raise ResolutionRefusal(CODE_CONFIG, error="historical_environment_path_invalid") from error
+    return _regular_bytes(path, limit, CODE_CONFIG)
+
+
+def file_binding(root: Path, name: str, limit: int) -> dict[str, str]:
+    path = project_path(root, name)
+    raw = _regular_bytes(path, limit, CODE_EVIDENCE)
+    return {
+        "path": path.relative_to(root.resolve()).as_posix(),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def build_config_fix(
+    root: Path,
+    job_dir: Path,
+    config: PmResolutionConfig,
+    *,
+    profile: str,
+    archive: str,
+    failed_call: str | None,
+) -> dict[str, Any]:
+    """Candidate bindings for the PM writer. The gate checks each independently."""
+    limit = config.max_evidence_bytes
+    relative, current = _current_profile(root, profile, limit)
+    archive_binding = file_binding(root, archive, limit)
+    _, historical = _evidence(root, job_dir, archive_binding, config)
+    return {
+        "path": relative,
+        "key": CLAUDE_FORMAT_KEY,
+        "old_value": _profile_format(historical),
+        "new_value": _profile_format(current),
+        "sha256": hashlib.sha256(current).hexdigest(),
+        "archive": archive_binding,
+        "environment_sha256": hashlib.sha256(_run_environment(root, job_dir, limit)).hexdigest(),
+        **(
+            {"failed_call": file_binding(root, failed_call, limit)}
+            if failed_call is not None
+            else {}
+        ),
+    }
+
+
+def _planner_call(data: bytes, state: str) -> dict[str, Any]:
+    call = _object(data, "Claude call evidence", CODE_EVIDENCE)
+    receipt = call.get("receipt")
+    if (
+        call.get("schema_version") != "claude-call-evidence-v1"
+        or call.get("role") != "planner"
+        or call.get("state") != state
+        or not isinstance(call.get("call_id"), str)
+        or not call["call_id"].startswith("claude-planner:")
+        or not _is_hash(call.get("request_sha256"))
+        or not isinstance(receipt, Mapping)
+        or receipt.get("provider_id") != PROVIDER_CLAUDE
+    ):
+        raise ResolutionRefusal(CODE_EVIDENCE, error="claude_call_shape")
+    return call
+
+
+def _check_config_fix(
+    fix: Mapping[str, Any],
+    raw_diagnostic: bytes,
+    job: JobBytes,
+    failure: ClaudeConfigFailure,
+    root: Path,
+    job_dir: Path,
+    config: PmResolutionConfig,
+) -> None:
+    targets = config.planner_provider_config_fixes.get(fix["key"], ())
+    if not targets or fix["new_value"] not in targets or fix["old_value"] == fix["new_value"]:
+        raise ResolutionRefusal(CODE_CONFIG, error="profile_transition_not_allowed")
+    limit = config.max_evidence_bytes
+    relative, current = _current_profile(root, fix["path"], limit)
+    if relative != fix["path"] or hashlib.sha256(current).hexdigest() != fix["sha256"]:
+        raise ResolutionRefusal(CODE_CONFIG, error="profile_digest_mismatch")
+    if _profile_format(current) != fix["new_value"]:
+        raise ResolutionRefusal(CODE_CONFIG, error="profile_value_mismatch")
+    environment_data = _run_environment(root, job_dir, limit)
+    environment = _object(environment_data, ENVIRONMENT_FILE, CODE_CONFIG)
+    if (
+        hashlib.sha256(environment_data).hexdigest() != fix["environment_sha256"]
+        or environment.get("config") != relative
+        or not _is_hash(job.config_sha256)
+        or environment.get("runtime_config_sha256") != job.config_sha256
+        or environment.get("config_file_sha256") != fix["archive"]["sha256"]
+    ):
+        raise ResolutionRefusal(CODE_CONFIG, error="historical_profile_unbound")
+    _, archived = _evidence(root, job_dir, fix["archive"], config)
+    if _profile_format(archived) != fix["old_value"] or fix["old_value"] != CLAUDE_SCHEMA_MODE:
+        raise ResolutionRefusal(CODE_CONFIG, error="historical_value_mismatch")
+
+    diagnosis = _planner_call(raw_diagnostic, "api_error")
+    api_error = diagnosis["receipt"].get("api_error")
+    if (
+        not isinstance(api_error, Mapping)
+        or api_error.get("type") != "invalid_request_error"
+        or api_error.get("message") != CLAUDE_COMPILER_ERROR
+        or not isinstance(api_error.get("request_id"), str)
+        or CLAUDE_REQUEST_ID.fullmatch(api_error["request_id"]) is None
+    ):
+        raise ResolutionRefusal(CODE_EVIDENCE, error="claude_schema_400_unproven")
+    if failure.needs_diagnostic:
+        if "failed_call" not in fix:
+            raise ResolutionRefusal(CODE_EVIDENCE_MISSING, error="failed_claude_call")
+        _, original = _evidence(root, job_dir, fix["failed_call"], config)
+        call = _planner_call(original, "ambiguous")
+        if (
+            call["call_id"] != failure.call_id
+            or diagnosis["call_id"] == call["call_id"]
+            or diagnosis["request_sha256"] != call["request_sha256"]
+        ):
+            raise ResolutionRefusal(CODE_MISMATCH, fields=["claude_call"])
+    elif "failed_call" in fix or diagnosis["call_id"] != failure.call_id:
+        raise ResolutionRefusal(CODE_MISMATCH, fields=["claude_call"])
+
+
+def validate_resolution_artifacts(
     document: Mapping[str, Any],
     job: JobBytes,
     *,
@@ -976,7 +1248,7 @@ def check_resolution(
     git: FixSource,
     now_seconds: float,
 ) -> AppliedResolution:
-    """The applied resolution, or the first named refusal (cheap checks run before git)."""
+    """Validate the sidecar and its evidence for the writer and the incoming gate."""
 
     bad = _shape_problem(document)
     if bad:
@@ -993,9 +1265,13 @@ def check_resolution(
         raise ResolutionRefusal(CODE_MISMATCH, fields=mismatch)
     row = job.row
     planner = document.get("kind") == PLANNER_FAILURE
+    fix_config = document.get("fix_config")
+    config_failure = job.claude_config_failure if fix_config is not None else None
     code: object
-    fix_paths: tuple[str, ...] | None
-    if planner:
+    fix_paths: tuple[str, ...] | None = None
+    if fix_config is not None:
+        code = config_failure.code if planner and config_failure is not None else None
+    elif planner:
         code = job.planner_failure
         fix_paths = (
             config.planner_provider_fix_paths
@@ -1009,7 +1285,7 @@ def check_resolution(
     if (
         not isinstance(code, str)
         or code != document["failure_code"]
-        or fix_paths is None
+        or (fix_config is None and fix_paths is None)
         # Decision 740: a recorded retrieval failure is the typed form of the old unrecorded
         # zero; eligibility still needs the operator's failure code to match (never widened).
         or (
@@ -1036,8 +1312,24 @@ def check_resolution(
     limit = now_seconds + config.max_future_skew_seconds
     if not terminal <= decided <= limit:
         raise ResolutionRefusal(CODE_TIME, error="decided_at_out_of_order")
-    evidence = _evidence(root, job_dir, document["evidence"], config)
-    if git.is_tracked(evidence.relative_to(root.resolve()).as_posix()):
+    evidence, raw = _evidence(root, job_dir, document["evidence"], config)
+    evidence_path = evidence.relative_to(root.resolve()).as_posix()
+    if fix_config is not None:
+        assert config_failure is not None
+        _check_config_fix(fix_config, raw, job, config_failure, root, job_dir, config)
+        return AppliedResolution(
+            job_id=job.job_id,
+            failure_code=code,
+            fix_commit=None,
+            matched_fix_paths=(),
+            head=None,
+            evidence_path=evidence_path,
+            evidence_sha256=document["evidence"]["sha256"],
+            kind=PLANNER_FAILURE,
+            fix_config=fix_config,
+        )
+    assert fix_paths is not None
+    if git.is_tracked(evidence_path):
         raise ResolutionRefusal(CODE_EVIDENCE, error="tracked_by_git")
     facts = git.fix_facts(document["fix_commit"], fix_paths)
     if planner:
@@ -1054,7 +1346,36 @@ def check_resolution(
         fix_commit=document["fix_commit"],
         matched_fix_paths=facts.matched_paths,
         head=facts.head,
-        evidence_path=evidence.relative_to(root.resolve()).as_posix(),
+        evidence_path=evidence_path,
         evidence_sha256=document["evidence"]["sha256"],
         kind=PLANNER_FAILURE if planner else None,
     )
+
+
+def check_resolution(
+    document: Mapping[str, Any],
+    job: JobBytes,
+    *,
+    root: Path,
+    job_dir: Path,
+    config: PmResolutionConfig,
+    git: FixSource,
+    now_seconds: float,
+    runtime_profile: ResolvedRuntimeSettings | None = None,
+) -> AppliedResolution:
+    """Apply a resolution to the incoming run after checking its bound artifacts."""
+
+    resolution = validate_resolution_artifacts(
+        document, job, root=root, job_dir=job_dir, config=config, git=git, now_seconds=now_seconds
+    )
+    fix = resolution.fix_config
+    if fix is not None:
+        if runtime_profile is None or runtime_profile.config_path is None:
+            raise ResolutionRefusal(CODE_CONFIG, error="incoming_profile_missing")
+        if runtime_profile.config_path != root.resolve() / fix["path"]:
+            raise ResolutionRefusal(CODE_CONFIG, error="incoming_profile_mismatch")
+        # Artifact validation allows only CLAUDE_FORMAT_KEY and an allowlisted new_value.
+        claude = runtime_profile.settings.claude
+        if claude is None or claude.response_format_mode != fix["new_value"]:
+            raise ResolutionRefusal(CODE_CONFIG, error="incoming_profile_value_mismatch")
+    return resolution

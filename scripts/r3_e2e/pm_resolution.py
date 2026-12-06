@@ -1,8 +1,11 @@
-"""Write the PM resolution of one failed job (decisions 728 and 860, `previous_job_gate.py`).
+"""Write the PM resolution of one failed job (decisions 728, 860, 873 and 882).
 
   pm_resolution.py --project-root . --config configs/evaluation/r3-verdict-gate.example.yaml \\
       --job-dir runs/<run>/<run id>/<case> --fix-commit <40 hex> \\
       --evidence .tmp/pm-state/<run>/<measurement>.json --reason "<what was fixed and measured>"
+
+Decision 882 uses --fix-config and --archived-config for a Claude planner compiler refusal.
+For a timeout, --failed-call-evidence is the original receipt and --evidence the diagnostic 400.
 
 The job's own recorded failure code, its id, prompt digest and the bytes of ``job.json`` and
 ``terminal.json`` are read here, so a resolution cannot be copied to another job or kept after the
@@ -30,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING or __package__:
     from .previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from .resolution_check import (
+        CODE_INELIGIBLE,
         PLANNER_FAILURE,
         RESOLUTION_SCHEMA,
         RESOLVES,
@@ -39,13 +43,16 @@ if TYPE_CHECKING or __package__:
         JobBytes,
         PmResolutionConfig,
         ResolutionRefusal,
-        check_resolution,
+        build_config_fix,
+        file_binding,
         read_job,
+        validate_resolution_artifacts,
     )
     from .tool_config import ToolError, project_path, read_bounded
 else:
     from previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from resolution_check import (
+        CODE_INELIGIBLE,
         PLANNER_FAILURE,
         RESOLUTION_SCHEMA,
         RESOLVES,
@@ -55,8 +62,10 @@ else:
         JobBytes,
         PmResolutionConfig,
         ResolutionRefusal,
-        check_resolution,
+        build_config_fix,
+        file_binding,
         read_job,
+        validate_resolution_artifacts,
     )
     from tool_config import ToolError, project_path, read_bounded
 
@@ -67,7 +76,8 @@ EXIT_REFUSED = 2
 def build_resolution(
     job: JobBytes,
     *,
-    fix_commit: str,
+    fix_commit: str | None = None,
+    fix_config: dict[str, Any] | None = None,
     evidence_path: str,
     evidence_sha256: str,
     reason: str,
@@ -77,6 +87,8 @@ def build_resolution(
 
     if not reason.strip():
         raise ToolError("reason_empty")
+    if (fix_commit is None) == (fix_config is None):
+        raise ToolError("exactly_one_fix_form_required")
     document: dict[str, Any] = {
         "schema": RESOLUTION_SCHEMA,
         "resolves": RESOLVES,
@@ -86,12 +98,19 @@ def build_resolution(
         "job_record_sha256": job.job_sha256,
         "terminal_sha256": job.terminal_sha256,
         "failure_code": job.failure,
-        "fix_commit": fix_commit,
         "evidence": {"path": evidence_path, "sha256": evidence_sha256},
         "reason": reason.strip(),
         "decided_at": decided_at.isoformat(timespec="seconds"),
         "written_by": WRITER,
     }
+    if fix_config is not None:
+        if job.claude_config_failure is None:
+            raise ResolutionRefusal(CODE_INELIGIBLE)
+        document.update(
+            fix_config=fix_config, kind=PLANNER_FAILURE, failure_code=job.claude_config_failure.code
+        )
+        return document
+    document["fix_commit"] = fix_commit
     if job.planner_failure is not None:
         document["kind"] = PLANNER_FAILURE
         document["failure_code"] = job.planner_failure
@@ -127,7 +146,10 @@ def prepare(
     config: PmResolutionConfig,
     *,
     record_limit: int,
-    fix_commit: str,
+    fix_commit: str | None = None,
+    fix_config: str | None = None,
+    archived_config: str | None = None,
+    failed_call_evidence: str | None = None,
     evidence: str,
     reason: str,
     decided_at: datetime,
@@ -142,21 +164,43 @@ def prepare(
         terminal_file=TERMINAL_FILE,
         project_root=root.resolve(),
     )
-    located = project_path(root, evidence)
-    try:
-        digest = hashlib.sha256(read_bounded(located, config.max_evidence_bytes)).hexdigest()
-    except OSError as error:
-        raise ToolError("evidence_unreadable") from error
-    relative = located.relative_to(root.resolve()).as_posix()
+    if fix_config is None:
+        if archived_config is not None or failed_call_evidence is not None:
+            raise ToolError("configuration_proof_requires_fix_config")
+        binding = None
+        located = project_path(root, evidence)
+        try:
+            digest = hashlib.sha256(read_bounded(located, config.max_evidence_bytes)).hexdigest()
+        except OSError as error:
+            raise ToolError("evidence_unreadable") from error
+        evidence_binding = {
+            "path": located.relative_to(root.resolve()).as_posix(),
+            "sha256": digest,
+        }
+    else:
+        if archived_config is None:
+            raise ToolError("fix_config_requires_archived_config")
+        if job.claude_config_failure is None:
+            raise ResolutionRefusal(CODE_INELIGIBLE)
+        binding = build_config_fix(
+            root,
+            job_dir,
+            config,
+            profile=fix_config,
+            archive=archived_config,
+            failed_call=failed_call_evidence,
+        )
+        evidence_binding = file_binding(root, evidence, config.max_evidence_bytes)
     document = build_resolution(
         job,
         fix_commit=fix_commit,
-        evidence_path=relative,
-        evidence_sha256=digest,
+        fix_config=binding,
+        evidence_path=evidence_binding["path"],
+        evidence_sha256=evidence_binding["sha256"],
         reason=reason,
         decided_at=decided_at,
     )
-    check_resolution(
+    validate_resolution_artifacts(
         document,
         job,
         root=root,
@@ -173,7 +217,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True, help="verdict-gate YAML")
     parser.add_argument("--job-dir", required=True, help="the job directory below runs/")
-    parser.add_argument("--fix-commit", required=True, help="the full 40-hex commit id of the fix")
+    fix = parser.add_mutually_exclusive_group(required=True)
+    fix.add_argument("--fix-commit", help="the full 40-hex commit id of the fix")
+    fix.add_argument("--fix-config", help="the changed runtime profile under configs/")
+    parser.add_argument("--archived-config", help="the previous run's hash-matching profile")
+    parser.add_argument("--failed-call-evidence", help="the original receipt for a timed-out call")
     parser.add_argument("--evidence", required=True, help="the measured evidence file")
     parser.add_argument("--reason", required=True)
     parser.add_argument("--replace", action="store_true")
@@ -190,6 +238,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             config.pm_resolution,
             record_limit=config.max_record_bytes,
             fix_commit=args.fix_commit,
+            fix_config=args.fix_config,
+            archived_config=args.archived_config,
+            failed_call_evidence=args.failed_call_evidence,
             evidence=args.evidence,
             reason=args.reason,
             decided_at=datetime.now(UTC),

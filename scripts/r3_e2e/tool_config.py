@@ -451,12 +451,22 @@ def load_strict_yaml_mapping(path: Path, limit: int, *, code: str) -> dict[str, 
     """A bounded YAML mapping without a repeated key; every failure is the one ``code``."""
 
     try:
-        text = read_bounded(path, limit).decode("utf-8")
+        data = read_bounded(path, limit)
+    except (OSError, ToolError) as error:
+        raise ToolError(code) from error
+    return strict_yaml_mapping(data, code=code)
+
+
+def strict_yaml_mapping(raw: bytes, *, code: str) -> dict[str, Any]:
+    """Parse the same YAML bytes that the caller read or hashed."""
+
+    try:
+        text = raw.decode("utf-8")
         tree = yaml.compose(text, Loader=yaml.SafeLoader)
         if tree is not None and _yaml_repeats_a_key(tree):
             raise ToolError(code)
         data = yaml.safe_load(text)
-    except (OSError, UnicodeError, yaml.YAMLError, ToolError) as error:
+    except (UnicodeError, yaml.YAMLError, ToolError, RecursionError) as error:
         raise ToolError(code) from error
     if not isinstance(data, dict):
         raise ToolError(code)
