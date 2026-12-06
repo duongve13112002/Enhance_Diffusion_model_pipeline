@@ -1463,7 +1463,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         VALIDATION_GATE,
         "the legacy knowledge block must stay disabled because the standalone service owns HTTP",
         "config.py|KnowledgeSettings.validate_cross_component_limits|"
-        "tests/unit/test_config_r1_edges.py::test_knowledge_profile_refuses_an_embedded_http_listener",
+        "tests/unit/test_config_r1_edges.py::"
+        "test_knowledge_profile_refuses_an_embedded_http_listener",
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
     # gate or name the live measurement those values came from (status is read at admission).
