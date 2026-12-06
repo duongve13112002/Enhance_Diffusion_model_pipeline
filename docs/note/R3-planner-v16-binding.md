@@ -82,3 +82,18 @@ and live compiler acceptance remain unverified.
 [HTTP evidence checks](../../tests/unit/test_claude_client.py)
 
 Live compiler acceptance after this change is unmeasured.
+
+## r10 prompt-only reply refusal
+
+The r10 receipt records `succeeded`, `end_turn` and 4,113 output tokens. The
+PM's diagnostic with the rendered prompt failed before its validator ran.
+The rejected text was unavailable, so its exact syntax is unresolved. The
+rendered prompt asked for payload version 5 while the supplied schema
+required `"6"`. Prompt-only also lacked an explicit bare-object instruction and
+the same kind-specific check used for structured output.
+
+The v16 prompt now derives the version instruction from the wire revision.
+Claude prompt-only requests explicitly require a bare object. Parser failures
+keep a fixed evidence label and can use the opt-in `FailedReply` capture.
+The verification uses offline transport doubles. Live prompt-only acceptance
+remains unmeasured. [Prompt contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16)

@@ -25,6 +25,8 @@ blocks absent, that form also admits a bound failure whose only recorded stage w
 Model failures use ``planner_fix_paths``. Both require the commit to predate the gate check.
 Decision 882 also accepts an archived-profile-bound change for a Claude planner compiler refusal.
 An evaluation timeout requires both its job-owned ambiguous receipt and the same-request 400.
+Decision 885 accepts a failed Claude planner reply through the provider fix-commit form. Its
+successful, identity-verified call receipt must bind to the deciding attempt before any Git check.
 
 Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
 edit of a fix path counts as touching it; a later commit may revert the fix (the HEAD id and the
@@ -229,6 +231,7 @@ CODE_CONFIG: Final = "resolution_config_fix_invalid"
 
 # Protocol-bound: the planner attribution reason and the SDK class/status the receipt serializes.
 CLAUDE_PROVIDER_FAILURE: Final = "claude_provider_failure"
+CLAUDE_RESPONSE_FAILURE: Final = "claude_response_failure"
 CLAUDE_BAD_REQUEST_DETAIL: Final = "BadRequestError:400"
 CLAUDE_DEADLINE_EXCEEDED: Final = "claude_deadline_exceeded"
 CLAUDE_FORMAT_KEY: Final = "claude.response_format_mode"
@@ -696,6 +699,13 @@ class ClaudeConfigFailure:
 
 
 @dataclass(frozen=True, slots=True)
+class ClaudeReplyFailure:
+    call_id: str
+    model_id: str
+    response_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class JobBytes:
     """The job facts a resolution binds, from one read of each record."""
 
@@ -711,6 +721,7 @@ class JobBytes:
     planner_failure: str | None
     config_sha256: object
     claude_config_failure: ClaudeConfigFailure | None
+    claude_reply_failure: ClaudeReplyFailure | None = None
 
 
 def require_regular_file(path: Path, code: str) -> None:
@@ -890,13 +901,8 @@ def _claude_config_failure(
     if attribution is None:
         return None
     attempt = _deciding_claude_attempt(evidence, attribution)
-    if attempt is None or attempt.get("attempt") not in (
-        PlannerAttemptKind.NORMAL.value,
-        PlannerAttemptKind.REPAIR.value,
-        PlannerAttemptKind.FALLBACK.value,
-    ):
+    if attempt is None or (call_id := _claude_attempt_call_id(job_id, attempt)) is None:
         return None
-    call_id = planner_call_id_prefix(job_id) + attempt["attempt"]
     if planner_failure == CLAUDE_PROVIDER_FAILURE:
         return ClaudeConfigFailure(CLAUDE_PROVIDER_FAILURE, call_id, False)
     if (
@@ -906,6 +912,44 @@ def _claude_config_failure(
     ):
         return ClaudeConfigFailure(CLAUDE_DEADLINE_EXCEEDED, call_id, True)
     return None
+
+
+def _claude_attempt_call_id(job_id: str, attempt: Mapping[str, Any]) -> str | None:
+    kind = attempt.get("attempt")
+    if not isinstance(kind, str) or kind not in (
+        PlannerAttemptKind.NORMAL.value,
+        PlannerAttemptKind.REPAIR.value,
+        PlannerAttemptKind.FALLBACK.value,
+    ):
+        return None
+    return planner_call_id_prefix(job_id) + kind
+
+
+def _claude_reply_failure(
+    evidence: Mapping[str, Any], attribution: Mapping[str, Any], job_id: str
+) -> ClaudeReplyFailure | None:
+    if attribution.get("untrusted_reason") != CLAUDE_RESPONSE_FAILURE:
+        return None
+    attempt = _deciding_claude_attempt(evidence, attribution)
+    if (
+        attempt is None
+        or attempt.get("outcome") != PlannerAttemptOutcome.RESPONSE_FAILURE.value
+        or attempt.get("provider_failure_detail") is not None
+        or attempt.get("schema_error_category") not in (None, "json_structure")
+    ):
+        return None
+    call_id = _claude_attempt_call_id(job_id, attempt)
+    model_id = attempt.get("model_id")
+    response_sha256 = attempt.get("response_sha256")
+    if (
+        call_id is None
+        or not isinstance(model_id, str)
+        or not model_id.strip()
+        or not isinstance(response_sha256, str)
+        or HASH.fullmatch(response_sha256) is None
+    ):
+        return None
+    return ClaudeReplyFailure(call_id, model_id, response_sha256)
 
 
 def read_job(
@@ -939,10 +983,16 @@ def read_job(
     )
     abort_evidence = _planning_abort_evidence(receipt)
     planner_failure = _planner_failure_code(record, retrieval) if planner_retrieval else None
+    reply_failure = None
     if abort_evidence is not None:
         attribution = _untrusted_planner_attribution(abort_evidence)
-        if attribution is not None and _claude_planner_bad_request(abort_evidence, attribution):
-            planner_failure = CLAUDE_PROVIDER_FAILURE
+        if attribution is not None:
+            if _claude_planner_bad_request(abort_evidence, attribution):
+                planner_failure = CLAUDE_PROVIDER_FAILURE
+            elif job.get("reason_code") == PLANNER_IDENTITY_MISSING:
+                reply_failure = _claude_reply_failure(abort_evidence, attribution, receipt.job_id)
+                if reply_failure is not None:
+                    planner_failure = CLAUDE_RESPONSE_FAILURE
     return JobBytes(
         job_sha256=receipt.job_sha256,
         terminal_sha256=receipt.terminal_sha256,
@@ -955,6 +1005,7 @@ def read_job(
         row=row_of(job, job_dir / job_file, job_dir.parent),
         planner_failure=planner_failure,
         config_sha256=job.get("config_sha256"),
+        claude_reply_failure=reply_failure,
         claude_config_failure=_claude_config_failure(
             abort_evidence if job.get("reason_code") == PLANNER_IDENTITY_MISSING else None,
             receipt.job_id,
@@ -1181,6 +1232,23 @@ def _planner_call(data: bytes, state: str) -> dict[str, Any]:
     return call
 
 
+def _check_claude_reply_call(raw: bytes, failure: ClaudeReplyFailure) -> None:
+    call = _planner_call(raw, "succeeded")
+    receipt = call["receipt"]
+    if (
+        receipt.get("response_identity_verified") is not True
+        or receipt.get("stop_reason") != "end_turn"
+        or receipt.get("api_error") is not None
+    ):
+        raise ResolutionRefusal(CODE_EVIDENCE, error="claude_reply_not_verified")
+    if (
+        call["call_id"] != failure.call_id
+        or receipt.get("model_id") != failure.model_id
+        or receipt.get("response_sha256") != failure.response_sha256
+    ):
+        raise ResolutionRefusal(CODE_MISMATCH, fields=["claude_call"])
+
+
 def _check_config_fix(
     fix: Mapping[str, Any],
     raw_diagnostic: bytes,
@@ -1275,7 +1343,7 @@ def validate_resolution_artifacts(
         code = job.planner_failure
         fix_paths = (
             config.planner_provider_fix_paths
-            if code == CLAUDE_PROVIDER_FAILURE
+            if code in (CLAUDE_PROVIDER_FAILURE, CLAUDE_RESPONSE_FAILURE)
             else config.planner_fix_paths
         )
     else:
@@ -1329,6 +1397,11 @@ def validate_resolution_artifacts(
             fix_config=fix_config,
         )
     assert fix_paths is not None
+    if planner and code == CLAUDE_RESPONSE_FAILURE:
+        reply_failure = job.claude_reply_failure
+        if reply_failure is None:
+            raise ResolutionRefusal(CODE_INELIGIBLE)
+        _check_claude_reply_call(raw, reply_failure)
     if git.is_tracked(evidence_path):
         raise ResolutionRefusal(CODE_EVIDENCE, error="tracked_by_git")
     facts = git.fix_facts(document["fix_commit"], fix_paths)

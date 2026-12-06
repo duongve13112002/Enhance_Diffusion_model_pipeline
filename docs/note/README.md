@@ -1,6 +1,6 @@
 # Research Note Index and Manager
 
-- [Standalone planner v6/v16 acceptance](R3-planner-v16-binding.md) covers opt-in setup, offline binding and count-reader replay, resume checks, the hash-matched Claude HTTP 400 audit, and bounded receipt diagnostics. Live agreement and compiler acceptance remain unmeasured.
+- [Standalone planner v6/v16 acceptance](R3-planner-v16-binding.md) covers opt-in setup, offline binding and count-reader replay, resume checks, the Claude HTTP 400 audit, and the r10 prompt-only refusal. The revised prompt and parser evidence are covered offline. Live acceptance of the revised request remains unmeasured.
 - [Planner selectors and source audit](N026-language-neutral-planner-observation-audit.md#question-and-purpose) traces source-only selectors and mask binding. Earlier live results used older contracts.
 
 - [Agy command-output headers](R3-agy-command-output-headers.md) records the measured exit framing and A4 pairing rule for R-261. Use it when diagnosing an unverified connect result. The captured headers have offline regression coverage.

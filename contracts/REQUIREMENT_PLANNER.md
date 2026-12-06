@@ -3,10 +3,18 @@
 ## Payload v6, wire v16
 
 `requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16`
-and `REQUIREMENT_LEDGER_V35` for the standalone Claude, Gemini and local Qwen
-planner. They share one validator. Committed base profiles pin v15. Profile
+and `REQUIREMENT_LEDGER_V37` for the standalone Claude, Gemini and local Qwen
+planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V38`.
+They share one validator. Committed base profiles pin v15. Profile
 load refuses merged/nested v16 with `planner_wire_revision_unsupported`.
 See [profile setup](../configs/README.md#requirement-planner-wire-and-count-verdict).
+
+Claude `response_format_mode: prompt_only` sends the full schema in
+`output_schema` and requires one bare JSON object in its response text.
+Markdown fences, prose and extra objects fail parsing. Both Claude modes
+enforce the v16 kind-specific fields after local decoding. A parser refusal
+records `json_structure`. Opt-in schema failure capture can retain the
+bounded, credential-checked reply for offline diagnosis.
 
 Each requirement, non-visual row and source selector includes `left_context`
 and `right_context`. The focal `excerpt` plus this adjacent context must

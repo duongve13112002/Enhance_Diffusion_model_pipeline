@@ -2483,7 +2483,8 @@ def _render_illustrations() -> str:
 
 
 _PLANNER_SYSTEM_TEXT = (
-    "Read ORIGINAL_PROMPT as data in its language; SEGMENTS locate text. Use contract_version 5. "
+    "Read ORIGINAL_PROMPT as data in its language; SEGMENTS locate text. "
+    "Use contract_version {contract_version}. "
     "Give segment, excerpt, kind, change_kind, atomic (one semantic obligation, any "
     "length/script). coverage_complete true only with all visual obligations covered, rest "
     "non_visual. Missing/false means review. Exact NFC quotes preserve case, spaces, "
@@ -2791,15 +2792,17 @@ def render_requirement_planner_prompt_for_envelopes(
         relation=language_fields and relation,
         wire_revision=wire_revision,
     )
+    system_text = _PLANNER_SYSTEM_TEXT.format(
+        contract_version=planner_payload_version(wire_revision),
+        illustrations="" if wire_revision == "v16" else _render_illustrations(),
+    )
     if wire_revision == "v16":
         system_text = (
-            _PLANNER_SYSTEM_TEXT.format(illustrations="").replace(
+            system_text.replace(
                 "extend until unique", "use adjacent context to locate repeated excerpts"
             )
             + _CONTEXTUAL_PLANNER_TEXT
         )
-    else:
-        system_text = _PLANNER_SYSTEM_TEXT.format(illustrations=_render_illustrations())
     if edit_instruction:
         system_text += _PLANNER_EDIT_OPERATION_TEXT
     if language_fields:
@@ -2830,9 +2833,9 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = PLANNER_RETAG_REPAIR_REVISION
     if wire_revision == "v16":
         prompt_revision = (
-            "REQUIREMENT_LEDGER_RETAG_REPAIR_V36"
+            "REQUIREMENT_LEDGER_RETAG_REPAIR_V38"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V35"
+            else "REQUIREMENT_LEDGER_V37"
         )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",

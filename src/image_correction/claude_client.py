@@ -91,10 +91,15 @@ from image_correction.planner_failure_capture import (
     PlannerFailureCapture,
 )
 from image_correction.planner_schema_diagnostics import (
+    PlannerSchemaClassification,
     classify_planner_validation_error,
     planner_refusal_repairable,
 )
-from image_correction.qwen_client import QwenClientError, parse_single_json_object
+from image_correction.qwen_client import (
+    JsonStructureError,
+    QwenClientError,
+    parse_single_json_object,
+)
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     PlannerAttemptOutcome,
@@ -110,6 +115,13 @@ if TYPE_CHECKING:
     from image_correction.ocr_image import PreparedImage
 
 _LOG = logging.getLogger(__name__)
+# Protocol-bound: the prompt-only contextual planner has no provider-side grammar.
+_BARE_PLANNER_REPLY = (
+    "\nReturn exactly one bare JSON object matching output_schema in the user message, "
+    "and nothing else. Do not include Markdown fences, commentary, or reasoning in the answer."
+)
+_JSON_ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])')
+_JSON_ESCAPE_CHARACTERS = str.maketrans("bfnrt", "\b\f\n\r\t")
 # Protocol-bound SDK origin when the profile explicitly selects null.
 CLAUDE_API_ORIGIN = "https://api.anthropic.com"
 _MEDIA_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
@@ -715,6 +727,17 @@ def _canonical(value: object) -> bytes:
     ).encode("utf-8")
 
 
+def _contains_escaped_credential(content: str, credential: str) -> bool:
+    # Decode escape tokens even when the reply is truncated and has no complete JSON string.
+    def decode(match: re.Match[str]) -> str:
+        escape = match[0][1:]
+        if escape.startswith("u"):
+            return chr(int(escape[1:], 16))
+        return escape.translate(_JSON_ESCAPE_CHARACTERS)
+
+    return credential in _JSON_ESCAPE.sub(decode, content)
+
+
 def _normalise_image(
     image: ClaudeImage,
     model: ClaudeModelCapabilities,
@@ -1052,8 +1075,11 @@ class ClaudeStageClient:
             or len({image.image_id for image in request.images}) != len(request.images)
         ):
             raise ClaudeSetupError("Claude stage inputs are invalid")
+        system_text = request.system_text
+        if request.contextual_planner and self.settings.response_format_mode == "prompt_only":
+            system_text += _BARE_PLANNER_REPLY
         if (
-            len(request.system_text.encode()) + len(request.user_text.encode())
+            len(system_text.encode()) + len(request.user_text.encode())
             > self.settings.max_prompt_bytes
         ):
             raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
@@ -1117,12 +1143,12 @@ class ClaudeStageClient:
             blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
             manifests.append(manifest)
         blocks.append({"type": "text", "text": request.user_text})
-        system: object = request.system_text
+        system: object = system_text
         if self.settings.prompt_cache == "system":
             system = [
                 {
                     "type": "text",
-                    "text": request.system_text,
+                    "text": system_text,
                     "cache_control": {"type": "ephemeral", "ttl": self.settings.prompt_cache_ttl},
                 }
             ]
@@ -1177,7 +1203,7 @@ class ClaudeStageClient:
         # UTF-8 bytes upper-bound text tokens; image token formula is documented in
         # N069. This conservative local bound is not an exact tokenizer measurement.
         text_upper = (
-            len(request.system_text.encode())
+            len(system_text.encode())
             + sum(
                 len(cast(str, block["text"]).encode())
                 for block in blocks
@@ -1198,7 +1224,7 @@ class ClaudeStageClient:
             "schema_sha256": hashlib.sha256(_canonical(projected)).hexdigest(),
             "images": manifests,
             "prompt_sha256": hashlib.sha256(
-                _canonical([request.prompt_revision, request.system_text, request.user_text])
+                _canonical([request.prompt_revision, system_text, request.user_text])
             ).hexdigest(),
             "snapshot_sha256": self.settings.capability_snapshot_sha256,
             "response_identity_verified": False,
@@ -1508,18 +1534,21 @@ class ClaudeStageClient:
                 thinking = _thinking_summary(
                     message, credential, self.settings.thinking_evidence.max_bytes_per_call
                 )
+            classified: PlannerSchemaClassification | None
             try:
                 payload = parse_single_json_object(content, self.settings.max_response_bytes)
-                if not isinstance(payload, dict):
-                    raise ValueError("Claude reply must be an object")
                 if credential in _canonical(payload).decode("utf-8"):
                     raise ValueError("Claude response contains credential material")
                 value = validator(payload)
-                if (
-                    request.contextual_planner
-                    and self.settings.response_format_mode == "json_schema"
-                ):
+                if request.contextual_planner:
                     validate_claude_planner_branches(request.schema, payload)
+            except JsonStructureError:
+                classified = (
+                    PlannerSchemaClassification("json_structure", ())
+                    if request.role == "planner"
+                    and not _contains_escaped_credential(content, credential)
+                    else None
+                )
             except ValidationError as invalid:
                 # The planner's payload model refused the reply: keep its fixed labels (never
                 # the input) so the code is evidence. Another role's validator has no planner
@@ -1529,43 +1558,43 @@ class ClaudeStageClient:
                     if request.role == "planner"
                     else None
                 )
-                saved = (
-                    self._failure_capture.save(
-                        FailedReply(
-                            content=content,
-                            sha256=digest,
-                            provider_id=CLAUDE_PROVIDER_ID,
-                            model_id=self.settings.model_id,
-                            call_id=request.call_id,
-                            attempt=request.attempt,
-                            path="claude",
-                            classification=classified,
-                            planner_payload_version=request.planner_payload_version,
-                        ),
-                        max_bytes=self.settings.max_response_bytes,
-                    )
-                    if classified is not None and self._failure_capture is not None
-                    else None
-                )
-                raise PlannerProviderError(
-                    PlannerAttemptOutcome.RESPONSE_FAILURE,
-                    response_sha256=digest,
-                    schema_classification=classified,
-                    schema_capture=saved,
-                    # A reply refused for a field's presence or bound may be shown back to one
-                    # repair (decision 580); any other refusal keeps no text.
-                    refused_content=(
-                        content
-                        if classified is not None
-                        and planner_refusal_repairable(classified.category, classified.codes)
-                        else None
-                    ),
-                ) from None
             except (TypeError, ValueError, QwenClientError):
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=digest
                 ) from None
-            return ClaudeStageCompletion(value, content, digest, receipt)
+            else:
+                return ClaudeStageCompletion(value, content, digest, receipt)
+            saved = (
+                self._failure_capture.save(
+                    FailedReply(
+                        content=content,
+                        sha256=digest,
+                        provider_id=CLAUDE_PROVIDER_ID,
+                        model_id=self.settings.model_id,
+                        call_id=request.call_id,
+                        attempt=request.attempt,
+                        path="claude",
+                        classification=classified,
+                        planner_payload_version=request.planner_payload_version,
+                    ),
+                    max_bytes=self.settings.max_response_bytes,
+                )
+                if classified is not None and self._failure_capture is not None
+                else None
+            )
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RESPONSE_FAILURE,
+                response_sha256=digest,
+                schema_classification=classified,
+                schema_capture=saved,
+                # Only approved payload-validation failures may be shown back to one repair.
+                refused_content=(
+                    content
+                    if classified is not None
+                    and planner_refusal_repairable(classified.category, classified.codes)
+                    else None
+                ),
+            ) from None
         except ClaudeUsdBudgetExhaustedError as exhausted:
             # Closed label only: no amount, prompt or credential reaches the log.
             _LOG.info("claude call refused by the USD guard: %s", exhausted.reason)

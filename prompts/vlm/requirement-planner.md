@@ -1,7 +1,8 @@
 # Requirement planner prompts
 
-V35 is the standalone v16 opt-in. It adds focal-quote context and typed roles
-before the shared graph checks. See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
+V37 is the standalone v16 opt-in. It requests payload version `"6"` and adds
+focal-quote context and typed roles before the shared graph checks. V38 uses
+the same payload for operation-retag repair. See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
 
 ## V33 (wire v15)
 

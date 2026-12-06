@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,10 +28,17 @@ from image_correction.count_reader import CountReader, count_targets
 from image_correction.count_source_counter import SOURCE_COUNT_SCHEMA
 from image_correction.fold_order_check import order_check_response_schema
 from image_correction.generation_reference_verification import response_schema
+from image_correction.immutables import deep_thaw
 from image_correction.merged_vlm_contract import project_merged_reply_schema
 from image_correction.observation_verify import verification_schema
+from image_correction.paths import ProjectPaths
+from image_correction.planner_failure_capture import PlannerFailureCapture
 from image_correction.prompt_enhancement import EnhancementOutput, SameIntentOutput
-from image_correction.requirement_ledger import PlannerAttemptKind, decode_planner_reply
+from image_correction.requirement_ledger import (
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
+    decode_planner_reply,
+)
 from image_correction.requirement_planner import (
     PlannerProviderError,
     render_requirement_planner_prompt_for_envelopes,
@@ -40,7 +49,15 @@ from scripts.claude_schema_complexity import (
     DOCUMENTED_UNION_LIMIT,
     measure,
 )
-from tests.unit.claude_fixtures import FakeClient, client, message, profile, request, settings
+from tests.unit.claude_fixtures import (
+    DUMMY_KEY,
+    FakeClient,
+    client,
+    message,
+    profile,
+    request,
+    settings,
+)
 from tests.unit.test_merged_count_noun import request as merged_request
 from tests.unit.test_planner_contract_v3 import env
 from tests.unit.test_planner_v16_binding import replay_cases
@@ -236,10 +253,112 @@ async def test_v16_image_ordinals_remain_locally_bounded(tmp_path: Path, image_i
         await transport.complete(rendered, lambda raw: decode_planner_reply(raw, "v16"))
 
 
-def test_prompt_only_v16_does_not_send_a_grammar(tmp_path: Path) -> None:
+@pytest.mark.parametrize("attempt", [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR])
+def test_prompt_only_v16_sends_the_full_bare_object_contract(
+    tmp_path: Path, attempt: PlannerAttemptKind
+) -> None:
     transport, _, _ = client(tmp_path, configured=settings(response_format_mode="prompt_only"))
-    kwargs, _ = transport.prepare(_planner_request(PlannerAttemptKind.NORMAL, language_fields=True))
+    rendered = _planner_request(attempt, language_fields=True)
+    kwargs, receipt = transport.prepare(rendered)
     assert "format" not in kwargs.get("output_config", {})
+    user_text = kwargs["messages"][0]["content"][-1]["text"]
+    schema = json.loads(user_text)["output_schema"]
+    assert schema == deep_thaw(rendered.schema)
+    payload_version = schema["properties"]["contract_version"]["const"]
+    assert f"Use contract_version {payload_version}." in kwargs["system"]
+    assert "one bare JSON object" in kwargs["system"]
+    assert "nothing else" in kwargs["system"]
+    expected = json.dumps(
+        [rendered.prompt_revision, kwargs["system"], user_text],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode()
+    assert receipt["prompt_sha256"] == hashlib.sha256(expected).hexdigest()
+
+
+def test_prompt_only_counts_the_bare_object_instruction_in_the_prompt_budget(
+    tmp_path: Path,
+) -> None:
+    rendered = _planner_request(PlannerAttemptKind.NORMAL, language_fields=True)
+    original_bytes = len(rendered.system_text.encode()) + len(rendered.user_text.encode())
+    transport, _, _ = client(
+        tmp_path,
+        configured=settings(response_format_mode="prompt_only", max_prompt_bytes=original_bytes),
+    )
+    with pytest.raises(ClaudeSetupError, match="prompt exceeds the configured byte budget"):
+        transport.prepare(rendered)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["```json\n{}\n```", "Here is the JSON: {}", "{}\n{}", '{"requirements": [', "[{}]"],
+    ids=["fenced", "prose", "two-objects", "truncated", "array"],
+)
+async def test_prompt_only_v16_refuses_non_bare_reply_before_validator(
+    tmp_path: Path, text: str
+) -> None:
+    transport, ledger, _ = client(
+        tmp_path,
+        configured=settings(response_format_mode="prompt_only"),
+        fake=FakeClient(message(text)),
+    )
+
+    def unexpected_validator(_: object) -> None:
+        pytest.fail("malformed text reached the payload validator")
+
+    with pytest.raises(PlannerProviderError) as caught:
+        await transport.complete(
+            _planner_request(PlannerAttemptKind.NORMAL, language_fields=True), unexpected_validator
+        )
+    assert caught.value.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+    assert caught.value.schema_classification is not None
+    assert caught.value.schema_classification.category == "json_structure"
+    assert caught.value.schema_capture is None
+    assert caught.value.refused_content is None
+    assert ledger.counts()["successful"] == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "cap", "capture_result"),
+    [
+        ("```json\n{}\n```", 8192, "written"),
+        ("```json\n{}\n```", 128, "too_large"),
+        (f'{{"key": "{DUMMY_KEY}', 8192, None),
+        ('{"key": "' + "".join(f"\\u{ord(ch):04x}" for ch in DUMMY_KEY), 8192, None),
+    ],
+    ids=["bounded-artifact", "artifact-exceeds-cap", "raw-credential", "escaped-credential"],
+)
+async def test_prompt_only_v16_captures_only_safe_bounded_parse_failure(
+    tmp_path: Path, text: str, cap: int, capture_result: str | None
+) -> None:
+    directory = "runs/test-failed-replies"
+    rendered = _planner_request(PlannerAttemptKind.NORMAL, language_fields=True)
+    transport, _, _ = client(
+        tmp_path,
+        configured=settings(response_format_mode="prompt_only", max_response_bytes=cap),
+        fake=FakeClient(message(text)),
+        failure_capture=PlannerFailureCapture(ProjectPaths(tmp_path), directory),
+    )
+    with pytest.raises(PlannerProviderError) as caught:
+        await transport.complete(rendered, lambda raw: decode_planner_reply(raw, "v16"))
+    assert caught.value.schema_capture == capture_result
+    assert caught.value.refused_content is None
+    if capture_result == "written":
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        path = tmp_path / directory / f"{digest}.json"
+        record = json.loads(path.read_bytes())
+        assert path.stat().st_size <= cap
+        assert record["response_text"] == text
+        assert record["response_sha256"] == caught.value.response_sha256 == digest
+        assert record["call_id"] == rendered.call_id
+        assert record["planner_payload_version"] == "6"
+        assert record["classification"] == {
+            "category": "json_structure",
+            "locations": [],
+            "codes": [],
+        }
+    else:
+        assert not (tmp_path / directory).exists()
 
 
 @pytest.mark.parametrize(("generation", "maximum_rows"), [(True, 8), (False, 5)])
@@ -351,8 +470,9 @@ def test_v16_keeps_kind_dependent_field_membership(dependent: bool, fields: set[
 
 
 @pytest.mark.parametrize("omit_flag", [False, True])
+@pytest.mark.parametrize("mode", ["json_schema", "prompt_only"])
 async def test_v16_claude_applies_branch_checks_after_payload_validation(
-    tmp_path: Path, omit_flag: bool
+    tmp_path: Path, omit_flag: bool, mode: str
 ) -> None:
     _, _, _, payload, _ = replay_cases()[0]
     dependent = {"count", "event", "relation", "attribute", "identity", "negative"}
@@ -363,7 +483,15 @@ async def test_v16_claude_applies_branch_checks_after_payload_validation(
     if omit_flag:
         count = next(row for row in payload["requirements"] if row["kind"] == "count")
         del count["requested_edit"]
-    transport, _, _ = client(tmp_path, fake=FakeClient(message(json.dumps(payload))))
+    blocks = [
+        SimpleNamespace(type="thinking", thinking="not part of the answer"),
+        SimpleNamespace(type="text", text=json.dumps(payload)),
+    ]
+    transport, _, _ = client(
+        tmp_path,
+        configured=settings(response_format_mode=mode),
+        fake=FakeClient(message(blocks=blocks)),
+    )
     rendered = _planner_request(PlannerAttemptKind.NORMAL, language_fields=True)
     decode_planner_reply(payload, "v16")
     if omit_flag:
