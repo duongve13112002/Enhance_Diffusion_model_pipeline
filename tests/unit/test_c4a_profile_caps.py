@@ -35,8 +35,8 @@ CLOSE_CASES = (
         "config",
         "ManagedEmbeddingApiSettings",
         "bind_host",
-        "external-sglang-qwen-image-2-1.example.yaml",
-        "knowledge.embedding_service",
+        "services/embedding.example.yaml",
+        "embedding.api",
     ),
     (
         38,

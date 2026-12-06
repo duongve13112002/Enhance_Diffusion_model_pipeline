@@ -448,8 +448,6 @@ def test_chain_orphans_idle_and_drains_remain_unbounded(root: Path, admission: i
     for count in (2, 3, 64):
         altered = b3.LauncherSettings.model_validate(selected.model_dump() | {"job_count": count})
         budgets = b3.server_lease_budgets(altered, profiles)
-        assert budgets["vlm"].owned_request_count == count
-        assert budgets["embedding"].owned_request_count == count + 1
         assert budgets["vlm"].hold_seconds is None
         assert budgets["embedding"].hold_seconds is None
         assert not budgets["sam3"].queue_bounded
@@ -462,12 +460,11 @@ def test_chain_orphans_idle_and_drains_remain_unbounded(root: Path, admission: i
             "editor_probe": selected.editor_probe.model_dump() | {"request_count": 3},
         }
     )
-    assert b3.owned_request_counts(overridden) == {
-        "vlm": 3,
-        "sam3": 5,
-        "editor": 6,
-        "embedding": 4,
-    }
+    assert b3.server_lease_budgets(overridden, profiles) == b3.server_lease_budgets(
+        selected, profiles
+    )
+    with pytest.raises(ValueError, match="job_count"):
+        b3.LauncherSettings.model_validate(selected.model_dump() | {"job_count": 1})
     # Admission one cannot bound orphaned work or a busy period's chain length.
     filled = b3.LauncherSettings.model_validate(
         selected.model_dump()

@@ -273,6 +273,13 @@ class RightsPolicy(ReferenceModel):
 
     @model_validator(mode="after")
     def freeze_permissions(self) -> RightsPolicy:
+        if self.territories:
+            raise ValueError("rights policy territories require a supported territory authority")
+        if self.privacy_or_biometric_restrictions:
+            raise ValueError(
+                "rights policy privacy_or_biometric_restrictions require a supported "
+                "privacy authority"
+            )
         object.__setattr__(self, "permissions", deep_freeze(self.permissions))
         return self
 

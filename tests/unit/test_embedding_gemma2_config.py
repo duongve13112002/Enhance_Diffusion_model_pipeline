@@ -98,7 +98,6 @@ def _knowledge_with_managed_gemma(project_root: Path) -> dict[str, Any]:
 
     payload = managed_knowledge_dev_payload(project_root)
     payload["knowledge"]["embedding"] = _payload(project_root)["embedding"]["engine"]
-    payload["knowledge"]["embedding_service"]["max_request_bytes"] = 33_554_432
     return payload
 
 

@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Admission and rented-host credential audit (R-261)
+
+The standalone embedding profile owns listener settings. Policies with unsupported rights restrictions are refused before any bundle can project their grants. Launcher request counts provide no finite bound on GPU lease holds. The Vast launch gate preserves the local credential authority and exposes the decision-649 deployment block. [Knowledge policy](docs/knowledge-platform.md) · [Vast decision-649 status](docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649)
+
 ## Claude v16 HTTP 400 (R-261)
 
 The v16 Claude grammar delegates the image ordinal bound to the existing local validator. A provider compiler regression requires provider evidence beyond the published schema counters. [Request reconstruction and limits](docs/note/R3-planner-v16-binding.md#claude-structured-output)

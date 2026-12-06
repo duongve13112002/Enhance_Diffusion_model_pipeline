@@ -890,7 +890,6 @@ def _production_runtime(
         embedding["max_batch_inputs"] = max_batch_inputs
     if max_concurrent_requests is not None:
         embedding["max_concurrent_requests"] = max_concurrent_requests
-        knowledge["embedding_service"]["max_concurrent_requests"] = max_concurrent_requests
     if max_queue_requests is not None:
         embedding["max_queue_requests"] = max_queue_requests
     if close_timeout_seconds is not None:

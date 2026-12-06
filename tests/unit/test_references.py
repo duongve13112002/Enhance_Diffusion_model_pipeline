@@ -117,6 +117,18 @@ def test_all_facts_and_explicit_rights_accept_even_with_low_similarity() -> None
     assert result.reason_codes == ("all_mandatory_gates_passed",)
 
 
+@pytest.mark.parametrize("field", ["territories", "privacy_or_biometric_restrictions"])
+def test_unsupported_rights_restrictions_are_refused_at_policy_load(field: str) -> None:
+    policy = rights(
+        use_as_editor_input=RightsDecision.GRANTED, send_to_cloud=RightsDecision.GRANTED
+    )
+    assert evaluate_reference_binding(candidate(), policy).decision is BindingDecision.ACCEPTED
+    payload = policy.model_dump(mode="json")
+    payload[field] = ["curator restriction"]
+    with pytest.raises(ValidationError, match=field):
+        RightsPolicy.model_validate(payload)
+
+
 def test_high_similarity_cannot_override_a_hard_applicability_conflict() -> None:
     gates = replace_gate(all_pass_gates(), GateName.JURISDICTION_MATCH, GateState.FAIL)
     result = evaluate_reference_binding(

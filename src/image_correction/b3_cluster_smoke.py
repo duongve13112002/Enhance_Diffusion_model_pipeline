@@ -920,22 +920,6 @@ class ServiceLeaseBudget:
     wait_seconds: float
     # False means no positive remaining wait is proven after queueing.
     queue_bounded: bool = True
-    owned_request_count: int | None = None
-
-
-def owned_request_counts(settings: LauncherSettings) -> dict[str, int]:
-    """Validated lower bounds, not concurrency caps or busy-period upper bounds.
-
-    Each job can reach every downstream service. Admission capacity and launcher
-    concurrency do not reduce this count: orphans and idle chaining can bridge
-    waves. The embedding probe precedes the jobs; counting it cannot shorten H.
-    """
-    return {
-        "vlm": settings.job_count,
-        "sam3": settings.job_count + settings.sam_probe.request_count,
-        "editor": settings.job_count + settings.editor_probe.request_count,
-        "embedding": settings.job_count + 1,  # Protocol: exactly one embedding probe.
-    }
 
 
 def validate_shared_gpu_budgets(
@@ -1119,13 +1103,10 @@ def server_lease_budgets(
             raise LauncherError("setup_refused")
         return value
 
-    requests = owned_request_counts(settings)
     holds = {
-        "vlm": None
-        if requests["vlm"] > 1
-        else (
-            vision.service.request_timeout_seconds + 2 * required(vision.shutdown_timeout_seconds)
-        ),
+        # The launcher requires multiple jobs. Orphans and idle chaining can bridge waves,
+        # so the configured job and concurrency counts cannot prove a finite busy period.
+        "vlm": None,
         # SAM honours its request timeout; clamp both callers to the server limit.
         "sam3": min(
             sam.end_to_end_deadline_seconds,
@@ -1199,7 +1180,6 @@ def server_lease_budgets(
             deadlines[service],
             waits[service],
             queue_bounded=service != "sam3",
-            owned_request_count=requests[service],
         )
         for service in GPU_SERVICES
     }

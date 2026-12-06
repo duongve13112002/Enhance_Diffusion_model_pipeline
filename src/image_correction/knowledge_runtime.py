@@ -128,7 +128,6 @@ class KnowledgeRuntimeSettings:
     import_limits: KnowledgeImportLimits
     store_limits: KnowledgeStoreLimits
     managed_embedding: ManagedEmbeddingSettings | None
-    managed_embedding_api: ManagedEmbeddingApiSettings
     external_embedding: ExternalEmbeddingRuntime | None
     build_timeout_seconds: float
     retrieval: HybridRetrievalSettings
@@ -391,7 +390,6 @@ def assemble_knowledge_runtime_settings(
         import_limits=import_limits,
         store_limits=store_limits,
         managed_embedding=managed,
-        managed_embedding_api=knowledge.embedding_service,
         external_embedding=external,
         build_timeout_seconds=knowledge.index.build_timeout_seconds,
         retrieval=retrieval,

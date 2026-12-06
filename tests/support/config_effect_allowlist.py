@@ -1458,18 +1458,12 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.OpenAIImagesEditorSettings.protocol_revision",
         ),
     ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "read only by config validators: the profile refuses a bad value at load, but runtime "
-            "never consults it"
-        ),
-        "",
-        (
-            # Decision 364(3): the managed listener is the standalone ``embedding`` section; the
-            # knowledge copy is validated (limits, ports, keys) and no served path reads it.
-            "config.KnowledgeSettings.embedding_service",
-        ),
+    Exemption(
+        "config.KnowledgeSettings.embedding_service",
+        VALIDATION_GATE,
+        "the legacy knowledge block must stay disabled because the standalone service owns HTTP",
+        "config.py|KnowledgeSettings.validate_cross_component_limits|"
+        "tests/unit/test_config_r1_edges.py::test_knowledge_profile_refuses_an_embedded_http_listener",
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
     # gate or name the live measurement those values came from (status is read at admission).

@@ -7276,24 +7276,14 @@ class KnowledgeSettings(FrozenConfigModel):
         self._validate_concept_retrieval()
         self._validate_concept_pool()
         self._validate_image_channel()
-        service = self.embedding_service
+        if self.embedding_service.enabled:
+            raise ValueError(
+                "knowledge.embedding_service must be disabled; use a standalone embedding "
+                "service profile for the HTTP listener"
+            )
         if self.embedding.provider == "managed_local":
-            if not service.enabled:
-                raise ValueError("managed embedding provider requires its HTTP service")
-            assert service.max_concurrent_requests is not None
-            assert service.request_timeout_seconds is not None
-            if service.max_concurrent_requests > self.embedding.max_concurrent_requests:
-                raise ValueError("embedding HTTP admission exceeds scheduler concurrency")
-            if service.request_timeout_seconds < self.embedding.request_timeout_seconds:
-                raise ValueError("embedding HTTP deadline cannot undercut inference deadline")
-            if service.bind_host == self.api.bind_host and service.port == self.api.port:
-                raise ValueError("embedding and curator services cannot share one bind address")
             self._validate_embedding_image_limits()
         else:
-            if service.enabled:
-                raise ValueError(
-                    "external embedding provider cannot enable the managed HTTP service"
-                )
             self._validate_embedding_retries()
         return self
 
@@ -7468,23 +7458,13 @@ class KnowledgeSettings(FrozenConfigModel):
             )
 
     def _validate_embedding_image_limits(self) -> None:
-        """Tie the image bounds to the HTTP body limit and the knowledge import limits."""
+        """Keep in-process embedding image bounds inside the knowledge import limits."""
 
         embedding = self.embedding
         if "image" not in embedding.modalities:
             return
         assert embedding.max_image_bytes is not None
         assert embedding.max_image_pixels is not None
-        max_request_bytes = self.embedding_service.max_request_bytes
-        assert max_request_bytes is not None
-        # PM decision 8: one base64 image at the byte bound, plus its JSON envelope,
-        # must fit in one request body.
-        required = (
-            base64_encoded_length(embedding.max_image_bytes)
-            + EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES
-        )
-        if max_request_bytes < required:
-            raise ValueError("embedding max_request_bytes cannot carry one maximum-size image")
         limits = self.import_limits
         if embedding.max_image_bytes > limits.max_asset_bytes:
             raise ValueError("embedding max_image_bytes exceeds the knowledge asset limit")
@@ -15168,9 +15148,6 @@ class RuntimeSettings(FrozenConfigModel):
                 occupied_ports.add(parsed.port)
         if self.knowledge is not None:
             occupied_ports.add(self.knowledge.api.port)
-            if self.knowledge.embedding_service.enabled:
-                assert self.knowledge.embedding_service.port is not None
-                occupied_ports.add(self.knowledge.embedding_service.port)
         if self.embedding is not None:
             assert self.embedding.api.port is not None
             occupied_ports.add(self.embedding.api.port)
@@ -15271,12 +15248,6 @@ class RuntimeSettings(FrozenConfigModel):
                 owned.append((connection.service.inbound_api_key_file, ("inbound", "vlm", name)))
         if self.knowledge is not None:
             owned.append((self.knowledge.api.inbound_api_key_file, ("inbound", "knowledge")))
-            owned.append(
-                (
-                    self.knowledge.embedding_service.inbound_api_key_file,
-                    ("inbound", "embedding"),
-                )
-            )
             # R3-A2: each scoped auto-bundle principal's key is its own credential role.
             for principal_id, principal in self.knowledge.auto_bundle.principals.items():
                 owned.append(

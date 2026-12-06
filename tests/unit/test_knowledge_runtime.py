@@ -103,7 +103,6 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
     embedding["dimensions"] = 768
     embedding["max_batch_inputs"] = 7
     embedding["max_concurrent_requests"] = 3
-    knowledge["embedding_service"]["max_concurrent_requests"] = 3
     embedding["attention_implementation"] = "eager"
     embedding["max_length_tokens"] = 4_096
     embedding["resource_probe_timeout_seconds"] = 3.5

@@ -15,7 +15,7 @@ from image_correction.config import (
 from tests.support.tracked_configs import tracked_configs
 
 EMBEDDING_EXAMPLE = "configs/services/embedding.example.yaml"
-# A full profile whose knowledge section still describes the managed Qwen engine and listener.
+# A full profile whose knowledge section still describes the managed Qwen engine.
 # ``configs/dev.yaml`` moved to the external loopback binding (decision 426); this profile
 # carries the same managed block.
 ENGINE_SOURCE_PROFILE = "configs/r1-white-mug-e2e.example.yaml"
@@ -61,7 +61,7 @@ def committed_embedding_profiles() -> list[str]:
 
 
 def swap_in_managed_knowledge_embedding(payload: dict[str, Any], project_root: Path) -> None:
-    """Replace a payload's external ``knowledge.embedding`` and listener with the managed pair.
+    """Replace a payload's external ``knowledge.embedding`` with the in-process binding.
 
     For tests that exercise the in-process managed path (the curator's refusal of it, injected
     backend factories, the host-GPU check); the tracked profiles bind the external loopback
@@ -72,7 +72,6 @@ def swap_in_managed_knowledge_embedding(payload: dict[str, Any], project_root: P
         mode="python"
     )
     payload["knowledge"]["embedding"] = {**source["knowledge"]["embedding"], **LEGACY_QWEN3_ENGINE}
-    payload["knowledge"]["embedding_service"] = source["knowledge"]["embedding_service"]
 
 
 def managed_knowledge_dev_payload(project_root: Path) -> dict[str, Any]:
@@ -112,7 +111,17 @@ def embedding_service_payload(
     )
     section = payload["embedding"]
     section["engine"] = {**source["knowledge"]["embedding"], **LEGACY_QWEN3_ENGINE}
-    section["api"] = source["knowledge"]["embedding_service"]
+    section["api"].update(
+        bind_host="127.0.0.1",
+        allow_remote_bind=False,
+        inbound_api_key_file=None,
+        tls={
+            "mode": "none",
+            "certificate_file": None,
+            "private_key_file": None,
+            "trusted_proxy_addresses": [],
+        },
+    )
     section["engine"].update(engine or {})
     section["api"].update(api or {})
     section["preload_libraries_at_startup"] = preload

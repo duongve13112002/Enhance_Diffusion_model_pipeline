@@ -35,6 +35,7 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
 import sys
 import tarfile
@@ -50,6 +51,7 @@ from .vast_host import (
     MAX_JSON_DEPTH,
     VastHostError,
     _nesting_exceeds,
+    foreign_credential_findings,
     load_host_profile,
     resolve_in_root,
 )
@@ -1701,6 +1703,47 @@ def validate_listener_bindings(root: Path, rows: Sequence[Mapping[str, Any]]) ->
             ) from error
 
 
+def validate_hosted_flow_policy(
+    root: Path, spec: FlowProfileSpec, flow_id: str, arm_id: str | None
+) -> None:
+    """Check the rented-host configuration before keys or listeners are created."""
+
+    flow = spec.flows[flow_id]
+    runtime = spec.documents[flow.config_doc]
+    path = arm_output(f"vast-arm-{arm_id}", "config") if arm_id else runtime.output
+    documents = [(runtime, path)]
+    documents.extend(
+        (spec.documents[name], spec.documents[name].output) for name in flow.service_docs
+    )
+    for doc, path in documents:
+        try:
+            resolve_in_root(root, path)
+        except VastHostError as error:
+            raise FlowProfileError(f"{doc.doc_id}: hosted profile path is invalid") from error
+        # Decision 262: paid orchestration stays with the local credential authority.
+        if doc.kind == "runtime" or doc.service_kind == "knowledge":
+            policy = _read_yaml(root, path).get("policy")
+            if not isinstance(policy, dict) or policy.get("allow_cloud") is not False:
+                raise FlowProfileError(
+                    f"{doc.doc_id}: a hosted Vast flow requires policy.allow_cloud=false; "
+                    "provider credentials belong to the local orchestrator"
+                )
+        try:
+            _validate(root, doc, path)
+        except ValueError as error:
+            raise FlowProfileError(
+                f"{doc.doc_id}: hosted configuration refused: {error}"
+            ) from error
+    try:
+        findings = foreign_credential_findings(
+            root, os.environ, [Path(key).name for key in spec.generated_key_files]
+        )
+    except VastHostError as error:
+        raise FlowProfileError("the rented host credential check could not run") from error
+    if findings:
+        raise FlowProfileError("the rented host credential check found a foreign credential")
+
+
 def flow_key_files(
     root: Path, spec: FlowProfileSpec, flow_id: str, arm_id: str | None = None
 ) -> list[str]:
@@ -2046,6 +2089,7 @@ def _run(args: argparse.Namespace, root: Path, spec: FlowProfileSpec) -> int:
             embedding = host.embedding_port, config
         rows = flow_service_table(spec, args.flow, args.arm, embedding=embedding)
         if args.validate_bindings:
+            validate_hosted_flow_policy(root, spec, args.flow, args.arm)
             validate_listener_bindings(root, rows)
         for row in rows:
             fields = [

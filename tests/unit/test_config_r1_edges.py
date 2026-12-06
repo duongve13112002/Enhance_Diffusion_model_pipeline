@@ -13,12 +13,16 @@ from image_correction.config import (
     KnowledgeApiSettings,
     KnowledgeEmbeddingSettings,
     KnowledgeImportSettings,
+    KnowledgeSettings,
     OpenAIImagesEditorSettings,
     RuntimeSettings,
     VisionSettings,
     load_runtime_settings,
 )
-from tests.support.embedding_service_profile import swap_in_managed_knowledge_embedding
+from tests.support.embedding_service_profile import (
+    embedding_service_payload,
+    swap_in_managed_knowledge_embedding,
+)
 from tests.support.resource_profiles import embedding_resource_block
 
 
@@ -77,11 +81,10 @@ def test_knowledge_index_build_deadline_has_no_source_ceiling(timeout: float) ->
     assert settings.knowledge.index.build_timeout_seconds == timeout
 
 
-def test_managed_embedding_api_enforces_cross_component_admission_and_deadlines() -> None:
-    payload = _managed_dev_payload()
-    knowledge = payload["knowledge"]
-    service = knowledge["embedding_service"]
-    embedding = knowledge["embedding"]
+def test_standalone_embedding_api_enforces_cross_component_admission_and_deadlines() -> None:
+    payload = embedding_service_payload(Path(__file__).resolve().parents[2])
+    service = payload["embedding"]["api"]
+    embedding = payload["embedding"]["engine"]
     service.update(
         max_concurrent_requests=3,
         request_timeout_seconds=210.0,
@@ -90,12 +93,13 @@ def test_managed_embedding_api_enforces_cross_component_admission_and_deadlines(
         port=8094,
     )
     embedding.update(max_concurrent_requests=3, request_timeout_seconds=180.0)
+    payload["scaling"]["drain_deadline_seconds"] = 210
 
     settings = RuntimeSettings.model_validate(payload)
 
-    assert settings.knowledge is not None
-    assert settings.knowledge.embedding_service.port == 8094
-    assert settings.knowledge.embedding_service.request_timeout_seconds == 210.0
+    assert settings.embedding is not None
+    assert settings.embedding.api.port == 8094
+    assert settings.embedding.api.request_timeout_seconds == 210.0
 
     service["max_concurrent_requests"] = 4
     with pytest.raises(ValueError, match="admission exceeds scheduler concurrency"):
@@ -104,6 +108,23 @@ def test_managed_embedding_api_enforces_cross_component_admission_and_deadlines(
     service["max_concurrent_requests"] = 3
     service["request_timeout_seconds"] = 179.0
     with pytest.raises(ValueError, match="cannot undercut inference deadline"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_knowledge_profile_refuses_an_embedded_http_listener(managed: bool) -> None:
+    root = Path(__file__).resolve().parents[2]
+    payload = _managed_dev_payload() if managed else _profile_payload("configs/dev.yaml")
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    RuntimeSettings.model_validate(payload)
+
+    standalone = embedding_service_payload(root)
+    knowledge["embedding_service"] = standalone["embedding"]["api"]
+    with pytest.raises(ValueError, match="standalone embedding service profile"):
+        KnowledgeSettings.model_validate(knowledge)
+    del knowledge["embedding_service"]
+    with pytest.raises(ValueError, match="knowledge profile must declare every setting"):
         RuntimeSettings.model_validate(payload)
 
 
@@ -493,35 +514,10 @@ def test_development_curator_identity_cannot_be_exposed_on_remote_bind() -> None
         KnowledgeApiSettings.model_validate(api)
 
 
-@pytest.mark.parametrize(
-    ("mutation", "error"),
-    [
-        ("retrieval_limit", "public retrieval maximum exceeds the index result limit"),
-        ("managed_service_disabled", "requires its HTTP service"),
-        ("external_service_enabled", "cannot enable the managed HTTP service"),
-    ],
-)
-def test_knowledge_provider_and_public_index_bounds_fail_before_service_start(
-    mutation: str,
-    error: str,
-) -> None:
-    payload = (
-        _profile_payload("configs/external-knowledge.example.yaml")
-        if mutation == "external_service_enabled"
-        else _managed_dev_payload()
-    )
-    knowledge = payload["knowledge"]
-    if mutation == "retrieval_limit":
-        knowledge["index"]["per_requirement_limit"] = 19
-    elif mutation == "managed_service_disabled":
-        service = knowledge["embedding_service"]
-        service.update(
-            {key: None for key in service if key not in {"enabled", "allow_remote_bind"}}
-        )
-        service.update(enabled=False, allow_remote_bind=False)
-    else:
-        knowledge["embedding_service"] = _managed_dev_payload()["knowledge"]["embedding_service"]
-    with pytest.raises(ValueError, match=error):
+def test_knowledge_public_index_bound_fails_before_service_start() -> None:
+    payload = _managed_dev_payload()
+    payload["knowledge"]["index"]["per_requirement_limit"] = 19
+    with pytest.raises(ValueError, match="public retrieval maximum exceeds the index result limit"):
         RuntimeSettings.model_validate(payload)
 
 

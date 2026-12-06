@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1053,6 +1054,71 @@ def test_only_generated_service_keys_are_listed_and_never_a_cloud_key(project: P
         keys = vfp.flow_key_files(project, spec, flow)
         assert keys and set(keys) <= set(spec.generated_key_files)
         assert not any("claude" in key or "gemini" in key or "huggingface" in key for key in keys)
+
+
+@pytest.mark.parametrize("flow_id", ["generation", "edit"])
+def test_hosted_preflight_refuses_the_committed_cloud_setting_on_a_clean_host(
+    project: Path, capsys: pytest.CaptureFixture[str], flow_id: str
+) -> None:
+    from image_correction.vast_host import foreign_credential_findings
+
+    spec = _spec()
+    _reports(project, spec)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=[flow_id]
+    )
+    assert report["stages_verified"]
+    assert foreign_credential_findings(project, {}, ()) == []
+    assert (
+        vfp.main(
+            ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
+        )
+        == 2
+    )
+    captured = capsys.readouterr()
+    assert f"{flow_id}-config: a hosted Vast flow requires" in captured.err
+    assert "provider credentials belong to the local orchestrator" in captured.err
+    assert not captured.out
+
+
+def test_hosted_preflight_accepts_a_clean_config_and_refuses_a_foreign_environment(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import vast_host
+
+    flow_id = "set-count-verify"
+    spec = _spec()
+    target = project / spec.documents[spec.flows[flow_id].config_doc].output
+    target.write_bytes((project / BASE_CONFIG).read_bytes())
+    argv = ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
+    monkeypatch.setattr(vfp, "os", SimpleNamespace(environ={}))
+    assert vfp.main(argv) == 0
+    assert capsys.readouterr().err == ""
+
+    # A foreign variable name is disallowed even when the value is a dummy.
+    monkeypatch.setattr(vfp.os, "environ", {vast_host.FOREIGN_ENV_PREFIXES[0]: "test-only"})
+    assert vfp.main(argv) == 2
+    assert "the rented host credential check found a foreign credential" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flow_id", ["generation", "edit"])
+def test_hosted_preflight_checks_the_knowledge_service_cloud_policy(
+    project: Path, capsys: pytest.CaptureFixture[str], flow_id: str
+) -> None:
+    spec = _spec()
+    flow = spec.flows[flow_id]
+    runtime = project / spec.documents[flow.config_doc].output
+    runtime.write_bytes((project / BASE_CONFIG).read_bytes())
+    vfp.render_services(
+        vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {}), flow.service_docs
+    )
+    assert (
+        vfp.main(
+            ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
+        )
+        == 2
+    )
+    assert "knowledge-service: a hosted Vast flow requires" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------------------
