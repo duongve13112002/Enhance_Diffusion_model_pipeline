@@ -61,6 +61,7 @@ RUNTIME_KEYS = {
     "manage_task_residual",
     "worktree_integrity",
     "hook_dispatch_residual",
+    "native_dispatcher_rejection_residual",
     "tool_schemas",
     "command_policy",
     "turn_check",
@@ -439,6 +440,9 @@ def applicable_residuals(rt: Mapping[str, Any], sha256: str) -> dict[str, str]:
     }:
         probe = module("agy_hook_probe")
         residuals[probe.HOOK_DISPATCH_RESIDUAL] = probe.HOOK_DISPATCH_DECISION
+    if rt.get("native_dispatcher_rejection_residual") == {"build_sha256": sha256}:
+        probe = module("agy_hook_probe")
+        residuals[probe.NATIVE_DISPATCHER_REJECTION] = probe.NATIVE_DISPATCHER_DECISION
     return residuals
 
 
@@ -455,7 +459,18 @@ def validate_hook_dispatch_residual(rt: Mapping[str, Any]) -> None:
     entry = shape(value, {"build_sha256"}, "hook_dispatch_residual")
     sha256 = entry["build_sha256"]
     if not integrity_enabled(rt, sha256) or not any(b["sha256"] == sha256 for b in rt["builds"]):
-        raise ValueError("hook_dispatch_residual requires the approved build and worktree_integrity")
+        raise ValueError(
+            "hook_dispatch_residual requires the approved build and worktree_integrity"
+        )
+
+
+def validate_native_dispatcher_residual(rt: Mapping[str, Any]) -> None:
+    key = "native_dispatcher_rejection_residual"
+    if rt[key] is None:
+        return
+    sha256 = shape(rt[key], {"build_sha256"}, key)["build_sha256"]
+    if sha256 != RESIDUAL_BUILD_SHA256 or not any(b["sha256"] == sha256 for b in rt["builds"]):
+        raise ValueError(f"{key} requires the approved A1 build")
 
 
 def validate_manage_task_residual(value: object, builds: list[dict[str, Any]]) -> object:
@@ -603,6 +618,7 @@ def validate_runtime(value: object) -> dict[str, Any]:
         rt["manage_task_residual"], rt["builds"]
     )
     validate_hook_dispatch_residual(rt)
+    validate_native_dispatcher_residual(rt)
     rt["hooks"] = validate_hooks(rt["hooks"])
     # Decision 722: the parsed command check is gone; the sandbox and the host tree diff are the command boundary.
     policy = shape(rt["command_policy"], {"allowed_tool_classes"}, "command_policy")

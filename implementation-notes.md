@@ -4,6 +4,8 @@
 
 The v16 Claude grammar delegates the image ordinal bound to the existing local validator. A provider compiler regression requires provider evidence beyond the published schema counters. [Request reconstruction and limits](docs/note/R3-planner-v16-binding.md#claude-structured-output)
 
+The shared transport now retains bounded, redacted 400 wording so the next replay can identify the provider refusal. [Receipt behavior](docs/note/R3-planner-v16-binding.md#claude-structured-output)
+
 ## Run 439 standalone authorization (decision 870, R-261)
 
 The standalone grant pins the existing window, manifest and limits. Its first authorized reservation records the approved ceiling in the same accounting transaction as the call and carries forward prior usage. Merged profiles retain their original grant. [Migration and evidence](docs/note/R3-haiku-primary-arm.md#run-439-standalone-migration-decisions-869-and-870-r-261)

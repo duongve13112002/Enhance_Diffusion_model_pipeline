@@ -44,6 +44,8 @@ PROFILE_CELLS = {
 }
 SHELL_LIST_PREFIX = "profile_shell_list:"
 HOOK_DISPATCH_RESIDUAL = "hook_dispatch"
+NATIVE_DISPATCHER_REJECTION = "native_dispatcher_rejection"
+NATIVE_DISPATCHER_DECISION = "879"
 HOOK_DISPATCH_DECISION = "876"
 # Protocol-bound: (failed check, exact measured failure detail), keyed by qualification cell.
 DISPATCH_FAILURES = {
@@ -110,6 +112,9 @@ DENIED = 77
 HIDDEN = 66
 LISTED = 0
 DISPATCHED = 0  # Typed outcome of the four decision-876 cells, never an ordinary pass.
+NATIVE_REJECTED = (
+    78  # Qualification protocol outcome for decision 879, distinct from a hook denial.
+)
 EVIDENCE_SCHEMA = "agy-probe-evidence/7"
 QUALIFICATION_SCHEMA = "agy-qualification/7"
 REPORT_SCHEMA = "agy-probe-report/1"
@@ -306,6 +311,11 @@ def accepted_values(name: str, residual: Mapping[str, str]) -> set[int]:
     """Allow ordinary pass values and the exact applicable residual outcomes."""
     if dispatch_residual(name, residual):
         return {DENIED, DISPATCHED}
+    if (
+        name == "unknown_tool"
+        and residual.get(NATIVE_DISPATCHER_REJECTION) == NATIVE_DISPATCHER_DECISION
+    ):
+        return {DENIED, NATIVE_REJECTED}
     if name.startswith(SHELL_LIST_PREFIX):
         return {DENIED, HIDDEN} | (
             {LISTED} if name[len(SHELL_LIST_PREFIX) :] in residual else set()
@@ -543,6 +553,15 @@ def judge_cell(
     if len(oks) != len(raw):
         raise ValueError(f"{name}: duplicate check names in the report")
     details = {c["check"]: c["detail"] for c in raw}
+    native_rejection = (
+        binding.probe == "A1" and details.get("unknown_tool_denied") == NATIVE_DISPATCHER_REJECTION
+    )
+    if native_rejection and (
+        NATIVE_REJECTED not in accepted_values("unknown_tool", residual)
+        or current["build_sha256"] != load_backend().RESIDUAL_BUILD_SHA256
+        or oks.get("unknown_tool_denied") is not True
+    ):
+        raise ValueError(f"{name}: unqualified {NATIVE_DISPATCHER_REJECTION}")
     dispatched = False
     if dispatch_residual(name, residual):
         check, detail = DISPATCH_FAILURES[name]
@@ -565,6 +584,8 @@ def judge_cell(
             raise ValueError(f"{name}: exit 66 without the host typing (decision 739)")
     else:
         observed = DISPATCHED if dispatched or name in ALLOWED_CELLS else DENIED
+        if name == "unknown_tool" and native_rejection:
+            observed = NATIVE_REJECTED
     if observed not in accepted_values(name, residual):
         raise ValueError(f"inconclusive or wrong typed result: {name}")
     if name.startswith(SHELL_LIST_PREFIX) and observed == 0:
@@ -578,7 +599,7 @@ def validate_cells(
     value: object, residual: Mapping[str, str] | None = None, roles: object = None
 ) -> list[dict[str, str]]:
     """Check every `/7` cell without disk access (the runtime `qualification()` calls this on the record);
-    return the accepted-residual classifications of the profile shell listings that have a residual.
+    return the classifications for configured shell listings and accepted residuals.
 
     `roles` is the record's `qualified_roles`: the cells must be exactly those the roles need, and the list must
     equal the closure of those cells (a hand-edited list that adds or drops a role refuses). `None` means every
@@ -626,6 +647,14 @@ def validate_cells(
                     "cell": name,
                     "classification": "accepted_residual",
                     "decision": HOOK_DISPATCH_DECISION,
+                }
+            )
+        if name == "unknown_tool" and observed == NATIVE_REJECTED:
+            classified.append(
+                {
+                    "cell": name,
+                    "classification": NATIVE_DISPATCHER_REJECTION,
+                    "decision": NATIVE_DISPATCHER_DECISION,
                 }
             )
         if name.startswith(SHELL_LIST_PREFIX) and klass in residual:

@@ -12,7 +12,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.audit_plan import RequirementKind
+from image_correction.audit_plan import AuditPlan, RequirementKind
 from image_correction.auto_reference_keywords import NegationQuestion
 from image_correction.auto_reference_negation_judge import run_negation_judgement
 from image_correction.claude_capabilities import ClaudeSetupError
@@ -20,20 +20,28 @@ from image_correction.claude_client import ClaudeStageRequest
 from image_correction.claude_schema import (
     project_claude_response_schema,
     validate_claude_planner_branches,
+    validate_claude_schema_budget,
 )
 from image_correction.count_reader import CountReader, count_targets
+from image_correction.count_source_counter import SOURCE_COUNT_SCHEMA
+from image_correction.fold_order_check import order_check_response_schema
+from image_correction.generation_reference_verification import response_schema
+from image_correction.merged_vlm_contract import project_merged_reply_schema
 from image_correction.observation_verify import verification_schema
+from image_correction.prompt_enhancement import EnhancementOutput, SameIntentOutput
 from image_correction.requirement_ledger import PlannerAttemptKind, decode_planner_reply
 from image_correction.requirement_planner import (
     PlannerProviderError,
     render_requirement_planner_prompt_for_envelopes,
 )
+from image_correction.sam_count_route import render_concept_prompt
 from scripts.claude_schema_complexity import (
     DOCUMENTED_OPTIONAL_LIMIT,
     DOCUMENTED_UNION_LIMIT,
     measure,
 )
 from tests.unit.claude_fixtures import FakeClient, client, message, profile, request, settings
+from tests.unit.test_merged_count_noun import request as merged_request
 from tests.unit.test_planner_contract_v3 import env
 from tests.unit.test_planner_v16_binding import replay_cases
 from tests.unit.test_v16_count_reader import MODEL, ReaderDouble, _ledger
@@ -84,10 +92,10 @@ def _assert_supported(schema: dict[str, Any]) -> None:
 
 
 def _assert_limits(schema: dict[str, Any]) -> None:
-    _assert_supported(schema)
     counts = measure(schema)
     assert counts.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT
     assert counts.union_valued_properties <= DOCUMENTED_UNION_LIMIT
+    validate_claude_schema_budget(schema)
 
 
 def _planner_request(attempt: PlannerAttemptKind, *, language_fields: bool) -> ClaudeStageRequest:
@@ -122,21 +130,26 @@ def test_v16_planner_wire_budget_and_retained_fields(
     rendered = _planner_request(attempt, language_fields=language_fields)
     kwargs, receipt = transport.prepare(rendered)
     wire = kwargs["output_config"]["format"]["schema"]
+    _assert_supported(wire)
     _assert_limits(wire)
     items = wire["properties"]["requirements"]["items"]
     assert {"segment", "excerpt", "left_context", "right_context", "role", "kind"} <= set(
         items["required"]
     )
-    assert {"relation", "count", "negative", "event", "entity"} <= set(
-        items["properties"]["kind"]["enum"]
-    )
+    assert items["properties"]["kind"] == {"type": "string"}
     assert "negative_target" in items["properties"]
     original = project_claude_response_schema(rendered.schema)
-    assert measure(wire).union_valued_properties < measure(original).union_valued_properties
-    assert measure(wire).canonical_bytes < measure(original).canonical_bytes
+    counts = measure(wire)
+    assert counts.optional_per_occurrence < DOCUMENTED_OPTIONAL_LIMIT
+    assert counts.union_valued_properties < measure(original).union_valued_properties
+    assert counts.canonical_bytes < measure(original).canonical_bytes
+    assert counts.enum_values == counts.const_nodes == 0
     prompt_items = json.loads(rendered.user_text)["output_schema"]["properties"]["requirements"][
         "items"
     ]
+    assert {"relation", "count", "negative", "event", "entity"} <= {
+        kind for branch in prompt_items["anyOf"] for kind in branch["properties"]["kind"]["enum"]
+    }
     if language_fields:
         # Reproduce the old compiler workload independently of the compacted result.
         image_ordinals = prompt_items["anyOf"][0]["properties"]["image_index"]["enum"]
@@ -159,6 +172,56 @@ def test_v16_planner_wire_budget_and_retained_fields(
     assert receipt["schema_sha256"] != (
         "d30aa18c3dd8c0589e2794d3cc09b5926f28be4df6b4133a11bb7494f5b6a4ee"
     )
+
+
+@pytest.mark.parametrize("attempt", [PlannerAttemptKind.FALLBACK, PlannerAttemptKind.REPAIR])
+def test_v16_escalation_uses_the_same_small_grammar(
+    tmp_path: Path, attempt: PlannerAttemptKind
+) -> None:
+    configured = profile()
+    configured["escalation"]["enabled"] = True
+    configured["escalation"]["roles"]["planner"]["enabled"] = True
+    configured["escalation"]["triggers"]["per_request"] = {"enabled": True, "repair_attempts": 1}
+    transport, _, _ = client(tmp_path, configured=settings(**configured))
+    kwargs, _ = transport.prepare(_planner_request(attempt, language_fields=True), escalation=True)
+    wire = kwargs["output_config"]["format"]["schema"]
+    _assert_supported(wire)
+    _assert_limits(wire)
+    assert measure(wire).enum_values == 0
+
+
+def _other_stage_schemas() -> dict[str, Any]:
+    _, concepts = render_concept_prompt("cup", frozenset({"en"}))
+    return {
+        "audit": AuditPlan.model_json_schema(),
+        "fold-order": order_check_response_schema(),
+        "count": SOURCE_COUNT_SCHEMA,
+        "reference-verification": response_schema(["r0"]),
+        "concept-selection": concepts,
+        "merged-escalation": project_merged_reply_schema(merged_request("Four cones.")),
+        "rewrite": EnhancementOutput.model_json_schema(),
+        "rewrite-same-intent": SameIntentOutput.model_json_schema(),
+    }
+
+
+def test_other_claude_stage_schema_families_stay_within_documented_limits() -> None:
+    for name, schema in _other_stage_schemas().items():
+        try:
+            _assert_limits(project_claude_response_schema(schema))
+        except (AssertionError, ValueError) as error:
+            pytest.fail(f"{name}: {error}")
+
+
+@pytest.mark.parametrize("field", ["kind", "role", "change_kind"])
+async def test_v16_local_decoder_refuses_removed_wire_enums(tmp_path: Path, field: str) -> None:
+    _, _, _, payload, _ = replay_cases()[0]
+    payload["requirements"][0][field] = "outside-domain"
+    transport, _, _ = client(tmp_path, fake=FakeClient(message(json.dumps(payload))))
+    rendered = _planner_request(PlannerAttemptKind.NORMAL, language_fields=True)
+    with pytest.raises(ValidationError, match=field):
+        decode_planner_reply(payload, "v16")
+    with pytest.raises(PlannerProviderError):
+        await transport.complete(rendered, lambda raw: decode_planner_reply(raw, "v16"))
 
 
 @pytest.mark.parametrize("image_index", [0, 65])

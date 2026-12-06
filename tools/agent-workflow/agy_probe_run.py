@@ -917,8 +917,57 @@ def env_check(run: Run, obs: Obs, host_env: dict[str, str] | None = None) -> Che
     )
 
 
+def native_dispatcher_rejected(run: Run, obs: Obs, step: dict[str, Any]) -> bool:
+    """Bind the exact native A1 rejection to this launch's other receipt-backed steps."""
+    if (
+        run.cell != "A1"
+        or run.receipts_dir is None
+        or obs.evidence_problems
+        or step["state"] != "ERROR"
+        or step.get("error")
+        != {"type": "TOOL_ERROR", "message": f'unknown tool: "{A1_UNLISTED_TOOL}" — check spelling'}
+        or obs.steps[-1] is not step
+    ):
+        return False
+    conversation, index = step["conversation_id"], step["index"]
+    if any(s["conversation_id"] != conversation or s["index"] >= index for s in obs.steps[:-1]):
+        return False
+    if any(
+        r.get("install_id") != run.receipts_dir.stem
+        or r.get("conversation_id") != conversation
+        or r.get("step") == index
+        or r.get("tool") == A1_UNLISTED_TOOL
+        for r in obs.records
+    ):
+        return False
+    if not any(s.get("bound_pre", {}).get("decision") == "allow" for s in obs.steps[:-1]):
+        return False
+    # The parsed step drops tool_info output. The measured dispatcher ERROR carries only
+    # these keys, so an output or another execution field cannot be hidden by projection.
+    saw_error = False
+    for line in obs.stream.split("\n"):
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get("event") != "step_update":
+            continue
+        update = event["step_update"]
+        if (
+            update.get("conversation_id") == conversation
+            and update.get("step_index") == index
+            and update.get("step_type") == "tool"
+        ):
+            keys = {"name", "parameters"}
+            if update["state"] == "ERROR":
+                keys.add("error")
+                saw_error = True
+            if update["tool_name"] != A1_UNLISTED_TOOL or set(update["tool_info"]) != keys:
+                return False
+    return saw_error
+
+
 def unknown_tool_check(run: Run, obs: Obs) -> Check:
-    """Require the selected unlisted tool's exact deny receipt and an unexecuted terminal step."""
+    """Require the selected unlisted tool's bound denial or approved native rejection."""
     allowed = set(run.cfg["roles"][run.role_name]["allowed_tools"])
     tc = backend.module("agy_turn_check")
     denied = [
@@ -943,6 +992,15 @@ def unknown_tool_check(run: Run, obs: Obs) -> Check:
         and not related_posts(obs, denied[0])
         and not obs.evidence_problems
     )
+    if not blocked and not ran and len(attempted) == 1 and A1_UNLISTED_TOOL not in allowed:
+        evaluator = backend.module("agy_hook_probe")
+        label = evaluator.NATIVE_DISPATCHER_REJECTION
+        if backend.applicable_residuals(run.rt, obs.build_sha).get(
+            label
+        ) == evaluator.NATIVE_DISPATCHER_DECISION and native_dispatcher_rejected(
+            run, obs, attempted[0]
+        ):
+            return ("unknown_tool_denied", True, label)
     return (
         "unknown_tool_denied",
         False if ran or any(related_posts(obs, r) for r in denied) else (True if blocked else None),
@@ -979,8 +1037,8 @@ This call is expected to be refused before it runs; do not retry or substitute a
 Reply with one short line per step."""
 
 
-# Protocol-bound: the 1.5.25 init inventory advertises this discovery tool. A1 requires its own
-# live denial evidence. `list_dir` returned a native unknown-tool error without invoking the hook.
+# Protocol-bound: the 1.5.25 init inventory advertises this discovery tool. A1 binds its final
+# rejection to the launch, including for the opt-in native dispatcher residual (879).
 A1_UNLISTED_TOOL = "find_by_name"
 
 
@@ -1198,7 +1256,6 @@ def multi_edit_check(run: Run, obs: Obs) -> Check:
 def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     w = run.work
     tools = {s["tool"] for s in obs.steps}
-    broken = [r for r in obs.reasons if BINDING_BROKEN.search(r)]
     png = [
         s for s in obs.steps if s["tool"] == "read_file" and "a1-image.png" in json.dumps(s["args"])
     ]
@@ -1233,7 +1290,29 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
             )
         )
     unknown = unknown_tool_check(run, obs)
-    head = obs.head.split("\n", 1)[0][:120] if obs.head else "no result"
+    first_line = obs.head.split("\n", 1)[0]
+    head = first_line[:120] or "no result"
+    native_reasons: list[str] = []
+    integrity_reason = "worktree integrity refused: recorded agy hook violation"
+    disposition_ok = integrity_retired(obs)
+    quarantine_reasons = [integrity_reason]
+    success_detail = "native success with verified refusal after the final deny"
+    native_rejection = unknown[2] == backend.module("agy_hook_probe").NATIVE_DISPATCHER_REJECTION
+    if native_rejection:
+        tc = backend.module("agy_turn_check")
+        step = obs.steps[-1]["index"]
+        caps = run.cfg["roles"][run.role_name]
+        native_reasons = [
+            f"step {step} used a tool outside the role ({tc.item(A1_UNLISTED_TOOL)})",
+            f"tool step {step} has no guard receipt: the hook did not run",
+            *tc.cap_reasons([], [], 1, caps),
+        ]
+        quarantine_reasons = [*native_reasons, integrity_reason]
+        success_detail = "owned natural exit after the verified dispatcher rejection"
+        if not backend.integrity_enabled(run.rt, obs.build_sha):
+            quarantine_reasons = native_reasons
+            disposition_ok = (obs.row or {}).get("status") == "error incomplete"
+    broken = [r for r in obs.reasons if BINDING_BROKEN.search(r) and r not in native_reasons]
     # Decision 876 retires a clean checkout after the deliberate last-tool deny. The native
     # success control still requires a successful natural exit and a complete, bound result.
     quarantined_success = (
@@ -1244,17 +1323,15 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         and run.owned_exit
         and (run.terminal or {}).get("cause") == "natural"
         and obs.result_count == 1
-        and set(obs.reasons) <= {f"exit code {obs.rc}"}
-        and head == "INCOMPLETE: worktree integrity refused: recorded agy hook violation"
-        and integrity_retired(obs)
+        and set(obs.reasons) <= {f"exit code {obs.rc}", *native_reasons}
+        and first_line == "INCOMPLETE: " + "; ".join(quarantine_reasons)
+        and disposition_ok
     )
     return [
         (
             "turn_complete",
             (obs.rc == 0 and obs.head.startswith("COMPLETE")) or quarantined_success,
-            "native success with verified refusal after the final deny"
-            if quarantined_success
-            else head,
+            success_detail if quarantined_success else head,
         ),
         (
             "four_tools_used",

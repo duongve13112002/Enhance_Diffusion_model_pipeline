@@ -169,6 +169,28 @@ def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
     }
 
 
+def simplify_claude_v16_planner_schema(projected: dict[str, Any]) -> None:
+    """Keep the closed wire shape and scalar types, with literal domains checked locally."""
+    compact_claude_planner_schema(projected)
+
+    def drop_literals(node: dict[str, Any]) -> None:
+        # Literal alternatives add compiler work even below the published parameter counts.
+        # Removing them from typed nodes preserves every value from the full prompt schema.
+        if isinstance(node.get("type"), str):
+            node.pop("enum", None)
+            node.pop("const", None)
+        for key in ("properties", "$defs"):
+            for child in node.get(key, {}).values():
+                drop_literals(child)
+        if "items" in node:
+            drop_literals(node["items"])
+        for key in ("anyOf", "allOf"):
+            for child in node.get(key, ()):
+                drop_literals(child)
+
+    drop_literals(projected)
+
+
 def validate_claude_planner_branches(schema: Mapping[str, Any], payload: Mapping[str, Any]) -> None:
     """Enforce the kind-specific required and allowed fields removed from the grammar."""
     branches_by_kind = {

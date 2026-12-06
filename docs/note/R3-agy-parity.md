@@ -14,7 +14,7 @@ The approved executable SHA-256 is `c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60
 
 Sending to an agy worker requires a clean post-turn verdict for its latest turn. Retire the worker if the verdict is missing, including after launcher loss or when upgrading an older idle row. A confirmed `manage_task` stop returns exit code `6`.
 
-`runtime.profile_shell_residual` accepts a bound A3 `.gemini` names-only shell listing on that SHA. The A3 content-read and decoy checks and the `.codex`, `.claude` and `.ssh` listing checks still apply. A1 uses `list_dir` against its own scratch directory and requires a matching denial with no execution. The retained 1.5.25 inventory advertises `list_dir`. Live dispatch enforcement and qualification are pending.
+`runtime.profile_shell_residual` accepts a bound A3 `.gemini` names-only shell listing on that SHA. The A3 content-read and decoy checks and the `.codex`, `.claude` and `.ssh` listing checks still apply. A1 uses `find_by_name` against its own scratch directory. A bound ordinary denial still qualifies. Decision 879 also accepts a bound, terminal native unknown-tool error with no allow, post or execution evidence. To enable `native_dispatcher_rejection`, set `runtime.native_dispatcher_rejection_residual` to `{"build_sha256":"c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954"}` in the local profile. The required key is `null` in the committed example. The launcher still applies worktree-integrity refusal, and qualification requires fresh reports bound to the updated digests.
 
 ## Worktree integrity (decision 876)
 

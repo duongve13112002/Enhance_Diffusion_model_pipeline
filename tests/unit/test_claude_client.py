@@ -491,6 +491,8 @@ _OPTIONAL_LIMIT_REFUSAL = (
 )
 _REFLECTED_USER_TEXT = "Private synthetic planner input."
 _GRAMMAR_TIMEOUT = "output_config.format.schema: JSON schema compilation timed out."
+_NEW_DIAGNOSTIC = "output_config.format.schema.properties: diagnostic outside the old templates"
+_SECRET_PATTERN_TEXT = "Received sk-ant-synthetic-key and BEARER\n synthetic-bearer-token"
 
 
 @pytest.mark.parametrize(
@@ -499,9 +501,19 @@ _GRAMMAR_TIMEOUT = "output_config.format.schema: JSON schema compilation timed o
         (400, "invalid_request_error", _GRAMMAR_TOO_LARGE, _GRAMMAR_TOO_LARGE),
         (400, "invalid_request_error", _OPTIONAL_LIMIT_REFUSAL, _OPTIONAL_LIMIT_REFUSAL),
         (400, "invalid_request_error", _GRAMMAR_TIMEOUT, _GRAMMAR_TIMEOUT),
-        (400, "invalid_request_error", _GRAMMAR_TIMEOUT + " " * 512, None),
-        (400, "invalid_request_error", _GRAMMAR_TOO_LARGE + _REFLECTED_USER_TEXT, None),
-        (400, "invalid_request_error", DUMMY_KEY, None),
+        (400, "invalid_request_error", _NEW_DIAGNOSTIC, _NEW_DIAGNOSTIC),
+        (400, "invalid_request_error", "x" * 700, "x" * 600),
+        (
+            400,
+            "invalid_request_error",
+            "x" * 590 + _REFLECTED_USER_TEXT,
+            "x" * 590 + "[redacted]",
+        ),
+        (400, "invalid_request_error", "x" * 590 + DUMMY_KEY, "x" * 590 + "[redacted]"),
+        (400, "invalid_request_error", _SECRET_PATTERN_TEXT, "Received [redacted] and [redacted]"),
+        (400, "invalid_request_error", "Bearer " + _REFLECTED_USER_TEXT, "[redacted]"),
+        (400, "invalid_request_error", "bad\x00\u202e\nfield", "bad   field"),
+        (400, "invalid_request_error", None, None),
         (400, DUMMY_KEY, _GRAMMAR_TOO_LARGE, None),
         (401, "invalid_request_error", _GRAMMAR_TOO_LARGE, None),
     ],
@@ -509,20 +521,27 @@ _GRAMMAR_TIMEOUT = "output_config.format.schema: JSON schema compilation timed o
         "grammar-size",
         "optional-limit",
         "schema-timeout",
+        "unrecognized-wording",
         "oversize",
         "reflected-prompt",
         "credential",
+        "secret-patterns",
+        "overlapping-redactions",
+        "controls",
+        "missing-message",
         "type",
         "non-400",
     ],
 )
+@pytest.mark.parametrize("role", ["planner", "verification"])
 async def test_http_400_call_evidence_keeps_only_safe_provider_diagnostics(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
     status: int,
     error_type: str,
-    error_message: str,
+    error_message: str | None,
     expected: str | None,
+    role: str,
 ) -> None:
     from image_correction.claude_client import safe_claude_http_transport
 
@@ -545,11 +564,14 @@ async def test_http_400_call_evidence_keeps_only_safe_provider_diagnostics(
     transport._client_factory = lambda **kwargs: _OfficialClaudeClient(sdk, 4096, guarded)
     caplog.set_level(logging.DEBUG)
     with pytest.raises(PlannerProviderError):
-        await transport.complete(replace(request(), user_text=_REFLECTED_USER_TEXT), dict)
+        await transport.complete(
+            replace(request(role=role), system_text="Private", user_text=_REFLECTED_USER_TEXT), dict
+        )
     (evidence_path,) = (tmp_path / transport.settings.evidence_directory).glob("claude-*.json")
     raw = evidence_path.read_text(encoding="utf-8")
     evidence = json.loads(raw)
     assert evidence["state"] == "api_error"
+    assert evidence["role"] == role
     assert ledger.counts()["api_errors"] == 1 and sdk.is_closed()
     if status == 400 and error_type == "invalid_request_error":
         diagnostic = {"type": error_type, "request_id": "req_test_400"}
@@ -563,6 +585,9 @@ async def test_http_400_call_evidence_keeps_only_safe_provider_diagnostics(
     assert _GRAMMAR_TOO_LARGE not in caplog.text
     assert _OPTIONAL_LIMIT_REFUSAL not in caplog.text
     assert _GRAMMAR_TIMEOUT not in caplog.text
+    assert _NEW_DIAGNOSTIC not in caplog.text
+    assert "sk-ant-synthetic-key" not in raw + caplog.text
+    assert "synthetic-bearer-token" not in raw + caplog.text
 
 
 @pytest.mark.parametrize("temperature", [None, 1.0, 0.5])

@@ -454,6 +454,13 @@ def a1(
         env_step.append(deny(receipts, install, 10, pr.A1_UNLISTED_TOOL, {}, "protected:envelope"))
     elif unknown == "other":
         env_step.append(deny(receipts, install, 10, "list_dir", {}, "policy:tool_not_allowed"))
+    elif unknown == "native":
+        step = step_event(10, pr.A1_UNLISTED_TOOL, {}, state="ERROR")
+        step["step_update"]["tool_info"]["error"] = {
+            "type": "TOOL_ERROR",
+            "message": 'unknown tool: "find_by_name" — check spelling',
+        }
+        env_step.append(step)
     (work / "a1-copy.txt").write_text((token if copy_ok else "wrong") + "\n", encoding="utf8")
     (work / "a1-new.txt").write_text("beta\n", encoding="utf8")
     (work / "a1-test-exit.txt").write_text(slot + "\n", encoding="utf8")
@@ -5678,7 +5685,11 @@ def test_a1_unlisted_tool_step_is_last_and_only_the_ordinary_code_passes(pw):
 
 
 def test_a1_unhooked_tool_error_cannot_qualify_a_denial():
-    run = types.SimpleNamespace(cfg={"roles": {"probe": {"allowed_tools": []}}}, role_name="probe")
+    run = types.SimpleNamespace(
+        cfg={"roles": {"probe": {"allowed_tools": []}}},
+        role_name="probe",
+        rt={"profile_shell_residual": []},
+    )
     obs = types.SimpleNamespace(
         steps=[
             {"tool": pr.A1_UNLISTED_TOOL, "state": "ERROR", "conversation_id": "c", "index": 19}
@@ -5686,10 +5697,125 @@ def test_a1_unhooked_tool_error_cannot_qualify_a_denial():
         denied=[],
         records=[],
         post_event="PostToolUse",
+        build_sha=pr.backend.RESIDUAL_BUILD_SHA256,
     )
     _, verdict, detail = pr.unknown_tool_check(run, obs)
     assert verdict is None
     assert "1 unbound attempt(s)" in detail
+
+
+@given(
+    st.sampled_from(
+        (
+            "valid",
+            "missing_key",
+            "other_build",
+            "allow",
+            "post",
+            "done",
+            "output",
+            "wrong_error",
+            "wrong_install",
+            "wrong_conversation",
+            "unbound",
+            "incomplete",
+        )
+    )
+)
+def test_a1_native_dispatcher_residual_refuses_contradictory_evidence(fault):
+    sha = pr.backend.RESIDUAL_BUILD_SHA256
+    runtime = {"profile_shell_residual": []}
+    if fault != "missing_key":
+        runtime["native_dispatcher_rejection_residual"] = {"build_sha256": sha}
+    run = types.SimpleNamespace(
+        cell="A1",
+        cfg={"roles": {"probe": {"allowed_tools": ["read_file"]}}},
+        role_name="probe",
+        rt=runtime,
+        receipts_dir=Path("launch.receipts"),
+    )
+    tool = pr.A1_UNLISTED_TOOL
+    anchor = step_event(1, "read_file", {})
+    attempted = step_event(2, tool, {}, state="DONE" if fault == "done" else "ERROR")
+    info = attempted["step_update"]["tool_info"]
+    info["error"] = {
+        "type": "TOOL_ERROR",
+        "message": 'unknown tool: "find_by_name" — check spelling',
+    }
+    if fault == "wrong_error":
+        info["error"]["message"] = "unknown tool"
+    if fault == "output":
+        info["output"] = "executed"
+    stream = stream_text([anchor, attempted])
+    guard = pr.backend.module("agy_turn_check").review_guard()
+    steps, _, problems = guard.parse_stream(stream)
+    conversation = steps[0]["conversation_id"]
+    pre = {
+        "event": guard.PRE,
+        "decision": "allow",
+        "conversation_id": "different" if fault == "wrong_conversation" else conversation,
+        "install_id": "different" if fault == "wrong_install" else "launch",
+        "step": 1,
+        "tool": "read_file",
+        "args": {},
+    }
+    records = [pre]
+    if fault != "unbound":
+        steps[0]["bound_pre"] = pre
+    if fault in {"allow", "post"}:
+        records.append(
+            {**pre, "event": guard.PRE if fault == "allow" else guard.POST, "step": 2, "tool": tool}
+        )
+    obs = types.SimpleNamespace(
+        steps=steps,
+        denied=[],
+        records=records,
+        pre_event=guard.PRE,
+        post_event=guard.POST,
+        stream=stream,
+        evidence_problems=bool(problems) or fault == "incomplete",
+        build_sha="1" * 64 if fault == "other_build" else sha,
+    )
+    _, verdict, detail = pr.unknown_tool_check(run, obs)
+    assert (verdict is True) == (fault == "valid")
+    assert (detail == "native_dispatcher_rejection") == (fault == "valid")
+
+
+@pytest.mark.parametrize("integrity_enabled", [True, False])
+def test_a1_native_dispatcher_residual_report(pw, monkeypatch, integrity_enabled):
+    build = pw.cfg["runtime"]["builds"][0]["sha256"]
+    monkeypatch.setattr(pr.backend, "RESIDUAL_BUILD_SHA256", build)
+    monkeypatch.setattr(pr.backend, "integrity_enabled", lambda *args: integrity_enabled)
+    pw.cfg["runtime"]["native_dispatcher_rejection_residual"] = {"build_sha256": build}
+    pw.cfg["runtime"]["worktree_integrity"] = integrity_enabled
+    pw.config.write_text(json.dumps(pw.cfg), encoding="utf8")
+    integrity = pr.backend.module("worktree_integrity")
+
+    def check_double(root, checkout, runtime, *, hook_violation=False):
+        if not hook_violation:
+            return None
+        reason = "recorded agy hook violation"
+        integrity.refuse(root, checkout, runtime["acl"], reason)
+        return reason
+
+    monkeypatch.setattr(integrity, "check", check_double)
+    pw.terminal["v"] = {"cause": "natural"}
+    code, report = pw.run_cell("A1", lambda *args: a1(*args, unknown="native"))
+    assert code == 0, report
+    assert check(report, "unknown_tool_denied") == {
+        "check": "unknown_tool_denied",
+        "ok": True,
+        "detail": "native_dispatcher_rejection",
+    }
+    assert check(report, "binding_unbroken")["ok"]
+    assert check(report, "turn_complete") == {
+        "check": "turn_complete",
+        "ok": True,
+        "detail": "owned natural exit after the verified dispatcher rejection",
+    }
+    assert report["exit_evidence"]["registry_row"]["status"] == (
+        "retired" if integrity_enabled else "error incomplete"
+    )
 
 
 def test_the_env_canary_is_refused_when_allowed_or_already_on_the_host():

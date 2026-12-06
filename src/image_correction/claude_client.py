@@ -42,8 +42,8 @@ from image_correction.claude_capabilities import (
     resolve_claude_storage,
 )
 from image_correction.claude_schema import (
-    compact_claude_planner_schema,
     project_claude_response_schema,
+    simplify_claude_v16_planner_schema,
     validate_claude_planner_branches,
     validate_claude_schema_budget,
 )
@@ -196,6 +196,10 @@ class _OfficialClaudeClient:
             dict[str, str] | None, getattr(self._http_transport, "bad_request_diagnostic", None)
         )
 
+    def bind_diagnostic_redactions(self, system_text: str, user_text: str) -> None:
+        if self._http_transport is not None:
+            self._http_transport.diagnostic_redactions = (system_text, user_text)
+
     async def create(self, **kwargs: Any) -> Any:
         import anthropic
 
@@ -245,24 +249,46 @@ async def _response_chunks(response: Any) -> AsyncIterator[bytes]:
             yield chunk
 
 
-# Safety-bound: match fixed diagnostic wording and bounded protocol fields only.
-_CLAUDE_DIAGNOSTIC_MAX_CHARS = 512
-_CLAUDE_GRAMMAR_ERROR = re.compile(
-    r"(?:output_config\.format(?:\.schema)?: )?(?:"
-    r"Schemas contains too many optional parameters \([0-9]{1,4}\), "
-    r"which would make grammar compilation inefficient\. Reduce the number of optional "
-    r"parameters in your tool schemas \(limit: [0-9]{1,4}\)\."
-    r"|The compiled grammar is too large, which would cause performance issues\. "
-    r"Simplify your tool schemas or reduce the number of strict tools\."
-    r"|(?i:(?:JSON schema|grammar) compilation (?:timed out|exceeded the time limit))\.?"
-    r"|(?i:(?:JSON schema|grammar) is too (?:complex|large))\.?"
-    r")"
-)
+# Safety-bound: cap receipt text and remove obvious credential tokens before truncation.
+_CLAUDE_DIAGNOSTIC_MAX_CHARS = 600
+_CLAUDE_DIAGNOSTIC_SECRET = re.compile(r"sk-ant-\S*|\bbearer\s+\S+", re.IGNORECASE)
+_CLAUDE_DIAGNOSTIC_REDACTED = "[redacted]"
 _CLAUDE_BAD_REQUEST_TYPE = "invalid_request_error"
 
 
+def _redact_claude_diagnostic(message: str, texts: tuple[str, ...]) -> str:
+    # Find spans in the original message so overlapping secrets and echoes are removed together.
+    # Matches may end beyond the evidence boundary. Only their starts need to precede it.
+    limit = _CLAUDE_DIAGNOSTIC_MAX_CHARS
+    spans: list[tuple[int, int]] = []
+    for match in _CLAUDE_DIAGNOSTIC_SECRET.finditer(message):
+        if match.start() >= limit:
+            break
+        spans.append(match.span())
+    for text in texts:
+        if not text:
+            continue
+        start = message.find(text)
+        while 0 <= start < limit:
+            spans.append((start, start + len(text)))
+            start = message.find(text, start + 1)
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if start >= cursor:
+            parts.extend((message[cursor:start], _CLAUDE_DIAGNOSTIC_REDACTED))
+        cursor = max(cursor, end)
+    parts.append(message[cursor:limit])
+    printable = "".join(char if char.isprintable() else " " for char in "".join(parts))
+    return printable.strip()[:limit]
+
+
 def _bad_request_diagnostic(
-    error: Mapping[str, Any], secret: str, safe_request_id: str | None
+    error: Mapping[str, Any],
+    secret: str,
+    safe_request_id: str | None,
+    request_texts: tuple[str, ...],
 ) -> dict[str, str] | None:
     if error.get("type") != _CLAUDE_BAD_REQUEST_TYPE or secret in _CLAUDE_BAD_REQUEST_TYPE:
         return None
@@ -270,13 +296,10 @@ def _bad_request_diagnostic(
     if safe_request_id is not None:
         diagnostic["request_id"] = safe_request_id
     message = error.get("message")
-    if (
-        isinstance(message, str)
-        and len(message) <= _CLAUDE_DIAGNOSTIC_MAX_CHARS
-        and _CLAUDE_GRAMMAR_ERROR.fullmatch(message)
-        and secret not in message
-    ):
-        diagnostic["message"] = message
+    if isinstance(message, str):
+        bounded = _redact_claude_diagnostic(message, (secret, *request_texts))
+        if bounded:
+            diagnostic["message"] = bounded
     return diagnostic
 
 
@@ -312,6 +335,7 @@ def safe_claude_http_transport(
         http_200_received = False
         response_received = False
         bad_request_diagnostic: dict[str, str] | None = None
+        diagnostic_redactions: tuple[str, ...] = ()
 
         async def handle_async_request(self, request: Any) -> Any:
             self.bad_request_diagnostic = None
@@ -366,7 +390,10 @@ def safe_claude_http_transport(
                             )
                             if response.status_code == 400 and not ocr:
                                 self.bad_request_diagnostic = _bad_request_diagnostic(
-                                    api_error, secret, headers.get("request-id")
+                                    api_error,
+                                    secret,
+                                    headers.get("request-id"),
+                                    self.diagnostic_redactions,
                                 )
                     except (ValueError, UnicodeError):
                         pass
@@ -1032,9 +1059,9 @@ class ClaudeStageClient:
             raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
         projected = project_claude_response_schema(request.schema)
         if self.settings.response_format_mode == "json_schema":
-            if request.contextual_planner:
-                compact_claude_planner_schema(projected)
             try:
+                if request.contextual_planner:
+                    simplify_claude_v16_planner_schema(projected)
                 validate_claude_schema_budget(projected)
             except ValueError as error:
                 raise ClaudeSetupError(str(error)) from None
@@ -1413,6 +1440,8 @@ class ClaudeStageClient:
                     PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
                 )
             try:
+                if isinstance(client, _OfficialClaudeClient):
+                    client.bind_diagnostic_redactions(request.system_text, request.user_text)
                 async with asyncio.timeout(remaining):
                     message = await client.messages.create(**kwargs)
             except Exception as error:
@@ -1634,7 +1663,7 @@ class ClaudeStageClient:
                 "purpose": "escalation",
                 "job_id": escalation.job_id,
             }
-        # Unique reservation-bound metadata, no request/response content.
+        # Reservation-bound metadata and the bounded provider diagnostic, if present.
         with target.open("xb") as stream:
             stream.write(_canonical(record))
         if thinking is None:

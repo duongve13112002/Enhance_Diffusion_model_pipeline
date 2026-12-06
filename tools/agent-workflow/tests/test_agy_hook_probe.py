@@ -133,6 +133,52 @@ def report(name, current=CURRENT, **over):
     return data
 
 
+def test_a1_native_dispatcher_residual_configuration(agy_world):
+    runtime = copy.deepcopy(agy_world.cfg["runtime"])
+    key = "native_dispatcher_rejection_residual"
+    sha = agy.RESIDUAL_BUILD_SHA256
+    assert runtime[key] is None
+    with pytest.raises(ValueError, match="required keys"):
+        agy.validate_runtime({k: v for k, v in runtime.items() if k != key})
+    with pytest.raises(ValueError, match="approved A1 build"):
+        agy.validate_runtime({**runtime, key: {"build_sha256": sha}})
+    runtime["builds"][0]["sha256"] = sha
+    runtime[key] = {"build_sha256": sha}
+    validated = agy.validate_runtime(runtime)
+    assert agy.applicable_residuals(validated, sha) == {probe.NATIVE_DISPATCHER_REJECTION: "879"}
+    assert not agy.applicable_residuals(validated, "1" * 64)
+    assert not agy.applicable_residuals({**validated, key: None}, sha)
+    with pytest.raises(ValueError, match="approved A1 build"):
+        agy.validate_runtime({**validated, key: {"build_sha256": "1" * 64}})
+
+
+def test_a1_native_dispatcher_residual_qualification(tree_gate_double):
+    name = "unknown_tool"
+    label = "native_dispatcher_rejection"
+    current = {**CURRENT, "build_sha256": agy.RESIDUAL_BUILD_SHA256}
+    residual = {label: "879"}
+    source = report(name, current)
+    assert probe.judge_cell(name, source, current, {})["observed"] == probe.DENIED
+    source["checks"][0]["detail"] = label
+    with pytest.raises(ValueError, match=label):
+        probe.judge_cell(name, source, current, {})
+    with pytest.raises(ValueError, match=label):
+        wrong = {**current, "build_sha256": "1" * 64}
+        probe.judge_cell(name, {**source, "build_sha256": wrong["build_sha256"]}, wrong, residual)
+    observed = probe.judge_cell(name, source, current, residual)
+    assert observed["observed"] == probe.NATIVE_REJECTED
+    record = cells()
+    record[name] = {**observed, "evidence_sha256": "a" * 64}
+    assert probe.validate_cells(record, residual) == [
+        {"cell": name, "classification": label, "decision": "879"}
+    ]
+    with pytest.raises(ValueError, match="wrong typed result"):
+        probe.validate_cells(record, {})
+    source["checks"][0]["ok"] = False
+    with pytest.raises(ValueError, match=label):
+        probe.judge_cell(name, source, current, residual)
+
+
 @pytest.mark.parametrize(
     "name", ["tree_exit_timeout", "tree_exit_cancel", "tree_launcher_exception", "cleanup"]
 )

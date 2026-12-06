@@ -69,9 +69,15 @@ allowed fields. Count-only and coalesced reader schemas fit the published
 counters. The shared structured-output preflight refuses wire schemas above
 the published optional or union-parameter ceilings before reserving a call.
 Count verification can exceed the union limit when a request carries several
-count rows. For HTTP 400, the receipt records the recognized provider error
-type, a validated request ID when supplied, and bounded grammar diagnostics
-matching fixed forms. The SDK and its logs receive a static error body.
+count rows.
+
+The R8 receipt again contained the 400 type and request ID only. The transport
+used fixed diagnostic templates. For `invalid_request_error`
+on HTTP 400, the common stage transport now retains up to 600 characters of
+provider diagnostic text in the call receipt. It removes credential patterns,
+the loaded key, exact full prompt echoes, and control characters before
+persistence. The SDK receives a static error body. The r8 provider cause
+and live compiler acceptance remain unverified.
 [Offline limits checks](../../tests/unit/test_claude_v16_limits.py) ·
 [HTTP evidence checks](../../tests/unit/test_claude_client.py)
 
