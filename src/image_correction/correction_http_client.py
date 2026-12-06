@@ -64,10 +64,10 @@ from image_correction.generation_http_client import (
     GenerationHttpClientError,
     _error_code,
     _json_object,
-    _label_from_headers,
     _read_bounded,
     bearer_authorization,
     loopback_endpoint,
+    require_deliverable_headers,
 )
 from image_correction.generation_pipeline import GenerationPipelineError
 from image_correction.outbound_tls import (
@@ -557,15 +557,11 @@ class HttpEditService:
             else:
                 digest = hashlib.sha256(reply.body).hexdigest()
                 try:
-                    label, _truncated = _label_from_headers(reply.headers)
-                except GenerationPipelineError:
-                    raise _unreadable() from None
-                if (
-                    digest != document["sha256"]
-                    or reply.headers.get("x-image-sha256") != digest
-                    or label.label != document["label"]
-                ):
-                    raise EditServiceError("edit_deliverable_mismatch")
+                    require_deliverable_headers(reply.headers, digest, declared=document)
+                except GenerationPipelineError as label_error:
+                    if label_error.code == "deliverable_label_invalid":
+                        raise _unreadable() from None
+                    raise EditServiceError("edit_deliverable_mismatch") from None
                 if document["kind"] != "source":
                     images.append(EditImage(document["kind"], digest, reply.media_type, reply.body))
                 passed = state == "completed" and document["label"] == "passed"

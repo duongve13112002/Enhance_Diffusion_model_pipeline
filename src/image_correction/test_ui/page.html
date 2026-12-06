@@ -218,6 +218,7 @@ function stageBlock(run, stage) {
   return box;
 }
 function labelForm(stageRunId) {
+  const caseId = "case-1";
   const form = el("div"); form.append(el("b", "Your verdict: "));
   const verdict = el("select"); ["pass", "fail"].forEach((v) => verdict.append(el("option", v)));
   const crit = {};
@@ -229,10 +230,22 @@ function labelForm(stageRunId) {
   const note = el("input"); note.maxLength = limits.max_note_characters; note.placeholder = "note";
   const save = el("button", "Save label"); save.type = "button";
   const out = el("span", "", "note");
+  const fields = [verdict, ...Object.values(crit), note, save];
+  fields.forEach((field) => { field.disabled = true; });
+  api("/api/labels/" + encodeURIComponent(stageRunId) + "/" + caseId).then(({label}) => {
+    if (label) {
+      verdict.value = label.verdict;
+      Object.entries(crit).forEach(([name, field]) => {
+        field.value = label.criteria?.[name] ?? "na";
+      });
+      note.value = label.note ?? "";
+    }
+    fields.forEach((field) => { field.disabled = false; });
+  }).catch((e) => { out.textContent = " Could not load label: " + e.message; out.className = "err"; });
   save.addEventListener("click", async () => {
     try {
       const criteria = {}; Object.keys(crit).forEach((k) => { criteria[k] = crit[k].value; });
-      const r = await api("/api/labels", "POST", {run_id: stageRunId, case_id: "case-1", verdict: verdict.value, criteria, note: note.value});
+      const r = await api("/api/labels", "POST", {run_id: stageRunId, case_id: caseId, verdict: verdict.value, criteria, note: note.value});
       out.textContent = " saved #" + r.ordinal;
     } catch (e) { out.textContent = " " + e.message; out.className = "err"; }
   });

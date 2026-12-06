@@ -286,10 +286,15 @@ class AuthoritySettings(_Strict):
     kept_host_decision: Literal["126"]
 
 
+# Artifact-bound qualification and independently versioned placement wire shapes.
+QualifiedPlacementRevision = Literal["PLACEMENT_REFINE_V09"]
+PlacementProposalRevision = QualifiedPlacementRevision | Literal["PLACEMENT_REFINE_V11"]
+
+
 class C2Settings(_Strict):
     disposition: C2Disposition
     # Artifact-bound identity of the accepted C2 contract; null when BLOCKED.
-    accepted_revision: Literal["PLACEMENT_REFINE_V09"] | None
+    accepted_revision: QualifiedPlacementRevision | None
     # Decision 124b/127: the initial phase always runs review-required placement.
     initial_placement_policy: Literal["review_required"]
 

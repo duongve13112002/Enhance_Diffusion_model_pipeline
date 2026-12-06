@@ -33,7 +33,11 @@ from .managed_embeddings import (
     ManagedEmbeddingWorkerExhaustedError,
 )
 from .mistral_multimodal_embedding_artifacts import WEIGHTS_FILE, open_mistral_snapshot
-from .paths import managed_environment_paths, managed_worker_environment_paths
+from .paths import (
+    managed_environment_paths,
+    managed_worker_environment_paths,
+    scoped_runtime_environment,
+)
 from .qwen_embedding_backend import (
     _DeviceSelection,
     _join_owned_future,
@@ -89,16 +93,8 @@ def mistral_embedding_environment(settings: ManagedEmbeddingSettings) -> Iterato
         HF_HUB_DISABLE_UPDATE_CHECK="1",
         HF_TOKEN_PATH=str(settings.cache_path / "unused-token"),
     )
-    previous = {key: os.environ.get(key) for key in values}
-    try:
-        os.environ.update(values)
+    with scoped_runtime_environment(values):
         yield
-    finally:
-        for key, original in previous.items():
-            if original is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = original
 
 
 def _require_offline(settings: ManagedEmbeddingSettings) -> None:

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import re
-from collections.abc import Iterable, Mapping
+import tempfile
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from os.path import normcase
 from pathlib import Path, PureWindowsPath
@@ -76,6 +79,25 @@ def managed_environment_paths(
         )
     )
     return values
+
+
+@contextmanager
+def scoped_runtime_environment(values: Mapping[str, str]) -> Iterator[None]:
+    """Apply validated service paths for one listener process and restore its caller's state."""
+    previous = {name: os.environ.get(name) for name in values}
+    previous_temp = tempfile.tempdir
+    try:
+        os.environ.update(values)
+        # tempfile can have cached the parent directory before the listener started.
+        tempfile.tempdir = values["TEMP"]
+        yield
+    finally:
+        tempfile.tempdir = previous_temp
+        for name, original in previous.items():
+            if original is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = original
 
 
 def managed_worker_environment_paths(

@@ -23,7 +23,7 @@ from .gpu_lease import GpuLeaseManager, slot_gpu_leases_from_settings
 from .host_service_set import GpuServiceKind, lease_participant_label
 from .image_generation import json_digest
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
-from .paths import ProjectPathError, managed_environment_paths
+from .paths import ProjectPathError, managed_environment_paths, scoped_runtime_environment
 from .private_flux_evaluation import (
     FluxRouteError,
     flux_service_from_settings,
@@ -547,16 +547,8 @@ def managed_runtime_environment(resolved: object, service_id: str) -> Iterator[N
         values = managed_environment_paths(project_root, cache_root, temp_root, service_id)
     except (OSError, ProjectPathError) as error:
         raise ManagedServiceServerError("managed cache or temporary path is unavailable") from error
-    previous = {name: os.environ.get(name) for name in values}
-    try:
-        os.environ.update(values)
+    with scoped_runtime_environment(values):
         yield
-    finally:
-        for name, original in previous.items():
-            if original is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = original
 
 
 def _required_attr(value: object, name: str) -> Any:

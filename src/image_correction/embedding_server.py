@@ -83,6 +83,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
+from image_correction.paths import managed_environment_paths, scoped_runtime_environment
 from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.service_boundary import (
@@ -890,14 +891,21 @@ def serve_managed_embedding_service(
     ``run_server`` is a test seam; the default is the draining listener (S2).
     """
 
+    from .resources import validate_inprocess_embedding_precision
+
     settings, api = assemble_embedding_service_settings(resolved)
+    validate_inprocess_embedding_precision(settings.allow_tf32, settings.worker_count)
     if settings.family == MISTRAL_EMBEDDING_FAMILY:
         from .mistral_multimodal_embedding_backend import mistral_embedding_environment
 
         with mistral_embedding_environment(settings):
             _serve_managed_embedding_service(resolved, settings, api, run_server=run_server)
     else:
-        _serve_managed_embedding_service(resolved, settings, api, run_server=run_server)
+        environment = managed_environment_paths(
+            settings.project_root, settings.cache_path, settings.temp_path, None
+        )
+        with scoped_runtime_environment(environment):
+            _serve_managed_embedding_service(resolved, settings, api, run_server=run_server)
 
 
 def _serve_managed_embedding_service(
@@ -913,11 +921,8 @@ def _serve_managed_embedding_service(
         validate_host_service_set(resolved, "embedding")
     except HostServiceSetError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from error
-    from .resources import initialize_owned_torch_precision, validate_inprocess_embedding_precision
+    from .resources import initialize_owned_torch_precision
 
-    validate_inprocess_embedding_precision(
-        managed_embedding.allow_tf32, managed_embedding.worker_count
-    )
     initialize_owned_torch_precision((managed_embedding.allow_tf32,), "embedding_server")
     service_section = resolved.settings.embedding
     if service_section is None:

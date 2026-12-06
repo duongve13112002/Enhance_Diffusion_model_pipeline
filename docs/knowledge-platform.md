@@ -61,6 +61,8 @@ Only `float` encoding and the configured model/dimension are accepted. A standar
 
 For the curator API, `knowledge.api.cleanup_timeout_seconds` is a cleanup grace period. When a synchronous store operation outlives it, the response remains discarded and admission capacity stays occupied until the thread actually exits; the middleware does not claim to cancel Python thread work. This prevents overlapping mutation ownership at the cost of capacity remaining unavailable if a dependency never returns.
 
+Curator boot scopes cache and temporary files below the profile's `paths.cache_root` and `paths.temp_root`. Standalone embedding boot uses its configured engine cache and temporary directories. Both listeners refuse an out-of-project target before composing the service.
+
 ## Producing the external embedding evidence
 
 `knowledge-serve` loads the hash-bound probe named by `knowledge.embedding.capability_evidence_path/sha256` and refuses to start without a matching file. `embedding-probe` is the standalone producer ([note](note/R3-window-d7d8-embedding-probe.md)):

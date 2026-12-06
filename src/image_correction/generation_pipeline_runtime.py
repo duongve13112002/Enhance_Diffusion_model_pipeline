@@ -2127,7 +2127,11 @@ class ProductionGenerationStages:
         session: AbstractAsyncContextManager[GenerationVerifier]
         if isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
             requests = {}
-            if is_trusted_generation_ledger(plan.ledger) and plan.ledger.enhanced_prompt_id is None:
+            verification_skipped = (
+                not is_trusted_generation_ledger(plan.ledger)
+                or plan.ledger.enhanced_prompt_id is not None
+            )
+            if not verification_skipped:
                 for candidate in candidates:
                     request = build_generation_verification_request(
                         job_id=context.job_id,
@@ -2146,6 +2150,7 @@ class ProductionGenerationStages:
                 original_prompt_sha256=plan.ledger.original_prompt_sha256,
                 record=record,
                 expected_requests=requests,
+                verification_skipped=verification_skipped,
             )
         elif source is not None and record is not None:
             session = source.session(

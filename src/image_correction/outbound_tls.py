@@ -10,6 +10,7 @@ certificate verification on; the project never builds an unverified client.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import ssl
 import sys
@@ -22,14 +23,37 @@ from .paths import ProjectPathError, ProjectPaths, _without_extended_drive_prefi
 MAX_CA_BUNDLE_BYTES = 4_194_304
 # Protocol-bound: accepted PEM file suffixes.
 CA_BUNDLE_SUFFIXES = frozenset({".pem", ".crt"})
-# Protocol-bound: loopback hosts no public CA can certify.
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 # Safety-bound: the credential root that trust material must never share.
 _SECRETS_DIRECTORY = ".secrets"
 
 
 class OutboundTlsError(ValueError):
     """A configured CA bundle is unusable; the message never names the file."""
+
+
+def _unsupported_ipv6(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return isinstance(address, ipaddress.IPv6Address) and (
+        address.ipv4_mapped is not None or address.scope_id is not None
+    )
+
+
+def is_loopback_ip_literal(host: str) -> bool:
+    """Recognize an unscoped, unmapped loopback IP without resolving names."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback and not _unsupported_ipv6(address)
+
+
+def _needs_loopback_bundle(host: str, label: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host == "localhost"
+    if _unsupported_ipv6(address):
+        raise ValueError(f"{label} endpoint uses an unsupported IP literal")
+    return address.is_loopback
 
 
 def validate_ca_bundle_setting(value: str | None, *, base_url: str | None, label: str) -> None:
@@ -42,8 +66,10 @@ def validate_ca_bundle_setting(value: str | None, *, base_url: str | None, label
 
     parsed = urlsplit(base_url) if base_url is not None else None
     https = parsed is not None and parsed.scheme == "https"
+    host = parsed.hostname if parsed is not None else None
+    loopback = host is not None and _needs_loopback_bundle(host, label)
     if value is None:
-        if https and parsed is not None and parsed.hostname in _LOOPBACK_HOSTS:
+        if https and loopback:
             raise ValueError(f"{label} loopback HTTPS endpoint requires tls_ca_bundle_file")
         return
     if not https:
@@ -291,6 +317,7 @@ __all__ = [
     "MAX_CA_BUNDLE_BYTES",
     "OutboundTlsError",
     "client_verify",
+    "is_loopback_ip_literal",
     "require_https_for_bundle",
     "resolve_ca_bundle",
     "validate_ca_bundle_location",

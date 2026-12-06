@@ -9,7 +9,6 @@ A profile that may spend (``paid`` set) names the provider window its calls are 
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -38,6 +37,7 @@ from image_correction.generation_registry import (
     GENERATOR_ID_PATTERN,
     SIZE_PATTERN,
 )
+from image_correction.outbound_tls import is_loopback_ip_literal
 from image_correction.paths import ProjectPathError, ProjectPaths
 
 CONTRACT: Final = "r3-test-ui/1"
@@ -185,19 +185,14 @@ class UiSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_ui(self) -> Self:
-        try:
-            address = ipaddress.ip_address(self.bind_host)
-        except ValueError:
-            raise ValueError("bind_host must be a loopback IP literal") from None
-        if not address.is_loopback or getattr(address, "ipv4_mapped", None) is not None:
+        if not is_loopback_ip_literal(self.bind_host):
             raise ValueError("bind_host must be a loopback IP literal")
         for host in self.allowed_hosts:
             match = _HOST_PORT.fullmatch(host)
             if match is None or int(match.group(2)) != self.port:
                 raise ValueError("allowed_hosts entries must be <loopback host>:<port>")
-            if match.group(1) not in {"localhost", f"[{self.bind_host}]", self.bind_host} and (
-                not _is_loopback_literal(match.group(1))
-            ):
+            hostname = match.group(1)
+            if hostname != "localhost" and not is_loopback_ip_literal(hostname.strip("[]")):
                 raise ValueError("allowed_hosts entries must be loopback hosts")
         if len(set(self.allowed_hosts)) != len(self.allowed_hosts):
             raise ValueError("allowed_hosts lists each host once")
@@ -214,13 +209,6 @@ class UiSettings(FrozenConfigModel):
 
     def profile(self, profile_id: str) -> ProfileSettings | None:
         return next((item for item in self.profiles if item.profile_id == profile_id), None)
-
-
-def _is_loopback_literal(value: str) -> bool:
-    try:
-        return ipaddress.ip_address(value.strip("[]")).is_loopback
-    except ValueError:
-        return False
 
 
 def load_ui_settings(paths: ProjectPaths, config_path: str | Path) -> UiSettings:

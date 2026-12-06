@@ -68,6 +68,7 @@ REFUSAL_JOB_NOT_REGISTERED: Final = "arm_job_not_registered"
 REFUSAL_NAMED_JOB_NOT_REGISTERED: Final = "named_verifier_job_not_registered"
 REFUSAL_NAMED_VERIFIER_PROFILE: Final = "named_verifier_profile_invalid"
 REFUSAL_VERIFIER_BINDING: Final = "verification_binding_mismatch"
+VERIFICATION_SKIPPED: Final = "verification_skipped"
 REFUSAL_NAMED_BUDGET: Final = "budget_exhausted"
 # Decision 537: the profile does not list the verifier's provider (the closed reason of the edit
 # path, so a job record and a verdict name it the same way on both).
@@ -114,6 +115,7 @@ class VerifierJobRecord:
     transfers: ImageTransferLog | None = field(default=None, repr=False, compare=False)
     request_ids: list[str] = field(default_factory=list, repr=False, compare=False)
     reader_window: str | None = None
+    verification_skipped: bool = False
 
     def image_transfers(self) -> list[dict[str, Any]]:
         if self.transfers is None:
@@ -151,6 +153,8 @@ class VerifierJobRecord:
             ]
         if self.refusal is not None:
             record["refusal"] = self.refusal
+        elif self.verification_skipped and self.calls_dispatched == 0:
+            record[VERIFICATION_SKIPPED] = True
         if self.failures:
             record["failures"] = [dict(item) for item in self.failures]
         sent = self.image_transfers()
@@ -287,7 +291,13 @@ class NamedClaudeGenerationVerifierSource:
         original_prompt_sha256: str,
         record: VerifierJobRecord,
         expected_requests: Mapping[str, GenerationVerificationRequest] | None = None,
+        verification_skipped: bool = False,
     ) -> AsyncIterator[GenerationVerifier]:
+        if verification_skipped and expected_requests == {}:
+            record.verification_skipped = True
+            yield RefusedGenerationVerifier(VERIFICATION_SKIPPED, "No verification was planned.")
+            return
+        record.verification_skipped = False
         settings = self._resolved.settings
         registered = self._manifest.admits(
             mode=ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
@@ -295,7 +305,8 @@ class NamedClaudeGenerationVerifierSource:
         selection = settings.generation_verification
         claude = settings.claude
         bound = (
-            bool(expected_requests)
+            not verification_skipped
+            and bool(expected_requests)
             and claude is not None
             and record.reader_window == claude.ledger.reader_window
             and record.route == VERIFIER_ROUTE_NAMED_CLAUDE

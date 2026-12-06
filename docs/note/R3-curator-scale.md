@@ -2,6 +2,8 @@
 
 R-225, R-261, R-267. The CLI workflows are documented in [Knowledge platform](../knowledge-platform.md#folder-curation-at-scale).
 
+**Decision 807 import.** The `knowledge-curator-import-report-v1` receipt recorded `imported` with stored lifecycle `draft` and review state `pending_review`. Approval requires the user's PIN and a separate `decide` action. The [decision index](../../tasks/DECISIONS_INDEX.md) identifies the local receipt.
+
 The scratch baseline used generated images and an owned terminal/PIN double on the canonical CPython 3.12.10 environment. On 1,081 starting heads, approval of 25 records took 41.93 s. Head reads took 18.92 s and store graph validation took 17.84 s. SQLite COMMIT totaled 0.22 s. See the task's `legacy-profile.json` and its recorded SHA-256. This motivated sharing read and graph checks across bounded transactions. The single-record knowledge-v1 API and the batch CLI call the same pending-state and revision rules.
 
 The manifest binds exact relative file spellings and bytes, semantic topic/digest fields, rights, proposed chunk digests, the importer, the store identity and its resolved DB path, and any external concept or publisher heads. Stable-artifact reads bind the bytes parsed and materialized to the captured hashes. Ordinary drafts, approval grants and import audit rows have independent lifecycles. Copy a database and blobs with the verified backup command. Consuming an approval still depends on the original logical store and location.

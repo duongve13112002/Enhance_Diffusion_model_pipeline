@@ -72,6 +72,7 @@ from image_correction.knowledge_runtime import (
 from image_correction.knowledge_service_identity import KnowledgeServiceIdentityMiddleware
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.managed_embeddings import ManagedEmbeddingBackendFactory
+from image_correction.paths import managed_environment_paths, scoped_runtime_environment
 from image_correction.service_boundary import (
     GatewayKeyActorAuthorizer,
     InboundSecurity,
@@ -686,8 +687,8 @@ def serve_curator_service(
     ``run_server`` is a test seam; the default is the draining listener (S2).
     """
 
-    # Decision 364(3) keeps production embeddings external. A test factory can inject an
-    # in-process embedding. Optional concept routes own their separate model pool.
+    # Decision 364(3) keeps production embeddings external. A test factory can inject
+    # an in-process embedding. Optional concept routes own a separate model pool.
     runtime = assemble_knowledge_runtime_settings(resolved)
     if (
         runtime.managed_embedding is not None
@@ -697,6 +698,27 @@ def serve_curator_service(
         and runtime.api.enable_bundles
     ):
         raise KnowledgeRuntimeConfigurationError(IN_PROCESS_EMBEDDING_REFUSAL)
+    cache = resolved.managed_paths.get("cache_root")
+    temp = resolved.managed_paths.get("temp_root")
+    if cache is None or temp is None:
+        raise KnowledgeRuntimeConfigurationError("managed cache or temporary path is unavailable")
+    environment = managed_environment_paths(resolved.project_paths.root, cache, temp, "knowledge")
+    with scoped_runtime_environment(environment):
+        _serve_curator_service(
+            resolved,
+            authorizer=authorizer,
+            run_server=run_server,
+            managed_embedding_backend_factory=managed_embedding_backend_factory,
+        )
+
+
+def _serve_curator_service(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    authorizer: TrustedGatewayAuthorizer | None,
+    run_server: KnowledgeServerRunner | None,
+    managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None,
+) -> None:
     composition = compose_curator_service(
         resolved,
         authorizer=authorizer,

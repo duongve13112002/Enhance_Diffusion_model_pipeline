@@ -836,11 +836,7 @@ class HttpGenerationService:
             media_types=_IMAGE_MEDIA_TYPES,
         )
         digest = hashlib.sha256(reply.body).hexdigest()
-        label, truncated = _label_from_headers(reply.headers)
-        if reply.headers.get(HEADER_SHA256.lower()) != digest:
-            raise GenerationPipelineError("deliverable_digest_mismatch", 502)
-        if declared is not None:
-            _require_declared(declared, digest, label, truncated)
+        label = require_deliverable_headers(reply.headers, digest, declared=declared)
         return RemoteDeliverable(reply.body, reply.media_type, digest, label)
 
     # --- transport --------------------------------------------------------------------
@@ -986,6 +982,18 @@ class HttpGenerationService:
                 failed_at = self._monotonic()
             finally:
                 run.finish(step.url, outcome, retry_after)
+
+
+def require_deliverable_headers(
+    headers: Mapping[str, str], digest: str, *, declared: Mapping[str, Any] | None
+) -> DeliverableLabel:
+    """Bind one image response to its bytes and, when supplied, the full receipt label."""
+    label, truncated = _label_from_headers(headers)
+    if headers.get(HEADER_SHA256.lower()) != digest:
+        raise GenerationPipelineError("deliverable_digest_mismatch", 502)
+    if declared is not None:
+        _require_declared(declared, digest, label, truncated)
+    return label
 
 
 def _label_from_headers(headers: Mapping[str, str]) -> tuple[DeliverableLabel, int | None]:

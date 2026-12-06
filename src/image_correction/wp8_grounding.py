@@ -9,8 +9,8 @@ The branch is selected by ``WP8Settings.c2.disposition``:
 
 - ``blocked``: no placement evidence is expected. The gate is ``not_passed`` with
   ``c2_blocked_no_continuation`` and C02/C05 keep their actual review/unsupported stops.
-- ``accepted`` (``PLACEMENT_REFINE_V09``): every placement case needs an actual
-  proposal, measured before any editor dispatch, plus the pre-registered annotation and
+- ``accepted``: every placement case needs an actual proposal on the qualified revision,
+  measured before any editor dispatch, plus the pre-registered annotation and
   an independent visual verdict. Under ``review_required`` F4 may retain a non-executable
   proposal, but ``placement_not_permitted`` still records the absence of exact
   human acceptance. A pending proposal never makes this gate pass.
@@ -48,6 +48,7 @@ from image_correction.wp8_contracts import (
     GROUNDING_SCHEMA,
     C2Disposition,
     C2Settings,
+    PlacementProposalRevision,
     RunId,
     WP8ContractError,
     canonical_sha256,
@@ -59,7 +60,7 @@ ANNOTATION_SCHEMA = "r2-wp8-grounding-annotation-v1"
 VISUAL_REVIEW_SCHEMA = "r2-wp8-grounding-visual-v1"
 # Artifact-bound identity of the accepted C2 placement contract.
 ACCEPTED_PLACEMENT_REVISION = "PLACEMENT_REFINE_V09"
-# Protocol-bound copy of observation_audit.PlacementCode at PLACEMENT_REFINE_V09. A test on the
+# Protocol-bound copy of observation_audit.PlacementCode. A test on the
 # merged C2 code asserts equality. An unknown ``placement_`` code is protocol drift and fails
 # closed instead of being ignored.
 PLACEMENT_WIRE_CODES: tuple[str, ...] = (
@@ -73,6 +74,7 @@ PLACEMENT_WIRE_CODES: tuple[str, ...] = (
     "placement_target_unbound",
     "placement_target_ambiguous",
     "placement_count_unestablished",
+    "placement_count_verdict_required",
     "placement_relation_unestablished",
     "placement_relation_unsupported",
     "placement_response_invalid",
@@ -291,10 +293,10 @@ class GroundingAnnotation(_Strict):
 
 
 class PlacementProposal(_Strict):
-    """One placement proposal for a case, as the accepted C2 code reported it."""
+    """One placement proposal for a case, using a supported C2 wire revision."""
 
     case_id: RegistryId
-    revision: Literal["PLACEMENT_REFINE_V09"]
+    revision: PlacementProposalRevision
     relation: PlacementRelation | None
     host_box: BoxField | None
     instance_boxes: Annotated[
@@ -604,6 +606,8 @@ def evaluate_gate(
     records: list[dict[str, object]] = []
     reasons: list[str] = []
     for case in cases:
+        if accepted and case.proposal is not None and case.proposal.revision != code_revision:
+            raise GroundingError("the proposal revision is not the accepted C2 revision")
         record, reason = _case_record(case, accepted=accepted)
         records.append(record)
         if reason is not None:
