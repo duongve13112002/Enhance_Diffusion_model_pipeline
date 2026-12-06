@@ -243,12 +243,16 @@ def _planner_rules_head(language_fields: bool) -> str:
 
 def _template_fingerprint(template_id: str, language_fields: bool) -> str:
     """Bind shared planner coverage/carrier guidance as well as the merged duties."""
+    # The merged planner uses payload v5. Keep illustrations as a separate fingerprint part.
+    planner_template = _PLANNER_SYSTEM_TEXT.format(
+        contract_version=PLANNER_PAYLOAD_CONTRACT_VERSION, illustrations="{illustrations}"
+    )
     parts: tuple[str, ...] = (
         template_id,
         _SYSTEM_WITH_PLAN,
         _SYSTEM_WITHOUT_PLAN,
         MERGED_PLANNER_WIRE_REVISION,
-        _PLANNER_SYSTEM_TEXT,
+        planner_template,
         _render_illustrations(),
         _PLANNER_SCHEMA_TOKEN,
         _MERGED_PLAN_SCHEMA_PATH,

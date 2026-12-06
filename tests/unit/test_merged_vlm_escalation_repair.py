@@ -104,7 +104,7 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
         contract._SYSTEM_WITH_PLAN,
         contract._SYSTEM_WITHOUT_PLAN,
         contract.MERGED_PLANNER_WIRE_REVISION,
-        contract._PLANNER_SYSTEM_TEXT,
+        contract._PLANNER_SYSTEM_TEXT.replace("{contract_version}", "5"),
         contract._render_illustrations(),
         contract._PLANNER_SCHEMA_TOKEN,
         contract._MERGED_PLAN_SCHEMA_PATH,

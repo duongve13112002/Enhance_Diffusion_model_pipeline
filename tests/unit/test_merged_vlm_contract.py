@@ -659,10 +659,11 @@ def test_the_prompt_contract_mirrors_the_code_owned_template() -> None:
             (blocks[heading],) = re.findall(r"^```text\n(.*?)\n```$", body, re.M | re.S)
     assert blocks["System text with plan"] == contract._SYSTEM_WITH_PLAN
     assert blocks["System text without plan"] == contract._SYSTEM_WITHOUT_PLAN
+    planner_template = contract._PLANNER_SYSTEM_TEXT.replace("{contract_version}", "5")
     expected = hashlib.sha256(
         f"{contract.MERGED_VLM_TEMPLATE_ID}\0{contract._SYSTEM_WITH_PLAN}\0"
         f"{contract._SYSTEM_WITHOUT_PLAN}\0{contract.MERGED_PLANNER_WIRE_REVISION}\0"
-        f"{contract._PLANNER_SYSTEM_TEXT}\0{contract._render_illustrations()}\0"
+        f"{planner_template}\0{contract._render_illustrations()}\0"
         f"{contract._PLANNER_SCHEMA_TOKEN}\0{contract._MERGED_PLAN_SCHEMA_PATH}\0"
         f"{contract._PLANNER_EDIT_OPERATION_TEXT}".encode()
     ).hexdigest()

@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Merged VLM fingerprints (R-261)
+
+Reproduce the established v18/v19 digests by hashing the shared planner template with its v15 payload version filled in. [Offline evidence](docs/note/R3-planner-v16-binding.md#offline-evidence)
+
 ## Claude prompt-only replies (R-261)
 
 The common stage client carries the full schema in a separate user data block because it can quote job text. The client budgets the extra bytes before dispatch and binds them into call evidence. [r11 diagnosis and offline checks](docs/note/R3-planner-v16-binding.md#r11-claude-reply-contract-across-roles)

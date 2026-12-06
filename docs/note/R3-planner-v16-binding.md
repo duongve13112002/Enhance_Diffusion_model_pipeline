@@ -10,6 +10,8 @@ to select the standalone revision and reader route.
 
 ## Offline evidence
 
+Commit `e7311f16` parameterized the payload version in the shared planner template. The merged v18/v19 requests still project planner wire v15, whose payload version is 5. Interpolating that version before hashing reproduces both original pins. [Merged prompt contract](../../prompts/vlm/merged-vlm.md) · [Fingerprint tests](../../tests/unit/test_audit_a1_round3.py)
+
 The generation planner forwards the selected wire revision into its local
 split-request metadata and candidate extraction. WP8 grounding accepts the
 v16 count-verdict refusal code; the archived V09 qualification keeps its

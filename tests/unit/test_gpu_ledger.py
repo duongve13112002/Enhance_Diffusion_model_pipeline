@@ -290,15 +290,22 @@ def test_ledger_view_reports_the_reservations_without_tokens_or_paths(
     second = budgeted(project_tmp, 2 * GIB).acquire((0,))
     try:
         view = budgeted(project_tmp, GIB).ledger_view()
-        assert view["mode"] == "budgeted" and "error" not in view
-        gpu = view["gpus"]["0"]
-        assert gpu["vram_total_bytes"] == TOTAL and gpu["capacity_bytes"] == TOTAL
-        assert gpu["reserved_bytes"] == 5 * GIB and gpu["free_bytes"] == 3 * GIB
-        assert sorted(item["need_bytes"] for item in gpu["holders"]) == [2 * GIB, 3 * GIB]
-        assert {tuple(item) for item in gpu["holders"]} == {("label", "need_bytes")}
-        text = json.dumps(view)
-        assert str(project_tmp) not in text and '"holder"' not in text
-        assert not any(entry.holder in text for entry in read_ledger(project_tmp)[0].entries)
+        view["gpus"]["0"]["holders"].sort(key=lambda entry: entry["need_bytes"])
+        assert view == {
+            "mode": "budgeted",
+            "gpus": {
+                "0": {
+                    "vram_total_bytes": TOTAL,
+                    "capacity_bytes": TOTAL,
+                    "reserved_bytes": 5 * GIB,
+                    "free_bytes": 3 * GIB,
+                    "holders": [
+                        {"label": "dino", "need_bytes": 2 * GIB},
+                        {"label": "dino", "need_bytes": 3 * GIB},
+                    ],
+                }
+            },
+        }
     finally:
         second.release()
         first.release()
@@ -473,14 +480,19 @@ def test_a_ledger_at_the_schema_depth_is_read(project_tmp: Path) -> None:
     assert read_ledger(project_tmp)[0].entries[0].holder == ENTRY["holder"]
 
 
-def test_the_ledger_document_holds_no_process_identity(project_tmp: Path) -> None:
+def test_the_ledger_document_holds_no_process_identity(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A valid opaque token may contain the same digits as the process ID.
+    token = f"{os.getpid():032d}"
+    monkeypatch.setattr(
+        gpu_ledger, "secrets", SimpleNamespace(token_hex=lambda nbytes: token[-2 * nbytes :])
+    )
     lease = budgeted(project_tmp, GIB).acquire((0,))
     try:
         document = json.loads((project_tmp / LEDGER_NAME).read_text("ascii"))
-        entry = document["gpus"]["0"]["entries"][0]
-        assert document["protocol"] == LEDGER_PROTOCOL == "gpu-lease/3"
-        assert set(entry) == {"holder", "label", "need_bytes"}
-        assert str(os.getpid()) not in (project_tmp / LEDGER_NAME).read_text("ascii")
+        assert document == _ledger([{**ENTRY, "holder": token}])
+        assert LEDGER_PROTOCOL == "gpu-lease/3"
     finally:
         lease.release()
     assert GPU_LEASE_PROTOCOL == "gpu-lease/4"

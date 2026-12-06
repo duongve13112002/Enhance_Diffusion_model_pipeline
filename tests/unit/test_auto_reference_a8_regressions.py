@@ -170,28 +170,23 @@ async def test_admitted_task_settled_before_due_timer(timeout):
 
     work = admitted.admit_task(instant())
     done = await work.wait(timeout)
-    await asyncio.sleep(0)
-    print("TASK_TIMER_RACE", timeout, done, work.done(), work.result())
     assert done, "completed task reported timed out because wrapper copy callback was still queued"
+    assert work.result() == "finished"
 
 
 @pytest.mark.asyncio
 async def test_explicit_images_completed_task_matches_asyncio_wait_base():
-    import time
-
     class ImmediateCpuTransport(images.FakeTransport):
         async def edit_image(self, **kwargs):
             self.calls.append(kwargs)
-            time.sleep(0.04)
             return images.provider_response()
 
     # Base uses asyncio.wait on the transport task; pin that result with identical work.
     async def same_completion():
-        time.sleep(0.04)
         return "finished"
 
     task = asyncio.create_task(same_completion())
-    base_done, _ = await asyncio.wait((task,), timeout=0.02)
+    base_done, _ = await asyncio.wait((task,), timeout=0)
     assert task in base_done
     transport = ImmediateCpuTransport()
     config = images.config(request_timeout_seconds=1e-9)
@@ -216,30 +211,35 @@ async def test_explicit_images_completed_task_matches_asyncio_wait_base():
 
 
 @pytest.mark.asyncio
-async def test_explicit_images_same_tick_completion_at_ordinary_deadline():
-    import time
+async def test_explicit_images_same_tick_completion_at_ordinary_deadline(monkeypatch):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    timeout = 0.02
+    monkeypatch.setattr(loop, "time", lambda: now)
 
-    async def response_on_delayed_loop_tick():
-        loop = asyncio.get_running_loop()
+    async def response_at_deadline():
         response = loop.create_future()
 
-        def make_ready_then_delay_loop():
+        def make_ready_and_advance_clock():
+            nonlocal now
+            # Queue the transport resume before the due timer joins the ready queue.
             response.set_result(images.provider_response())
-            time.sleep(0.04)
+            now += 2 * timeout
 
-        loop.call_later(0.005, make_ready_then_delay_loop)
+        loop.call_soon(make_ready_and_advance_clock)
         return await response
 
     class Transport(images.FakeTransport):
         async def edit_image(self, **kwargs):
             self.calls.append(kwargs)
-            return await response_on_delayed_loop_tick()
+            self.admission = admitted.current_admission()
+            return await response_at_deadline()
 
-    task = asyncio.create_task(response_on_delayed_loop_tick())
-    base_done, _ = await asyncio.wait((task,), timeout=0.02)
+    task = asyncio.create_task(response_at_deadline())
+    base_done, _ = await asyncio.wait((task,), timeout=timeout)
     assert task in base_done
     transport = Transport()
-    config = images.config(request_timeout_seconds=0.02)
+    config = images.config(request_timeout_seconds=timeout)
     adapter = images.adapter(transport, settings=config)
     request = images.edit_request()
     try:
@@ -258,6 +258,7 @@ async def test_explicit_images_same_tick_completion_at_ordinary_deadline():
     assert result.status.value == "completed", (
         "completed transport task lost to its pending wrapper callback"
     )
+    assert transport.admission is not None and transport.admission._state == "closed"
 
 
 @pytest.mark.parametrize("consumer", ["qwen-sync", "qwen-async"])
