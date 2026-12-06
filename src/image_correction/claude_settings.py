@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal, Self, get_args
+from typing import Annotated, Any, Final, Literal, NamedTuple, Self, get_args
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -120,6 +120,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "model_memory_confirm",
     "sam_concept",
     "prompt_enhancement_primary",
+    "reader",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request",
@@ -186,6 +187,7 @@ CLAUDE_ARM_ROLES: Final = (
     CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
 )
+CLAUDE_STANDALONE_ARM_ROLES: Final = ("planner", "reader")
 
 
 # Decisions 315, 457: the call limit of the primary Haiku VLM arm window is the profile's
@@ -203,10 +205,13 @@ ClaudeArmRole = Literal[
     "reference_verify_primary",
     "model_memory_confirm",
     "sam_concept",
+    "planner",
+    "reader",
 ]
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
+CLAUDE_MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,64}")
 # Artifact-bound (decisions 529, 530): the committed overlays of windows 412, 429, 439 and 451 are
 # byte-pinned and carry no ``granted_roles`` key, so these four decisions resolve to the grants
 # they had before the grant became a profile value. The table is the data file
@@ -216,7 +221,7 @@ CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
 # default; a new window lists its roles in its profile and never edits the file.
 LEGACY_ARM_GRANTS_FILE: Final = "legacy_arm_grants.json"
 LEGACY_ARM_GRANTS_SCHEMA: Final = "r3-legacy-arm-grants-v1"
-LEGACY_ARM_GRANTS_SHA256: Final = "5a8d29669d84089bf63bb764c64e6ae726e0155ccbfd62da35e16d1ca6267f6a"
+LEGACY_ARM_GRANTS_SHA256: Final = "35e10695b591950639bf8093e5b82264945bb6a6e0afabf6a45d31db8571bc61"
 # Parser-bound: the committed file is well under 1 KiB; a larger one is not that file.
 LEGACY_ARM_GRANTS_MAX_BYTES: Final = 4096
 
@@ -225,9 +230,16 @@ class LegacyArmGrantsError(ValueError):
     """The legacy-grants data file is missing, unreadable, altered or malformed."""
 
 
-def parse_legacy_arm_grants(
+class StandaloneArmBinding(NamedTuple):
+    arm_id: str
+    limits_sha256: str
+    manifest_sha256: str
+    model_id: str
+
+
+def _parse_arm_grant_artifact(
     data: bytes, *, pinned_sha256: str
-) -> dict[str, tuple[ClaudeArmRole, ...]]:
+) -> tuple[dict[str, tuple[ClaudeArmRole, ...]], dict[str, StandaloneArmBinding]]:
     """The decision-to-roles table of the pinned data file's bytes, or a refusal.
 
     The digest is checked before the bytes are parsed. The schema is closed: exactly the keys
@@ -250,13 +262,13 @@ def parse_legacy_arm_grants(
         raise LegacyArmGrantsError("the legacy arm grants file is not valid JSON") from None
     if (
         not isinstance(document, dict)
-        or set(document) != {"schema", "grants"}
+        or set(document) - {"standalone"} != {"schema", "grants"}
         or document["schema"] != LEGACY_ARM_GRANTS_SCHEMA
         or not isinstance(document["grants"], dict)
         or not document["grants"]
     ):
         raise LegacyArmGrantsError("the legacy arm grants file has the wrong schema")
-    allowed = frozenset(get_args(ClaudeArmRole))
+    allowed = frozenset(CLAUDE_ARM_ROLES)
     table: dict[str, tuple[ClaudeArmRole, ...]] = {}
     for decision, roles in document["grants"].items():
         if (
@@ -268,12 +280,35 @@ def parse_legacy_arm_grants(
         ):
             raise LegacyArmGrantsError("the legacy arm grants file has a malformed entry")
         table[decision] = tuple(roles)
-    return table
+    raw_bindings = document.get("standalone", {})
+    if not isinstance(raw_bindings, dict):
+        raise LegacyArmGrantsError("the standalone arm bindings must be a mapping")
+    bindings = {}
+    for decision, binding in raw_bindings.items():
+        if (
+            decision not in table
+            or not isinstance(binding, dict)
+            or set(binding) != set(StandaloneArmBinding._fields)
+            or any(not isinstance(value, str) for value in binding.values())
+            or not CLAUDE_ARM_ID.fullmatch(binding["arm_id"])
+            or not re.fullmatch(r"[0-9a-f]{64}", binding["limits_sha256"])
+            or not re.fullmatch(r"[0-9a-f]{64}", binding["manifest_sha256"])
+            or not CLAUDE_MODEL_ID.fullmatch(binding["model_id"])
+        ):
+            raise LegacyArmGrantsError("the standalone arm binding is malformed")
+        bindings[decision] = StandaloneArmBinding(**binding)
+    return table, bindings
 
 
-def read_legacy_arm_grants(
-    path: Path | None = None, *, pinned_sha256: str = LEGACY_ARM_GRANTS_SHA256
+def parse_legacy_arm_grants(
+    data: bytes, *, pinned_sha256: str
 ) -> dict[str, tuple[ClaudeArmRole, ...]]:
+    return _parse_arm_grant_artifact(data, pinned_sha256=pinned_sha256)[0]
+
+
+def _read_arm_grant_artifact(
+    path: Path | None = None, *, pinned_sha256: str = LEGACY_ARM_GRANTS_SHA256
+) -> tuple[dict[str, tuple[ClaudeArmRole, ...]], dict[str, StandaloneArmBinding]]:
     """Read and verify the data file (the file beside this module unless ``path`` is given)."""
 
     source = Path(__file__).with_name(LEGACY_ARM_GRANTS_FILE) if path is None else path
@@ -281,12 +316,18 @@ def read_legacy_arm_grants(
         data = source.read_bytes()
     except OSError:
         raise LegacyArmGrantsError("the legacy arm grants file cannot be read") from None
-    return parse_legacy_arm_grants(data, pinned_sha256=pinned_sha256)
+    return _parse_arm_grant_artifact(data, pinned_sha256=pinned_sha256)
 
 
-LEGACY_ARM_GRANTS: Final[Mapping[str, tuple[ClaudeArmRole, ...]]] = MappingProxyType(
-    read_legacy_arm_grants()
-)
+def read_legacy_arm_grants(
+    path: Path | None = None, *, pinned_sha256: str = LEGACY_ARM_GRANTS_SHA256
+) -> dict[str, tuple[ClaudeArmRole, ...]]:
+    return _read_arm_grant_artifact(path, pinned_sha256=pinned_sha256)[0]
+
+
+_legacy_grants, _standalone_bindings = _read_arm_grant_artifact()
+LEGACY_ARM_GRANTS: Final = MappingProxyType(_legacy_grants)
+STANDALONE_ARM_BINDINGS: Final = MappingProxyType(_standalone_bindings)
 
 
 def escalation_label_admitted(role: str, trigger: str) -> bool:
@@ -308,6 +349,10 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
         return role in CLAUDE_NAMED_PRIMARY_ROLES
     if role == CLAUDE_PRIMARY_REWRITE_ROLE:
         return False
+    if trigger == CLAUDE_PRIMARY_VLM_TRIGGER and role in CLAUDE_STANDALONE_ARM_ROLES:
+        return True
+    if role == "reader":
+        return False
     if role in CLAUDE_ARM_ROLES:
         return trigger == CLAUDE_PRIMARY_VLM_TRIGGER
     return trigger in {"per_request", "failure_rate_window"}
@@ -315,7 +360,6 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
 
 # Protocol-bound shapes: a calendar month key and a Claude model id.
 CLAUDE_USD_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
-CLAUDE_MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,64}")
 CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
     "claude-audit-escalation-unsupported: audit is a role selected by "
     "requirement_planner.audit_provider_id and is never an escalation (R-093, decision 555)"
@@ -999,12 +1043,22 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
         if explicit is None:
             return {**value, "granted_roles": fixed}
         # The same roles in any order are what a dump of a resolved profile holds, so they pass.
-        if not isinstance(explicit, (list, tuple)) or sorted(map(str, explicit)) != sorted(fixed):
-            raise ValueError(
-                f"claude.escalation.primary_vlm_arm.granted_roles of decision {decision} is fixed "
-                "by its pre-registered window and cannot be set"
+        if isinstance(explicit, (list, tuple)) and (
+            sorted(map(str, explicit)) == sorted(fixed)
+            or (
+                decision in STANDALONE_ARM_BINDINGS
+                and sorted(map(str, explicit)) == sorted((*fixed, *CLAUDE_STANDALONE_ARM_ROLES))
             )
-        return value
+        ):
+            return value
+        raise ValueError(
+            f"claude.escalation.primary_vlm_arm.granted_roles of decision {decision} is fixed "
+            "by its pre-registered window and cannot be set"
+        )
+
+    @property
+    def standalone(self) -> bool:
+        return self.grants("planner") and self.grants("reader")
 
     def grants(self, role: str) -> bool:
         """Whether the window's profile lets ``role`` book it."""
@@ -1047,6 +1101,15 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
         assert self.arm_id is not None and self.repair_attempts is not None
         assert self.job_manifest_path is not None and self.job_manifest_sha256 is not None
         assert self.granted_roles is not None
+        if any(self.grants(role) for role in CLAUDE_STANDALONE_ARM_ROLES):
+            binding = STANDALONE_ARM_BINDINGS.get(self.authorizing_decision)
+            if (
+                not self.standalone
+                or binding is None
+                or binding.arm_id != self.arm_id
+                or binding.manifest_sha256 != self.job_manifest_sha256
+            ):
+                raise ValueError("the standalone arm does not match its pinned window and manifest")
         if (
             len(set(self.granted_roles)) != len(self.granted_roles)
             or CLAUDE_PRIMARY_VLM_ROLE not in self.granted_roles
@@ -1159,19 +1222,26 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     def explicit_route(self) -> Self:
         _under(self.disagreement_directory, "runs")
         primary = self.roles.merged_vlm_primary.enabled
-        if self.named_sam_concept is not None and (primary or not self.enabled):
+        standalone = self.primary_vlm_arm.standalone
+        if primary and standalone:
+            raise ValueError("standalone Claude arm excludes the merged role switch")
+        if self.named_sam_concept is not None and (
+            self.primary_vlm_arm.declared or not self.enabled
+        ):
             raise ValueError("named SAM concept needs enabled escalation outside the primary arm")
-        if self.named_primary_roles is not None and (primary or not self.enabled):
+        if self.named_primary_roles is not None and (
+            self.primary_vlm_arm.declared or not self.enabled
+        ):
             raise ValueError(
                 "claude.escalation.named_primary_roles needs enabled escalation outside the "
                 "primary arm"
             )
-        if primary != self.primary_vlm_arm.declared:
+        if (primary or standalone) != self.primary_vlm_arm.declared:
             raise ValueError(
                 "claude.escalation.roles.merged_vlm_primary is on exactly when "
                 "claude.escalation.primary_vlm_arm is declared"
             )
-        if primary:
+        if primary or standalone:
             if not self.enabled:
                 raise ValueError(
                     "the primary VLM arm requires claude.escalation.enabled (it would "
@@ -1185,10 +1255,15 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
                     "the primary VLM arm has no local fallback: the merged_vlm, planner and "
                     "prompt_enhancement escalation roles must be off"
                 )
+        if standalone and any(
+            getattr(self.roles, role).enabled for role in CLAUDE_ESCALATION_ROLES
+        ):
+            raise ValueError("the standalone arm excludes independent Claude escalation roles")
         if self.enabled:
             if (
                 self.named_sam_concept is None
                 and self.named_primary_roles is None
+                and not standalone
                 and not any(
                     getattr(self.roles, role).enabled
                     for role in CLAUDE_ESCALATION_ROLES
@@ -1212,7 +1287,7 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     def allows(self, role: str) -> bool:
         """Whether this profile admits an escalation call for ``role`` (audit never)."""
 
-        if role not in CLAUDE_ESCALATION_CALL_ROLES:
+        if role not in CLAUDE_ESCALATION_CALL_ROLES or role == "reader":
             return False
         if role == CLAUDE_SAM_CONCEPT_ROLE and self.named_sam_concept is not None:
             return self.enabled
@@ -1229,7 +1304,10 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
         if role in CLAUDE_ARM_ROLES:
             return (
                 self.enabled
-                and self.roles.merged_vlm_primary.enabled
+                and (
+                    self.roles.merged_vlm_primary.enabled
+                    or (self.primary_vlm_arm.standalone and role != CLAUDE_PRIMARY_VLM_ROLE)
+                )
                 and self.primary_vlm_arm.grants(role)
             )
         return self.enabled and bool(getattr(self.roles, role).enabled)
@@ -1461,6 +1539,24 @@ class ClaudeSettings(ClaudeConfigModel):
                 "asks for summarized thinking"
             )
         escalation = self.escalation
+        arm = escalation.primary_vlm_arm
+        if arm.standalone:
+            assert arm.authorizing_decision is not None
+            binding = STANDALONE_ARM_BINDINGS[arm.authorizing_decision]
+            if (
+                ArmLimits.of(self).sha256() != binding.limits_sha256
+                or self.model_id != binding.model_id
+                or self.sdk_max_retries != 0
+                or self.ledger.reader_window is not None
+                or self.ledger.role_limits.reader != 0
+                or not self.roles.planner_primary.enabled
+                or not self.roles.reader.enabled
+                or self.roles.audit.enabled
+                or self.roles.verification.enabled
+            ):
+                raise ValueError(
+                    "standalone Claude arm requires its pinned model, budget and roles"
+                )
         if (
             self.roles.verification.enabled or escalation.allows("verification")
         ) and self.max_images < 2:
@@ -1517,7 +1613,9 @@ class ClaudeSettings(ClaudeConfigModel):
             and escalation.model_id not in escalation.budget.usd.prices_usd_per_mtok
         ):
             raise ValueError("Claude escalation model has no USD price row")
-        if self.roles.reader.enabled != (self.ledger.role_limits.reader != 0):
+        if not arm.standalone and self.roles.reader.enabled != (
+            self.ledger.role_limits.reader != 0
+        ):
             # A granted role needs a window and a window needs its role: ``0`` is the only value
             # of a role that is off, and a reader window of ``0`` calls could never admit one.
             raise ValueError(
@@ -1593,6 +1691,8 @@ class ClaudeSettings(ClaudeConfigModel):
                 "claude.max_output_tokens"
             )
         for role in CLAUDE_ROLES:
+            if arm.standalone and role in CLAUDE_STANDALONE_ARM_ROLES:
+                continue  # These roles debit the arm rather than the evaluation ledger.
             ceiling = getattr(self.ledger.role_limits, role)
             if self.roles.allows(role) and ceiling == 0:
                 # ``0`` admits nothing: an enabled role with it could never make a call.

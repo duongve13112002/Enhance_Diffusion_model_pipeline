@@ -17,6 +17,10 @@ A third arm role, `concept_select_primary` (route A, [note](R3-route-a.md)), boo
 
 The overlay uses `candidate_check: structured_then_vlm` and lists `[local, claude]` under `verification.attesting_providers` (676, confirmed by 679). This listing applies profile-wide to separately configured verifiers. Each role still needs its own selection, grant and applicable trust or qualification checks. Rewrite-check calls use `merged_vlm_primary` within the arm's existing limits. [Candidate checks and capacity](R3-merged-vlm-escalation.md#merged-candidate-rewrite-checks-r-261-decisions-672-673-676-679)
 
+## Run 439 standalone migration (decisions 869 and 870, R-261)
+
+The run-439 profile explicitly lists the legacy roles plus `planner` and `reader` in `claude.escalation.primary_vlm_arm.granted_roles`. This opts into the committed standalone binding for the original arm ID, job manifest, Claude model and ledger path. The profile selects standalone v16 with count verdict route `reader`, merged mode off and the local Qwen concept selector. A reservation requires a registered generation job and request-level cloud permission. The planner, repair, reader and both Claude verifiers share the 12-call job cap and the authorized 500-call window and day caps. The SQLite transaction reuses the existing 439 row and witness and includes its previous calls in the count. Standalone evidence identifies the Haiku planner and reader in the arm role table. Legacy profiles keep their original grant lists.
+
 ## The 60 calls
 
 Decision 412 granted 40 calls; decision 423 widened the window to 60 for this run ("Tui cho 60 lần luôn nha cho lần chạy này", before any window was opened, so no stored ceiling conflicts). The authorizing decision stays `412` everywhere (the create-only manifest pins it). PM reading, pending user review (it can be widened by the user alone): **the 60 count calls, and a strict repair is a call**; only SDK transport retries are outside the 60. The profile bounds those (`claude.sdk_max_retries`), and each retry weighs the day and job caps (decision 321(2)).

@@ -88,6 +88,10 @@ def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
     elif role == "prompt_enhancement_primary":
         # Decision 755: the primary rewrite takes only the named primary label.
         expected = trigger == "named_primary_route"
+    elif role == "reader":
+        expected = trigger == CLAUDE_PRIMARY_VLM_TRIGGER
+    elif role == "planner":
+        expected = trigger in FALLBACKS | {CLAUDE_PRIMARY_VLM_TRIGGER}
     elif role in ARM_ROLES:
         expected = (
             trigger == CLAUDE_PRIMARY_VLM_TRIGGER
@@ -106,7 +110,12 @@ def test_a_primary_role_never_takes_another_roles_label(role: str, trigger: str)
 
 
 @pytest.mark.parametrize(
-    "role", [role for role in CLAUDE_ESCALATION_CALL_ROLES if role not in ARM_ROLES]
+    "role",
+    [
+        role
+        for role in CLAUDE_ESCALATION_CALL_ROLES
+        if role not in (*ARM_ROLES, "planner", "reader")
+    ],
 )
 def test_no_other_role_takes_the_primary_label(role: str) -> None:
     assert not escalation_label_admitted(role, CLAUDE_PRIMARY_VLM_TRIGGER)

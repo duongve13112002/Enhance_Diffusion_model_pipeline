@@ -56,7 +56,8 @@ CALL_LIMIT_KEYS: Final = (
     "calls_per_day",
     "calls_per_key_per_day",
 )
-ARM_JOB_MODES: Final = ("generate", "edit")
+ARM_GENERATION_MODE: Final = "generate"
+ARM_JOB_MODES: Final = (ARM_GENERATION_MODE, "edit")
 ARM_MANIFEST_RULES: Final = ManifestRules(
     schema=ARM_MANIFEST_SCHEMA,
     legacy_schema=ARM_MANIFEST_SCHEMA_V1,

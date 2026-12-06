@@ -45,6 +45,8 @@ ClaudeRefusalCode = Literal[
     "named_edit_slot_refused",
     "named_edit_attachment_refused",
     "named_edit_slot_already_reserved",
+    "claude_arm_job_unbound",
+    "claude_arm_job_refused",
     "claude_request_preparation_refused",
     "claude_setup_refused",
     "claude_ledger_refused",

@@ -1,9 +1,9 @@
 """The VLM arm label of an evaluation run (decision 412).
 
-A run is exactly one arm: ``haiku_primary`` when the profile answers the merged call with the
-primary Haiku route, ``default_route`` for any other profile. Evidence written before the label
-existed has no arm and is ``unlabelled_legacy``. The label is evidence, not a switch: nothing here
-changes what a job does, and the reports built on it never pool one arm with another, so a Haiku
+A run is exactly one arm: ``haiku_primary`` when the profile uses the primary Haiku route for
+merged or standalone planning, ``default_route`` for any other profile. Evidence written before
+the label existed has no arm and is ``unlabelled_legacy``. The label is evidence, not a switch.
+The reports built on it never pool one arm with another, so a Haiku
 result can never be read as Qwen 2B evidence. The label of a result comes from the profile and is
 cross-checked against the planner attribution of each job, so a job whose ledger was authored by
 the local VLM cannot sit in a Haiku arm. A report never takes the label from a hand-written field:
@@ -150,14 +150,22 @@ def vlm_arm_from_settings(settings: RuntimeSettings, *, generation: bool = False
         if selection is not None and selection.provider_id == PROVIDER_GEMINI
         else ()
     )
-    if claude is not None and claude.escalation.allows(CLAUDE_PRIMARY_VLM_ROLE):
+    if claude is not None and (primary_claude or claude.escalation.primary_vlm_arm.standalone):
         arm = claude.escalation.primary_vlm_arm
+        model = claude.escalation.model_id
+        planners = (
+            (("planner", CLAUDE_PROVIDER_ID, model), ("reader", CLAUDE_PROVIDER_ID, model))
+            if arm.standalone
+            else (("merged_vlm", CLAUDE_PROVIDER_ID, model),)
+        )
+        if arm.standalone and selection is not None and not route_a:
+            route_a = (("concept_select", selection.provider_id, selection.model_id),)
         return VlmArm(
             ARM_HAIKU_PRIMARY,
             arm.authorizing_decision,
             arm.arm_id,
             arm.max_window_calls,
-            (("merged_vlm", CLAUDE_PROVIDER_ID, claude.escalation.model_id), *others, *route_a),
+            (*planners, *others, *route_a),
         )
     role = "merged_vlm" if merged is not None and merged.mode == "on" else "planner"
     planner_provider = PROVIDER_GEMINI if primary_gemini else "profile_vlm"
@@ -198,7 +206,15 @@ def row_arm_label(arm: VlmArm, row: Mapping[str, Any]) -> tuple[str, str | None]
     # and keeps its reading; a present value that is not Claude is another provider's call.
     deciding = fields.get("deciding_provider")
     claude_decided = deciding is None or same_provider(deciding, PROVIDER_CLAUDE)
-    if provider == "none" and only_escalation:
+    standalone = arm.arm == ARM_HAIKU_PRIMARY and any(
+        role == "planner" and provider == PROVIDER_CLAUDE for role, provider, _model in arm.roles
+    )
+    standalone_sequence = bool(entries) and all(
+        item.startswith(f"{PROVIDER_CLAUDE}:") for item in entries
+    )
+    if standalone and standalone_sequence and provider in _HAIKU_ARM_PROVIDERS and claude_decided:
+        by_route = ARM_HAIKU_PRIMARY
+    elif provider == "none" and only_escalation:
         # Nothing was authored: a failed job keeps its run's label unless it called the arm route
         # (a non-Claude call through that route is not the Haiku arm).
         if primary:

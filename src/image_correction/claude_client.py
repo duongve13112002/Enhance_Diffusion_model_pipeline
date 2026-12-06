@@ -56,6 +56,8 @@ from image_correction.claude_settings import (
     CLAUDE_ROLES,
     CLAUDE_RUNTIME_REVISION,
     CLAUDE_SDK_VERSION,
+    CLAUDE_STANDALONE_ARM_ROLES,
+    ArmLimits,
     ClaudeCallRole,
     ClaudeEscalationTrigger,
     ClaudeSettings,
@@ -884,6 +886,7 @@ class ClaudeStageClient:
         client_factory: ClaudeClientFactory | None = None,
         failure_capture: PlannerFailureCapture | None = None,
         _named_edit: bool = False,
+        arm_reader_cap: int | None = None,
     ) -> None:
         self._paths = paths
         try:
@@ -911,6 +914,46 @@ class ClaudeStageClient:
         self._ledger = ledger
         self._secret_loader = secret_loader
         self._client_factory = client_factory or official_claude_client
+        arm = self.settings.escalation.primary_vlm_arm
+        self._arm_reader_cap = arm_reader_cap
+        self._standalone_manifest = None
+        if arm.standalone:
+            from image_correction.claude_arm_manifest import load_arm_job_manifest
+
+            if type(arm_reader_cap) is not int or arm_reader_cap < 1:
+                raise ClaudeSetupError("standalone Claude arm requires the reviewed reader cap")
+            self._standalone_manifest = load_arm_job_manifest(
+                paths, arm, ArmLimits.of(self.settings)
+            )
+
+    def _standalone_ticket(self, request: ClaudeStageRequest) -> ClaudeEscalationTicket:
+        from image_correction.claude_arm_manifest import ARM_GENERATION_MODE
+        from image_correction.model_text_reader import (
+            ModelTextReadingError,
+            current_model_text_session,
+        )
+
+        try:
+            job = current_model_text_session()
+        except ModelTextReadingError as error:
+            raise ClaudePreDispatchError(
+                "request_admission", "claude_arm_job_unbound", error
+            ) from None
+        manifest = self._standalone_manifest
+        if (
+            manifest is None
+            or not job.generation
+            or not job.allow_cloud
+            or not manifest.admits(mode=ARM_GENERATION_MODE, original_sha256=job.request_sha256)
+        ):
+            raise ClaudePreDispatchError("request_admission", "claude_arm_job_refused")
+        planner_calls = 1 + self.settings.roles.planner_primary.repair_attempts
+        return ClaudeEscalationTicket(
+            job.request_id,
+            CLAUDE_PRIMARY_VLM_TRIGGER,
+            planner_calls if request.role == "planner" else self._arm_reader_cap,
+            ClaudeArmAdmission.from_settings(self.settings),
+        )
 
     def ledger_counts(self) -> dict[str, int]:
         return self._ledger.counts()
@@ -943,8 +986,14 @@ class ClaudeStageClient:
         refuse_sdk_environment()
         model = load_capabilities(self._paths, self.settings)
         # Escalation admits only its own switches (never audit); evaluation only its roles.
+        standalone = (
+            self.settings.escalation.primary_vlm_arm.standalone
+            and request.role in CLAUDE_STANDALONE_ARM_ROLES
+        )
         admitted = (
-            self.settings.escalation.allows(request.role)
+            escalation and request.role in CLAUDE_ROLES and self.settings.roles.allows(request.role)
+            if standalone
+            else self.settings.escalation.allows(request.role)
             if escalation
             else request.role in CLAUDE_ROLES and self.settings.roles.allows(request.role)
         )
@@ -1145,6 +1194,21 @@ class ClaudeStageClient:
 
         if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
+        if (
+            self.settings.escalation.primary_vlm_arm.standalone
+            and request.role in CLAUDE_STANDALONE_ARM_ROLES
+        ):
+            if (
+                escalation is not None
+                or reserve_before_credentials
+                or named_edit_binding is not None
+            ):
+                raise ClaudeSetupError("the standalone arm binds its own reservation")
+            escalation = self._standalone_ticket(request)
+        if self.settings.escalation.primary_vlm_arm.standalone and (
+            escalation is None or escalation.arm != ClaudeArmAdmission.from_settings(self.settings)
+        ):
+            raise ClaudeSetupError("the standalone arm requires its pinned reservation")
         if self._named_edit != (named_edit_binding is not None):
             raise ClaudeSetupError("Claude stage and named edit admission differ")
         if reserve_before_credentials and (

@@ -12677,6 +12677,20 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError("only one configured cloud planner fallback may be enabled")
         escalation = claude.escalation
+        if escalation.primary_vlm_arm.standalone and (
+            planner is None
+            or planner.chain_kinds != ("claude",)
+            or planner.wire_revision != "v16"
+            or planner.count_verdict.route != "reader"
+            or planner.language_fields.reviewed_second_reader.mode != "judge"
+            or planner.language_fields.reviewed_second_reader.provider_id != PROVIDER_CLAUDE
+            or planner.language_fields.image_reader.mode != "off"
+            or planner.language_fields.model_text_reader.mode != "off"
+            or (self.merged_vlm is not None and self.merged_vlm.mode == "on")
+            or self.generation_pipeline is None
+            or not self.generation_pipeline.enabled
+        ):
+            raise ValueError("standalone Claude arm requires the v16 generation planner and reader")
         if escalation.allows("planner"):
             # Decision 236: the escalation takes the planner's single fallback slot.
             if planner is None:
@@ -12964,7 +12978,7 @@ class RuntimeSettings(FrozenConfigModel):
             pipeline is not None
             and pipeline.enabled
             and claude is not None
-            and claude.escalation.allows("merged_vlm_primary")
+            and claude.escalation.allows("verification_primary")
         )
         edit_arm_verifier = (
             claude is not None
@@ -13571,7 +13585,12 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("a claude language_fields reader requires policy.allow_cloud")
             needed = calls[PROVIDER_CLAUDE] * claude.attempts_per_call
             # An enabled role already implies ``claude.enabled`` (ClaudeSettings refuses otherwise).
-            if not fits_within(needed, claude.ledger.role_limits.reader):
+            reader_ceiling = (
+                claude.escalation.budget.max_calls_per_job
+                if claude.escalation.primary_vlm_arm.standalone
+                else claude.ledger.role_limits.reader
+            )
+            if not fits_within(needed, reader_ceiling):
                 raise ValueError(
                     "claude.ledger.role_limits.reader cannot hold one request of the claude "
                     f"language_fields readers ({needed} calls with sdk_max_retries)"
@@ -14543,7 +14562,7 @@ class RuntimeSettings(FrozenConfigModel):
         if claude is None:
             raise ValueError(f"{GENERATION_CLAUDE_VERIFIER_CODE}: needs claude.enabled")
         escalation = claude.escalation
-        if not escalation.allows("merged_vlm_primary"):
+        if not escalation.allows("verification_primary"):
             raise ValueError(
                 f"{GENERATION_CLAUDE_VERIFIER_CODE}: needs the primary Haiku VLM arm "
                 "(claude.escalation.roles.merged_vlm_primary and primary_vlm_arm)"
@@ -14564,7 +14583,9 @@ class RuntimeSettings(FrozenConfigModel):
         assert arm.repair_attempts is not None
         # The job's planning call, its repair and at least one verification call are all ledger
         # calls of the one job.
-        planning_calls = 1 + arm.repair_attempts
+        planning_calls = 1 + (
+            claude.roles.planner_primary.repair_attempts if arm.standalone else arm.repair_attempts
+        )
         if self.merged_vlm is not None and self.merged_vlm.candidate_check == "structured_then_vlm":
             _, verifications = self.merged_claude_verifier_calls()
             needed_calls = (planning_calls + 1 + verifications) * claude.attempts_per_call

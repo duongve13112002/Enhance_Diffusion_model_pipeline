@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Run 439 standalone authorization (decision 870, R-261)
+
+The standalone grant pins the existing window, manifest and limits. Its first authorized reservation records the approved ceiling in the same accounting transaction as the call and carries forward prior usage. Merged profiles retain their original grant. [Migration and evidence](docs/note/R3-haiku-primary-arm.md#run-439-standalone-migration-decisions-869-and-870-r-261)
+
 ## Source selectors (R-261, R-267)
 
 The planner supplies source-only qualifiers separately from its final obligations.

@@ -63,6 +63,7 @@ def _stage_client(
     settings = resolved.settings.claude
     if settings is None or not settings.enabled or not resolved.settings.policy.allow_cloud:
         raise ValueError("Claude provider is not enabled by the runtime profile")
+    planner = resolved.settings.requirement_planner
     return ClaudeStageClient(
         resolved.project_paths,
         settings,
@@ -76,6 +77,11 @@ def _stage_client(
             resolved.settings.capture_neighbours(),
         ),
         _named_edit=resolved.settings.named_edit_verification is not None,
+        arm_reader_cap=(
+            planner.language_fields.reviewed_second_reader.max_calls_per_job
+            if settings.escalation.primary_vlm_arm.standalone and planner is not None
+            else None
+        ),
     )
 
 

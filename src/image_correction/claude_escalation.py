@@ -42,7 +42,6 @@ from image_correction.claude_settings import (
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_PROVIDER_ID,
     CLAUDE_RUNTIME_REVISION,
-    ArmLimits,
     ClaudeCallRole,
     ClaudeEscalationTrigger,
     ClaudeFallbackTrigger,
@@ -135,24 +134,15 @@ class ClaudeEscalationController:
 
         arm = self._settings.primary_vlm_arm
         if (
-            not self.allows(CLAUDE_PRIMARY_VLM_ROLE)
+            not (self.allows(CLAUDE_PRIMARY_VLM_ROLE) or arm.standalone)
             or arm.authorizing_decision is None
             or arm.arm_id is None
             or arm.job_manifest_sha256 is None
         ):
             raise ClaudeSetupError("the primary VLM arm is not enabled by the profile")
         # ``max_window_calls`` may be ``None``: an explicit null is a window with no limit.
-        limits = ArmLimits.of(self._client.settings)
         try:
-            return ClaudeArmAdmission(
-                arm.authorizing_decision,
-                arm.arm_id,
-                arm.max_window_calls,
-                limits.sha256(),
-                arm.job_manifest_sha256,
-                limits.ledger_path,
-                limits.granted_roles,
-            )
+            return ClaudeArmAdmission.from_settings(self._client.settings)
         except ClaudeLedgerError:
             raise ClaudeSetupError("the primary VLM arm window is not authorized") from None
 

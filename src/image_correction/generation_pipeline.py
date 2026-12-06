@@ -3920,6 +3920,7 @@ class GenerationPipelineService:
                     cancelled=run.cancel.is_set,
                     remaining_seconds=lambda: self._remaining(run),
                     replay=run.resumes > 0,
+                    generation=True,
                 ):
                     await self._execute(run, resume)
             return

@@ -44,10 +44,15 @@ from image_correction.claude_settings import (
     CLAUDE_PROVIDER_ID,
     CLAUDE_ROLES,
     CLAUDE_SAM_CONCEPT_ROLE,
+    CLAUDE_STANDALONE_ARM_ROLES,
+    LEGACY_ARM_GRANTS,
+    STANDALONE_ARM_BINDINGS,
+    ArmLimits,
     ClaudeCallRole,
     ClaudeEscalationBudget,
     ClaudeEscalationWindow,
     ClaudeLedgerSettings,
+    ClaudeSettings,
     ClaudeUsdBudget,
     claude_ceiling_raise_digest,
     claude_ceiling_raise_sha256,
@@ -207,6 +212,30 @@ class ClaudeArmAdmission:
     ledger_path: str
     granted_roles: tuple[str, ...]
 
+    @classmethod
+    def from_settings(cls, settings: ClaudeSettings) -> ClaudeArmAdmission:
+        arm = settings.escalation.primary_vlm_arm
+        if (
+            arm.authorizing_decision is None
+            or arm.arm_id is None
+            or arm.job_manifest_sha256 is None
+        ):
+            raise ClaudeLedgerError()
+        limits = ArmLimits.of(settings)
+        return cls(
+            arm.authorizing_decision,
+            arm.arm_id,
+            limits.window_calls,
+            limits.sha256(),
+            arm.job_manifest_sha256,
+            limits.ledger_path,
+            limits.granted_roles,
+        )
+
+    @property
+    def standalone(self) -> bool:
+        return any(role in self.granted_roles for role in CLAUDE_STANDALONE_ARM_ROLES)
+
     def __post_init__(self) -> None:
         if (
             not isinstance(self.authorizing_decision, str)
@@ -224,9 +253,25 @@ class ClaudeArmAdmission:
             or not isinstance(self.granted_roles, tuple)
             or not self.granted_roles
             or len(set(self.granted_roles)) != len(self.granted_roles)
-            or any(role not in CLAUDE_ARM_ROLES for role in self.granted_roles)
+            or any(
+                role not in (*CLAUDE_ARM_ROLES, *CLAUDE_STANDALONE_ARM_ROLES)
+                for role in self.granted_roles
+            )
         ):
             raise ClaudeLedgerError()
+        if self.standalone:
+            binding = STANDALONE_ARM_BINDINGS.get(self.authorizing_decision)
+            if (
+                binding is None
+                or self.arm_id != binding.arm_id
+                or self.manifest_sha256 != binding.manifest_sha256
+                or self.limits_sha256 != binding.limits_sha256
+                or set(self.granted_roles)
+                != set(LEGACY_ARM_GRANTS[self.authorizing_decision]).union(
+                    CLAUDE_STANDALONE_ARM_ROLES
+                )
+            ):
+                raise ClaudeLedgerError()
 
 
 @dataclass(frozen=True, slots=True)
@@ -691,14 +736,22 @@ class ClaudeCallLedger:
                 raise ClaudeLedgerError()
         # Decision 412: a primary-arm reservation (either arm role) and its window row exist
         # together.
-        expected_arm_roles = () if settings.reader_window is not None else CLAUDE_ARM_ROLES
+        named = settings.reader_window is not None
+        expected_arm_roles = () if named else (*CLAUDE_ARM_ROLES, "reader")
         arm_roles = ",".join("?" for _ in expected_arm_roles) or "NULL"
+        passthrough = () if named else tuple(STANDALONE_ARM_BINDINGS)
+        decisions = ",".join("?" for _ in passthrough) or "NULL"
         mismatched = connection.execute(
             f"SELECT 1 FROM claude_call_reservations r WHERE r.role IN ({arm_roles}) "
+            "AND r.purpose='escalation' "
             "AND r.call_id NOT IN (SELECT call_id FROM claude_arm_calls) UNION ALL "
-            "SELECT 1 FROM claude_arm_calls c WHERE c.call_id NOT IN "
-            f"(SELECT call_id FROM claude_call_reservations WHERE role IN ({arm_roles})) LIMIT 1",
-            (*expected_arm_roles, *expected_arm_roles),
+            "SELECT 1 FROM claude_arm_calls c WHERE NOT EXISTS "
+            "(SELECT 1 FROM claude_call_reservations r WHERE r.call_id=c.call_id "
+            "AND r.purpose='escalation' AND ("
+            f"(r.role IN ({arm_roles}) AND r.role!='reader') OR "
+            "(r.role IN ('planner','reader') "
+            f"AND c.authorizing_decision IN ({decisions})))) LIMIT 1",
+            (*expected_arm_roles, *expected_arm_roles, *passthrough),
         ).fetchone()
         if mismatched is not None:
             raise ClaudeLedgerError()
@@ -933,7 +986,17 @@ class ClaudeCallLedger:
             or not isinstance(budget, ClaudeEscalationBudget)
             or not isinstance(usd_call, ClaudeUsdCall)
             or not valid_limit(role_cap)
-            or (not named and role in CLAUDE_ARM_ROLES) != (arm is not None)
+            or not (arm is None or isinstance(arm, ClaudeArmAdmission))
+            or (
+                not named
+                and (
+                    role in CLAUDE_ARM_ROLES
+                    or role == "reader"
+                    or (role == "planner" and arm is not None and arm.standalone)
+                )
+            )
+            != (arm is not None)
+            or (role == "reader" and arm is None)
             or (named and role in _NAMED_ADMISSION_ROLES) != (named_sam is not None)
             # Decision 755: the primary rewrite exists only inside a named window.
             or (not named and role == CLAUDE_PRIMARY_REWRITE_ROLE)
@@ -947,7 +1010,6 @@ class ClaudeCallLedger:
                     or role_cap is None
                 )
             )
-            or not (arm is None or isinstance(arm, ClaudeArmAdmission))
             # The window's profile must grant this role (``primary_vlm_arm.granted_roles``), and
             # it must count the window in this ledger's file.
             or (
@@ -956,6 +1018,24 @@ class ClaudeCallLedger:
                     role not in arm.granted_roles
                     or arm.ledger_path != normalized_ledger_path(self._settings.path)
                 )
+            )
+        ):
+            raise ClaudeLedgerError()
+        if (
+            arm is not None
+            and arm.standalone
+            and (
+                usd_call.attempts != 1
+                or usd_call.model_id != STANDALONE_ARM_BINDINGS[arm.authorizing_decision].model_id
+                or ArmLimits(
+                    arm.ceiling,
+                    budget.max_calls_per_job,
+                    budget.max_calls_per_day,
+                    budget.max_calls_per_key_per_day,
+                    arm.ledger_path,
+                    tuple(sorted(arm.granted_roles)),
+                ).sha256()
+                != arm.limits_sha256
             )
         ):
             raise ClaudeLedgerError()

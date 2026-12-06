@@ -473,7 +473,7 @@
   },
   {
     "file": "claude_settings.py",
-    "function": "parse_legacy_arm_grants",
+    "function": "_parse_arm_grant_artifact",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_constant)",
@@ -481,7 +481,7 @@
     "class": "BOUNDED",
     "reason": "The legacy arm grants data file (decisions 529, 530) is parsed with the shared bounded JSON guard after its digest matched the source-pinned artifact identity; a malformed document is a LegacyArmGrantsError that stops the import of claude_settings, never an empty table.",
     "upstream": "Project json_depth guard; the bytes are the package-data file legacy_arm_grants.json beside the module, whose SHA-256 is pinned in source and mirrored in a test.",
-    "byte_cap": "parse_legacy_arm_grants refuses more than 4096 bytes before hashing or parsing"
+    "byte_cap": "_parse_arm_grant_artifact refuses more than 4096 bytes before hashing or parsing"
   },
   {
     "file": "cli.py",

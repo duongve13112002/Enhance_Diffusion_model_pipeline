@@ -92,6 +92,7 @@ class ModelTextSession:
     _first_failure: tuple[str, str | None] | None = field(default=None, repr=False)
     closed: bool = False
     policy_sha256: str | None = None
+    generation: bool = False
     _parent: ModelTextSession | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -157,6 +158,7 @@ def bound_model_text_job(
     cancelled: Callable[[], bool],
     remaining_seconds: Callable[[], float],
     replay: bool,
+    generation: bool = False,
 ) -> Iterator[ModelTextSession]:
     current = _SESSION.get()
     if current is not None and current.request_id == request_id:
@@ -164,6 +166,7 @@ def bound_model_text_job(
             current.request_sha256 != request_sha256
             or current.allow_cloud != allow_cloud
             or current.replay != replay
+            or (generation and not current.generation)
         ):
             current.invalidate("model_text_reader_job_binding_changed")
             raise ModelTextReadingError("model_text_reader_job_binding_changed")
@@ -171,7 +174,13 @@ def bound_model_text_job(
         yield current
         return
     session = ModelTextSession(
-        request_id, request_sha256, allow_cloud is True, cancelled, remaining_seconds, replay
+        request_id,
+        request_sha256,
+        allow_cloud is True,
+        cancelled,
+        remaining_seconds,
+        replay,
+        generation=generation,
     )
     token = _SESSION.set(session)
     try:
@@ -201,6 +210,7 @@ def bound_model_text_candidate() -> Iterator[ModelTextSession]:
         parent.cancelled,
         parent.remaining_seconds,
         parent.replay,
+        generation=parent.generation,
         _parent=parent,
     )
     token = _SESSION.set(session)

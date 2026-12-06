@@ -26,6 +26,7 @@ from image_correction.claude_settings import (
     LEGACY_ARM_GRANTS_MAX_BYTES,
     LEGACY_ARM_GRANTS_SCHEMA,
     LEGACY_ARM_GRANTS_SHA256,
+    STANDALONE_ARM_BINDINGS,
     ClaudeArmRole,
     ClaudePrimaryVlmArm,
     LegacyArmGrantsError,
@@ -38,8 +39,7 @@ ROOT: Final = SOURCE.parents[1]
 DATA_FILE: Final = SOURCE / LEGACY_ARM_GRANTS_FILE
 LEGACY_DECISIONS: Final = ("412", "429", "439", "451")
 
-# Test-only golden copies, independent of the source constants: the grants the four byte-pinned
-# windows had before the table moved into a file, and the file's digest.
+# Test-only golden copies of the original grants, the standalone binding and the artifact digest.
 GOLDEN_GRANTS: Final = {
     "412": ("merged_vlm_primary", "verification_primary"),
     "429": ("merged_vlm_primary", "verification_primary"),
@@ -51,13 +51,24 @@ GOLDEN_GRANTS: Final = {
     ),
     "451": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
 }
-GOLDEN_SHA256: Final = "5a8d29669d84089bf63bb764c64e6ae726e0155ccbfd62da35e16d1ca6267f6a"
+GOLDEN_STANDALONE_BINDINGS: Final = {
+    "439": {
+        "arm_id": "haiku-verify-8gb-20261021",
+        "limits_sha256": "0e6c03057fd3ff1d00e566208f85430cc031acdb5476ccaa592281175362bca9",
+        "manifest_sha256": "10f1d5c1d443450541aa7bdb3ebb217abd41823102a1c9e5bf92bb3e1e312981",
+        "model_id": "claude-haiku-5-5",
+    },
+}
+GOLDEN_SHA256: Final = "35e10695b591950639bf8093e5b82264945bb6a6e0afabf6a45d31db8571bc61"
 
 
 def document(**changes: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "schema": LEGACY_ARM_GRANTS_SCHEMA,
         "grants": {decision: list(roles) for decision, roles in GOLDEN_GRANTS.items()},
+        "standalone": {
+            decision: dict(binding) for decision, binding in GOLDEN_STANDALONE_BINDINGS.items()
+        },
     }
     return {**base, **changes}
 
@@ -78,6 +89,12 @@ def parse(data: bytes) -> dict[str, tuple[ClaudeArmRole, ...]]:
 def test_the_loaded_table_equals_the_grants_the_source_used_to_hold() -> None:
     assert dict(LEGACY_ARM_GRANTS) == GOLDEN_GRANTS
     assert tuple(LEGACY_ARM_GRANTS) == LEGACY_DECISIONS
+
+
+def test_the_loaded_standalone_bindings_equal_the_golden_bindings() -> None:
+    assert {
+        decision: binding._asdict() for decision, binding in STANDALONE_ARM_BINDINGS.items()
+    } == GOLDEN_STANDALONE_BINDINGS
 
 
 def test_the_loaded_table_is_read_only() -> None:
@@ -168,7 +185,7 @@ def test_an_oversized_file_is_refused() -> None:
 
 
 def with_grants(**entries: Any) -> bytes:
-    return encode(document(grants=entries))
+    return encode({"schema": LEGACY_ARM_GRANTS_SCHEMA, "grants": entries})
 
 
 BAD_DOCUMENTS: Final = {
@@ -190,6 +207,7 @@ BAD_DOCUMENTS: Final = {
     "empty roles": with_grants(**{"412": []}),
     "roles a string": with_grants(**{"412": "merged_vlm_primary"}),
     "unknown role": with_grants(**{"412": ["planner"]}),
+    "reader in legacy roles": with_grants(**{"412": ["reader"]}),
     "edit verifier spelling": with_grants(**{"412": ["edit_verification_primary"]}),
     "role not a string": with_grants(**{"412": [1]}),
     "duplicate role": with_grants(**{"412": ["merged_vlm_primary", "merged_vlm_primary"]}),
@@ -205,8 +223,8 @@ def test_a_malformed_document_is_refused_even_with_its_own_digest(name: str) -> 
         parse(BAD_DOCUMENTS[name])
 
 
-def test_every_role_the_loader_accepts_is_an_arm_role() -> None:
-    for role in get_args(ClaudeArmRole):
+def test_every_legacy_arm_role_is_accepted_by_the_loader() -> None:
+    for role in set(get_args(ClaudeArmRole)) - {"planner", "reader"}:
         assert parse(with_grants(**{"412": [role]})) == {"412": (role,)}
 
 

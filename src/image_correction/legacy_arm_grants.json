@@ -20,5 +20,13 @@
       "concept_select_primary"
     ]
   },
-  "schema": "r3-legacy-arm-grants-v1"
+  "schema": "r3-legacy-arm-grants-v1",
+  "standalone": {
+    "439": {
+      "arm_id": "haiku-verify-8gb-20261021",
+      "limits_sha256": "0e6c03057fd3ff1d00e566208f85430cc031acdb5476ccaa592281175362bca9",
+      "manifest_sha256": "10f1d5c1d443450541aa7bdb3ebb217abd41823102a1c9e5bf92bb3e1e312981",
+      "model_id": "claude-haiku-5-5"
+    }
+  }
 }
