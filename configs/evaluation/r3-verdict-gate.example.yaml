@@ -62,6 +62,10 @@ pm_resolution:
     - src/image_correction/requirement_planner.py
     - src/image_correction/requirement_ledger.py
     - src/image_correction/prompt_segments.py
+  # Decision 873: exact fix paths for the Claude planner's HTTP 400 form.
+  planner_provider_fix_paths:
+    - src/image_correction/claude_schema.py
+    - src/image_correction/claude_client.py
   # Fewest path components a fix path above needs (3 keeps src/<package> from matching nearly
   # any commit). Required; a lower value widens what counts as "the fix touched this path".
   min_fix_path_depth: 3

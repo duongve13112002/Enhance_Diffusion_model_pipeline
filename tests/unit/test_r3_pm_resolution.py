@@ -48,6 +48,8 @@ from tests.unit.test_r3_previous_job_gate import (
 FAILURE = "knowledge_timeout"
 PLANNER_CODE = "planner_binding_ambiguous"
 PLANNER_FILE = "src/image_correction/requirement_planner.py"
+PROVIDER_CODE = "claude_provider_failure"
+PROVIDER_FILE = "src/image_correction/claude_schema.py"
 FIX_FILE = "src/image_correction/embedding_server.py"
 FIX_COMMIT = "a" * 40
 EVIDENCE = ".tmp/pm-state/timing.json"
@@ -154,6 +156,67 @@ def planner_job(
             **(record_fields or {}),
         },
     )
+
+
+def claude_planner_job(
+    root: Path,
+    *,
+    attribution_fields: dict[str, Any] | None = None,
+    attempt_fields: dict[str, Any] | None = None,
+    record_fields: dict[str, Any] | None = None,
+    retrieval_fields: dict[str, Any] | None = None,
+) -> Path:
+    """Synthetic S25 receipt with r5's typed Claude attempt and recorded zero-send proof."""
+    attribution = {
+        "standing_ledger": None,
+        "untrusted_cause": "prompt_or_system",
+        "untrusted_reason": PROVIDER_CODE,
+        "deciding_attempt": 0,
+        "deciding_provider": "claude",
+        **(attribution_fields or {}),
+    }
+    attempt = {
+        "index": 0,
+        "provider_id": "claude",
+        "outcome": "provider_failure",
+        "provider_failure_detail": "BadRequestError:400",
+        **(attempt_fields or {}),
+    }
+    return planner_job(
+        root,
+        retrieval_fields=retrieval_fields,
+        record_fields={
+            "planner_attribution": attribution,
+            "planner_evidence": {
+                "trusted": False,
+                "attribution": attribution,
+                "attempts": [attempt],
+            },
+            **(record_fields or {}),
+        },
+    )
+
+
+def claude_planning_abort_job(root: Path, *, retain: str | None = None) -> Path:
+    """Synthetic r5 receipt with a failed planning stage and embedded attempt evidence."""
+
+    job = claude_planner_job(root)
+    job_path = job / "job.json"
+    document = json.loads(job_path.read_text("utf-8"))
+    record = document["record"]
+    for key in ("retrieval", "reference_payload"):
+        if key != retain:
+            del record[key]
+    record["failure_evidence"] = record.pop("planner_evidence")
+    del record["planner_attribution"]
+    record["timeline"] = [{"stage": "planning"}]
+    document.update(state="failed", reason_code="planner_identity_missing")
+    job_path.write_text(json.dumps(document), encoding="utf-8")
+    terminal_path = job / "terminal.json"
+    terminal = json.loads(terminal_path.read_text("utf-8"))
+    terminal.update(state="failed", status="failed", reason_code="planner_identity_missing")
+    terminal_path.write_text(json.dumps(terminal), encoding="utf-8")
+    return job
 
 
 def evidence(root: Path, name: str = EVIDENCE, data: bytes = b'{"cold_seconds": 20.7}') -> str:
@@ -312,6 +375,172 @@ def test_planner_fix_paths_override_changes_the_applied_resolution(tmp_path: Pat
     assert fix.calls[-1] == (FIX_COMMIT, (override,))
 
 
+@pytest.mark.parametrize("fix_path", [PROVIDER_FILE, "src/image_correction/replacement_schema.py"])
+@pytest.mark.parametrize("job_factory", [claude_planner_job, claude_planning_abort_job])
+def test_claude_planner_resolution_uses_the_configured_provider_fix_paths(
+    tmp_path: Path, fix_path: str, job_factory: Any
+) -> None:
+    config = cfg() if fix_path == PROVIDER_FILE else cfg(planner_provider_fix_paths=[fix_path])
+    job = job_factory(tmp_path)
+    judge(job, config)
+    fix = FakeFix(res.FixFacts(GOOD.head, GOOD.committer_seconds, (fix_path,)))
+    document = writer.prepare(
+        tmp_path,
+        job,
+        config.pm_resolution,
+        record_limit=config.max_record_bytes,
+        fix_commit=FIX_COMMIT,
+        evidence=evidence(tmp_path),
+        reason="fixed the Claude planner schema and measured the replay",
+        decided_at=DECIDED,
+        git=fix,
+    )
+    writer.write_resolution(job / config.pm_resolution.file_name, document, replace=False)
+    report = run(tmp_path, config, fix=fix)
+    assert report["verdict"] == "PASS"
+    (applied,) = report["resolutions_applied"]
+    assert document["kind"] == applied["kind"] == "planner_failure"
+    assert document["failure_code"] == applied["failure_code"] == PROVIDER_CODE
+    assert fix.calls == [(FIX_COMMIT, config.pm_resolution.planner_provider_fix_paths)] * 2
+    if fix_path != PROVIDER_FILE:
+        assert resolution_codes(run(tmp_path, cfg(), fix=fix)) == ["resolution_fix_path_untouched"]
+
+
+@pytest.mark.parametrize(
+    "timeline",
+    [
+        [],
+        [{"stage": "retrieval"}],
+        [None],
+        *(
+            [{"stage": "planning"}, {"stage": stage}]
+            for stage in ("retrieval", "generation", "verification", "planning", None)
+        ),
+    ],
+)
+def test_claude_planning_abort_requires_exactly_one_planning_stage(
+    tmp_path: Path, timeline: object
+) -> None:
+    config = cfg()
+    job = claude_planning_abort_job(tmp_path)
+    job_path = job / "job.json"
+    document = json.loads(job_path.read_text("utf-8"))
+    document["record"]["timeline"] = timeline
+    job_path.write_text(json.dumps(document), encoding="utf-8")
+    facts = res.read_job(
+        job, config.max_record_bytes, job_file="job.json", terminal_file="terminal.json"
+    )
+    assert facts.planner_failure is None
+
+
+@pytest.mark.parametrize("retain", ["retrieval", "reference_payload"])
+@pytest.mark.parametrize("null_value", [False, True])
+def test_claude_planning_abort_refuses_one_present_reference_block(
+    tmp_path: Path, retain: str, null_value: bool
+) -> None:
+    config = cfg()
+    job = claude_planning_abort_job(tmp_path, retain=retain)
+    if null_value:
+        job_path = job / "job.json"
+        document = json.loads(job_path.read_text("utf-8"))
+        document["record"][retain] = None
+        job_path.write_text(json.dumps(document), encoding="utf-8")
+    facts = res.read_job(
+        job, config.max_record_bytes, job_file="job.json", terminal_file="terminal.json"
+    )
+    assert facts.planner_failure is None
+
+
+@pytest.mark.parametrize("field", ["job_id", "case_id"])
+def test_claude_planning_abort_refuses_an_unbound_terminal(tmp_path: Path, field: str) -> None:
+    config = cfg()
+    job = claude_planning_abort_job(tmp_path)
+    terminal_path = job / "terminal.json"
+    terminal = json.loads(terminal_path.read_text("utf-8"))
+    terminal[field] = "other"
+    terminal_path.write_text(json.dumps(terminal), encoding="utf-8")
+    with pytest.raises(res.ResolutionRefusal) as caught:
+        res.read_job(
+            job, config.max_record_bytes, job_file="job.json", terminal_file="terminal.json"
+        )
+    assert caught.value.code == res.CODE_MISMATCH
+    assert caught.value.detail == {"fields": [f"terminal.{field}"]}
+
+
+@pytest.mark.parametrize(
+    ("cause", "reason", "detail"),
+    [
+        ("model", PLANNER_CODE, "BadRequestError:400"),
+        ("prompt_or_system", PROVIDER_CODE, "RateLimitError:429"),
+        ("prompt_or_system", PROVIDER_CODE, "InternalServerError:500"),
+    ],
+)
+def test_claude_planning_abort_requires_the_typed_claude_bad_request(
+    tmp_path: Path, cause: str, reason: str, detail: str
+) -> None:
+    config = cfg()
+    job = claude_planning_abort_job(tmp_path)
+    job_path = job / "job.json"
+    document = json.loads(job_path.read_text("utf-8"))
+    failure = document["record"]["failure_evidence"]
+    failure["attribution"].update(untrusted_cause=cause, untrusted_reason=reason)
+    failure["attempts"][0]["provider_failure_detail"] = detail
+    job_path.write_text(json.dumps(document), encoding="utf-8")
+    facts = res.read_job(
+        job, config.max_record_bytes, job_file="job.json", terminal_file="terminal.json"
+    )
+    assert facts.planner_failure is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"attempt_fields": {"provider_failure_detail": "RateLimitError:429"}},
+        {"attempt_fields": {"provider_failure_detail": "InternalServerError:500"}},
+        {"attempt_fields": {"provider_failure_detail": "APITimeoutError"}},
+        {"attempt_fields": {"provider_failure_detail": None}},
+        {"attempt_fields": {"provider_id": "gemini"}},
+        {"attempt_fields": {"outcome": "provider_timeout"}},
+        {"attempt_fields": {"index": False}},
+        {"attribution_fields": {"deciding_attempt": False}},
+        {"attribution_fields": {"deciding_provider": "gemini"}},
+        {"attribution_fields": {"untrusted_cause": "model"}},
+        {"attribution_fields": {"untrusted_reason": "claude_rate_limited"}},
+        {"record_fields": {"reference_payload": None}},
+        {"record_fields": {"reference_payload": {"sent": 0, "user_sent": 0, "wire_sent": 1}}},
+        {"record_fields": {"retrieval": None}},
+        {"retrieval_fields": {"status": "skipped"}},
+        {"retrieval_fields": {"cause": "other_cause"}},
+        {"retrieval_fields": {"ledger_mode": "other_mode"}},
+        {"retrieval_fields": {"references": 1}},
+    ],
+)
+def test_claude_planner_resolution_refuses_sibling_receipts(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
+    config = cfg()
+    job = claude_planner_job(tmp_path, **changes)
+    document = resolve(
+        tmp_path, job, config, check_it=False, kind="planner_failure", failure_code=PROVIDER_CODE
+    )
+    assert direct(tmp_path, job, config, document) == "resolution_not_eligible"
+
+
+@pytest.mark.parametrize(
+    ("job_factory", "wrong_path"),
+    [(claude_planner_job, PLANNER_FILE), (planner_job, PROVIDER_FILE)],
+)
+def test_planner_fix_lists_cannot_substitute_for_each_other(
+    tmp_path: Path, job_factory: Any, wrong_path: str
+) -> None:
+    config = cfg()
+    job = job_factory(tmp_path)
+    judge(job, config)
+    resolve(tmp_path, job, config, check_it=False)
+    fix = FakeFix(res.FixFacts(GOOD.head, GOOD.committer_seconds, (wrong_path,)))
+    assert resolution_codes(run(tmp_path, config, fix=fix)) == ["resolution_fix_path_untouched"]
+
+
 @pytest.mark.parametrize("path", [FIX_FILE, f"{PLANNER_FILE}/child.py"])
 def test_a_planner_commit_must_touch_an_exact_listed_file(tmp_path: Path, path: str) -> None:
     config = cfg()
@@ -325,16 +554,19 @@ def test_a_planner_commit_must_touch_an_exact_listed_file(tmp_path: Path, path: 
 
 
 @pytest.mark.parametrize("seconds_after_gate", [0, 1])
+@pytest.mark.parametrize(
+    ("job_factory", "path"), [(planner_job, PLANNER_FILE), (claude_planner_job, PROVIDER_FILE)]
+)
 def test_a_planner_commit_must_precede_the_rerun_even_with_clock_skew(
-    tmp_path: Path, seconds_after_gate: int
+    tmp_path: Path, seconds_after_gate: int, job_factory: Any, path: str
 ) -> None:
     config = cfg()
-    job = planner_job(tmp_path)
+    job = job_factory(tmp_path)
     judge(job, config)
     decided = CLOCK + timedelta(seconds=2)
     resolve(tmp_path, job, config, decided=decided, check_it=False)
     commit_time = int(CLOCK.timestamp()) + seconds_after_gate
-    fix = FakeFix(res.FixFacts(GOOD.head, commit_time, (PLANNER_FILE,)))
+    fix = FakeFix(res.FixFacts(GOOD.head, commit_time, (path,)))
     report = run(tmp_path, config, fix=fix)
     assert resolution_codes(report) == [res.CODE_TIME]
     assert report["failures"][-1]["detail"] == {"error": "commit_does_not_precede_rerun"}
@@ -1023,6 +1255,10 @@ BAD_PATHS = [
         {"planner_fix_paths": PLANNER_FILE},
         {"planner_fix_paths": [PLANNER_FILE, PLANNER_FILE.upper()]},
         {"planner_fix_paths": [".tmp/pm-state/replacement_planner.py"]},
+        {"planner_provider_fix_paths": []},
+        {"planner_provider_fix_paths": ["../src/claude_schema.py"]},
+        {"planner_provider_fix_paths": [PROVIDER_FILE, PROVIDER_FILE.upper()]},
+        {"planner_provider_fix_paths": [".tmp/pm-state/claude_schema.py"]},
         {"file_name": "job.json"},
         {"file_name": "Terminal.JSON"},
         {"file_name": "deliverable.json"},
@@ -1129,17 +1365,22 @@ JSON_VALUES = st.one_of(
 
 
 @PROPERTY
+@pytest.mark.parametrize(
+    ("job_factory", "key_name", "code"),
+    [
+        (planner_job, "planner_fix_paths", PLANNER_CODE),
+        (claude_planner_job, "planner_provider_fix_paths", PROVIDER_CODE),
+    ],
+)
 @given(key=st.sampled_from(["sent", "wire_sent", "user_sent"]), count=JSON_VALUES)
 def test_property_planner_resolution_needs_strict_zero_send_counts(
-    key: str, count: Any, tmp_path_factory: Any
+    job_factory: Any, key_name: str, code: str, key: str, count: Any, tmp_path_factory: Any
 ) -> None:
     root = tmp_path_factory.mktemp("planner")
-    config = cfg(planner_fix_paths=[FIX_FILE])
+    config = cfg(**{key_name: [FIX_FILE]})
     payload = {"sent": 0, "wire_sent": 0, "user_sent": 0, key: count}
-    job = planner_job(root, record_fields={"reference_payload": payload})
-    document = resolve(
-        root, job, config, check_it=False, kind="planner_failure", failure_code=PLANNER_CODE
-    )
+    job = job_factory(root, record_fields={"reference_payload": payload})
+    document = resolve(root, job, config, check_it=False, kind="planner_failure", failure_code=code)
     assert (direct(root, job, config, document) is None) == (type(count) is int and count == 0)
 
 

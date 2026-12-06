@@ -19,8 +19,10 @@ sha256 equals the resolution's. Anything else is a named refusal and the origina
 
 Decision 860 adds an explicit ``kind: planner_failure``. The bound generation receipt must show
 unavailable untrusted-segment retrieval because the model reading was missing, a matching typed
-untrusted planner attribution, and integer zero automatic, user and wire sends. This kind uses
-only ``planner_fix_paths`` and requires the commit to predate the incoming run's gate check.
+untrusted planner attribution, and integer zero automatic, user and wire sends. Decision 873
+adds a Claude HTTP 400 form with its own ``planner_provider_fix_paths``. With both reference
+blocks absent, that form also admits a bound failure whose only recorded stage was planning.
+Model failures use ``planner_fix_paths``. Both require the commit to predate the gate check.
 
 Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
 edit of a fix path counts as touching it; a later commit may revert the fix (the HEAD id and the
@@ -83,8 +85,11 @@ from image_correction.e2e_job_evidence import (
     bind_receipt,
     planned_case,
 )
+from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_untrusted_keywords import LEDGER_MODE
 from image_correction.planner_attribution import LEDGER_CAUSE_TABLE
+from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
@@ -197,6 +202,10 @@ CODE_FIX_PATH: Final = "resolution_fix_path_untouched"
 CODE_WORKTREE: Final = "resolution_fix_not_in_working_tree"
 CODE_INTERNAL: Final = "resolution_internal_error"
 
+# Protocol-bound: the planner attribution reason and the SDK class/status the receipt serializes.
+CLAUDE_PROVIDER_FAILURE: Final = "claude_provider_failure"
+CLAUDE_BAD_REQUEST_DETAIL: Final = "BadRequestError:400"
+
 
 class ResolutionRefusal(Exception):  # noqa: N818 - a refusal result with a closed code
     """A named refusal; ``detail`` holds closed values only, never record text."""
@@ -261,6 +270,7 @@ class PmResolutionConfig(StrictModel):
     # Failure code the job records (``retrieval.failure``) -> the project files a fix must change.
     eligible_failures: dict[StrictStr, tuple[StrictStr, ...]] = Field(min_length=1)
     planner_fix_paths: tuple[StrictStr, ...] = Field(min_length=1)
+    planner_provider_fix_paths: tuple[StrictStr, ...] = Field(min_length=1)
     # Fewest path components a fix path needs, so a top-level file or a package directory cannot
     # make nearly any later commit qualify. A deployment choice (S23): the PM sets it.
     min_fix_path_depth: StrictInt = Field(ge=1)
@@ -316,12 +326,17 @@ class PmResolutionConfig(StrictModel):
             raise ValueError("needs distinct, plain project-relative directories")
         return value
 
+    @field_validator("planner_fix_paths", "planner_provider_fix_paths")
+    @classmethod
+    def _distinct_planner_paths(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len({path.casefold() for path in value}) != len(value):
+            raise ValueError("fix_paths needs distinct project-relative files")
+        return value
+
     @model_validator(mode="after")
     def _roots_hold_no_fix_path(self) -> PmResolutionConfig:
         depth = self.min_fix_path_depth
-        if len({path.casefold() for path in self.planner_fix_paths}) != len(self.planner_fix_paths):
-            raise ValueError("planner_fix_paths needs distinct project-relative files")
-        paths = list(self.planner_fix_paths)
+        paths = [*self.planner_fix_paths, *self.planner_provider_fix_paths]
         paths.extend(path for paths in self.eligible_failures.values() for path in paths)
         if not all(valid_fix_path(path, depth) for path in paths):
             raise ValueError("fix_paths needs plain project-relative files of enough depth")
@@ -709,31 +724,96 @@ def read_bound_receipt(
     )
 
 
+def _untrusted_planner_attribution(evidence: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    attribution = evidence.get("attribution")
+    if (
+        evidence.get("trusted") is not False
+        or not isinstance(attribution, Mapping)
+        or "standing_ledger" not in attribution
+        or attribution["standing_ledger"] is not None
+    ):
+        return None
+    return attribution
+
+
+def _claude_planner_bad_request(
+    evidence: Mapping[str, Any], attribution: Mapping[str, Any]
+) -> bool:
+    attempts = evidence.get("attempts")
+    index = attribution.get("deciding_attempt")
+    if (
+        attribution.get("untrusted_cause") != "prompt_or_system"
+        or attribution.get("untrusted_reason") != CLAUDE_PROVIDER_FAILURE
+        or not isinstance(attempts, list)
+        or not attempts
+        or type(index) is not int
+        or index != len(attempts) - 1
+        or attribution.get("deciding_provider") != PROVIDER_CLAUDE
+    ):
+        return False
+    attempt = attempts[index]
+    return (
+        isinstance(attempt, Mapping)
+        and type(attempt.get("index")) is int
+        and attempt["index"] == index
+        and attempt.get("provider_id") == PROVIDER_CLAUDE
+        and attempt.get("outcome") == PlannerAttemptOutcome.PROVIDER_FAILURE.value
+        and attempt.get("provider_failure_detail") == CLAUDE_BAD_REQUEST_DETAIL
+    )
+
+
 def _planner_failure_code(record: Mapping[str, Any], retrieval: Mapping[str, Any]) -> str | None:
     """Read the planner refusal and zero-send proof from the generation receipt."""
 
     evidence = record.get("planner_evidence")
-    attribution = record.get("planner_attribution")
     payload = record.get("reference_payload")
     if (
         "failure" in retrieval
         or not isinstance(evidence, Mapping)
-        or evidence.get("trusted") is not False
-        or not isinstance(attribution, Mapping)
-        or evidence.get("attribution") != attribution
-        or "standing_ledger" not in attribution
-        or attribution["standing_ledger"] is not None
-        or attribution.get("untrusted_cause") != "model"
         or not isinstance(payload, Mapping)
     ):
         return None
-    code = attribution.get("untrusted_reason")
-    if not isinstance(code, str) or LEDGER_CAUSE_TABLE.get(code) != "model":
+    attribution = _untrusted_planner_attribution(evidence)
+    if attribution is None or attribution != record.get("planner_attribution"):
         return None
     counts = [payload.get(key) for key in ("sent", "user_sent", "wire_sent")]
     if "references" in retrieval:
         counts.append(retrieval["references"])
-    return code if all(type(count) is int and count == 0 for count in counts) else None
+    if not all(type(count) is int and count == 0 for count in counts):
+        return None
+    code = attribution.get("untrusted_reason")
+    cause = attribution.get("untrusted_cause")
+    if not isinstance(code, str) or LEDGER_CAUSE_TABLE.get(code) != cause:
+        return None
+    if cause == "model":
+        return code
+    if _claude_planner_bad_request(evidence, attribution):
+        return code
+    return None
+
+
+def _claude_planning_abort_code(receipt: BoundReceipt) -> str | None:
+    """A failed planning call precedes all reference sends in the generation pipeline."""
+
+    record = receipt.job["record"]
+    timeline = record.get("timeline")
+    if (
+        "retrieval" in record
+        or "reference_payload" in record
+        or receipt.terminal.get("state") != GenerationJobState.FAILED.value
+        or not isinstance(timeline, list)
+        or len(timeline) != 1
+        or not isinstance(timeline[0], Mapping)
+        or timeline[0].get("stage") != "planning"
+    ):
+        return None
+    evidence = record.get("failure_evidence")
+    if not isinstance(evidence, Mapping):
+        return None
+    attribution = _untrusted_planner_attribution(evidence)
+    if attribution is not None and _claude_planner_bad_request(evidence, attribution):
+        return CLAUDE_PROVIDER_FAILURE
+    return None
 
 
 def read_job(
@@ -775,7 +855,11 @@ def read_job(
         created_at=job.get("created_at"),
         terminal_at=job.get("terminal_at"),
         row=row_of(job, job_dir / job_file, job_dir.parent),
-        planner_failure=_planner_failure_code(record, retrieval) if planner_retrieval else None,
+        planner_failure=(
+            _planner_failure_code(record, retrieval)
+            if planner_retrieval
+            else _claude_planning_abort_code(receipt)
+        ),
     )
 
 
@@ -913,7 +997,11 @@ def check_resolution(
     fix_paths: tuple[str, ...] | None
     if planner:
         code = job.planner_failure
-        fix_paths = config.planner_fix_paths
+        fix_paths = (
+            config.planner_provider_fix_paths
+            if code == CLAUDE_PROVIDER_FAILURE
+            else config.planner_fix_paths
+        )
     else:
         code = job.failure
         fix_paths = config.eligible_failures.get(code) if isinstance(code, str) else None
