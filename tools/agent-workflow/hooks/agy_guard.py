@@ -304,6 +304,10 @@ def decide(payload: object, ax: dict[str, Any], *, hook_stop_probe: bool = False
     name, args = call.get("name"), call.get("args")
     if not isinstance(name, str) or name not in ax["settings"]["allowed_tools"]:
         raise Denial("tool_not_allowed", "tool name not on exact qualified allowlist")
+    if name == backend.MANAGE_TASK:
+        if args != tc.MANAGE_TASK_LIST:
+            raise Denial("manage_task_action", tc.MANAGE_TASK_STOP)
+        return {"decision": "allow"}
     if not isinstance(args, dict):
         raise Denial("malformed_call", "tool arguments must be an object")
     # PM-specified wire flag: a profile cannot qualify bypassing the sandbox.

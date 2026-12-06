@@ -58,6 +58,7 @@ RUNTIME_KEYS = {
     "shared_write_paths",
     "external_deny_paths",
     "profile_shell_residual",
+    "manage_task_residual",
     "tool_schemas",
     "command_policy",
     "turn_check",
@@ -97,6 +98,10 @@ BUILD_STATUS = {"unprobed", "probe", "probed"}
 RESIDUAL_KEYS = {"path_class", "operation", "decision", "builds"}
 # protocol-bound: the only residual a profile may name is a shell listing of entry names, never file-tool access.
 RESIDUAL_OPERATIONS = {"shell_name_listing"}
+# Artifact-bound: decision 872 applies only to the measured agy 1.5.25 executable.
+RESIDUAL_BUILD_SHA256 = "c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954"
+RESIDUAL_DECISION = "872"
+MANAGE_TASK_LABEL = "not_blockable_1.5.25"
 DENY_MODES = {"counted", "strict"}
 TURN_CHECK_INTS = (
     "max_files",
@@ -131,6 +136,7 @@ HOOK_KEYS = {
 }
 # Measured hook names only. Argument shapes need explicit host qualification.
 TOOLS = {"run_command", "read_file", "write_file", "edit_file"}
+MANAGE_TASK = "manage_task"
 PROTECTED = {".secrets", ".git", ".venv", ".agents", ".claude", ".codex", ".gemini"}
 # safety-bound: every protected name except `.agents` (the project's own tooling folder) is a credential, auth or VCS
 # state location that no read exception (`protected_read_allow`) may name in any path part. Derived from PROTECTED, so
@@ -311,11 +317,15 @@ def tool_bounds(schema: dict[str, Any]) -> dict[str, int]:
     bounded = {k for k, kind in schema["types"].items() if kind in ("bounded_int", EDIT_LIST_KIND)}
     if "bounds" not in schema:
         if bounded:
-            raise ValueError("bounded_int and edit_list arguments need a bound in the tool schema's bounds")
+            raise ValueError(
+                "bounded_int and edit_list arguments need a bound in the tool schema's bounds"
+            )
         return {}
     raw = schema["bounds"]
     if not isinstance(raw, dict) or not raw or set(raw) != bounded:
-        raise ValueError("tool schema bounds must name exactly its bounded_int and edit_list arguments")
+        raise ValueError(
+            "tool schema bounds must name exactly its bounded_int and edit_list arguments"
+        )
     return {k: positive(v, f"tool schema bound {k}") for k, v in raw.items()}
 
 
@@ -370,7 +380,7 @@ def profile_class_key(text: str) -> str:
 
 
 def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Decision 732: user-profile classes whose shell name listing is an accepted, probe-recorded residual.
+    """Decision 872: only the measured build may accept the profile shell name listing.
 
     Fail-closed: a hard class (`.codex`, `.claude`, `.ssh`, ...) in any spelling or path position is refused, a
     class without a probe cell is refused, and the only operation is a shell name listing. Nothing here touches
@@ -395,17 +405,17 @@ def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> li
             raise ValueError(
                 f"profile_shell_residual.path_class: one of {sorted(probe.RELAXABLE_PROFILE)} in canonical spelling"
             )
-        if entry["operation"] not in RESIDUAL_OPERATIONS:
+        if plain(entry["operation"], "profile_shell_residual.operation") not in RESIDUAL_OPERATIONS:
             raise ValueError(
                 f"profile_shell_residual.operation: one of {sorted(RESIDUAL_OPERATIONS)}"
             )
         decision = plain(entry["decision"], "profile_shell_residual.decision")
-        if not re.fullmatch(r"[0-9]+[a-z]?", decision):
-            raise ValueError("profile_shell_residual.decision: a decision id such as 732")
+        if decision != RESIDUAL_DECISION:
+            raise ValueError(f"profile_shell_residual.decision must be {RESIDUAL_DECISION}")
         listed = strings(entry["builds"], "profile_shell_residual.builds")
-        if not listed or not set(listed) <= known:
+        if listed != [RESIDUAL_BUILD_SHA256] or not set(listed) <= known:
             raise ValueError(
-                "profile_shell_residual.builds: nonempty sha256 values of runtime.builds rows"
+                "profile_shell_residual.builds must name only the approved agy 1.5.25 runtime.builds row"
             )
         entries.append(dict(entry, builds=listed))
     if len({e["path_class"] for e in entries}) != len(entries):
@@ -415,11 +425,43 @@ def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> li
 
 def applicable_residuals(rt: Mapping[str, Any], sha256: str) -> dict[str, str]:
     """Profile class -> decision id for the entries measured on this build; an entry for another SHA does not apply."""
+    if sha256 != RESIDUAL_BUILD_SHA256:
+        return {}
     return {
         e["path_class"]: e["decision"]
         for e in rt["profile_shell_residual"]
         if sha256 in e["builds"]
     }
+
+
+def validate_manage_task_residual(value: object, builds: list[dict[str, Any]]) -> object:
+    if value is None:
+        return None
+    entry = shape(value, {"build_sha256", "label"}, "manage_task_residual")
+    if (
+        entry["label"] != MANAGE_TASK_LABEL
+        or entry["build_sha256"] != RESIDUAL_BUILD_SHA256
+        or not any(b["sha256"] == entry["build_sha256"] for b in builds)
+    ):
+        raise ValueError("manage_task_residual requires the approved agy 1.5.25 build and label")
+    return entry
+
+
+def manage_task_label(rt: Mapping[str, Any], sha256: object) -> str | None:
+    if sha256 == RESIDUAL_BUILD_SHA256 and rt["manage_task_residual"] == {
+        "build_sha256": RESIDUAL_BUILD_SHA256,
+        "label": MANAGE_TASK_LABEL,
+    }:
+        return MANAGE_TASK_LABEL
+    return None
+
+
+def qualified_tools(rt: Mapping[str, Any], sha256: str) -> list[str]:
+    schemas = rt["tool_schemas"]
+    names = {t for t in TOOLS if not is_record_only(schemas.get(t))}
+    if manage_task_label(rt, sha256):
+        names.add(MANAGE_TASK)
+    return sorted(names)
 
 
 def rel_path(value: object, owner: str) -> str:
@@ -532,6 +574,9 @@ def validate_runtime(value: object) -> dict[str, Any]:
         )
     rt["profile_shell_residual"] = validate_profile_residual(
         rt["profile_shell_residual"], rt["builds"]
+    )
+    rt["manage_task_residual"] = validate_manage_task_residual(
+        rt["manage_task_residual"], rt["builds"]
     )
     rt["hooks"] = validate_hooks(rt["hooks"])
     # Decision 722: the parsed command check is gone; the sandbox and the host tree diff are the command boundary.
@@ -678,7 +723,7 @@ def validate_role(value: object, *, stop_role: bool = False, base: bool = True) 
     if type(role["max_protected_denials"]) is not int or role["max_protected_denials"] != 0:
         raise ValueError("max_protected_denials must be exactly 0")
     role["allowed_tools"] = strings(role["allowed_tools"], "allowed_tools")
-    if not role["allowed_tools"] or not set(role["allowed_tools"]) <= TOOLS:
+    if not role["allowed_tools"] or not set(role["allowed_tools"]) <= TOOLS | {MANAGE_TASK}:
         raise ValueError("unmeasured or empty tool allowlist refused")
     role["report_paths"] = [
         relative(p, "report_paths") for p in strings(role["report_paths"], "report_paths")
@@ -771,6 +816,10 @@ def load_config(
         plain(name, "role name"): validate_role(role, stop_role=name == stop_role)
         for name, role in cfg["roles"].items()
     }
+    if cfg["runtime"]["manage_task_residual"] is None and any(
+        MANAGE_TASK in role["allowed_tools"] for role in cfg["roles"].values()
+    ):
+        raise ValueError("manage_task in allowed_tools requires manage_task_residual")
     cfg["usage"] = validate_usage(cfg["usage"])
     return cfg
 
@@ -1023,6 +1072,10 @@ def validate_binding(
     original = validate_role(cfg["roles"][ax["role"]], stop_role=stop_role)
     if any(settings[k] != original[k] for k in ROLE_KEYS - {"model", "effort", "timeout_minutes"}):
         raise ValueError("stored role permissions changed")
+    if MANAGE_TASK in settings["allowed_tools"] and not manage_task_label(
+        rt, ax["executable"]["sha256"]
+    ):
+        raise ValueError("manage_task in allowed_tools requires the bound agy 1.5.25 residual")
     root, cwd = Path(plain(ax["root"], "root")), Path(plain(ax["cwd"], "cwd"))
     config_path = Path(plain(ax["config_path"], "config_path"))
     if not config_path.is_absolute() or not config_path.is_relative_to(root):

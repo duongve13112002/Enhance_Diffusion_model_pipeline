@@ -2642,6 +2642,7 @@ def agy_turn_evidence(
             conversation=worker.get("conversation_id") if resume else None,
             # The executable identity preflight verified before the turn; absent means the strict path.
             build_sha256=state.get("build_sha256"),
+            manage_task_label=backend.manage_task_label(rt, state.get("build_sha256")),
         ),
     ) or {"reasons": [], "result": None, "denies": [], "errors": [], "extra_protected": 0}
     # Ordering: the after-snapshot follows owned-tree exit and precedes the ACL reset and scratch cleanup.
@@ -2684,6 +2685,7 @@ def agy_turn_evidence(
 # Protocol-bound: the refusal code of a worktree the pre-launch scan rejects, and the reasons a clean-exit turn
 # can leave its lease retained (row schema, same class as `worktree_quarantined`).
 NOT_PLAIN_CODE = "AGY_WORKTREE_NOT_PLAIN"
+AGY_TASK_STOP_STATUS = "error manage_task_action"
 LEASE_REASONS = ("links", "acl")
 SETUP_DOC = "docs/note/R3-agy-parity.md"
 
@@ -2944,6 +2946,8 @@ def run_agy_turn(
                 except (OSError, ValueError) as exc:
                     problems.append("workspace hooks cleanup: " + str(exc))
     ok = not problems
+    task_action_stop = tc is not None and tc.MANAGE_TASK_STOP in problems
+    status = AGY_TASK_STOP_STATUS if task_action_stop else ("idle" if ok else "error incomplete")
     verdict = (
         evidence["verdict"]
         if evidence
@@ -3008,7 +3012,7 @@ def run_agy_turn(
             current.update(
                 turns=turn,
                 last_used=now(),
-                status="idle" if ok else "error incomplete",
+                status=status,
                 conversation_id=conversation,
                 context_tokens=None,
                 minutes_last_turn=round((time.monotonic() - started) / 60, 1),
@@ -3038,6 +3042,8 @@ def run_agy_turn(
         f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR'} conversation={conversation}"
     )
     print(f"result file: {result_file}")
+    if task_action_stop:
+        print(tc.MANAGE_TASK_STOP, file=sys.stderr)
     if not exit_established or not links_verified or not acl_verified:
         raise sibling("worktree_acl").TreeUnverifiedError(
             "owned tree exit unverified; worktree lease retained for PM"
@@ -3771,6 +3777,8 @@ def worker_command(
             if w.get("backend") == "codex":
                 sibling("codex_backend").require_worker(w)
             if w.get("backend") == "agy":
+                if w["status"] == AGY_TASK_STOP_STATUS:
+                    raise SystemExit(sibling("agy_turn_check").MANAGE_TASK_STOP)
                 if w.get("session_id") != agy_checked:
                     raise SystemExit("Agy worker changed after preflight; send refused")
                 sibling("agy_backend").require_worker(w)

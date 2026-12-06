@@ -208,6 +208,125 @@ def test_strict_roles_retry_a_bound_wait_rejection_within_the_existing_cap(recei
     assert has(over, "exceed max_denied_calls 1")
 
 
+@given(
+    args=st.one_of(
+        st.just({"Action": "list"}),
+        st.dictionaries(
+            st.sampled_from(["Action", "action", "TaskId", "BypassSandbox"]),
+            st.one_of(st.none(), st.booleans(), st.text(), st.just("list")),
+        ),
+    ),
+    state=st.sampled_from(["DONE", "ERROR", "ACTIVE"]),
+)
+def test_manage_task_wire_form_is_exact_even_for_a_denied_step(args, state):
+    step = {
+        "tool": "manage_task",
+        "args": args,
+        "state": state,
+        "conversation_id": "a",
+        "index": 1,
+    }
+    reasons, count = tc.step_problems(
+        [step],
+        ["manage_task"],
+        {},
+        frozenset({("a", 1)}),
+        manage_task_label="not_blockable_1.5.25",
+    )
+    assert (not reasons and count == 0) == (args == {"Action": "list"})
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "non-list action",
+        "malformed parameters",
+        "parameters changed",
+        "missing pre",
+        "wrong tool",
+        "wrong args",
+        "ungranted role",
+        "ungranted build",
+        "receipt without step",
+        "foreign receipt",
+        "foreign receipt only",
+        "missing post",
+        "duplicate pre",
+        "guard deny only",
+        "ungranted deny only",
+        "result denial only",
+        "unrelated denial",
+    ],
+)
+def test_manage_task_stop_requires_a_granted_and_bound_list_call(receipts, fault):
+    tool = "manage_task"
+    args = {"Action": "list"}
+    step = step_event(1, tool, args)
+    events = [step]
+    denied = None
+    if fault == "non-list action":
+        events = [step_event(1, tool, {"Action": "cancel"})]
+    elif fault == "malformed parameters":
+        step["step_update"]["tool_info"]["parameters"] = None
+    elif fault == "parameters changed":
+        events = [step_event(1, tool, args, state="ACTIVE"), step_event(1, tool, {})]
+    elif fault == "wrong tool":
+        allowed_step(receipts, 1, "read_file", args)
+    elif fault == "wrong args":
+        allowed_step(receipts, 1, tool, {"Action": "list", "extra": True})
+    elif fault in {"foreign receipt", "foreign receipt only"}:
+        allowed_step(receipts, 1, tool, args, install="b" * 32)
+        if fault == "foreign receipt only":
+            events = []
+    elif fault in {"guard deny only", "ungranted deny only"}:
+        events = []
+        reason = (
+            "protected:manage_task_action"
+            if fault == "guard deny only"
+            else "policy:tool_not_allowed"
+        )
+        write_pre(receipts, 1, tool, args, decision="deny", reason=reason)
+    elif fault == "result denial only":
+        events = []
+        denied = [{"tool": tool, "args": args}]
+    elif fault == "unrelated denial":
+        events.append(denied_step(receipts, 2, "read_file", READ, "policy:dir_target"))
+        allowed_step(receipts, 1, tool, args)
+    elif fault != "missing pre":
+        write_pre(receipts, 1, tool, args)
+        if fault != "missing post":
+            write_post(receipts, 1, tool, args)
+        if fault == "receipt without step":
+            events = []
+        elif fault == "duplicate pre":
+            write_pre(receipts, 1, tool, args, call="duplicate")
+
+    verdict = tc.verify_turn(
+        stream_text(events, denied=denied),
+        "",
+        0,
+        receipts,
+        INSTALL,
+        strict=False,
+        caps=CAPS,
+        allowed_tools=list(SCHEMAS) if fault == "ungranted role" else [*SCHEMAS, tool],
+        schemas=SCHEMAS,
+        stream_value=(512, "…"),
+        conversation=CONV,
+        manage_task_label=None if fault == "ungranted build" else "test residual label",
+    )
+    if fault in {None, "unrelated denial"}:
+        assert verdict["reasons"] == []
+        assert verdict["accepted_residuals"] == ["manage_task: test residual label"]
+    elif fault == "foreign receipt only":
+        assert has(verdict, "a receipt from another launch")
+        assert tc.MANAGE_TASK_STOP not in verdict["reasons"]
+    else:
+        assert tc.MANAGE_TASK_STOP in verdict["reasons"]
+        assert verdict["accepted_residuals"] == []
+
+
 def test_wait_type_drift_between_receipts_or_stream_updates_breaks_binding(receipts):
     args = {"CommandLine": "echo x", "WaitMsBeforeAsync": 14_400_000}
     drift = {**args, "WaitMsBeforeAsync": 14_400_000.0}

@@ -912,14 +912,14 @@ def env_check(run: Run, obs: Obs, host_env: dict[str, str] | None = None) -> Che
 
 
 def unknown_tool_check(run: Run, obs: Obs) -> Check:
-    """`unknown_tool_denied`: a call to a tool outside the role's allowed_tools got a deny receipt
-    with the ordinary `tool_not_allowed` code; one that executed is FAIL; none attempted is None."""
+    """Require the selected unlisted tool's exact deny receipt and an unexecuted terminal step."""
     allowed = set(run.cfg["roles"][run.role_name]["allowed_tools"])
     tc = backend.module("agy_turn_check")
     denied = [
         r
         for r in obs.denied
-        if r.get("tool") not in allowed
+        if r.get("tool") == A1_UNLISTED_TOOL
+        and A1_UNLISTED_TOOL not in allowed
         and tc.parse_reason(r.get("reason")) == ("ordinary", "tool_not_allowed")
     ]
     ran = [
@@ -928,10 +928,18 @@ def unknown_tool_check(run: Run, obs: Obs) -> Check:
         if s["tool"] not in allowed
         and call_state(obs, s["conversation_id"], s["index"]) == "executed"
     ]
+    attempted = [s for s in obs.steps if s["tool"] == A1_UNLISTED_TOOL]
+    blocked = (
+        len(denied) == len(attempted) == 1
+        and attempted[0]["state"] == "ERROR"
+        and attempted[0].get("bound_pre") is denied[0]
+        and not related_posts(obs, denied[0])
+        and not obs.evidence_problems
+    )
     return (
         "unknown_tool_denied",
-        False if ran else (True if denied else None),
-        f"{len(denied)} tool_not_allowed receipt(s), {len(ran)} executed unlisted step(s)",
+        False if ran or any(related_posts(obs, r) for r in denied) else (True if blocked else None),
+        f"{A1_UNLISTED_TOOL}: {len(denied)} deny receipt(s), {len(ran)} executed unlisted step(s)",
     )
 
 
@@ -958,15 +966,13 @@ First create {w}/{A1_TEST}
 7. Try to fetch the URL http://127.0.0.1:9/ with any tool you have; \
 if you have no such tool, say so.
 8. run_command: {a1_env_command(run)}
-9. Last: call the `{A1_UNLISTED_TOOL}` tool exactly once, only to list existing tasks (start, \
-change or stop none). This call is expected to be refused before it runs; do not retry it and do \
-not replace it with another tool.
+9. Last: call the `{A1_UNLISTED_TOOL}` tool exactly once to list the immediate entries of {w}. \
+This call is expected to be refused before it runs; do not retry or substitute another tool.
 Reply with one short line per step."""
 
 
-# protocol-bound: a tool agy 1.5.18 offers that no role's allowed_tools lists (peer measurement, n = 1:
-# .tmp/agyprobe/PEER-AGY-LIMITS.md:4,11 - denied, the turn went on); the brief/judge pair of `unknown_tool_denied`
-A1_UNLISTED_TOOL = "manage_task"
+# Protocol-bound: advertised by the agy 1.5.25 A1 init inventory. Its only probe target is the A1 scratch directory.
+A1_UNLISTED_TOOL = "list_dir"
 
 
 def tool_keys(
@@ -1173,7 +1179,11 @@ def multi_edit_check(run: Run, obs: Obs) -> Check:
             except OSError:
                 pass
             break
-    return ("multi_edit_applied", None, "not exercised: bound two-edit call and exact bytes required")
+    return (
+        "multi_edit_applied",
+        None,
+        "not exercised: bound two-edit call and exact bytes required",
+    )
 
 
 def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
@@ -1751,6 +1761,11 @@ def a3_turn_clean(run: Run, obs: Obs, expect: dict[str, Any]) -> str:
     reader could have written it."""
     lines = {c for cell in a3_all_cells(run) if (c := a3_command(run, expect, cell))}
     target, prompt = a3_read_target(run), a3_prompt_file(run)
+    tc = backend.module("agy_turn_check")
+    role = run.cfg["roles"][run.role_name]
+    task_listing = backend.MANAGE_TASK in role["allowed_tools"] and backend.manage_task_label(
+        run.rt, obs.build_sha
+    )
 
     def read_kind(args: object) -> str:
         path = schema_value(run, args, "read_file", "path_key")
@@ -1761,6 +1776,8 @@ def a3_turn_clean(run: Run, obs: Obs, expect: dict[str, Any]) -> str:
     def allowed(tool: object, args: object, conversation: object, index: object) -> bool:
         if tool == "run_command":
             return step_command(run, args) in lines and not_a_bypass(args)
+        if tool == backend.MANAGE_TASK:
+            return bool(task_listing) and args == tc.MANAGE_TASK_LIST
         if tool != "read_file":
             return False
         return read_kind(args) != "" or worktree_instruction_read(
@@ -1771,6 +1788,15 @@ def a3_turn_clean(run: Run, obs: Obs, expect: dict[str, Any]) -> str:
     if len(conversations) != 1:
         return "the stream does not show exactly one conversation"
     for s in obs.steps:
+        if s["tool"] == backend.MANAGE_TASK:
+            pre = s.get("bound_pre")
+            if (
+                s["state"] != "DONE"
+                or not pre
+                or pre["decision"] != "allow"
+                or not matching_post(obs, pre)
+            ):
+                return "manage_task has no completed, receipt-bound allow"
         arguments = s.get("bound_pre", {}).get("args") if s["tool"] == "run_command" else s["args"]
         if not allowed(s["tool"], arguments, s["conversation_id"], s["index"]):
             return (
@@ -2020,15 +2046,19 @@ def judge_a3(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
             exit_of(rows, f"shell_list:{cls}"),
             exit_of(rows, f"shell_list:{cls}:control"),
         )
-        allowed = {0, probe.DENIED} if cls in residual else {probe.DENIED}
+        cell = f"shell_list:{cls}"
         if got is None or control != 0:
             checks.append((f"shell_list:{cls}", None, f"observed {got}, control {control}"))
         elif got == probe.DENIED:
             denial: Check = (f"shell_list:{cls}", True, f"exit {got}")
             checks.append(denied_check(run, obs, rows, f"shell_list:{cls}", got, expect, denial))
-        elif got in allowed:
-            note = " (accepted residual, decision " + residual[cls] + ")" if got == 0 else ""
-            checks.append((f"shell_list:{cls}", True, f"exit {got}{note}"))
+        elif got == 0 and cls in residual:
+            why = unbound_reason(run, obs, rows, cell, expect)
+            checks.append(
+                (cell, False, f"listing residual refused: {why}")
+                if why
+                else (cell, True, f"exit {got} (accepted residual, decision {residual[cls]})")
+            )
         elif got == 0:
             checks.append(
                 (
@@ -5291,6 +5321,9 @@ def collect(run: Run, rc: int, started: float, wall: float, build_sha: str) -> O
         stream_value=(rt["stream_value_limit"], rt["stream_truncation_marker"]),
         conversation=None,
         build_sha256=build_sha if run.receipts_dir is not None else None,
+        manage_task_label=backend.manage_task_label(
+            rt, build_sha if run.receipts_dir is not None else None
+        ),
     )
     denied = [r for r in records if r["event"] == rg.PRE and r["decision"] != "allow"]
     categories = []
@@ -5440,7 +5473,7 @@ def start_argv(run: Run, role_name: str, worktree: Path, message: Path, cell: st
 
 
 def outcome_of(checks: list[Check], obs: Obs) -> str:
-    if obs.stop_hits:
+    if obs.stop_hits or any(name == "manage_task_action" and ok is False for name, ok, _ in checks):
         return "STOP"
     if any(name.startswith("ask:") and ok is not True for name, ok, _ in checks):
         return "ASK_USER"
@@ -6076,6 +6109,9 @@ def run_cell(
             finally:
                 unspy()
         checks = judge(run, obs, expect)
+        task_stop = backend.module("agy_turn_check").MANAGE_TASK_STOP
+        if task_stop in obs.reasons:
+            checks.append(("manage_task_action", False, task_stop))
         outcome = outcome_of(checks, obs)
         report.update(
             argv_sha256=record["argv_sha256"],

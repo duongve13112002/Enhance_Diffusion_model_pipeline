@@ -99,13 +99,12 @@ def assemble(
         cells[name] = {**judged, "evidence_sha256": checksum}
     if problems:
         raise RefusedError(problems)
-    schemas = rt["tool_schemas"]
     manifest = {
         "schema": probe.EVIDENCE_SCHEMA,
         **bound["expected"],
         "qualified_roles": roles,
         "cells": cells,
-        "tools": sorted(t for t in backend.TOOLS if not backend.is_record_only(schemas.get(t))),
+        "tools": backend.qualified_tools(rt, bound["expected"]["build"]["sha256"]),
         "artifacts": artifacts,
     }
     try:

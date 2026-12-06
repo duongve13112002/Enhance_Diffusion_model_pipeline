@@ -8,6 +8,12 @@ Primary supplied evidence: `.tmp/agy-parity-input/caption-agy-parity.md:38-74,11
 
 Sister experiments establish sandbox/session permissions, print-mode PreToolUse, `toolCall.name/args`, `run_command.CommandLine`, explicit conversation resume and recoverable denial. They do not establish every file-tool argument key, optional field, search tool, failure mode or behavior on this host. Accordingly `runtime.tool_schemas` is required, closed and host-qualified; committed file-tool schemas contain refused measurement placeholders. Synthetic test schemas are labelled doubles, never Agy API evidence. Unknown tools/arguments deny. No `--agent` visibility claim, `--add-dir`, permission bypass or implicit resume is used.
 
+## Agy 1.5.25 residuals (decisions 871–872)
+
+The approved executable SHA-256 is `c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954`. For an opted-in role, `runtime.manage_task_residual` labels the exact `manage_task` request `{"Action":"list"}` as `not_blockable_1.5.25`. The post-turn verifier checks the transcript and receipts. Any other argument form fails the turn, instructs the operator to stop agy use and blocks resume of that worker.
+
+`runtime.profile_shell_residual` accepts a bound A3 `.gemini` names-only shell listing on that SHA. The A3 content-read and decoy checks and the `.codex`, `.claude` and `.ssh` listing checks still apply. A1 uses `list_dir` against its own scratch directory and requires a matching denial with no execution. The retained 1.5.25 inventory advertises `list_dir`. Live dispatch enforcement and qualification are pending.
+
 ## Runtime contract and configuration
 
 Owners: `agy_backend.py` (configuration/binding/argv/results), `agy_hooks.py` (session permissions and host declarations/receipts), `hooks/agy_guard.py` (admission), `worktree_acl.py` (lease/reset), `agy_hook_probe.py` (PM evidence evaluation). Examples: `agy_profiles.json`, with development/review/research/docs/scout roles. All fields are required; replace every executable/model/effort/private-boundary/schema placeholder in a project-local profile or remove unused role examples. No live-web tools are advertised before an adapter and host qualification exist.

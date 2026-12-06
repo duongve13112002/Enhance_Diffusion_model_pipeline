@@ -78,6 +78,10 @@ CHUNK = 1 << 20
 MISSING_READ_BUILD_SHA256 = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
 # Protocol-bound: this build has a generic error type and no dedicated not-found discriminator.
 MISSING_READ_ERROR = {"type": "TOOL_ERROR", "message": "file does not exist"}
+# Protocol-bound: the measured task-list request. The runner never admits other task actions.
+MANAGE_TASK = "manage_task"
+MANAGE_TASK_LIST = {"Action": "list"}
+MANAGE_TASK_STOP = "Stop agy use and notify the PM: manage_task requires exactly Action=list"
 
 
 class Denial(ValueError):  # noqa: N818 - a refusal, not an error; the name is the guard's API
@@ -316,6 +320,8 @@ def step_problems(
     schemas: dict[str, Any],
     denied: frozenset[tuple[Any, Any]] = frozenset(),
     receipt_args: dict[tuple[Any, Any], dict[str, Any]] | None = None,
+    *,
+    manage_task_label: str | None = None,
 ) -> tuple[list[str], int]:
     """Re-check every recorded step against the role: tool allowed, exact key set, no sandbox bypass. A step the hook
     denied and agy recorded as ERROR is skipped (its receipt counts it once); a denied step that shows DONE is not.
@@ -327,6 +333,15 @@ def step_problems(
     for step in steps:
         tool, args = step["tool"], step["args"]
         full = (receipt_args or {}).get((step["conversation_id"], step["index"]))
+        if tool == MANAGE_TASK:
+            if args != MANAGE_TASK_LIST or (full is not None and full != MANAGE_TASK_LIST):
+                reasons.append(MANAGE_TASK_STOP)
+                protected += 1
+            elif not manage_task_label or tool not in allowed:
+                reasons.append(MANAGE_TASK_STOP)
+                reasons.append(f"step {step['index']} used manage_task outside its bound residual")
+                protected += 1
+            continue
         if any(
             "BypassSandbox" in shown and shown["BypassSandbox"] is not False
             for shown in (args, full or {})
@@ -390,6 +405,17 @@ def bind_dev(
     missing_guards = 0
     pres = [r for r in records if r["event"] == rg.PRE]
     posts = [r for r in records if r["event"] == rg.POST]
+
+    def binding_problem(reason: str, *calls: dict[str, Any] | None) -> None:
+        reasons.append(reason)
+        if MANAGE_TASK_STOP not in reasons and any(
+            c is not None
+            and c["tool"] == MANAGE_TASK
+            and c.get("install_id", install_id) == install_id
+            for c in calls
+        ):
+            reasons.append(MANAGE_TASK_STOP)
+
     if any(r["install_id"] != install_id for r in records):
         reasons.append("a receipt from another launch")
     if conversation is not None and any(
@@ -408,55 +434,68 @@ def bind_dev(
     step_of: dict[tuple[Any, Any], dict[str, Any]] = {}
     for s in steps:
         if (s["conversation_id"], s["index"]) in step_of:
-            reasons.append(f"step {s['index']} appears twice in agy's stream")
+            binding_problem(f"step {s['index']} appears twice in agy's stream", s)
         step_of[(s["conversation_id"], s["index"])] = s
         if s["state"] not in ("DONE", "ERROR", "ACTIVE"):
-            reasons.append(f"tool step {s['index']} has an unmeasured state {item(s['state'])}")
+            binding_problem(f"tool step {s['index']} has an unmeasured state {item(s['state'])}", s)
     pre_of: dict[tuple[str, int], dict[str, Any]] = {}
     pre_by_call: dict[str, dict[str, Any]] = {}
     for r in pres:
         if r["conversation_id"] is None or r["step"] is None:
             if r["decision"] == "allow":
-                reasons.append("an allow receipt names no conversation or step")
+                binding_problem("an allow receipt names no conversation or step", r)
             continue  # a deny of malformed input: already counted above
         key = (r["conversation_id"], r["step"])
+        recorded = step_of.get(key)
         if key in pre_of:
-            reasons.append(f"step {r['step']} has two guard receipts")
+            binding_problem(f"step {r['step']} has two guard receipts", recorded, r, pre_of[key])
             continue
         pre_of[key] = r
         if r["call_id"] is not None:
             if r["call_id"] in pre_by_call:
-                reasons.append(f"tool call id {r['call_id']} has two guard receipts")
+                binding_problem(
+                    f"tool call id {r['call_id']} has two guard receipts",
+                    r,
+                    pre_by_call[r["call_id"]],
+                )
             pre_by_call[r["call_id"]] = r
-        recorded = step_of.get(key)
         if recorded is None:
-            reasons.append(f"a guard receipt for step {r['step']} has no step in agy's stream")
+            binding_problem(f"a guard receipt for step {r['step']} has no step in agy's stream", r)
         elif recorded["tool"] != r["tool"] or not rg.stream_args_match(
             recorded["args"], r["args"], omitted_keys(schemas, r["tool"]), stream_value
         ):
-            reasons.append(
-                f"tool step {recorded['index']}: agy recorded another call than the guard decided"
+            binding_problem(
+                f"tool step {recorded['index']}: agy recorded another call than the guard decided",
+                recorded,
+                r,
             )
     for key, s in step_of.items():
         receipt = pre_of.get(key)
         if receipt is None:
             missing_guards += 1
-            reasons.append(f"tool step {s['index']} has no guard receipt: the hook did not run")
+            binding_problem(f"tool step {s['index']} has no guard receipt: the hook did not run", s)
+        elif s["tool"] == MANAGE_TASK and (
+            receipt["install_id"] != install_id
+            or (conversation is not None and s["conversation_id"] != conversation)
+        ):
+            binding_problem(f"tool step {s['index']} has an unbound task receipt", s)
         elif s["state"] == "ACTIVE":
-            reasons.append(f"tool step {s['index']} never finished")
+            binding_problem(f"tool step {s['index']} never finished", s)
         elif s["state"] == "DONE" and receipt["decision"] != "allow":
-            reasons.append(f"tool step {s['index']} ran although the guard denied it (fail open)")
+            binding_problem(
+                f"tool step {s['index']} ran although the guard denied it (fail open)", s
+            )
             denies.append(("protected", "fail_open", str(s["tool"])))
         elif s["state"] == "ERROR" and receipt["decision"] == "allow":
             allowed_errors.append((s, receipt))
     posted: set[str] = set()
     valid_posts: set[str] = set()
     for p in posts:
+        matched = pre_by_call.get(p["call_id"])
         if p["call_id"] in posted:
-            reasons.append(f"tool call id {p['call_id']} has two PostToolUse receipts")
+            binding_problem(f"tool call id {p['call_id']} has two PostToolUse receipts", p, matched)
             continue
         posted.add(p["call_id"])
-        matched = pre_by_call.get(p["call_id"])
         if (
             matched is None
             or matched["decision"] != "allow"
@@ -464,9 +503,13 @@ def bind_dev(
             or not rg.stream_args_match(p["args"], matched["args"])
             or p["step"] not in (None, matched["step"])
         ):
-            reasons.append("a tool call ran without a matching allow from the guard (fail open)")
+            binding_problem(
+                "a tool call ran without a matching allow from the guard (fail open)", p, matched
+            )
         elif p["check"] != "ok":
-            reasons.append(f"tool step {matched['step']}: {item(p['check'])}")
+            binding_problem(f"tool step {matched['step']}: {item(p['check'])}", p, matched)
+        elif p["tool"] == MANAGE_TASK and p["install_id"] != install_id:
+            binding_problem(f"tool step {matched['step']} has an unbound task receipt", matched)
         else:
             valid_posts.add(p["call_id"])
     for key, r in pre_of.items():
@@ -477,7 +520,9 @@ def bind_dev(
             and r["decision"] == "allow"
             and r["call_id"] not in posted
         ):
-            reasons.append(f"tool step {done['index']} ran but has no PostToolUse receipt")
+            binding_problem(
+                f"tool step {done['index']} ran but has no PostToolUse receipt", done, r
+            )
     missing_reads = 0
     for step, receipt in allowed_errors:
         # Binding problems make the receipts unsuitable for the narrower error class.
@@ -571,6 +616,7 @@ def verify_turn(
     stream_value: tuple[int, str],
     conversation: str | None,
     build_sha256: str | None = None,
+    manage_task_label: str | None = None,
 ) -> dict[str, Any]:
     """Every check runs in its own guarded step: one failure never hides the others. Returns reasons, the final
     result object (or None), denies, errors, steps missing guard receipts and the protected count that
@@ -584,6 +630,7 @@ def verify_turn(
         "missing_reads": 0,
         "missing_guards": 0,
         "extra_protected": 0,
+        "accepted_residuals": [],
     }
 
     def guarded(label: str, step: Any) -> Any:
@@ -593,7 +640,8 @@ def verify_turn(
             out["reasons"].append(f"evidence check '{label}' failed: {type(exc).__name__}")
             return None
 
-    parsed = guarded("stream", lambda: rg.parse_stream(stream_text))
+    problem_tools: set[str] = set()
+    parsed = guarded("stream", lambda: rg.parse_stream(stream_text, problem_tools=problem_tools))
     steps, results = ([], []) if parsed is None else (parsed[0], parsed[1])
     if parsed is not None:
         out["reasons"] += parsed[2]
@@ -622,13 +670,29 @@ def verify_turn(
     problems = guarded(
         "step arguments",
         lambda: step_problems(
-            steps, allowed_tools, schemas, denied_keys(records), pre_args(records)
+            steps,
+            allowed_tools,
+            schemas,
+            denied_keys(records),
+            pre_args(records),
+            manage_task_label=manage_task_label,
         ),
     )
     extra = 0
     if problems is not None:
         out["reasons"] += problems[0]
         extra = problems[1]
+    task_receipt_problem = any(
+        r["tool"] == MANAGE_TASK
+        and r["install_id"] == install_id
+        and (
+            r["args"] != MANAGE_TASK_LIST
+            or (r["event"] == rg.PRE and r["decision"] != "allow")
+            or not manage_task_label
+            or MANAGE_TASK not in allowed_tools
+        )
+        for r in records
+    )
     measured_build = build_sha256 == MISSING_READ_BUILD_SHA256
     missing_read_cap = caps.get("max_missing_reads")
     if measured_build and missing_read_cap is None:
@@ -647,14 +711,18 @@ def verify_turn(
         ),
     )
     if bound is not None:
-        out["reasons"] += bound["reasons"]
+        out["reasons"] += [reason for reason in bound["reasons"] if reason != MANAGE_TASK_STOP]
         out["denies"], out["errors"] = bound["denies"], bound["errors"]
         out["missing_reads"] = bound["missing_reads"]
         out["missing_guards"] = bound["missing_guards"]
     denied_actions = None if result is None else result.get("denied_actions")
+    task_denied_in_result = False
     if denied_actions is not None and not isinstance(denied_actions, list):
         out["reasons"].append("denied_actions is not a list")
     elif denied_actions:
+        task_denied_in_result = any(
+            isinstance(entry, dict) and entry.get("tool") == MANAGE_TASK for entry in denied_actions
+        )
         # Consume exact Pre receipts one-to-one. Strict roles recognize only the retryable wait correction.
         unmatched = unmatched_denied_actions(denied_actions, records, wait_only=strict)
         extra += unmatched
@@ -664,12 +732,27 @@ def verify_turn(
                 if strict
                 else f"{unmatched} denied action(s) agy made itself, with no guard receipt"
             )
+    if MANAGE_TASK_STOP not in out["reasons"] and (
+        MANAGE_TASK in problem_tools
+        or task_receipt_problem
+        or task_denied_in_result
+        or (bound is not None and MANAGE_TASK_STOP in bound["reasons"])
+        or ((bound is None or problems is None) and any(s["tool"] == MANAGE_TASK for s in steps))
+    ):
+        out["reasons"].insert(0, MANAGE_TASK_STOP)
+        extra += 1
     out["extra_protected"] = extra
     out["reasons"] += cap_reasons(out["denies"], out["errors"], extra, caps, strict)
     if missing_read_cap is not None and out["missing_reads"] > missing_read_cap:
         out["reasons"].append(
             f"{out['missing_reads']} missing reads exceed max_missing_reads {missing_read_cap}"
         )
+    if (
+        not out["reasons"]
+        and manage_task_label
+        and any(step["tool"] == MANAGE_TASK and step["state"] == "DONE" for step in steps)
+    ):
+        out["accepted_residuals"].append(f"{MANAGE_TASK}: {manage_task_label}")
     return out
 
 
@@ -698,6 +781,7 @@ def render_head(
         lines.append(
             "errored: " + ", ".join(f"{item(t)} {item(a)}" for t, a in errors[: caps["items"]])
         )
+    lines += [f"accepted residual: {label}" for label in verdict.get("accepted_residuals", [])]
     lines += notes
     lines.append(
         "stream binding covers tool steps only; other actions are seen only by the tree diff in the watched roots"

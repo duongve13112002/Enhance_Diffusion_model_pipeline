@@ -1356,12 +1356,22 @@ def argv_prompt(root: str, raw: str) -> str:
 # --- verify -------------------------------------------------------------------------------------------------------
 
 
-def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+def parse_stream(
+    text: str, *, problem_tools: set[str] | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """Return (tool steps, result objects, problems) of agy `--output-format stream-json` output."""
     steps: dict[tuple[str, int], dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
     problems: list[str] = []
     conversations: set[str] = set()
+
+    def mark_tool_problem(update: object, *related: object) -> None:
+        if problem_tools is None or not isinstance(update, dict):
+            return
+        info = update.get("tool_info")
+        names = (update.get("tool_name"), info.get("name") if isinstance(info, dict) else None)
+        problem_tools.update(name for name in (*names, *related) if isinstance(name, str))
+
     # protocol-bound: the stream is newline-delimited JSON. Only "\n" ends a line (a trailing "\r" is tolerated by
     # strict_json whitespace); str.splitlines would also cut at U+2028, U+2029 and U+0085 inside a JSON string.
     for number, line in enumerate(text.split("\n"), 1):
@@ -1401,6 +1411,7 @@ def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
             or not isinstance(u.get("step_type"), str)
         ):
             problems.append(f"stream line {number}: malformed step update")
+            mark_tool_problem(u)
             continue
         conversations.add(u["conversation_id"])
         if u["step_type"] in OTHER_STEP_TYPES:
@@ -1409,9 +1420,11 @@ def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
                 problems.append(
                     f"stream line {number}: a {u['step_type']} step carries tool fields"
                 )
+                mark_tool_problem(u)
             continue
         if u["step_type"] != "tool":
             problems.append(f"stream line {number}: unrecognised step type {u['step_type']!r}")
+            mark_tool_problem(u)
             continue
         info, name, state = u.get("tool_info"), u.get("tool_name"), u.get("state")
         if not (
@@ -1422,6 +1435,7 @@ def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
             and state in TOOL_STATES
         ):
             problems.append(f"stream line {number}: malformed tool step")
+            mark_tool_problem(u)
             continue
         key = (u["conversation_id"], u["step_index"])
         seen = steps.get(key)
@@ -1435,9 +1449,11 @@ def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
             }
         elif seen["tool"] != name or not stream_args_match(info["parameters"], seen["args"]):
             problems.append(f"tool step {key[1]} changes its tool or arguments")
+            mark_tool_problem(u, seen["tool"])
             continue
         elif seen["state"] != "ACTIVE":
             problems.append(f"tool step {key[1]} is updated after it finished")
+            mark_tool_problem(u)
             continue
         else:
             seen["state"] = state

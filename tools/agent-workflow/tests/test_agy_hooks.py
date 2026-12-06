@@ -9,14 +9,16 @@ from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
 
-import agy_backend as agy
 import agy_guard as guard
-import agy_turn_check as tc
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from test_agy_config import resolved
 from test_cli_worker_agy import TOOLS
 from test_cli_worker_agy import agy_world as agy_world
+
+import agy_backend as agy
+import agy_turn_check as tc
 
 
 def payload(name, args):
@@ -47,6 +49,36 @@ def test_an_unlisted_offered_tool_gets_the_ordinary_tool_not_allowed_receipt(agy
     reason = tc.reason_text(*tc.classify(caught.value))
     assert reason == "policy:tool_not_allowed"
     assert tc.parse_reason(reason) == ("ordinary", "tool_not_allowed")
+
+
+@pytest.mark.parametrize(
+    "args,allowed",
+    [
+        ({"Action": "list"}, True),
+        ({"Action": "cancel"}, False),
+        ({"Action": "list", "extra": True}, False),
+        (None, False),
+    ],
+)
+def test_granted_manage_task_guard_accepts_only_exact_list(agy_world, monkeypatch, args, allowed):
+    sha = agy_world.cfg["runtime"]["builds"][0]["sha256"]
+    monkeypatch.setattr(agy, "RESIDUAL_BUILD_SHA256", sha)
+
+    def enable(cfg):
+        cfg["runtime"]["manage_task_residual"] = {
+            "build_sha256": sha,
+            "label": "not_blockable_1.5.25",
+        }
+        cfg["roles"]["agy-dev"]["allowed_tools"].append("manage_task")
+
+    binding, _ = resolved(agy_world, enable)
+    event = payload("manage_task", args)
+    if allowed:
+        assert guard.decide(event, binding) == {"decision": "allow"}
+    else:
+        with pytest.raises(tc.Denial, match="Stop agy use") as caught:
+            guard.decide(event, binding)
+        assert tc.classify(caught.value) == ("protected", "manage_task_action")
 
 
 def readonly(w):

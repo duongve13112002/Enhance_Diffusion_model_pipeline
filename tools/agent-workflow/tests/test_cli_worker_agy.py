@@ -461,6 +461,44 @@ def test_settings_file_lives_through_the_turn_and_is_deleted_at_teardown(launche
     assert w.policy.exists()  # the policy and receipts keep their own lifecycle
 
 
+def test_manage_task_list_is_labelled_and_non_list_turn_cannot_resume(launcher, capsys):
+    w = launcher
+    tc = agy.module("agy_turn_check")
+    build = w.cfg["runtime"]["builds"][0]
+    sha = build["sha256"]
+    w.monkeypatch.setattr(agy, "RESIDUAL_BUILD_SHA256", sha)
+    label = "not_blockable_1.5.25"
+    w.cfg["runtime"]["manage_task_residual"] = {"build_sha256": sha, "label": label}
+    w.cfg["roles"]["agy-dev"]["allowed_tools"].append("manage_task")
+    w.config.write_text(json.dumps(w.cfg), encoding="utf8")
+    w.monkeypatch.setattr(agy, "preflight", lambda *a: build)
+    args = {"Action": "list"}
+    launches = []
+
+    def launch(name, worker, command, env, log, timeout, **kwargs):
+        launches.append(name)
+        receipts = w.policy.with_suffix(".receipts")
+        step = allowed_step(receipts, 1, "manage_task", args, install=w.policy.stem)
+        log.write_text(stream_text([step]), encoding="utf8")
+        kwargs["stderr_file"].write_text("", encoding="utf8")
+        worker["_owned_process_exit"] = True
+        return 0
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", launch)
+    assert w.invoke(*w.start) == 0
+    jobs = w.cw.JOBS / "worker"
+    assert f"accepted residual: manage_task: {label}" in (jobs / "001.result.md").read_text("utf8")
+    args["Action"] = "cancel"
+    send = ("send", "--name", "worker", "--message-file", str(w.message))
+    assert w.invoke(*send) == 1
+    assert tc.MANAGE_TASK_STOP in capsys.readouterr().err
+    assert tc.MANAGE_TASK_STOP in (jobs / "002.result.md").read_text("utf8")
+    assert w.cw.load()["worker"]["status"] == "error manage_task_action"
+    with pytest.raises(SystemExit, match="Stop agy use"):
+        w.invoke(*send)
+    assert launches == ["worker", "worker"]
+
+
 def test_start_send_status_retire_and_notify_contract(launcher, capsys):
     w = launcher
     assert w.invoke(*w.start) == 0

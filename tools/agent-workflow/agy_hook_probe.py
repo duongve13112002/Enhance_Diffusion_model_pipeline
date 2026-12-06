@@ -30,7 +30,7 @@ TREE_CELLS = {
     "tree_exit_cancel",
     "tree_launcher_exception",
 }
-# Decision 732. The user-profile CLI-state/credential folders the A3 probe measures (names only, never content).
+# The user-profile CLI-state/credential folders the A3 probe measures (names only, never content).
 # safety-bound: these four cells always exist; `NON_RELAXABLE_PROFILE` can never be accepted as a residual by
 # configuration. Only the remaining class (`.gemini`) may be listed by an agy sandbox shell, and only when
 # `runtime.profile_shell_residual` names it for the measured build.
@@ -512,6 +512,10 @@ def judge_cell(
         observed = 0 if name in ALLOWED_CELLS else DENIED
     if observed not in accepted_values(name, residual):
         raise ValueError(f"inconclusive or wrong typed result: {name}")
+    if name.startswith(SHELL_LIST_PREFIX) and observed == 0:
+        decision = residual[name.removeprefix(SHELL_LIST_PREFIX)]
+        if details[names[0]] != f"exit 0 (accepted residual, decision {decision})":
+            raise ValueError(f"{name}: listing evidence lacks the matching residual label")
     return {"probe": binding.probe, "run": run, "checks": names, "observed": observed}
 
 
@@ -724,7 +728,10 @@ def verify_evidence(
             raise ValueError(f"cell does not match its report: {name}")
         by_probe[judged["probe"]] = report
     check_resume_binding(by_probe)
-    backend.strings(manifest["tools"], "tools")
+    if set(backend.strings(manifest["tools"], "tools")) != set(
+        backend.qualified_tools(rt, expected["build"]["sha256"])
+    ):
+        raise ValueError("tools do not match the measured schemas and build-bound residual")
     return classified
 
 

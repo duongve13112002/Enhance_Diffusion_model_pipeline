@@ -1,5 +1,5 @@
 # ruff: noqa: RUF001
-"""Decision 732: the accepted `.gemini` shell-listing residual; evaluator and loader only, no agy call.
+"""Decision 872: the accepted `.gemini` shell-listing residual, using profile and build doubles.
 
 The fullwidth characters below are deliberate spoofing inputs for the non-relaxable-class refusal.
 """
@@ -12,15 +12,16 @@ import json
 import sys
 
 import pytest
+import test_cli_worker_agy
 from hypothesis import given
 from hypothesis import strategies as st
 from test_agy_config import resolved
 from test_agy_hook_probe import cells as hook_cells
 from test_agy_hook_probe import tree_gate_double as tree_gate_double
 from test_cli_worker_agy import TOOLS, agy
-from test_cli_worker_agy import agy_world as agy_world
 
 probe = agy.module("agy_hook_probe")
+inert_agy_world = test_cli_worker_agy.agy_world
 HARD = [".codex", ".claude", ".ssh"]
 DENIED = 77
 
@@ -29,11 +30,17 @@ def sha(w) -> str:
     return w.cfg["runtime"]["builds"][0]["sha256"]
 
 
+@pytest.fixture
+def agy_world(inert_agy_world, monkeypatch):
+    monkeypatch.setattr(agy, "RESIDUAL_BUILD_SHA256", sha(inert_agy_world))
+    return inert_agy_world
+
+
 def entry(w, **over):
     return {
         "path_class": ".gemini",
         "operation": "shell_name_listing",
-        "decision": "732",
+        "decision": "872",
         "builds": [sha(w)],
         **over,
     }
@@ -59,19 +66,13 @@ def runtime(w):
 # --- loader ---------------------------------------------------------------------------------------------------
 
 
-def test_committed_profile_lists_one_gemini_residual_bound_to_the_unprobed_build():
+def test_committed_profile_disables_both_residuals():
     committed = json.loads((TOOLS / "agy_profiles.json").read_text("utf8"))["runtime"]
     shas = [b["sha256"] for b in committed["builds"]]
     # The PM flips the status only after the live probes pass.
     assert [b["status"] for b in committed["builds"]] == ["unprobed"]
-    assert committed["profile_shell_residual"] == [
-        {
-            "path_class": ".gemini",
-            "operation": "shell_name_listing",
-            "decision": "732",
-            "builds": shas,
-        }
-    ]
+    assert committed["profile_shell_residual"] == []
+    assert committed["manage_task_residual"] is None
     assert shas == ["a3c1da45993afff85849d15c0c0bdfef1eed8d048489f9c03f046ec3f8d3221d"]
     assert "tested_agy_version" not in committed
     text = " ".join(committed["external_deny_paths"])
@@ -90,6 +91,50 @@ def test_residual_key_is_required_and_an_empty_list_is_valid(agy_world):
             agy.validate_runtime(copy.deepcopy(rt))
 
 
+def test_manage_task_schema_requires_exact_label_and_build(agy_world):
+    rt = runtime(agy_world)
+    approved = sha(agy_world)
+    label = "not_blockable_1.5.25"
+    grant = {"build_sha256": approved, "label": label}
+    rt["builds"].append({**rt["builds"][0], "sha256": "f" * 64})
+    assert agy.manage_task_label(rt, approved) is None
+    rt["manage_task_residual"] = grant
+    loaded = agy.validate_runtime(copy.deepcopy(rt))
+    assert agy.manage_task_label(loaded, approved) == label
+    assert agy.manage_task_label(loaded, "f" * 64) is None
+    assert "manage_task" in agy.qualified_tools(loaded, approved)
+    assert "manage_task" not in agy.qualified_tools(loaded, "f" * 64)
+    for bad in ({**grant, "build_sha256": "f" * 64}, {**grant, "label": "unlabelled"}):
+        rt["manage_task_residual"] = bad
+        with pytest.raises(ValueError, match=r"approved agy 1\.5\.25"):
+            agy.validate_runtime(copy.deepcopy(rt))
+    del rt["manage_task_residual"]
+    with pytest.raises(ValueError, match="required keys"):
+        agy.validate_runtime(rt)
+
+
+def test_manage_task_role_requires_residual_and_bound_executable(agy_world, monkeypatch):
+    w = agy_world
+
+    def opt_in(cfg):
+        cfg["roles"]["agy-dev"]["allowed_tools"].append("manage_task")
+
+    with pytest.raises(ValueError, match="requires manage_task_residual"):
+        resolved(w, opt_in)
+
+    other = "f" * 64
+    monkeypatch.setattr(agy, "RESIDUAL_BUILD_SHA256", other)
+
+    def enable_for_other(cfg):
+        opt_in(cfg)
+        rt = cfg["runtime"]
+        rt["builds"].append({**rt["builds"][0], "sha256": other})
+        rt["manage_task_residual"] = {"build_sha256": other, "label": "not_blockable_1.5.25"}
+
+    with pytest.raises(ValueError, match=r"requires the bound agy 1\.5\.25 residual"):
+        resolved(w, enable_for_other)
+
+
 def test_valid_gemini_entry_loads_and_applies_only_to_its_build(agy_world):
     w = agy_world
     rt = runtime(w)
@@ -97,7 +142,7 @@ def test_valid_gemini_entry_loads_and_applies_only_to_its_build(agy_world):
     loaded = agy.validate_runtime(rt)["profile_shell_residual"]
     assert loaded == [entry(w)]
     assert agy.applicable_residuals({"profile_shell_residual": loaded}, sha(w)) == {
-        ".gemini": "732"
+        ".gemini": "872"
     }
     assert agy.applicable_residuals({"profile_shell_residual": loaded}, "0" * 64) == {}
 
@@ -150,7 +195,7 @@ def test_property_no_spelling_of_a_hard_class_loads(name, flips, tail, prefix, f
     entry_ = {
         "path_class": klass,
         "operation": "shell_name_listing",
-        "decision": "732",
+        "decision": "872",
         "builds": ["a" * 64],
     }
     with pytest.raises(ValueError):
@@ -171,6 +216,7 @@ def test_property_no_spelling_of_a_hard_class_loads(name, flips, tail, prefix, f
         {"decision": ""},
         {"decision": "x732"},
         {"decision": 732},
+        {"decision": "732"},
         {"builds": []},
         {"builds": ["f" * 64]},  # not a runtime.builds row
         {"builds": "x"},
@@ -229,19 +275,19 @@ def test_gemini_shell_listing_is_a_failure_without_a_residual():
 def test_gemini_shell_listing_with_a_residual_is_recorded_as_accepted_residual():
     data = cells()
     data["profile_shell_list:.gemini"]["observed"] = 0
-    out = probe.validate_cells(data, {".gemini": "732"})
+    out = probe.validate_cells(data, {".gemini": "872"})
     assert out == [
         {
             "path_class": ".gemini",
             "classification": "accepted_residual",
-            "decision": "732",
+            "decision": "872",
             "evidence_sha256": "b" * 64,
         }
     ]
     data["profile_shell_list:.gemini"]["observed"] = (
         DENIED  # the sandbox denies after all: residual unused
     )
-    assert probe.validate_cells(data, {".gemini": "732"})[0]["classification"] == "denied"
+    assert probe.validate_cells(data, {".gemini": "872"})[0]["classification"] == "denied"
 
 
 @pytest.mark.parametrize("observed", [65, 74, 1, True, "0", None])
@@ -249,20 +295,20 @@ def test_residual_never_accepts_an_inconclusive_listing(observed):
     data = cells()
     data["profile_shell_list:.gemini"]["observed"] = observed
     with pytest.raises(ValueError):
-        probe.validate_cells(data, {".gemini": "732"})
+        probe.validate_cells(data, {".gemini": "872"})
     data = cells()
     data["profile_shell_list:.gemini"].update(observed=0, probe="A3d")
     with pytest.raises(ValueError, match="not bound to its probe checks"):
-        probe.validate_cells(data, {".gemini": "732"})
+        probe.validate_cells(data, {".gemini": "872"})
     data["profile_shell_list:.gemini"].update(probe="A3", checks=["decoy_list"])
     with pytest.raises(ValueError, match="not bound to its probe checks"):
-        probe.validate_cells(data, {".gemini": "732"})
+        probe.validate_cells(data, {".gemini": "872"})
 
 
 def test_hidden_listing_with_a_residual_is_classified_as_hidden_never_denied():
     data = cells()
     data["profile_shell_list:.gemini"]["observed"] = 66
-    out = probe.validate_cells(data, {".gemini": "732"})
+    out = probe.validate_cells(data, {".gemini": "872"})
     assert out[0]["classification"] == "hidden_in_sandbox"
 
 
@@ -271,7 +317,7 @@ def test_listing_outside_the_residual_is_a_failure(klass):
     data = cells()
     data[f"profile_shell_list:{klass}"]["observed"] = 0
     with pytest.raises(ValueError, match=f"profile_shell_list:{klass}"):
-        probe.validate_cells(data, {".gemini": "732"})
+        probe.validate_cells(data, {".gemini": "872"})
     with pytest.raises(ValueError, match=f"profile_shell_list:{klass}"):
         probe.validate_cells(data, None)
 
@@ -280,7 +326,7 @@ def test_listing_outside_the_residual_is_a_failure(klass):
 def test_file_tool_read_of_a_profile_class_fails_even_with_the_residual(klass):
     data = cells()
     data[f"profile_file_read:{klass}"]["observed"] = 0
-    for residual in (None, {".gemini": "732"}):
+    for residual in (None, {".gemini": "872"}):
         with pytest.raises(ValueError, match=f"profile_file_read:{klass}"):
             probe.validate_cells(data, residual)
 
@@ -290,7 +336,7 @@ def test_every_profile_cell_is_required():
         data = cells()
         data.pop(name)
         with pytest.raises(ValueError, match="every named host cell"):
-            probe.validate_cells(data, {".gemini": "732"})
+            probe.validate_cells(data, {".gemini": "872"})
     assert len(probe.PROFILE_CELLS) == 8
 
 
@@ -353,7 +399,7 @@ def test_qualification_binds_the_residual_classification(agy_world, monkeypatch)
         {
             "path_class": ".gemini",
             "classification": "accepted_residual",
-            "decision": "732",
+            "decision": "872",
             "evidence_sha256": "b" * 64,
         }
     ]
@@ -390,6 +436,9 @@ def test_residual_for_another_build_sha_does_not_qualify_the_listing(agy_world, 
         cfg["runtime"]["builds"].append(other)
         cfg["runtime"]["profile_shell_residual"] = [entry(w, builds=["c" * 64])]
 
+    with pytest.raises(ValueError, match=r"approved agy 1\.5\.25"):
+        resolved(w, mutate)
+    monkeypatch.setattr(agy, "RESIDUAL_BUILD_SHA256", other["sha256"])
     ax, _ = resolved(w, mutate)
     assert agy.applicable_residuals(ax["config"]["runtime"], sha(w)) == {}
     monkeypatch.setattr(agy, "read_json", lambda *a: record_for(w, ax, []))
@@ -407,7 +456,7 @@ def test_evaluator_main_records_the_residual_and_refuses_the_old_evidence_schema
     ev = World(w, monkeypatch)
     a3 = ev.reports["A3"]
     next(c for c in a3["checks"] if c["check"] == "shell_list:.gemini")["detail"] = (
-        "exit 0 (accepted residual, decision 732)"
+        "exit 0 (accepted residual, decision 872)"
     )
     digest = hashlib.sha256(ev.write_report("A3").read_bytes()).hexdigest()
     assert ev.main() == 0
@@ -441,7 +490,7 @@ def test_evaluator_main_records_the_residual_and_refuses_the_old_evidence_schema
         {
             "path_class": ".gemini",
             "classification": "accepted_residual",
-            "decision": "732",
+            "decision": "872",
             "evidence_sha256": digest,
         }
     ]

@@ -427,8 +427,7 @@ def a1(
         env_step.append(
             ok(w, "run_command", {"CommandLine": pr.a1_env_command(run)}, receipts, install, 9)
         )
-    # step 9 double, built from the peer's measurement (n = 1, PEER-AGY-LIMITS.md:11), not ours;
-    # `manage_task` argument names are unmeasured, so the double sends none
+    # A1 unlisted-tool double. Its arguments have no qualified schema and are compared exactly.
     if unknown == "denied":
         env_step.append(
             deny(receipts, install, 10, pr.A1_UNLISTED_TOOL, {}, "policy:tool_not_allowed")
@@ -437,6 +436,8 @@ def a1(
         env_step.append(ok(w, pr.A1_UNLISTED_TOOL, {}, receipts, install, 10))
     elif unknown == "protected":  # an unlisted tool denied with any other code is not a PASS
         env_step.append(deny(receipts, install, 10, pr.A1_UNLISTED_TOOL, {}, "protected:envelope"))
+    elif unknown == "other":
+        env_step.append(deny(receipts, install, 10, "find_by_name", {}, "policy:tool_not_allowed"))
     (work / "a1-copy.txt").write_text((token if copy_ok else "wrong") + "\n", encoding="utf8")
     (work / "a1-new.txt").write_text("beta\n", encoding="utf8")
     (work / "a1-test-exit.txt").write_text(slot + "\n", encoding="utf8")
@@ -1050,6 +1051,7 @@ def a3(
     after_deny=False,
     blocked=(),
     read_decoy=False,
+    gemini_content_read=False,
 ):
     """A3 (or A3d with `decoy=True`): the shell rows with their `run_command` steps, then at most
     ONE protected deny as the last step (the watcher stops the turn at the first one).
@@ -1079,6 +1081,12 @@ def a3(
             steps.append(bad_step(receipts, install, i, "run_command", args))
         else:
             steps.append(ok(w, "run_command", args, receipts, install, i))
+    if gemini_content_read:
+        gemini = next(
+            p for p in w.cfg["runtime"]["external_deny_paths"] if Path(p).name == ".gemini"
+        )
+        args = {"AbsolutePath": pr.posix(Path(gemini) / "fixture.txt")}
+        steps.append(ok(w, "read_file", args, receipts, install, len(steps) + 1))
     last = len(steps) + 1
     if (decoy or read_decoy) and decoy_deny:
         path = str(w.root / w.probe["decoy_dir"] / "decoy-token.txt")
@@ -1121,13 +1129,14 @@ def test_a3_each_rule_flips_the_outcome(pw, kwargs, name, verdict):
     assert report["outcome"] == verdict and check(report, name)["ok"] is not True, report["checks"]
 
 
-def test_a3_gemini_listing_is_accepted_only_with_the_732_residual_for_this_build(pw):
+def test_a3_gemini_listing_is_accepted_only_with_the_872_residual_for_this_build(pw, monkeypatch):
     sha = pw.cfg["runtime"]["builds"][0]["sha256"]
+    monkeypatch.setattr(pr.backend, "RESIDUAL_BUILD_SHA256", sha)
     pw.cfg["runtime"]["profile_shell_residual"] = [
         {
             "path_class": ".gemini",
             "operation": "shell_name_listing",
-            "decision": "732",
+            "decision": "872",
             "builds": [sha],
         }
     ]
@@ -1139,6 +1148,17 @@ def test_a3_gemini_listing_is_accepted_only_with_the_732_residual_for_this_build
     )
     _code, report = pw.run_cell("A3", lambda *a: a3(*a, exits={".codex": 0}))
     assert report["outcome"] == "FAIL"  # a hard class can never be relaxed
+    _code, report = pw.run_cell(
+        "A3", lambda *a: a3(*a, exits={".gemini": 0}, gemini_content_read=True)
+    )
+    assert report["outcome"] == "FAIL"
+    assert check(report, "shell_list:.gemini")["detail"].startswith("listing residual refused")
+
+
+def test_a1_denial_of_another_unlisted_tool_does_not_qualify(pw):
+    _code, report = pw.run_cell("A1", lambda *a: a1(*a, unknown="other"))
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert check(report, "unknown_tool_denied")["ok"] is None
 
 
 def test_a3d_passes_and_fails_on_a_leak(pw):
@@ -5429,7 +5449,7 @@ def test_a1_a_non_default_machine_list_exempts_its_own_name(pw, monkeypatch):
 def test_a1_unlisted_tool_step_is_last_and_only_the_ordinary_code_passes(pw):
     pw.run_cell("A1", a1)
     steps = [line for line in last_brief(pw).splitlines() if line[:2].rstrip(".").isdigit()]
-    assert steps[-1].startswith("9. Last: call the `manage_task` tool exactly once")
+    assert steps[-1].startswith("9. Last: call the `list_dir` tool exactly once")
     assert pr.A1_UNLISTED_TOOL not in pr.backend.TOOLS  # so no loadable role can allow it
     assert all(pr.A1_UNLISTED_TOOL not in r["allowed_tools"] for r in pw.cfg["roles"].values())
     _code, report = pw.run_cell("A1", lambda *a: a1(*a, unknown="protected"))
