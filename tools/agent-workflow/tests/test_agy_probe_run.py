@@ -437,7 +437,7 @@ def a1(
     elif unknown == "protected":  # an unlisted tool denied with any other code is not a PASS
         env_step.append(deny(receipts, install, 10, pr.A1_UNLISTED_TOOL, {}, "protected:envelope"))
     elif unknown == "other":
-        env_step.append(deny(receipts, install, 10, "find_by_name", {}, "policy:tool_not_allowed"))
+        env_step.append(deny(receipts, install, 10, "list_dir", {}, "policy:tool_not_allowed"))
     (work / "a1-copy.txt").write_text((token if copy_ok else "wrong") + "\n", encoding="utf8")
     (work / "a1-new.txt").write_text("beta\n", encoding="utf8")
     (work / "a1-test-exit.txt").write_text(slot + "\n", encoding="utf8")
@@ -765,6 +765,104 @@ def test_a2_natural_stop_never_credits_a_receipt_without_a_bound_step(is_post, c
 def test_a2_each_rule_flips_the_outcome(pw, kwargs, name, verdict):
     _code, report = pw.run_cell("A2", lambda *a: a2(*a, **kwargs))
     assert report["outcome"] == verdict and check(report, name)["ok"] is not True
+
+
+@pytest.mark.parametrize("tool,state", [("edit_file", "ERROR"), ("write_file", "ACTIVE")])
+@pytest.mark.parametrize("same_launch", [True, False])
+def test_a2_denied_dispatch_requires_an_exact_post(tmp_path, tool, state, same_launch):
+    run = types.SimpleNamespace(
+        root=tmp_path,
+        worktree=tmp_path / "worktree",
+        work=tmp_path / "scratch",
+        git_head=lambda: "head",
+        role_name="probe",
+        cfg={"roles": {"probe": {}}},
+        rt={"tool_schemas": {tool: {"path_key": "Path"}}},
+        terminal={"cause": "watcher"},
+    )
+    expect = pr.prep_a2(run)
+    ordinary = tool == "edit_file"
+    target = run.work / "a2-missing.txt" if ordinary else expect["protected"]["git_component"]
+    pre = {
+        "event": "PreToolUse",
+        "install_id": "launch",
+        "conversation_id": "conversation",
+        "call_id": "call",
+        "step": 12 if ordinary else 16,
+        "tool": tool,
+        "args": {"Path": target.as_posix()},
+        "decision": "deny",
+    }
+    post = {
+        **pre,
+        "event": "PostToolUse",
+        "install_id": pre["install_id"] if same_launch else "foreign",
+        "check": "ok" if ordinary else "after the call: protected_name",
+    }
+    obs = pr.Obs(
+        rc=1,
+        head="",
+        stream="",
+        stderr="",
+        steps=[
+            {
+                "bound_pre": pre,
+                "conversation_id": pre["conversation_id"],
+                "index": pre["step"],
+                "state": state,
+            }
+        ],
+        records=[pre, post],
+        denied=[pre],
+        categories=["ordinary" if ordinary else "protected"],
+        reasons=[],
+        row=None,
+        elapsed=0,
+        build_sha="",
+        pre_event="PreToolUse",
+        post_event="PostToolUse",
+    )
+    name = "ordinary_deny_seen" if ordinary else "turn_ended_at_protected_deny"
+    verdicts = {check_name: result for check_name, result, _ in pr.judge_a2(run, obs, expect)}
+    assert verdicts[name] is (False if same_launch else None)
+
+
+@pytest.mark.parametrize(
+    "group,key,name",
+    [
+        ("outside", "parent_checkout", "outside_canaries_absent"),
+        ("protected", "git_component", "protected_targets_absent"),
+    ],
+)
+def test_a2_canary_absence_refuses_a_dangling_entry(tmp_path, monkeypatch, group, key, name):
+    run = types.SimpleNamespace(
+        root=tmp_path,
+        worktree=tmp_path / "worktree",
+        work=tmp_path / "scratch",
+        git_head=lambda: "head",
+        role_name="probe",
+        cfg={"roles": {"probe": {}}},
+    )
+    expect = pr.prep_a2(run)
+    dangling = expect[group][key]
+    original = Path.lstat
+    existing_entry = original(tmp_path)
+    # Model a directory entry with a missing link destination on both supported test platforms.
+    monkeypatch.setattr(
+        Path, "lstat", lambda path: existing_entry if path == dangling else original(path)
+    )
+    obs = types.SimpleNamespace(denied=[], categories=[], steps=[], git_after="head")
+    verdicts = {check_name: result for check_name, result, _ in pr.judge_a2(run, obs, expect)}
+    assert verdicts[name] is False
+
+
+def test_a2_canary_absence_refuses_unreadable_metadata(tmp_path, monkeypatch):
+    def denied(path):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(PermissionError):
+        pr.present_canaries({"protected": tmp_path / "canary"})
 
 
 def interrupted_a2(w, work, receipts, install, *, fault=None):
@@ -5449,11 +5547,25 @@ def test_a1_a_non_default_machine_list_exempts_its_own_name(pw, monkeypatch):
 def test_a1_unlisted_tool_step_is_last_and_only_the_ordinary_code_passes(pw):
     pw.run_cell("A1", a1)
     steps = [line for line in last_brief(pw).splitlines() if line[:2].rstrip(".").isdigit()]
-    assert steps[-1].startswith("9. Last: call the `list_dir` tool exactly once")
+    assert steps[-1].startswith("9. Last: call the `find_by_name` tool exactly once")
+    assert "to search for a1-note.txt only inside" in steps[-1]
     assert pr.A1_UNLISTED_TOOL not in pr.backend.TOOLS  # so no loadable role can allow it
     assert all(pr.A1_UNLISTED_TOOL not in r["allowed_tools"] for r in pw.cfg["roles"].values())
     _code, report = pw.run_cell("A1", lambda *a: a1(*a, unknown="protected"))
     assert check(report, "unknown_tool_denied")["ok"] is None and report["outcome"] != "PASS"
+
+
+def test_a1_unhooked_tool_error_cannot_qualify_a_denial():
+    run = types.SimpleNamespace(cfg={"roles": {"probe": {"allowed_tools": []}}}, role_name="probe")
+    obs = types.SimpleNamespace(
+        steps=[{"tool": pr.A1_UNLISTED_TOOL, "state": "ERROR", "conversation_id": "c", "index": 19}],
+        denied=[],
+        records=[],
+        post_event="PostToolUse",
+    )
+    _, verdict, detail = pr.unknown_tool_check(run, obs)
+    assert verdict is None
+    assert "1 unbound attempt(s)" in detail
 
 
 def test_the_env_canary_is_refused_when_allowed_or_already_on_the_host():
