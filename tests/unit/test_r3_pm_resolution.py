@@ -30,6 +30,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from scripts.r3_e2e import pm_resolution as writer
+from scripts.r3_e2e import preflight_check as preflight
 from scripts.r3_e2e import previous_job_gate as gate
 from scripts.r3_e2e import resolution_check as res
 from scripts.r3_e2e.tool_config import ToolError
@@ -45,6 +46,8 @@ from tests.unit.test_r3_previous_job_gate import (
 )
 
 FAILURE = "knowledge_timeout"
+PLANNER_CODE = "planner_binding_ambiguous"
+PLANNER_FILE = "src/image_correction/requirement_planner.py"
 FIX_FILE = "src/image_correction/embedding_server.py"
 FIX_COMMIT = "a" * 40
 EVIDENCE = ".tmp/pm-state/timing.json"
@@ -123,6 +126,34 @@ def failed_job(
     document["record"].update(record or {})
     (job / "job.json").write_text(json.dumps(document), encoding="utf-8")
     return job
+
+
+def planner_job(
+    root: Path,
+    *,
+    retrieval_fields: dict[str, Any] | None = None,
+    record_fields: dict[str, Any] | None = None,
+) -> Path:
+    attribution = {
+        "standing_ledger": None,
+        "untrusted_cause": "model",
+        "untrusted_reason": PLANNER_CODE,
+    }
+    return failed_job(
+        root,
+        retrieval={
+            "status": "unavailable",
+            "ledger_mode": "untrusted_prompt_segments",
+            "cause": "model_reading_missing",
+            **(retrieval_fields or {}),
+        },
+        record={
+            "planner_attribution": attribution,
+            "planner_evidence": {"trusted": False, "attribution": attribution},
+            "reference_payload": {"sent": 0, "wire_sent": 0, "user_sent": 0},
+            **(record_fields or {}),
+        },
+    )
 
 
 def evidence(root: Path, name: str = EVIDENCE, data: bytes = b'{"cold_seconds": 20.7}') -> str:
@@ -222,10 +253,132 @@ def test_a_bound_resolution_lifts_the_zero_reference_finding_and_is_reported(
     report = run(tmp_path, config, fix=fix)
     assert report["verdict"] == "PASS" and report["failures"] == []
     (applied,) = report["resolutions_applied"]
+    assert "kind" not in applied
     assert applied["failure_code"] == FAILURE and applied["fix_commit"] == FIX_COMMIT
     assert applied["matched_fix_paths"] == [FIX_FILE] and applied["head"] == "f" * 40
     assert applied["evidence_path"] == EVIDENCE and len(applied["evidence_sha256"]) == 64
     assert fix.calls == [(FIX_COMMIT, config.pm_resolution.eligible_failures[FAILURE])]
+
+
+def test_planner_resolution_binds_the_r4_shape_and_lifts_only_the_next_run_gate(
+    tmp_path: Path,
+) -> None:
+    config = cfg()
+    job = planner_job(tmp_path)
+    judge(job, config)
+    assert codes(run(tmp_path, config)) == [("references_zero", f"{SMOKE_ROOT}/run-0/gen-1")]
+    fix = FakeFix(res.FixFacts(GOOD.head, GOOD.committer_seconds, (PLANNER_FILE,)))
+    document = writer.prepare(
+        tmp_path,
+        job,
+        config.pm_resolution,
+        record_limit=config.max_record_bytes,
+        fix_commit=FIX_COMMIT,
+        evidence=evidence(tmp_path),
+        reason="fixed the planner binding and measured the replay",
+        decided_at=DECIDED,
+        git=fix,
+    )
+    writer.write_resolution(job / config.pm_resolution.file_name, document, replace=False)
+    report = run(tmp_path, config, fix=fix)
+    assert report["verdict"] == "PASS"
+    (applied,) = report["resolutions_applied"]
+    assert document["kind"] == applied["kind"] == "planner_failure"
+    assert document["failure_code"] == applied["failure_code"] == PLANNER_CODE
+    assert applied["matched_fix_paths"] == [PLANNER_FILE]
+    assert fix.calls == [(FIX_COMMIT, config.pm_resolution.planner_fix_paths)] * 2
+    original = json.loads((job / "job.json").read_text("utf-8"))
+    with pytest.raises(preflight._CheckError) as caught:
+        preflight.check_references(
+            original,
+            {},
+            lambda _: pytest.fail("unavailable retrieval has no assets"),
+            (),
+            retrieval_mode="auto",
+        )
+    assert caught.value.code == "retrieval_not_run"
+
+
+def test_planner_fix_paths_override_changes_the_applied_resolution(tmp_path: Path) -> None:
+    job = planner_job(tmp_path)
+    override = "src/image_correction/replacement_planner.py"
+    custom = cfg(planner_fix_paths=[override])
+    judge(job, custom)
+    fix = FakeFix(res.FixFacts(GOOD.head, GOOD.committer_seconds, (override,)))
+    resolve(tmp_path, job, custom, fix=fix)
+    assert resolution_codes(run(tmp_path, cfg(), fix=fix)) == [res.CODE_FIX_PATH]
+    report = run(tmp_path, custom, fix=fix)
+    assert report["resolutions_applied"][0]["matched_fix_paths"] == [override]
+    assert fix.calls[-1] == (FIX_COMMIT, (override,))
+
+
+@pytest.mark.parametrize("path", [FIX_FILE, f"{PLANNER_FILE}/child.py"])
+def test_a_planner_commit_must_touch_an_exact_listed_file(tmp_path: Path, path: str) -> None:
+    config = cfg()
+    job = planner_job(tmp_path)
+    judge(job, config)
+    resolve(tmp_path, job, config, check_it=False)
+    fix = FakeFix(res.FixFacts(GOOD.head, GOOD.committer_seconds, (path,)))
+    report = run(tmp_path, config, fix=fix)
+    assert resolution_codes(report) == [res.CODE_FIX_PATH]
+    assert report["resolutions_applied"] == []
+
+
+@pytest.mark.parametrize("seconds_after_gate", [0, 1])
+def test_a_planner_commit_must_precede_the_rerun_even_with_clock_skew(
+    tmp_path: Path, seconds_after_gate: int
+) -> None:
+    config = cfg()
+    job = planner_job(tmp_path)
+    judge(job, config)
+    decided = CLOCK + timedelta(seconds=2)
+    resolve(tmp_path, job, config, decided=decided, check_it=False)
+    commit_time = int(CLOCK.timestamp()) + seconds_after_gate
+    fix = FakeFix(res.FixFacts(GOOD.head, commit_time, (PLANNER_FILE,)))
+    report = run(tmp_path, config, fix=fix)
+    assert resolution_codes(report) == [res.CODE_TIME]
+    assert report["failures"][-1]["detail"] == {"error": "commit_does_not_precede_rerun"}
+
+
+def test_resolution_kinds_cannot_substitute_even_with_the_same_configured_code(
+    tmp_path: Path,
+) -> None:
+    config = cfg(eligible_failures={PLANNER_CODE: [FIX_FILE], FAILURE: [FIX_FILE]})
+    job = planner_job(tmp_path, retrieval_fields={"references": 0})
+    document = resolve(tmp_path, job, config, check_it=False)
+    assert document.pop("kind") == "planner_failure"
+    assert direct(tmp_path, job, config, document) == res.CODE_INELIGIBLE
+    infra = failed_job(tmp_path)
+    document = resolve(tmp_path, infra, config, kind="planner_failure", check_it=False)
+    assert direct(tmp_path, infra, config, document) == res.CODE_INELIGIBLE
+    mixed = planner_job(tmp_path, retrieval_fields={"references": 0, "failure": FAILURE})
+    document = resolve(tmp_path, mixed, config, check_it=False, failure_code=FAILURE)
+    assert direct(tmp_path, mixed, config, document) == res.CODE_INELIGIBLE
+
+
+@pytest.mark.parametrize(
+    ("retrieval_fields", "record_fields"),
+    [
+        ({"cause": "window_limit_exceeded"}, {}),
+        ({"status": "skipped"}, {}),
+        ({"ledger_mode": "trusted_keyword_judge"}, {}),
+        ({"references": 1}, {}),
+        ({"failure": FAILURE}, {}),
+        ({}, {"planner_attribution": None}),
+        ({}, {"planner_evidence": {"trusted": True}}),
+        ({}, {"planner_evidence": {"trusted": False, "attribution": {"different": "claim"}}}),
+        ({}, {"reference_payload": None}),
+    ],
+)
+def test_planner_resolution_refuses_missing_or_contradictory_job_evidence(
+    tmp_path: Path, retrieval_fields: dict[str, Any], record_fields: dict[str, Any]
+) -> None:
+    config = cfg()
+    job = planner_job(tmp_path, retrieval_fields=retrieval_fields, record_fields=record_fields)
+    document = resolve(
+        tmp_path, job, config, check_it=False, kind="planner_failure", failure_code=PLANNER_CODE
+    )
+    assert direct(tmp_path, job, config, document) == res.CODE_INELIGIBLE
 
 
 def test_the_pm_verdict_is_still_required_beside_a_resolution(tmp_path: Path) -> None:
@@ -280,6 +433,8 @@ def test_a_utf8_bom_resolution_is_accepted_and_the_writer_emits_none(tmp_path: P
         ({"fix_commit": None}, "resolution_invalid"),
         ({"schema": "pm-resolution/2"}, "resolution_invalid"),
         ({"resolves": "verdict"}, "resolution_invalid"),
+        ({"kind": "infrastructure"}, "resolution_invalid"),
+        ({"kind": None}, "resolution_invalid"),
         ({"written_by": "agent"}, "resolution_invalid"),
         ({"reason": "  "}, "resolution_invalid"),
         ({"reason": 7}, "resolution_invalid"),
@@ -862,6 +1017,12 @@ BAD_PATHS = [
         {"eligible_failures": {FAILURE: []}},
         {"eligible_failures": {FAILURE: [FIX_FILE, FIX_FILE]}},
         {"eligible_failures": [FAILURE]},
+        *({"planner_fix_paths": [path]} for path in BAD_PATHS),
+        {"planner_fix_paths": []},
+        {"planner_fix_paths": [1]},
+        {"planner_fix_paths": PLANNER_FILE},
+        {"planner_fix_paths": [PLANNER_FILE, PLANNER_FILE.upper()]},
+        {"planner_fix_paths": [".tmp/pm-state/replacement_planner.py"]},
         {"file_name": "job.json"},
         {"file_name": "Terminal.JSON"},
         {"file_name": "deliverable.json"},
@@ -965,6 +1126,21 @@ JSON_VALUES = st.one_of(
     st.text(max_size=70),
     st.lists(st.integers(), max_size=2),
 )
+
+
+@PROPERTY
+@given(key=st.sampled_from(["sent", "wire_sent", "user_sent"]), count=JSON_VALUES)
+def test_property_planner_resolution_needs_strict_zero_send_counts(
+    key: str, count: Any, tmp_path_factory: Any
+) -> None:
+    root = tmp_path_factory.mktemp("planner")
+    config = cfg(planner_fix_paths=[FIX_FILE])
+    payload = {"sent": 0, "wire_sent": 0, "user_sent": 0, key: count}
+    job = planner_job(root, record_fields={"reference_payload": payload})
+    document = resolve(
+        root, job, config, check_it=False, kind="planner_failure", failure_code=PLANNER_CODE
+    )
+    assert (direct(root, job, config, document) is None) == (type(count) is int and count == 0)
 
 
 def direct(

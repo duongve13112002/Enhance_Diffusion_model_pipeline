@@ -21,10 +21,10 @@ not name the case once is a refusal.
 Invariant (an allowlist): a job passes only when every checked fact is positively present and
 equal; a missing, malformed, oversized, repeated or unknown field is a named refusal.
 
-Decision 728: a final zero-reference attempt may carry a ``pm-resolution.json``
-(``pm_resolution.py``) bound to its recorded infrastructure failure, a fix commit and measured
-evidence; only the final attempt of a case is read, and ``resolution_check`` states the invariant,
-the checks and the accepted residual risks (a comment-only fix touch, a later revert, a forgeable
+Decisions 728 and 860: a final zero-reference attempt may carry a ``pm-resolution.json``
+(``pm_resolution.py``) bound to its recorded infrastructure or planner failure, a fix commit and
+measured evidence. The gate reads only the final attempt of a case. ``resolution_check`` states the
+invariant, checks and accepted residual risks (a comment-only fix touch, a later revert, a forgeable
 committer date, evidence that is existence-bound). Every applied resolution is listed in the report
 as ``resolutions_applied``. The newest attempt of a case is chosen by parsed UTC instant; equal
 instants are all judged.
@@ -189,7 +189,7 @@ class VerdictGateConfig(StrictModel):
     max_jobs: StrictInt = Field(ge=1)
     # Same list and meaning as the preflight config's `zero_reference_allowed_reasons`.
     zero_reference_allowed_reasons: tuple[StrictStr, ...]
-    # Decision 728: the bound PM resolution of an infrastructure failure (``resolution_check``).
+    # Decisions 728 and 860: the bound PM resolution of a recorded failure.
     pm_resolution: PmResolutionConfig
 
     @model_validator(mode="after")
@@ -516,7 +516,7 @@ def _resolution_findings(
     applied: list[AppliedResolution],
     ignored: list[dict[str, str]],
 ) -> list[Finding]:
-    """The S25 findings of one final attempt, after the optional decision-728 resolution."""
+    """The S25 findings of one final attempt, after the optional bound PM resolution."""
 
     base = _zero_finding(attempt.row, attempt.record, config)
     if base is None:

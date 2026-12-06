@@ -1,4 +1,4 @@
-"""The decision-728 exception of `previous_job_gate`: a bound ``pm-resolution.json`` (R-261, S25).
+"""Bound PM resolutions for the previous-job S25 gate (decisions 728 and 860, R-261).
 
 A latest generation attempt that sent no reference fails S25 (``references_zero``). When the cause
 was an infrastructure failure the job itself recorded (``record.retrieval.failure``, for example a
@@ -16,6 +16,11 @@ configured fix path of that failure code, and every such file is committed in HE
 the working tree; ``job.terminal_at <= committer time <= decided_at <= now + skew``; and the
 evidence is a non-empty regular file inside a configured root, outside the job directory, whose
 sha256 equals the resolution's. Anything else is a named refusal and the original finding stays.
+
+Decision 860 adds an explicit ``kind: planner_failure``. The bound generation receipt must show
+unavailable untrusted-segment retrieval because the model reading was missing, a matching typed
+untrusted planner attribution, and integer zero automatic, user and wire sends. This kind uses
+only ``planner_fix_paths`` and requires the commit to predate the incoming run's gate check.
 
 Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
 edit of a fix path counts as touching it; a later commit may revert the fix (the HEAD id and the
@@ -63,6 +68,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 
+from image_correction.concept_mentions import MODEL_READING_MISSING
 from image_correction.e2e_job_evidence import (
     HASH as HASH,
 )
@@ -77,6 +83,8 @@ from image_correction.e2e_job_evidence import (
     bind_receipt,
     planned_case,
 )
+from image_correction.generation_untrusted_keywords import LEDGER_MODE
+from image_correction.planner_attribution import LEDGER_CAUSE_TABLE
 
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
@@ -109,6 +117,7 @@ else:
 RESOLUTION_SCHEMA: Final = "pm-resolution/1"
 RESOLVES: Final = "references_zero"
 WRITER: Final = "pm"
+PLANNER_FAILURE: Final = "planner_failure"
 RESOLUTION_KEYS: Final = frozenset(
     {
         "schema",
@@ -251,6 +260,7 @@ class PmResolutionConfig(StrictModel):
     file_name: StrictStr = Field(pattern=FILE_NAME.pattern)
     # Failure code the job records (``retrieval.failure``) -> the project files a fix must change.
     eligible_failures: dict[StrictStr, tuple[StrictStr, ...]] = Field(min_length=1)
+    planner_fix_paths: tuple[StrictStr, ...] = Field(min_length=1)
     # Fewest path components a fix path needs, so a top-level file or a package directory cannot
     # make nearly any later commit qualify. A deployment choice (S23): the PM sets it.
     min_fix_path_depth: StrictInt = Field(ge=1)
@@ -309,15 +319,15 @@ class PmResolutionConfig(StrictModel):
     @model_validator(mode="after")
     def _roots_hold_no_fix_path(self) -> PmResolutionConfig:
         depth = self.min_fix_path_depth
-        if not all(
-            valid_fix_path(path, depth)
-            for paths in self.eligible_failures.values()
-            for path in paths
-        ):
+        if len({path.casefold() for path in self.planner_fix_paths}) != len(self.planner_fix_paths):
+            raise ValueError("planner_fix_paths needs distinct project-relative files")
+        paths = list(self.planner_fix_paths)
+        paths.extend(path for paths in self.eligible_failures.values() for path in paths)
+        if not all(valid_fix_path(path, depth) for path in paths):
             raise ValueError("fix_paths needs plain project-relative files of enough depth")
         # Evidence is a measurement: a root that contains (or sits inside) a fix path would make
         # the fixed source itself valid evidence.
-        fixes = [path.casefold() for paths in self.eligible_failures.values() for path in paths]
+        fixes = [path.casefold() for path in paths]
         for root in (item.casefold() for item in self.evidence_roots):
             if any(
                 fix == root or fix.startswith(root + "/") or root.startswith(fix + "/")
@@ -626,6 +636,7 @@ class JobBytes:
     created_at: object
     terminal_at: object
     row: Mapping[str, Any]
+    planner_failure: str | None
 
 
 def require_regular_file(path: Path, code: str) -> None:
@@ -698,6 +709,33 @@ def read_bound_receipt(
     )
 
 
+def _planner_failure_code(record: Mapping[str, Any], retrieval: Mapping[str, Any]) -> str | None:
+    """Read the planner refusal and zero-send proof from the generation receipt."""
+
+    evidence = record.get("planner_evidence")
+    attribution = record.get("planner_attribution")
+    payload = record.get("reference_payload")
+    if (
+        "failure" in retrieval
+        or not isinstance(evidence, Mapping)
+        or evidence.get("trusted") is not False
+        or not isinstance(attribution, Mapping)
+        or evidence.get("attribution") != attribution
+        or "standing_ledger" not in attribution
+        or attribution["standing_ledger"] is not None
+        or attribution.get("untrusted_cause") != "model"
+        or not isinstance(payload, Mapping)
+    ):
+        return None
+    code = attribution.get("untrusted_reason")
+    if not isinstance(code, str) or LEDGER_CAUSE_TABLE.get(code) != "model":
+        return None
+    counts = [payload.get(key) for key in ("sent", "user_sent", "wire_sent")]
+    if "references" in retrieval:
+        counts.append(retrieval["references"])
+    return code if all(type(count) is int and count == 0 for count in counts) else None
+
+
 def read_job(
     job_dir: Path,
     limit: int,
@@ -718,17 +756,26 @@ def read_job(
     if receipt.planned.kind == KIND_EDIT:
         raise ResolutionRefusal(CODE_INELIGIBLE, kind=KIND_EDIT)
     job = receipt.job
-    retrieval = job["record"].get("retrieval")
+    record = job["record"]
+    raw_retrieval = record.get("retrieval")
+    retrieval = raw_retrieval if isinstance(raw_retrieval, Mapping) else {}
+    # The early untrusted-planner refusal and a retrieval-client failure are disjoint.
+    planner_retrieval = (
+        retrieval.get("status") == "unavailable"
+        and retrieval.get("ledger_mode") == LEDGER_MODE
+        and retrieval.get("cause") == MODEL_READING_MISSING
+    )
     return JobBytes(
         job_sha256=receipt.job_sha256,
         terminal_sha256=receipt.terminal_sha256,
         job_id=receipt.job_id,
         case_id=job_dir.name,
         prompt_sha256=receipt.planned.prompt_sha256,
-        failure=retrieval.get("failure") if isinstance(retrieval, Mapping) else None,
+        failure=None if planner_retrieval else retrieval.get("failure"),
         created_at=job.get("created_at"),
         terminal_at=job.get("terminal_at"),
         row=row_of(job, job_dir / job_file, job_dir.parent),
+        planner_failure=_planner_failure_code(record, retrieval) if planner_retrieval else None,
     )
 
 
@@ -752,6 +799,7 @@ class AppliedResolution:
     head: str
     evidence_path: str
     evidence_sha256: str
+    kind: str | None
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -762,6 +810,7 @@ class AppliedResolution:
             "head": self.head,
             "evidence_path": self.evidence_path[:MAX_ECHO_CHARS],
             "evidence_sha256": self.evidence_sha256,
+            **({"kind": self.kind} if self.kind is not None else {}),
         }
 
 
@@ -770,12 +819,13 @@ def _is_hash(value: object) -> bool:
 
 
 def _shape_problem(document: Mapping[str, Any]) -> list[str]:
-    if set(document) != RESOLUTION_KEYS:
+    if set(document) not in (RESOLUTION_KEYS, RESOLUTION_KEYS | {"kind"}):
         return ["keys"]
     evidence = document["evidence"]
     reason = document["reason"]
     checks = {
         "schema": document["schema"] == RESOLUTION_SCHEMA,
+        "kind": "kind" not in document or document["kind"] == PLANNER_FAILURE,
         "resolves": document["resolves"] == RESOLVES,
         "written_by": document["written_by"] == WRITER,
         "reason": isinstance(reason, str) and bool(reason.strip()),
@@ -858,22 +908,35 @@ def check_resolution(
     if mismatch:
         raise ResolutionRefusal(CODE_MISMATCH, fields=mismatch)
     row = job.row
-    code = job.failure
+    planner = document.get("kind") == PLANNER_FAILURE
+    code: object
+    fix_paths: tuple[str, ...] | None
+    if planner:
+        code = job.planner_failure
+        fix_paths = config.planner_fix_paths
+    else:
+        code = job.failure
+        fix_paths = config.eligible_failures.get(code) if isinstance(code, str) else None
     # The cause comes from the job's own record; the resolution only has to agree with it.
     if (
-        row["cause"] != CAUSE_NONE_SENT
+        not isinstance(code, str)
+        or code != document["failure_code"]
+        or fix_paths is None
         # Decision 740: a recorded retrieval failure is the typed form of the old unrecorded
         # zero; eligibility still needs the operator's failure code to match (never widened).
-        or not (
-            row["zero_reason"] == REASON_UNRECORDED
-            or (
-                isinstance(row["zero_reason"], str)
-                and row["zero_reason"].startswith(RETRIEVAL_FAILED_PREFIX)
+        or (
+            not planner
+            and (
+                row["cause"] != CAUSE_NONE_SENT
+                or not (
+                    row["zero_reason"] == REASON_UNRECORDED
+                    or (
+                        isinstance(row["zero_reason"], str)
+                        and row["zero_reason"].startswith(RETRIEVAL_FAILED_PREFIX)
+                    )
+                )
             )
         )
-        or not isinstance(code, str)
-        or code not in config.eligible_failures
-        or code != document["failure_code"]
     ):
         raise ResolutionRefusal(CODE_INELIGIBLE, cause=row["cause"], zero_reason=row["zero_reason"])
     created = instant_seconds(job.created_at)
@@ -888,7 +951,13 @@ def check_resolution(
     evidence = _evidence(root, job_dir, document["evidence"], config)
     if git.is_tracked(evidence.relative_to(root.resolve()).as_posix()):
         raise ResolutionRefusal(CODE_EVIDENCE, error="tracked_by_git")
-    facts = git.fix_facts(document["fix_commit"], config.eligible_failures[code])
+    facts = git.fix_facts(document["fix_commit"], fix_paths)
+    if planner:
+        # Git also supports directory pathspecs for infrastructure fixes. Planner paths are exact.
+        if not any(path in fix_paths for path in facts.matched_paths):
+            raise ResolutionRefusal(CODE_FIX_PATH)
+        if facts.committer_seconds >= now_seconds:
+            raise ResolutionRefusal(CODE_TIME, error="commit_does_not_precede_rerun")
     if not terminal <= facts.committer_seconds <= decided:
         raise ResolutionRefusal(CODE_TIME, error="commit_time_out_of_order")
     return AppliedResolution(
@@ -899,4 +968,5 @@ def check_resolution(
         head=facts.head,
         evidence_path=evidence.relative_to(root.resolve()).as_posix(),
         evidence_sha256=document["evidence"]["sha256"],
+        kind=PLANNER_FAILURE if planner else None,
     )

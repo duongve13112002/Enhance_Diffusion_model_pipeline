@@ -35,10 +35,9 @@ max_jobs: 5000
 # no sent reference. An explicit empty list admits none; a skipped retrieval is never admitted.
 zero_reference_allowed_reasons:
   - no_concept_matched
-# Decision 728: a bound pm-resolution.json (scripts/r3_e2e/pm_resolution.py) lifts the S25
+# Decisions 728 and 860: a bound pm-resolution.json (scripts/r3_e2e/pm_resolution.py) lifts the S25
 # `references_zero` finding of ONE final attempt whose own record names an infrastructure failure
-# (`retrieval.failure`) that a later commit fixed. Never for a skipped retrieval, an unreadable
-# count, no_concept_matched or dropped references. Every key is required.
+# (`retrieval.failure`) or a typed planner failure that a later commit fixed. Every key is required.
 pm_resolution:
   # Written beside job.json; not a job record name, not "deliverable.*".
   file_name: pm-resolution.json
@@ -58,6 +57,11 @@ pm_resolution:
       - src/image_correction/managed_embeddings.py
       - src/image_correction/openai_embeddings.py
       - src/image_correction/knowledge_api.py
+  # The planner fix must add or modify a file at one of these exact project-relative paths.
+  planner_fix_paths:
+    - src/image_correction/requirement_planner.py
+    - src/image_correction/requirement_ledger.py
+    - src/image_correction/prompt_segments.py
   # Fewest path components a fix path above needs (3 keeps src/<package> from matching nearly
   # any commit). Required; a lower value widens what counts as "the fix touched this path".
   min_fix_path_depth: 3

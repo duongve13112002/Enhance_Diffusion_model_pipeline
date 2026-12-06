@@ -115,3 +115,14 @@ Installed-source evidence reused from a1/a2: CPython 3.12 socket/HTTP/JSON,
 Pillow 12.3.0 verification/orientation/RGBA copying and Pydantic 2.13.5 strict
 validation. No dependency added. Note-index edit omitted under the task's explicit
 two-document scope; the existing index entry remains the entrypoint.
+
+## S25 planner resolution (decision 860, R-261, R-267)
+
+The r4 job receipt records an early unavailable retrieval with
+`cause: model_reading_missing`, no `retrieval.references`, an untrusted attribution
+of `planner_binding_ambiguous`, and integer zero sent counts in `reference_payload`.
+Source inspection traced these fields to `generation_pipeline.py` and
+`planner_attribution.py` at base f38208ca. The next-run gate can use their bound
+record through [the planner resolution](../../scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028).
+The focused tests use a synthetic receipt and a fix-source double. The live rerun
+and quality qualification are `not_run`.

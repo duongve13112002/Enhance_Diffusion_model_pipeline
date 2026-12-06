@@ -1,4 +1,4 @@
-"""Write the PM resolution of one infrastructure-failed job (decision 728, `previous_job_gate.py`).
+"""Write the PM resolution of one failed job (decisions 728 and 860, `previous_job_gate.py`).
 
   pm_resolution.py --project-root . --config configs/evaluation/r3-verdict-gate.example.yaml \\
       --job-dir runs/<run>/<run id>/<case> --fix-commit <40 hex> \\
@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING or __package__:
     from .previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from .resolution_check import (
+        PLANNER_FAILURE,
         RESOLUTION_SCHEMA,
         RESOLVES,
         WRITER,
@@ -45,6 +46,7 @@ if TYPE_CHECKING or __package__:
 else:
     from previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from resolution_check import (
+        PLANNER_FAILURE,
         RESOLUTION_SCHEMA,
         RESOLVES,
         WRITER,
@@ -75,7 +77,7 @@ def build_resolution(
 
     if not reason.strip():
         raise ToolError("reason_empty")
-    return {
+    document: dict[str, Any] = {
         "schema": RESOLUTION_SCHEMA,
         "resolves": RESOLVES,
         "job_id": job.job_id,
@@ -90,6 +92,10 @@ def build_resolution(
         "decided_at": decided_at.isoformat(timespec="seconds"),
         "written_by": WRITER,
     }
+    if job.planner_failure is not None:
+        document["kind"] = PLANNER_FAILURE
+        document["failure_code"] = job.planner_failure
+    return document
 
 
 def write_resolution(path: Path, document: dict[str, Any], *, replace: bool) -> None:
@@ -202,6 +208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "status": "written",
                 "job_id": document["job_id"],
                 "failure_code": document["failure_code"],
+                **({"kind": document["kind"]} if "kind" in document else {}),
             }
         )
     )
