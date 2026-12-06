@@ -5550,14 +5550,27 @@ def probe_git(rt: dict[str, Any], cwd: Path, *args: str) -> subprocess.Completed
     )
 
 
-def default_git_head(rt: dict[str, Any], worktree: Path) -> Callable[[], str]:
+def default_git_head(root: Path, rt: dict[str, Any], worktree: Path) -> Callable[[], str]:
     def head() -> str:
-        done = probe_git(rt, worktree, "rev-parse", "HEAD")
-        if done.returncode != 0:
-            raise ValueError("cannot read the probe worktree head")
-        return str(done.stdout.strip())
+        return str(backend.module("worktree_integrity").trusted_head(root, worktree, rt["acl"]))
 
     return head
+
+
+def integrity_checked_tests(
+    root: Path, rt: dict[str, Any], timeout: int, host_dir: Path
+) -> Callable[[Path, str, str, str], int]:
+    run_tests = default_run_tests(root, timeout, host_dir)
+
+    def checked(work: Path, module: str, test: str, test_text: str) -> int:
+        # The probe working directory is <worktree>/.tmp/agy-probe-run/<run ID>.
+        worktree = work.parents[2]
+        reason = backend.module("worktree_integrity").preflight(root, worktree, rt)
+        if reason is not None:
+            raise Refusal("worktree_integrity", reason)
+        return run_tests(work, module, test, test_text)
+
+    return checked
 
 
 # safety-bound: the secrets folder is never listed, stat-ed or walked by any host measurement
@@ -5972,12 +5985,15 @@ def run_cell(
         minutes=cfg["roles"][role_name]["timeout_minutes"],
         role_name=role_name,
         read_sddl=read_sddl or default_read_sddl(rt),
-        git_head=(lambda: (git_head or (lambda w: default_git_head(rt, w)()))(run.worktree)),
+        git_head=lambda: (
+            git_head(run.worktree) if git_head is not None else default_git_head(root, rt, run.worktree)()
+        ),
         sleep=sleep,
         rt=rt,
         run_tests=run_tests
-        or default_run_tests(
+        or integrity_checked_tests(
             root,
+            rt,
             probe["a7_test_timeout_seconds"],
             backend.contained(root, probe["host_rerun_dir"]),
         ),

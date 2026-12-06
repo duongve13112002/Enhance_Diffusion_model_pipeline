@@ -1605,7 +1605,7 @@ def native_scratch_leftovers(entry: dict[str, Any]) -> list[str]:
     """Entries the owned, marked scratch cleanup could not remove; empty only when none remain."""
     if entry["backend"] == "codex":
         return clean_scratch(entry["codex"], str(entry["cwd"]))
-    if entry["backend"] != "agy":
+    if entry.get("backend") != "agy":
         raise ValueError("backend has no native scratch cleanup")
     backend = sibling("agy_backend")
     backend.clean_scratch(entry)
@@ -1622,6 +1622,23 @@ def worktree_blocked(name: str, cwd: Path, stage: str, why: object) -> int:
         file=sys.stderr,
     )
     return 1
+
+
+def require_recovery_integrity(entry: dict[str, Any], root: Path, cwd: Path, policy: Any) -> None:
+    if entry["backend"] != "agy":
+        return
+    integrity = sibling("worktree_integrity")
+    integrity.require_usable(root, cwd, policy)
+    backend = sibling("agy_backend")
+    ax = backend.require_worker(entry)
+    runtime = ax["config"]["runtime"]
+    if backend.integrity_enabled(runtime, ax["executable"]["sha256"]):
+        violation = entry.get("agy_hook_violation")
+        if type(violation) is not bool:
+            raise ValueError("unknown agy hook violation state; PM disposition required")
+        reason = integrity.check(root, cwd, runtime, hook_violation=violation)
+        if reason is not None:
+            raise ValueError(f"worktree integrity refused: {reason}")
 
 
 def release_worktree(name: str) -> int:
@@ -1679,6 +1696,10 @@ def release_worktree(name: str) -> int:
             backend.purge_unreadable(snapshot, root, owner_pid=as_pid(owner))
         except backend.purge_module().PurgeRefusedError as exc:
             return worktree_blocked(name, cwd, "the unreadable scratch purge", exc)
+    try:
+        require_recovery_integrity(snapshot, root, cwd, policy)
+    except (OSError, ValueError) as exc:
+        return worktree_blocked(name, cwd, "the worktree integrity check", exc)
     try:
         acl.check(root, cwd, policy, after=True)
     except (OSError, ValueError) as exc:
@@ -1772,6 +1793,10 @@ def release_retained_turn(name: str) -> int:
         found = tc.link_scan(cwd, check["link_scan_max_entries"])
         if found:
             raise SystemExit(native_refusal(not_plain_message(tc, found)))
+    try:
+        require_recovery_integrity(snapshot, root, cwd, policy)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(native_refusal(f"the worktree integrity check did not pass ({exc})")) from exc
     if "acl" in reasons:
         try:
             acl.check(root, cwd, policy, after=True)
@@ -2772,6 +2797,9 @@ def run_agy_turn(
     problems: list[str] = []
     parsed: dict[str, Any] = {}
     evidence: dict[str, Any] | None = None
+    integrity_refused = False
+    integrity_enabled = False
+    hook_violation: bool | None = None
     state: dict[str, Any] = {"log": log, "errors": errors}
     tc: Any = None
     rc = -1
@@ -2785,11 +2813,17 @@ def run_agy_turn(
         check = rt["turn_check"]
         tc.configure_head(check["head_reason_chars"], check["head_item_chars"], check["head_items"])
         tc.review_guard()
+        sibling("worktree_integrity").require_usable(Path(ax["root"]), Path(ax["cwd"]), rt["acl"])
         admitted_build = backend.preflight(worker)
         # The identity preflight admitted, not a second sample: an update between the two cannot swap it.
         state["build_sha256"] = (
             admitted_build.get("sha256") if isinstance(admitted_build, dict) else None
         )
+        integrity_enabled = backend.integrity_enabled(rt, state["build_sha256"])
+        if integrity_enabled:
+            reason = sibling("worktree_integrity").check(Path(ax["root"]), Path(ax["cwd"]), rt)
+            if reason is not None:
+                raise ValueError(f"worktree integrity refused: {reason}")
         acl = sibling("worktree_acl")
         acl.check(Path(ax["root"]), Path(ax["cwd"]), rt["acl"])
         admitted = True
@@ -2870,6 +2904,7 @@ def run_agy_turn(
     finally:
         worker.pop("_watch", None)
         worker.pop("_terminal", None)
+        hook_stop = bool(worker.get("_early_stop"))
         exit_established = worker.get("_owned_process_exit") is True
         if not exit_established:
             problems.append(
@@ -2950,6 +2985,28 @@ def run_agy_turn(
                     )
             except (OSError, ValueError, KeyError) as exc:
                 problems.append("post-turn ACL inspection failed (lease retained): " + str(exc))
+        if launched and integrity_enabled:
+            integrity = sibling("worktree_integrity")
+            hook_violation = True  # Preserve an indeterminate verdict if verification is interrupted.
+            try:
+                hook_violation = hook_stop or evidence is None or integrity.recorded_violation(evidence)
+                root, cwd = Path(ax["root"]), Path(ax["cwd"])
+                reason = None
+                if exit_established:
+                    reason = integrity.check(root, cwd, rt, hook_violation=hook_violation)
+                elif hook_violation:
+                    reason = "agy hook evidence missing or violated with tree exit unproven"
+                    integrity.refuse(root, cwd, rt["acl"], reason)
+                if reason is not None:
+                    integrity_refused = True
+                    problems.append("worktree integrity refused: " + reason)
+            except BaseException as exc:
+                integrity_refused = True
+                hook_violation = True
+                acl_verified = False  # Preserve exclusion when durable refusal could not be established.
+                problems.append(
+                    "worktree integrity refusal state unavailable (lease retained): " + str(exc)
+                )
         if exit_established:
             try:
                 backend.clean_scratch(worker)
@@ -2976,6 +3033,8 @@ def run_agy_turn(
     ok = not problems
     task_action_stop = tc is not None and tc.MANAGE_TASK_STOP in problems
     status = AGY_TASK_STOP_STATUS if task_action_stop else ("idle" if ok else "error incomplete")
+    if integrity_refused:
+        status = "error worktree_integrity"
     verdict = (
         evidence["verdict"]
         if evidence
@@ -2999,7 +3058,7 @@ def run_agy_turn(
             head = "INCOMPLETE: " + "; ".join(problems) + f"; result head not rendered ({exc})"
     else:
         head = "INCOMPLETE: " + "; ".join(problems)
-    body = parsed.get("response") or ""
+    body = "" if integrity_refused else parsed.get("response") or ""
     result_file.write_text(
         head + ("\n---\n" + body if body else "") + "\n", encoding="utf-8", newline="\n"
     )
@@ -3037,6 +3096,8 @@ def run_agy_turn(
                 current.update({key: worker[key] for key in PROCESS_KEYS if key in worker})
                 if worker.get("tree_owner"):
                     current["tree_owner"] = worker["tree_owner"]
+            if hook_violation is not None:
+                current["agy_hook_violation"] = hook_violation
             current.update(
                 turns=turn,
                 last_used=now(),
@@ -3045,6 +3106,9 @@ def run_agy_turn(
                 context_tokens=None,
                 minutes_last_turn=round((time.monotonic() - started) / 60, 1),
             )
+            if integrity_refused and exit_established and links_verified and acl_verified:
+                current["status"] = "retired"
+                current["retired_status"] = status
             if ok:
                 current["agy_verified_turn"] = turn
             else:

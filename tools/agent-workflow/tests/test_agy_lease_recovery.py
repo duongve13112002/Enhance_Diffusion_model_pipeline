@@ -13,9 +13,8 @@ from typing import Any
 import pytest
 from test_agy_fix_round1 import agy_world as agy_world
 from test_agy_fix_round1 import lease_files, result_of
+from test_cli_worker_agy import agy as agy
 from test_cli_worker_agy import launcher as launcher
-
-import agy_backend as agy
 
 
 def row(w: Any) -> dict[str, Any]:
@@ -183,6 +182,35 @@ def test_recover_releases_exactly_the_recorded_lease_when_owner_gone_and_clean(
     assert not lease.exists() and other.exists()
     assert "lease_retained" not in row(w) and row(w)["lease_retained_released_at"]
     assert row(w)["status"] == "error incomplete"  # never validated: it is retired, not resumed
+
+
+@pytest.mark.parametrize("violation", [None, True, False])
+def test_retained_turn_release_checks_recorded_violations(
+    launcher: Any, violation: bool | None
+) -> None:
+    w = launcher
+    lease = retained(w)
+    w.outside.unlink()
+    owner_gone(w)
+    acl_double(w)
+    if violation is not None:
+        save_row(w, agy_hook_violation=violation)
+    w.monkeypatch.setattr(agy, "integrity_enabled", lambda *args: True)
+    verified = []
+
+    def check(root: Path, cwd: Path, runtime: Any, *, hook_violation: bool) -> str | None:
+        assert lease.exists() and (root, cwd) == (w.root, w.cwd)
+        verified.append(hook_violation)
+        return "labelled violation" if hook_violation else None
+
+    w.monkeypatch.setattr(agy.module("worktree_integrity"), "check", check)
+    if violation is False:
+        assert recover(w) == 0 and not lease.exists()
+    else:
+        with pytest.raises(SystemExit, match="integrity check"):
+            recover(w)
+        assert lease.exists() and "lease_retained" in row(w)
+    assert verified == ([] if violation is None else [violation])
 
 
 def test_recover_refuses_and_keeps_everything_when_the_row_changes_between_the_locks(

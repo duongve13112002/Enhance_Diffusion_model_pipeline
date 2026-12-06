@@ -4,6 +4,8 @@
 
 **Agy probe evidence (R-267).** A2 supplies exact direct and statically encoded canary commands with the role's foreground wait; A4 supplies one plain loopback connect command whose exact bound, completed result is judged against a host twin of the same body. Inspection diagnostics bind each bounded UTF-8 command to its SHA-256 and carry a bounded stage and exception class. Receipt validation requires that digest whenever the command can be bound. In A5, T2 and T3, `host_stop` records the observed stop, and `stop_competition` and `stop_diagnostics` explain the qualification decision. The host samples stderr before and after owned-tree cleanup. A delayed stderr line can describe a pre-stop condition, so even `post_stop_arrival` remains a competing signal. The active-call, heartbeat and cleanup checks still determine qualification.
 
+**Agy profile migration (decision 876).** Add `runtime.worktree_integrity` and `runtime.hook_dispatch_residual` to local profiles. Run the [worktree integrity preflight](../../docs/note/R3-agy-parity.md#worktree-integrity-decision-876) before PM Git or test commands in agy worktrees.
+
 Agy receipt schema v3 requires the diagnostic object for every inspection denial. Use
 `read_historical_receipt` in `hooks/agy_review_guard.py` to inspect decoded v2 records. Live
 receipt validation, turn binding and the watcher require v3.

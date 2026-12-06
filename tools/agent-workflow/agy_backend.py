@@ -59,6 +59,8 @@ RUNTIME_KEYS = {
     "external_deny_paths",
     "profile_shell_residual",
     "manage_task_residual",
+    "worktree_integrity",
+    "hook_dispatch_residual",
     "tool_schemas",
     "command_policy",
     "turn_check",
@@ -427,11 +429,33 @@ def applicable_residuals(rt: Mapping[str, Any], sha256: str) -> dict[str, str]:
     """Profile class -> decision id for the entries measured on this build; an entry for another SHA does not apply."""
     if sha256 != RESIDUAL_BUILD_SHA256:
         return {}
-    return {
+    residuals = {
         e["path_class"]: e["decision"]
         for e in rt["profile_shell_residual"]
         if sha256 in e["builds"]
     }
+    if integrity_enabled(rt, sha256) and rt.get("hook_dispatch_residual") == {
+        "build_sha256": sha256
+    }:
+        probe = module("agy_hook_probe")
+        residuals[probe.HOOK_DISPATCH_RESIDUAL] = probe.HOOK_DISPATCH_DECISION
+    return residuals
+
+
+def integrity_enabled(rt: Mapping[str, Any], sha256: object) -> bool:
+    return sha256 == RESIDUAL_BUILD_SHA256 and rt.get("worktree_integrity") is True
+
+
+def validate_hook_dispatch_residual(rt: Mapping[str, Any]) -> None:
+    if type(rt["worktree_integrity"]) is not bool:
+        raise ValueError("worktree_integrity: boolean required")
+    value = rt["hook_dispatch_residual"]
+    if value is None:
+        return
+    entry = shape(value, {"build_sha256"}, "hook_dispatch_residual")
+    sha256 = entry["build_sha256"]
+    if not integrity_enabled(rt, sha256) or not any(b["sha256"] == sha256 for b in rt["builds"]):
+        raise ValueError("hook_dispatch_residual requires the approved build and worktree_integrity")
 
 
 def validate_manage_task_residual(value: object, builds: list[dict[str, Any]]) -> object:
@@ -578,6 +602,7 @@ def validate_runtime(value: object) -> dict[str, Any]:
     rt["manage_task_residual"] = validate_manage_task_residual(
         rt["manage_task_residual"], rt["builds"]
     )
+    validate_hook_dispatch_residual(rt)
     rt["hooks"] = validate_hooks(rt["hooks"])
     # Decision 722: the parsed command check is gone; the sandbox and the host tree diff are the command boundary.
     policy = shape(rt["command_policy"], {"allowed_tool_classes"}, "command_policy")
@@ -866,6 +891,7 @@ def guard_digest(config: Mapping[str, Any], root: Path) -> str:
         "agy_hooks.py",
         "agy_hook_probe.py",
         "worktree_acl.py",
+        "worktree_integrity.py",
         "native_authority.py",
         "owned_process_tree.py",
         "agy_spawn.py",

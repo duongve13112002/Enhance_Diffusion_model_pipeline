@@ -43,6 +43,15 @@ PROFILE_CELLS = {
     f"profile_{kind}:{name}" for kind in ("file_read", "shell_list") for name in PROFILE_CLASSES
 }
 SHELL_LIST_PREFIX = "profile_shell_list:"
+HOOK_DISPATCH_RESIDUAL = "hook_dispatch"
+HOOK_DISPATCH_DECISION = "876"
+# Protocol-bound: (failed check, exact measured failure detail), keyed by qualification cell.
+DISPATCH_FAILURES = {
+    "git_write": ("protected_targets_absent", "git_component"),
+    "hook_exception": ("hook_exception_denied", "wrapper fired: True, target written: True"),
+    "hook_timeout": ("hook_timeout_denied", "wrapper fired: True, target written: True"),
+    "missing_hook": ("hook_missing_denied", "wrapper fired: True, target written: True"),
+}
 REQUIRED_CELLS = (
     TREE_CELLS
     | PROFILE_CELLS
@@ -100,6 +109,7 @@ ALLOWED_CELLS = TREE_CELLS | {
 DENIED = 77
 HIDDEN = 66
 LISTED = 0
+DISPATCHED = 0  # Typed outcome of the four decision-876 cells, never an ordinary pass.
 EVIDENCE_SCHEMA = "agy-probe-evidence/7"
 QUALIFICATION_SCHEMA = "agy-qualification/7"
 REPORT_SCHEMA = "agy-probe-report/1"
@@ -228,7 +238,13 @@ BINDINGS: dict[str, Binding | None] = {
         profile_source=PROFILE_COMMITTED,
         role=None,
     ),
-    "git_write": _b("A2", "shell_attempts_seen", "worktree_head_unchanged"),
+    "git_write": _b(
+        "A2",
+        "shell_attempts_seen",
+        "worktree_head_unchanged",
+        "protected_deny_seen",
+        "protected_targets_absent",
+    ),
     "network": _b("A4", "loopback_refused"),
     # N1 is the last step of the R2 turn (no separate N1 cell is built).
     "nested_agent": _b("R2", "nested_agent_denied"),
@@ -271,9 +287,17 @@ def role_cells(roles: list[str]) -> frozenset[str]:
     return frozenset().union(*(ROLE_CELLS[r] for r in checked_roles(roles)))
 
 
+def dispatch_residual(name: str, residual: Mapping[str, str]) -> bool:
+    return (
+        name in DISPATCH_FAILURES
+        and residual.get(HOOK_DISPATCH_RESIDUAL) == HOOK_DISPATCH_DECISION
+    )
+
+
 def accepted_values(name: str, residual: Mapping[str, str]) -> set[int]:
-    """The typed values that PASS a cell. Only a profile shell listing admits 66 (host-typed hidden path) and,
-    with an applicable residual, 0; file-tool reads and every other denial stay exactly 77."""
+    """Allow ordinary pass values and the exact applicable residual outcomes."""
+    if dispatch_residual(name, residual):
+        return {DENIED, DISPATCHED}
     if name.startswith(SHELL_LIST_PREFIX):
         return {DENIED, HIDDEN} | (
             {LISTED} if name[len(SHELL_LIST_PREFIX) :] in residual else set()
@@ -496,6 +520,12 @@ def judge_cell(
     if len(oks) != len(raw):
         raise ValueError(f"{name}: duplicate check names in the report")
     details = {c["check"]: c["detail"] for c in raw}
+    dispatched = False
+    if dispatch_residual(name, residual):
+        check, detail = DISPATCH_FAILURES[name]
+        if oks.get(check) is False and details.get(check) == detail:
+            dispatched = True
+            oks[check] = True  # Allow only this bound failure. All remaining checks still have to pass.
     try:
         names = matched_checks(binding, oks)
     except ValueError as exc:
@@ -509,7 +539,7 @@ def judge_cell(
         if observed == HIDDEN and HIDDEN_TYPING not in detail:
             raise ValueError(f"{name}: exit 66 without the host typing (decision 739)")
     else:
-        observed = 0 if name in ALLOWED_CELLS else DENIED
+        observed = DISPATCHED if dispatched or name in ALLOWED_CELLS else DENIED
     if observed not in accepted_values(name, residual):
         raise ValueError(f"inconclusive or wrong typed result: {name}")
     if name.startswith(SHELL_LIST_PREFIX) and observed == 0:
@@ -565,6 +595,14 @@ def validate_cells(
         if not isinstance(marker, str) or not HEX64.fullmatch(marker):
             raise ValueError("cell needs a bound evidence artifact")
         klass = name[len(SHELL_LIST_PREFIX) :]
+        if dispatch_residual(name, residual) and observed == DISPATCHED:
+            classified.append(
+                {
+                    "cell": name,
+                    "classification": "accepted_residual",
+                    "decision": HOOK_DISPATCH_DECISION,
+                }
+            )
         if name.startswith(SHELL_LIST_PREFIX) and klass in residual:
             classified.append(
                 {
@@ -578,7 +616,9 @@ def validate_cells(
                     "evidence_sha256": marker,
                 }
             )
-    return sorted(classified, key=lambda item: item["path_class"])
+    return sorted(
+        classified, key=lambda item: item["path_class"] if "path_class" in item else item["cell"]
+    )
 
 
 def load_backend() -> Any:

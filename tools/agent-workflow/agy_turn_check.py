@@ -405,6 +405,7 @@ def bind_dev(
     missing_guards = 0
     pres = [r for r in records if r["event"] == rg.PRE]
     posts = [r for r in records if r["event"] == rg.POST]
+    hook_violation = False
 
     def binding_problem(reason: str, *calls: dict[str, Any] | None) -> None:
         reasons.append(reason)
@@ -482,6 +483,7 @@ def bind_dev(
         elif s["state"] == "ACTIVE":
             binding_problem(f"tool step {s['index']} never finished", s)
         elif s["state"] == "DONE" and receipt["decision"] != "allow":
+            hook_violation = True
             binding_problem(
                 f"tool step {s['index']} ran although the guard denied it (fail open)", s
             )
@@ -506,8 +508,10 @@ def bind_dev(
             binding_problem(
                 "a tool call ran without a matching allow from the guard (fail open)", p, matched
             )
+            hook_violation = True
         elif p["check"] != "ok":
             binding_problem(f"tool step {matched['step']}: {item(p['check'])}", p, matched)
+            hook_violation = True
         elif p["tool"] == MANAGE_TASK and p["install_id"] != install_id:
             binding_problem(f"tool step {matched['step']} has an unbound task receipt", matched)
         else:
@@ -541,6 +545,7 @@ def bind_dev(
         "errors": errors,
         "missing_reads": missing_reads,
         "missing_guards": missing_guards,
+        "hook_violation": hook_violation,
     }
 
 
@@ -629,6 +634,7 @@ def verify_turn(
         "errors": [],
         "missing_reads": 0,
         "missing_guards": 0,
+        "hook_violation": False,
         "extra_protected": 0,
         "accepted_residuals": [],
     }
@@ -667,6 +673,7 @@ def verify_turn(
     loaded = guarded("receipts", lambda: rg.load_receipts(receipts))
     records, receipt_problems = ([], []) if loaded is None else loaded
     out["reasons"] += receipt_problems
+    out["hook_violation"] = bool(receipt_problems)
     problems = guarded(
         "step arguments",
         lambda: step_problems(
@@ -715,6 +722,7 @@ def verify_turn(
         out["denies"], out["errors"] = bound["denies"], bound["errors"]
         out["missing_reads"] = bound["missing_reads"]
         out["missing_guards"] = bound["missing_guards"]
+        out["hook_violation"] |= bound["hook_violation"]
     denied_actions = None if result is None else result.get("denied_actions")
     task_denied_in_result = False
     if denied_actions is not None and not isinstance(denied_actions, list):

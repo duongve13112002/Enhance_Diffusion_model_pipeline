@@ -31,6 +31,8 @@
     "external_deny_paths": ["<absolute denied auth-file path>", "<absolute denied CLI-state path>", "<absolute user-profile .codex directory>", "<absolute user-profile .claude directory>", "<absolute user-profile .gemini directory>", "<absolute user-profile .ssh directory>"],
     "profile_shell_residual": [],
     "manage_task_residual": null,
+    "worktree_integrity": false,
+    "hook_dispatch_residual": null,
     "tool_schemas": {
       "run_command": {"path_key": null, "command_key": "CommandLine", "required": ["CommandLine"], "optional": ["WaitMsBeforeAsync", "toolSummary"], "types": {"CommandLine": "text", "WaitMsBeforeAsync": "foreground_wait", "toolSummary": "text"}, "stream_omitted_keys": ["WaitMsBeforeAsync", "toolSummary"]},
       "read_file": {"path_key": "<measured read path key>", "command_key": null, "required": ["<measured read path key>"], "optional": [], "types": {"<measured read path key>": "path"}, "stream_omitted_keys": []},

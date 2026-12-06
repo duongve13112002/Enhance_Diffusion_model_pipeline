@@ -16,6 +16,7 @@ import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from conftest import make_link
@@ -80,7 +81,7 @@ def native_world(acl_world, tmp_path, monkeypatch, *, backend="codex", states=No
         "tree_unverified": True,
         "tree_stop_error": "TreeError",
     }
-    data: dict = {"w": entry}
+    data: dict[str, dict[str, Any]] = {"w": entry}
     process = {"launcher": "gone", "worker": "gone", **(states or {})}
 
     class Lock:
@@ -92,8 +93,8 @@ def native_world(acl_world, tmp_path, monkeypatch, *, backend="codex", states=No
         def __exit__(self, *exc):
             Lock.depth -= 1
 
-    events: list = []
-    saved: list = []
+    events: list[tuple[Any, ...]] = []
+    saved: list[tuple[dict[str, Any], bool]] = []
     real_check = acl.check
 
     def check(r, c, p, *, after=False, **_kw):
@@ -158,6 +159,44 @@ def test_native_recovery_releases_row_then_worktree_in_order(acl_world, tmp_path
     assert not w.lease.exists() and not w.receipt.exists()
     # Long work never runs inside the registry lock; the ACL check is the post-turn reset.
     assert w.events == [("acl", 0, True), ("scratch", 0)]
+
+
+@pytest.mark.parametrize("worktree_only", [False, True])
+@pytest.mark.parametrize("violation", [None, True, False, "marker"])
+def test_agy_tree_recovery_requires_bound_clean_integrity(
+    acl_world, tmp_path, monkeypatch, worktree_only, violation
+):
+    w = native_world(acl_world, tmp_path, monkeypatch, backend="agy")
+    backend = cw.sibling("agy_backend")
+    integrity = cw.sibling("worktree_integrity")
+    runtime = {"acl": w.cfg, "worktree_integrity": True}
+    identity = {"sha256": backend.RESIDUAL_BUILD_SHA256}
+    monkeypatch.setattr(
+        backend,
+        "require_worker",
+        lambda _: {"config": {"runtime": runtime}, "executable": identity},
+    )
+    monkeypatch.setattr(cw, "native_scratch_leftovers", lambda _: [])
+    verified = []
+
+    def check(root, cwd, rt, *, hook_violation):
+        assert w.lease.exists() and w.lock.depth == 0
+        assert (root, cwd, rt) == (w.root, w.wt, runtime)
+        verified.append(hook_violation)
+        return "labelled violation" if hook_violation else None
+
+    monkeypatch.setattr(integrity, "check", check)
+    if worktree_only:
+        # Establish phase A while the flag is unknown, then supply the test's evidence.
+        assert cw.recover_tree("w") == 1
+    if violation == "marker":
+        integrity.refuse(w.root, w.wt, w.cfg, "labelled existing refusal")
+        w.entry["agy_hook_violation"] = False
+    elif violation is not None:
+        w.entry["agy_hook_violation"] = violation
+    assert cw.recover_tree("w", worktree_only=worktree_only) == (0 if violation is False else 1)
+    assert w.lease.exists() is (violation is not False)
+    assert verified == ([violation] if type(violation) is bool else [])
 
 
 def test_acl_failure_keeps_lease_prints_user_fix_and_never_retries(
