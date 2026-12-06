@@ -10,15 +10,19 @@ from typing import Any
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_keywords import NegationQuestion
 from image_correction.auto_reference_negation_judge import run_negation_judgement
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeStageRequest
 from image_correction.claude_schema import (
     project_claude_response_schema,
     validate_claude_planner_branches,
 )
 from image_correction.count_reader import CountReader, count_targets
+from image_correction.observation_verify import verification_schema
 from image_correction.requirement_ledger import PlannerAttemptKind, decode_planner_reply
 from image_correction.requirement_planner import (
     PlannerProviderError,
@@ -49,11 +53,20 @@ def _assert_supported(schema: dict[str, Any]) -> None:
         "minItems",
     }
     if "anyOf" in schema:
+        assert schema.keys() == {"anyOf"}
         assert schema["anyOf"]
         for child in schema["anyOf"]:
             _assert_supported(child)
     else:
-        assert schema["type"] in {"object", "array", "string", "integer", "boolean", "null"}
+        assert schema["type"] in {
+            "object",
+            "array",
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+        }
     if schema.get("type") == "object":
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) <= schema["properties"].keys()
@@ -62,8 +75,12 @@ def _assert_supported(schema: dict[str, Any]) -> None:
     if schema.get("type") == "array":
         assert schema.get("minItems", 0) in (0, 1)
         _assert_supported(schema["items"])
-    for value in schema.get("enum", []):
-        assert type(value) in {str, int}
+    literal_type = {"string": str, "integer": int, "boolean": bool}.get(schema.get("type", ""))
+    if "const" in schema and literal_type is not None:
+        assert type(schema["const"]) is literal_type
+    if "enum" in schema:
+        assert schema["enum"] and literal_type is not None
+        assert all(type(value) is literal_type for value in schema["enum"])
 
 
 def _assert_limits(schema: dict[str, Any]) -> None:
@@ -117,18 +134,89 @@ def test_v16_planner_wire_budget_and_retained_fields(
     original = project_claude_response_schema(rendered.schema)
     assert measure(wire).union_valued_properties < measure(original).union_valued_properties
     assert measure(wire).canonical_bytes < measure(original).canonical_bytes
-    assert json.loads(rendered.user_text)["output_schema"]["properties"]["requirements"]["items"][
-        "anyOf"
+    prompt_items = json.loads(rendered.user_text)["output_schema"]["properties"]["requirements"][
+        "items"
+    ]
+    if language_fields:
+        # Reproduce the old compiler workload independently of the compacted result.
+        image_ordinals = prompt_items["anyOf"][0]["properties"]["image_index"]["enum"]
+        assert len(image_ordinals) == 64
+        assert items["properties"]["image_index"] == {"type": "integer"}
+    else:
+        assert "image_index" not in items["properties"]
+    assert kwargs.keys() == {
+        "model",
+        "max_tokens",
+        "system",
+        "messages",
+        "output_config",
+        "thinking",
+    }
+    assert kwargs["output_config"]["format"]["type"] == "json_schema"
+    assert kwargs["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": rendered.user_text}]}
     ]
     assert receipt["schema_sha256"] != (
         "d30aa18c3dd8c0589e2794d3cc09b5926f28be4df6b4133a11bb7494f5b6a4ee"
     )
 
 
+@pytest.mark.parametrize("image_index", [0, 65])
+async def test_v16_image_ordinals_remain_locally_bounded(tmp_path: Path, image_index: int) -> None:
+    _, _, _, payload, _ = replay_cases()[0]
+    payload["requirements"][0]["image_index"] = image_index
+    transport, _, _ = client(tmp_path, fake=FakeClient(message(json.dumps(payload))))
+    rendered = _planner_request(PlannerAttemptKind.NORMAL, language_fields=True)
+    with pytest.raises(ValidationError, match="image_index"):
+        decode_planner_reply(payload, "v16")
+    with pytest.raises(PlannerProviderError):
+        await transport.complete(rendered, lambda raw: decode_planner_reply(raw, "v16"))
+
+
 def test_prompt_only_v16_does_not_send_a_grammar(tmp_path: Path) -> None:
     transport, _, _ = client(tmp_path, configured=settings(response_format_mode="prompt_only"))
     kwargs, _ = transport.prepare(_planner_request(PlannerAttemptKind.NORMAL, language_fields=True))
     assert "format" not in kwargs.get("output_config", {})
+
+
+@pytest.mark.parametrize(("generation", "maximum_rows"), [(True, 8), (False, 5)])
+async def test_count_verification_refuses_an_over_limit_wire_before_dispatch(
+    tmp_path: Path, generation: bool, maximum_rows: int
+) -> None:
+    transport, ledger, factory = client(tmp_path)
+    verifier = request(role="verification")
+
+    def render(rows: int) -> ClaudeStageRequest:
+        requirements = tuple((f"count row {i}", True, RequirementKind.COUNT) for i in range(rows))
+        schema = verification_schema(
+            requirements,
+            (),
+            generation=generation,
+            sources=frozenset() if generation else frozenset(range(rows)),
+        )
+        return replace(verifier, schema=schema)
+
+    kwargs, _ = transport.prepare(render(maximum_rows))
+    _assert_limits(kwargs["output_config"]["format"]["schema"])
+    excessive = render(maximum_rows + 1)
+    assert measure(project_claude_response_schema(excessive.schema)).union_valued_properties == 18
+    with pytest.raises(ClaudeSetupError, match="union parameter limit"):
+        await transport.complete(excessive, dict)
+    assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
+
+    prompt_only, _, _ = client(tmp_path, configured=settings(response_format_mode="prompt_only"))
+    prompt_kwargs, _ = prompt_only.prepare(excessive)
+    assert "format" not in prompt_kwargs.get("output_config", {})
+
+
+def test_final_wire_optional_parameter_limit(tmp_path: Path) -> None:
+    transport, _, _ = client(tmp_path)
+    properties = {f"optional_{i}": {"type": "integer"} for i in range(DOCUMENTED_OPTIONAL_LIMIT)}
+    schema = {"type": "object", "additionalProperties": False, "properties": properties}
+    transport.prepare(replace(request(), schema=schema))
+    properties["one_more"] = {"type": "integer"}
+    with pytest.raises(ClaudeSetupError, match="optional parameter limit"):
+        transport.prepare(replace(request(), schema=schema))
 
 
 @pytest.mark.parametrize("coalesced", [False, True])

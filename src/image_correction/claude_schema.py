@@ -9,6 +9,10 @@ from typing import Any
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 
+# Protocol-bound: Anthropic structured-output limits (N069 Q3).
+CLAUDE_MAX_OPTIONAL_PARAMETERS = 24
+CLAUDE_MAX_UNION_PARAMETERS = 16
+
 # Protocol-bound: N069 structured-output documented subset. maxItems is unconfirmed.
 _LOCAL_ONLY = frozenset(
     {
@@ -103,6 +107,34 @@ def _planner_branches(schema: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...
     return tuple(schema["properties"]["requirements"]["items"]["anyOf"])
 
 
+def validate_claude_schema_budget(schema: Mapping[str, Any]) -> None:
+    """Refuse a final wire schema that exceeds a published parameter limit."""
+    optional = 0
+    unions = 0
+
+    def count(node: Mapping[str, Any], *, parameter: bool = False) -> None:
+        nonlocal optional, unions
+        if parameter and ("anyOf" in node or isinstance(node.get("type"), list)):
+            unions += 1
+        properties = node.get("properties", {})
+        optional += len(properties.keys() - set(node.get("required", ())))
+        for child in properties.values():
+            count(child, parameter=True)
+        if "items" in node:
+            count(node["items"], parameter=True)
+        for keyword in ("anyOf", "allOf"):
+            for child in node.get(keyword, ()):
+                count(child)
+        for child in node.get("$defs", {}).values():
+            count(child)
+
+    count(schema)
+    if optional > CLAUDE_MAX_OPTIONAL_PARAMETERS:
+        raise ValueError("Claude structured output exceeds the optional parameter limit")
+    if unions > CLAUDE_MAX_UNION_PARAMETERS:
+        raise ValueError("Claude structured output exceeds the union parameter limit")
+
+
 def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
     """Write a single closed requirement row in place for the Claude v16 compiler."""
     branches = _planner_branches(projected)
@@ -125,6 +157,10 @@ def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
             if name != "kind" and previous != child:
                 raise ValueError("v16 planner branches disagree on a shared field")
     properties["kind"] = {"type": "string", "enum": kinds}
+    if "image_index" in properties:
+        # The prompt and payload validator still constrain the image ordinal. Keep the
+        # optional number in the wire grammar without enumerating every possible ordinal.
+        properties["image_index"] = {"type": "integer"}
     projected["properties"]["requirements"]["items"] = {
         "type": "object",
         "additionalProperties": False,

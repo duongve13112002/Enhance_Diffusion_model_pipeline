@@ -45,6 +45,7 @@ from image_correction.claude_schema import (
     compact_claude_planner_schema,
     project_claude_response_schema,
     validate_claude_planner_branches,
+    validate_claude_schema_budget,
 )
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_TRIGGERS,
@@ -198,6 +199,10 @@ class _OfficialClaudeClient:
     async def create(self, **kwargs: Any) -> Any:
         import anthropic
 
+        # SDK 1.12.1 removed the typed keyword. The capability-checked Haiku sampling
+        # value is still a Messages body field and is included in the request hash.
+        if "temperature" in kwargs:
+            kwargs["extra_body"] = {"temperature": kwargs.pop("temperature")}
         observed_200 = False
         try:
             async with self._sdk.messages.with_streaming_response.create(**kwargs) as response:
@@ -240,24 +245,34 @@ async def _response_chunks(response: Any) -> AsyncIterator[bytes]:
             yield chunk
 
 
-# Safety-bound: full matches of provider grammar diagnostics with only short numeric slots.
+# Safety-bound: match fixed diagnostic wording and bounded protocol fields only.
+_CLAUDE_DIAGNOSTIC_MAX_CHARS = 512
 _CLAUDE_GRAMMAR_ERROR = re.compile(
+    r"(?:output_config\.format(?:\.schema)?: )?(?:"
     r"Schemas contains too many optional parameters \([0-9]{1,4}\), "
     r"which would make grammar compilation inefficient\. Reduce the number of optional "
     r"parameters in your tool schemas \(limit: [0-9]{1,4}\)\."
     r"|The compiled grammar is too large, which would cause performance issues\. "
     r"Simplify your tool schemas or reduce the number of strict tools\."
+    r"|(?i:(?:JSON schema|grammar) compilation (?:timed out|exceeded the time limit))\.?"
+    r"|(?i:(?:JSON schema|grammar) is too (?:complex|large))\.?"
+    r")"
 )
 _CLAUDE_BAD_REQUEST_TYPE = "invalid_request_error"
 
 
-def _bad_request_diagnostic(error: Mapping[str, Any], secret: str) -> dict[str, str] | None:
+def _bad_request_diagnostic(
+    error: Mapping[str, Any], secret: str, safe_request_id: str | None
+) -> dict[str, str] | None:
     if error.get("type") != _CLAUDE_BAD_REQUEST_TYPE or secret in _CLAUDE_BAD_REQUEST_TYPE:
         return None
     diagnostic = {"type": _CLAUDE_BAD_REQUEST_TYPE}
+    if safe_request_id is not None:
+        diagnostic["request_id"] = safe_request_id
     message = error.get("message")
     if (
         isinstance(message, str)
+        and len(message) <= _CLAUDE_DIAGNOSTIC_MAX_CHARS
         and _CLAUDE_GRAMMAR_ERROR.fullmatch(message)
         and secret not in message
     ):
@@ -351,7 +366,7 @@ def safe_claude_http_transport(
                             )
                             if response.status_code == 400 and not ocr:
                                 self.bad_request_diagnostic = _bad_request_diagnostic(
-                                    api_error, secret
+                                    api_error, secret, headers.get("request-id")
                                 )
                     except (ValueError, UnicodeError):
                         pass
@@ -1016,8 +1031,13 @@ class ClaudeStageClient:
         ):
             raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
         projected = project_claude_response_schema(request.schema)
-        if request.contextual_planner and self.settings.response_format_mode == "json_schema":
-            compact_claude_planner_schema(projected)
+        if self.settings.response_format_mode == "json_schema":
+            if request.contextual_planner:
+                compact_claude_planner_schema(projected)
+            try:
+                validate_claude_schema_budget(projected)
+            except ValueError as error:
+                raise ClaudeSetupError(str(error)) from None
         spatial = request.role in {"audit", "verification", "verification_primary", "count"}
         if exact_images:
             fitted = [
@@ -1079,20 +1099,31 @@ class ClaudeStageClient:
                     "cache_control": {"type": "ephemeral", "ttl": self.settings.prompt_cache_ttl},
                 }
             ]
+        inference = self.settings.role_inference.for_role(request.role)
+        # Decision 755 allows a stage (such as rewrite) to lower the profile output cap.
+        max_tokens = (
+            self.settings.max_output_tokens
+            if request.max_output_tokens is None
+            else request.max_output_tokens
+        )
+        if max_tokens > self.settings.max_output_tokens:
+            raise ClaudeSetupError(
+                "Claude stage max_output_tokens exceeds claude.max_output_tokens"
+            )
+        if (
+            inference.thinking_budget_tokens is not None
+            and inference.thinking_budget_tokens >= max_tokens
+        ):
+            raise ClaudeSetupError(
+                "Claude thinking budget must be less than stage max_output_tokens"
+            )
         kwargs: dict[str, Any] = {
             "model": self.settings.model_id,
-            # Decision 755 (D4): a stage may set a lower bound of its own (the profile's rewrite
-            # value); the USD and context checks keep the global, larger worst case.
-            "max_tokens": (
-                self.settings.max_output_tokens
-                if request.max_output_tokens is None
-                else request.max_output_tokens
-            ),
+            "max_tokens": max_tokens,
             "system": system,
             "messages": [{"role": "user", "content": blocks}],
         }
         # Effort and thinking are the role's own row of the profile (decision 540), never a global.
-        inference = self.settings.role_inference.for_role(request.role)
         output_config: dict[str, Any] = {}
         if self.settings.response_format_mode == "json_schema":
             output_config["format"] = {"type": "json_schema", "schema": projected}
@@ -1231,12 +1262,6 @@ class ClaudeStageClient:
             request.role, escalation.trigger
         ):
             raise ClaudeSetupError("Claude escalation label does not admit the call role")
-        if request.max_output_tokens is not None and (
-            request.max_output_tokens > self.settings.max_output_tokens
-        ):
-            raise ClaudeSetupError(
-                "Claude stage max_output_tokens exceeds claude.max_output_tokens"
-            )
         named_primary = (
             escalation is not None and escalation.trigger == CLAUDE_NAMED_PRIMARY_TRIGGER
         )

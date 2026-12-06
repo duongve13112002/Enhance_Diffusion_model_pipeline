@@ -55,12 +55,23 @@ role fields. Compiled grammar complexity is the leading diagnosis. The
 historical transport discarded the error body, so the exact cause is unknown.
 [Anthropic limits](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
 
-Claude sends one closed requirement-row schema for v16 normal and repair
-calls in structured-output mode. The client enforces the original kind-specific
-required and allowed fields in addition to the existing payload checks. The
-count-only and coalesced reader schemas fit the documented limits as rendered.
-For HTTP 400, the call receipt includes the recognized provider error type and
-allowlisted grammar messages. Unrecognized free text is omitted.
+The R7 HTTP 400 persisted after the first compaction. Offline reconstruction
+matched the complete request, prompt, and schema digests. Its schema had 18
+optional properties, one union-valued position, and no strict tools. The
+public limits and SDK 1.12.1 source did not identify a field that would cause
+that request to fail. The provider's compiler result remains unknown.
+
+Claude sends one closed requirement-row schema for v16 normal and repair in
+`claude.response_format_mode: json_schema`. The optional image ordinal uses an
+integer in the grammar to avoid its 64-way enum. The prompt and local payload
+retain the ordinal bound. The client enforces kind-specific required and
+allowed fields. Count-only and coalesced reader schemas fit the published
+counters. The shared structured-output preflight refuses wire schemas above
+the published optional or union-parameter ceilings before reserving a call.
+Count verification can exceed the union limit when a request carries several
+count rows. For HTTP 400, the receipt records the recognized provider error
+type, a validated request ID when supplied, and bounded grammar diagnostics
+matching fixed forms. The SDK and its logs receive a static error body.
 [Offline limits checks](../../tests/unit/test_claude_v16_limits.py) ·
 [HTTP evidence checks](../../tests/unit/test_claude_client.py)
 

@@ -18,7 +18,7 @@ import httpx2
 import pytest
 from PIL import Image
 
-from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_capabilities import ClaudeSetupError, load_capabilities
 from image_correction.claude_client import (
     _OfficialClaudeClient,
     official_claude_client,
@@ -490,6 +490,7 @@ _OPTIONAL_LIMIT_REFUSAL = (
     "inefficient. Reduce the number of optional parameters in your tool schemas (limit: 24)."
 )
 _REFLECTED_USER_TEXT = "Private synthetic planner input."
+_GRAMMAR_TIMEOUT = "output_config.format.schema: JSON schema compilation timed out."
 
 
 @pytest.mark.parametrize(
@@ -497,12 +498,23 @@ _REFLECTED_USER_TEXT = "Private synthetic planner input."
     [
         (400, "invalid_request_error", _GRAMMAR_TOO_LARGE, _GRAMMAR_TOO_LARGE),
         (400, "invalid_request_error", _OPTIONAL_LIMIT_REFUSAL, _OPTIONAL_LIMIT_REFUSAL),
+        (400, "invalid_request_error", _GRAMMAR_TIMEOUT, _GRAMMAR_TIMEOUT),
+        (400, "invalid_request_error", _GRAMMAR_TIMEOUT + " " * 512, None),
         (400, "invalid_request_error", _GRAMMAR_TOO_LARGE + _REFLECTED_USER_TEXT, None),
         (400, "invalid_request_error", DUMMY_KEY, None),
         (400, DUMMY_KEY, _GRAMMAR_TOO_LARGE, None),
         (401, "invalid_request_error", _GRAMMAR_TOO_LARGE, None),
     ],
-    ids=["grammar-size", "optional-limit", "reflected-prompt", "credential", "type", "non-400"],
+    ids=[
+        "grammar-size",
+        "optional-limit",
+        "schema-timeout",
+        "oversize",
+        "reflected-prompt",
+        "credential",
+        "type",
+        "non-400",
+    ],
 )
 async def test_http_400_call_evidence_keeps_only_safe_provider_diagnostics(
     tmp_path: Path,
@@ -519,7 +531,9 @@ async def test_http_400_call_evidence_keeps_only_safe_provider_diagnostics(
         4096,
         httpx2.MockTransport(
             lambda req: httpx2.Response(
-                status, json={"error": {"type": error_type, "message": error_message}}
+                status,
+                headers={"request-id": "req_test_400"},
+                json={"error": {"type": error_type, "message": error_message}},
             )
         ),
     )
@@ -538,15 +552,66 @@ async def test_http_400_call_evidence_keeps_only_safe_provider_diagnostics(
     assert evidence["state"] == "api_error"
     assert ledger.counts()["api_errors"] == 1 and sdk.is_closed()
     if status == 400 and error_type == "invalid_request_error":
-        assert evidence["receipt"]["api_error"] == (
-            {"type": error_type, "message": expected} if expected else {"type": error_type}
-        )
+        diagnostic = {"type": error_type, "request_id": "req_test_400"}
+        if expected is not None:
+            diagnostic["message"] = expected
+        assert evidence["receipt"]["api_error"] == diagnostic
     else:
         assert "api_error" not in evidence["receipt"]
     assert DUMMY_KEY not in raw + caplog.text
     assert _REFLECTED_USER_TEXT not in raw
     assert _GRAMMAR_TOO_LARGE not in caplog.text
     assert _OPTIONAL_LIMIT_REFUSAL not in caplog.text
+    assert _GRAMMAR_TIMEOUT not in caplog.text
+
+
+@pytest.mark.parametrize("temperature", [None, 1.0, 0.5])
+async def test_configured_temperature_survives_the_pinned_sdk(
+    tmp_path: Path, temperature: float | None
+) -> None:
+    if temperature == 0.5:
+        with pytest.raises(ClaudeSetupError, match="temperature"):
+            client(tmp_path, configured=settings(sampling_temperature=temperature))
+        return
+
+    transport, _, _ = client(tmp_path, configured=settings(sampling_temperature=temperature))
+    kwargs, _ = transport.prepare(request())
+    sent: list[dict[str, Any]] = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(req.content))
+        return httpx2.Response(400, json={"error": {"type": "invalid_request_error"}})
+
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), trust_env=False)
+    async with anthropic.AsyncAnthropic(
+        api_key=DUMMY_KEY, base_url="https://test.invalid", max_retries=0, http_client=http
+    ) as sdk:
+        with pytest.raises(anthropic.BadRequestError):
+            await _OfficialClaudeClient(sdk, 4096).create(**kwargs)
+    assert sent == [kwargs]
+    if temperature is not None:
+        assert sent[0]["temperature"] == temperature
+    else:
+        assert "temperature" not in sent[0]
+
+
+async def test_enabled_thinking_compares_with_stage_output_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, ledger, factory = client(tmp_path)
+    model = load_capabilities(transport._paths, transport.settings)
+    # The tracked models use adaptive thinking. Consider a capability snapshot that
+    # explicitly admits enabled thinking, and set that mode on the planner role alone.
+    raw = profile()
+    raw["role_inference"]["planner"].update(thinking_mode="enabled", thinking_budget_tokens=1024)
+    transport.settings = settings(**raw)
+    monkeypatch.setattr("image_correction.claude_client.load_capabilities", lambda *_: model)
+    accepted = replace(request(), max_output_tokens=1025)
+    kwargs, _ = transport.prepare(accepted)
+    assert kwargs["max_tokens"] == 1025 and kwargs["thinking"]["budget_tokens"] == 1024
+    with pytest.raises(ClaudeSetupError, match="thinking budget"):
+        await transport.complete(replace(accepted, max_output_tokens=1024), dict)
+    assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
 
 
 @pytest.mark.asyncio
