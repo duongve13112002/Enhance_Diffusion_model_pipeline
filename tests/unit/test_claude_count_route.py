@@ -224,7 +224,6 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "reference_verify_primary",
         "model_memory_confirm",
         "sam_concept",
-        "reader",
     }
     known = role in roles and trigger in {
         "per_request",
