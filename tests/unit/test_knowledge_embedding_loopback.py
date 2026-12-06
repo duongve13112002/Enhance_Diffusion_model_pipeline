@@ -2,9 +2,8 @@
 
 Fail-closed invariant: an external ``knowledge.embedding`` loads without
 ``allow_remote_endpoint`` only when every endpoint host is a literal canonical loopback IP
-address; every other host needs the flag plus HTTPS, and the service key is required either way.
-Each ambiguous spelling (DNS name, ``0.0.0.0``, IPv4-mapped or scoped IPv6, non-canonical IPv4,
-userinfo, port 0) counts as non-loopback or is refused.
+address. Supported remote endpoints require explicit approval and HTTPS. Service keys are
+required for both. IPv4-mapped and scoped IPv6 endpoint literals are refused.
 """
 
 from __future__ import annotations
@@ -39,6 +38,7 @@ from image_correction.qwen_client import endpoint_is_loopback, validate_base_url
 ROOT = Path(__file__).resolve().parents[2]
 AUTHORIZATION = "non-loopback base_url requires explicit authorization"
 HTTPS_ONLY = "non-loopback base_url must use HTTPS"
+UNSUPPORTED_IP_LITERAL = "knowledge embedding endpoint uses an unsupported IP literal"
 ZERO_SHA = "0" * 64
 CA_BUNDLE = "./tls/internal-ca.pem"
 # Tracked profiles whose managed knowledge embedding moved to the external loopback service.
@@ -100,11 +100,6 @@ AMBIGUOUS_HOSTS = (
     "127.0.0.1.",
     "0.0.0.0",
     "[::]",
-    "[::ffff:127.0.0.1]",
-    "[::ffff:7f00:1]",
-    "[0:0:0:0:0:ffff:127.0.0.1]",
-    "[::1%25lo]",
-    "[fe80::1%25lo]",
     "127.1",
     "2130706433",
     "0x7f.0.0.1",
@@ -113,6 +108,14 @@ AMBIGUOUS_HOSTS = (
     "10.0.0.5",
     "[2001:db8::1]",
     "embeddings.internal.example",
+)
+
+UNSUPPORTED_IP_HOSTS = (
+    "[::ffff:127.0.0.1]",
+    "[::ffff:7f00:1]",
+    "[0:0:0:0:0:ffff:127.0.0.1]",
+    "[::1%25lo]",
+    "[fe80::1%25lo]",
 )
 
 
@@ -135,6 +138,18 @@ def test_ambiguous_hosts_need_the_flag_and_https(host: str) -> None:
     with pytest.raises(ValueError, match=HTTPS_ONLY):
         KnowledgeEmbeddingSettings.model_validate(_embedding(http_url, flag=True))
     KnowledgeEmbeddingSettings.model_validate(_embedding(https_url, flag=True))
+
+
+@pytest.mark.parametrize("host", UNSUPPORTED_IP_HOSTS)
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("flag", [False, True])
+def test_mapped_and_scoped_embedding_endpoint_literals_are_refused(
+    host: str, scheme: str, flag: bool
+) -> None:
+    url = f"{scheme}://{_port(host)}/v1"
+    assert not endpoint_is_loopback(url)
+    with pytest.raises(ValueError, match=UNSUPPORTED_IP_LITERAL):
+        KnowledgeEmbeddingSettings.model_validate(_embedding(url, flag=flag))
 
 
 @pytest.mark.parametrize(
@@ -295,23 +310,25 @@ def test_property_flagless_load_iff_canonical_loopback_literal(
     https: bool,
     flag: bool,
 ) -> None:
-    """The spelling decides: mapped or scoped IPv6 is never loopback; HTTPS is the remote floor."""
+    """Unsupported literals always fail. Supported remote hosts need HTTPS and approval."""
 
-    if mapped and address.version == 4:
+    unsupported = isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None
+    if mapped and isinstance(address, ipaddress.IPv4Address):
         host = f"[::ffff:{address.compressed}]"
-        canonical = False
-    elif scope and address.version == 6:
+        unsupported = True
+    elif scope and isinstance(address, ipaddress.IPv6Address):
         host = f"[{address.compressed}%25lo]"
-        canonical = False
+        unsupported = True
     else:
         host = _bracket(address)
-        canonical = address.is_loopback and not (
-            address.version == 6 and address.ipv4_mapped is not None
-        )
+    canonical = address.is_loopback and not unsupported
     url = f"{'https' if https else 'http'}://{host}:8093/v1"
     assert endpoint_is_loopback(url) is canonical
     payload = _embedding(url, flag=flag)
-    if canonical or (flag and https):
+    if unsupported:
+        with pytest.raises(ValueError, match=UNSUPPORTED_IP_LITERAL):
+            KnowledgeEmbeddingSettings.model_validate(payload)
+    elif canonical or (flag and https):
         KnowledgeEmbeddingSettings.model_validate(payload)
     else:
         message = HTTPS_ONLY if flag else AUTHORIZATION

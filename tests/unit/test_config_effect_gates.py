@@ -276,29 +276,32 @@ def test_the_resource_lifecycle_gates_the_idle_timeout_on_the_unload_mode() -> N
 def test_the_ocr_vlm_client_gates_remote_endpoints(project_root: Path) -> None:
     section = _section(project_root, OCR_VLM, "ocr.vlm")
     base = section.model_dump(mode="python")
-    OcrVlmSettings.model_validate(base)
+    assert OcrVlmSettings.model_validate(base | {"api_key_file": None}).api_key_file is None
     remote = base | {"base_url": REMOTE_URL, "api_key_file": ".secrets/ocr-vlm.key"}
     with pytest.raises(ValidationError, match=r"remote|explicit") as refusal:
         OcrVlmSettings.model_validate(remote | {"allow_remote_endpoint": False})
     assert "OCR VLM" in str(refusal.value)
     allowed = OcrVlmSettings.model_validate(remote | {"allow_remote_endpoint": True})
     assert allowed.base_url == REMOTE_URL
+    with pytest.raises(ValidationError, match="requires its service key file"):
+        OcrVlmSettings.model_validate(
+            remote | {"allow_remote_endpoint": True, "api_key_file": None}
+        )
 
 
-def test_the_ocr_vlm_key_exemption_is_for_a_canonical_loopback_literal_only(
-    project_root: Path,
+@pytest.mark.parametrize("api_key_file", [None, ".secrets/ocr-vlm.key"])
+def test_the_ocr_vlm_refuses_a_mapped_ip_even_with_remote_approval(
+    project_root: Path, api_key_file: str | None
 ) -> None:
-    """A mapped IPv4 loopback spelling is not loopback, so it needs the receiver's key."""
-
     base = _section(project_root, OCR_VLM, "ocr.vlm").model_dump(mode="python")
     mapped = base | {
         "base_url": "https://[::ffff:7f00:1]:8000",
         "allow_remote_endpoint": True,
+        "api_key_file": api_key_file,
         "tls_ca_bundle_file": None,
     }
-    with pytest.raises(ValidationError, match="requires its service key file"):
-        OcrVlmSettings.model_validate(mapped | {"api_key_file": None})
-    OcrVlmSettings.model_validate(mapped | {"api_key_file": ".secrets/ocr-vlm.key"})
+    with pytest.raises(ValidationError, match="OCR VLM endpoint uses an unsupported IP literal"):
+        OcrVlmSettings.model_validate(mapped)
 
 
 def test_the_local_editor_gates_remote_endpoints(project_root: Path) -> None:

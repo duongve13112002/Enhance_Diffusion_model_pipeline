@@ -67,6 +67,18 @@ Modules that use these findings:
 - **Windows junctions and `Path.resolve`:** `_winapi.CreateJunction` needs no privilege, and `Path.resolve()` (Python 3.12.10) follows a junction to its target. `resolve_ca_bundle` therefore re-checks the resolved path against `<root>/.secrets`, compared case-insensitively. A file symlink needs a privilege on Windows; the test uses one only when the host allows it.
 - **WP10 sampler bounds:** `vlm_runtime.VlmRequestParameters` and `config.VisionStageOverrides` hold the ranges; `MAX_SEED` is 2,147,483,647 (inside uint32, below llama.cpp's 0xFFFFFFFF random-seed sentinel). The gateway mirrors the float ranges instead of editing the hash-bound `vlm_runtime.py`; a unit test pins them to the `VisionStageOverrides` field metadata.
 
+### Mapped and scoped IP literals (audfix1 follow-up)
+
+CPython 3.12.10 exposes IPv6 mappings and zones through `IPv6Address.ipv4_mapped` and
+`IPv6Address.scope_id` in `Lib/ipaddress.py`. The outbound TLS settings validator explicitly
+refuses both forms. OCR VLM validates canonical URL spelling first, then applies the TLS check
+before its service-key check. Knowledge embedding applies the TLS check before remote
+approval. The Test UI accepts unscoped, unmapped loopback IP literals for `bind_host`.
+These are configuration-schema checks exercised by
+[the TLS and UI regressions](../../tests/unit/test_audfix1_contracts.py),
+[the OCR rendering tests](../../tests/unit/test_ip_host_canonical.py) and
+[the knowledge embedding cases](../../tests/unit/test_knowledge_embedding_loopback.py).
+
 ## Decision impact and tradeoffs
 
 **PM decisions approved, decision 159:**

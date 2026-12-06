@@ -114,24 +114,22 @@ def test_a_dotted_mapped_base_url_is_not_canonical(kind: str) -> None:
 
 
 @pytest.mark.parametrize("kind", RENDERINGS)
-def test_the_ocr_vlm_key_exemption_is_for_a_canonical_loopback_literal_only_in_any_rendering(
+def test_the_ocr_vlm_refuses_mapped_ip_spellings_in_any_rendering(
     project_root: Path, kind: str
 ) -> None:
-    """A mapped IPv4 loopback is never loopback, so it needs the receiver's key either way."""
-
     base = _section(project_root, OCR_VLM, "ocr.vlm").model_dump(mode="python")
     mapped = base | {
         "base_url": "https://[::ffff:7f00:1]:8000",
         "allow_remote_endpoint": True,
+        "api_key_file": ".secrets/ocr-vlm.key",
         "tls_ca_bundle_file": None,
     }
     with rendering(kind):
-        with pytest.raises(ValidationError, match="requires its service key file"):
-            OcrVlmSettings.model_validate(mapped | {"api_key_file": None})
-        OcrVlmSettings.model_validate(mapped | {"api_key_file": ".secrets/ocr-vlm.key"})
+        with pytest.raises(ValidationError, match="unsupported IP literal"):
+            OcrVlmSettings.model_validate(mapped)
         dotted = mapped | {"base_url": "https://[::ffff:127.0.0.1]:8000"}
         with pytest.raises(ValidationError, match="canonical form"):
-            OcrVlmSettings.model_validate(dotted | {"api_key_file": ".secrets/ocr-vlm.key"})
+            OcrVlmSettings.model_validate(dotted)
 
 
 _GROUP = st.one_of(st.just(0), st.just(1), st.just(0xFFFF), st.integers(0, 0xFFFF))

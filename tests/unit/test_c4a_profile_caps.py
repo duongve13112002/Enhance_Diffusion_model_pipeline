@@ -14,7 +14,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from image_correction.config import RuntimeSettings
+from image_correction.claude_settings import ClaudeNamedEscalationRoleLimits
+from image_correction.config import OpenAIImagesEditorSettings, RuntimeSettings
+from image_correction.test_ui.settings import UiSettings
 from tests.support.le_cap_inventory import load as load_cap_inventory
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -144,6 +146,7 @@ def test_close_profile_override(
         document["vlm"]["roles"]["planner"] = value
         document["requirement_planner"]["provider"] = value
         settings = RuntimeSettings.model_validate(document)
+        assert settings.vlm is not None
         assert settings.vlm.descriptor("planner").provider_id == value
 
 
@@ -206,10 +209,12 @@ def test_close_qualification_profile_round_trip_preserves_identity() -> None:
         not in runtime_settings_identity_payload(settings)["count_verification"]["qualification"]
     )
     payload = runtime_settings_profile_payload(settings)
-    assert payload["count_verification"]["qualification"]["report_path"] is None
+    count_verification = payload["count_verification"]
+    assert isinstance(count_verification, dict)
+    assert count_verification["qualification"]["report_path"] is None
     rebuilt = RuntimeSettings.model_validate(payload)
     assert runtime_settings_identity_payload(settings) == runtime_settings_identity_payload(rebuilt)
-    del payload["count_verification"]["qualification"]["report_path"]
+    del count_verification["qualification"]["report_path"]
     with pytest.raises(ValidationError, match="report_path"):
         RuntimeSettings.model_validate(payload)
     raw["count_verification"]["use"] = "attest"
@@ -246,7 +251,7 @@ def test_close_long_time_zone_reaches_real_resolver(row: int, tmp_path: Path) ->
     )
     try:
         reset_tzpath([str(tmp_path)])
-        zone = consumer.resolve_time_zone(changed.time_zone)
+        zone = consumer.resolve_time_zone(getattr(changed, field))
         assert zone.key == key
         assert datetime(2026, 11, 26, tzinfo=zone).utcoffset() == timedelta(0)
     finally:
@@ -411,8 +416,10 @@ def _block(profiles: dict[str, Any], path: str) -> dict[str, Any]:
 def _schema(module: str, name: str) -> type[BaseModel]:
     loaded = importlib.import_module("image_correction." + module)
     expected = Path(os.environ.get("C4A_EXPECTED_SOURCE", str(ROOT / "src"))).resolve()
-    assert Path(loaded.__file__).resolve().is_relative_to(expected)
-    return getattr(loaded, name)
+    assert loaded.__file__ is not None and Path(loaded.__file__).resolve().is_relative_to(expected)
+    schema = getattr(loaded, name)
+    assert isinstance(schema, type) and issubclass(schema, BaseModel)
+    return schema
 
 
 @pytest.mark.parametrize("module,name,field,path,value", CASES)
@@ -428,6 +435,7 @@ def test_profile_override_crosses_removed_cap(
     assert getattr(changed, field) != getattr(baseline, field)
     assert changed.model_dump()[field] == value
     if name == "ClaudeNamedEscalationRoleLimits":
+        assert isinstance(changed, ClaudeNamedEscalationRoleLimits)
         assert changed.ceiling(field) == value
     # A complete runtime-profile override proves the active dev blocks also compose.
     if path.startswith(
@@ -500,7 +508,6 @@ RULING_CASES = (
         "configs/" + LONG_PATH + ".yaml",
     ),
     (95, "test_ui.settings", "ProfileSettings", "label", "ui.profiles.0", LONG_PART),
-    (100, "test_ui.settings", "UiSettings", "bind_host", "ui", "::1%" + LONG_PART),
 )
 
 
@@ -567,6 +574,24 @@ def test_remaining_profile_move_refuses_absent_or_invalid_key(
         _schema(module, name).model_validate(raw)
 
 
+def test_ui_bind_host_uses_the_loopback_grammar_without_a_width_cap(
+    ruling_profiles: dict[str, Any],
+) -> None:
+    # Ruling 100 removed the field width. Valid unscoped loopback literals cannot exceed it.
+    raw = _block(ruling_profiles, "ui")
+    assert "maxLength" not in UiSettings.model_json_schema()["properties"]["bind_host"]
+    ipv6_host = "0000:0000:0000:0000:0000:0000:0000:0001"
+    changed = UiSettings.model_validate(raw | {"bind_host": ipv6_host})
+    assert changed.bind_host == ipv6_host != raw["bind_host"]
+    with pytest.raises(ValidationError, match="bind_host must be a loopback IP literal"):
+        UiSettings.model_validate(raw | {"bind_host": "::1%" + LONG_PART})
+    with pytest.raises(ValidationError, match="bind_host"):
+        UiSettings.model_validate(raw | {"bind_host": ""})
+    del raw["bind_host"]
+    with pytest.raises(ValidationError, match="must declare every setting explicitly"):
+        UiSettings.model_validate(raw)
+
+
 def _ruling_retained_rows() -> list[dict[str, Any]]:
     rows = [
         row
@@ -594,6 +619,7 @@ def test_ruling_external_and_mixed_widths_still_refuse_oversize(row: dict[str, A
     name = row["scope"].split(".")[0]
     schema = _schema(module, name)
     if row["field"] == "-":
+        assert issubclass(schema, OpenAIImagesEditorSettings)
         with pytest.raises(ValueError, match="must match the editor model identity"):
             schema.reject_unsafe_raw_model_identity("a" * 129)
         return
@@ -605,7 +631,7 @@ def test_ruling_external_and_mixed_widths_still_refuse_oversize(row: dict[str, A
     ]
     assert len(set(limits)) == 1, row["key"]
     limit = limits[0]
-    adapter = TypeAdapter(Annotated[field.annotation, *field.metadata])
+    adapter: TypeAdapter[object] = TypeAdapter(Annotated[field.annotation, *field.metadata])
     if get_origin(field.annotation) is tuple:
         if row["field"] == "chain":
             value: Any = [{"member": "local_vlm", "attempts": 1}] * (limit + 1)
@@ -622,7 +648,7 @@ def test_ruling_external_and_mixed_widths_still_refuse_oversize(row: dict[str, A
 
 
 # Test-only values and profile locations for the MIXED-02 moves.
-MIXED02_CASES = (
+MIXED02_CASES: tuple[tuple[int, str, str, str | None, list[str | int]], ...] = (
     (
         24,
         "LanguageFieldAuthorityIdentity",
@@ -701,6 +727,7 @@ def _mixed02_block(file: str | None, path: list[str | int]) -> dict[str, Any]:
     node = yaml.safe_load(encoded)
     for part in path:
         node = node[part]
+    assert isinstance(node, dict)
     raw = copy.deepcopy(node)
     if path == ["knowledge", "embedding"]:
         # Test-owned client prompt policy makes instruction operational, not server-owned.
