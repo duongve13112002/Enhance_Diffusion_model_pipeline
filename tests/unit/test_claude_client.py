@@ -481,6 +481,74 @@ async def test_real_sdk_http_boundary_redacts_debug_headers_and_error_body(
     assert DUMMY_KEY not in caplog.text
 
 
+_GRAMMAR_TOO_LARGE = (
+    "The compiled grammar is too large, which would cause performance issues. "
+    "Simplify your tool schemas or reduce the number of strict tools."
+)
+_OPTIONAL_LIMIT_REFUSAL = (
+    "Schemas contains too many optional parameters (50), which would make grammar compilation "
+    "inefficient. Reduce the number of optional parameters in your tool schemas (limit: 24)."
+)
+_REFLECTED_USER_TEXT = "Private synthetic planner input."
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type", "error_message", "expected"),
+    [
+        (400, "invalid_request_error", _GRAMMAR_TOO_LARGE, _GRAMMAR_TOO_LARGE),
+        (400, "invalid_request_error", _OPTIONAL_LIMIT_REFUSAL, _OPTIONAL_LIMIT_REFUSAL),
+        (400, "invalid_request_error", _GRAMMAR_TOO_LARGE + _REFLECTED_USER_TEXT, None),
+        (400, "invalid_request_error", DUMMY_KEY, None),
+        (400, DUMMY_KEY, _GRAMMAR_TOO_LARGE, None),
+        (401, "invalid_request_error", _GRAMMAR_TOO_LARGE, None),
+    ],
+    ids=["grammar-size", "optional-limit", "reflected-prompt", "credential", "type", "non-400"],
+)
+async def test_http_400_call_evidence_keeps_only_safe_provider_diagnostics(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    error_type: str,
+    error_message: str,
+    expected: str | None,
+) -> None:
+    from image_correction.claude_client import safe_claude_http_transport
+
+    guarded = safe_claude_http_transport(
+        DUMMY_KEY,
+        4096,
+        httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                status, json={"error": {"type": error_type, "message": error_message}}
+            )
+        ),
+    )
+    http = httpx2.AsyncClient(transport=guarded, follow_redirects=False, trust_env=False)
+    sdk = anthropic.AsyncAnthropic(
+        api_key=DUMMY_KEY, base_url="https://test.invalid", max_retries=0, http_client=http
+    )
+    transport, ledger, _ = client(tmp_path)
+    transport._client_factory = lambda **kwargs: _OfficialClaudeClient(sdk, 4096, guarded)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(PlannerProviderError):
+        await transport.complete(replace(request(), user_text=_REFLECTED_USER_TEXT), dict)
+    (evidence_path,) = (tmp_path / transport.settings.evidence_directory).glob("claude-*.json")
+    raw = evidence_path.read_text(encoding="utf-8")
+    evidence = json.loads(raw)
+    assert evidence["state"] == "api_error"
+    assert ledger.counts()["api_errors"] == 1 and sdk.is_closed()
+    if status == 400 and error_type == "invalid_request_error":
+        assert evidence["receipt"]["api_error"] == (
+            {"type": error_type, "message": expected} if expected else {"type": error_type}
+        )
+    else:
+        assert "api_error" not in evidence["receipt"]
+    assert DUMMY_KEY not in raw + caplog.text
+    assert _REFLECTED_USER_TEXT not in raw
+    assert _GRAMMAR_TOO_LARGE not in caplog.text
+    assert _OPTIONAL_LIMIT_REFUSAL not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_real_sdk_no_redirect_no_retry(tmp_path: Path) -> None:
     from image_correction.claude_client import safe_claude_http_transport

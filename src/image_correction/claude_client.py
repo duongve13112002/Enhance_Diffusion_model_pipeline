@@ -41,7 +41,11 @@ from image_correction.claude_capabilities import (
     load_capabilities,
     resolve_claude_storage,
 )
-from image_correction.claude_schema import project_claude_response_schema
+from image_correction.claude_schema import (
+    compact_claude_planner_schema,
+    project_claude_response_schema,
+    validate_claude_planner_branches,
+)
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_TRIGGERS,
     CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
@@ -88,7 +92,11 @@ from image_correction.planner_schema_diagnostics import (
     planner_refusal_repairable,
 )
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
-from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
+from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
+    PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
+)
 from image_correction.requirement_planner import PlannerProviderError, provider_failure_detail
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
@@ -179,6 +187,12 @@ class _OfficialClaudeClient:
             or getattr(self._http_transport, "response_received", False) is True
         )
 
+    @property
+    def bad_request_diagnostic(self) -> dict[str, str] | None:
+        return cast(
+            dict[str, str] | None, getattr(self._http_transport, "bad_request_diagnostic", None)
+        )
+
     async def create(self, **kwargs: Any) -> Any:
         import anthropic
 
@@ -224,6 +238,31 @@ async def _response_chunks(response: Any) -> AsyncIterator[bytes]:
             yield chunk
 
 
+# Safety-bound: full matches of provider grammar diagnostics with only short numeric slots.
+_CLAUDE_GRAMMAR_ERROR = re.compile(
+    r"Schemas contains too many optional parameters \([0-9]{1,4}\), "
+    r"which would make grammar compilation inefficient\. Reduce the number of optional "
+    r"parameters in your tool schemas \(limit: [0-9]{1,4}\)\."
+    r"|The compiled grammar is too large, which would cause performance issues\. "
+    r"Simplify your tool schemas or reduce the number of strict tools\."
+)
+_CLAUDE_BAD_REQUEST_TYPE = "invalid_request_error"
+
+
+def _bad_request_diagnostic(error: Mapping[str, Any], secret: str) -> dict[str, str] | None:
+    if error.get("type") != _CLAUDE_BAD_REQUEST_TYPE or secret in _CLAUDE_BAD_REQUEST_TYPE:
+        return None
+    diagnostic = {"type": _CLAUDE_BAD_REQUEST_TYPE}
+    message = error.get("message")
+    if (
+        isinstance(message, str)
+        and _CLAUDE_GRAMMAR_ERROR.fullmatch(message)
+        and secret not in message
+    ):
+        diagnostic["message"] = message
+    return diagnostic
+
+
 def safe_claude_http_transport(
     secret: str, max_response_bytes: int, inner: Any = None, *, ocr: bool = False
 ) -> Any:
@@ -255,8 +294,10 @@ def safe_claude_http_transport(
     class SafeTransport(httpx2.AsyncBaseTransport):
         http_200_received = False
         response_received = False
+        bad_request_diagnostic: dict[str, str] | None = None
 
         async def handle_async_request(self, request: Any) -> Any:
+            self.bad_request_diagnostic = None
             response = None
             try:
                 refuse_core_debug()
@@ -299,13 +340,17 @@ def safe_claude_http_transport(
                     spend_cap = False
                     try:
                         parsed = loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)
-                        spend_cap = (
-                            isinstance(parsed, dict)
-                            and isinstance(parsed.get("error"), dict)
-                            and isinstance(parsed["error"].get("details"), dict)
-                            and parsed["error"]["details"].get("error_code")
-                            == "enforced_spend_limit_reached"
-                        )
+                        api_error = parsed.get("error") if isinstance(parsed, dict) else None
+                        if isinstance(api_error, dict):
+                            details = api_error.get("details")
+                            spend_cap = (
+                                isinstance(details, dict)
+                                and details.get("error_code") == "enforced_spend_limit_reached"
+                            )
+                            if response.status_code == 400 and not ocr:
+                                self.bad_request_diagnostic = _bad_request_diagnostic(
+                                    api_error, secret
+                                )
                     except (ValueError, UnicodeError):
                         pass
                     error: dict[str, object] = {
@@ -568,12 +613,19 @@ class ClaudeStageRequest:
     user_text: str
     schema: Mapping[str, Any]
     images: tuple[ClaudeImage, ...] = ()
-    # Only labels a saved failing planner reply (decision 551); no effect on the call.
+    # Labels a saved failing planner reply (decision 551).
     attempt: CaptureAttempt = "first"
     # Decision 755 (D4): this call's own completion bound (a profile value), or ``None`` for
     # ``claude.max_output_tokens``. Inside ``max_tokens`` of the request hash.
     max_output_tokens: int | None = None
     planner_payload_version: Literal["5", "6"] = "5"
+
+    @property
+    def contextual_planner(self) -> bool:
+        return (
+            self.role == "planner"
+            and self.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        )
 
     def __post_init__(self) -> None:
         if self.max_output_tokens is not None and (
@@ -915,6 +967,8 @@ class ClaudeStageClient:
         ):
             raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
         projected = project_claude_response_schema(request.schema)
+        if request.contextual_planner and self.settings.response_format_mode == "json_schema":
+            compact_claude_planner_schema(projected)
         spatial = request.role in {"audit", "verification", "verification_primary", "count"}
         if exact_images:
             fitted = [
@@ -1183,6 +1237,7 @@ class ClaudeStageClient:
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
         thinking: _ThinkingSummary | None = None
+        bad_request_diagnostic: dict[str, str] | None = None
         request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
         if named_edit_binding is not None:
             receipt["named_edit"] = dict(named_edit_binding)
@@ -1274,8 +1329,7 @@ class ClaudeStageClient:
             except Exception as error:
                 import anthropic
 
-                # Part 6: the class and HTTP status of the failure ride on the error as evidence
-                # (never its message, body or URL), so two provider failures can be told apart.
+                # Caller-facing failure details contain only the class and status.
                 detail = provider_failure_detail(error)
                 if isinstance(error, ClaudeHttp200Error):
                     state = "succeeded"
@@ -1283,6 +1337,8 @@ class ClaudeStageClient:
                         PlannerAttemptOutcome.RESPONSE_FAILURE, provider_detail=detail
                     ) from None
                 if isinstance(error, anthropic.APIStatusError):
+                    if error.status_code == 400 and isinstance(client, _OfficialClaudeClient):
+                        bad_request_diagnostic = client.bad_request_diagnostic
                     if error.status_code == 200:
                         state = "succeeded"
                         outcome = PlannerAttemptOutcome.RESPONSE_FAILURE
@@ -1341,6 +1397,11 @@ class ClaudeStageClient:
                 if credential in _canonical(payload).decode("utf-8"):
                     raise ValueError("Claude response contains credential material")
                 value = validator(payload)
+                if (
+                    request.contextual_planner
+                    and self.settings.response_format_mode == "json_schema"
+                ):
+                    validate_claude_planner_branches(request.schema, payload)
             except ValidationError as invalid:
                 # The planner's payload model refused the reply: keep its fixed labels (never
                 # the input) so the code is evidence. Another role's validator has no planner
@@ -1431,11 +1492,14 @@ class ClaudeStageClient:
                         reservation = reserve_task.result()
                     if reservation is not None:
                         await self._ledger.asettle(reservation, state, receipt)
+                        evidence_receipt = receipt
+                        if bad_request_diagnostic is not None:
+                            evidence_receipt = receipt | {"api_error": bad_request_diagnostic}
                         await run_non_abandonable_thread(
                             self._write_evidence,
                             reservation,
                             state,
-                            receipt,
+                            evidence_receipt,
                             escalation,
                             thinking,
                         )

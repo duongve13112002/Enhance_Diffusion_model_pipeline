@@ -45,3 +45,23 @@ to select the standalone revision and reader route.
   owned-store receipt seal detects inconsistency across the job record and
   plan artifact. An actor able to rewrite both is outside that integrity
   boundary. Raw reader replies are not persisted.
+
+## Claude structured output
+
+The R5 Haiku planner returned HTTP 400. Offline reconstruction matched its
+request digest. The v15 and v16 projections both had 24 optional parameters
+and two union-valued positions. The v16 additions were required context and
+role fields. Compiled grammar complexity is the leading diagnosis. The
+historical transport discarded the error body, so the exact cause is unknown.
+[Anthropic limits](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+
+Claude sends one closed requirement-row schema for v16 normal and repair
+calls in structured-output mode. The client enforces the original kind-specific
+required and allowed fields in addition to the existing payload checks. The
+count-only and coalesced reader schemas fit the documented limits as rendered.
+For HTTP 400, the call receipt includes the recognized provider error type and
+allowlisted grammar messages. Unrecognized free text is omitted.
+[Offline limits checks](../../tests/unit/test_claude_v16_limits.py) ·
+[HTTP evidence checks](../../tests/unit/test_claude_client.py)
+
+Live compiler acceptance after this change is unmeasured.

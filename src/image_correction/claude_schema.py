@@ -97,3 +97,52 @@ def project_claude_response_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
         return result
 
     return project(tree)
+
+
+def _planner_branches(schema: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+    return tuple(schema["properties"]["requirements"]["items"]["anyOf"])
+
+
+def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
+    """Write a single closed requirement row in place for the Claude v16 compiler."""
+    branches = _planner_branches(projected)
+    properties: dict[str, Any] = {}
+    kinds: list[str] = []
+    required = set(branches[0]["required"])
+    for branch in branches:
+        if set(branch) != {"type", "additionalProperties", "properties", "required"}:
+            raise ValueError("unexpected v16 planner branch shape")
+        branch_properties = branch["properties"]
+        kind = branch_properties["kind"]
+        if set(kind) != {"type", "enum"} or kind["type"] != "string":
+            raise ValueError("unexpected v16 planner kind schema")
+        if set(kinds).intersection(kind["enum"]):
+            raise ValueError("v16 planner kinds must select disjoint branches")
+        kinds.extend(kind["enum"])
+        required.intersection_update(branch["required"])
+        for name, child in branch_properties.items():
+            previous = properties.setdefault(name, child)
+            if name != "kind" and previous != child:
+                raise ValueError("v16 planner branches disagree on a shared field")
+    properties["kind"] = {"type": "string", "enum": kinds}
+    projected["properties"]["requirements"]["items"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": properties,
+        "required": [name for name in branches[0]["required"] if name in required],
+    }
+
+
+def validate_claude_planner_branches(schema: Mapping[str, Any], payload: Mapping[str, Any]) -> None:
+    """Enforce the kind-specific required and allowed fields removed from the grammar."""
+    branches_by_kind = {
+        kind: branch
+        for branch in _planner_branches(schema)
+        for kind in branch["properties"]["kind"]["enum"]
+    }
+    for row in payload["requirements"]:
+        branch = branches_by_kind.get(row["kind"])
+        if branch is None or not (
+            set(branch["required"]) <= row.keys() <= branch["properties"].keys()
+        ):
+            raise ValueError("Claude v16 reply violates requirement branch shape")
