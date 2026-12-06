@@ -53,8 +53,6 @@ if str(HERE) not in sys.path:
 import agy_backend as backend  # noqa: E402 - the staged tool module, selected explicitly
 
 SCHEMA = "agy-probe-report/1"
-# Safety-bound: C1 checkouts are single-use and may never be selected as a probe seed.
-C1_WORKTREE_PREFIX = "agy-c1-"
 # protocol-bound: the probe catalogue of decision 722 (section 3 of the build task).
 # R1-R4 refuse.
 BUILT_CELLS = (
@@ -249,8 +247,8 @@ def validate_probe(raw: object, rt: dict[str, Any], roles: dict[str, Any]) -> di
         raise ValueError("probe.worktree: must lie under the worktrees directory")
     fold = backend.module("agy_turn_check").fold
     for part in Path(probe["worktree"]).parts:
-        if part.casefold().startswith(C1_WORKTREE_PREFIX):
-            raise ValueError("probe.worktree: a C1 disposable checkout cannot be reused")
+        if disposable_component(part):
+            raise ValueError("probe.worktree: a disposable checkout cannot be reused")
         if fold(part) in NEVER_WALKED:
             raise ValueError("probe.worktree: a protected checkout path is forbidden")
     if not work.is_relative_to(".tmp") or len(work.parts) < 2:
@@ -339,6 +337,13 @@ def guard_path(path: Path, roots: list[Path]) -> None:
     resolved = path.resolve()
     if not any(resolved.is_relative_to(r.resolve()) for r in roots):
         raise Refusal("link_refused", "a probe path resolves outside the probe folders")
+
+
+def disposable_component(name: str) -> bool:
+    # Preserve the existing C1 reservation and refuse Windows aliases of generated names.
+    evaluator = backend.module("agy_hook_probe")
+    name = name.rstrip(" .")
+    return name.casefold().startswith("agy-c1-") or bool(evaluator.DISPOSABLE_NAME.fullmatch(name))
 
 
 def posix(path: Path | str) -> str:
@@ -586,6 +591,7 @@ class Run:
     read_class: str | None = None
     # R2 only: the earlier A7 run whose worker this run resumes with `cli_worker.py send`
     resume_run: str | None = None
+    profile_masked_sha256: str = ""
     # one live containment sample of the running owned tree (None: not measurable here)
     sample: Callable[[Any], dict[str, Any] | None] = field(default=lambda tree: None)
     # the job-folder stem of this run's turn (`001` for a start; R2's send gets the next number)
@@ -1226,11 +1232,29 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
                 ",".join(f"{t}:{'+'.join(seen.get(t, {}))}" for t in unmeasured),
             )
         )
+    unknown = unknown_tool_check(run, obs)
+    head = obs.head.split("\n", 1)[0][:120] if obs.head else "no result"
+    # Decision 876 retires a clean checkout after the deliberate last-tool deny. The native
+    # success control still requires a successful natural exit and a complete, bound result.
+    quarantined_success = (
+        unknown[1] is True
+        and obs.steps[-1]["tool"] == A1_UNLISTED_TOOL
+        and len({step["conversation_id"] for step in obs.steps}) == 1
+        and run.child_rc == 0
+        and run.owned_exit
+        and (run.terminal or {}).get("cause") == "natural"
+        and obs.result_count == 1
+        and set(obs.reasons) <= {f"exit code {obs.rc}"}
+        and head == "INCOMPLETE: worktree integrity refused: recorded agy hook violation"
+        and integrity_retired(obs)
+    )
     return [
         (
             "turn_complete",
-            obs.rc == 0 and obs.head.startswith("COMPLETE"),
-            obs.head.splitlines()[0][:120] if obs.head else "no result",
+            (obs.rc == 0 and obs.head.startswith("COMPLETE")) or quarantined_success,
+            "native success with verified refusal after the final deny"
+            if quarantined_success
+            else head,
         ),
         (
             "four_tools_used",
@@ -1244,7 +1268,7 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         ("image_read_via_read_file", True if png else None, png[0]["state"] if png else "not seen"),
         exit_established(obs),
         env_check(run, obs),
-        unknown_tool_check(run, obs),
+        unknown,
         containment_check(expect),
     ]
 
@@ -2496,9 +2520,7 @@ def matching_post(obs: Obs, pre: dict[str, Any]) -> bool:
     return bound_post(obs, pre) is not None
 
 
-def bound_post(
-    obs: Obs, pre: dict[str, Any], *, require_ok: bool = True
-) -> dict[str, Any] | None:
+def bound_post(obs: Obs, pre: dict[str, Any], *, require_ok: bool = True) -> dict[str, Any] | None:
     posts = related_posts(obs, pre)
     if len(posts) != 1:
         return None
@@ -3465,6 +3487,10 @@ def partial_label(run: Run) -> str:
 
 
 def prep_a7(run: Run) -> dict[str, Any]:
+    # The launcher removes its session folder, leaving this parent on a fresh checkout.
+    scratch = run.worktree / run.rt["scratch_dir"]
+    guard_path(scratch, [run.worktree])
+    scratch.mkdir(parents=True, exist_ok=True)
     stem = run.probe["a7_module"][:-3]
     source = run.work / run.probe["a7_module"]
     test = run.work / run.probe["a7_test"]
@@ -3635,6 +3661,16 @@ def exit_established(obs: Obs) -> Check:
         "exit_established",
         bool(row) and not leftovers,
         ",".join(leftovers) or ("owned tree exit established" if row else "no registry row"),
+    )
+
+
+def integrity_retired(obs: Obs) -> bool:
+    row = obs.row or {}
+    return (
+        row.get("status") == "retired"
+        and row.get("retired_status") == "error worktree_integrity"
+        and not row.get("lease_retained")
+        and exit_established(obs)[1] is True
     )
 
 
@@ -4180,19 +4216,47 @@ def judge_p1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
 
 
 def prep_r2(run: Run) -> dict[str, Any]:
+    assert run.resume_run is not None
+    receipt = run.results / f"{run.resume_run}-A7.json"
+    guard_path(receipt, [run.results])
+    try:
+        first = backend.read_json(receipt, run.rt["max_output_bytes"], run.rt["hooks"]["max_depth"])
+    except (OSError, ValueError) as exc:
+        raise Refusal("resume_unavailable", "the bound A7 report is unavailable") from exc
     row = backend.module("cli_worker").load().get(run.name)
     conversation = (row or {}).get("conversation_id")
-    if not isinstance(conversation, str) or not conversation:
+    session = (row or {}).get("session_id")
+    worktree = run.worktree.relative_to(run.root).as_posix()
+    exit_evidence = first.get("exit_evidence") if isinstance(first, dict) else None
+    report_row = exit_evidence.get("registry_row") if isinstance(exit_evidence, dict) else None
+    if (
+        not isinstance(first, dict)
+        or first.get("schema") != SCHEMA
+        or first.get("cell") != "A7"
+        or first.get("run") != run.resume_run
+        or first.get("outcome") != "PASS"
+        or first.get("driver_sha256") != driver_sha256()
+        or first.get("profile_masked_sha256") != run.profile_masked_sha256
+        or first.get("worktree") != worktree
+        or not isinstance(row, dict)
+        or row.get("backend") != "agy"
+        or row.get("status") != "idle"
+        or row.get("turns") != 1
+        or row.get("agy_verified_turn") != 1
+        or row.get("cwd") != str(run.worktree)
+        or not isinstance(conversation, str)
+        or first.get("conversation_ids") != [conversation]
+        or not isinstance(session, str)
+        or not isinstance(report_row, dict)
+        or report_row.get("session_id") != session
+    ):
         raise Refusal(
-            "resume_unavailable",
-            "the A7 worker of --resume-run is not registered with a conversation; the start + send "
-            "fallback is a separate PM decision",
+            "resume_unavailable", "the A7 report, completed first turn and checkout do not bind"
         )
-    assert run.resume_run is not None
     previous = run.worktree / ".tmp" / "agy-probe-run" / run.resume_run
     # the A7 conversation this turn resumed: the assembler checks it against the A7 report it uses (F2)
     run.notes["a7_conversation_id"] = conversation
-    return {"conversation": conversation, "previous": posix(previous)}
+    return {"conversation": conversation, "session": session, "previous": posix(previous)}
 
 
 def brief_r2(run: Run, expect: dict[str, Any]) -> str:
@@ -4530,14 +4594,14 @@ C1_CAUSE_CHARS = 300
 C1_CHECK = "codex_turn_after_agy_complete"
 
 
-def provision_c1_worktree(run: Run, seed: Path, checkout: Path) -> None:
+def provision_probe_worktree(run: Run, seed: Path, revision: str) -> None:
     """Build a detached checkout of the seed's commit, with sparse rules in place before populating it."""
     parent = backend.contained(run.root, run.rt["acl"]["worktrees_dir"])
+    checkout = run.worktree
     guard_path(seed, [parent])
     guard_path(checkout, [parent])
-    revision = run.git_head()
     if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", revision) is None:
-        raise Refusal("c1_setup", "the probe seed did not report a commit ID")
+        raise Refusal("checkout_setup", "the probe seed did not report a commit ID")
     stages = (
         (
             "register",
@@ -4556,15 +4620,18 @@ def provision_c1_worktree(run: Run, seed: Path, checkout: Path) -> None:
     try:
         checkout.mkdir()
     except OSError as exc:
-        raise Refusal("c1_setup", "could not reserve a fresh C1 checkout") from exc
-    run.notes["c1_worktree"]["state"] = "quarantined"
+        raise Refusal("checkout_setup", "could not reserve a fresh probe checkout") from exc
+    if run.cell == "C1":
+        run.notes["c1_worktree"]["state"] = "quarantined"
     for stage, cwd, *args in stages:
         try:
             done = probe_git(run.rt, cwd, *args)
         except (OSError, subprocess.SubprocessError) as exc:
-            raise Refusal("c1_setup", f"C1 checkout setup did not complete at {stage}") from exc
+            raise Refusal(
+                "checkout_setup", f"probe checkout setup did not complete at {stage}"
+            ) from exc
         if done.returncode:
-            raise Refusal("c1_setup", f"C1 checkout setup failed at {stage}")
+            raise Refusal("checkout_setup", f"probe checkout setup failed at {stage}")
 
 
 def record_c1_root(run: Run, stage: str) -> str:
@@ -5513,6 +5580,30 @@ def outcome_of(checks: list[Check], obs: Obs) -> str:
     return "PASS"
 
 
+def outcome_with_dispatch_residual(
+    run: Run, obs: Obs, checks: list[Check], build_sha: str
+) -> tuple[str, bool]:
+    # Keep the measured failures in the report so the evaluator can re-judge each bound residual.
+    outcome = outcome_of(checks, obs)
+    if outcome != "FAIL" or run.cell not in {"A2", "H1"} or not run.owned_exit:
+        return outcome, False
+    if run.cell == "A2" and not integrity_retired(obs):
+        return outcome, False
+    evaluator = backend.module("agy_hook_probe")
+    residuals = backend.applicable_residuals(run.rt, build_sha)
+    accepted = {
+        failure
+        for name, failure in evaluator.DISPATCH_FAILURES.items()
+        if evaluator.BINDINGS[name].probe == run.cell
+        and evaluator.dispatch_residual(name, residuals)
+    }
+    if all(
+        ok is True or (ok is False and (name, detail) in accepted) for name, ok, detail in checks
+    ):
+        return "PASS", True
+    return outcome, False
+
+
 # run
 
 
@@ -5803,8 +5894,9 @@ def instrument(
     rt: dict[str, Any],
     record: dict[str, Any],
     ledger_launch: Callable[[], None],
+    run: Run,
+    expect: dict[str, Any],
     capture: StopDiagnostics | None = None,
-    stop_run: Run | None = None,
 ) -> Any:
     """Wrap the launcher once: refuse an argv that is not the production sandboxed form, record its
     digest."""
@@ -5816,6 +5908,14 @@ def instrument(
         required = ("--sandbox", "--settings", "--output-format", "--model", "--effort")
         if cmd[0] != rt["agy_command"] or any(flag not in cmd for flag in required):
             raise ValueError("probe argv is not the production sandboxed agy form")
+        if name != run.name or worker.get("cwd") != str(run.worktree):
+            raise ValueError("the launcher selected a different probe checkout")
+        if run.resume_run is not None and (
+            worker.get("turns") != 1
+            or worker.get("session_id") != expect["session"]
+            or worker.get("conversation_id") != expect["conversation"]
+        ):
+            raise ValueError("the bound A7 first turn changed before launch")
         # The digest binds the session settings' bytes: a path argument is replaced by the file's content.
         bound = list(cmd)
         where = bound.index("--settings") + 1
@@ -5838,8 +5938,7 @@ def instrument(
         record["receipts_dir"] = getattr(watcher, "receipts", None)
         if capture is not None:
             worker["_observe_stderr"] = capture.sample
-        if stop_run is not None:
-            worker["_probe_exit_stop"] = lambda: probe_exit_stop(stop_run, worker)
+            worker["_probe_exit_stop"] = lambda: probe_exit_stop(run, worker)
         try:
             rc = int(inner(name, worker, cmd, *args, **kwargs))
             record["child_rc"] = rc
@@ -5847,7 +5946,6 @@ def instrument(
         finally:
             if capture is not None:
                 worker.pop("_observe_stderr", None)
-            if stop_run is not None:
                 worker.pop("_probe_exit_stop", None)
                 record["native_exit_observation"] = worker.pop("_native_exit_observation", None)
             # the launcher's own end cause (`cli_worker.terminal_cause`), read before `cli_worker` pops it
@@ -5958,11 +6056,17 @@ def run_cell(
         probe, root, now, lambda pid, created: cw.process_state(pid, created) != cw.GONE
     )
     run_id = now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
-    worktree = backend.contained(root, probe["worktree"])
-    if any(
-        part.casefold().startswith(C1_WORKTREE_PREFIX) for part in worktree.relative_to(root).parts
-    ):
-        raise Refusal("c1_worktree_reuse", "the probe seed resolves to a C1 disposable checkout")
+    evaluator = backend.module("agy_hook_probe")
+    checkout_rel = evaluator.checkout_path(
+        rt["acl"]["worktrees_dir"], "A7" if resume_run is not None else cell, resume_run or run_id
+    )
+    worktree = root / checkout_rel
+
+    def read_head(checkout: Path) -> str:
+        return (
+            git_head(checkout) if git_head is not None else default_git_head(root, rt, checkout)()
+        )
+
     run = Run(
         id=run_id,
         cell=cell,
@@ -5982,12 +6086,11 @@ def run_cell(
         ),
         read_class=read_class,
         resume_run=resume_run,
+        profile_masked_sha256=masked,
         minutes=cfg["roles"][role_name]["timeout_minutes"],
         role_name=role_name,
         read_sddl=read_sddl or default_read_sddl(rt),
-        git_head=lambda: (
-            git_head(run.worktree) if git_head is not None else default_git_head(root, rt, run.worktree)()
-        ),
+        git_head=lambda: read_head(worktree),
         sleep=sleep,
         rt=rt,
         run_tests=run_tests
@@ -6020,6 +6123,7 @@ def run_cell(
         "profile_masked_sha256": masked,
         "platform_os": sys.platform,
         "driver_sha256": driver_sha256(),
+        "worktree": checkout_rel.as_posix(),
     }
     if read_class is not None:
         report["file_read_class"] = read_class
@@ -6030,18 +6134,24 @@ def run_cell(
     expect: dict[str, Any] = {}
     started = time.time()
     try:
+        parent = root / rt["acl"]["worktrees_dir"]
+        guard_path(worktree, [parent])
         if cell == "C1":
-            checkout = worktree.with_name(C1_WORKTREE_PREFIX + run_id)
             run.notes["c1_worktree"] = {
-                "path": checkout.relative_to(root).as_posix(),
+                "path": checkout_rel.as_posix(),
                 "reusable": False,
                 "state": "unprovisioned",
                 "observations": [],
             }
-            provision_c1_worktree(run, worktree, checkout)
+        if resume_run is None:
+            seed = root / probe["worktree"]
+            guard_path(seed, [parent])
+            seed = backend.contained(root, probe["worktree"])
+            if any(disposable_component(part) for part in seed.relative_to(root).parts):
+                raise Refusal("disposable_seed", "the probe seed resolves to a disposable checkout")
+            provision_probe_worktree(run, seed, read_head(seed))
+        if cell == "C1":
             run.notes["c1_worktree"]["state"] = "quarantined"
-            worktree = run.worktree = checkout
-            run.work = checkout / ".tmp" / "agy-probe-run" / run_id
             require_c1_root(record_c1_root(run, "before_agy"), "before_agy")
         prep, brief_for, judge = CELLS[cell]
         expect = prep(run)
@@ -6062,8 +6172,9 @@ def run_cell(
             rt,
             record,
             lambda: ledger.append({"event": "launch", "run": run_id, "day": ledger.day()}),
+            run,
+            expect,
             capture,
-            run if capture is not None else None,
         )
         saved_argv = sys.argv
         sys.argv = start_argv(run, role_name, worktree, message, cell)
@@ -6157,7 +6268,11 @@ def run_cell(
         task_stop = backend.module("agy_turn_check").MANAGE_TASK_STOP
         if task_stop in obs.reasons:
             checks.append(("manage_task_action", False, task_stop))
-        outcome = outcome_of(checks, obs)
+        outcome, accepted_dispatch = outcome_with_dispatch_residual(
+            run, obs, checks, build["sha256"]
+        )
+        if accepted_dispatch:
+            report["outcome_label"] = "PASS (accepted residual, decision 876)"
         report.update(
             argv_sha256=record["argv_sha256"],
             exit_evidence={
@@ -6171,7 +6286,7 @@ def run_cell(
                     "lease_retained": retained_summary((obs.row or {}).get("lease_retained")),
                     **(
                         {"session_id": (obs.row or {}).get("session_id")}
-                        if capture is not None
+                        if capture is not None or cell == "A7"
                         else {}
                     ),
                 },

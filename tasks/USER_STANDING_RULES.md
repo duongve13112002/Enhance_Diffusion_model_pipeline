@@ -17,9 +17,9 @@ S12 | Push freely to `r3-batch-20261011`; repo public only during Actions, never
 S13 | Every user decision enters DECISIONS_INDEX in the same session with an `applied:` marker | memory stay-on-flow | `decisions_applied.py check`
 S14 | Follow `.agents/ORCHESTRATION.md` (read before assigning); max 3 agents (613: 5/project); workers only via `cli_worker.py` | decisions 500, 501, 613 | `cli_worker.py`
 S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~200K; retire > ~250K or area change | 2026-10-28/29 (archive); 716 "27 A nha" | remembered only
-S16 | Every brief: Step 0 then STOP, footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py`
+S16 | Every brief: Step 0 STOP only for large tasks (878), footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py`
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
-S18 | Reviews: Gemini first, else Sonnet; Haiku gate-reviews only Haiku work (Gemini out: Haiku notes, extra passes); high-risk = pre-mortem + 2 reviewers | decisions 377, 130, 583 | remembered only
+S18 | Reviews: Gemini first, else Sonnet; Haiku gate-reviews only Haiku work (Gemini out: Haiku notes, extra passes); one reviewer per task, no pre-mortem agent; result first, no new rules/gates, timeboxed side tracks | decisions 377, 130, 583, 878 | remembered only
 S19 | Relay every worker finding in full, conflicts with decisions first; check a cited decision verbatim before relaying a question | memory relay-all-findings | remembered only
 S20 | Each own mistake: one line + prevention rule or gate | 2026-10-17 (archive) | memory pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28, 10-30 "thường xuyên kiểm tra plan" | `audit_brief.md`

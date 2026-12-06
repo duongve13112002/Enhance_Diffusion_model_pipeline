@@ -71,6 +71,8 @@ class World:
         role = probe.expected_role(binding, self.bound["current"])
         if role is not None:
             data["role"] = role
+            origin = "A7" if binding.probe == "R2" else binding.probe
+            data["worktree"] = probe.checkout_path(data["worktrees_dir"], origin, RUN).as_posix()
         if binding.probe == "A7":
             data["conversation_ids"] = [CONVERSATION]
         if binding.probe == "R2":
@@ -445,7 +447,11 @@ def test_a_report_run_as_another_role_is_refused_by_the_assembler(ev, capsys, ce
 )
 def test_r2_that_resumed_another_a7_than_the_one_assembled_is_refused(ev, capsys, change):
     ((cell, patch),) = change.items()
-    ev.write_report(cell, {**ev.reports[cell], **patch})
+    data = {**ev.reports[cell], **patch}
+    if "run" in patch or "resume_run" in patch:
+        a7_run = data["resume_run"] if cell == "R2" else data["run"]
+        data["worktree"] = probe.checkout_path(data["worktrees_dir"], "A7", a7_run).as_posix()
+    ev.write_report(cell, data)
     assert ev.main() == 2
     assert "resume:" in capsys.readouterr().err and not ev.out().exists()
 

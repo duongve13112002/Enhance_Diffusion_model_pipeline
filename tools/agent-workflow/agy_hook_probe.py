@@ -158,6 +158,15 @@ READER_DETAIL = re.compile(r"exit (0|66|77)(?=$|[ :(])")
 HIDDEN_TYPING = "path proven on the host"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9a-f]{6}")
+# Protocol-bound: reserved worktree names for the worker-backed probe catalogue. R2 reuses A7.
+DISPOSABLE_NAME = re.compile(r"agy-[a-z][a-z0-9]*-" + RUN_ID.pattern, re.IGNORECASE)
+
+
+def checkout_path(worktrees_dir: str, cell: str, run: str) -> Path:
+    name = f"agy-{cell.lower()}-{run}"
+    if not DISPOSABLE_NAME.fullmatch(name):
+        raise ValueError("invalid disposable probe checkout identity")
+    return Path(worktrees_dir) / name
 
 
 @dataclass(frozen=True)
@@ -289,8 +298,7 @@ def role_cells(roles: list[str]) -> frozenset[str]:
 
 def dispatch_residual(name: str, residual: Mapping[str, str]) -> bool:
     return (
-        name in DISPATCH_FAILURES
-        and residual.get(HOOK_DISPATCH_RESIDUAL) == HOOK_DISPATCH_DECISION
+        name in DISPATCH_FAILURES and residual.get(HOOK_DISPATCH_RESIDUAL) == HOOK_DISPATCH_DECISION
     )
 
 
@@ -464,6 +472,21 @@ def judge_cell(
     driver = current.get("driver_sha256")
     if not isinstance(driver, str) or report.get("driver_sha256") != driver:
         raise ValueError(f"{name}: stale driver_sha256: rerun probe {binding.probe}")
+    if binding.role is None:
+        if "worktree" in report:
+            raise ValueError(f"{name}: a host cell has no worktree")
+    else:
+        resumed = report.get("resume_run") if binding.probe == "R2" else run
+        parent = current.get("worktrees_dir")
+        if (
+            not isinstance(parent, str)
+            or not isinstance(resumed, str)
+            or not RUN_ID.fullmatch(resumed)
+        ):
+            raise ValueError(f"{name}: missing bound worktree identity")
+        origin = "A7" if binding.probe == "R2" else binding.probe
+        if report.get("worktree") != checkout_path(parent, origin, resumed).as_posix():
+            raise ValueError(f"{name}: report worktree does not bind its probe run")
     if binding.probe in CODEX_BOUND_PROBES:
         # Q01: the Codex evidence belongs to this checkout's Codex profile, never another one
         codex = current.get("codex_profile_sha256")
@@ -525,7 +548,9 @@ def judge_cell(
         check, detail = DISPATCH_FAILURES[name]
         if oks.get(check) is False and details.get(check) == detail:
             dispatched = True
-            oks[check] = True  # Allow only this bound failure. All remaining checks still have to pass.
+            oks[check] = (
+                True  # Allow only this bound failure. All remaining checks still have to pass.
+            )
     try:
         names = matched_checks(binding, oks)
     except ValueError as exc:
@@ -656,6 +681,7 @@ def expected_bindings(
         "build_sha256": expected["build"]["sha256"],
         "profile_masked_sha256": masked_profile_digest(raw),
         "driver_sha256": driver_digest(Path(backend.HERE)),
+        "worktrees_dir": rt["acl"]["worktrees_dir"],
         "shutdown_timeout_seconds": rt["shutdown_timeout_seconds"],
     }
     probe_cfg = rt.get("probe")
@@ -704,6 +730,9 @@ def check_resume_binding(reports: Mapping[str, Any]) -> None:
     seen = first.get("conversation_ids")
     if not isinstance(conversation, str) or not isinstance(seen, list) or conversation not in seen:
         raise ValueError("resume: the R2 conversation is not one of the A7 report's conversations")
+    worktree = first.get("worktree")
+    if not isinstance(worktree, str) or resumed.get("worktree") != worktree:
+        raise ValueError("resume: the R2 worktree differs from the A7 report's worktree")
 
 
 def requested_roles(names: list[str]) -> list[str]:

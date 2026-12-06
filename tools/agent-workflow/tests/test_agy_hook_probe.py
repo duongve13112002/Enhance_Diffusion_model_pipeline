@@ -24,6 +24,7 @@ CURRENT = {
     "profile_masked_sha256": "3" * 64,
     "committed_profile_masked_sha256": "4" * 64,
     "driver_sha256": "5" * 64,
+    "worktrees_dir": ".tmp/worktrees",
     "codex_profile_sha256": "6" * 64,
     "shutdown_timeout_seconds": 3,
     "roles": {probe.ROLE_PROBE: "agy-probe", probe.ROLE_STOP: "agy-stop"},
@@ -118,6 +119,10 @@ def report(name, current=CURRENT, **over):
     role = probe.expected_role(binding, current)
     if role is not None:
         data["role"] = role
+        origin = "A7" if binding.probe == "R2" else binding.probe
+        data["worktree"] = probe.checkout_path(current["worktrees_dir"], origin, RUN).as_posix()
+    if binding.probe == "R2":
+        data["resume_run"] = RUN
     if binding.host_os != "win32":
         data.pop("build_sha256")
         data["not_applicable"] = dict(NOT_APPLICABLE)
@@ -223,8 +228,9 @@ def test_a_host_cell_report_carries_no_role():
 
 
 def resume_pair():
-    a7 = {"run": RUN, "conversation_ids": ["conv-1"]}
-    r2 = {"resume_run": RUN, "a7_conversation_id": "conv-1"}
+    worktree = probe.checkout_path(CURRENT["worktrees_dir"], "A7", RUN).as_posix()
+    a7 = {"run": RUN, "conversation_ids": ["conv-1"], "worktree": worktree}
+    r2 = {"resume_run": RUN, "a7_conversation_id": "conv-1", "worktree": worktree}
     return {"A7": a7, "R2": r2}
 
 
@@ -439,8 +445,10 @@ def test_a_windows_cell_keeps_the_local_profile_and_refuses_a_committed_source(n
 # Alignment with the probe cells as built (decision 758). Reads the driver source text, runs nothing: a rename in
 # `agy_probe_run.py` that the table does not follow fails here with the row named.
 DRIVER = (TOOLS / "agy_probe_run.py").read_text("utf8")
+HOST_CELLS_DECLARATION = re.search(r"^HOST_CELLS = \(([^)]*)\)", DRIVER, re.M)
+assert HOST_CELLS_DECLARATION is not None
 BUILT_PROBES = set(re.findall(r'^    "(\w+)": \(prep_', DRIVER, re.M)) | set(
-    re.findall(r'"(\w+)"', re.search(r"^HOST_CELLS = \(([^)]*)\)", DRIVER, re.M).group(1))
+    re.findall(r'"(\w+)"', HOST_CELLS_DECLARATION.group(1))
 )
 # Every bound check is emitted: C1 is built since decision 786 (no stub may remain for a required cell).
 NOT_EMITTED_YET: dict[str, list[str]] = {}

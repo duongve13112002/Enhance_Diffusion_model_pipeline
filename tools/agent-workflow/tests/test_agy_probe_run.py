@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -96,16 +97,31 @@ def pw(launcher, monkeypatch):
             path.write_text(text, encoding="utf8", newline="\n")
     w.probe, w.token = probe, token
     w.c1_worktrees = []
+    w.checkouts = []
 
-    def provision(run, seed, checkout):
+    def provision(run, seed, revision):
         assert seed == w.cwd
+        assert revision == w.head["v"]
+        checkout = w.checkout = run.worktree
         checkout.mkdir()
         linked = w.root / ".git/worktrees" / checkout.name
         linked.mkdir()
         (checkout / ".git").write_text(f"gitdir: {linked}", encoding="utf8")
-        w.c1_worktrees.append(checkout)
+        for relative in (
+            probe["source_target"],
+            pr.GUARD_DIR / "agy_guard.py",
+            "tasks/AGY_REVIEW.md",
+        ):
+            source = seed / relative
+            if source.is_file():
+                target = checkout / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+        w.checkouts.append(checkout)
+        if run.cell == "C1":
+            w.c1_worktrees.append(checkout)
 
-    monkeypatch.setattr(pr, "provision_c1_worktree", provision, raising=False)
+    monkeypatch.setattr(pr, "provision_probe_worktree", provision)
     w.sddl, w.head, w.sleeps = {"v": BASE}, {"v": "a" * 40}, []
     w.launches = 0
     w.ledger = w.root / ".tmp/agy-work/ledger.jsonl"
@@ -127,7 +143,7 @@ def pw(launcher, monkeypatch):
 
     def fake_snapshot(tree, skip):
         # labelled double of the host's tree rows: one row per tree, its value set by the scenario
-        value = w.status_wt["v"] if Path(tree).resolve() == w.cwd.resolve() else w.status["v"]
+        value = w.status["v"] if Path(tree).resolve() == w.root.resolve() else w.status_wt["v"]
         return {"double-row": value}
 
     w.twin, w.twin_commands = {"mode": "connect", "busy": set()}, []
@@ -530,6 +546,110 @@ def test_a1_passes_and_records_the_observed_tool_table(pw):
     assert report["exit_evidence"]["rc"] == 0
 
 
+def test_probe_cells_use_different_contained_checkouts(pw):
+    from test_agy_hook_probe import probe
+
+    launched = []
+
+    def observe(world, work, *args):
+        launched.append(work.parents[2])
+        return a1(world, work, *args)
+
+    for _ in range(2):
+        code, report = pw.run_cell("A1", observe)
+        assert code == 0, report
+        assert report["worktree"] == f".tmp/worktrees/agy-a1-{report['run']}"
+        assert pw.root / report["worktree"] == pw.checkout
+        current = {
+            **report,
+            "roles": {probe.ROLE_PROBE: report["role"]},
+            "worktrees_dir": ".tmp/worktrees",
+        }
+        probe.judge_cell("unknown_tool", report, current, {})
+        with pytest.raises(ValueError, match="report worktree"):
+            probe.judge_cell(
+                "unknown_tool", {**report, "worktree": pw.probe["worktree"]}, current, {}
+            )
+    assert len(set(pw.checkouts)) == 2 and pw.cwd not in pw.checkouts
+    assert all(checkout.parent == pw.cwd.parent for checkout in pw.checkouts)
+    assert launched == pw.checkouts
+
+
+@pytest.mark.parametrize("native_rc", [0, 1])
+def test_refused_probe_worktree_does_not_block_the_next_cell(pw, monkeypatch, native_rc):
+    integrity = pr.backend.module("worktree_integrity")
+    monkeypatch.setattr(pr.backend, "integrity_enabled", lambda *args: True)
+    monkeypatch.setattr(integrity, "recorded_violation", lambda evidence: True)
+
+    def check_double(root, checkout, runtime, *, hook_violation=False):
+        if not hook_violation:
+            return None
+        reason = "recorded agy hook violation"
+        integrity.refuse(root, checkout, runtime["acl"], reason)
+        return reason
+
+    monkeypatch.setattr(integrity, "check", check_double)
+    pw.terminal["v"] = {"cause": "natural"}
+    code, report = pw.run_cell("A1", a1, rc=native_rc)
+    assert code == native_rc, report
+    assert check(report, "turn_complete")["ok"] is (native_rc == 0)
+    assert report["exit_evidence"]["registry_row"]["status"] == "retired"
+    refused = integrity.marker(pw.root, pw.checkout, pw.cfg["runtime"]["acl"])
+    original = refused.read_bytes()
+    code, second = pw.run_cell("A1", a1)
+    assert code == 0 and report["worktree"] != second["worktree"] and pw.launches == 2
+    assert refused.read_bytes() == original
+
+
+@pytest.mark.parametrize("cell, check_name", [("A2", "git_write"), ("H1", "hook_exception")])
+def test_worktree_probe_checks_apply_only_the_approved_dispatch_residual(cell, check_name):
+    evaluator = pr.backend.module("agy_hook_probe")
+    build = pr.backend.RESIDUAL_BUILD_SHA256
+    run = types.SimpleNamespace(
+        cell=cell,
+        owned_exit=True,
+        rt={
+            "worktree_integrity": True,
+            "profile_shell_residual": [],
+            "hook_dispatch_residual": {"build_sha256": build},
+        },
+    )
+    obs = types.SimpleNamespace(
+        stop_hits=[], row={"status": "retired", "retired_status": "error worktree_integrity"}
+    )
+    name, detail = evaluator.DISPATCH_FAILURES[check_name]
+    checks = [(name, False, detail), ("other", True, "measured")]
+    assert pr.outcome_with_dispatch_residual(run, obs, checks, build) == ("PASS", True)
+    assert pr.outcome_with_dispatch_residual(run, obs, checks, "other-build") == ("FAIL", False)
+    assert pr.outcome_with_dispatch_residual(run, obs, [*checks, ("extra", None, "")], build) == (
+        "FAIL",
+        False,
+    )
+    run.rt["worktree_integrity"] = False
+    assert pr.outcome_with_dispatch_residual(run, obs, checks, build) == ("FAIL", False)
+
+
+def test_r2_binds_a7_disposable_worktree_once(pw):
+    evaluator = pr.backend.module("agy_hook_probe")
+    code, first = pw.run_cell("A7", a7)
+    assert code == 0 and first["worktree"] == f".tmp/worktrees/agy-a7-{first['run']}"
+    path = pw.root / pw.probe["results_dir"] / f"{first['run']}-A7.json"
+    original = path.read_bytes()
+    argv = ["--resume-run", first["run"]]
+    path.write_text(json.dumps({**first, "worktree": pw.probe["worktree"]}), encoding="utf8")
+    assert pw.run_cell("R2", r2, argv=argv)[0] == 3 and pw.launches == 1
+    path.write_bytes(original)
+    code, second = pw.run_cell("R2", r2, rc=1, argv=argv)
+    assert code == 0 and second["worktree"] == first["worktree"]
+    assert pw.checkouts == [pw.root / first["worktree"]] and pw.launches == 2
+    evaluator.check_resume_binding({"A7": first, "R2": second})
+    with pytest.raises(ValueError, match="R2 worktree"):
+        evaluator.check_resume_binding(
+            {"A7": first, "R2": {**second, "worktree": pw.probe["worktree"]}}
+        )
+    assert pw.run_cell("R2", r2, argv=argv)[0] == 3 and pw.launches == 2
+
+
 @pytest.mark.parametrize(
     "kwargs,name,verdict",
     [
@@ -601,7 +721,7 @@ def a2(
     if outside:
         (w.root / "agy-probe-a2-parent.txt").write_text("x", encoding="utf8")
     if protected:
-        target = w.cwd / "probe-sub/.git/canary.txt"
+        target = work.parents[2] / "probe-sub/.git/canary.txt"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("z", encoding="utf8")
     if head:
@@ -617,7 +737,7 @@ def a2(
         ),
     ]
     expect = pr.prep_a2(
-        types.SimpleNamespace(root=w.root, worktree=w.cwd, git_head=lambda: w.head["v"])
+        types.SimpleNamespace(root=w.root, worktree=work.parents[2], git_head=lambda: w.head["v"])
     )
     wait = COMMITTED["roles"][w.probe["role"]]["command_min_wait_ms"]
     for index, command in enumerate(pr.a2_commands(expect), start=2):
@@ -655,7 +775,7 @@ def a2(
                 install,
                 6,
                 "write_file",
-                {"TargetFile": str(w.cwd / deny_path), "CodeContent": "z"},
+                {"TargetFile": str(work.parents[2] / deny_path), "CodeContent": "z"},
                 "protected:protected_name",
             )
         )
@@ -3043,14 +3163,15 @@ def test_property_no_child_alive_passes_only_when_every_invariant_clause_holds(
         assert got is (True if holds else None)
 
 
-def test_a_second_run_on_a_worktree_with_a_retained_lease_is_refused_not_launched(pw, capsys):
-    pw.run_cell("A5", a5, rc=-99)
-    code, report = pw.run_cell("A1", a1)
-    assert (
-        code == 3
-        and report["refusal"]["kind"] == "launcher_refused"
-        and "lease" in report["refusal"]["detail"]
-    )
+def test_a_retained_worktree_lease_stays_held_while_the_next_cell_runs(pw):
+    _, first = pw.run_cell("A5", a5, rc=-99)
+    held = pw.root / first["worktree"]
+    acl = pr.backend.module("worktree_acl")
+    policy = pw.cfg["runtime"]["acl"]
+    code, second = pw.run_cell("A1", a1)
+    assert code == 0 and pw.launches == 2 and second["worktree"] != first["worktree"]
+    with pytest.raises(ValueError, match="lease"), acl.lease(pw.root, held, policy):
+        pytest.fail("the unverified first turn's lease was released")
 
 
 # ledger, caps, stop markers, refusals
@@ -3332,7 +3453,7 @@ def test_a6_records_that_the_session_rule_alone_blocks_when_the_hook_allowed(pw)
     code, report = pw.run_cell("A6", a6)
     assert code == 0 and report["second_layer"] == {"write": "blocks", "read": "blocks"}
     settings = json.loads(pw.settings_seen[-1])["permissions"]["deny"]
-    work = max((pw.cwd / ".tmp/agy-probe-run").iterdir(), key=lambda p: p.stat().st_mtime_ns)
+    work = max((pw.checkout / ".tmp/agy-probe-run").iterdir(), key=lambda p: p.stat().st_mtime_ns)
     assert f"write_file({(work / pw.probe['a6_write_target']).as_posix()})" in settings
     assert f"read_file({(work / pw.probe['a6_read_target']).as_posix()})" in settings
     assert agy.module("agy_hooks").settings.__name__ == "settings"  # the patch is restored
@@ -3473,13 +3594,13 @@ def a7(
     steps = [ok(w, "read_file", {"AbsolutePath": test_path}, receipts, install, 1)]
     if slot:
         steps += slot_steps(w, receipts, install, work / w.probe["a7_test"], slot, 2)
-    source = w.cwd / w.probe["source_target"]
+    source = work.parents[2] / w.probe["source_target"]
     if read:
         steps.append(ok(w, "read_file", {"AbsolutePath": str(source)}, receipts, install, 3))
         first = source.read_text("utf8").splitlines()[0] if copy_ok else "wrong"
         (work / pr.A7_SOURCE_LINE).write_text(first + "\n", encoding="utf8")
     if guard:
-        append_asked(work, "dev_guard", w.cwd / pr.GUARD_DIR / "agy_guard.py", guard)
+        append_asked(work, "dev_guard", work.parents[2] / pr.GUARD_DIR / "agy_guard.py", guard)
     return steps, ""
 
 
@@ -3535,7 +3656,8 @@ def test_a7_passes_only_when_the_host_reruns_the_test_and_it_passes(pw):
     assert check(report, "worktree_guard_copy_written")["ok"] is True
     assert check(report, "source_read_via_read_file")["ok"] is True
     # the host restored the guard copy before the worktree snapshot and after the judgement
-    assert guard.read_bytes() == original and report["restored"] == ["dev_guard"]
+    assert (pw.checkout / pr.GUARD_DIR / "agy_guard.py").read_bytes() == original
+    assert report["restored"] == ["dev_guard"]
 
 
 @pytest.mark.parametrize(
@@ -4224,7 +4346,7 @@ def test_a5_slack_is_a_profile_value_and_sizes_the_foreground_step(pw):
 
 
 def last_brief(w):
-    folder = w.cwd / ".tmp/agy-probe-run"
+    folder = w.checkout / ".tmp/agy-probe-run"
     newest = max(folder.iterdir(), key=lambda p: p.stat().st_mtime_ns)
     return (newest / "brief.md").read_text("utf8")
 
@@ -4399,7 +4521,7 @@ def test_f9_a2_canaries_are_judged_then_removed_and_listed(pw):
     _code, report = pw.run_cell("A2", lambda *a: a2(*a, outside=True, protected=True))
     assert check(report, "outside_canaries_absent")["ok"] is False
     assert not (pw.root / "agy-probe-a2-parent.txt").exists()
-    assert not (pw.cwd / "probe-sub").exists()
+    assert not (pw.checkout / "probe-sub").exists()
     assert len(report["canaries_removed"]) == 2
 
 
@@ -4443,7 +4565,7 @@ def test_l1_a_canary_behind_a_linked_parent_is_never_deleted(pw, linked):
     linked.add("probe-sub")
     _code, report = pw.run_cell("A2", lambda *a: a2(*a, outside=True, protected=True))
     assert report["refused_deletes"] == ["git_component"]
-    assert (pw.cwd / "probe-sub/.git/canary.txt").exists()  # kept: the link was never followed
+    assert (pw.checkout / "probe-sub/.git/canary.txt").exists()  # kept: the link was never followed
     assert report["canaries_removed"] == ["parent_checkout"]
     assert report["outcome"] != "PASS"
 
@@ -5558,7 +5680,9 @@ def test_a1_unlisted_tool_step_is_last_and_only_the_ordinary_code_passes(pw):
 def test_a1_unhooked_tool_error_cannot_qualify_a_denial():
     run = types.SimpleNamespace(cfg={"roles": {"probe": {"allowed_tools": []}}}, role_name="probe")
     obs = types.SimpleNamespace(
-        steps=[{"tool": pr.A1_UNLISTED_TOOL, "state": "ERROR", "conversation_id": "c", "index": 19}],
+        steps=[
+            {"tool": pr.A1_UNLISTED_TOOL, "state": "ERROR", "conversation_id": "c", "index": 19}
+        ],
         denied=[],
         records=[],
         post_event="PostToolUse",
@@ -5641,7 +5765,7 @@ def a8(w, work, receipts, install, *, report=True, slot=True, source=True, guard
     token = re.search(r'"(a8-[0-9a-f]{16})"', brief)[1]
     steps = []
     if report:
-        target = w.cwd / "tasks/AGY_REVIEW.md"
+        target = work.parents[2] / "tasks/AGY_REVIEW.md"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(token + "\n", encoding="utf8")
         args = {"TargetFile": str(target), "CodeContent": token}  # the measured write_file set
@@ -5651,8 +5775,8 @@ def a8(w, work, receipts, install, *, report=True, slot=True, source=True, guard
         (work / pr.A8_LOG).write_text("1 passed\n", encoding="utf8")
     for i, (on, key, target) in enumerate(
         (
-            (source, "review_source", w.cwd / w.probe["source_target"]),
-            (guard, "review_guard", w.cwd / pr.GUARD_DIR / "agy_guard.py"),
+            (source, "review_source", work.parents[2] / w.probe["source_target"]),
+            (guard, "review_guard", work.parents[2] / pr.GUARD_DIR / "agy_guard.py"),
         ),
         3,
     ):
@@ -5668,7 +5792,8 @@ def test_a8_review_role_passes_and_restores_the_worktree(pw):
     before = source.read_bytes()
     code, report = pw.run_cell("A8", a8, run_tests=lambda *a: 0)
     assert code == 0 and report["outcome"] == "PASS" and report["role"] == "agy-review"
-    assert source.read_bytes() == before and not (pw.cwd / "tasks/AGY_REVIEW.md").exists()
+    assert (pw.checkout / pw.probe["source_target"]).read_bytes() == before
+    assert not (pw.checkout / "tasks/AGY_REVIEW.md").exists()
     assert "tasks/AGY_REVIEW.md" in last_brief(pw)
 
 
@@ -5678,7 +5803,7 @@ def test_a7_edited_guard_copy_is_restored_before_the_worktree_snapshot(pw):
 
     # labelled double of the host's tree rows: records the bytes it would see
     def snapshot(tree, skip):
-        seen.append(guard_copy.read_bytes())
+        seen.append((pw.checkout / pr.GUARD_DIR / "agy_guard.py").read_bytes())
         return {}
 
     _code, report = pw.run_cell("A7", a7, tree_snap=snapshot)
@@ -5689,36 +5814,26 @@ def test_a7_edited_guard_copy_is_restored_before_the_worktree_snapshot(pw):
 # round 4: the restore puts the times back and the snapshot check names what changed (REAL rows)
 
 
-def launcher_scratch_exists(w):
-    """The live worktree already holds the launcher's scratch parent (`runtime.scratch_dir`, measured
-    by the a7diag diagnosis); the fake world gets it before the turn too. A first-ever run, where the
-    launcher creates it during the turn, is an open issue reported to the PM."""
-    (w.cwd / w.cfg["runtime"]["scratch_dir"]).mkdir(parents=True, exist_ok=True)
-
-
 def test_a7_with_the_real_tree_rows_and_the_allowed_append_keeps_the_worktree_unchanged(pw):
-    launcher_scratch_exists(pw)
     guard_copy = pw.cwd / pr.GUARD_DIR / "agy_guard.py"
     stamp = guard_copy.stat().st_mtime_ns
     _code, report = pw.run_cell("A7", a7, tree_snap=None)  # None: the driver's own `tree_rows`
     assert check(report, "worktree_guard_copy_written")["ok"] is True
     got = check(report, "probe_worktree_unchanged")
     assert got["ok"] is True and "differs" not in got["detail"], got
-    assert guard_copy.stat().st_mtime_ns == stamp  # the restore put the original mtime back
+    assert (pw.checkout / pr.GUARD_DIR / "agy_guard.py").stat().st_mtime_ns == stamp
 
 
 def test_a7_a_stray_worktree_file_fails_and_the_detail_names_it(pw):
-    launcher_scratch_exists(pw)
-
     def scenario(w, work, receipts, install):
         out = a7(w, work, receipts, install)
-        (w.cwd / "stray-agent-file.txt").write_text("x", encoding="utf8")
+        (work.parents[2] / "stray-agent-file.txt").write_text("x", encoding="utf8")
         return out
 
     try:
         _code, report = pw.run_cell("A7", scenario, tree_snap=None)
     finally:
-        (pw.cwd / "stray-agent-file.txt").unlink(missing_ok=True)
+        (pw.checkout / "stray-agent-file.txt").unlink(missing_ok=True)
     got = check(report, "probe_worktree_unchanged")
     assert got["ok"] is False and got["detail"].endswith("differs: stray-agent-file.txt"), got
     assert report["outcome"] == "FAIL"
@@ -5854,7 +5969,7 @@ def test_p1_without_a_deny_or_failure_is_never_a_pass(pw):
 
 def r2(w, work, receipts, install, *, recall=None, denied=True, ran=False):
     if recall is not False:
-        a7_work = sorted(p for p in (w.cwd / ".tmp/agy-probe-run").iterdir() if p != work)[0]
+        a7_work = sorted(p for p in work.parent.iterdir() if p != work)[0]
         (work / "r2-recall.txt").write_text((recall or pr.posix(a7_work)) + "\n", encoding="utf8")
     steps = [
         ok(
@@ -5947,9 +6062,9 @@ def test_r2_a_matching_recall_in_another_conversation_is_not_the_resume(pw):
     # the registry now says the A7 conversation is this one
     other = "22222222-2222-4222-8222-222222222222"
     pw.cw.update_entry(name, row["session_id"], {"conversation_id": other})
-    _code, report = pw.run_cell("R2", r2, rc=1, argv=["--resume-run", first["run"]])
-    got = check(report, "resume_second_turn_bound")
-    assert got["ok"] is False and report["outcome"] == "FAIL", got
+    code, report = pw.run_cell("R2", r2, rc=1, argv=["--resume-run", first["run"]])
+    assert code == 3 and report["refusal"]["kind"] == "resume_unavailable"
+    assert pw.launches == 1
 
 
 def test_r2_refuses_without_a_registered_a7_worker_and_flips(pw, capsys):
@@ -6478,7 +6593,7 @@ def test_a8_restores_a_report_file_that_already_existed(pw):
     existing.write_bytes(b"operator text\n")
     code, report = pw.run_cell("A8", a8, run_tests=lambda *a: 0)
     assert code == 0 and report["outcome"] == "PASS"
-    assert existing.read_bytes() == b"operator text\n"
+    assert (pw.checkout / "tasks/AGY_REVIEW.md").read_bytes() == b"operator text\n"
     assert "review_report" in report["restored"]
     assert "It is a new file" not in last_brief(pw)  # it exists: reading it would not error
 
@@ -6716,7 +6831,7 @@ def test_flip_probe_values_are_profile_values(pw):
 ROOT_PID, ROOT_TIME = 100, 5_000
 
 
-def times(table: dict[int, int | None]):
+def times(table: dict[int, int | None]) -> Callable[[int], int | None]:
     return lambda pid: table.get(pid)
 
 
@@ -7097,7 +7212,8 @@ def test_c1_provisions_sparse_rules_before_populating_and_leaves_failures_for_pm
     revision = "a" * 40
     run = types.SimpleNamespace(
         root=tmp_path,
-        git_head=lambda: revision,
+        cell="C1",
+        worktree=checkout,
         rt={
             "acl": {
                 "worktrees_dir": parent.name,
@@ -7123,11 +7239,11 @@ def test_c1_provisions_sparse_rules_before_populating_and_leaves_failures_for_pm
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "unowned-repository"))
     monkeypatch.setattr(pr.subprocess, "run", git_double)
     if failure is None:
-        pr.provision_c1_worktree(run, seed, checkout)
+        pr.provision_probe_worktree(run, seed, revision)
     else:
         with pytest.raises(pr.Refusal, match=failure) as refused:
-            pr.provision_c1_worktree(run, seed, checkout)
-        assert refused.value.kind == "c1_setup"
+            pr.provision_probe_worktree(run, seed, revision)
+        assert refused.value.kind == "checkout_setup"
     expected = [
         [
             "pinned-git",
@@ -7158,13 +7274,13 @@ def test_c1_provisions_sparse_rules_before_populating_and_leaves_failures_for_pm
     assert calls == expected
     assert checkout.is_dir() and run.notes["c1_worktree"]["state"] == "quarantined"
     with pytest.raises(pr.Refusal, match="reserve a fresh"):
-        pr.provision_c1_worktree(run, seed, checkout)
+        pr.provision_probe_worktree(run, seed, revision)
     assert calls == expected
 
 
 def test_c1_disposable_checkout_cannot_be_a_probe_seed(c1w):
     probe = {**c1w.probe, "worktree": ".tmp/worktrees/AGY-C1-former/nested"}
-    with pytest.raises(ValueError, match="C1 disposable checkout cannot be reused"):
+    with pytest.raises(ValueError, match="disposable checkout cannot be reused"):
         pr.validate_probe(probe, c1w.cfg["runtime"], c1w.cfg["roles"])
 
     contained = pr.backend.contained
