@@ -529,6 +529,7 @@ def test_placement_codes_are_ordered_unique_and_refuse_drift() -> None:
             "planning_needs_review",
             "placement_not_permitted",
             "placement_count_unestablished",
+            "placement_count_verdict_required",
             "placement_not_permitted",
         ]
     }
@@ -536,6 +537,7 @@ def test_placement_codes_are_ordered_unique_and_refuse_drift() -> None:
     assert placement_codes_from_evidence(data, max_bytes=4096) == (
         "placement_not_permitted",
         "placement_count_unestablished",
+        "placement_count_verdict_required",
     )
     for hostile in (
         json.dumps({"reason_codes": ["placement_teleported"]}).encode(),

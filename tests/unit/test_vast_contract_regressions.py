@@ -156,7 +156,8 @@ def test_issued_historical_and_edit_manifest_bytes_are_present() -> None:
     )
     _assert_manifest(
         "configs/claude-named-edit/c11-haiku-laptop-3-jobs.json",
-        "4af81832b5fdb51a2b8acdf2d11b35c3153cd0e98565790e1db6cff60d7716e7",
+        # Decisions 854 and 858 authorize the per-job planner rerun grants in this manifest.
+        "dd7f521cbaace47b6806a67ea2f3727cb7cfa33932b51234471a048f96217c20",
     )
 
 

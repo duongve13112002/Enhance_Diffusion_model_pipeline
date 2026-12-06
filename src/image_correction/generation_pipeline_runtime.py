@@ -896,6 +896,7 @@ class ProductionGenerationStages:
                 source_image=None,
                 edit_instruction=False,
             ),
+            wire_revision=self._planner_settings.wire_revision,
         )
 
     async def _judge_and_repair(

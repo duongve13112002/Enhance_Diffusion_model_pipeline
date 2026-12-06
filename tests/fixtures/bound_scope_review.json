@@ -2,6 +2,48 @@
   "schema": "bound-scope-review-v1",
   "rows": [
     {
+      "key": "src-lt::image_correction/requirement_ledger.py::PlannerDetailIssue::target_item::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "The diagnostic names the planner requirement row that cannot bind. Its index shares the parser's requirement array limit.",
+      "call_sha256": "735b3c7a937385223c19f60c8270f61aeb20ab16910fbb6213429a3d9910f266"
+    },
+    {
+      "key": "src-lt::image_correction/requirement_ledger.py::PlannerDetailIssue::dependent_item::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "The diagnostic points back to a dependent row in the same bounded planner requirement array.",
+      "call_sha256": "735b3c7a937385223c19f60c8270f61aeb20ab16910fbb6213429a3d9910f266"
+    },
+    {
+      "key": "src-lt::image_correction/requirement_ledger.py::PlannerDetailIssue::selector_index::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "The selector diagnostic index addresses the selector array, which the wire parser bounds by MAX_LEDGER_REQUIREMENTS.",
+      "call_sha256": "735b3c7a937385223c19f60c8270f61aeb20ab16910fbb6213429a3d9910f266"
+    },
+    {
+      "key": "src-lt::image_correction/requirement_ledger.py::OperationRetagEvidence::first_item::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "The retag receipt's first item indexes its frozen first-reply requirement array. The admission check also verifies the actual item exists.",
+      "call_sha256": "a8191c7c467ee258b357b04e44e6b2491462a713dee1d5e5d1b4e2a94cecc361"
+    },
+    {
+      "key": "src-lt::image_correction/requirement_ledger.py::<module>::_SelectorIndex::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "Selector references are zero-based indexes into the current wire's bounded requirement array.",
+      "call_sha256": "a8191c7c467ee258b357b04e44e6b2491462a713dee1d5e5d1b4e2a94cecc361"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_operation_completeness.py::_with_plural_approval::frozen::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "The unit test freezes a support preview from fixture pixels and uses a fixture-only byte budget.",
+      "call_sha256": "b03594d8318c59ec2a95f9e70e1509910b8a042fa33190854dc484bc4288c5e6"
+    },
+    {
+      "key": "default-number::image_correction/requirement_ledger.py::RequirementLedger::source_selector_count::default=0",
+      "class": "protocol-bound",
+      "reason": "Absent selector-count evidence means zero selectors. Validation ties the counter to the actual array and zero keeps historical ledger bytes.",
+      "call_sha256": "5e5c32788003523d593ce7f4d6bdcf3e0b3ccdca06a1f2a673bf819c6c618e8d"
+    },
+    {
       "key": "default-number::image_correction/correction_pipeline.py::CorrectionPipelineResult::editor_dispatches::default=0",
       "class": "protocol-bound",
       "reason": "An old result without dispatch receipts represents zero recorded editor invocations. The counter is derived from transport evidence.",

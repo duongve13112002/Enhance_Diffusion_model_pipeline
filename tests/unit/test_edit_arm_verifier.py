@@ -592,15 +592,17 @@ BASE_LEDGER_STACK: Final = {
     # ci16c adds the approved Claude OCR purpose and role under the shared USD owner.
     # Old rows remain readable and keep their evaluation or escalation quotas. The row
     # compatibility test below and the OCR configured-role test exercise both behaviors.
+    # Decisions 869/870 add the run-439 standalone binding on each admission and reservation.
     "src/image_correction/claude_call_ledger.py": (
-        "444e1619e654133fe0e9686b5903daed3fe3058f97186c0373c33b92a4925416"
+        "ef4a09a96a90f16ed2623f6f37f2a09150753cfc3857098590690f44fe60b06e"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"
     ),
     # Decisions 755/760 extend the manifest for the new named rewrite routes.
+    # Decisions 869/870 add the standalone-window binding to the manifest.
     "src/image_correction/claude_arm_manifest.py": (
-        "8235a778f029bf13bb785463f56786b6798a644c191cd7c693bd4a844e6c05cc"
+        "9974e89db50daf0bf09fbca6ae28878a891cc96e91f5df0cd72f3fcf308fd2ba"
     ),
     # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): CALL_LIMIT_KEYS gained the two
     # ``gemini_max_calls_per_job`` / ``judge_max_calls_per_job`` entries (the only difference);

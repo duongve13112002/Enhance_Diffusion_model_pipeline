@@ -39,6 +39,7 @@ from image_correction.auto_reference_keywords import KeywordExtraction
 from image_correction.auto_reference_negation_judge import NegationJudgeReply, NegationRun
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.config import LanguageFieldsSettings
+from image_correction.generation_pipeline import StageContext
 from image_correction.generation_pipeline_runtime import (
     REWRITE_WITHDRAWN_MIXED_SPAN,
     ProductionGenerationStages,
@@ -116,7 +117,10 @@ class _Reader:
     def __init__(self, first: dict[str, str] | None, second: dict[str, str] | None):
         self.answers, self.calls = [first, second], 0
 
-    def __call__(self, context: Any, keyword_set: Any, exposed: frozenset[str]) -> JudgeOutcome:
+    def __call__(
+        self, context: Any, keyword_set: Any, exposed: frozenset[str], *, count_reader: None = None
+    ) -> JudgeOutcome:
+        assert count_reader is None
         verdicts = self.answers[min(self.calls, 1)]
         self.calls += 1
         asked = {item.keyword_id for item in keyword_set.requested}
@@ -280,6 +284,35 @@ def test_split_request_carries_the_span_never_a_reader_verdict() -> None:
     payload = json.loads(request.user_text)
     assert set(payload) == {"request_text", "request_sha256", "span_text"}
     assert "negated" not in request.user_text and "affirmed" not in request.user_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revision", ["v15", "v16"])
+async def test_local_split_preserves_the_active_planner_wire_revision(revision: str) -> None:
+    expected = _reply(C11, C11_ITEMS)
+
+    async def complete(*, prompt: Any, **_kwargs: Any) -> Any:
+        assert prompt.wire_revision == revision
+        return expected
+
+    provider = SimpleNamespace(
+        descriptor=SimpleNamespace(
+            local_runtime=True, provider_id=IDENTITY[0], model_id=IDENTITY[1]
+        ),
+        complete=complete,
+    )
+    stages = SimpleNamespace(
+        _merged=None,
+        _planner=SimpleNamespace(primary_provider=provider),
+        _planner_settings=SimpleNamespace(wire_revision=revision),
+    )
+    context = SimpleNamespace(job_id="job-c11", submission=SimpleNamespace(prompt=C11))
+    splitter = ProductionGenerationStages._span_splitter(
+        cast(ProductionGenerationStages, stages), cast(StageContext, context), None
+    )
+    assert splitter is not None
+    request = render_split_request(C11, (0, len(C11)), LIMITS)
+    assert await splitter.split(request, owner_run_id="job-c11", timeout_seconds=1) == expected
 
 
 # --- fail-closed matrix: every row is mixed_span_unrepaired with 0 references --------------

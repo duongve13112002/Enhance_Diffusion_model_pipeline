@@ -75,10 +75,19 @@ async def _plan_with(provider: PlannerProvider, unsafe: bool) -> RequirementPlan
     return result
 
 
-def _assert_v16_schema(schema: dict[str, Any]) -> None:
+def _assert_v16_schema(schema: dict[str, Any], *, compact: bool = False) -> None:
     contract = schema["properties"]["contract_version"]
-    assert contract.get("const") == "6" or contract.get("enum") == ["6"]
-    branches = schema["properties"]["requirements"]["items"]["anyOf"]
+    row = schema["properties"]["requirements"]["items"]
+    if compact:
+        # Decision 873: Claude's grammar keeps scalar types. The local decoder binds v6.
+        assert contract == {"type": "string"}
+        assert "anyOf" not in row
+        branches = [row]
+    else:
+        assert contract.get("const") == "6" or contract.get("enum") == ["6"]
+        branches = row["anyOf"]
+        assert len(branches) == 2
+    assert all(branch["additionalProperties"] is False for branch in branches)
     assert all(
         {"role", "left_context", "right_context"} <= set(branch["required"]) for branch in branches
     )

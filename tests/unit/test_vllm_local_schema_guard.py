@@ -384,7 +384,17 @@ def _replacement_edit(*, unsupported_count: bool = False) -> dict[str, Any]:
         if unsupported_count
         else ("red", "attribute", "attribute", (1,)),
     )
-    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    if unsupported_count:
+        # Decision 856's admission gate stops new plans with unsupported swap attachments.
+        # Exercise the same audit response schema with a retained pre-gate ledger.
+        refused = shapes.ledger(prompt, rows, edit_instruction=True)
+        assert {diagnostic.code for diagnostic in refused.diagnostics} == {
+            "planner_operation_attachment_conflict"
+        }
+        stored = shapes.ledger(prompt, rows, edit_instruction=False).model_dump(mode="json")
+        ledger = type(refused).model_validate({**stored, "edit_job": "edit-v1"})
+    else:
+        ledger = shapes.ledger(prompt, rows, edit_instruction=True)
     return edit_schema(ledger, tuple(range(len(ledger.requirements))), policy())
 
 

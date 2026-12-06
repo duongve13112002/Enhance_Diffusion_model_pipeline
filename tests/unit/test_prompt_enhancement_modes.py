@@ -69,6 +69,7 @@ FULLWIDTH_CAT = "".join(chr(code) for code in (0xFF43, 0xFF41, 0xFF54))
 LIMITS = LedgerExtractionLimits(
     max_response_bytes=65536,
     image_reference_max_quote_characters=64,
+    wire_revision="v15",
 )
 
 

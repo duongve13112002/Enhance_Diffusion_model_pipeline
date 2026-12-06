@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 
+import image_correction.qwen_client as qwen_client_module
 from image_correction import qwen_requirement_provider as provider_module
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import (
@@ -78,6 +79,7 @@ def _prompt(
         prompt_revision="test-revision",
         sha256="a" * 64,
         include_source_image=include_source,
+        wire_revision="v15",
     )
 
 
@@ -563,6 +565,7 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
 @pytest.mark.asyncio
 async def test_managed_start_request_and_release_fit_absolute_deadline(
     project_root,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from image_correction.config import load_runtime_settings
 
@@ -621,6 +624,13 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         pool=Pool(),  # type: ignore[arg-type]
         stage="planner",
         client_context_builder=build,
+    )
+
+    def refuse_late_profile_resolution(*args: Any, **kwargs: Any) -> QwenClientConfig:
+        pytest.fail("planner lease recomposed the resolved stage profile inside the deadline")
+
+    monkeypatch.setattr(
+        qwen_client_module, "qwen_client_config_from_settings", refuse_late_profile_resolution
     )
     provider = QwenRequirementPlannerProvider(
         descriptor=_descriptor(),

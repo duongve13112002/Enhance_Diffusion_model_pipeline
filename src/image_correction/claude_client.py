@@ -102,6 +102,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
+    PLANNER_PAYLOAD_CONTRACT_VERSION,
     PlannerAttemptOutcome,
     PlannerEscalationFailureCode,
 )
@@ -677,7 +678,7 @@ class ClaudeStageRequest:
     # Decision 755 (D4): this call's own completion bound (a profile value), or ``None`` for
     # ``claude.max_output_tokens``. Inside ``max_tokens`` of the request hash.
     max_output_tokens: int | None = None
-    planner_payload_version: Literal["5", "6"] = "5"
+    planner_payload_version: Literal["5", "6"] | None = None
 
     @property
     def contextual_planner(self) -> bool:
@@ -1591,7 +1592,9 @@ class ClaudeStageClient:
                         attempt=request.attempt,
                         path="claude",
                         classification=classified,
-                        planner_payload_version=request.planner_payload_version,
+                        planner_payload_version=(
+                            request.planner_payload_version or PLANNER_PAYLOAD_CONTRACT_VERSION
+                        ),
                     ),
                     max_bytes=self.settings.max_response_bytes,
                 )

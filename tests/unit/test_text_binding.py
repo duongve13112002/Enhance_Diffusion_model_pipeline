@@ -53,7 +53,6 @@ from tests.support.planner_payload import (
     uncovered_segments,
 )
 from tests.unit.test_merged_vlm_repair_edit_flag import (
-    CONFLICT,
     RUNNERS,
     Runner,
     item,
@@ -485,8 +484,9 @@ def test_the_new_repair_code_is_attributed_to_the_model() -> None:
 MERGED_PROMPT = "hat OPEN"
 
 
-def reply(*items: dict[str, Any]) -> Any:
-    return merged_reply(*current_planner_reply({"requirements": items})["requirements"])
+def reply(*items: dict[str, Any], complete: bool = True) -> Any:
+    rows = current_planner_reply({"requirements": items})["requirements"]
+    return merged_reply(*rows, complete=complete)
 
 
 def text_item(excerpt: str) -> dict[str, Any]:
@@ -494,8 +494,8 @@ def text_item(excerpt: str) -> dict[str, Any]:
 
 
 def merged_first() -> Any:
-    # A conflict on "hat" makes the first plan untrusted (so it is repaired) while "OPEN" binds.
-    return reply(text_item("OPEN"), *CONFLICT)
+    # Unconfirmed coverage prompts a repair while both declared obligations stay bound.
+    return reply(text_item("OPEN"), item("hat", "entity"), complete=False)
 
 
 @RUNNERS

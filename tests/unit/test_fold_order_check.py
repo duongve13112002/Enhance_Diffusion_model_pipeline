@@ -1270,8 +1270,8 @@ def test_typed_negative_order_predicate_keeps_its_participant() -> None:
 def test_typed_negative_order_replace_then_remove(retained: bool) -> None:
     text = "Replace cup with vase, remove the plate"
     rows = [
-        scope_row("entity", "cup"),
-        scope_row("entity", "vase"),
+        scope_row("entity", "cup", change_kind="object_replace"),
+        scope_row("entity", "vase", change_kind="object_add"),
         scope_row("entity", "the plate"),
         scope_negative("cup", 0, "object_replace"),
         scope_negative("the plate", 2),
@@ -1388,6 +1388,7 @@ def test_typed_negative_order_preserves_repair_hold_and_legacy_refusal() -> None
     )
     body = scope_payload(rows).model_dump(mode="json", exclude_none=True)
     body["contract_version"] = "3"
+    body.pop("source_selectors")
     for row in body["requirements"]:
         row.pop("negative_target", None)
     legacy = ledger_from_planner_payload(

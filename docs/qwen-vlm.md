@@ -67,6 +67,8 @@ The tested Windows profile offloads all 25 model layers and the projector to `CU
 
 Managed multi-GPU configuration supports two distinct modes. `replicated` starts one exact server per selected GPU on deterministic loopback ports and leases the least-active healthy replica for independent requests. `sharded` starts one llama.cpp server with explicitly validated row/tensor/layer split arguments when the selected backend supports that topology. Replica start failure is isolated with a bounded cooldown; the same request is not retried on another replica after an unknown completion. Every selected device must match the application GPU list.
 
+The async managed client resolves stage settings and identity when the pool is constructed. Each request validates the selected supervisor's URL inside the lease cleanup scope. Configuration preparation leaves the request deadline available for startup, inference and teardown. [CPU lifecycle checks](../tests/unit/test_qwen_requirement_provider.py)
+
 ## Quality boundary discovered in Sprint 2
 
 The 2B 2-bit model passed image dependence and a minimal no-op, but failed the extended production-planner gate. It omitted a negative requirement, collapsed several visual obligations into one entity requirement, emitted unjustified full-frame entity boxes and looped to truncation while dismissing an absent requested object. The client and validator rejected malformed/truncated cases and always cleaned up, but cannot detect a requirement that was never emitted without a trusted ledger.

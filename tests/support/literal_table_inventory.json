@@ -21,7 +21,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The WP8 authority block records which user decision included or excluded Qwen in a sealed evaluation manifest; the literals validate stored manifests and do not choose a route.",
-      "source_sha256": "86e1f8176cda206111a39d454171119f8982c9586459e83a46aa12814ca47ff9"
+      "source_sha256": "5188d3bf8bddfd279480073b8a35144c0fc09742301093f7657d359b3d1101d9"
     },
     {
       "key": "image_correction/concept_selection_schema.py::<module>::name-table::claude-api",
@@ -29,7 +29,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Read-side map from the provider spellings stored in v1/v2 concept-selection records to the canonical provider ids; it only reads old records.",
-      "source_sha256": "d295b486808d119aa554c059f0fd0d1950f264c98d14637dab5ffd74cbb00254"
+      "source_sha256": "628183d98a243faffe480aa61e64f1944a654a51e286787e5861d5032f2610b9"
     },
     {
       "key": "image_correction/config.py::<module>::name-table::flux2-klein-9b",
@@ -37,7 +37,7 @@
       "action": "keep",
       "owner": "",
       "reason": "One-entry mapping from the FLUX.2 Klein 9B variant id to its license identity (flux-non-commercial-license), OPENAI_IMAGES_RESTRICTED_LICENSES, which an Images Edit route validator reads to require the operator's acknowledgement of exactly that license; the license is a fact of the pinned weights and the variant stays a profile value.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/flux_prompt_tokens.py::<module>::name-table::flux2-klein-4b",
@@ -77,7 +77,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Per-kind protocol facts of the attached OpenAI-compatible VLM servers (adapter wiring); the profile chooses the kind and the endpoint.",
-      "source_sha256": "450dc9e0cd53812d9db9fde620c33ecf5315fa568f3a73654d4cc84612872a36"
+      "source_sha256": "a126ea5a825e80881937afd98eaa5fb75610dd1c6e06030c0420ca4db2f5ccbd"
     },
     {
       "key": "image_correction/vlm_identity.py::<module>::name-table::llama_cpp,vllm,sglang",
@@ -141,7 +141,7 @@
       "action": "keep",
       "owner": "",
       "reason": "A cast that narrows the audit service's configured provider id to the receipt's literal when it builds the v2 receipt; the provider comes from validated service settings and this annotation selects nothing.",
-      "source_sha256": "f45e3c893f1dce666be3d54de62c0906a4daa0a2c9126caf5e387e3b154a3b90"
+      "source_sha256": "4343389faca89d8f186767fb4ee16492991eaa3e1e8c32b4204721e58461c494"
     },
     {
       "key": "image_correction/auto_reference_judge_receipt.py::JudgeExecutionReceipt::name-set::claude,gemini",
@@ -157,7 +157,7 @@
       "action": "keep",
       "owner": "",
       "reason": "A cast of the placement stage's configured provider to the receipt literal while it builds the audit-execution receipt; the provider is already resolved from the profile, so no route is chosen here.",
-      "source_sha256": "6485498c437d73c95122c9cd952051c8cd9fb7c591504628855dec2c290c0551"
+      "source_sha256": "a8d01f9907d7d3371fecfd262cee289297b505b63c51277b222f1473dcedf9bd"
     },
     {
       "key": "image_correction/candidate_coordinator.py::CandidateCoordinator._route_readings_attest::name-set::claude,gemini",
@@ -165,7 +165,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Dispatch of one configured counter kind to the cloud reading branch versus the sam or vlm branch of _route_readings_attest; the counters belong to the qualified route the profile chose.",
-      "source_sha256": "2fe1f0e3f0b1ee4f54f2d54aab2051ed9195a69185140b820de704a0c2dbe934"
+      "source_sha256": "56e60e60f55d14bfdfd08fa786ffaba271f0ff448685316e8d69fc4e0ef8c4dc"
     },
     {
       "key": "image_correction/candidate_coordinator.py::CandidateCoordinatorSettings.__post_init__::name-set::claude,gemini",
@@ -173,7 +173,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed list of count route kinds the coordinator can execute; settings.count_route comes from the profile and an unknown kind is refused, so the tuple selects no deployment route.",
-      "source_sha256": "2fe1f0e3f0b1ee4f54f2d54aab2051ed9195a69185140b820de704a0c2dbe934"
+      "source_sha256": "56e60e60f55d14bfdfd08fa786ffaba271f0ff448685316e8d69fc4e0ef8c4dc"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude",
@@ -181,7 +181,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (local_vlm, claude) tuple in PLANNER_CHAIN_COMBINATIONS: a local primary planner with a Claude fallback, an ordering the executor implements; the entry grants no budget and a deployment uses it only if its profile chain says so.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude#2",
@@ -189,7 +189,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The one-member (claude,) tuple in PLANNER_CHAIN_COMBINATIONS, a Claude-only planner chain the executor implements; it is an allowed shape, not a selection, and the call budget still comes from the profile's claude block.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude#3",
@@ -197,7 +197,7 @@
       "action": "keep",
       "owner": "",
       "reason": "AgreementMemberKind, the Literal of counters an agreement route may pair (vlm, claude, sam); its comment keeps gemini out because a metered cloud counter agreement is a separate qualification, and the profile picks the two members.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude#4",
@@ -205,7 +205,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The knowledge service's optional section names (claude, policy) in the per-service standalone-section map; these are profile section keys of that service and choose no provider or model.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::_planner_member_identity::name-set::claude",
@@ -213,7 +213,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Maps a planner chain member kind (the schema's own member names local_vlm, claude, claude_escalation, gemini) to the (provider, model) pair that member writes into a ledger; the model and the chain membership come from validated configuration, so the table picks no provider and no model (PM ruling, CI 1125 Q1).",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini",
@@ -221,7 +221,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (claude, gemini) tuple in PLANNER_CHAIN_COMBINATIONS: a Claude primary with a Gemini fallback, an ordering the executor implements; chain choice and both budgets stay profile values.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#2",
@@ -229,7 +229,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CountRouteKind, the Literal of count verification route kinds the code can execute (vlm, claude, sam, gemini, agreement, none); CountVerificationSettings.route is a profile value from this closed set and decision 659 left the Literal unchanged.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#3",
@@ -237,7 +237,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CountCounterKind, the Literal of single-reader counters (vlm, claude, sam, gemini) that an agreement member or a method-B source counter may name; a profile names the counter and the Literal only closes the vocabulary.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#4",
@@ -245,7 +245,7 @@
       "action": "keep",
       "owner": "",
       "reason": "COUNT_COUNTER_KINDS, the tuple twin of the CountCounterKind Literal; a grep over src, scripts, tests and tools finds no reader of it, so it is an unused mirror that chooses nothing (a P3 cleanup would delete the constant together with this row).",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#5",
@@ -253,7 +253,7 @@
       "action": "keep",
       "owner": "",
       "reason": "COUNT_ATTEST_READER_ROUTES, the route kinds (vlm, claude, sam, gemini, agreement) whose production reading can attest a count, that is every route but none; a membership check on the configured route, not a route selection.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini#6",
@@ -261,7 +261,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The optional section names (placement_planning, merged_vlm, claude, gemini, generation_pipeline, text_verification, qualification and others) a standalone correction profile may omit; a schema vocabulary of config keys, not a provider choice.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b",
@@ -269,7 +269,7 @@
       "action": "keep",
       "owner": "",
       "reason": "FLUX_IMAGES_MODEL_VARIANTS, the two Images Edit variant ids that name a FLUX.2 Klein pipeline; route validation tests a declared variant against it to decide which FLUX guards (token budget, reference cap) apply, so it recognises an approved identity and picks no model.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b,qwen-image-2.1,sdxl-inpaint-0.1",
@@ -277,7 +277,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The Literal of Images Edit model variants a route profile may declare (FLUX.2 Klein 4B and 9B, Qwen-Image-2.1, SDXL inpainting, operator-declared); the route's variant is a profile value and the Literal only closes the schema vocabulary so an unknown variant is refused.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini",
@@ -285,7 +285,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (local_vlm, gemini) tuple, one entry of the PLANNER_CHAIN_COMBINATIONS allowlist of member orderings the planner executor implements; it bounds capability and a profile chooses whether to use the ordering.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini#2",
@@ -293,7 +293,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The one-member (gemini,) tuple in PLANNER_CHAIN_COMBINATIONS, a Gemini-only planner chain the executor implements; it permits that shape for a profile that asks for it and selects nothing for any deployment.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini#3",
@@ -301,7 +301,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (gemini, local_vlm) tuple in PLANNER_CHAIN_COMBINATIONS: a Gemini primary with a local fallback; the last entry of the allowlist, and any chain not listed in the set is refused by name at validation.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini#4",
@@ -309,7 +309,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The editor service's optional section names (gemini, qualification) in the per-service standalone-section map; config key vocabulary that lets an editor profile omit the Gemini block, and a present block is still validated.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini,claude",
@@ -317,7 +317,7 @@
       "action": "keep",
       "owner": "",
       "reason": "PlannerChainMemberKind, the Literal of requirement-planner chain member kinds (local_vlm, gemini, claude, claude_escalation) the planner service can run; a profile chain is a list of these values and a kind outside the Literal fails validation.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini,claude#2",
@@ -325,7 +325,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CLOUD_PLANNER_MEMBERS: the chain member kinds (gemini, claude, claude_escalation) that call a metered cloud provider; the chain validator refuses a chain holding any of them when policy.allow_cloud is off, so it guards a policy and chooses no provider.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::CountVerificationSettings.validate_route::name-set::claude,gemini",
@@ -333,7 +333,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The loop over (claude, sam, gemini) in CountVerificationSettings.validate_route that requires each optional block to exist exactly when a route, agreement member or source counter uses that kind; it enforces presence and selects nothing (decision 659's local_vlm block has its own presence check beside it).",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::EditorServiceSelectionSettings::name-set::gemini",
@@ -341,7 +341,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The Literal of editor service backend kinds on EditorServiceSelectionSettings (sdxl_inpainting, flux2_klein_native_mask, qwen_image_2_1, gemini, external); the profile names the kind and the Literal only bounds which adapters exist, so an unknown backend is refused.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::LocalEditorSettings.validate_deployment_and_limits::name-set::flux2-klein-4b-distilled-native-mask-gguf-v1,flux2",
@@ -349,7 +349,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The exact identity tuple (package id, family, variant, task, layout, format, quantization, license family, support status) that validate_deployment_and_limits compares a native-mask FLUX.2 GGUF binding against; it checks that the bound artifact is the approved one and leaves the choice of package to the profile.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::LocalEditorSettings::name-set::flux2-klein-4b-distilled-native-mask-gguf-v1,qwen-image-2.1-weellm-components-v1",
@@ -357,7 +357,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The six approved model package ids listed in the Literal of LocalEditorSettings.model_package_id (two FLUX.2 Klein 4B packages, two Qwen-Image-2.1 snapshots and components, and the two GGUF/WeeLLM ones); each is an immutable reviewed artifact set, the profile picks one and an unlisted id fails validation.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::PlannerChainMember.provider_id::name-set::claude",
@@ -365,7 +365,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The {claude, claude_escalation} membership test in PlannerChainMember.provider_id that maps both member kinds to PROVIDER_CLAUDE; the two kinds are one provider by definition, and which members a chain holds is a profile value.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::claude",
@@ -373,7 +373,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, claude) credential role of the claude block's api_key_file in key_file_bindings, which keeps one key file from serving two roles; the path comes from the profile and gemini_vlm has its own role entry (decision 456).",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::gemini",
@@ -381,7 +381,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, gemini) credential role under which key_file_bindings registers the Gemini editor's api_key_file, so its file is checked for ownership and for not being shared across roles; the file path itself is a profile value.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::gemini#2",
@@ -389,7 +389,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, gemini) credential role under which key_file_bindings registers the api_key_file of each enabled Gemini generator; generators share the Gemini role by design and each path is a profile value.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::gemini#3",
@@ -397,7 +397,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The (provider, gemini) credential role of the VLM diagnostic's api_key_file in key_file_bindings (R2 WP9); the diagnostic reuses the Gemini editor role, and the path is a profile value.",
-      "source_sha256": "210c66769e68d39012625e88f6e583ab79db8e31882caeec835cbcc3dda6778c"
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
     },
     {
       "key": "image_correction/correction_production.py::_merged_edit_target::name-set::flux2",
@@ -405,7 +405,7 @@
       "action": "keep",
       "owner": "",
       "reason": "In _merged_edit_target, labels a FLUX route's token limit with its family flux2; the limit is the profile route's own counter and the chain order comes from candidate_policy.route_chain.",
-      "source_sha256": "31822a2bb5be26a134129035b27244de8985ee761989f283befe51fff086d7cd"
+      "source_sha256": "3c14b640869b79ff426ba43d7b2a61182905cb4f1e4fe4b2c0d11551d2d0b301"
     },
     {
       "key": "image_correction/count_qualification.py::<module>::name-set::claude",
@@ -461,7 +461,7 @@
       "action": "keep",
       "owner": "",
       "reason": "ORIGINS: closed vocabulary of the source-approval record for where an approved source image came from (flux2-laptop or user-photo); a record-format value that selects no model.",
-      "source_sha256": "0a29af4265b1d37dd26b35f2a86b8adeef7a9fed5d5e24856ed4497895f26711"
+      "source_sha256": "8304bbed75adf9a29f3f85380b752546e82c529d8186e9e4be1c0f0e76628cfc"
     },
     {
       "key": "image_correction/editor_model_packages.py::schema_only_editor_model_packages::name-set::flux2-klein-4b-distilled-generation-components",
@@ -477,7 +477,7 @@
       "action": "keep",
       "owner": "",
       "reason": "FLUX2_BACKEND_ID entry of _REFERENCE_CAPABILITY_PREFIXES: the reference capability prefix and the reference image ceiling of the FLUX.2 Klein backend; the backend in use is a profile value.",
-      "source_sha256": "38b432a5fef2a243a85d5b56006f538e4d50bddc74d111ed1f45ba7fd7fe88ac"
+      "source_sha256": "ce3c4ad5dfb8d592a41c82a1c7acb1aaf45d97549d2e71c8f9848b5823df82d0"
     },
     {
       "key": "image_correction/editor_service.py::<module>::name-set::qwen21-references-",
@@ -485,7 +485,7 @@
       "action": "keep",
       "owner": "",
       "reason": "QWEN21_BACKEND_ID entry of _REFERENCE_CAPABILITY_PREFIXES: the reference capability prefix and reference image ceiling of the Qwen-Image-2.1 backend; the service admits references only for listed backends.",
-      "source_sha256": "38b432a5fef2a243a85d5b56006f538e4d50bddc74d111ed1f45ba7fd7fe88ac"
+      "source_sha256": "ce3c4ad5dfb8d592a41c82a1c7acb1aaf45d97549d2e71c8f9848b5823df82d0"
     },
     {
       "key": "image_correction/embedding_families.py::EmbeddingRunIdentity::name-set::qwen3-instruct-envelope-v1,qwen3-vl-system-instruction-v1",
@@ -501,7 +501,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CALLER_IDS: the two request ids the FLUX private-HTTP qualification harness sends in its concurrency check; evidence-format identifiers of that harness, not a deployment choice.",
-      "source_sha256": "3742a262c16556240abf5c3b8a79a63c7b1cbc05db29bae2c0ca457c83b4880c"
+      "source_sha256": "9023e6124c1c78981d5024595eea3d7e0c8a51e05007d8fdd24bdf0ad9b4fa62"
     },
     {
       "key": "image_correction/flux2_private_http.py::HttpInput::name-set::flux-http-a,flux-http-b",
@@ -509,7 +509,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of the HttpInput evidence record, tying a stored input digest set to the harness request it fed; part of the qualification evidence schema.",
-      "source_sha256": "3742a262c16556240abf5c3b8a79a63c7b1cbc05db29bae2c0ca457c83b4880c"
+      "source_sha256": "9023e6124c1c78981d5024595eea3d7e0c8a51e05007d8fdd24bdf0ad9b4fa62"
     },
     {
       "key": "image_correction/flux2_private_http.py::HttpRawCandidate::name-set::flux-http-a,flux-http-b",
@@ -517,7 +517,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of the HttpRawCandidate evidence record, tying a stored candidate to the harness request it answered; the two ids are the evidence schema's, not a configurable value.",
-      "source_sha256": "3742a262c16556240abf5c3b8a79a63c7b1cbc05db29bae2c0ca457c83b4880c"
+      "source_sha256": "9023e6124c1c78981d5024595eea3d7e0c8a51e05007d8fdd24bdf0ad9b4fa62"
     },
     {
       "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-a",
@@ -525,7 +525,7 @@
       "action": "keep",
       "owner": "",
       "reason": "First (request id, mask name, seed) tuple of run_flux_http_qualification: the harness request flux-http-a with its batch_a mask; the seed is a parameter and the id is the evidence schema's.",
-      "source_sha256": "3742a262c16556240abf5c3b8a79a63c7b1cbc05db29bae2c0ca457c83b4880c"
+      "source_sha256": "9023e6124c1c78981d5024595eea3d7e0c8a51e05007d8fdd24bdf0ad9b4fa62"
     },
     {
       "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-b",
@@ -533,7 +533,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Second (request id, mask name, seed) tuple of run_flux_http_qualification: the harness request flux-http-b with its batch_b mask; the seed is a parameter and the id is the evidence schema's.",
-      "source_sha256": "3742a262c16556240abf5c3b8a79a63c7b1cbc05db29bae2c0ca457c83b4880c"
+      "source_sha256": "9023e6124c1c78981d5024595eea3d7e0c8a51e05007d8fdd24bdf0ad9b4fa62"
     },
     {
       "key": "image_correction/flux2_service_concurrency_smoke.py::<module>::name-set::flux-service-concurrency-a,flux-service-concurrency-b",
@@ -541,7 +541,7 @@
       "action": "keep",
       "owner": "",
       "reason": "_HAPPY_IDS: the two request ids of the FLUX service concurrency smoke whose reports must appear together; evidence identifiers of the smoke harness, not a deployment value.",
-      "source_sha256": "3b5e85ed1d76d34678ecbf9c5cc95635481b3989fa6f6c2f3f73667aec0dcb61"
+      "source_sha256": "39eabc6bf781444f4128b1b23a0f9696844306e5e377c6410f97582cca401718"
     },
     {
       "key": "image_correction/generation_acceptance.py::GenerationCountGate.__post_init__::name-set::claude,gemini",
@@ -549,7 +549,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed list of count route kinds GenerationCountGate accepts in __post_init__; the route is the configured one and gemini has no qualification report to bind, so its count row stays unattested.",
-      "source_sha256": "e2f3bfb601575434d552359dfdf4e7d0d8399bd3795fb8a50809c901b3c420d7"
+      "source_sha256": "dc3d2f0b03f9a1c36277911cb756dac644660fdfcf9d2f96c9ba1cf487601ed7"
     },
     {
       "key": "image_correction/generation_registry.py::<module>::decision-set::512",
@@ -565,7 +565,7 @@
       "action": "keep",
       "owner": "",
       "reason": "SERVED_RUNTIME_DISTRIBUTIONS: the installed Python distributions (torch, diffusers, openai and others) whose versions the served-runtime report records; openai is a library name, not a provider choice.",
-      "source_sha256": "da59f1dd69bd79a816f4427ec4008d6dcd0b39f1b50e14f1b2aa259ef428240d"
+      "source_sha256": "9b8b21f3aca8b9336f9d5bac689f41e389c422571966e4bdaea0da15387badb8"
     },
     {
       "key": "image_correction/merged_concept_evidence.py::<module>::name-set::claude,gemini",
@@ -589,7 +589,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Annotation of _CallState.route (local, claude, gemini, or None until a reply is accepted): the stored route label of the merged call; it records the route used and does not pick it.",
-      "source_sha256": "a1d29232728fd0a626b8bd7e15f1ac33c34c5ccef4e6fdbfab44e4188d698fcb"
+      "source_sha256": "ee1db9db7d4623bcdf91516c6f86adddb514297bf7d4aaed5177edd56336f0af"
     },
     {
       "key": "image_correction/merged_vlm_service.py::_cloud_route::name-set::claude,gemini",
@@ -597,7 +597,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Return type of _cloud_route, which turns a planner provider descriptor into the stored route label (claude or gemini) and refuses any other kind; the descriptor comes from the profile.",
-      "source_sha256": "a1d29232728fd0a626b8bd7e15f1ac33c34c5ccef4e6fdbfab44e4188d698fcb"
+      "source_sha256": "ee1db9db7d4623bcdf91516c6f86adddb514297bf7d4aaed5177edd56336f0af"
     },
     {
       "key": "image_correction/openai_images_editor.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b,qwen-image-2.1,sdxl-inpaint-0.1",
@@ -605,7 +605,7 @@
       "action": "keep",
       "owner": "",
       "reason": "ModelVariant literal of the Images Edit adapter, the same closed set as the profile's variant vocabulary (plus operator-declared); the profile supplies the value and an unlisted one is refused.",
-      "source_sha256": "2171d94273e174421ec1e0d54a0af9314fff6c82292c71c9aab6229787212a48"
+      "source_sha256": "5ab7cc5d44cb47b85519733ecd7e36e31c208f0a115bc50aee3a3a511b0d8859"
     },
     {
       "key": "image_correction/planner_failure_capture.py::<module>::name-set::claude",
@@ -613,7 +613,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CapturePath literal of the planner schema-failure capture (local, claude, merged): which planner path a saved failure came from, read by the offline replay only; it is a record label.",
-      "source_sha256": "a8eba0103c1e1b4f5b7befad08e8d2071d237b30f8d60f9d3dd7d479665c089c"
+      "source_sha256": "53c8e3293d7892af16e2bbaa7392461ae77ece68fc256e875a8681661465f6ba"
     },
     {
       "key": "image_correction/provider_windows.py::<module>::name-set::gemini",
@@ -629,7 +629,7 @@
       "action": "keep",
       "owner": "",
       "reason": "HTTP_CALLER_IDS: the two caller ids of the Qwen-Image-2.1 HTTP qualification harness; fixed evidence-schema identifiers, not a configurable value.",
-      "source_sha256": "29ad0acb692ebac9554d0d42806a0cf686a00db25a082754adc7c008b3100037"
+      "source_sha256": "e9f1c5c9f24e79c6ce3cba310aadca4f4b00814faec6b9e1024c328294c39fa0"
     },
     {
       "key": "image_correction/qwen21_qualification.py::<module>::name-set::qwen-service-a,qwen-service-b",
@@ -637,7 +637,7 @@
       "action": "keep",
       "owner": "",
       "reason": "SERVICE_IDS: the two request ids the Qwen-Image-2.1 service qualification sends together; evidence identifiers of that harness, not a deployment choice.",
-      "source_sha256": "29ad0acb692ebac9554d0d42806a0cf686a00db25a082754adc7c008b3100037"
+      "source_sha256": "e9f1c5c9f24e79c6ce3cba310aadca4f4b00814faec6b9e1024c328294c39fa0"
     },
     {
       "key": "image_correction/qwen21_qualification.py::Qwen21CaseEvidence::name-set::qwen-base-instruction,qwen-base-reference",
@@ -645,7 +645,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of Qwen21CaseEvidence pairing the instruction and reference base cases with their fixed ids (_BASE_CASE_IDS); part of the qualification evidence schema.",
-      "source_sha256": "29ad0acb692ebac9554d0d42806a0cf686a00db25a082754adc7c008b3100037"
+      "source_sha256": "e9f1c5c9f24e79c6ce3cba310aadca4f4b00814faec6b9e1024c328294c39fa0"
     },
     {
       "key": "image_correction/qwen21_qualification.py::Qwen21HttpCandidate::name-set::qwen-http-a,qwen-http-b,qwen-http-reference",
@@ -653,7 +653,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of Qwen21HttpCandidate: the three request ids an HTTP qualification candidate may carry (a, b and the reference request); evidence-schema ids, not a deployment value.",
-      "source_sha256": "29ad0acb692ebac9554d0d42806a0cf686a00db25a082754adc7c008b3100037"
+      "source_sha256": "e9f1c5c9f24e79c6ce3cba310aadca4f4b00814faec6b9e1024c328294c39fa0"
     },
     {
       "key": "image_correction/qwen21_qualification.py::_run_http_qualification::name-set::qwen-http-a",
@@ -661,7 +661,7 @@
       "action": "keep",
       "owner": "",
       "reason": "First (request id, seed) pair of the HTTP qualification request dict: qwen-http-a with seed_a; the id is the harness evidence id and the seed is a function parameter.",
-      "source_sha256": "29ad0acb692ebac9554d0d42806a0cf686a00db25a082754adc7c008b3100037"
+      "source_sha256": "e9f1c5c9f24e79c6ce3cba310aadca4f4b00814faec6b9e1024c328294c39fa0"
     },
     {
       "key": "image_correction/qwen21_qualification.py::_run_http_qualification::name-set::qwen-http-b",
@@ -669,7 +669,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Second (request id, seed) pair of the HTTP qualification request dict: qwen-http-b with seed_b; the id is the harness evidence id and the seed is a function parameter.",
-      "source_sha256": "29ad0acb692ebac9554d0d42806a0cf686a00db25a082754adc7c008b3100037"
+      "source_sha256": "e9f1c5c9f24e79c6ce3cba310aadca4f4b00814faec6b9e1024c328294c39fa0"
     },
     {
       "key": "image_correction/qwen_prompt_contract.py::QwenPromptContract::name-set::qwen21-raw-template-rope-v1,qwen21-raw-template-rope-sglang-v1",
@@ -685,7 +685,7 @@
       "action": "keep",
       "owner": "",
       "reason": "DemandService literal: the service label values of the exported service-demand gauge, one per service front; these are metric label names and select no model.",
-      "source_sha256": "3422256ffb8e808ae56c452323ef84ae4f976d9a63824539cc969a0e5ff18ba2"
+      "source_sha256": "7320334e0746b3d638da795bf0a8e6e17f0ab6a4d8cf563a7c93116163c9c105"
     },
     {
       "key": "image_correction/vast_host.py::<module>::name-set::ANTHROPIC,CLAUDE,GEMINI,OPENAI",
@@ -693,7 +693,7 @@
       "action": "keep",
       "owner": "",
       "reason": "FOREIGN_ENV_PREFIXES, environment variable prefixes of other providers' and Vast credentials that a rented host must never receive (decision 217); a refusal list that protects keys and picks no provider.",
-      "source_sha256": "21e1a24ec6dfa3629c03361a6288de592f140f2e139c723892fcb90b3073e6cd"
+      "source_sha256": "c4230c5e7f1c455d52929a09df0dc071210a59eb40982945e6aeb30c6ad9100f"
     },
     {
       "key": "image_correction/vast_host.py::<module>::name-set::sglang",
@@ -701,7 +701,7 @@
       "action": "keep",
       "owner": "",
       "reason": "VARIANT_RUNTIMES (weellm, sglang, vllm_omni), the serving runtimes a model variant may be judged against in a rented-host profile, next to the verdict words; each variant's own profile entry states its runtime and verdict.",
-      "source_sha256": "21e1a24ec6dfa3629c03361a6288de592f140f2e139c723892fcb90b3073e6cd"
+      "source_sha256": "c4230c5e7f1c455d52929a09df0dc071210a59eb40982945e6aeb30c6ad9100f"
     },
     {
       "key": "image_correction/vast_remote.py::_key_file::name-set::ANTHROPIC,GEMINI,CLAUDE",
@@ -717,7 +717,7 @@
       "action": "keep",
       "owner": "",
       "reason": "AttachedKind literal: the two attached OpenAI-compatible server kinds the VLM backend supports; the profile selects the kind and the endpoint, and an unlisted kind is refused.",
-      "source_sha256": "450dc9e0cd53812d9db9fde620c33ecf5315fa568f3a73654d4cc84612872a36"
+      "source_sha256": "a126ea5a825e80881937afd98eaa5fb75610dd1c6e06030c0420ca4db2f5ccbd"
     },
     {
       "key": "image_correction/vlm_diagnostic.py::<module>::name-set::gemini-vlm-diagnostic",
@@ -725,7 +725,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The gemini_diagnostic entry of _ARM_EXTRACTION: its diagnostic arm uses the Gemini extraction method with the fixed stage label gemini-vlm-diagnostic; the arm exists only for that comparison.",
-      "source_sha256": "30d6a9636ab9304a9ed12f2fd15c6de8611cb94b6c7415252dd9b81a9569433b"
+      "source_sha256": "5d8b1d74c679b83a48ed9993278980121b43edf3d59a6c311eca18c45145ee73"
     },
     {
       "key": "image_correction/vlm_diagnostic.py::<module>::name-set::qwen-diagnostic-thinking-off",
@@ -733,7 +733,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The qwen_thinking_off entry of _ARM_EXTRACTION: its diagnostic arm uses the local extraction method with the fixed stage label qwen-diagnostic-thinking-off; the arms are the diagnostic's own.",
-      "source_sha256": "30d6a9636ab9304a9ed12f2fd15c6de8611cb94b6c7415252dd9b81a9569433b"
+      "source_sha256": "5d8b1d74c679b83a48ed9993278980121b43edf3d59a6c311eca18c45145ee73"
     },
     {
       "key": "image_correction/vlm_diagnostic.py::<module>::name-set::qwen-diagnostic-thinking-on",
@@ -741,7 +741,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The qwen_thinking_on entry of _ARM_EXTRACTION: its diagnostic arm uses the local extraction method with the fixed stage label qwen-diagnostic-thinking-on; the arms are the diagnostic's own.",
-      "source_sha256": "30d6a9636ab9304a9ed12f2fd15c6de8611cb94b6c7415252dd9b81a9569433b"
+      "source_sha256": "5d8b1d74c679b83a48ed9993278980121b43edf3d59a6c311eca18c45145ee73"
     },
     {
       "key": "image_correction/vlm_provider_ids.py::resolve_pinned_window_ids::name-set::claude",
@@ -773,7 +773,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Set comprehension in require_supported that builds the qualified (family, variant, gguf, quantization, llama_cpp) identities from APPROVED_VLM_GGUF_IDENTITIES; it checks a descriptor against approved artifacts.",
-      "source_sha256": "d663e1fa20a979ecc113832b0807571679a6f6e6eccb587b215d679488796997"
+      "source_sha256": "86453ed78c8b59fb6d56fdc696674ea7bea5c38d31fe84bc69d08afb7a899c8a"
     },
     {
       "key": "image_correction/wp8_contracts.py::ScorerIdentity::name-set::claude-code",
@@ -781,7 +781,7 @@
       "action": "keep",
       "owner": "",
       "reason": "host literal of ScorerIdentity (codex, claude-code, human): which scorer host produced a stored WP8 score; evidence labelling in a sealed record, no route or model is derived from it.",
-      "source_sha256": "86e1f8176cda206111a39d454171119f8982c9586459e83a46aa12814ca47ff9"
+      "source_sha256": "5188d3bf8bddfd279480073b8a35144c0fc09742301093f7657d359b3d1101d9"
     },
     {
       "key": "image_correction/route_a_credential_shape.py::<module>::name-table::anthropic",
@@ -797,7 +797,7 @@
       "action": "keep",
       "owner": "",
       "reason": "FOREIGN_CREDENTIAL_FAMILIES names the route_a_credential_shape families a rented host refuses in an env value or key file (decision 217: only the Hugging Face token may exist there); a credential-refusal invariant, not a provider choice.",
-      "source_sha256": "21e1a24ec6dfa3629c03361a6288de592f140f2e139c723892fcb90b3073e6cd"
+      "source_sha256": "c4230c5e7f1c455d52929a09df0dc071210a59eb40982945e6aeb30c6ad9100f"
     },
     {
       "key": "image_correction/claude_call_ledger.py::ClaudeCallLedger._valid_named_edit_receipt::name-set::flux",
@@ -805,7 +805,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed arm discriminators in the named edit receipt format; the receipt is checked against the reservation already authorized by the manifest.",
-      "source_sha256": "42fdd0fb4d513c71d7d0901993d0c185a7be0a7c27a1d8348449042e5eb9aebd"
+      "source_sha256": "ef4a09a96a90f16ed2623f6f37f2a09150753cfc3857098590690f44fe60b06e"
     },
     {
       "key": "image_correction/named_edit_manifest.py::<module>::name-set::flux",
@@ -813,7 +813,7 @@
       "action": "keep",
       "owner": "",
       "reason": "EditArm is the on-disk manifest discriminator for registered Flux and Codex artifacts. The profile and manifest supply the active arms.",
-      "source_sha256": "f042a457db1782d79d291ee3d19228eaf98232c5fe6c0241e1c71ae9ec219abb"
+      "source_sha256": "3f667d8fd7bd0c648394376df8df7012b9e4658b91558cda1c53ef2920e446d5"
     },
     {
       "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude",
@@ -821,7 +821,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The registered Flux arm uses its named Claude planner slots. Profile admission refuses any chain that could bypass the manifest's planner and reader accounting.",
-      "source_sha256": "5f481bd1950d56ba211641e0f985af1d176467ade9664a4ce258c6b2feed477f"
+      "source_sha256": "b82b8f8b89a588dd69133ddadc6704983d39cf406f91a59255bf749a4b0729c0"
     },
     {
       "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude#2",
@@ -829,7 +829,47 @@
       "action": "keep",
       "owner": "",
       "reason": "The diagnostic-only arm admits local planning or the same Claude-only chain; a fallback chain could dispatch work outside its registered authority.",
-      "source_sha256": "5f481bd1950d56ba211641e0f985af1d176467ade9664a4ce258c6b2feed477f"
+      "source_sha256": "b82b8f8b89a588dd69133ddadc6704983d39cf406f91a59255bf749a4b0729c0"
+    },
+    {
+      "key": "image_correction/config.py::OcrSettings::name-set::gemini,claude",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The OCR profile accepts the closed reader discriminators implemented by the OCR service; the profile selects the reader.",
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
+    },
+    {
+      "key": "image_correction/config.py::RuntimeSettings.validate_claude_boundary::name-set::claude",
+      "class": "safety-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The standalone Claude arm can reserve its provider-specific ledger window only for the single Claude planner chain, with v16 and separate count-reader admission.",
+      "source_sha256": "f76b60ad548cf51478bccccc736b014cc9cb7753b62305e73c01214bf7a3d1ef"
+    },
+    {
+      "key": "image_correction/ocr_contracts.py::<module>::name-set::gemini,claude",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The OCR evidence wire groups the two cloud OCR reader discriminators when deciding which reader statuses are observed.",
+      "source_sha256": "2407612c74cb1aaf9ace009a5e805a8442446a0bca145889a6cc10708fdf3fca"
+    },
+    {
+      "key": "image_correction/ocr_identity.py::line_boxes_status::name-set::gemini,claude",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Cloud and local VLM OCR readers share the observable line-box status vocabulary; this capability check never selects a reader.",
+      "source_sha256": "2fb29c07836e7f428e5b5058fb4c4400a89c5d7b5bc147732abe9e9c27fc5679"
+    },
+    {
+      "key": "image_correction/ocr_settings.py::OcrSettings.validate_contract::name-set::gemini,claude",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The reader settings validator requires the cloud options block exactly for supported cloud OCR reader discriminators.",
+      "source_sha256": "a48f967c8ea1d3df8d55a9347466c30126bcffee0d692f19e8fbb636e6266793"
     }
   ]
 }

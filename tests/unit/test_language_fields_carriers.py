@@ -54,6 +54,7 @@ def merged_plan(**overrides: Any) -> dict[str, Any]:
         "coverage_complete": body["coverage_complete"],
         "requirements": body["requirements"],
         "non_visual": body["non_visual"],
+        "source_selectors": body["source_selectors"],
     }
 
 
@@ -129,6 +130,7 @@ def test_a_merged_ledger_without_the_profile_flag_carries_no_record() -> None:
             for item in merged_plan()["requirements"]
         ],
         "non_visual": merged_plan()["non_visual"],
+        "source_selectors": [],
         "coverage_complete": True,
     }
     off = run_merged(stripped, bound=None, required=False)
@@ -216,6 +218,7 @@ def test_the_candidate_limits_refuse_a_bad_quote_bound(bound: Any) -> None:
         LedgerExtractionLimits(
             max_response_bytes=65_536,
             image_reference_max_quote_characters=64,
+            wire_revision="v15",
             language_fields_max_quote_characters=bound,
         )
 
@@ -224,6 +227,7 @@ def test_the_candidate_limits_default_to_off() -> None:
     limits = LedgerExtractionLimits(
         max_response_bytes=65_536,
         image_reference_max_quote_characters=64,
+        wire_revision="v15",
     )
     assert limits.language_fields_max_quote_characters is None
 

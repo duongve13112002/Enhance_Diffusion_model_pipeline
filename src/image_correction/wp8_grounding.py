@@ -60,9 +60,8 @@ ANNOTATION_SCHEMA = "r2-wp8-grounding-annotation-v1"
 VISUAL_REVIEW_SCHEMA = "r2-wp8-grounding-visual-v1"
 # Artifact-bound identity of the accepted C2 placement contract.
 ACCEPTED_PLACEMENT_REVISION = "PLACEMENT_REFINE_V09"
-# Protocol-bound copy of observation_audit.PlacementCode. A test on the
-# merged C2 code asserts equality. An unknown ``placement_`` code is protocol drift and fails
-# closed instead of being ignored.
+# Protocol-bound placement reason codes. A test against observation_audit.PlacementCode asserts
+# equality. An unknown ``placement_`` code is protocol drift and fails closed.
 PLACEMENT_WIRE_CODES: tuple[str, ...] = (
     "placement_not_configured",
     "placement_not_permitted",

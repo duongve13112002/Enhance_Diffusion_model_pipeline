@@ -40,12 +40,13 @@ from image_correction.requirement_reconciliation import (
 from tests.unit import ledger_fold_shapes as shapes
 from tests.unit.test_ledger_fold import (
     PHO,
+    REMOVAL,
     UNCLEAR,
     WRONG,
     _bindings,
     default_state,
-    edit10,
     index_of,
+    reconciliation_ledger,
     texts,
 )
 
@@ -207,9 +208,9 @@ def test_a_satisfied_negative_over_a_violated_slated_dependency_is_still_a_confl
     # The ledger keeps the negative bound to its entity: the negative reads "satisfied"
     # (absent) while that entity is violated and slated, which a negative must not turn into a
     # pending re-check.
-    ledger = edit10(fold=True)
+    ledger = reconciliation_ledger()
     entity = ("entity", "bát mì")
-    negative = ledger.requirements[index_of(ledger, "negative", "Đổi bát mì")]
+    negative = ledger.requirements[index_of(ledger, *REMOVAL)]
     entity_id = ledger.requirements[index_of(ledger, *entity)].id
     assert entity_id in negative.depends_on
     result = reconcile_qwen_observations(ledger, _bindings(ledger, {entity: WRONG}, (entity,)))
@@ -318,7 +319,7 @@ def test_assembly_preserves_exactly_the_satisfied_rows_that_are_not_pending(
 
 
 def test_violated_with_no_edit_is_review_on_both_sides() -> None:
-    ledger = edit10(fold=True)
+    ledger = reconciliation_ledger()
     report = _bindings(ledger, {PHO: WRONG}, ())
     result = reconcile_qwen_observations(ledger, report)
     assert result.outcome is ReconciliationOutcome.NEEDS_REVIEW
@@ -371,8 +372,6 @@ def test_a_folded_fragment_must_match_its_reason() -> None:
 # False in a literal. No caller passes a literal True.
 LITERAL_FALSE = {
     ("prompt_enhancement.py", "ledger_from_planner_payload"),
-    ("reviewed_ledger.py", "ledger_from_planner_payload"),
-    ("vlm_diagnostic.py", "ledger_from_planner_payload"),
     ("vlm_diagnostic.py", "RequirementPlanningInvocation"),
     ("generation_planning.py", "RequirementPlanningInvocation"),
     # C11 split-repair splitter (63789d52): a generation job's planner call is never an edit.
@@ -419,6 +418,8 @@ def test_every_caller_passes_the_job_kind_through_or_a_literal_false() -> None:
         ("merged_vlm_service.py", "bind_merged_plan"): {"step.edit_instruction"},
         ("merged_vlm_edit.py", "MergedStep"): {"planning.edit_instruction"},
         ("correction_production.py", "RequirementPlanningInvocation"): {"request.edit_instruction"},
+        ("reviewed_ledger.py", "ledger_from_planner_payload"): {"edit_selector_plan"},
+        ("vlm_diagnostic.py", "ledger_from_planner_payload"): {"invocation.edit_instruction"},
     }
     assert flat == expected
 

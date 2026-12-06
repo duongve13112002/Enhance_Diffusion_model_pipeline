@@ -1,15 +1,22 @@
 """Regression cases for decision 789's first review, with labelled provider doubles."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from image_correction.generation_acceptance import build_generation_verification_request
-from image_correction.requirement_ledger import LedgerStatus, PlannerAttemptKind
+from image_correction.requirement_ledger import (
+    LedgerStatus,
+    PlannerAttemptKind,
+    RequirementPlannerPayload,
+)
 from image_correction.requirement_planner import PlannerProviderKind, PlannerServiceDecision
 from image_correction.text_expectations import plan_text_expectations
 from tests.config_factories import make_requirement_planner_service
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_merged_vlm_escalation_service import GOLD, RouteDouble, execute, outage
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 from tests.unit.test_typed_negative_scope import (
@@ -69,7 +76,8 @@ async def test_decision_795_allows_one_repair_of_a_missing_target(case, text, su
     else:
         rows = [entity(subject), dependent(text, "negative", 0, 0)]
     index = len(rows) - 1
-    first = json.loads(reply(*rows).model_dump_json(exclude_unset=True))
+    payload = cast(Callable[..., RequirementPlannerPayload], reply)(*rows)
+    first = current_planner_reply(payload.model_dump(mode="json", exclude_unset=True))
     repaired = json.loads(json.dumps(first))
     if case == "declared":
         first["coverage_complete"] = "yes"

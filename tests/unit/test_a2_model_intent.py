@@ -590,8 +590,8 @@ def test_command_carrier_indexes_cannot_escape_the_model_reply(indexes):
             command_ledger(command_fixture(indexes))
     else:
         ledger = command_ledger(command_fixture(indexes))
-        # Only an explicitly covered, flagged negative discharges the order's car dependency.
-        assert (ledger.coverage_verdict.value == "trusted") is (2 in indexes)
+        # A folded swap needs both the flagged exclusion and a bound destination carrier.
+        assert (ledger.coverage_verdict.value == "trusted") is ({1, 2} <= set(indexes))
         known = {item.id for item in ledger.requirements}
         assert all(
             set(fragment.model_carriers or ()) <= known for fragment in ledger.folded_fragments
@@ -808,7 +808,9 @@ def test_reviewed_admission_uses_model_atomicity_and_exact_nfc(raw: str, quote: 
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     # Labelled profile double: no provider, report, model or network access.
-    settings = SimpleNamespace(language_fields=SimpleNamespace(mode="off"))
+    settings = SimpleNamespace(
+        language_fields=SimpleNamespace(mode="off"), count_verdict=SimpleNamespace(route="none")
+    )
     body = {
         "contract_version": "3",
         "coverage_complete": True,

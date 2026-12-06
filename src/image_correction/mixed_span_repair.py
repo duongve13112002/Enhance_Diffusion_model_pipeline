@@ -40,7 +40,7 @@ from typing import Any, Final, Literal, Protocol, get_args
 from image_correction.auto_reference_evidence import MAX_STATED_ATTRIBUTE_CHARACTERS
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
-from image_correction.contracts import RegistryId
+from image_correction.contracts import PlannerWireRevision, RegistryId
 from image_correction.requirement_ledger import PlannerAttemptOutcome
 
 # Protocol-bound (the ``RegistryId`` bound, read from that type): a split key
@@ -482,6 +482,7 @@ class PlannerProviderSplitter:
 
     provider: Any
     invocation: Callable[[], Any]
+    wire_revision: PlannerWireRevision
 
     @property
     def identity(self) -> tuple[str, str]:
@@ -504,6 +505,7 @@ class PlannerProviderSplitter:
                 f"{SPLIT_TEMPLATE_SHA256}\0{request.user_text}".encode()
             ).hexdigest(),
             include_source_image=False,
+            wire_revision=self.wire_revision,
         )
         deadline = time.monotonic() + timeout_seconds
         completion = await self.provider.complete(

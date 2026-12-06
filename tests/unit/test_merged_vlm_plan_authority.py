@@ -67,6 +67,7 @@ def _plan(*requirements: tuple[int, str], non_visual: tuple[tuple[int, str], ...
             for segment, excerpt in requirements
         ],
         "non_visual": [{"segment": s, "excerpt": e} for s, e in non_visual],
+        "source_selectors": [],
     }
 
 
@@ -186,6 +187,7 @@ def test_a_plan_the_planner_model_refuses_keeps_its_fixed_schema_codes_as_eviden
             },
         ],
         "non_visual": [],
+        "source_selectors": [],
     }
     transport = TransportDouble(default=oracle(GOLD, plan=bound))
     outcome = _run(

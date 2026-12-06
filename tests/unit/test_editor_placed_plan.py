@@ -409,6 +409,19 @@ def test_model_facing_schema_is_byte_identical_to_the_base() -> None:
     assert "target_quotes" not in region["required"]
     assert target_quotes["default"] is None
     assert [branch["type"] for branch in target_quotes["anyOf"]] == ["array", "null"]
+    # The v15 source-selector audit adds one optional normalized XYXY tuple (d339e7df).
+    selector_box = region["properties"].pop("source_selector_box_xyxy_norm")
+    assert "source_selector_box_xyxy_norm" not in region["required"]
+    assert selector_box["default"] is None
+    assert selector_box["anyOf"] == [
+        {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "prefixItems": [{"type": "number"}] * 4,
+        },
+        {"type": "null"},
+    ]
     for model, field, default, value_type in (
         ("RequirementSource", "start", None, "integer"),
         ("RequirementSource", "end", None, "integer"),

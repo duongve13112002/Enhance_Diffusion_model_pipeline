@@ -172,8 +172,8 @@ def test_the_job_kind_keyword_is_required_and_must_be_a_bool() -> None:
 
 def test_model_commands_fold_without_narrowing_the_negative_evidence() -> None:
     folded = edit10(fold=True)
-    assert folded.status is LedgerStatus.COMPLETE
-    assert folded.coverage_verdict is CoverageVerdict.TRUSTED
+    assert folded.status is LedgerStatus.NEEDS_REVIEW
+    assert {item.code for item in folded.diagnostics} == {"planner_operation_attachment_conflict"}
     assert ("event", "Đổi") not in texts(folded) and ("event", "thành") not in texts(folded)
     negative = next(item for item in folded.requirements if item.kind is RequirementKind.NEGATIVE)
     assert negative.text == "Đổi bát mì"
@@ -191,7 +191,8 @@ def test_model_commands_fold_without_narrowing_the_negative_evidence() -> None:
 
 def test_demo_two_edit9_drops_both_verb_events() -> None:
     folded = edit9(fold=True)
-    assert folded.coverage_verdict is CoverageVerdict.TRUSTED
+    assert folded.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert {item.code for item in folded.diagnostics} == {"planner_operation_attachment_conflict"}
     assert ("event", "Đổi") not in texts(folded) and ("event", "thành") not in texts(folded)
     assert [f.reason for f in folded.folded_fragments] == ["edit_verb_event", "edit_verb_event"]
     # The negative already sits on its entity's span: nothing to narrow, it stays as it is.
@@ -202,8 +203,8 @@ def test_demo_two_edit9_drops_both_verb_events() -> None:
 def test_the_folded_negative_stays_audited_and_is_never_exempted() -> None:
     # F1 (decision 516): the re-spanned negative is still one requirement the audit must answer,
     # and a not-applicable answer on it (or on the count) still ends in review.
-    folded = edit10(fold=True)
-    negative = index_of(folded, *BOWL)
+    folded = reconciliation_ledger()
+    negative = index_of(folded, *REMOVAL)
     for target in (negative, index_of(folded, "count", "một")):
         states = [SAT] * len(folded.requirements)
         states[negative] = ABSENT
@@ -298,20 +299,11 @@ def test_the_folded_edit10_with_unsupported_attachments_requires_review(
     incoming_violated: bool,
 ) -> None:
     ledger = edit10(fold=True)
+    # Decision 856 moves the refusal before observation, independently of any image verdict.
     answers = {PHO: WRONG, BOWL: WRONG} if incoming_violated else {BOWL: WRONG}
-    plan = folded_plan(ledger, shapes.EDIT_PROMPT, answers)
-    assert plan.recommendation.value == "review"
-    assert plan.open_questions == (
-        "Replacement bindings or dependent requirements require review.",
-    )
-    assert not plan.edits and not plan.regions
-    result = reconcile_audit_plan(ledger, plan)
-    assert result.outcome is ReconciliationOutcome.NEEDS_REVIEW
-    assert result.reason_codes == (
-        "observation_dependency_conflict"
-        if incoming_violated
-        else "observation_recommendation_conflict",
-    )
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
+        folded_payload(ledger, answers)
 
 
 def test_the_folded_negative_alone_violated_also_reaches_an_edit() -> None:
@@ -354,13 +346,33 @@ def _bindings(
 
 
 COUNT = ("count", "một")
+REMOVAL = ("negative", "Bỏ bát mì")
+
+
+def reconciliation_ledger() -> RequirementLedger:
+    """An independent removal and quantified add with the same dependency topology."""
+    prompt = "Bỏ bát mì rồi thêm một bát phở bò trên bàn."
+    rows = shapes.spans(
+        prompt,
+        ("bát mì", "entity", "object_remove", None),
+        (REMOVAL[1], "negative", "object_remove", (0,)),
+        ("bàn", "entity", "layout", None),
+        ("trên bàn", "relation", "layout", (2, 4)),
+        (PHO[1], "entity", "object_add", None),
+        (COUNT[1], "count", "count", (4,)),
+        ("Bỏ", "event", "object_remove", (0,)),
+    )
+    rows = tuple((*row[:4], index in {1, 6}, row[5]) for index, row in enumerate(rows))
+    ledger = shapes.ledger(prompt, rows, edit_instruction=True, negative_targets={1: 0})
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED and len(ledger.folded_fragments) == 1
+    return ledger
 
 
 def reasons(
     answers: dict[tuple[str, str], tuple[RequirementStatus, ObservationType]],
     edit_texts: tuple[tuple[str, str], ...],
 ) -> tuple[ReconciliationOutcome, tuple[str, ...]]:
-    ledger = edit10(fold=True)
+    ledger = reconciliation_ledger()
     result = reconcile_qwen_observations(ledger, _bindings(ledger, answers, edit_texts))
     return result.outcome, result.reason_codes
 
@@ -373,7 +385,7 @@ def test_a_satisfied_dependent_of_a_slated_violated_entity_is_pending_not_confli
 
 
 def test_the_rule_needs_the_violated_dependency_to_be_slated_for_edit() -> None:
-    outcome, codes = reasons({PHO: WRONG, BOWL: WRONG}, (BOWL,))
+    outcome, codes = reasons({PHO: WRONG, REMOVAL: WRONG}, (REMOVAL,))
     assert outcome is ReconciliationOutcome.NEEDS_REVIEW
     assert "observation_dependency_conflict" in codes
 
@@ -405,7 +417,7 @@ def test_a_satisfied_dependent_of_an_unedited_violated_entity_is_a_conflict() ->
 
 
 def test_pending_ids_are_a_pure_function_of_ledger_statuses_and_edit_ids() -> None:
-    ledger = edit10(fold=True)
+    ledger = reconciliation_ledger()
     statuses = {item.id: RequirementStatus.SATISFIED for item in ledger.requirements}
     pho = ledger.requirements[index_of(ledger, *PHO)]
     count = ledger.requirements[index_of(ledger, *COUNT)]
@@ -427,7 +439,7 @@ def test_reconciliation_and_assembly_agree_on_which_rows_are_pending(
 ) -> None:
     # One function at every recompute site: for any statuses and any edit set the reconciliation
     # conflict is exactly "a satisfied, non-pending row with a non-satisfied dependency".
-    ledger = edit10(fold=True)
+    ledger = reconciliation_ledger()
     pairs = (SAT, WRONG, UNCLEAR, NOT_APPLICABLE)
     answers = {
         (item.kind.value, item.text): ABSENT
@@ -747,7 +759,13 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
     ids = {item.id for item in on.requirements}
     assert all(dep in ids for item in on.requirements for dep in item.depends_on)
     if off.status is LedgerStatus.COMPLETE and off.coverage_verdict is CoverageVerdict.TRUSTED:
-        assert on.status is LedgerStatus.COMPLETE and on.coverage_verdict is CoverageVerdict.TRUSTED
+        # Edit admission can additionally refuse an incomplete operation (decision 856).
+        if on.status is LedgerStatus.NEEDS_REVIEW:
+            assert on.diagnostics and all(
+                item.code.startswith("planner_operation_") for item in on.diagnostics
+            )
+        else:
+            assert on.coverage_verdict is CoverageVerdict.TRUSTED
     for fragment in on.folded_fragments:
         assert fragment.change_kind in frozenset(ChangeKind) or fragment.reason in {
             "requested_edit_negative_respan",

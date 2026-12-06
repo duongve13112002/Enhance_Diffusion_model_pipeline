@@ -207,6 +207,12 @@
       "default": "lambda value: value == 0"
     },
     {
+      "key": "exclude-if::image_correction/requirement_ledger.py::RequirementLedger::-#2",
+      "class": "protocol-bound",
+      "reason": "evidence-zero",
+      "default": "lambda value: value == 0"
+    },
+    {
       "key": "field-default::image_correction/audit_service.py::QwenAuditExecutionReceipt::schema_version",
       "class": "protocol-bound",
       "reason": "wire-constant",

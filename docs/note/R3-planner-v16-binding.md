@@ -10,6 +10,11 @@ to select the standalone revision and reader route.
 
 ## Offline evidence
 
+The generation planner forwards the selected wire revision into its local
+split-request metadata and candidate extraction. WP8 grounding accepts the
+v16 count-verdict refusal code; the archived V09 qualification keeps its
+original revision.
+
 - Evidence-derived fixtures for `gen-cnt-01`, `obj-02-r3`, `cnt-02`, `vn-02`,
   `neg-01` and `neg-03` produced 6 trusted graphs. All 6 unsafe twins refused.
   The observed false-refusal count was 0 of 6 on the scripted positives.
@@ -64,8 +69,10 @@ that request to fail. The provider's compiler result remains unknown.
 Claude sends one closed requirement-row schema for v16 normal and repair in
 `claude.response_format_mode: json_schema`. The optional image ordinal uses an
 integer in the grammar to avoid its 64-way enum. The prompt and local payload
-retain the ordinal bound. The client enforces kind-specific required and
-allowed fields. Count-only and coalesced reader schemas fit the published
+retain the ordinal bound. Both decomposition callers pass the selected payload
+version to the stage client. The local decoder enforces v6 and the client
+enforces kind-specific required and allowed fields. Count-only and coalesced
+reader schemas fit the published
 counters. The shared structured-output preflight refuses wire schemas above
 the published optional or union-parameter ceilings before reserving a call.
 Count verification can exceed the union limit when a request carries several

@@ -1886,13 +1886,17 @@ class AsyncManagedQwenClientPool:
         stage: VlmStageRole,
         client_context_builder: AsyncManagedClientContextBuilder | None = None,
     ) -> None:
-        if resolved.settings.require_vision().deployment_mode != "managed_local":
+        vision = resolved.settings.require_vision()
+        if vision.deployment_mode != "managed_local":
             raise ValueError("managed Qwen clients require managed-local deployment")
         if stage not in VLM_STAGE_ROLES:
             raise ValueError("stage is not a supported VLM stage")
+        # Resolve and validate the immutable stage identity before any deadline or lease starts.
+        self._client_config = qwen_client_config_from_settings(
+            resolved, stage=stage, base_url=vision.endpoints[0].url
+        )
         self._resolved = resolved
         self._pool = pool
-        self._stage: VlmStageRole = stage
         self._evidence_sink = vlm_evidence_sink_from_settings(resolved)
         self._client_context_builder = client_context_builder or self._default_client_context
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
@@ -1984,21 +1988,17 @@ class AsyncManagedQwenClientPool:
             with suppress(BaseException):
                 await asyncio.shield(cleanup)
             raise
-        config = qwen_client_config_from_settings(
-            self._resolved,
-            stage=self._stage,
-            base_url=supervisor.base_url,
-        )
-        client_context = self._client_context_builder(config)
-        client_entered = False
+        client_context: AbstractAsyncContextManager[AsyncQwenClient] | None = None
         client_cleanup_timed_out = False
         client_cleanup_error: BaseException | None = None
         try:
-            client = await client_context.__aenter__()
-            client_entered = True
+            config = replace(self._client_config, base_url=supervisor.base_url)
+            pending_context = self._client_context_builder(config)
+            client = await pending_context.__aenter__()
+            client_context = pending_context
             yield client
         finally:
-            if client_entered:
+            if client_context is not None:
                 client_cleanup_deadline = deadline - self.cleanup_reserve_seconds
                 # An exhausted budget still runs the close until its first suspension, then
                 # cancels it (asyncio.timeout(0)); skipping it would leave the client open and

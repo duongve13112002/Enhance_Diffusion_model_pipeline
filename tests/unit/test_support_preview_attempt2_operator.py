@@ -55,8 +55,9 @@ async def no_sam_child(project_tmp, project_root, monkeypatch, kind):
         async def complete(self, **_kwargs: object) -> PlannerProviderCompletion:
             content = json.dumps(
                 {
-                    "contract_version": "4",
+                    "contract_version": "5",
                     "coverage_complete": True,
+                    "source_selectors": [],
                     "requirements": [
                         {
                             "segment": 0,

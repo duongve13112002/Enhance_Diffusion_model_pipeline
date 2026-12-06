@@ -62,7 +62,10 @@ def item(excerpt: str, kind: str, *, flag: bool | None = None, **extra: Any) -> 
 
 
 def reply(
-    *items: dict[str, Any], authored: bool = True, schema_invalid: bool = False
+    *items: dict[str, Any],
+    authored: bool = True,
+    schema_invalid: bool = False,
+    complete: bool = True,
 ) -> Callable[[RouteCall], str]:
     """A scripted merged reply; ``authored=False`` skips the quote check for a refusal test.
 
@@ -77,7 +80,7 @@ def reply(
         for entry in items if authored else ():
             require_authored(text, {"segment": 0, **entry})
         body["plan"] = {
-            "coverage_complete": "yes" if schema_invalid else True,
+            "coverage_complete": "yes" if schema_invalid else complete,
             "requirements": [{"segment": segment, **entry} for entry in items],
             "non_visual": [],
             "source_selectors": [],

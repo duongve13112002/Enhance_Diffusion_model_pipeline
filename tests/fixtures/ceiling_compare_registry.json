@@ -106,9 +106,6 @@
         "image_correction/knowledge_api.py": [
           "100 <= upstream <= 599"
         ],
-        "image_correction/knowledge_production.py": [
-          "status < 500"
-        ],
         "image_correction/openai_embeddings.py": [
           "100 <= status_code <= 599"
         ],
@@ -418,7 +415,6 @@
         ],
         "image_correction/knowledge_import.py": [
           "len(data) < 20",
-          "len(data) >= 12",
           "len(data) >= 12"
         ],
         "image_correction/qwen_client.py": [
@@ -751,9 +747,6 @@
         "image_correction/auto_reference_safety.py": [
           "MAX_REFERENCE_SUBJECT=256"
         ],
-        "image_correction/best_effort_edit.py": [
-          "_MAX_PROMPT_CHARACTERS=1024|4096"
-        ],
         "image_correction/concept_cards.py": [
           "MAX_PROJECTION_CHARACTERS=8192"
         ],
@@ -775,9 +768,6 @@
         ],
         "image_correction/editor_placed_exterior.py": [
           "_MAX_REPLY_CHARACTERS=4096"
-        ],
-        "image_correction/embedding_gemma2_artifacts.py": [
-          "_MAX_PROMPT_CHARACTERS=1024|4096"
         ],
         "image_correction/generation_keyword_gate.py": [
           "MAX_REFERENCE_SUBJECT=256"
@@ -1147,8 +1137,7 @@
           "_MAX_REPORT_BYTES=1048576|4194304|8388608"
         ],
         "image_correction/editor_safetensors.py": [
-          "MAX_SAFETENSORS_HEADER_BYTES=4194304",
-          "_MAX_JSON_BYTES=4194304|16777216"
+          "MAX_SAFETENSORS_HEADER_BYTES=4194304"
         ],
         "image_correction/editor_smoke.py": [
           "_MAX_REPORT_BYTES=1048576|4194304|8388608"
@@ -1315,9 +1304,6 @@
         ],
         "image_correction/test_ui/prompt_texts.py": [
           "_MAX_FILE_BYTES=2097152"
-        ],
-        "image_correction/test_ui/runs.py": [
-          "_MAX_JSON_BYTES=4194304|16777216"
         ],
         "image_correction/test_ui/settings.py": [
           "MAX_CONFIG_BYTES=262144"
@@ -1583,7 +1569,6 @@
           "max(0.0, deadline_monotonic - monotonic())"
         ],
         "image_correction/auto_reference_stage.py": [
-          "max(0, len(placement_replies) - 1)",
           "max(0, run.attempted_calls - 1)"
         ],
         "image_correction/auto_references.py": [
@@ -1607,11 +1592,8 @@
           "max(0, limit - used)"
         ],
         "image_correction/candidate_coordinator.py": [
-          "max(0.0, (running.deadline_at - datetime.now(UTC)).total_seconds())",
           "max(0.0, deadline - time.monotonic())",
           "max(0.0, remaining_job_seconds)",
-          "max(0.0, work_deadline - time.monotonic())",
-          "max(0.0, work_deadline - time.monotonic())",
           "max(0.0, work_deadline - time.monotonic())"
         ],
         "image_correction/claude_call_ledger.py": [
@@ -1663,9 +1645,6 @@
         ],
         "image_correction/edit_batching.py": [
           "max(0, low - load)"
-        ],
-        "image_correction/edit_rounds.py": [
-          "max(0.0, deadline_monotonic - time.monotonic())"
         ],
         "image_correction/editor_service.py": [
           "max(0.0, deadline - time.monotonic())",
@@ -1782,8 +1761,7 @@
         ],
         "image_correction/ocr_service.py": [
           "max(0, settings.api.max_concurrent_requests - active)",
-          "max(0, settings.max_queue_depth - self._outstanding)",
-          "max(0.0, deadline - loop.time())"
+          "max(0, settings.max_queue_depth - self._outstanding)"
         ],
         "image_correction/ocr_settings.py": [
           "max(1, self.resources.cpu_threads // self.resources.worker_count)"
@@ -1808,7 +1786,6 @@
         ],
         "image_correction/qwen_service.py": [
           "max(0.0, (lease_done if lease_done is not None else ended) - began)",
-          "max(0.0, deadline - self._clock())",
           "max(0.0, ended - spawned)"
         ],
         "image_correction/qwen_smoke.py": [
@@ -1816,7 +1793,6 @@
         ],
         "image_correction/reference_pass_execution.py": [
           "max(0, cap - len(user_ids))",
-          "max(0.0, pass_deadline - time.monotonic())",
           "max(0.0, time.monotonic() - probe_started)",
           "max(cap, 1)"
         ],
@@ -1847,11 +1823,6 @@
         "image_correction/sam3_process.py": [
           "max(0.0, min(inference_limit, deadline) - time.monotonic())",
           "max(0.0, min(startup_limit, deadline) - time.monotonic())"
-        ],
-        "image_correction/sam3_process_ownership.py": [
-          "max(0.0, deadline - time.monotonic())",
-          "max(0.0, deadline - time.monotonic())",
-          "max(0.0, deadline - time.monotonic())"
         ],
         "image_correction/sam3_service.py": [
           "max(0.0, deadline - time.monotonic())",
@@ -1982,9 +1953,6 @@
       "sites": {
         "image_correction/b3_cluster_smoke.py": [
           "0 <= component <= 255"
-        ],
-        "image_correction/deterministic_composite.py": [
-          "min(255, ((value + 1) * 510 + denominator) // (2 * denominator))"
         ],
         "image_correction/gemini_reference_smoke.py": [
           "min(255, max(0, value))"

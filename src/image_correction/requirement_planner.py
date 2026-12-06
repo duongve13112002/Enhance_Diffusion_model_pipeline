@@ -384,7 +384,7 @@ class RenderedPlannerPrompt:
     prompt_revision: str
     sha256: str
     include_source_image: bool
-    wire_revision: PlannerWireRevision = "v15"
+    wire_revision: PlannerWireRevision
 
 
 def require_prompt_source_image(

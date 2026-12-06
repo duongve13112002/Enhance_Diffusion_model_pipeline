@@ -186,7 +186,7 @@ UNBOUND_MERGED = item("ABIERTO", "identity", change_kind=TEXT, depends_on=NO_ENT
 def test_r1_1_a_merged_repair_that_drops_an_unbound_text_still_reads_unverified(
     runner: Runner,
 ) -> None:
-    first = reply(UNBOUND_MERGED, item("OPEN", "entity"), *CONFLICT, authored=False)
+    first = reply(UNBOUND_MERGED, item("OPEN", "entity"), item("hat", "entity"), authored=False)
     route = route_for(runner, first, reply(item("OPEN", "entity"), item("hat", "entity")))
     outcome = run(runner(route, MERGED_PROMPT))
     assert outcome.failure is None and outcome.ledger_trusted and len(route.calls) == 2
@@ -212,13 +212,10 @@ def test_r1_1_a_merged_repair_that_keeps_the_unbound_text_stays_refused(runner: 
 
 @RUNNERS
 def test_r1_1_a_clean_merged_first_reply_adds_no_count(runner: Runner) -> None:
-    route = route_for(
-        runner,
-        reply(text_item("OPEN"), *CONFLICT),
-        reply(text_item("OPEN"), item("hat", "entity")),
-    )
+    route = route_for(runner, reply(text_item("OPEN"), item("hat", "entity")))
     outcome = run(runner(route, MERGED_PROMPT))
     assert outcome.ledger_trusted and outcome.ledger.unbound_text_items == 0
+    assert len(route.calls) == 1
 
 
 def test_fix1_repair_dropping_unbound_text_retains_unbound_count_and_reviews() -> None:

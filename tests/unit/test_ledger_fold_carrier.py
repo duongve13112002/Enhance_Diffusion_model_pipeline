@@ -1168,7 +1168,7 @@ def test_carrier_is_a_model_declaration_not_a_kind_or_change_heuristic(kind, cha
         f"{excerpt} action",
         (
             (excerpt, kind, change, False, None),
-            ("action", "event", "object_replace", True, ()),
+            ("action", "event", "object_add", True, ()),
         ),
         negative_targets={0: "text"} if kind == "negative" else {},
     )

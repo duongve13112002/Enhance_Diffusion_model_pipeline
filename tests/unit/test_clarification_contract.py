@@ -47,7 +47,7 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
     question_text_is_safe,
 )
-from image_correction.requirement_planner import PLANNER_PROMPT_REVISION
+from image_correction.requirement_planner import _PLANNER_SYSTEM_TEXT, PLANNER_PROMPT_REVISION
 
 QUESTION = "Lighting, colour or style?"
 ENTITY = {"segment": 0, "excerpt": "bé", "kind": "entity"}
@@ -226,8 +226,11 @@ def test_the_prompt_text_asks_for_a_question_only_when_truly_unclear() -> None:
         encoding="utf-8"
     )
     assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V33"
-    assert prompt.splitlines()[0] == "# Requirement planner V33"
-    assert "clarification" in prompt and "wire v15" in prompt
+    assert "## V33 (wire v15)" in prompt.splitlines()
+    assert (
+        "Genuine ambiguity: one short clarification in prompt language; "
+        "usable if best reading executable, else none."
+    ) in _PLANNER_SYSTEM_TEXT
 
 
 def seeded(project_tmp: Path, job_id: str = "clar-job"):  # type: ignore[no-untyped-def]

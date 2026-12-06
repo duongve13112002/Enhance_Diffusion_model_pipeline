@@ -314,11 +314,11 @@ class LedgerExtractionLimits:
     # ``requirement_planner.language_fields.max_quote_characters`` in every mode: the bound of the
     # quote that backs an image number the rewrite states (``image_references``, one wire).
     image_reference_max_quote_characters: int
+    wire_revision: PlannerWireRevision
     # The same bound under ``required`` only, else None.
     # When set, candidate extraction asks for V27's additional language fields and the
     # candidate ledger carries the same record the planner's ledger does.
     language_fields_max_quote_characters: int | None = None
-    wire_revision: PlannerWireRevision = "v15"
 
     def __post_init__(self) -> None:
         bound = self.language_fields_max_quote_characters

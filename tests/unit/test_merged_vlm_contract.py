@@ -651,7 +651,12 @@ def test_the_92_frozen_spike_cases_replay_through_the_contract() -> None:
 
 def test_the_prompt_contract_mirrors_the_code_owned_template() -> None:
     document = (ROOT / "prompts" / "vlm" / "merged-vlm.md").read_text(encoding="utf-8")
-    blocks = dict(re.findall(r"## (System text [a-z ]+)\n\n```text\n(.*?)\n```", document, re.S))
+    sections = re.split(r"^## ", document, flags=re.M)[1:]
+    blocks = {}
+    for section in sections:
+        heading, _, body = section.partition("\n")
+        if heading.startswith("System text "):
+            (blocks[heading],) = re.findall(r"^```text\n(.*?)\n```$", body, re.M | re.S)
     assert blocks["System text with plan"] == contract._SYSTEM_WITH_PLAN
     assert blocks["System text without plan"] == contract._SYSTEM_WITHOUT_PLAN
     expected = hashlib.sha256(

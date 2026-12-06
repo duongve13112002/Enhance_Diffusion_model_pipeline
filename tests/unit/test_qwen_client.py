@@ -7,7 +7,7 @@ import json
 import time
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from typing import Any, cast
 
 import httpx
@@ -1178,18 +1178,23 @@ async def test_async_qwen_client_maps_transport_errors_without_private_details(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("valid_endpoint", [True, False])
 async def test_async_managed_pool_reserves_cleanup_and_releases_lease(
     project_root: Path,
+    valid_endpoint: bool,
 ) -> None:
     from image_correction.config import load_runtime_settings
 
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     entered_deadlines: list[float] = []
     released = Event()
+    loop_thread = get_ident()
+    release_threads: list[int] = []
     transport = AsyncFakeTransport()
+    endpoint = "http://127.0.0.1:18083/v1"
 
     class Supervisor:
-        base_url = "http://127.0.0.1:8083/v1"
+        base_url = endpoint if valid_endpoint else "invalid"
 
     class Pool:
         maximum_stop_seconds = 0.05
@@ -1208,10 +1213,12 @@ async def test_async_managed_pool_reserves_cleanup_and_releases_lease(
             try:
                 yield Supervisor()
             finally:
+                release_threads.append(get_ident())
                 released.set()
 
     @asynccontextmanager
     async def build(config: QwenClientConfig):
+        assert config.base_url == endpoint
         async with AsyncQwenClient(
             project_root=project_root,
             config=config,
@@ -1228,12 +1235,18 @@ async def test_async_managed_pool_reserves_cleanup_and_releases_lease(
     deadline = asyncio.get_running_loop().time() + 1.0
     work_deadline = deadline - 0.1
 
-    async with clients.lease(deadline, work_deadline):
-        pass
+    if valid_endpoint:
+        async with clients.lease(deadline, work_deadline):
+            pass
+    else:
+        with pytest.raises(ValueError, match="base_url"):
+            async with clients.lease(deadline, work_deadline):
+                pytest.fail("invalid supervisor endpoint yielded a client")
 
     assert entered_deadlines[0] == pytest.approx(work_deadline)
     assert released.is_set()
-    assert transport.closed
+    assert release_threads[0] != loop_thread, "lease release must stay off the event loop"
+    assert transport.closed is valid_endpoint
 
 
 @pytest.mark.asyncio
