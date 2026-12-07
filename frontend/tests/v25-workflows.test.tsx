@@ -131,3 +131,73 @@ it("preserves the typed resource and authority refusals in the HTTP client", asy
   });
   expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).not.toHaveProperty("retrieval_request");
 });
+
+it.each([null, "retrieval_receipt_unavailable", "retrieval_result_changed"])(
+  "retrieves and selects through the HTTP client with freeze outcome %s",
+  async (refusal) => {
+    const receipt = "a".repeat(32);
+    const candidate = {
+      record_id: "asset-1", lexical_score: 0.4, dense_score: 0.7, fusion_score: 0.55,
+      binding: { decision: "accepted", reason_codes: [] },
+    };
+    const retrieve = {
+      snapshot_id: "snapshot-1", requirement_id: "req-1", query_text: "blue shoulder insignia",
+      retrieval_receipt: receipt,
+      candidates: [candidate, { ...candidate, record_id: "asset-2", binding: { decision: "needs_review", reason_codes: [] } }],
+    };
+    const bundle = {
+      contract_version: "reference_bundle_v1", bundle_id: "bundle-1", bundle_sha256: "c".repeat(64),
+      snapshot_id: "snapshot-1", ledger_id: "ledger-1", ledger_sha256: "d".repeat(64),
+      frozen_at: "2026-09-18T10:00:00Z", expires_at: "2026-09-18T11:00:00Z",
+      cloud_retention_required: true, status: "ready", evaluated_bindings: [],
+      selected_entries: [], editor_projection: [], cloud_editor_projection: [],
+      verifier_projection: [], cloud_verifier_projection: [], unresolved_requirement_ids: [],
+    };
+    const jsonResponse = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
+      status, headers: { "Content-Type": "application/json" },
+    });
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(retrieve))
+      .mockResolvedValueOnce(refusal
+        ? jsonResponse({ error: { code: refusal, message: "private detail" } }, 409)
+        : jsonResponse(bundle));
+    show("/retrieval", new HttpKnowledgeClient(config, fetcher));
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Requirement ID"), "req-1");
+    await user.type(screen.getByLabelText("Query"), "blue shoulder insignia");
+    await user.selectOptions(screen.getByLabelText("Domain"), "vietnamese_uniform");
+    await user.click(screen.getByRole("button", { name: "Run retrieval" }));
+    const selected = await screen.findByRole("checkbox", { name: "Select asset-1" });
+    expect(selected).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select asset-2" })).toBeDisabled();
+    await user.click(selected);
+    expect(screen.getByRole("button", { name: "Freeze selected bundle" })).toBeDisabled();
+    await user.click(selected);
+    await user.click(screen.getByRole("button", { name: "Freeze selected bundle" }));
+    if (refusal) {
+      expect(await screen.findByRole("alert")).toHaveTextContent(/run a new retrieval/i);
+      expect(screen.queryByText("private detail")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Freeze selected bundle" })).not.toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole("status")).toHaveTextContent("Bundle bundle-1 frozen");
+      fetcher.mockResolvedValueOnce(jsonResponse(bundle));
+      await user.click(screen.getByRole("button", { name: "Freeze selected bundle" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("Bundle bundle-1 frozen");
+      expect(new Headers(fetcher.mock.calls[2]?.[1]?.headers).get("Idempotency-Key"))
+        .toBe(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get("Idempotency-Key"));
+    }
+    const [retrieveUrl, retrieveOptions] = fetcher.mock.calls[0]!;
+    const [freezeUrl, freezeOptions] = fetcher.mock.calls[1]!;
+    expect(retrieveUrl).toBe("/knowledge-v1/retrieval");
+    expect(retrieveOptions?.credentials).toBe("same-origin");
+    expect(JSON.parse(String(retrieveOptions?.body))).toEqual({
+      requirementId: "req-1", query: "blue shoulder insignia", language: "en",
+      domain: "vietnamese_uniform", limit: 1,
+    });
+    expect(freezeUrl).toBe("/knowledge-v1/bundles");
+    expect(JSON.parse(String(freezeOptions?.body))).toEqual({
+      mapping_version: "curator-mapping-v2", retrieval_receipt: receipt, selected_record_ids: ["asset-1"],
+    });
+    expect(new Headers(freezeOptions?.headers).get("Idempotency-Key")).toBeTruthy();
+  },
+);

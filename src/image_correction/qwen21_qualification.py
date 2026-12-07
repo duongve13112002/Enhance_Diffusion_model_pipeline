@@ -625,6 +625,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "gemini_editor.py",
     "gemini_reference_smoke.py",
     "gemini_smoke.py",
+    "curator_retrieval.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",

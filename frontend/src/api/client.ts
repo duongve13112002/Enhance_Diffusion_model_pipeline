@@ -298,7 +298,11 @@ export class HttpKnowledgeClient implements KnowledgeClient {
   }
 
   freezeBundle(result: RetrievalResult, selectedRecordIds: string[], idempotencyKey: string): Promise<ReferenceBundle> {
-    return this.request("/bundles", this.json("POST", { mapping_version: "curator-mapping-v1", retrieval_result: result.wire, selected_record_ids: selectedRecordIds }, { "Idempotency-Key": idempotencyKey }), mapReferenceBundle);
+    return this.request("/bundles", this.json("POST", {
+      mapping_version: "curator-mapping-v2",
+      retrieval_receipt: result.receipt,
+      selected_record_ids: selectedRecordIds,
+    }, { "Idempotency-Key": idempotencyKey }), mapReferenceBundle);
   }
 
   getBundle(bundleId: string, signal?: AbortSignal): Promise<ReferenceBundle> {

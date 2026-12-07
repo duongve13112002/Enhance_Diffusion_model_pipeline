@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import { KnowledgeApiError } from "../api/client";
 import { useKnowledgeClient } from "../api/context";
 import type { Domain, ReferenceBundle, RetrievalResult } from "../api/types";
 import { AsyncPanel } from "../components/AsyncPanel";
@@ -12,12 +13,74 @@ export function RetrievalPage() {
   const config = useRuntimeConfig();
   const [requirementId, setRequirementId] = useState(""); const [query, setQuery] = useState(""); const [language, setLanguage] = useState("en"); const [domain, setDomain] = useState<Domain>("other"); const [limit, setLimit] = useState(config.retrievalDefaultLimit);
   const [result, setResult] = useState<RetrievalResult | null>(null); const [selected, setSelected] = useState<Set<string>>(new Set()); const [bundle, setBundle] = useState<ReferenceBundle | null>(null); const [error, setError] = useState(""); const [loading, setLoading] = useState(false);
-  async function retrieve(event: FormEvent) { event.preventDefault(); setError(""); setBundle(null); setResult(null); setSelected(new Set()); setLoading(true); try { const next = await client.retrieve({ requirementId, query, language, domain, limit }); setResult(next); setSelected(new Set(next.candidates.filter((candidate) => candidate.decision === "accepted").map((candidate) => candidate.recordId))); } catch (reason) { setError(reason instanceof Error ? reason.message : "Retrieval failed."); } finally { setLoading(false); } }
-  async function freeze() { if (!result) return; setError(""); setLoading(true); try { setBundle(await client.freezeBundle(result, [...selected], crypto.randomUUID())); } catch (reason) { setError(reason instanceof Error ? reason.message : "Bundle creation failed."); } finally { setLoading(false); } }
+  const freezeAttempt = useRef<{ selection: string; key: string } | null>(null);
+
+  async function retrieve(event: FormEvent) {
+    event.preventDefault();
+    freezeAttempt.current = null;
+    setError(""); setBundle(null); setResult(null); setSelected(new Set()); setLoading(true);
+    try {
+      const next = await client.retrieve({ requirementId, query, language, domain, limit });
+      setResult(next);
+      setSelected(new Set(next.candidates.filter((candidate) => candidate.decision === "accepted").map((candidate) => candidate.recordId)));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Retrieval failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function freeze() {
+    if (!result) return;
+    const ids = [...selected].sort();
+    const selection = JSON.stringify(ids);
+    const previous = freezeAttempt.current;
+    const key = previous?.selection === selection ? previous.key : crypto.randomUUID();
+    freezeAttempt.current = { selection, key };
+    setError(""); setBundle(null); setLoading(true);
+    try {
+      setBundle(await client.freezeBundle(result, ids, key));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Bundle creation failed.");
+      if (reason instanceof KnowledgeApiError && (
+        reason.code === "retrieval_receipt_unavailable" || reason.code === "retrieval_result_changed"
+      )) {
+        setResult(null);
+        setSelected(new Set());
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
   return <><PageHeader eyebrow="Decision support" title="Retrieval playground">Inspect ranked candidates and freeze only deliberate selections.</PageHeader>
     <form className="panel form-grid" onSubmit={(event) => void retrieve(event)}><label>Requirement ID<input required value={requirementId} onChange={(event) => setRequirementId(event.target.value)} /></label><label>Language<input required value={language} onChange={(event) => setLanguage(event.target.value)} /></label><label className="full">Query<textarea required rows={3} value={query} onChange={(event) => setQuery(event.target.value)} /></label><label>Domain<select value={domain} onChange={(event) => setDomain(event.target.value as Domain)}><option value="other">other</option><option value="vietnamese_uniform">Vietnamese uniform</option><option value="hanoi_landmark">Hanoi landmark</option></select></label><label>Candidate limit<input type="number" min="1" max={config.retrievalMaxLimit} value={limit} onChange={(event) => setLimit(Number(event.target.value))} /></label><button className="primary full" disabled={loading}>{loading ? "Working…" : "Run retrieval"}</button></form>
     {error && <p role="alert" className="field-error">{error}</p>}
-    {result && <section className="panel"><h2>Candidates</h2><p>Snapshot <code>{result.snapshotId}</code></p><div className="table-wrap"><table><caption>Ranked retrieval decisions</caption><thead><tr><th>Select</th><th>Record</th><th>Decision</th><th>Fused score</th><th>Reasons</th></tr></thead><tbody>{result.candidates.map((candidate) => <tr key={candidate.recordId}><td><input aria-label={`Select ${candidate.title}`} type="checkbox" checked={selected.has(candidate.recordId)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(candidate.recordId); else next.delete(candidate.recordId); return next; })} /></td><th scope="row">{candidate.title}</th><td><StatusPill value={candidate.decision} /></td><td>{candidate.fusedScore.toFixed(3)}</td><td>{candidate.reasonCodes.join(", ")}</td></tr>)}</tbody></table></div><button className="primary" disabled={loading || selected.size === 0} onClick={() => void freeze()}>Freeze selected bundle</button></section>}
+    {result && <section className="panel">
+      <h2>Candidates</h2>
+      <p>Snapshot <code>{result.snapshotId}</code></p>
+      <div className="table-wrap"><table>
+        <caption>Ranked retrieval decisions</caption>
+        <thead><tr><th>Select</th><th>Record</th><th>Decision</th><th>Fused score</th><th>Reasons</th></tr></thead>
+        <tbody>{result.candidates.map((candidate) => <tr key={candidate.recordId}>
+          <td><input aria-label={`Select ${candidate.title}`} type="checkbox"
+            checked={selected.has(candidate.recordId)} disabled={loading || candidate.decision !== "accepted"}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setSelected((current) => {
+                const next = new Set(current);
+                if (checked) next.add(candidate.recordId);
+                else next.delete(candidate.recordId);
+                return next;
+              });
+            }} /></td>
+          <th scope="row">{candidate.title}</th>
+          <td><StatusPill value={candidate.decision} /></td>
+          <td>{candidate.fusedScore.toFixed(3)}</td>
+          <td>{candidate.reasonCodes.join(", ")}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <button className="primary" disabled={loading || selected.size === 0} onClick={() => void freeze()}>Freeze selected bundle</button>
+    </section>}
     {bundle && <p className="success" role="status">Bundle {bundle.bundleId} frozen with digest {bundle.bundleSha256}.</p>}</>;
 }
 

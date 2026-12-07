@@ -17,6 +17,7 @@ from starlette.types import Message, Receive, Scope, Send
 
 import image_correction.knowledge_api as knowledge_api_module
 from image_correction.config import KnowledgeApiSettings, KnowledgeCurationLimits
+from image_correction.curator_retrieval import CuratorRetrievalResult
 from image_correction.knowledge_api import (
     GatewayAuthContext,
     GatewayPrincipal,
@@ -54,7 +55,6 @@ from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreLimits
 from image_correction.openai_embeddings import OpenAIEmbeddingError
 from image_correction.reference_bundles import BundleStatus, FrozenReferenceBundle
-from image_correction.reference_retrieval import RequirementRetrievalResult
 from image_correction.references import (
     ReferenceAsset,
     RightsDecision,
@@ -121,6 +121,7 @@ def _api_settings(**overrides: object) -> KnowledgeApiSettings:
         "enable_index": False,
         "enable_retrieval": False,
         "enable_bundles": False,
+        "curator_context": None,
         "enable_audit_history": True,
     }
     values.update(overrides)
@@ -803,20 +804,27 @@ class IndexOnlyService:
         _ = (build_id, actor_id, expected_etag)
         return await self.get_index_status()
 
-    async def retrieve(self, request: object) -> object:
+    async def retrieve_for_curator(
+        self, request: object, *, actor_id: str
+    ) -> CuratorRetrievalResult:
         raise NotImplementedError
 
-    async def freeze_bundle(
+    async def freeze_for_curator(
         self,
         request: object,
         *,
         actor_id: str,
         idempotency_key: str,
-    ) -> object:
+    ) -> FrozenReferenceBundle:
         raise NotImplementedError
 
-    async def get_bundle(self, bundle_id: str) -> None:
+    async def get_curator_bundle(
+        self, bundle_id: str, *, actor_id: str
+    ) -> FrozenReferenceBundle | None:
         _ = bundle_id
+        return None
+
+    async def close(self) -> None:
         return None
 
 
@@ -854,16 +862,19 @@ class CompleteProductionService(IndexOnlyService):
         self.calls.append(("activate", (build_id, actor_id, expected_etag)))
         return await self.get_index_status()
 
-    async def retrieve(self, request: object) -> RequirementRetrievalResult:
-        self.calls.append(("retrieve", request))
-        return RequirementRetrievalResult(
+    async def retrieve_for_curator(
+        self, request: object, *, actor_id: str
+    ) -> CuratorRetrievalResult:
+        self.calls.append(("retrieve", (request, actor_id)))
+        return CuratorRetrievalResult(
             snapshot_id="snapshot-9",
             requirement_id="req-1",
             query_text="ceremonial tunic",
             candidates=(),
+            retrieval_receipt="a" * 32,
         )
 
-    async def freeze_bundle(
+    async def freeze_for_curator(
         self,
         request: object,
         *,
@@ -873,8 +884,10 @@ class CompleteProductionService(IndexOnlyService):
         self.calls.append(("freeze", (request, actor_id, idempotency_key)))
         return self.bundle
 
-    async def get_bundle(self, bundle_id: str) -> FrozenReferenceBundle | None:
-        self.calls.append(("bundle", bundle_id))
+    async def get_curator_bundle(
+        self, bundle_id: str, *, actor_id: str
+    ) -> FrozenReferenceBundle | None:
+        self.calls.append(("bundle", (bundle_id, actor_id)))
         return self.bundle if bundle_id == "bundle-test" else None
 
 
@@ -1481,8 +1494,8 @@ def test_production_adapter_routes_preserve_identity_and_concurrency_tokens(
     frozen = client.post(
         "/knowledge-v1/bundles",
         json={
-            "mapping_version": "curator-mapping-v1",
-            "retrieval_result": retrieved.json(),
+            "mapping_version": "curator-mapping-v2",
+            "retrieval_receipt": retrieved.json()["retrieval_receipt"],
             "selected_record_ids": ["record-1"],
         },
         headers={"Idempotency-Key": "freeze-once"},
@@ -1502,6 +1515,7 @@ def test_production_adapter_routes_preserve_identity_and_concurrency_tokens(
         "bundle",
         "bundle",
     ]
+    assert service.calls[4] == ("bundle", ("bundle-test", "curator-7"))
 
 
 class _SecretCarryingError(RuntimeError):

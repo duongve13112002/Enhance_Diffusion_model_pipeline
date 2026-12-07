@@ -10,7 +10,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
@@ -23,6 +23,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from image_correction.concept_pool_binding import PoolBindingRegistry
 from image_correction.config import KnowledgeAutoBundleSettings
+from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.curator_retrieval import (
+    CuratorContext,
+    CuratorFreezeRequest,
+    CuratorGrant,
+    CuratorRetrievalRequest,
+    CuratorRetrievalResult,
+    RetrievalReceipt,
+)
 from image_correction.embedding_families import (
     IMAGE_EMBEDDING_FAMILIES,
     MISTRAL_EMBEDDING_FAMILY,
@@ -809,6 +818,16 @@ class _BundleOperation(BaseModel):
     actor_id: str
 
 
+_CURATOR_BUNDLE_ID = re.compile(r"bundle-[0-9a-f]{24}")
+
+
+class _CuratorBundleOwner(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    actor_id: RegistryId
+    bundle_sha256: Sha256Digest
+
+
 class _AutoBundleOperation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -900,6 +919,7 @@ class ConcreteKnowledgeProductionService:
         pool_bindings: PoolBindingRegistry | None = None,
         transfer_reader_policy: StoreReaderPolicy | None = None,
         transfer_reader_factory: Callable[[], ModelTextReader] | None = None,
+        curator_context: CuratorContext | None = None,
     ) -> None:
         """``pool_bindings`` is the record of ok concept-pool results a request-v3 ``concept_id``
         is checked against (None: the route is off and a v3 concept keyword is refused)."""
@@ -910,6 +930,7 @@ class ConcreteKnowledgeProductionService:
         self._pool_bindings = pool_bindings
         self._transfer_reader_policy = transfer_reader_policy
         self._transfer_reader_factory = transfer_reader_factory
+        self._curator_context = curator_context
         if not embeddings.supports_bounded_cancellation:
             raise KnowledgeRuntimeConfigurationError(
                 "knowledge production requires bounded embedding cancellation"
@@ -1052,6 +1073,44 @@ class ConcreteKnowledgeProductionService:
             self._write_state()
             return self._status()
 
+    async def retrieve_for_curator(
+        self, request: CuratorRetrievalRequest, *, actor_id: str
+    ) -> CuratorRetrievalResult:
+        context = self._curator_context
+        grant = (
+            None
+            if context is None
+            else context.grant(actor_id, request.requirement_id, self._now())
+        )
+        trusted = RetrievalRequest(
+            requirementId=request.requirement_id,
+            query=request.query,
+            language=request.language,
+            domain=request.domain,
+            limit=request.limit,
+            ledger=None if grant is None else grant.ledger,
+            applicabilityContext=None if grant is None else grant.applicability,
+        )
+        result = await self.retrieve(trusted)
+        if context is None or context.grant(actor_id, request.requirement_id, self._now()) is None:
+            raise KnowledgeApiError(
+                422,
+                "trusted_retrieval_context_required",
+                "The reviewed requirement grant is unavailable.",
+            )
+        token = context.issue(actor_id, request, result)
+        if token is None:
+            raise KnowledgeApiError(
+                429, "curator_receipt_capacity", "Curator retrieval receipt capacity is full."
+            )
+        return CuratorRetrievalResult(
+            snapshot_id=result.snapshot_id,
+            requirement_id=result.requirement_id,
+            query_text=result.query_text,
+            candidates=result.candidates,
+            retrieval_receipt=token,
+        )
+
     async def retrieve(self, request: RetrievalRequest) -> RequirementRetrievalResult:
         current = asyncio.current_task()
         async with self._lock:
@@ -1121,6 +1180,67 @@ class ConcreteKnowledgeProductionService:
             ) from None
         return result.model_copy(update={"candidates": result.candidates[: request.limit]})
 
+    def _require_live_curator_receipt(
+        self, actor_id: str, token: str
+    ) -> tuple[RetrievalReceipt, CuratorGrant]:
+        if self._closed:
+            raise KnowledgeApiError(503, "production_service_closed", "Service is closed.")
+        context = self._curator_context
+        if context is None:
+            raise KnowledgeApiError(
+                422, "trusted_bundle_context_required", "Bundle freezing requires a reviewed grant."
+            )
+        receipt = context.receipt(actor_id, token)
+        grant = (
+            None
+            if receipt is None
+            else context.grant(actor_id, receipt.request.requirement_id, self._now())
+        )
+        if receipt is None or grant is None:
+            raise KnowledgeApiError(
+                409,
+                "retrieval_receipt_unavailable",
+                "Run a new retrieval before freezing a bundle.",
+            )
+        active = self._active
+        if active is None or active.snapshot.descriptor.snapshot_id != receipt.snapshot_id:
+            raise KnowledgeApiError(
+                409, "retrieval_result_changed", "The active trusted snapshot changed."
+            )
+        return receipt, grant
+
+    async def freeze_for_curator(
+        self, request: CuratorFreezeRequest, *, actor_id: str, idempotency_key: str
+    ) -> FrozenReferenceBundle:
+        async with self._bundle_lock:
+            receipt, grant = self._require_live_curator_receipt(actor_id, request.retrieval_receipt)
+            trusted = RetrievalRequest(
+                **receipt.request.model_dump(by_alias=True),
+                ledger=grant.ledger,
+                applicabilityContext=grant.applicability,
+            )
+            bundle = await self._freeze_bundle_serialized(
+                BundleFreezeRequest(
+                    mapping_version="curator-mapping-v1",
+                    retrieval_result=receipt.retrieval_result(),
+                    selected_record_ids=request.selected_record_ids,
+                    retrieval_request=trusted,
+                    ledger=grant.ledger,
+                ),
+                actor_id=actor_id,
+                idempotency_key=idempotency_key,
+                curator_receipt=request.retrieval_receipt,
+            )
+            path = self._curator_bundle_owner_path(actor_id, bundle.bundle_id)
+            owner = _CuratorBundleOwner(actor_id=actor_id, bundle_sha256=bundle.bundle_sha256)
+            # Publish ownership after the bundle and operation. A retry can finish this write.
+            existing_owner = self._read_owned_model(
+                path, _CuratorBundleOwner, max_bytes=_BUNDLE_OPERATION_MAX_BYTES
+            )
+            if existing_owner != owner:
+                self._write_json(path, owner.model_dump(mode="json"))
+            return bundle
+
     async def freeze_bundle(
         self,
         request: BundleFreezeRequest,
@@ -1136,13 +1256,51 @@ class ConcreteKnowledgeProductionService:
             )
 
     async def get_bundle(self, bundle_id: str) -> FrozenReferenceBundle | None:
-        if not bundle_id.startswith("bundle-") or len(bundle_id) != 31:
+        if _CURATOR_BUNDLE_ID.fullmatch(bundle_id) is None:
             return None
-        return self._read_owned_model(
+        bundle = self._read_owned_model(
             self._paths.bundles / f"{bundle_id}.json",
             FrozenReferenceBundle,
             max_bytes=self._bundle_file_max_bytes(),
         )
+        return bundle if bundle is not None and bundle.bundle_id == bundle_id else None
+
+    def _curator_bundle_owner_path(self, actor_id: str, bundle_id: str) -> Path:
+        return self._paths.bundles / f"{bundle_id}.{_digest_text(actor_id)}.owner.json"
+
+    async def get_curator_bundle(
+        self, bundle_id: str, *, actor_id: str
+    ) -> FrozenReferenceBundle | None:
+        if _CURATOR_BUNDLE_ID.fullmatch(bundle_id) is None:
+            return None
+        owner = self._read_owned_model(
+            self._curator_bundle_owner_path(actor_id, bundle_id),
+            _CuratorBundleOwner,
+            max_bytes=_BUNDLE_OPERATION_MAX_BYTES,
+        )
+        if owner is not None:
+            if owner.actor_id != actor_id:
+                return None
+            expected_sha256 = owner.bundle_sha256
+        else:
+            context = self._curator_context
+            legacy = None if context is None else context.legacy_bundle(actor_id, bundle_id)
+            if legacy is None:
+                return None
+            operation = self._read_owned_model(
+                self._bundle_operation_path(legacy.operation_key),
+                _BundleOperation,
+                max_bytes=_BUNDLE_OPERATION_MAX_BYTES,
+            )
+            if (
+                operation is None
+                or operation.actor_id != actor_id
+                or operation.bundle_id != bundle_id
+            ):
+                return None
+            expected_sha256 = legacy.bundle_sha256
+        bundle = await self.get_bundle(bundle_id)
+        return bundle if bundle is not None and bundle.bundle_sha256 == expected_sha256 else None
 
     async def _freeze_bundle_serialized(
         self,
@@ -1150,6 +1308,7 @@ class ConcreteKnowledgeProductionService:
         *,
         actor_id: str,
         idempotency_key: str,
+        curator_receipt: str | None = None,
     ) -> FrozenReferenceBundle:
         retrieval_request = request.retrieval_request
         ledger = request.ledger
@@ -1164,17 +1323,24 @@ class ConcreteKnowledgeProductionService:
                 422, "bundle_ledger_mismatch", "Bundle ledger does not match retrieval."
             )
         _validated_retrieval_context(retrieval_request)
-        request_sha256 = _canonical_sha256(
-            {"actor_id": actor_id, "request": request.model_dump(mode="python")}
-        )
-        operation_path = self._bundle_operation_path(idempotency_key)
+        fingerprint = {"actor_id": actor_id, "request": request.model_dump(mode="python")}
+        if curator_receipt is None:
+            operation_path = self._bundle_operation_path(idempotency_key)
+        else:
+            fingerprint["retrieval_receipt"] = curator_receipt
+            operation_key = _canonical_sha256([actor_id, idempotency_key])
+            operation_path = self._paths.bundle_operations / f"curator-{operation_key}.json"
+        request_sha256 = _canonical_sha256(fingerprint)
         existing_operation = self._read_owned_model(
             operation_path,
             _BundleOperation,
             max_bytes=_BUNDLE_OPERATION_MAX_BYTES,
         )
         if existing_operation is not None:
-            if existing_operation.request_sha256 != request_sha256:
+            if (
+                existing_operation.actor_id != actor_id
+                or existing_operation.request_sha256 != request_sha256
+            ):
                 raise KnowledgeApiError(
                     409, "idempotency_conflict", "Idempotency key was already used."
                 )
@@ -1183,6 +1349,14 @@ class ConcreteKnowledgeProductionService:
                 raise KnowledgeApiError(
                     500, "bundle_ledger_inconsistent", "Bundle operation is incomplete."
                 )
+            if curator_receipt is not None:
+                now = self._now()
+                if existing.expires_at <= now:
+                    raise KnowledgeApiError(409, "bundle_expired", "The frozen bundle expired.")
+                await self._check_curator_selection(
+                    request.retrieval_result, request.selected_record_ids, now
+                )
+                self._require_live_curator_receipt(actor_id, curator_receipt)
             return existing
         recomputed = await self.retrieve(retrieval_request)
         if recomputed != request.retrieval_result:
@@ -1233,19 +1407,12 @@ class ConcreteKnowledgeProductionService:
                 f"{class_denied} selected record(s) have a rights class that does not permit "
                 "the local verifier.",
             )
-        active = self._active
-        if active is None or active.snapshot.descriptor.snapshot_id != recomputed.snapshot_id:
-            raise KnowledgeApiError(
-                409, "retrieval_result_changed", "The active trusted snapshot changed."
-            )
-        selections = tuple(
-            _snapshot_selection(active.retriever.record_by_id(item.record_id), item.candidate)
-            for item in candidates
-        )
         evaluated_at = self._now()
         # The curator bundle refuses rights expired at freeze time, so the current
         # rights must still be valid then (R3-A2 T1).
-        await self._require_current_selection(selections, rights_horizon=evaluated_at)
+        await self._check_curator_selection(recomputed, selected_ids, evaluated_at)
+        if curator_receipt is not None:
+            self._require_live_curator_receipt(actor_id, curator_receipt)
         selected_result = recomputed.model_copy(update={"candidates": candidates})
         try:
             bundle = build_frozen_reference_bundle(
@@ -1272,6 +1439,28 @@ class ConcreteKnowledgeProductionService:
             ).model_dump(mode="json"),
         )
         return bundle
+
+    async def _check_curator_selection(
+        self,
+        result: RequirementRetrievalResult,
+        selected_ids: Collection[str],
+        evaluated_at: datetime,
+    ) -> None:
+        active = self._active
+        if active is None or active.snapshot.descriptor.snapshot_id != result.snapshot_id:
+            raise KnowledgeApiError(
+                409, "retrieval_result_changed", "The active trusted snapshot changed."
+            )
+        selections = tuple(
+            _snapshot_selection(active.retriever.record_by_id(item.record_id), item.candidate)
+            for item in result.candidates
+            if item.record_id in selected_ids
+        )
+        await self._require_current_selection(selections, rights_horizon=evaluated_at)
+        if self._active is not active:
+            raise KnowledgeApiError(
+                409, "retrieval_result_changed", "The active trusted snapshot changed."
+            )
 
     async def _require_current_selection(
         self,

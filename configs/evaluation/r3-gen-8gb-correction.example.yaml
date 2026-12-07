@@ -1834,6 +1834,7 @@ knowledge:
       max_conflict_payload_bytes: 65536
     enable_index: true
     enable_retrieval: true
+    curator_context: null
     enable_bundles: true
     enable_audit_history: true
   # R3-CONCEPT-WIRING: the concept-retrieval route is off; configs/overlays/concept-retrieval.example.yaml

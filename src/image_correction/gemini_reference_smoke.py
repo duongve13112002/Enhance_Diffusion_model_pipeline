@@ -389,6 +389,7 @@ IMPLEMENTATION_FILES = (
     "images_edit_endpoint.py",
     "images_edit_served_evidence.py",
     "immutables.py",
+    "curator_retrieval.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",

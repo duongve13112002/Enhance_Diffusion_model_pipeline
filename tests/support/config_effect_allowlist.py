@@ -205,6 +205,11 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "curator_retrieval._Manifest",
+        "Pinned operator-published authorization evidence. Its loading and receipt limits "
+        "are scanned under config.KnowledgeCuratorContextSettings.",
+    ),
+    (
         "planner_attribution.EditProviderFailure",
         "Closed provider failure wire evidence projected after job and artifact verification.",
     ),

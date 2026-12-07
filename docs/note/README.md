@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Curator retrieval grants](../knowledge-platform.md#curator-retrieval-grants) covers Q130's publication, actor binding, receipt lifecycle and legacy ownership verification. Verification uses in-process ASGI and browser contract tests with labelled doubles. Live usage remains unmeasured.
+
 - [Judging evidence binding](../../scripts/r3_e2e/README.md#three-verdict-judging-report-judging_reportpy-r-261) covers v2 displayed artifact identity, legacy label exclusion and offline export. Covered by synthetic CPU contracts and a preimage property.
 
 - [Exact retrieval activation](../knowledge-platform.md#exact-retrieval-activation) describes the bound SQLite image, binary64 scoring and activation lifetime for R-260 and R-261. Use it when tracing curator retrieval or automatic bundle ranking. Verified with a synthetic CPU benchmark and ranked-score hashes.

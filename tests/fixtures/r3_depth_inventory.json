@@ -1014,6 +1014,26 @@
     "reason": "Gemini SOURCE-count reply (decision 555 1A part A): the provider's response cap bounds the bytes and the request wire depth bounds the nesting before the strict {count} contract parse; any failure is counter_failed, never repaired."
   },
   {
+    "file": "curator_retrieval.py",
+    "function": "retrieval_result",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(RequirementRetrievalResult, self.result, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Canonical result bytes are issued and retained under the in-process Curator receipt byte cap."
+  },
+  {
+    "file": "curator_retrieval.py",
+    "function": "_load",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique_json_object)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Project-local manifest bytes are bounded and digest-pinned before parsing with duplicate members refused."
+  },
+  {
     "file": "diacritics_restoration.py",
     "function": "load_restorer_profile",
     "parser": "yaml.load",
@@ -1981,6 +2001,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_api.py",
+    "function": "create_knowledge_app.read_body_model",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique_json_object)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Curator authority routes check exact member names and duplicates after UTF-8, byte and depth admission."
   },
   {
     "file": "knowledge_api.py",

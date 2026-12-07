@@ -41,6 +41,7 @@ from image_correction.config import (
     RuntimeServiceSecretLoader,
     project_service_secret_loader,
 )
+from image_correction.curator_retrieval import CuratorContext, CuratorContextError
 from image_correction.gpu_lease import (
     GpuLeaseManager,
     LeasedBackendFactory,
@@ -219,6 +220,9 @@ def compose_curator_service(
     except ServiceBoundaryError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from None
     service_authorizations = _service_authorizations(security, service_securities)
+    single_actor = (
+        None if authorizer is not None else api.gateway_actor_id or api.development_actor_id
+    )
     if authorizer is None and api.gateway_actor_id is not None:
         # The inbound key middleware sets this actor only after a constant-time match.
         authorizer = GatewayKeyActorAuthorizer(api.gateway_actor_id)
@@ -228,6 +232,20 @@ def compose_curator_service(
         )
     if authorizer is None and api.development_actor_id is not None:
         authorizer = DevelopmentLoopbackAuthorizer(api.development_actor_id)
+    curator_context = None
+    if api.curator_context is not None:
+        if authorizer is None or production_service is not None:
+            raise KnowledgeRuntimeConfigurationError(
+                "curator context requires an authenticated concrete knowledge service"
+            )
+        try:
+            curator_context = CuratorContext(
+                api.curator_context,
+                project_root=resolved.project_paths.root,
+                single_actor=single_actor,
+            )
+        except CuratorContextError as error:
+            raise KnowledgeRuntimeConfigurationError(str(error)) from None
 
     store = KnowledgeStore(
         resolved.project_paths.root,
@@ -268,6 +286,7 @@ def compose_curator_service(
             store=store,
             runtime=runtime,
             embeddings=embeddings,
+            curator_context=curator_context,
             pool_bindings=pool_bindings,
             transfer_reader_policy=configured_store_transfer_policy(resolved, index=True),
             transfer_reader_factory=lambda: configured_store_transfer_reader(resolved),

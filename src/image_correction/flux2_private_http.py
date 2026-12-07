@@ -504,6 +504,7 @@ IMPLEMENTATION_FILES = (
     "generation_registry.py",
     "generation_verifier_route.py",
     "global_structure_metrics.py",
+    "curator_retrieval.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",

@@ -6829,6 +6829,41 @@ class KnowledgeCurationLimits(FrozenConfigModel):
         return value
 
 
+class KnowledgeCuratorContextSettings(FrozenConfigModel):
+    manifest_path: StrictStr = Field(min_length=1)
+    manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    manifest_max_bytes: StrictInt = Field(gt=0)
+    manifest_max_entries: StrictInt = Field(gt=0)
+    receipt_ttl_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    receipt_max_entries: StrictInt = Field(gt=0)
+    receipt_max_entries_per_actor: StrictInt = Field(gt=0)
+    receipt_max_bytes: StrictInt = Field(gt=0)
+
+    @field_validator("manifest_path")
+    @classmethod
+    def validate_manifest_path(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        if (
+            not path.parts
+            or path.as_posix() != value
+            or path.is_absolute()
+            or {".secrets", ".."}.intersection(part.casefold() for part in path.parts)
+            or any(
+                part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+                for part in path.parts
+            )
+            or any(char in value for char in '\\:*?"<>|\x00')
+        ):
+            raise ValueError("curator context manifest must name a project-relative artifact")
+        return value
+
+    @model_validator(mode="after")
+    def validate_capacity(self) -> Self:
+        if self.receipt_max_entries_per_actor > self.receipt_max_entries:
+            raise ValueError("per-actor curator receipt capacity exceeds total capacity")
+        return self
+
+
 class KnowledgeApiSettings(FrozenConfigModel):
     # The listener always runs one server process (``LISTENER_SERVER_WORKERS``, safety-bound:
     # the admission queue, index builds and ledgers are in-process state); not a profile key.
@@ -6868,6 +6903,7 @@ class KnowledgeApiSettings(FrozenConfigModel):
     enable_retrieval: StrictBool
     enable_bundles: StrictBool
     enable_audit_history: StrictBool
+    curator_context: KnowledgeCuratorContextSettings | None
 
     @model_validator(mode="after")
     def validate_boundary(self) -> KnowledgeApiSettings:
@@ -6918,6 +6954,8 @@ class KnowledgeApiSettings(FrozenConfigModel):
             raise ValueError("public retrieval default exceeds its maximum")
         if len({self.enable_index, self.enable_retrieval, self.enable_bundles}) != 1:
             raise ValueError("index, retrieval and bundle capabilities must be enabled together")
+        if self.curator_context is not None and not self.enable_retrieval:
+            raise ValueError("curator context requires enabled retrieval and bundle routes")
         return self
 
 

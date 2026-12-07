@@ -134,6 +134,7 @@ def read_bounded_project_file(
     project_root: Path,
     expected_bytes: int | None = None,
     expected_sha256: str | None = None,
+    require_single_link: bool = False,
 ) -> bytes:
     """Read one regular file while binding its path to one stable descriptor."""
 
@@ -153,6 +154,8 @@ def read_bounded_project_file(
         opened_stat = os.fstat(descriptor)
         if not stat.S_ISREG(opened_stat.st_mode):
             raise ValueError("project artifact is not a regular file")
+        if require_single_link and opened_stat.st_nlink != 1:
+            raise ValueError("project artifact has multiple hard links")
         if not os.path.samestat(initial_path_stat, opened_stat):
             raise ValueError("project artifact changed before bounded read")
         _, current_path_stat = _inspect_safe_project_artifact_path(

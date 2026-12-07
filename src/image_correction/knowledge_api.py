@@ -44,10 +44,17 @@ from image_correction.concept_retrieval_contracts import (
 )
 from image_correction.config import KnowledgeApiSettings
 from image_correction.contracts import RegistryId
+from image_correction.curator_retrieval import (
+    CuratorFreezeRequest,
+    CuratorRetrievalRequest,
+    CuratorRetrievalResult,
+    unique_json_object,
+)
 from image_correction.gpu_lease import GpuLeaseManager
 from image_correction.json_depth import (
     MAX_REQUEST_JSON_DEPTH,
     MAX_STORED_JSON_DEPTH,
+    loads_bounded,
     validate_json_bounded,
 )
 from image_correction.knowledge_auto_bundles import (
@@ -307,13 +314,9 @@ class IndexStatus(StrictApiModel):
     )
 
 
-class RetrievalRequest(StrictApiModel):
-    requirement_id: str = Field(alias="requirementId", min_length=1, max_length=128)
-    query: str = Field(min_length=1, max_length=4_096)
-    # Carried, never read by a consumer; the whole body is bounded by ``max_request_bytes``.
-    language: str = Field(min_length=1)
-    domain: Literal["vietnamese_uniform", "hanoi_landmark", "other"]
-    limit: StrictInt = Field(ge=1)
+class RetrievalRequest(CuratorRetrievalRequest):
+    """Trusted production input. Public Curator parsing uses CuratorRetrievalRequest."""
+
     ledger: RequirementLedger | None = None
     applicability_context: RequirementApplicabilityContext | None = Field(
         default=None, alias="applicabilityContext"
@@ -321,6 +324,7 @@ class RetrievalRequest(StrictApiModel):
 
     model_config = ConfigDict(
         extra="forbid",
+        frozen=True,
         hide_input_in_errors=True,
         populate_by_name=True,
     )
@@ -348,20 +352,24 @@ class KnowledgeProductionService(Protocol):
     ) -> IndexStatus:
         """Atomically activate one completed index build."""
 
-    async def retrieve(self, request: RetrievalRequest) -> RequirementRetrievalResult:
-        """Run bounded requirement-specific retrieval."""
+    async def retrieve_for_curator(
+        self, request: CuratorRetrievalRequest, *, actor_id: str
+    ) -> CuratorRetrievalResult:
+        """Run bounded retrieval under the authenticated curator's reviewed grant."""
 
-    async def freeze_bundle(
+    async def freeze_for_curator(
         self,
-        request: BundleFreezeRequest,
+        request: CuratorFreezeRequest,
         *,
         actor_id: str,
         idempotency_key: str,
     ) -> FrozenReferenceBundle:
         """Freeze a reviewed bundle through the production ledger service."""
 
-    async def get_bundle(self, bundle_id: str) -> FrozenReferenceBundle | None:
-        """Load and integrity-check a durable frozen bundle."""
+    async def get_curator_bundle(
+        self, bundle_id: str, *, actor_id: str
+    ) -> FrozenReferenceBundle | None:
+        """Load and integrity-check a durable bundle owned by this curator."""
 
     async def close(self) -> None:
         """Drain owned embedding/build work and release provider resources."""
@@ -1013,13 +1021,24 @@ def create_knowledge_app(
             raise KnowledgeApiError(401, "unauthorized", "Trusted gateway authorization failed.")
         return principal
 
-    async def read_body_model[T: BaseModel](request: Request, model: type[T]) -> T:
+    async def read_body_model[T: BaseModel](
+        request: Request, model: type[T], *, unique_keys: bool = False
+    ) -> T:
         data = bytearray()
         async for chunk in request.stream():
             if len(data) + len(chunk) > api_settings.max_request_bytes:
                 raise KnowledgeApiError(413, "request_too_large", "Request payload is too large.")
             data.extend(chunk)
         try:
+            if unique_keys:
+                submitted = loads_bounded(
+                    data.decode("utf-8"),
+                    max_depth=MAX_REQUEST_JSON_DEPTH,
+                    object_pairs_hook=unique_json_object,
+                )
+                allowed = {field.alias or name for name, field in model.model_fields.items()}
+                if not isinstance(submitted, dict) or submitted.keys() - allowed:
+                    raise ValueError("Curator request contains fields outside its wire schema")
             return validate_json_bounded(model, bytes(data), max_depth=MAX_REQUEST_JSON_DEPTH)
         except ValueError:
             raise KnowledgeApiError(422, "invalid_request", "Request validation failed.") from None
@@ -1839,13 +1858,18 @@ def create_knowledge_app(
         return result.model_dump(mode="json", by_alias=True)
 
     @router.post("/retrieval")
-    async def retrieve(request: Request) -> dict[str, object]:
-        body = await read_body_model(request, RetrievalRequest)
+    async def retrieve(
+        request: Request,
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        body = await read_body_model(request, CuratorRetrievalRequest, unique_keys=True)
         if body.limit > public_runtime.retrieval_max_limit:
             raise KnowledgeApiError(
                 422, "retrieval_limit_exceeded", "Retrieval limit exceeds the public profile."
             )
-        result = await _require_production_service(production_service).retrieve(body)
+        result = await _require_production_service(production_service).retrieve_for_curator(
+            body, actor_id=_require_actor(principal)
+        )
         return result.model_dump(mode="json")
 
     @router.post("/bundles")
@@ -1861,21 +1885,30 @@ def create_knowledge_app(
             ),
         ],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
-    ) -> dict[str, object]:
-        body = await read_body_model(request, BundleFreezeRequest)
-        result = await _require_production_service(production_service).freeze_bundle(
+    ) -> Response:
+        body = await read_body_model(request, CuratorFreezeRequest, unique_keys=True)
+        result = await _require_production_service(production_service).freeze_for_curator(
             body,
             actor_id=_require_actor(principal),
             idempotency_key=idempotency_key,
         )
-        return result.model_dump(mode="json")
+        return Response(
+            canonical_json_bytes(result.model_dump(mode="python")), media_type="application/json"
+        )
 
     @router.get("/bundles/{bundle_id}")
-    async def get_bundle(bundle_id: str) -> dict[str, object]:
-        result = await _require_production_service(production_service).get_bundle(bundle_id)
+    async def get_bundle(
+        bundle_id: str,
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> Response:
+        result = await _require_production_service(production_service).get_curator_bundle(
+            bundle_id, actor_id=_require_actor(principal)
+        )
         if result is None:
             raise KnowledgeApiError(404, "bundle_not_found", "Reference bundle was not found.")
-        return result.model_dump(mode="json")
+        return Response(
+            canonical_json_bytes(result.model_dump(mode="python")), media_type="application/json"
+        )
 
     @router.get("/audit-events")
     async def audit_events(

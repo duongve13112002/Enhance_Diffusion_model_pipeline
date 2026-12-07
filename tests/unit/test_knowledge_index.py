@@ -24,6 +24,7 @@ from image_correction.knowledge_api import (
     BundleFreezeRequest,
     IndexStatus,
     KnowledgeApiError,
+    KnowledgeProductionService,
     RetrievalRequest,
 )
 from image_correction.knowledge_contracts import (
@@ -1005,7 +1006,7 @@ async def test_index_snapshot_byte_budget_scales_with_profile_record_cap(
     assert raised - middle == middle - baseline > 0
 
 
-async def _wait_until_ready(service: ConcreteKnowledgeProductionService) -> IndexStatus:
+async def _wait_until_ready(service: KnowledgeProductionService) -> IndexStatus:
     for _ in range(200):
         status = await service.get_index_status()
         if status.state != "building":
@@ -1020,10 +1021,9 @@ async def test_curator_wire_requires_authority_on_the_concrete_backend(
 ) -> None:
     from httpx import ASGITransport, AsyncClient
 
-    from image_correction.knowledge_api import create_knowledge_app
+    from image_correction.knowledge_api import GatewayPrincipal, create_knowledge_app
     from tests.unit.test_knowledge_api import (
         FixedAuthorizer,
-        GatewayPrincipal,
         _api_settings,
         _import_limits,
         _public_runtime,
@@ -1073,8 +1073,7 @@ async def test_curator_wire_requires_authority_on_the_concrete_backend(
             assert unbound.status_code == 422
             assert unbound.json()["error"]["code"] == "trusted_retrieval_context_required"
 
-            # Control: seed the freeze input from the real retrieval service with a test-owned
-            # valid context; the browser does not receive an authority source in this release.
+            # Even a genuine result from internal retrieval is not a public freeze credential.
             trusted = RetrievalRequest.model_validate(
                 {**wire, "ledger": ledger, "applicabilityContext": _context()}
             )
@@ -1090,7 +1089,18 @@ async def test_curator_wire_requires_authority_on_the_concrete_backend(
                 headers={"Idempotency-Key": "unbound-freeze"},
             )
             assert response.status_code == 422
-            assert response.json()["error"]["code"] == "trusted_bundle_context_required"
+            assert response.json()["error"]["code"] == "invalid_request"
+            unbound_freeze = await client.post(
+                "/knowledge-v1/bundles",
+                json={
+                    "mapping_version": "curator-mapping-v2",
+                    "retrieval_receipt": "a" * 32,
+                    "selected_record_ids": [result.candidates[0].record_id],
+                },
+                headers={"Idempotency-Key": "unbound-freeze"},
+            )
+            assert unbound_freeze.status_code == 422
+            assert unbound_freeze.json()["error"]["code"] == "trusted_bundle_context_required"
     finally:
         await service.close()
 

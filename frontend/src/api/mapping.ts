@@ -204,8 +204,15 @@ export function mapRetrievalResult(value: unknown): RetrievalResult {
     const recordId = string(candidate.record_id, "retrieval record id");
     return { recordId, title: recordId, lexicalScore: number(candidate.lexical_score, "lexical score"), denseScore: number(candidate.dense_score, "dense score"), fusedScore: number(candidate.fusion_score, "fusion score"), decision, reasonCodes: strings(binding.reason_codes, "binding reason codes") };
   });
-  const wire = { snapshot_id: string(result.snapshot_id, "snapshot id"), requirement_id: string(result.requirement_id, "requirement id"), query_text: string(result.query_text, "query text"), candidates: candidatesValue };
-  return { snapshotId: wire.snapshot_id, requirementId: wire.requirement_id, queryText: wire.query_text, candidates, wire };
+  const receipt = string(result.retrieval_receipt, "retrieval receipt");
+  if (!/^[0-9a-f]{32}$/u.test(receipt)) throw new CuratorMappingError("Retrieval receipt is invalid.");
+  return {
+    snapshotId: string(result.snapshot_id, "snapshot id"),
+    requirementId: string(result.requirement_id, "requirement id"),
+    queryText: string(result.query_text, "query text"),
+    candidates,
+    receipt,
+  };
 }
 
 function mapFrozenEntry(value: unknown): FrozenReferenceEntry {

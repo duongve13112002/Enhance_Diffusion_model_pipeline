@@ -95,6 +95,32 @@ Every checked-in profile declares these values explicitly. Managed artifacts, ca
 
 For curator bundle freezes, `knowledge.api.max_request_bytes` bounds the submitted body. The service caps selected records at the smaller of `knowledge.bundle.max_entries` and `knowledge.bundle.max_entries_per_requirement` and checks them against fresh retrieval results.
 
+### Curator retrieval grants
+
+Q130 (decisions 830 and 837) binds reviewed requirement context to the Curator identity on the knowledge server. The committed profiles explicitly declare `knowledge.api.curator_context: null`. Add that key when migrating a local profile. An operator can provision a grant as follows.
+
+1. Verify the reviewed correction fork and export its stored `ReviewedPlanLineage` and admitted `RequirementLedger` from the same verified child. Determine applicability from reviewed structured facts. On a separate knowledge host, transfer the exported evidence through the operator handoff. Keep the export in an operator-controlled project directory, outside the public web root.
+2. Publish one UTF-8 JSON object with `schema_version: "curator-context-v1"`, `grants`, and `legacy_bundles` (use an empty array when there are no legacy claims). Each grant contains `actor_id`, `requirement_id`, the `ledger` object, the `reviewed_lineage` object, and the `applicability` object. Explicit applicability fields are `domain`, `target_entity_id`, `facets` as name/value pairs, `negated_facts`, `required_rights_actions`, `requested_transfers`, and `evaluated_at` with a timezone. Retrieval evaluates the facts at server time. The server verifies the configured file digest, unique actor/requirement keys, and the reviewed lineage's actor and admitted ledger ID and canonical digest. The profile publisher authorizes the grant and its applicability facts.
+3. Set `knowledge.api.curator_context` in the knowledge server's local profile and restart. The path is relative to the project root and the digest is SHA-256 of the exact published bytes. Set resource budgets explicitly. The following are example values for a small pilot, with storage needs to be measured on the deployment's actual grant and retrieval sets.
+
+   ```yaml
+   curator_context:
+     manifest_path: .tmp/curator-context/current.json
+     manifest_sha256: <SHA-256 of the published bytes>
+     manifest_max_bytes: 1048576
+     manifest_max_entries: 64
+     receipt_ttl_seconds: 120.0
+     receipt_max_entries: 32
+     receipt_max_entries_per_actor: 8
+     receipt_max_bytes: 4194304
+   ```
+
+4. Use the configured loopback actor for the pilot. Multi-user deployment requires a trusted gateway authorizer with verified per-user identity. A configured shared key represents one actor. Serve the SPA and API through the same origin, with an active index built under the configured Reader 2 policy. In the SPA, enter the exact reviewed requirement ID, query and domain.
+
+The v2 freeze request contains `mapping_version: "curator-mapping-v2"`, `retrieval_receipt`, and `selected_record_ids`. The server scopes the idempotency key to the authenticated actor and rechecks the grant, receipt, active snapshot, current records and rights. Receipts are process-local and expire or disappear on restart. Deploy a reviewed replacement manifest and restart to revoke or change a grant. The receipt byte budget covers retained serialized results and selectors. Per-actor and total counts also bound registry entries.
+
+New bundles retain their verified owner across restart. For a legacy bundle with a trusted stored freeze operation, an operator may publish a `legacy_bundles` entry containing `actor_id`, `bundle_id`, `bundle_sha256`, and the original `operation_key`. The server verifies the operation's recorded actor and bundle and the canonical bundle digest before disclosure. Bundles without verifiable ownership require operator review. The frozen bundle payload and downstream digest retain their existing schema.
+
 ### Changing the index text projection
 
 `knowledge.index.text_projection` (required, no default) selects the string that is embedded and searched: `canonical_json_v1` (whole-payload JSON), `semantic_text_v2` (allowlist of concept labels, `depicts` values and gate-vocabulary facets, [N076](note/N076-knowledge-embedding-text.md)) or `semantic_text_v3` (v2 plus a `Description:` line per concept description). A snapshot records the form it was built with; the service never converts an index and never mixes forms. At startup an active snapshot built under another form, or a persisted manifest from before the field existed (`knowledge-production-snapshot-v1`), stops the service with a setup error that names this procedure. Supported steps:

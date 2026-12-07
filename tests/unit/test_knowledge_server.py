@@ -286,6 +286,8 @@ def test_every_checked_in_knowledge_api_profile_declares_curation_limits(
 ) -> None:
     profiles = [
         "dev.yaml",
+        "evaluation/r3-gen-8gb-correction.example.yaml",
+        "evaluation/r3-gen-8gb.example.yaml",
         "linux-h200.yaml",
         "external-knowledge.example.yaml",
         "services/knowledge.example.yaml",
@@ -299,6 +301,8 @@ def test_every_checked_in_knowledge_api_profile_declares_curation_limits(
     ]
     enabled = {
         "dev.yaml",
+        "evaluation/r3-gen-8gb-correction.example.yaml",
+        "evaluation/r3-gen-8gb.example.yaml",
         "linux-h200.yaml",
         "external-knowledge.example.yaml",
         "services/knowledge.example.yaml",
@@ -307,6 +311,8 @@ def test_every_checked_in_knowledge_api_profile_declares_curation_limits(
         raw = yaml.safe_load((project_root / "configs" / profile).read_text(encoding="utf-8"))
         api = KnowledgeSettings.model_validate(raw["knowledge"]).api
         assert len(api.curation_limits.model_dump()) == 6
+        assert "curator_context" in raw["knowledge"]["api"]
+        assert api.curator_context is None
         assert api.enable_asset_regions is (profile in enabled)
         assert api.enable_conflicts is (profile in enabled)
 
