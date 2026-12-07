@@ -127,14 +127,11 @@ class EditorProcessConfig:
             isinstance(self.backend, SdxlBackendConfig)
             or (
                 isinstance(self.backend, Flux2BackendConfig)
-                and self.backend.safetensors_package_json is not None
                 and self.backend.device == "cuda"
                 and self.reference_generation is None
             )
         ):
-            raise ValueError(
-                "persistent editor requires SDXL or materialized FLUX native-mask edit"
-            )
+            raise ValueError("persistent editor requires SDXL or CUDA FLUX native-mask edit")
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
         if self.backend.project_root != root:

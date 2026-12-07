@@ -361,6 +361,14 @@ def test_flux_loader_reaches_class_checks_only_after_all_pins_pass(
     assert fixture.diffusers_checks == [fixture.diffusers]
 
 
+def test_persistent_gguf_loader_refuses_non_edit_pipeline_before_import(project_tmp: Path) -> None:
+    with pytest.raises(LocalEditorError, match="requires CUDA native-mask edit") as caught:
+        _load_pinned_weellm_pipeline(
+            backend_config(project_tmp), pipeline_name="Flux2KleinPipeline", persistent_edits=True
+        )
+    assert caught.value.code == "lifecycle_reuse_unsupported"
+
+
 def test_flux_loader_refuses_an_uncovered_or_linked_ram_cache_before_loading(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

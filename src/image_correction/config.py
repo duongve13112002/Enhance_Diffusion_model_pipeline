@@ -3430,14 +3430,14 @@ class LocalEditorSettings(FrozenConfigModel):
             )
         if not cuda:
             capabilities = CPU_PROCESS_CAPABILITIES
-        elif (
-            self.backend == "flux2_klein_native_mask"
-            and self.safetensors_package is not None
-            and resources.lifecycle.unload == "warm"
-        ):
+        elif self.backend == "flux2_klein_native_mask" and resources.lifecycle.unload == "warm":
             capabilities = replace(
                 WEELLM_CUDA_CAPABILITIES,
-                caps=frozenset({"allocator_fraction"}),
+                caps=(
+                    frozenset({"allocator_fraction"})
+                    if self.safetensors_package is not None
+                    else WEELLM_CUDA_CAPABILITIES.caps
+                ),
                 unloads=frozenset({"warm"}),
             )
         elif weellm:
@@ -3467,8 +3467,7 @@ class LocalEditorSettings(FrozenConfigModel):
             return
         if self.backend == "flux2_klein_native_mask":
             if (
-                self.safetensors_package is None
-                or resources.device != "cuda"
+                resources.device != "cuda"
                 or resources.worker_count != 1
                 or self.images_edit is None
                 or self.images_edit.mask_encoding == "none"
@@ -3480,13 +3479,13 @@ class LocalEditorSettings(FrozenConfigModel):
                 or (self.reference_generation is not None and self.reference_generation.enabled)
             ):
                 raise ValueError(
-                    "FLUX warm residency requires one materialized safetensors CUDA native-mask "
+                    "FLUX warm residency requires one CUDA native-mask "
                     "edit worker with all other operation modes disabled"
                 )
         elif self.backend != "sdxl_inpainting":
             raise ValueError(
                 "editor warm pool is supported only for SDXL inpainting and the materialized "
-                "FLUX native-mask edit route"
+                "or streamed FLUX native-mask edit route"
             )
         assert self.worker_shutdown_seconds is not None
         assert self.worker_kill_seconds is not None

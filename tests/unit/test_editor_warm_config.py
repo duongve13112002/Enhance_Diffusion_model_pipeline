@@ -113,14 +113,19 @@ def test_a_single_use_compute_core_refuses_a_warm_pool(backend: str) -> None:
         item for item in data["editor"]["local_services"].values() if item["backend"] == backend
     )
     _make_warm(entry)
+    if backend == "flux2_klein_native_mask":
+        entry["images_generations"]["mode"] = "qualification"
     with pytest.raises(ValidationError, match=r"unload=warm|warm residency|warm pool is supported"):
         RuntimeSettings.model_validate(data)
 
 
-def _warm_materialized_flux() -> dict[str, Any]:
-    raw, _ = _local_settings(ROOT, "flux2_klein_native_mask", "complete_diffusers_snapshot")
+def _warm_flux(materialized: bool) -> dict[str, Any]:
+    if materialized:
+        raw, _ = _local_settings(ROOT, "flux2_klein_native_mask", "complete_diffusers_snapshot")
+        raw["resources"]["cap"] = "allocator_fraction"
+    else:
+        raw = _payload()["editor"]["local_services"]["flux2-klein"]
     _make_warm(raw)
-    raw["resources"]["cap"] = "allocator_fraction"
     raw["images_generations"]["mode"] = "disabled"
     raw["flux_global_edit"]["mode"] = "disabled"
     if raw["reference_generation"] is not None:
@@ -128,36 +133,43 @@ def _warm_materialized_flux() -> dict[str, Any]:
     return raw
 
 
-def test_warm_materialized_flux_is_an_explicit_edit_only_override() -> None:
-    data = _warm_materialized_flux()
+@pytest.mark.parametrize("materialized", [False, True], ids=["gguf", "safetensors"])
+def test_warm_flux_is_an_explicit_edit_only_override(materialized: bool) -> None:
+    data = _warm_flux(materialized)
     data["resources"]["lifecycle"]["idle_timeout_seconds"] = 17.0
     data["warm_pool"] = _pool(ram_budget_bytes=4_294_967_296, contention_poll_seconds=2.5)
     settings = LocalEditorSettings.model_validate(data)
     assert settings.allow_warm_pool and settings.idle_grace_seconds == 17.0
     assert settings.warm_pool is not None
+    assert settings.resources is not None
+    assert settings.resources.cap == ("allocator_fraction" if materialized else "library_budget")
+    assert (settings.safetensors_package is not None) is materialized
     assert settings.warm_pool.ram_budget_bytes == 4_294_967_296
     assert settings.warm_pool.contention_poll_seconds == 2.5
     committed = load_runtime_settings(PROFILE, ROOT).settings.editor.local_services["flux2-klein"]
     assert committed.resource_residency == "unload_when_idle" and committed.warm_pool is None
 
 
+@pytest.mark.parametrize("materialized", [False, True], ids=["gguf", "safetensors"])
 @pytest.mark.parametrize(
     ("section", "key", "value", "error"),
     [
         ("images_generations", "mode", "qualification", "other operation modes disabled"),
         ("flux_global_edit", "mode", "qualification", "other operation modes disabled"),
-        ("resources", "workers_per_gpu", 2, "one materialized"),
-        ("resources", "cap", "library_budget", "cap=library_budget"),
+        ("resources", "workers_per_gpu", 2, "one CUDA"),
+        ("resources", "cap", None, "cap="),
         ("warm_pool", "approval_decision", None, "approval_decision"),
         ("warm_pool", "cpu_threads_budget", 1, "cpu_threads_budget"),
         ("warm_pool", "vram_budget_bytes", None, "vram_budget_bytes"),
         ("warm_pool", "contention_poll_seconds", 1_000_000.0, "shorter than"),
     ],
 )
-def test_warm_materialized_flux_refuses_unsupported_settings(
-    section: str, key: str, value: object, error: str
+def test_warm_flux_refuses_unsupported_settings(
+    materialized: bool, section: str, key: str, value: object, error: str
 ) -> None:
-    data = _warm_materialized_flux()
+    data = _warm_flux(materialized)
+    if key == "cap":
+        value = "library_budget" if materialized else "allocator_fraction"
     data[section][key] = value
     with pytest.raises(ValidationError, match=error):
         LocalEditorSettings.model_validate(data)

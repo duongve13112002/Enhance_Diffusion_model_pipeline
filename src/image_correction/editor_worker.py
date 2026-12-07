@@ -379,7 +379,7 @@ def _run_generation(
                 )
                 for request in requests:
                     backend_instance.compatibility_key(request)
-                if config.backend.device == "cuda":
+                if config.backend.safetensors_package_json is not None:
                     assert config.backend.gpu_id is not None
                     assert config.backend.vram_budget_bytes is not None
                     assert config.backend.vram_reserve_bytes is not None

@@ -15,6 +15,7 @@ from test_local_editor import backend_config, make_request, png
 
 import image_correction.editor_process as process_module
 from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
+from image_correction.editor_contracts import MaskTransport
 from image_correction.editor_process import (
     EditorProcessAdapter,
     EditorProcessConfig,
@@ -25,6 +26,7 @@ from image_correction.editor_worker_protocol import (
     minimum_result_frame_bytes,
 )
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
+from image_correction.reference_generation import ReferenceGenerationLimits
 from image_correction.resource_envelope import ResourceAdmissionError
 from image_correction.sam3_process_ownership import WindowsOwnedProcess
 from tests.config_factories import make_editor_process_config
@@ -338,14 +340,22 @@ def test_a_persistent_child_that_sends_no_report_is_not_kept(project_root: Path)
     assert_reaped(adapter)
 
 
-def test_the_persistent_flag_is_a_strict_bool_and_sdxl_only(
-    project_root: Path, project_tmp: Path
-) -> None:
-    base = FixtureProcess(project_root).config
+def test_persistent_flux_process_refuses_other_operations_before_spawn(project_tmp: Path) -> None:
+    base = FixtureProcess(project_tmp).config
     with pytest.raises(ValueError, match="strict boolean"):
         replace(base, persistent=1)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="SDXL"):
-        replace(base, backend=flux_backend_config(project_tmp / "flux-persistent"), persistent=True)
+    backend = replace(flux_backend_config(project_tmp), max_output_bytes=base.max_output_bytes)
+    config = replace(base, backend=backend, persistent=True)
+    with pytest.raises(ValueError, match="CUDA FLUX native-mask edit"):
+        replace(config, reference_generation=ReferenceGenerationLimits(1, 1))
+
+    adapter = EditorProcessAdapter(config)
+    request = make_request(active_capabilities=flux_capabilities())
+    non_native = request.model_copy(update={"selected_mask_transport": MaskTransport.NONE})
+    with pytest.raises(LocalEditorError, match="requires native-mask edit") as caught:
+        adapter.edit_batch((EditorWorkItem(non_native),))
+    assert caught.value.code == "unsupported"
+    assert not adapter.resident and adapter.startups_total == 0
 
 
 def test_the_one_shot_adapter_is_never_resident(project_root: Path) -> None:

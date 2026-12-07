@@ -315,7 +315,7 @@ FluxPipelineLoader = Callable[[Flux2BackendConfig], tuple[Any, ModuleType]]
 
 @dataclass(slots=True)
 class Flux2KleinNativeMaskBackend:
-    """Native pipeline with an optional process-owned materialized lifetime."""
+    """Native pipeline with an optional process-owned lifetime across edits."""
 
     config: Flux2BackendConfig
     pipeline_loader: FluxPipelineLoader | None = field(default=None, repr=False)
@@ -332,10 +332,10 @@ class Flux2KleinNativeMaskBackend:
     _inference_consumed: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if type(self.persistent_edits) is not bool or (
-            self.persistent_edits and self.config.safetensors_package_json is None
-        ):
-            raise ValueError("persistent FLUX edit requires a materialized safetensors package")
+        if type(self.persistent_edits) is not bool:
+            raise ValueError("persistent FLUX edits flag must be a strict boolean")
+        if self.persistent_edits and self.config.device != "cuda":
+            raise ValueError("persistent FLUX edit requires CUDA")
 
     @property
     def loaded(self) -> bool:
@@ -510,8 +510,12 @@ class Flux2KleinNativeMaskBackend:
         if self._pipeline is not None and self._torch is not None:
             return self._pipeline, self._torch
         try:
-            loader = self.pipeline_loader or _load_pinned_weellm_pipeline
-            pipeline, torch = loader(self.config)
+            if self.pipeline_loader is not None:
+                pipeline, torch = self.pipeline_loader(self.config)
+            elif self.persistent_edits and self.config.safetensors_package_json is None:
+                pipeline, torch = _load_pinned_weellm_pipeline(self.config, persistent_edits=True)
+            else:
+                pipeline, torch = _load_pinned_weellm_pipeline(self.config)
             self._pipeline, self._torch = pipeline, torch
             _validate_native_inpaint_call(
                 pipeline, require_references=self.config.reference_evaluation_enabled
@@ -1038,10 +1042,19 @@ def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
 
 
 def _load_pinned_weellm_pipeline(
-    config: Flux2BackendConfig, *, pipeline_name: str = "Flux2KleinInpaintPipeline"
+    config: Flux2BackendConfig,
+    *,
+    pipeline_name: str = "Flux2KleinInpaintPipeline",
+    persistent_edits: bool = False,
 ) -> tuple[Any, ModuleType]:
     """Build the source-verified inpaint class with WeeLLM-streamed GGUF components."""
 
+    if persistent_edits and (
+        pipeline_name != "Flux2KleinInpaintPipeline" or config.device != "cuda"
+    ):
+        raise LocalEditorError(
+            "lifecycle_reuse_unsupported", "Persistent FLUX requires CUDA native-mask edit."
+        )
     tf32_environment(config.allow_tf32)
     if config.safetensors_package_json is not None:
         from .editor_safetensors import load_safetensors_pipeline
@@ -1109,6 +1122,29 @@ def _load_pinned_weellm_pipeline(
         @classmethod
         def _get_diffusers_pipeline_class(cls, _index: dict[str, object]) -> str:
             return pipeline_name
+
+        @classmethod
+        def _apply_optimizations(
+            cls,
+            pipeline: Any,
+            device: str,
+            cache_to_ram: bool,
+            te_streamers: dict[str, Any],
+            transformer_key: str,
+            vae_tile_size: int,
+        ) -> None:
+            # The pinned optimizer evicts the whole encoder, including resident
+            # weights that its layer hooks cannot reload. Its RAM-cache branch
+            # also drops pipeline components. Keep the per-layer streaming and
+            # transformer offload, and skip these two one-shot actions for warm edits.
+            super()._apply_optimizations(
+                pipeline,
+                device,
+                cache_to_ram and not persistent_edits,
+                {} if persistent_edits else te_streamers,
+                transformer_key,
+                vae_tile_size,
+            )
 
     device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"
     try:

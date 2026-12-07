@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -635,8 +636,113 @@ def test_dispatch_yields_to_a_peer_seen_before_the_idle_monitor(
         assert held_at_unload == [[declared_peer.gpu]]
         assert declared_peer.service.snapshot()["held_gpu_ids"] == []
         assert residency(service)["warm_slots"] == []
+        assert residency(service)["refusals"] == {"warm_refused_contention": 1}
     finally:
         service.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("idle", "idle"),
+        ("ram", "warm_refused_budget"),
+        ("vram", "warm_refused_budget"),
+        ("vram_unreported", "warm_refused_budget"),
+        ("resident_workers", "warm_refused_budget"),
+        ("cpu_threads", "warm_refused_budget"),
+        ("shared_refused", "warm_refused_shared_gpu"),
+        ("detached_lease", "warm_refused_peer_protocol"),
+        ("missing_peer", "warm_refused_peer_protocol"),
+        ("legacy_peer", "warm_refused_legacy_declaration"),
+    ],
+)
+def test_dispatch_rechecks_the_claimed_warm_slot(
+    declared_peer: _Leases, change: str, reason: str
+) -> None:
+    from image_correction.concurrency import ServiceBusyError
+
+    leases = declared_peer
+    backend = WarmBackend(report(reserved=MIB))
+    service = shared_service(backend, leases, vram_budget_bytes=8 * MIB)
+    held_at_unload = []
+    try:
+        edit(service, "first")
+        with service._lock:
+            service._available_slots.remove(0)
+            claimed = service._warm.pop(0)
+        warm = service._warm_policy
+        assert warm is not None
+        match change:
+            case "idle":
+                claimed.deadline = 0.0
+            case "ram":
+                claimed.report = report(rss=warm.ram_budget_bytes + 1, reserved=MIB)
+            case "vram":
+                claimed.report = report(reserved=8 * MIB + 1)
+            case "vram_unreported":
+                claimed.report = report()
+            case "resident_workers" | "cpu_threads":
+                # A different slot is still exiting and counts against every budget.
+                service._evicting[1] = claimed.report
+                if change == "cpu_threads":
+                    service._warm_policy = replace(
+                        warm, max_resident_workers=2, cpu_threads_budget=1
+                    )
+            case "shared_refused":
+                service._warm_policy = replace(
+                    warm, shared_gpu_residency="refuse", contention_poll_seconds=None
+                )
+            case "detached_lease":
+                service._gpu_leases = None
+            case "missing_peer":
+                leases.peer.retract_protocol()
+            case "legacy_peer":
+                (leases.directory / "protocol-sam3").touch()
+        backend.on_unload = lambda: held_at_unload.append(leases.service.snapshot()["held_gpu_ids"])
+
+        service._check_warm_dispatch(0, service._registries[0], claimed)
+
+        assert backend.events == ["batch", "unload"]
+        assert held_at_unload == [[leases.gpu]]
+        assert leases.service.snapshot()["held_gpu_ids"] == []
+        counter = "evictions" if reason == "idle" else "refusals"
+        assert residency(service)[counter] == {reason: 1}
+        with pytest.raises(ServiceBusyError, match="no available"):
+            edit(service, "still-claimed")
+    finally:
+        service._evicting.clear()
+        service.close()
+
+
+def test_dispatch_keeps_the_lease_when_warm_teardown_fails(declared_peer: _Leases) -> None:
+    from image_correction.concurrency import ServiceBusyError
+
+    leases = declared_peer
+    backend = WarmBackend(report())
+    service = shared_service(backend, leases)
+
+    def fail_unload() -> None:
+        raise LocalEditorError("cleanup_failed", "synthetic teardown failure")
+
+    try:
+        edit(service, "first")
+        with service._lock:
+            service._available_slots.remove(0)
+            claimed = service._warm.pop(0)
+        claimed.deadline = 0.0
+        backend.on_unload = fail_unload
+        with pytest.raises(LocalEditorError, match=r"Local editor cleanup failed\.") as caught:
+            service._check_warm_dispatch(0, service._registries[0], claimed)
+        assert isinstance(caught.value.__cause__, LocalEditorError)
+        assert str(caught.value.__cause__) == "synthetic teardown failure"
+        assert service._unhealthy
+        assert leases.service.snapshot()["held_gpu_ids"] == [leases.gpu]
+        with pytest.raises(ServiceBusyError):
+            edit(service, "unhealthy")
+    finally:
+        backend.on_unload = None
+        service.close()
+    assert leases.service.snapshot()["held_gpu_ids"] == []
 
 
 def test_a_busy_child_never_yields_mid_batch_and_does_not_stay_warm_after(

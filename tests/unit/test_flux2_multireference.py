@@ -24,6 +24,7 @@ from test_flux2_editor import (
     FakeScheduler,
     FakeTensor,
     NativePipeline,
+    _PinnedLoaderFixture,
     backend_config,
     flux_capabilities,
 )
@@ -84,6 +85,7 @@ from image_correction.editor_service import (
 from image_correction.editor_worker_protocol import (
     batch_payload,
     encode_frame,
+    envelope,
     parse_report,
     parse_results,
     read_frame,
@@ -103,6 +105,7 @@ from image_correction.private_flux_evaluation import (
     FluxRouteError,
     load_flux_route_binding,
 )
+from image_correction.reference_generation import REFERENCE_RUN_KIND
 from image_correction.references import ReferenceRole
 from image_correction.sam3_worker_protocol import WorkerResidencyReport
 from tests.config_factories import make_editor_external_client_config, make_editor_service_config
@@ -212,8 +215,12 @@ class WarmReferencePipeline(ReferencePipeline):
         super().__init__()
         self.transformer.is_cache_enabled = False
         self.scheduler = FlowMatchEulerDiscreteScheduler()
+        self.evict_encoder = False
+        self.discard_components = False
+        self.embedding_resident = True
 
     def __call__(self, **kwargs: object) -> object:
+        assert self.embedding_resident, "the streamed layer hooks cannot restore the embedding"
         inputs = dict(kwargs)
         refs = inputs["image_reference"]
         generators = inputs["generator"]
@@ -228,35 +235,30 @@ class WarmReferencePipeline(ReferencePipeline):
             hashlib.sha256(prompts[0].encode()).digest()[0] ^ masks[0].getpixel((0, 0)),
         )
         self.result_images = [Image.new("RGB", masks[0].size, color)]
-        return super().__call__(**kwargs)
+        result = super().__call__(**kwargs)
+        if self.evict_encoder:
+            self.embedding_resident = False
+        if self.discard_components:
+            self.tokenizer = None
+        return result
 
 
-def test_materialized_flux_child_keeps_exact_cold_warm_parity(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("materialized", "cache_to_ram"),
+    [(True, False), (False, False), (False, True)],
+    ids=["safetensors", "gguf-disk", "gguf-ram"],
+)
+def test_flux_child_keeps_exact_cold_warm_parity(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, materialized: bool, cache_to_ram: bool
 ) -> None:
     import image_correction.editor_process as process
     import image_correction.editor_worker as worker
     import image_correction.flux2_editor as flux
 
     base = backend_config(project_tmp)
-    snapshot = base.component_snapshot_path
-    (snapshot / "transformer").mkdir()
-    (snapshot / "text_encoder").mkdir()
     config = replace(
         base,
-        transformer_gguf_path=snapshot / "transformer",
-        text_encoder_gguf_path=snapshot / "text_encoder",
-        prefetch=False,
-        safetensors_package_json=json.dumps(
-            {
-                "layout": "complete_diffusers_snapshot",
-                "snapshot_path": snapshot.relative_to(project_tmp).as_posix(),
-                "transformer_path": None,
-                "manifest_path": "configs/artifacts/fixture.json",
-                "manifest_sha256": "a" * 64,
-                "source_key_convention": "diffusers",
-            }
-        ),
+        cache_to_ram=cache_to_ram,
         reference_evaluation_enabled=True,
         reference_size_policy="one_size",
         reference_hard_limit=3,
@@ -265,13 +267,33 @@ def test_materialized_flux_child_keeps_exact_cold_warm_parity(
         max_total_reference_pixels=16 * 16 * 3,
     )
     caps = _experimental_capabilities().model_dump(mode="python")
-    caps.update(
-        provider_id=SAFETENSORS_PROVIDER_ID,
-        model_id="flux2-klein-4b-distilled-safetensors-snapshot-v1",
-        runtime_revision=SAFETENSORS_RUNTIME_REVISION,
-    )
-    for name in ("mask_execution_evidence", "concurrency_evidence"):
-        caps[name]["binding"]["runtime_revision"] = SAFETENSORS_RUNTIME_REVISION
+    if materialized:
+        snapshot = base.component_snapshot_path
+        (snapshot / "transformer").mkdir()
+        (snapshot / "text_encoder").mkdir()
+        config = replace(
+            config,
+            transformer_gguf_path=snapshot / "transformer",
+            text_encoder_gguf_path=snapshot / "text_encoder",
+            prefetch=False,
+            safetensors_package_json=json.dumps(
+                {
+                    "layout": "complete_diffusers_snapshot",
+                    "snapshot_path": snapshot.relative_to(project_tmp).as_posix(),
+                    "transformer_path": None,
+                    "manifest_path": "configs/artifacts/fixture.json",
+                    "manifest_sha256": "a" * 64,
+                    "source_key_convention": "diffusers",
+                }
+            ),
+        )
+        caps.update(
+            provider_id=SAFETENSORS_PROVIDER_ID,
+            model_id="flux2-klein-4b-distilled-safetensors-snapshot-v1",
+            runtime_revision=SAFETENSORS_RUNTIME_REVISION,
+        )
+        for name in ("mask_execution_evidence", "concurrency_evidence"):
+            caps[name]["binding"]["runtime_revision"] = SAFETENSORS_RUNTIME_REVISION
     first = _reference_request(2).model_copy(
         update={"capabilities": EditorCapabilities.model_validate(caps), "seed": 11}
     )
@@ -296,7 +318,7 @@ def test_materialized_flux_child_keeps_exact_cold_warm_parity(
     third = first.model_copy(update={"request_id": "repeat-edit"})
     pipelines: list[WarmReferencePipeline] = []
 
-    def load(_config: object) -> tuple[WarmReferencePipeline, SimpleNamespace]:
+    def load_safetensors(_config: object, _backend: str) -> tuple[WarmReferencePipeline, object]:
         pipeline = WarmReferencePipeline()
         pipelines.append(pipeline)
         return pipeline, torch
@@ -309,15 +331,63 @@ def test_materialized_flux_child_keeps_exact_cold_warm_parity(
     monkeypatch.setattr(sys, "prefix", str(project_tmp / ".venv"))
     monkeypatch.setattr(process, "project_editor_python", lambda _root: Path(sys.executable))
     monkeypatch.setattr(worker, "require_parent_origin", lambda: None)
-    monkeypatch.setattr(flux, "_load_pinned_weellm_pipeline", load)
-    monkeypatch.setattr(worker, "_cap_warm_flux_allocator", lambda *_args: None)
+    allocator_caps = []
+    monkeypatch.setattr(
+        worker, "_cap_warm_flux_allocator", lambda *args: allocator_caps.append(args)
+    )
+
+    class Flux2KleinInpaintPipeline(WarmReferencePipeline):
+        __signature__ = inspect.signature(ReferencePipeline())
+
+    class PinnedWeeImageToImagePipeline:
+        """CPU double for the pinned optimizer's destructive component transitions."""
+
+        @classmethod
+        def from_pretrained(cls, _path, **kwargs):
+            assert kwargs["cache_to_ram"] is cache_to_ram
+            assert kwargs["prefetch"] is config.prefetch
+            assert kwargs["vram_budget_gb"] == flux.weellm_budget_gb(config.vram_budget_bytes)
+            assert kwargs["ram_budget_gb"] == flux.weellm_budget_gb(config.ram_budget_bytes)
+            pipeline = Flux2KleinInpaintPipeline()
+            pipeline.vae = SimpleNamespace(
+                enable_tiling=lambda: None,
+                enable_slicing=lambda: None,
+            )
+            cls._apply_optimizations(
+                pipeline,
+                kwargs["device"],
+                kwargs["cache_to_ram"],
+                {"text_encoder": object()},
+                "transformer",
+                256,
+            )
+            pipelines.append(pipeline)
+            return SimpleNamespace(_pipeline=pipeline)
+
+        @staticmethod
+        def _apply_optimizations(pipeline, _device, ram_cache, text_encoders, _key, _tile):
+            pipeline.evict_encoder = bool(text_encoders)
+            pipeline.discard_components = ram_cache
+
+    if materialized:
+        monkeypatch.setattr(
+            "image_correction.editor_safetensors.load_safetensors_pipeline", load_safetensors
+        )
+    else:
+        fixture = _PinnedLoaderFixture()
+        torch.bfloat16 = object()
+        fixture.torch = torch
+        fixture.weellm.WeeImageToImagePipeline = PinnedWeeImageToImagePipeline
+        fixture.diffusers.Flux2KleinInpaintPipeline = Flux2KleinInpaintPipeline
+        fixture.install(monkeypatch, diffusers_ok=True)
+        monkeypatch.setattr(flux, "_verify_flux2_klein_gguf_coverage", lambda *_args: None)
     report = WorkerResidencyReport(4096, 1024, 512, 128)
     monkeypatch.setattr(worker, "_measure_residency", lambda *_args: report)
 
     limit = 4_194_304
 
-    def run(requests: tuple[EditRequest, ...], *, persistent: bool) -> tuple[EditorResult, ...]:
-        launch = json.dumps(
+    def launch(persistent: bool) -> str:
+        return json.dumps(
             {
                 "project_root": str(project_tmp),
                 "backend_id": config_id,
@@ -338,11 +408,13 @@ def test_materialized_flux_child_keeps_exact_cold_warm_parity(
             },
             default=str,
         )
+
+    def run(requests: tuple[EditRequest, ...], *, persistent: bool) -> tuple[EditorResult, ...]:
         source = io.BytesIO(
             b"".join(encode_frame(batch_payload((req,), 1), limit) for req in requests)
         )
         wire, diagnostics = io.BytesIO(), io.StringIO()
-        assert worker._run_generation(launch, 1, source, wire, diagnostics) == 0, (
+        assert worker._run_generation(launch(persistent), 1, source, wire, diagnostics) == 0, (
             diagnostics.getvalue()
         )
         wire.seek(0)
@@ -369,6 +441,9 @@ def test_materialized_flux_child_keeps_exact_cold_warm_parity(
     cold = tuple(run((request,), persistent=False)[0] for request in requests)
     warm = run(requests, persistent=True)
     assert [len(pipeline.calls) for pipeline in pipelines] == [1, 1, 1, 3]
+    assert [pipeline.embedding_resident for pipeline in pipelines] == [materialized] * 3 + [True]
+    assert [pipeline.tokenizer is None for pipeline in pipelines] == [cache_to_ram] * 3 + [False]
+    assert len(allocator_caps) == int(materialized)
     assert warm == cold
     assert all(pipeline.transformer.handle.removed for pipeline in pipelines)
     first_result, second_result, third_result = warm
@@ -388,6 +463,18 @@ def test_materialized_flux_child_keeps_exact_cold_warm_parity(
             == result.provenance.raw_candidate_sha256
         )
         assert result.provenance.reference_inputs == reference_input_manifest(request)
+
+    for kind in ("run_generation", REFERENCE_RUN_KIND):
+        input_frame = encode_frame(envelope(1, kind, requests=[]), limit)
+        output, diagnostics = io.BytesIO(), io.StringIO()
+        assert (
+            worker._run_generation(launch(True), 1, io.BytesIO(input_frame), output, diagnostics)
+            == 1
+        )
+        output.seek(0)
+        assert read_frame(output, limit)["kind"] == "error"
+        assert "Persistent editor workers cannot launch text generation" in diagnostics.getvalue()
+    assert len(pipelines) == 4
 
 
 def test_reference_order_and_warning_reach_exact_native_call(project_tmp: Path) -> None:
