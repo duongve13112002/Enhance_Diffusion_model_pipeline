@@ -27,6 +27,7 @@ Decision 882 also accepts an archived-profile-bound change for a Claude planner 
 An evaluation timeout requires both its job-owned ambiguous receipt and the same-request 400.
 Decision 885 accepts a failed Claude planner reply through the provider fix-commit form. Its
 successful, identity-verified call receipt must bind to the deciding attempt before any Git check.
+Decision 886 uses those fix paths for a job-bound Claude keyword-judge reply refusal.
 
 Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
 edit of a fix path counts as touching it; a later commit may revert the fix (the HEAD id and the
@@ -74,6 +75,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol, get_args
 
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 
+from image_correction.audit_provider_clients import READER_CALL_KIND, READER_ROLE
 from image_correction.claude_requirement_provider import planner_call_id_prefix
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.concept_mentions import MODEL_READING_MISSING
@@ -92,7 +94,8 @@ from image_correction.e2e_job_evidence import (
     planned_case,
 )
 from image_correction.generation_jobs import GenerationJobState
-from image_correction.generation_untrusted_keywords import LEDGER_MODE
+from image_correction.generation_keyword_evidence import NO_REQUESTABLE_KEYWORDS
+from image_correction.generation_untrusted_keywords import LEDGER_MODE, TRUSTED_JUDGE_MODE
 from image_correction.planner_attribution import LEDGER_CAUSE_TABLE
 from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
@@ -146,6 +149,7 @@ RESOLUTION_SCHEMA: Final = "pm-resolution/1"
 RESOLVES: Final = "references_zero"
 WRITER: Final = "pm"
 PLANNER_FAILURE: Final = "planner_failure"
+KEYWORD_JUDGE_FAILURE: Final = "keyword_judge_failure"
 RESOLUTION_KEYS: Final = frozenset(
     {
         "schema",
@@ -232,6 +236,13 @@ CODE_CONFIG: Final = "resolution_config_fix_invalid"
 # Protocol-bound: the planner attribution reason and the SDK class/status the receipt serializes.
 CLAUDE_PROVIDER_FAILURE: Final = "claude_provider_failure"
 CLAUDE_RESPONSE_FAILURE: Final = "claude_response_failure"
+# Protocol-bound: the generation judge's outer code for the reader's local reply refusal.
+KEYWORD_JUDGE_RESPONSE_FAILURE: Final = "vlm_response_validation_failed"
+# Protocol-bound: ClaudeAuditClient encodes the owning job hash prefix and a UUID hex suffix.
+CLAUDE_READER_CALL_ID: Final = re.compile(
+    rf"audit-{PROVIDER_CLAUDE}:([0-9a-f]{{32}}):"
+    rf"{READER_CALL_KIND.replace('_', '-')}-[0-9a-f]{{32}}"
+)
 CLAUDE_BAD_REQUEST_DETAIL: Final = "BadRequestError:400"
 CLAUDE_DEADLINE_EXCEEDED: Final = "claude_deadline_exceeded"
 CLAUDE_FORMAT_KEY: Final = "claude.response_format_mode"
@@ -722,6 +733,7 @@ class JobBytes:
     config_sha256: object
     claude_config_failure: ClaudeConfigFailure | None
     claude_reply_failure: ClaudeReplyFailure | None = None
+    claude_keyword_judge_failed: bool = False
 
 
 def require_regular_file(path: Path, code: str) -> None:
@@ -952,6 +964,54 @@ def _claude_reply_failure(
     return ClaudeReplyFailure(call_id, model_id, response_sha256)
 
 
+def _keyword_judge_reply_failed(
+    record: Mapping[str, Any], retrieval: Mapping[str, Any], row: Mapping[str, Any]
+) -> bool:
+    """Identify the single trusted keyword-reader call that left the job with no sends."""
+
+    judged = retrieval.get("keyword_judge")
+    payload = record.get("reference_payload")
+    repair = retrieval.get("mixed_span_repair")
+    if (
+        row["cause"] != CAUSE_NONE_SENT
+        or row["zero_reason"] != NO_REQUESTABLE_KEYWORDS
+        # The reader call ID is shared by both kinds of reader. A job with an image reading
+        # or multiple keyword reads cannot identify the refused call from the legacy receipt.
+        or "image_reading" in record
+        or (
+            repair is not None
+            and (
+                not isinstance(repair, Mapping)
+                or type(repair.get("reader_calls")) is not int
+                or repair["reader_calls"] != 1
+                or repair.get("rejudge_reply_sha256") is not None
+            )
+        )
+        or not isinstance(judged, Mapping)
+        or judged.get("ledger_mode") != TRUSTED_JUDGE_MODE
+        or type(judged.get("asked")) is not int
+        or judged["asked"] < 1
+        or not isinstance(payload, Mapping)
+    ):
+        return False
+    judge = judged.get("judge")
+    counts = [payload.get(key) for key in ("sent", "user_sent", "wire_sent")]
+    return (
+        all(type(count) is int and count == 0 for count in counts)
+        and isinstance(judge, Mapping)
+        and judge.get("status") == "failed"
+        and judge.get("failure") == KEYWORD_JUDGE_RESPONSE_FAILURE
+        and type(judge.get("calls")) is int
+        and judge["calls"] == 1
+        and judge.get("unknown_policy") == "exclude"
+        and judge.get("verdicts") == {}
+        and "reply_sha256" in judge
+        and judge["reply_sha256"] is None
+        and "model" in judge
+        and judge["model"] is None
+    )
+
+
 def read_job(
     job_dir: Path,
     limit: int,
@@ -993,6 +1053,7 @@ def read_job(
                 reply_failure = _claude_reply_failure(abort_evidence, attribution, receipt.job_id)
                 if reply_failure is not None:
                     planner_failure = CLAUDE_RESPONSE_FAILURE
+    row = row_of(job, job_dir / job_file, job_dir.parent)
     return JobBytes(
         job_sha256=receipt.job_sha256,
         terminal_sha256=receipt.terminal_sha256,
@@ -1002,10 +1063,11 @@ def read_job(
         failure=None if planner_retrieval else retrieval.get("failure"),
         created_at=job.get("created_at"),
         terminal_at=job.get("terminal_at"),
-        row=row_of(job, job_dir / job_file, job_dir.parent),
+        row=row,
         planner_failure=planner_failure,
         config_sha256=job.get("config_sha256"),
         claude_reply_failure=reply_failure,
+        claude_keyword_judge_failed=_keyword_judge_reply_failed(record, retrieval, row),
         claude_config_failure=_claude_config_failure(
             abort_evidence if job.get("reason_code") == PLANNER_IDENTITY_MISSING else None,
             receipt.job_id,
@@ -1091,7 +1153,8 @@ def _shape_problem(document: Mapping[str, Any]) -> list[str]:
     reason = document["reason"]
     checks = {
         "schema": document["schema"] == RESOLUTION_SCHEMA,
-        "kind": "kind" not in document or document["kind"] == PLANNER_FAILURE,
+        "kind": "kind" not in document
+        or document["kind"] in (PLANNER_FAILURE, KEYWORD_JUDGE_FAILURE),
         "resolves": document["resolves"] == RESOLVES,
         "written_by": document["written_by"] == WRITER,
         "reason": isinstance(reason, str) and bool(reason.strip()),
@@ -1215,15 +1278,15 @@ def build_config_fix(
     }
 
 
-def _planner_call(data: bytes, state: str) -> dict[str, Any]:
+def _claude_call(data: bytes, state: str, *, role: str, prefix: str) -> dict[str, Any]:
     call = _object(data, "Claude call evidence", CODE_EVIDENCE)
     receipt = call.get("receipt")
     if (
         call.get("schema_version") != "claude-call-evidence-v1"
-        or call.get("role") != "planner"
+        or call.get("role") != role
         or call.get("state") != state
         or not isinstance(call.get("call_id"), str)
-        or not call["call_id"].startswith("claude-planner:")
+        or not call["call_id"].startswith(prefix)
         or not _is_hash(call.get("request_sha256"))
         or not isinstance(receipt, Mapping)
         or receipt.get("provider_id") != PROVIDER_CLAUDE
@@ -1232,20 +1295,47 @@ def _planner_call(data: bytes, state: str) -> dict[str, Any]:
     return call
 
 
-def _check_claude_reply_call(raw: bytes, failure: ClaudeReplyFailure) -> None:
-    call = _planner_call(raw, "succeeded")
-    receipt = call["receipt"]
+def _planner_call(data: bytes, state: str) -> dict[str, Any]:
+    return _claude_call(data, state, role="planner", prefix="claude-planner:")
+
+
+def _check_verified_reply(receipt: Mapping[str, Any]) -> None:
     if (
         receipt.get("response_identity_verified") is not True
         or receipt.get("stop_reason") != "end_turn"
         or receipt.get("api_error") is not None
     ):
         raise ResolutionRefusal(CODE_EVIDENCE, error="claude_reply_not_verified")
+
+
+def _check_claude_reply_call(raw: bytes, failure: ClaudeReplyFailure) -> None:
+    call = _planner_call(raw, "succeeded")
+    receipt = call["receipt"]
+    _check_verified_reply(receipt)
     if (
         call["call_id"] != failure.call_id
         or receipt.get("model_id") != failure.model_id
         or receipt.get("response_sha256") != failure.response_sha256
     ):
+        raise ResolutionRefusal(CODE_MISMATCH, fields=["claude_call"])
+
+
+def _check_keyword_judge_call(raw: bytes, job_id: str) -> None:
+    call = _claude_call(raw, "succeeded", role=READER_ROLE, prefix=f"audit-{PROVIDER_CLAUDE}:")
+    receipt = call["receipt"]
+    _check_verified_reply(receipt)
+    model_id = receipt.get("model_id")
+    call_id = CLAUDE_READER_CALL_ID.fullmatch(call["call_id"])
+    if (
+        call_id is None
+        or not isinstance(model_id, str)
+        or not model_id.strip()
+        or not _is_hash(receipt.get("response_sha256"))
+        or receipt.get("images") != []
+    ):
+        raise ResolutionRefusal(CODE_EVIDENCE, error="claude_keyword_judge_call_shape")
+    # The older reader receipt has no response hash in the job. Its native ID binds the owner.
+    if call_id[1] != hashlib.sha256(job_id.encode()).hexdigest()[:32]:
         raise ResolutionRefusal(CODE_MISMATCH, fields=["claude_call"])
 
 
@@ -1332,7 +1422,9 @@ def validate_resolution_artifacts(
     if mismatch:
         raise ResolutionRefusal(CODE_MISMATCH, fields=mismatch)
     row = job.row
-    planner = document.get("kind") == PLANNER_FAILURE
+    kind = document.get("kind")
+    planner = kind == PLANNER_FAILURE
+    keyword_judge = kind == KEYWORD_JUDGE_FAILURE
     fix_config = document.get("fix_config")
     config_failure = job.claude_config_failure if fix_config is not None else None
     code: object
@@ -1346,6 +1438,9 @@ def validate_resolution_artifacts(
             if code in (CLAUDE_PROVIDER_FAILURE, CLAUDE_RESPONSE_FAILURE)
             else config.planner_fix_paths
         )
+    elif keyword_judge:
+        code = KEYWORD_JUDGE_RESPONSE_FAILURE if job.claude_keyword_judge_failed else None
+        fix_paths = config.planner_provider_fix_paths
     else:
         code = job.failure
         fix_paths = config.eligible_failures.get(code) if isinstance(code, str) else None
@@ -1357,7 +1452,7 @@ def validate_resolution_artifacts(
         # Decision 740: a recorded retrieval failure is the typed form of the old unrecorded
         # zero; eligibility still needs the operator's failure code to match (never widened).
         or (
-            not planner
+            kind is None
             and (
                 row["cause"] != CAUSE_NONE_SENT
                 or not (
@@ -1402,11 +1497,13 @@ def validate_resolution_artifacts(
         if reply_failure is None:
             raise ResolutionRefusal(CODE_INELIGIBLE)
         _check_claude_reply_call(raw, reply_failure)
+    if keyword_judge:
+        _check_keyword_judge_call(raw, job.job_id)
     if git.is_tracked(evidence_path):
         raise ResolutionRefusal(CODE_EVIDENCE, error="tracked_by_git")
     facts = git.fix_facts(document["fix_commit"], fix_paths)
-    if planner:
-        # Git also supports directory pathspecs for infrastructure fixes. Planner paths are exact.
+    if kind is not None:
+        # Git also supports directory pathspecs for infrastructure fixes. These paths are exact.
         if not any(path in fix_paths for path in facts.matched_paths):
             raise ResolutionRefusal(CODE_FIX_PATH)
         if facts.committer_seconds >= now_seconds:
@@ -1421,7 +1518,7 @@ def validate_resolution_artifacts(
         head=facts.head,
         evidence_path=evidence_path,
         evidence_sha256=document["evidence"]["sha256"],
-        kind=PLANNER_FAILURE if planner else None,
+        kind=kind,
     )
 
 

@@ -34,6 +34,8 @@ if TYPE_CHECKING or __package__:
     from .previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from .resolution_check import (
         CODE_INELIGIBLE,
+        KEYWORD_JUDGE_FAILURE,
+        KEYWORD_JUDGE_RESPONSE_FAILURE,
         PLANNER_FAILURE,
         RESOLUTION_SCHEMA,
         RESOLVES,
@@ -53,6 +55,8 @@ else:
     from previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from resolution_check import (
         CODE_INELIGIBLE,
+        KEYWORD_JUDGE_FAILURE,
+        KEYWORD_JUDGE_RESPONSE_FAILURE,
         PLANNER_FAILURE,
         RESOLUTION_SCHEMA,
         RESOLVES,
@@ -114,6 +118,9 @@ def build_resolution(
     if job.planner_failure is not None:
         document["kind"] = PLANNER_FAILURE
         document["failure_code"] = job.planner_failure
+    elif job.claude_keyword_judge_failed:
+        document["kind"] = KEYWORD_JUDGE_FAILURE
+        document["failure_code"] = KEYWORD_JUDGE_RESPONSE_FAILURE
     return document
 
 
