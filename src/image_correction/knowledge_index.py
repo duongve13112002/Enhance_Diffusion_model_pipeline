@@ -95,7 +95,7 @@ class IndexEmbeddingRequest(BaseModel):
     revision: str = Field(min_length=1, max_length=256)
     dimensions: StrictInt = Field(ge=1)
     input_kind: Literal["document"]
-    texts: tuple[str, ...] = Field(min_length=1, max_length=10_000)
+    texts: tuple[str, ...] = Field(min_length=1)
 
 
 class IndexEmbeddingCallback(Protocol):
@@ -228,7 +228,6 @@ _FACETS_BY_GATE: Mapping[GateName, tuple[str, ...]] = MappingProxyType(
 _POSITIVE_EDGE_TYPES = frozenset(
     item for item in EdgeType if item is not EdgeType.INCOMPATIBLE_WITH
 )
-_MAX_INDEX_DOCUMENTS = 10_000
 
 
 class KnowledgeRequirementEvaluator:
@@ -337,7 +336,7 @@ def prepare_knowledge_index_build(
         )
     if not projected:
         raise KnowledgeIndexError("knowledge snapshot has no indexable authoritative assets")
-    if len(projected) > min(max_records, _MAX_INDEX_DOCUMENTS):
+    if len(projected) > max_records:
         raise KnowledgeIndexError("knowledge projection exceeds its configured document bound")
 
     request = IndexEmbeddingRequest(

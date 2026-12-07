@@ -4,6 +4,8 @@
 
 PERF-003 and PERF-004 reuse the admitted index and preserve Python float reduction order at cosine thresholds. The activation lifetime follows the validated snapshot, with no independent cache policy. [Runtime and resource behavior](docs/knowledge-platform.md#exact-retrieval-activation)
 
+PERF-005 uses the existing store cap for projection and artifact sizing. The internal request carries the admitted corpus and the provider batch limits apply at dispatch. The curator freeze request uses the existing bundle count limits and body byte limit. [Index record capacity](docs/knowledge-platform.md#index-record-capacity)
+
 ## Merged VLM fingerprints (R-261)
 
 Reproduce the established v18/v19 digests by hashing the shared planner template with its v15 payload version filled in. [Offline evidence](docs/note/R3-planner-v16-binding.md#offline-evidence)

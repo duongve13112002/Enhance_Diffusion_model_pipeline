@@ -2011,12 +2011,6 @@
         "image_correction/knowledge_curator_import.py": [
           "MAX_CONCEPT_DESCRIPTION_CHARACTERS=8192"
         ],
-        "image_correction/knowledge_index.py": [
-          "_MAX_INDEX_DOCUMENTS=10000"
-        ],
-        "image_correction/knowledge_production.py": [
-          "_INDEX_DOCUMENT_PROTOCOL_LIMIT=10000"
-        ],
         "image_correction/local_filesystem.py": [
           "_WINDOWS_MAX_PATH=260"
         ],
@@ -2149,9 +2143,6 @@
         "image_correction/openai_embeddings.py": [
           "min(config.max_response_bytes + 1, 65536)",
           "min(config.max_response_bytes + 1, 65536)"
-        ],
-        "image_correction/reference_retrieval.py": [
-          "_SNAPSHOT_VERIFY_CHUNK_BYTES=1048576"
         ],
         "image_correction/safe_artifact_io.py": [
           "_BOUNDED_READ_CHUNK_BYTES=1048576"

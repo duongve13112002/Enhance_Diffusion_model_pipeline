@@ -219,7 +219,6 @@ _AUTO_BUNDLE_DROP_MAX_BYTES = 8_192
 _STATE_MAX_BYTES = 65_536
 _ACTIVE_POINTER_MAX_BYTES = 32_768
 _BUNDLE_OPERATION_MAX_BYTES = 16_384
-_INDEX_DOCUMENT_PROTOCOL_LIMIT = 10_000
 _SNAPSHOT_FILE_BASE_BYTES = 65_536
 _SNAPSHOT_RECORD_METADATA_BYTES = 262_144
 _SERIALIZED_FLOAT_MAX_BYTES = 32
@@ -3139,10 +3138,7 @@ class ConcreteKnowledgeProductionService:
         return digest
 
     def _snapshot_database_max_bytes(self) -> int:
-        record_limit = min(
-            self._runtime.store_limits.max_read_records,
-            _INDEX_DOCUMENT_PROTOCOL_LIMIT,
-        )
+        record_limit = self._runtime.store_limits.max_read_records
         input_characters = self._embedding_max_input_characters()
         return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
             input_characters * 4
@@ -3152,10 +3148,7 @@ class ConcreteKnowledgeProductionService:
         )
 
     def _snapshot_manifest_max_bytes(self) -> int:
-        record_limit = min(
-            self._runtime.store_limits.max_read_records,
-            _INDEX_DOCUMENT_PROTOCOL_LIMIT,
-        )
+        record_limit = self._runtime.store_limits.max_read_records
         input_characters = self._embedding_max_input_characters()
         # The image channel stores a second vector of the same dimension per record.
         vectors_per_record = 1 if self._runtime.image_channel is None else 2

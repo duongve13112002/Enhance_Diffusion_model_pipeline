@@ -89,6 +89,12 @@ Curator boot scopes cache and temporary files below the profile's `paths.cache_r
 
 Every checked-in profile declares these values explicitly. Managed artifacts, caches, temporary files, SQLite files, index snapshots and frontend package/browser/build files remain under the repository root and are ignored where appropriate.
 
+### Index record capacity
+
+`knowledge.store.max_read_records` is required. It bounds the store scan and the number of projected documents admitted to an index. An asset with several reference roles can produce several documents. Candidate and active snapshot byte budgets derive from the same record limit. Shipped profiles use 10,000. Raising that value can increase index-build memory and artifact sizes. The embedding service still receives chunks sized by its configured batch limits.
+
+For curator bundle freezes, `knowledge.api.max_request_bytes` bounds the submitted body. The service caps selected records at the smaller of `knowledge.bundle.max_entries` and `knowledge.bundle.max_entries_per_requirement` and checks them against fresh retrieval results.
+
 ### Changing the index text projection
 
 `knowledge.index.text_projection` (required, no default) selects the string that is embedded and searched: `canonical_json_v1` (whole-payload JSON), `semantic_text_v2` (allowlist of concept labels, `depicts` values and gate-vocabulary facets, [N076](note/N076-knowledge-embedding-text.md)) or `semantic_text_v3` (v2 plus a `Description:` line per concept description). A snapshot records the form it was built with; the service never converts an index and never mixes forms. At startup an active snapshot built under another form, or a persisted manifest from before the field existed (`knowledge-production-snapshot-v1`), stops the service with a setup error that names this procedure. Supported steps:

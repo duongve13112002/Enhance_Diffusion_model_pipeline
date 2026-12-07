@@ -7,12 +7,15 @@ import hashlib
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
 import pytest
+from pydantic import ValidationError
 
+import image_correction.knowledge_index as knowledge_index
 import image_correction.knowledge_production as knowledge_production
 import image_correction.reference_retrieval as reference_retrieval
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
@@ -94,6 +97,7 @@ from image_correction.requirement_ledger import (
     LedgerRequirement,
     RequirementLedger,
 )
+from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.support.model_ledger_fixtures import annotated_model_ledger
@@ -903,6 +907,102 @@ def _production_runtime(
         knowledge["api"]["public_request_timeout_ms"] = public_request_timeout_ms
     settings = RuntimeSettings.model_validate(payload)
     return assemble_knowledge_runtime_settings(resolve_runtime_settings(settings, project_tmp))
+
+
+def test_index_projection_uses_profile_record_cap(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _production_runtime(project_root, project_tmp, max_read_records=20_000)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus())
+    prepare = knowledge_index.prepare_knowledge_index_build
+    max_records = runtime.store_limits.max_read_records
+    prototype = prepare(
+        store, runtime.retrieval, max_records=max_records, evaluated_at=NOW
+    ).documents[0]
+    projected = tuple(replace(prototype, record_id=f"test-asset-{i}") for i in range(15_000))
+    # Scale only the projection output so the test reaches the admission and request validators.
+    monkeypatch.setattr(
+        knowledge_index, "_project_snapshot_counted", lambda *a, **kw: (projected, 0)
+    )
+
+    prepared = prepare(store, runtime.retrieval, max_records=max_records, evaluated_at=NOW)
+    assert prepared.documents == projected
+    assert len(prepared.embedding_request.texts) == 15_000
+
+    with pytest.raises(KnowledgeIndexError, match="exceeds its configured document bound"):
+        prepare(store, runtime.retrieval, max_records=14_999, evaluated_at=NOW)
+
+
+def test_index_record_cap_preserves_existing_corpus_ranking(
+    project_root: Path, project_tmp: Path
+) -> None:
+    runtime = _production_runtime(project_root, project_tmp, max_read_records=20_000)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus(roles=(ReferenceRole.COMPONENT_EVIDENCE, ReferenceRole.ILLUSTRATION)))
+    rankings = []
+    for cap in (10_000, runtime.store_limits.max_read_records):
+        built = build_and_activate_knowledge_index(
+            store,
+            runtime.retrieval,
+            ExplicitEmbedding(),
+            max_records=cap,
+            evaluated_at=NOW,
+            requirement_context_resolver=lambda _: _context(),
+        )
+        result = built.retriever.retrieve(_requirement(), (1.0, 0.0, 0.0))
+        rankings.append(result.candidates)
+
+    assert len(rankings[0]) == 2
+    assert rankings[0] == rankings[1]
+
+
+@pytest.mark.parametrize("value", [None, True, "20000", 0, -1, SQLITE_COUNT_LIMIT_MAX + 1])
+def test_index_record_cap_refuses_missing_or_invalid_profile_value(
+    project_root: Path, value: object
+) -> None:
+    payload = managed_knowledge_dev_payload(project_root)
+    store = payload["knowledge"]["store"]
+    if value is None:
+        del store["max_read_records"]
+    else:
+        store["max_read_records"] = value
+
+    with pytest.raises(ValidationError) as caught:
+        RuntimeSettings.model_validate(payload)
+    assert [error["loc"] for error in caught.value.errors()] == [
+        ("knowledge", "store", "max_read_records")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("artifact", ["database", "manifest"])
+async def test_index_snapshot_byte_budget_scales_with_profile_record_cap(
+    project_root: Path, project_tmp: Path, artifact: str
+) -> None:
+    budgets = []
+    for cap in (10_000, 15_000, 20_000):
+        runtime = _production_runtime(project_root, project_tmp, max_read_records=cap)
+        store = KnowledgeStore(
+            project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+        )
+        service = ConcreteKnowledgeProductionService(
+            store=store, runtime=runtime, embeddings=_ProductionEmbedding()
+        )
+        try:
+            if artifact == "database":
+                budgets.append(service._snapshot_database_max_bytes())
+            else:
+                budgets.append(service._snapshot_manifest_max_bytes())
+        finally:
+            await service.close()
+
+    baseline, middle, raised = budgets
+    assert raised - middle == middle - baseline > 0
 
 
 async def _wait_until_ready(service: ConcreteKnowledgeProductionService) -> IndexStatus:
@@ -3649,3 +3749,56 @@ async def test_freeze_refuses_active_assertion_revised_after_snapshot(
         )
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cap", "expected_error"),
+    [(10_000, "bundle_selection_limit_exceeded"), (20_000, "bundle_selection_invalid")],
+)
+async def test_freeze_selection_uses_profile_cap_above_former_request_ceiling(
+    project_root: Path, project_tmp: Path, cap: int, expected_error: str
+) -> None:
+    payload = managed_knowledge_dev_payload(project_root)
+    knowledge = payload["knowledge"]
+    knowledge["embedding"]["dimensions"] = 3
+    knowledge["bundle"].update(max_entries=cap, max_entries_per_requirement=cap)
+    runtime = assemble_knowledge_runtime_settings(
+        resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    )
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus())
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        request = await _d7a_selected_freeze(service)
+        selection = request.model_dump(mode="python")
+        selection["selected_record_ids"] = tuple(f"test-record-{i}" for i in range(10_001))
+        request = BundleFreezeRequest.model_validate(selection)
+
+        with pytest.raises(KnowledgeApiError) as caught:
+            await service.freeze_bundle(request, actor_id="curator-1", idempotency_key="large")
+        assert (caught.value.status_code, caught.value.code) == (422, expected_error)
+        assert not service._bundle_operation_path("large").exists()
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("field", ["max_entries", "max_entries_per_requirement"])
+@pytest.mark.parametrize("invalid", [None, 0], ids=["missing", "zero"])
+def test_bundle_selection_cap_refuses_missing_or_invalid_profile_value(
+    project_root: Path, field: str, invalid: int | None
+) -> None:
+    payload = managed_knowledge_dev_payload(project_root)
+    bundle = payload["knowledge"]["bundle"]
+    if invalid is None:
+        del bundle[field]
+    else:
+        bundle[field] = invalid
+
+    with pytest.raises(ValidationError) as caught:
+        RuntimeSettings.model_validate(payload)
+    assert [error["loc"] for error in caught.value.errors()] == [("knowledge", "bundle", field)]

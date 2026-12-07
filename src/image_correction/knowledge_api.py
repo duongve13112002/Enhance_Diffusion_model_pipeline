@@ -329,7 +329,7 @@ class RetrievalRequest(StrictApiModel):
 class BundleFreezeRequest(StrictApiModel):
     mapping_version: Literal["curator-mapping-v1"]
     retrieval_result: RequirementRetrievalResult
-    selected_record_ids: tuple[str, ...] = Field(min_length=1, max_length=10_000)
+    selected_record_ids: tuple[str, ...] = Field(min_length=1)
     retrieval_request: RetrievalRequest | None = None
     ledger: RequirementLedger | None = None
 

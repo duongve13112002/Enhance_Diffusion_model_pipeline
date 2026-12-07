@@ -142,15 +142,9 @@ async def test_freeze_bundle_stored_read_siblings_refuse_integrity(
         active = service._active
         assert active is not None
         record = active.snapshot.records[0]
-        # Labelled immutable snapshot corruption; retrieval output is preserved so
-        # the real selected-document reader, rather than a changed retrieval, runs.
+        # Inject corrupt evidence at the active retriever's selected-record lookup.
         replacement = record.model_copy(update={"evidence_document": DEEP.decode()})
-        snapshot = active.snapshot.model_copy(
-            update={"records": (replacement, *active.snapshot.records[1:])}
-        )
-        service._active = active.__class__(
-            snapshot=snapshot, retriever=active.retriever, evidence=active.evidence
-        )
+        monkeypatch.setattr(active.retriever, "record_by_id", {record.record_id: replacement}.get)
 
         async def retrieve(_request: Any) -> Any:
             return request.retrieval_result
