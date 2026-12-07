@@ -21,6 +21,7 @@ from image_correction.model_text_contract import (
     ReadingAnswerError,
     ReadingReceipt,
     ReadingReply,
+    ReplyValidationError,
     UserTextField,
     binding_payload,
     digest,
@@ -63,7 +64,7 @@ _VALUE_ERROR_CODES = {
 
 
 class ModelTextReadingError(ValueError):
-    """``detail`` is only the class name of an unexpected exception (never its message)."""
+    """``detail`` carries a safe reply check or the class name of an unexpected exception."""
 
     def __init__(
         self,
@@ -505,13 +506,15 @@ class ModelTextReader:
             if time.monotonic() >= deadline:
                 raise ModelTextReadingError("model_text_reader_deadline")
             phase = _PHASE_REPLY
-            if (
-                reply.model_identity != self.reader.model_id
-                or not isinstance(reply.content, str)
-                or hashlib.sha256(reply.content.encode("utf-8")).hexdigest() != reply.sha256
-            ):
+            if reply.model_identity != self.reader.model_id or not isinstance(reply.content, str):
                 raise ModelTextReadingError("model_text_reader_reply_unbound")
-            if len(reply.content.encode("utf-8")) > self.max_envelope_bytes:
+            try:
+                response = reply.content.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ReplyValidationError("reply.utf8") from None
+            if hashlib.sha256(response).hexdigest() != reply.sha256:
+                raise ModelTextReadingError("model_text_reader_reply_unbound")
+            if len(response) > self.max_envelope_bytes:
                 raise ModelTextReadingError("model_text_reader_reply_oversized")
             parsed = parse_reply(reply.content)
             if (
@@ -551,6 +554,8 @@ class ModelTextReader:
                 raise error from None
             if isinstance(error, NegationJudgeError):
                 code, detail = f"vlm_{error.code}", None
+            elif isinstance(error, ReplyValidationError) and phase == _PHASE_REPLY:
+                code, detail = _VALUE_ERROR_CODES[phase], str(error)
             elif isinstance(error, ValueError) and phase in _VALUE_ERROR_CODES:
                 # A contract refusal (binding or reply validation), not a transport failure.
                 code, detail = _VALUE_ERROR_CODES[phase], type(error).__name__

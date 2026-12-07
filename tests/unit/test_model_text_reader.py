@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import sys
 import threading
 import unicodedata
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from hypothesis import strategies as st
 
 from image_correction.auto_reference_negation_judge import NegationJudgeReply
 from image_correction.config import ImageReaderSettings
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH
 from image_correction.model_text_contract import ModelTextField, verify_receipt
 from image_correction.model_text_reader import (
     MODEL_TEXT_TEMPLATE_SHA256,
@@ -642,7 +644,7 @@ def test_first_failure_wins_over_any_later_invalidations(codes):
         assert (caught.value.code, caught.value.detail) == (codes[0], "d0")
 
 
-def test_inconsistent_reply_is_a_reply_invalid_refusal_with_only_a_class_name():
+def test_inconsistent_reply_is_a_reply_invalid_refusal_with_the_presence_check():
     marker = "SECRET-FIELD-MARKER"
     answers = [{"field_id": "F1", "presence": "present", "outside_roster": False, "indexes": []}]
     # The reply is schema-valid but whole-text presence and per-image reading disagree.
@@ -651,25 +653,70 @@ def test_inconsistent_reply_is_a_reply_invalid_refusal_with_only_a_class_name():
         reader(ScriptedReader(answers)).read([field(marker)], ROSTER)
     error = caught.value
     assert error.code == "model_text_reader_reply_invalid"
-    assert error.detail == "ValueError"
+    assert error.detail == "fields.0.presence_consistency"
     assert marker not in str(error) and marker not in str(error.detail)
-    assert (session.failure, session.failure_detail) == (error.code, "ValueError")
+    assert (session.failure, session.failure_detail) == (error.code, error.detail)
 
 
 @pytest.mark.parametrize(
-    "corrupt",
+    ("corrupt", "detail"),
     [
-        lambda text: text[:-1],
-        lambda text: '{"request_sha256":"x","request_sha256":"y"}',
-        lambda text: "[" * 65 + "0" + "]" * 65,
-        lambda text: text.replace('"F1"', '"foreign"'),
+        (lambda text: text[:-1], "json.syntax"),
+        (
+            lambda text: '{"PRIVATE-REPLY-MARKER": "x", "PRIVATE-REPLY-MARKER": "y"}',
+            "json.duplicate_key",
+        ),
+        (lambda text: '{"token": NaN}', "json.nonfinite_number"),
+        (lambda text: "[" * (MAX_STORED_JSON_DEPTH + 1), "json.depth"),
+        (lambda text: text.replace('"F1"', '"PRIVATE-REPLY-MARKER"'), "fields.field_id_order"),
+        (
+            lambda text: text.replace('"index": 2', '"index": 1'),
+            "fields.0.indexes_order",
+        ),
+        (
+            lambda text: text.replace(
+                '"verdict": "absent"', '"verdict": "PRIVATE-REPLY-MARKER"', 1
+            ),
+            "schema.fields.0.indexes.0.verdict",
+        ),
+        (
+            lambda text: text.replace(
+                '"field_id": "F1"', '"PRIVATE-REPLY-MARKER": 1, "field_id": "F1"'
+            ),
+            "schema.fields.0.extra_field",
+        ),
     ],
 )
-def test_unparseable_or_incomplete_reply_is_reply_invalid(corrupt):
+def test_unparseable_or_incomplete_reply_identifies_the_failed_check(corrupt, detail):
     with job() as session, pytest.raises(ModelTextReadingError) as caught:
-        reader(ScriptedReader(corrupt=corrupt)).read([field()], ROSTER)
+        reader(ScriptedReader(corrupt=corrupt)).read([field("PRIVATE-SOURCE-MARKER")], ROSTER)
     assert caught.value.code == session.failure == "model_text_reader_reply_invalid"
-    assert caught.value.detail is not None
+    assert caught.value.detail == session.failure_detail == detail
+    assert "PRIVATE-" not in str(caught.value)
+
+
+def test_reply_with_invalid_unicode_reports_utf8_check():
+    def malformed(**kwargs):
+        reply = ScriptedReader()(**kwargs)
+        return replace(reply, content="\ud800")
+
+    with job(), pytest.raises(ModelTextReadingError) as caught:
+        reader(malformed).read([field()], ROSTER)
+    assert caught.value.code == "model_text_reader_reply_invalid"
+    assert caught.value.detail == "reply.utf8"
+
+
+def test_reply_with_out_of_range_json_integer_reports_value_check():
+    digit_limit = sys.get_int_max_str_digits()
+    if not digit_limit:
+        pytest.skip("the interpreter has no decimal conversion limit")
+    oversized = "1" * (digit_limit + 1)
+    with job(), pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader(corrupt=lambda _: '{"number":' + oversized + "}")).read(
+            [field()], ROSTER
+        )
+    assert caught.value.code == "model_text_reader_reply_invalid"
+    assert caught.value.detail == "json.value"
 
 
 def test_binding_refusal_is_binding_invalid_and_spends_no_call():

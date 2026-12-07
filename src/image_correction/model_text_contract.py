@@ -9,10 +9,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, ValidationError
 
 from image_correction.config import ImageReaderSettings
-from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.references import (
     ReferenceBinding,
     StoreReaderPolicy,
@@ -201,28 +201,70 @@ def binding_payload(
     }
 
 
+class ReplyValidationError(ValueError):
+    """A model-text reply refusal described only by a contract location or check."""
+
+
+# Protocol-bound schema names. Pydantic locations can also contain keys from the reply.
+_REPLY_SCHEMA_FIELDS = frozenset(
+    {
+        "request_sha256",
+        "binding_sha256",
+        "fields",
+        "field_id",
+        "presence",
+        "outside_roster",
+        "indexes",
+        "index",
+        "verdict",
+    }
+)
+
+
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("duplicate model-text reply key")
+            raise ReplyValidationError("json.duplicate_key")
         result[key] = value
     return result
 
 
 def _reject_constant(value: str) -> None:
-    raise ValueError("nonfinite model-text reply number")
+    raise ReplyValidationError("json.nonfinite_number")
 
 
 def parse_reply(content: str) -> ReadingReply:
-    return ReadingReply.model_validate(
-        loads_bounded(
+    try:
+        payload = loads_bounded(
             content,
             max_depth=MAX_STORED_JSON_DEPTH,
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
         )
-    )
+    except ReplyValidationError:
+        raise
+    except JsonDepthError:
+        raise ReplyValidationError("json.depth") from None
+    except json.JSONDecodeError:
+        raise ReplyValidationError("json.syntax") from None
+    except ValueError:
+        # For example, the decoder's integer conversion can refuse an oversized number.
+        raise ReplyValidationError("json.value") from None
+    try:
+        return ReadingReply.model_validate(payload)
+    except ValidationError as error:
+        issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
+        location = issue["loc"]
+        path = ["schema"]
+        if issue["type"] == "extra_forbidden":
+            location = (*location[:-1], "extra_field")
+        for part in location:
+            if isinstance(part, int):
+                path.append(str(part))
+            else:
+                path.append(part if part in _REPLY_SCHEMA_FIELDS else "extra_field")
+        raise ReplyValidationError(".".join(path)) from None
 
 
 class ReadingAnswerError(ValueError):
@@ -240,10 +282,10 @@ def require_complete_answers(
 ) -> None:
     ids = [f"F{index}" for index in range(1, len(fields) + 1)]
     if [answer.field_id for answer in answers] != ids:
-        raise ValueError("reader reply field ids must match complete ordered coverage")
-    for answer, field in zip(answers, fields, strict=True):
+        raise ReplyValidationError("fields.field_id_order")
+    for position, (answer, field) in enumerate(zip(answers, fields, strict=True)):
         if [item.index for item in answer.indexes] != list(range(1, len(roster) + 1)):
-            raise ValueError("reader reply requires every ordered image question exactly once")
+            raise ReplyValidationError(f"fields.{position}.indexes_order")
         mentioned = tuple(
             item.index for item in answer.indexes if item.verdict in {"affirmed", "negated"}
         )
@@ -255,7 +297,7 @@ def require_complete_answers(
         ):
             raise ReadingAnswerError("unknown" if unknown else "unbound", mentioned, unknown)
         if (answer.presence == "present") != bool(mentioned):
-            raise ValueError("whole-text presence and per-image reading disagree")
+            raise ReplyValidationError(f"fields.{position}.presence_consistency")
         if mentioned != tuple(sorted(field.stated_indexes)):
             raise ReadingAnswerError("mismatch", mentioned, ())
 

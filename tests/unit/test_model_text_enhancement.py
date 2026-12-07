@@ -121,6 +121,17 @@ async def test_failed_reading_refuses_every_enhancement_acceptance_path(
 
 
 @pytest.mark.asyncio
+async def test_invalid_reader_reply_records_safe_diagnostic_in_enhancement_lineage():
+    scripted = ScriptedReader(corrupt=lambda text: text.replace('"F1"', '"PRIVATE-REPLY-MARKER"'))
+    with job():
+        answer, lineage = await call(enhancer(reader(scripted)), "fox", structured=True)
+    assert answer == (None, "model_text_reader_reply_invalid")
+    assert lineage["reason_detail"] == "fields.field_id_order"
+    assert "PRIVATE-REPLY-MARKER" not in json.dumps(lineage)
+    assert "model_text_reading" not in lineage
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("control", ["\u200b", "\u200c", "\u2060", "\ufeff"])
 async def test_invisible_candidate_refuses_before_reader_or_ledger_call(control):
     scripted = ScriptedReader()
