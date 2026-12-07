@@ -31,9 +31,9 @@ from image_correction.paths import ProjectPathError, resolve_project_path
 from tests.knowledge_curator_support import example_profile
 from tests.unit.auto_reference_doubles import threshold_set
 
-# Digests computed on the pre-change source (HEAD d7ff4128) with the same inputs: the removed
-# widths do not move a serialized byte, so an old threshold set and an old drop keep their digests.
+# Historical digests computed on d7ff4128. Removing the widths did not change these bytes.
 BASE_THRESHOLD_DIGEST = "91961f3813ee99556bb9034ae1f9c6f12044e8209ef435979e55730d250abbc9"
+CASEFOLD_V4_THRESHOLD_DIGEST = "384bc053f8dcf4c772670029b22025a5f75147c4c1e803736874781c8c887525"
 BASE_DROP_DIGEST = "b8418f7ad290b1626aa1b39031934e2f1ee2fcf60440b82a8d7384200168fa28"
 OLD_CODE_LIMIT = 64
 OLD_PATH_LIMIT = 1_024
@@ -111,8 +111,14 @@ def _threshold_payload() -> dict[str, Any]:
     return threshold_set(2, 0.5).model_dump(mode="python")
 
 
-def test_threshold_digest_of_an_old_set_is_unchanged() -> None:
-    assert threshold_set_digest(threshold_set(2, 0.5)) == BASE_THRESHOLD_DIGEST
+def test_only_the_normalization_revision_changes_the_historical_threshold_digest() -> None:
+    current = threshold_set(2, 0.5)
+    assert threshold_set_digest(current) == CASEFOLD_V4_THRESHOLD_DIGEST
+    historical = current.model_dump(mode="python")
+    historical["query_normalization"] = "nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"
+    assert hashlib.sha256(canonical_json_bytes(historical)).hexdigest() == BASE_THRESHOLD_DIGEST
+    with pytest.raises(ValidationError, match="query_normalization"):
+        AutoThresholdSet.model_validate(historical)
 
 
 def test_embedding_identity_widths_are_gone_from_the_schema() -> None:

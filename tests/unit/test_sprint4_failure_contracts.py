@@ -914,6 +914,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
             "enable_vae_tiling": backend.enable_vae_tiling,
             "enable_vae_slicing": backend.enable_vae_slicing,
             "max_prompt_characters": backend.max_prompt_characters,
+            "max_negative_prompt_characters": backend.max_negative_prompt_characters,
         },
         "max_image_bytes": 1_000_000,
         "max_request_body_bytes": 2_000_000,

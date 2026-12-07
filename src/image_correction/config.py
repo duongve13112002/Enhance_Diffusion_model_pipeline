@@ -16272,6 +16272,9 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    if settings.knowledge is not None and settings.knowledge.api.curator_context is None:
+        # A disabled Curator context preserves the pre-AUD-005 runtime identity.
+        payload["knowledge"]["api"].pop("curator_context")
     vision_profiles = [payload["vision"]]
     if settings.vlm is not None:
         vision_profiles.extend(payload["vlm"]["connections"].values())

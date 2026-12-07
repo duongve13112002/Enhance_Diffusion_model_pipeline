@@ -97,9 +97,13 @@ async def test_bundle_get_depth_maps_to_existing_422(
     )
 
     from image_correction.knowledge_api import GatewayPrincipal, create_knowledge_app
+    from image_correction.knowledge_production import _CuratorBundleOwner
 
     service = knowledge_service
+    actor_id = "curator-7"
     bundle_id = "bundle-" + "a" * 24
+    owner = _CuratorBundleOwner(actor_id=actor_id, bundle_sha256="a" * 64)
+    service._write_json(service._curator_bundle_owner_path(actor_id, bundle_id), owner.model_dump())
     (service._paths.bundles / f"{bundle_id}.json").write_bytes(DEEP)
     app = create_knowledge_app(
         store=service._store,
@@ -107,14 +111,16 @@ async def test_bundle_get_depth_maps_to_existing_422(
         api_settings=_api_settings(),
         public_runtime=_public_runtime(production_enabled=True),
         record_scan_limit=17,
-        authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+        authorizer=FixedAuthorizer(GatewayPrincipal(actor_id)),
         production_service=service,
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
+        parse_owner = _CuratorBundleOwner.model_validate_json
         with monkeypatch.context() as patch:
             patch.setattr(BaseModel, "model_validate_json", forbidden)
+            patch.setattr(_CuratorBundleOwner, "model_validate_json", parse_owner)
             response = await client.get(f"/knowledge-v1/bundles/{bundle_id}")
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_request"

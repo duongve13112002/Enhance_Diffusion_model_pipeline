@@ -46,7 +46,11 @@ from wp12_tls_material import loopback_server
 import image_correction.images_edit_qualification as driver
 from image_correction.concurrency import ConcurrencySnapshot
 from image_correction.editor_process import EditorProcessSnapshot
-from image_correction.editor_service import EditorBatchObservation, EditorServiceConfig
+from image_correction.editor_service import (
+    EditorBatchObservation,
+    EditorBatchTiming,
+    EditorServiceConfig,
+)
 from image_correction.gpu_lease import GpuLeaseManager, GpuLeasePolicy, SlotGpuLeases
 from image_correction.images_edit_qualification import (
     CaseTimings,
@@ -176,10 +180,12 @@ def _refusing_app(
 
 
 @functools.cache
-def _real_info_bytes() -> bytes:
+def _real_info_bytes(*, batch: EditorBatchObservation | None = None) -> bytes:
     """A genuine ``service-info`` document of the real served editor app (no credential)."""
 
     served, managed = _served_app(_record(), window=0.0)
+    if batch is not None:
+        managed._recent_batches.append(batch)
 
     async def read() -> bytes:
         transport = httpx.ASGITransport(app=served)
@@ -861,7 +867,16 @@ def test_real_service_info_projects_without_free_text_or_unknown_fields() -> Non
 def test_typed_shapes_equal_the_services_own_dataclasses_and_snapshots(tmp_path: Path) -> None:
     """A change to a served snapshot must be an explicit change of the typed projection."""
 
-    document = _real_info()
+    batch = EditorBatchObservation(
+        slot=0,
+        request_ids=("request-1",),
+        started_monotonic=2.0,
+        ended_monotonic=3.0,
+        outcome="ok",
+        admitted_monotonic=(1.0,),
+        timing=EditorBatchTiming(queue_seconds=(1.0,), lease_wait_seconds=0.0, worker=None),
+    )
+    document = json.loads(_real_info_bytes(batch=batch))
     assert set(document) == driver._INFO_REQUIRED_KEYS
     # ``warm`` (decision 320, feecc8b9) is served under lifecycle residency, not capacity:
     # ``editor_capacity_wire`` drops it on purpose.
@@ -874,9 +889,13 @@ def test_typed_shapes_equal_the_services_own_dataclasses_and_snapshots(tmp_path:
     assert {"slot"} | {item.name for item in dataclasses.fields(EditorProcessSnapshot)} == set(
         driver._INFO_WORKER_SPEC
     ) | driver._INFO_WORKER_DROPPED_KEYS
-    assert {
+    (served_batch,) = document["recent_batches"]
+    assert served_batch["request_ids"] == list(batch.request_ids)
+    assert set(served_batch) == driver._INFO_BATCH_KEYS
+    assert set(served_batch) | {"timing"} == {
         item.name for item in dataclasses.fields(EditorBatchObservation)
-    } == driver._INFO_BATCH_KEYS
+    }
+    assert "timing" not in served_batch
     # Lifecycle ``residency`` (decision 320) is served but projected away, as the driver's own
     # shape check does.
     assert set(document["lifecycle"]) - {"residency"} == driver._INFO_LIFECYCLE_KEYS

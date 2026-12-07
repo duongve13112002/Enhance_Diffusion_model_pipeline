@@ -21,7 +21,9 @@ from image_correction.config import (
     KnowledgeApiSettings,
     KnowledgeCuratorContextSettings,
     RuntimeSettings,
+    load_runtime_settings,
     resolve_runtime_settings,
+    runtime_settings_identity_payload,
 )
 from image_correction.curator_retrieval import (
     CuratorContext,
@@ -189,6 +191,23 @@ def test_curator_context_settings_are_required_and_validated(project_tmp: Path) 
             KnowledgeCuratorContextSettings.model_validate(values | invalid)
     with pytest.raises(ValidationError, match="requires enabled retrieval"):
         _api_settings(curator_context=values)
+
+
+def test_runtime_identity_binds_only_an_enabled_curator_context(
+    project_root: Path, project_tmp: Path
+) -> None:
+    disabled = load_runtime_settings("configs/dev.yaml", project_root).settings
+    profile = disabled.model_dump(mode="json")
+    api = profile["knowledge"]["api"]
+    assert api["curator_context"] is None
+    disabled_identity = runtime_settings_identity_payload(disabled)
+    assert "curator_context" not in disabled_identity["knowledge"]["api"]
+
+    api["curator_context"] = _manifest(project_tmp, [_grant("curator-1")])
+    enabled = RuntimeSettings.model_validate(profile)
+    enabled_identity = runtime_settings_identity_payload(enabled)
+    assert enabled_identity["knowledge"]["api"].pop("curator_context") == api["curator_context"]
+    assert enabled_identity == disabled_identity
 
 
 def test_receipt_profile_controls_expiry_actor_total_and_byte_bounds(project_tmp: Path) -> None:

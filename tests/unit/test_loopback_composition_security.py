@@ -1549,6 +1549,7 @@ _EXTERNAL_EDITOR_FIELDS = frozenset(
         "max_request_body_bytes",
         "max_output_bytes",
         "max_prompt_characters",
+        "max_negative_prompt_characters",
         "max_concurrent_requests",
         "request_deadline_seconds",
         "reference_evaluation_enabled",
