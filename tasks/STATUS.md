@@ -5,7 +5,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 ## Current state
 
 - **R3 `TESTING` and `REVIEWING`** Deliver both flows end to end in the R-267 UI against R-261. The user lifted GPU HOLD 471. No H200 gate. Order 488: merge, CI, FLUX requal, G1-G4, 439, E1-E3, Vast kit, user approval, L40S gate (505, 508). After the Codex hooks, return to LMF and demo 2.
-- **CI** Run 47736081433 regressions fixed in `3777dcde`. Run 47747608203 pending. Branch heads are in Git. Batch fixes (277), loop to green (259), and keep the repo private outside CI execution (270). Known flakes: `test_add_dom_export_executes_offline`, `test_cancel_during_reference_worker_revokes_and_drains` (Windows), `test_vast_host_runtime` (Ubuntu).
+- **CI** Run 47747608203 (`3777dcde`) failed shard 3 on both OSes: xdist collection mismatch (`test_image_references.py` call-cap case). Pushed `20af66f2` (cntfix1, STATUS condense, C13 slices 1-3, rqdiag3, PERF-001 slice 1); run 47756905659 pending. FLUX step-05 evidence is stale after these editor changes: rerun step 05, rebind, then requal 07g/06/07 before the next GPU job. Branch heads are in Git. Batch fixes (277), loop to green (259), and keep the repo private outside CI execution (270). Known flakes: `test_add_dom_export_executes_offline`, `test_cancel_during_reference_worker_revokes_and_drains` (Windows), `test_vast_host_runtime` (Ubuntu).
 - **Workers and merge** Codex first, Claude after retries/as needed (596, 597, 610, 611). Prefer Codex/Gemini from 96%, continue at 98%. PM acts on decidable steps (277). Merge/push after green branch CI and GPU batch (260). Second test slot only when free RAM and commit are each ≥ 12 GiB (715).
 - **Deadline 883** AUD-042 blocked on local 649 reader/ledger composition and approved planner authority. [Checkpoint, r11 and agy probe](archive/STATUS-condensed-20261207.md#original-current-state).
 
@@ -52,7 +52,10 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Open questions for the user
 
-- **Q154 (2026-12-07)** Enable post-generation correction for the count job?
+- Q154 answered A (decision 890: correction on + r13 after requal). Q155 answered: warm must support GGUF and safetensors (decision 891, PERF-001 slice 2). Q156 A (893), AUD-005 Q1-Q4 ok (894).
+- **Q157 (2026-12-07)** Run r14 (gen-cnt-01, 1 job, ~2-6 Haiku calls, FLUX correction 1 round)? r13 (2 cones of 4, intent_not_met) failed on a planner-repair lineage defect, fixed in 6e65d363; requal PASS 20261207T081043Z; r14 prepared. PM recommends A.
+- **State 2026-12-07 17:0x:** ROOT 6e65d363 (poolres, perf2g, vramadm, aud005, planrca) unpushed. r14 gen-cnt-01 (decision 895): four cones, PM verdict intent_met; pipeline `completed_unverified`, references 0 (route-A picked "traffic police uniform" as same concept as "traffic cones"; retrieval `concept_assets_not_indexed`) -> RCA refrca (Codex). agy full live set running on 6e65d363 (user one-time OK to run in parallel). CI red since 7b51b0ab (2026-10-30, run 41134484537): cired4e port done (review pending); left 19 C25 keys, 176 cap rows.
+- **Decision 897 (user OK 2026-12-07):** legacy VLM OCR rows whose free text is `NONE` are ambiguous (no text vs a sign reading NONE) -> scored `unverifiable`, not re-read (no extra VLM calls); new rows use a structured no-text outcome.
 - **Q149** Accept the Claude keyword-judge reply-form failure as S25 `references_zero` resolution, liftable only by a `claude_client.py` commit as in 885? PM recommends A.
 - **Q150** Accept A1/A3 exceptions on build 1f9bb9c4 (outside-role search without hook, protected directory listed), or stop until fixed? PM recommends stop.
 - **Q128** User may remove the guarded directory in `.tmp/worktrees/agy-probe2`, or the PM may probe from a fresh `agy-probe3` worktree. The guard blocks agent access.
