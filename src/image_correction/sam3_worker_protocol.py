@@ -80,7 +80,7 @@ def _reject_constant(_: str) -> None:
 def encode_frame(payload: dict[str, Any], limit: int) -> bytes:
     validate_limit(limit)
     try:
-        data = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        data = _canonical_json(payload)
     except (ValueError, TypeError, RecursionError) as error:
         raise WorkerProtocolError("worker payload is not bounded JSON") from error
     if not 0 < len(data) <= limit:
@@ -248,35 +248,58 @@ def bounded_responses(
         )
         for response in responses
     ]
-    if result_payload_size(generation, bounded) > max_response_bytes:
+    budget = ResultPayloadBudget(generation, bounded, max_response_bytes)
+    if budget.size > max_response_bytes:
         raise WorkerProtocolError("worker response budget cannot encode explicit outcomes")
 
     for response_index, response in enumerate(responses):
+        current = bounded[response_index]
+        results = list(current.results)
         for result_index, original in enumerate(response.results):
-            current = bounded[response_index]
-            proposed_results = list(current.results)
-            proposed_results[result_index] = original
-            proposed_response = current.model_copy(update={"results": tuple(proposed_results)})
-            proposed = list(bounded)
-            proposed[response_index] = proposed_response
-            if result_payload_size(generation, proposed) <= max_response_bytes:
-                bounded = proposed
+            if budget.admit(results[result_index], original):
+                results[result_index] = original
+        bounded[response_index] = current.model_copy(update={"results": tuple(results)})
     return tuple(bounded)
+
+
+class ResultPayloadBudget:
+    """Account for exact worker frame payload bytes as query slots are replaced."""
+
+    def __init__(
+        self, generation: int, responses: Sequence[SamResponse], max_response_bytes: int
+    ) -> None:
+        self.size = result_payload_size(generation, responses)
+        self.max_response_bytes = max_response_bytes
+
+    def admit(self, previous: SamQueryResult, replacement: SamQueryResult) -> bool:
+        # Both results occupy the same JSON array slot. Commas and outer fields are fixed.
+        try:
+            previous_size = len(_canonical_json(previous.model_dump(mode="json")))
+            replacement_size = len(_canonical_json(replacement.model_dump(mode="json")))
+        except (ValueError, TypeError, RecursionError) as error:
+            raise WorkerProtocolError("worker response is not bounded JSON") from error
+        size = self.size - previous_size + replacement_size
+        if size > self.max_response_bytes:
+            return False
+        self.size = size
+        return True
+
+
+def _canonical_json(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def result_payload_size(generation: int, responses: Sequence[SamResponse]) -> int:
     """Return the exact canonical JSON byte count for one worker result payload."""
 
     try:
-        encoded = json.dumps(
+        encoded = _canonical_json(
             envelope(
                 generation,
                 "result",
                 responses=[response.model_dump(mode="json") for response in responses],
             ),
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
+        )
     except (ValueError, TypeError, RecursionError) as error:
         raise WorkerProtocolError("worker response is not bounded JSON") from error
     return len(encoded)

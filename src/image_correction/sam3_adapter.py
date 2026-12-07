@@ -10,17 +10,25 @@ import math
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
+from heapq import nsmallest
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar, cast
 
 from PIL import Image
 
 from .image_headers import displayed_image, require_single_frame_image
-from .masking import encode_binary_mask, normalized_box_to_pixels, validate_mask_png
+from .masking import (
+    MaskValidationError,
+    encode_binary_mask,
+    normalized_box_to_pixels,
+    validate_mask_png,
+)
 from .resource_admission import AdmissionError, admit_free, allocator_fraction
 from .resource_envelope import HostMemory, ResourceProbeError, probe_host_memory
 from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 from .sam3_contracts import (
+    MAX_MASK_BYTES,
     SAM_THRESHOLDS_VERSION,
     PixelBox,
     SamCandidate,
@@ -32,7 +40,7 @@ from .sam3_contracts import (
     SamThresholds,
     SamWorkItem,
 )
-from .sam3_worker_protocol import MAX_GENERATION, result_payload_size
+from .sam3_worker_protocol import MAX_GENERATION, ResultPayloadBudget
 
 T = TypeVar("T")
 
@@ -477,45 +485,22 @@ class Sam3Adapter:
             for item in items
         ]
 
-        def fits_response(
-            response_index: int,
-            result_index: int,
-            result: SamQueryResult,
-        ) -> bool:
-            current = responses[response_index]
-            proposed_results = list(current.results)
-            proposed_results[result_index] = result
-            proposed = list(responses)
-            proposed[response_index] = current.model_copy(
-                update={"results": tuple(proposed_results)}
-            )
-            return result_payload_size(MAX_GENERATION, proposed) <= self.config.max_response_bytes
-
-        def response_acceptor(
-            response_index: int, result_index: int
-        ) -> Callable[[SamQueryResult], bool]:
-            def accepts(result: SamQueryResult) -> bool:
-                return fits_response(response_index, result_index, result)
-
-            return accepts
-
+        budget = ResultPayloadBudget(MAX_GENERATION, responses, self.config.max_response_bytes)
         flat_index = 0
         for response_index, item in enumerate(items):
+            current = responses[response_index]
+            results = list(current.results)
             for result_index, query in enumerate(item.request.queries):
                 result = self._parse_query_result(
                     query,
                     processed[flat_index],
                     item.request,
-                    can_accept=response_acceptor(response_index, result_index),
+                    can_accept=partial(budget.admit, results[result_index]),
                 )
                 if result.status != "resource_limited":
-                    current = responses[response_index]
-                    next_results = list(current.results)
-                    next_results[result_index] = result
-                    responses[response_index] = current.model_copy(
-                        update={"results": tuple(next_results)}
-                    )
+                    results[result_index] = result
                 flat_index += 1
+            responses[response_index] = current.model_copy(update={"results": tuple(results)})
         return tuple(responses)
 
     def _prepare_prompts(
@@ -584,39 +569,55 @@ class Sam3Adapter:
                 "malformed_postprocess_output", "SAM 3 candidate collection lengths differ."
             )
         parsed: list[tuple[float, tuple[int, int, int, int], bytes, int, str, int]] = []
-        raw_detection_count = 0
+        raw_detection_count = len(scores)
         staged_png_bytes = 0
         # Base64 expands every retained PNG by at least four thirds. Reserving this
         # much before candidate objects exist bounds raw-PNG retention below the
         # configured response budget; exact JSON/frame admission happens below.
         staged_png_budget = self.config.max_response_bytes * 3 // 4
+        width, height = request.image_width, request.image_height
+        cutoff = None
+        keys = []
+        if raw_detection_count > query.max_candidates and _can_skip_discarded_pngs(
+            width, height, query.max_candidates, staged_png_budget
+        ):
+            try:
+                keys = [
+                    _candidate_key(scores[index], boxes[index], width, height)
+                    for index in range(raw_detection_count)
+                ]
+            except Exception:
+                # Replay in processor order so an earlier malformed mask takes precedence.
+                pass
+            else:
+                cutoff = nsmallest(query.max_candidates, keys)[-1]
         candidate_budget_exceeded = False
-        for candidate_index in range(len(scores)):
-            score = _finite_score(_to_python(scores[candidate_index]))
-            pixel_box = _postprocessed_box(
-                _to_python(boxes[candidate_index]), request.image_width, request.image_height
+        for candidate_index in range(raw_detection_count):
+            key = (
+                _candidate_key(scores[candidate_index], boxes[candidate_index], width, height)
+                if cutoff is None
+                else keys[candidate_index]
             )
             # Convert only this raw mask. Calling ``tolist`` on the full N x H x W
             # tensor here would evade the candidate-byte budget.
-            png = _binary_mask_png(
-                _to_python(masks[candidate_index]), request.image_width, request.image_height
-            )
-            validated = validate_mask_png(
-                png,
-                width=request.image_width,
-                height=request.image_height,
-            )
-            raw_detection_count += 1
-            encoded_size = 4 * ((len(png) + 2) // 3)
+            if cutoff is not None and key > cutoff:
+                if b"\xff" not in _binary_mask_pixels(
+                    _to_python(masks[candidate_index]), width, height
+                ):
+                    raise MaskValidationError("mask must contain at least one selected pixel")
+                continue
+            png = _binary_mask_png(_to_python(masks[candidate_index]), width, height)
+            validated = validate_mask_png(png, width=width, height=height)
+            encoded_size = _base64_size(len(png))
             candidate = (
-                score,
-                (pixel_box[0], pixel_box[1], pixel_box[2], pixel_box[3]),
+                -key[0],
+                key[1],
                 png,
                 validated.area_pixels,
                 validated.sha256,
                 encoded_size,
             )
-            candidate_rank = (-score, candidate[1], candidate[4])
+            candidate_rank = (*key, candidate[4])
             worst_index: int | None = None
             reclaimed = 0
             if len(parsed) >= query.max_candidates:
@@ -658,13 +659,6 @@ class Sam3Adapter:
                     mask_sha256=digest,
                 )
             )
-            tentative = SamQueryResult(
-                query_id=query.query_id,
-                status=status,
-                candidates=tuple(candidates),
-            )
-            if not can_accept(tentative):
-                return SamQueryResult(query_id=query.query_id, status="resource_limited")
         result = SamQueryResult(
             query_id=query.query_id,
             status="not_detected" if not candidates else status,
@@ -883,7 +877,29 @@ def _postprocessed_box(value: Any, width: int, height: int) -> tuple[int, int, i
     return x0, y0, x1, y1
 
 
-def _binary_mask_png(value: Any, width: int, height: int) -> bytes:
+def _candidate_key(
+    score: Any, box: Any, width: int, height: int
+) -> tuple[float, tuple[int, int, int, int]]:
+    return -_finite_score(_to_python(score)), _postprocessed_box(_to_python(box), width, height)
+
+
+def _base64_size(byte_count: int) -> int:
+    return 4 * ((byte_count + 2) // 3)
+
+
+def _can_skip_discarded_pngs(width: int, height: int, count: int, budget: int) -> bool:
+    if Image.MAX_IMAGE_PIXELS is not None and width * height > Image.MAX_IMAGE_PIXELS:
+        return False
+    # The grayscale encoder feeds one filter byte plus width bytes per scanline into zlib.
+    # Twice that stream plus 64 bytes exceeds zlib's conservative deflateBound. Budget
+    # 12 bytes of framing per IDAT even if each has one data byte, plus an empty final IDAT.
+    # The other 45 bytes are the PNG signature, IHDR and IEND for the fresh grayscale image.
+    deflate_bound = 2 * (width + 1) * height + 64
+    png_bound = 45 + 13 * deflate_bound + 12
+    return png_bound <= MAX_MASK_BYTES and count * _base64_size(png_bound) <= budget
+
+
+def _binary_mask_pixels(value: Any, width: int, height: int) -> bytearray:
     if not isinstance(value, list) or len(value) != height:
         raise Sam3AdapterError("malformed_postprocess_output", "SAM 3 mask height is invalid.")
     pixels = bytearray()
@@ -897,6 +913,11 @@ def _binary_mask_png(value: Any, width: int, height: int) -> bytes:
                 pixels.append(0)
             else:
                 raise Sam3AdapterError("malformed_postprocess_output", "SAM 3 mask is not binary.")
+    return pixels
+
+
+def _binary_mask_png(value: Any, width: int, height: int) -> bytes:
+    pixels = _binary_mask_pixels(value, width, height)
     return encode_binary_mask(Image.frombytes("L", (width, height), bytes(pixels)))
 
 
