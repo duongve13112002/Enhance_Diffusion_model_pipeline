@@ -9289,10 +9289,10 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     ``label`` names the evidence class written to the job record and the report and must equal the
     class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
     ``experimental_local_route_a`` for ``local``, ``experimental_gemini_route_a`` for ``gemini``);
-    the arm is a labelled arm and is never Qwen 2B evidence. For ``claude``, ``provider_id``,
-    ``model_id``, ``arm_role`` and ``window_key`` must equal the Claude profile's escalation model,
-    the arm role of the stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
-    (``RuntimeSettings.validate_claude_boundary``); for ``gemini`` they must equal the profile's
+    the arm is a labelled arm and is never Qwen 2B evidence. For ``claude``, ``model_id``,
+    ``arm_role`` and ``window_key`` bind the escalation model, stage role and authorizing
+    decision of the granting primary arm or named primary window
+    (``RuntimeSettings.validate_concept_selection``); for ``gemini`` they must equal the profile's
     ``gemini_vlm`` model, the stage ``concept_select`` and its ``window.authorizing_decision``
     (``RuntimeSettings._validate_gemini_selection``). ``max_calls_per_job`` bounds the route-A calls
     of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
@@ -12301,15 +12301,20 @@ class RuntimeSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_concept_selection(self) -> RuntimeSettings:
-        """R3-ROUTE-A-W2: the experimental route-A stage rides the primary Haiku arm's window.
-
-        It needs the merged step (whose ``excluded`` verdict vetoes a pick), the arm (whose window
-        books every call), the cloud policy and an SDK without retries behind the ledger; each of
-        its identity values must equal the Claude profile's, so no value is read from two places.
-        """
+        """Bind Claude Route A to the profile's named grant or primary VLM arm."""
 
         pipeline = self.generation_pipeline
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
+        claude = self.claude
+        named = None if claude is None else claude.escalation.named_primary_roles
+        if (
+            named is not None
+            and named.grants(CLAUDE_CONCEPT_SELECT_ROLE)
+            and (selection is None or selection.provider_id != CLAUDE_PROVIDER_ID)
+        ):
+            raise ValueError(
+                "named concept_select_primary requires Claude generation concept_selection"
+            )
         if selection is None:
             return self
         if selection.provider_id == PROVIDER_GEMINI:
@@ -12319,40 +12324,81 @@ class RuntimeSettings(FrozenConfigModel):
             return self._validate_vlm_role_selection(
                 selection, require_merged=not pipeline.retrieval.catalogue_required
             )
-        claude = self.claude
         if (
             claude is None
             or not claude.enabled
             or not claude.escalation.allows(CLAUDE_CONCEPT_SELECT_ROLE)
         ):
             raise ValueError(
-                "generation concept_selection needs claude.enabled and the primary Haiku VLM arm "
-                "(claude.escalation.roles.merged_vlm_primary)"
+                "generation concept_selection needs claude.enabled and concept_select_primary "
+                "granted by the primary Haiku VLM arm or named primary window"
             )
         if self.policy.allow_cloud is not True:
             raise ValueError("generation concept_selection requires policy.allow_cloud")
-        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+        assert pipeline is not None
+        if (named is None or not pipeline.retrieval.catalogue_required) and (
+            self.merged_vlm is None or self.merged_vlm.mode != "on"
+        ):
             raise ValueError(
                 "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
                 "vetoes a pick)"
             )
         arm = claude.escalation.primary_vlm_arm
+        decision = arm.authorizing_decision if named is None else named.authorizing_decision
         if (
-            selection.provider_id != CLAUDE_PROVIDER_ID
-            or selection.model_id != claude.escalation.model_id
+            selection.model_id != claude.escalation.model_id
             or selection.arm_role != CLAUDE_CONCEPT_SELECT_ROLE
-            or selection.window_key != arm.authorizing_decision
+            or selection.window_key != decision
         ):
+            authority = (
+                "the Claude arm's provider, escalation model, stage role and authorizing_decision"
+                if named is None
+                else "the named window's escalation model, stage role and authorizing_decision"
+            )
             raise ValueError(
                 "generation concept_selection provider_id, model_id, arm_role and window_key "
-                "must equal the Claude arm's provider, escalation model, the stage's arm role "
-                "and claude.escalation.primary_vlm_arm.authorizing_decision"
+                f"must equal {authority}"
             )
         if claude.sdk_max_retries != 0:
             raise ValueError(
                 "generation concept_selection books calls in the arm window, which counts calls "
                 "and not SDK attempts: claude.sdk_max_retries must be 0"
             )
+        if named is not None:
+            cap = named.concept_select_max_calls_per_job
+            limits = claude.ledger.named_escalation_role_limits
+            if (
+                pipeline.retrieval.mode != "auto"
+                or cap is None
+                or cap != selection.max_calls_per_job
+                or limits is None
+                or not fits_within(cap, limits.concept_select_primary)
+            ):
+                raise ValueError(
+                    "named Claude concept_selection needs active retrieval and its configured "
+                    "per-job cap must match the named grant and fit the "
+                    "concept_select_primary ceiling"
+                )
+            reference = pipeline.retrieval.reference_verification
+            ref_calls = (
+                reference.max_calls_per_job
+                if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID
+                else 0
+            )
+            budget = claude.escalation.budget
+            if ref_calls is None or not all(
+                fits_within(cap + ref_calls, ceiling)
+                for ceiling in (
+                    claude.ledger.max_successful_calls,
+                    budget.max_calls_per_job,
+                    budget.max_calls_per_day,
+                    budget.max_calls_per_key_per_day,
+                )
+            ):
+                raise ValueError(
+                    "named Claude caps cannot hold concept selection and reference checks"
+                )
+            return self
         merged_calls = 1 + (arm.repair_attempts or 0)
         selection_calls = (
             None
@@ -13846,7 +13892,7 @@ class RuntimeSettings(FrozenConfigModel):
         )
         if followups is None:
             raise ValueError("named Claude reference verification requires a finite job cap")
-        total = rewrite_calls + followups
+        total = rewrite_calls + followups + (grant.concept_select_max_calls_per_job or 0)
         limits = claude.ledger.named_escalation_role_limits
         budget = claude.escalation.budget
         if (
@@ -13863,7 +13909,8 @@ class RuntimeSettings(FrozenConfigModel):
             )
         ):
             raise ValueError(
-                "claude named window capacity cannot hold rewrite and same-intent check"
+                "claude named window capacity cannot hold rewrite and same-intent check "
+                "with configured retrieval follow-ups"
             )
 
     @model_validator(mode="after")
@@ -14753,6 +14800,16 @@ class RuntimeSettings(FrozenConfigModel):
                 check.max_calls_per_job if check.enabled else 0
             )
         if pipeline.retrieval.mode == "auto":
+            selection = pipeline.retrieval.concept_selection
+            if (
+                grant is not None
+                and grant.concept_select_max_calls_per_job is not None
+                and selection is not None
+                and selection.provider_id == CLAUDE_PROVIDER_ID
+            ):
+                demand["escalation", CLAUDE_CONCEPT_SELECT_ROLE] = (
+                    grant.concept_select_max_calls_per_job
+                )
             reference = pipeline.retrieval.reference_verification
             if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
                 assert reference.max_calls_per_job is not None

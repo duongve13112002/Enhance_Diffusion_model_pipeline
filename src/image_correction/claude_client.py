@@ -48,6 +48,7 @@ from image_correction.claude_schema import (
     validate_claude_schema_budget,
 )
 from image_correction.claude_settings import (
+    CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_ESCALATION_TRIGGERS,
     CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
@@ -1343,6 +1344,13 @@ class ClaudeStageClient:
                 or primary_grant is None
                 or not primary_grant.grants(request.role)
                 or escalation.named_sam.manifest_sha256 != primary_grant.job_manifest_sha256
+                or (
+                    request.role == CLAUDE_CONCEPT_SELECT_ROLE
+                    and (
+                        request.images
+                        or escalation.role_cap != primary_grant.concept_select_max_calls_per_job
+                    )
+                )
             ):
                 raise ClaudeSetupError("a named primary call requires the profile's manifest grant")
         elif escalation is not None and (

@@ -233,7 +233,7 @@ def named_primary_manifest_limits(claude: ClaudeSettings) -> dict[str, object]:
     if grant is None or ceilings is None:
         raise ClaudeSetupError("the named primary grant is missing")
     budget = claude.escalation.budget
-    return {
+    limits: dict[str, object] = {
         "reader_window": claude.ledger.reader_window,
         "ledger_path": normalized_ledger_path(claude.ledger.path),
         "ledger_budget_sha256": claude_window_budget_hash(claude.ledger),
@@ -255,6 +255,10 @@ def named_primary_manifest_limits(claude: ClaudeSettings) -> dict[str, object]:
             else None
         ),
     }
+    if grant.concept_select_max_calls_per_job is not None:
+        limits["concept_select_max_calls_per_job"] = grant.concept_select_max_calls_per_job
+        limits["concept_select_model_id"] = claude.escalation.model_id
+    return limits
 
 
 def parse_named_primary_manifest(data: bytes, claude: ClaudeSettings) -> ArmJobManifest:

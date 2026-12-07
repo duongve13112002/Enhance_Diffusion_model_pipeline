@@ -177,7 +177,9 @@ CLAUDE_PRIMARY_REWRITE_ROLE: Final = "prompt_enhancement_primary"
 CLAUDE_NAMED_PRIMARY_TRIGGER: Final = "named_primary_route"
 # Safety-bound (decisions 755, C5): the only roles a named primary grant may list. The model-memory
 # role is never among them (its verdict lifts a cap).
-ClaudeNamedPrimaryRole = Literal["prompt_enhancement_primary", "reference_verify_primary"]
+ClaudeNamedPrimaryRole = Literal[
+    "prompt_enhancement_primary", "reference_verify_primary", "concept_select_primary"
+]
 CLAUDE_NAMED_PRIMARY_ROLES: tuple[ClaudeNamedPrimaryRole, ...] = get_args(ClaudeNamedPrimaryRole)
 CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
@@ -343,8 +345,7 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
         return trigger == CLAUDE_COUNT_TRIGGER
     if trigger == CLAUDE_NAMED_SAM_CONCEPT_TRIGGER:
         return role == CLAUDE_SAM_CONCEPT_ROLE
-    # Decision 755: the named primary label only for the two named primary roles; the rewrite
-    # role never takes another label (the reference verifier keeps its arm label too).
+    # Named primary calls carry the shared named grant. Dual-route roles also use the arm label.
     if trigger == CLAUDE_NAMED_PRIMARY_TRIGGER:
         return role in CLAUDE_NAMED_PRIMARY_ROLES
     if role == CLAUDE_PRIMARY_REWRITE_ROLE:
@@ -449,10 +450,21 @@ class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
     sam_concept: StrictInt = Field(ge=0)
     prompt_enhancement_primary: StrictInt = Field(ge=0)
     reference_verify_primary: StrictInt = Field(ge=0)
+    # Omission preserves historical window digests. An explicit grant requires a positive ceiling.
+    concept_select_primary: StrictInt = Field(default=0, ge=0)
     role_ceilings_partition: StrictBool
 
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, {CLAUDE_CONCEPT_SELECT_ROLE}
+        ):
+            raise ValueError("Claude profile must declare every setting explicitly")
+        return value
+
     def ceiling(self, role: str) -> int | None:
-        # A closed table: any role not named here has no ceiling, so a named window refuses it.
+        # Unknown roles have no ceiling. The ledger refuses them in a named window.
         if role == "merged_vlm":
             return self.merged_vlm
         if role == CLAUDE_SAM_CONCEPT_ROLE:
@@ -461,6 +473,8 @@ class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
             return self.prompt_enhancement_primary
         if role == CLAUDE_REFERENCE_VERIFY_ROLE:
             return self.reference_verify_primary
+        if role == CLAUDE_CONCEPT_SELECT_ROLE:
+            return self.concept_select_primary
         return None
 
     def ceilings(self) -> dict[str, int]:
@@ -469,11 +483,16 @@ class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
             CLAUDE_SAM_CONCEPT_ROLE: self.sam_concept,
             CLAUDE_PRIMARY_REWRITE_ROLE: self.prompt_enhancement_primary,
             CLAUDE_REFERENCE_VERIFY_ROLE: self.reference_verify_primary,
+            CLAUDE_CONCEPT_SELECT_ROLE: self.concept_select_primary,
         }
 
 
 # Decision 755 (C2): fields added after windows were hashed; their unused value is stripped.
-_NAMED_LIMITS_ADDED_CEILINGS: Final = (CLAUDE_PRIMARY_REWRITE_ROLE, CLAUDE_REFERENCE_VERIFY_ROLE)
+_NAMED_LIMITS_ADDED_CEILINGS: Final = (
+    CLAUDE_PRIMARY_REWRITE_ROLE,
+    CLAUDE_REFERENCE_VERIFY_ROLE,
+    CLAUDE_CONCEPT_SELECT_ROLE,
+)
 
 
 def named_limits_dump(
@@ -1147,7 +1166,7 @@ class ClaudeNamedSamConcept(ClaudeConfigModel):
 
 
 class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
-    """Decision 755: the named-window grant of the primary rewrite and reference verification.
+    """The named-window grant of the primary rewrite, reference verification and Route A.
 
     Booked in the named window (``claude.ledger.reader_window``) under the named primary label,
     beside the Claude planner and without ``merged_vlm_primary``; each granted role needs its own
@@ -1163,6 +1182,16 @@ class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
     # the bound may not exceed ``claude.max_output_tokens`` (checked by ``ClaudeSettings``).
     rewrite_max_calls_per_job: StrictInt | None = Field(ge=1)
     rewrite_max_output_tokens: StrictInt | None = Field(ge=1)
+    concept_select_max_calls_per_job: StrictInt | None = Field(default=None, ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, {"concept_select_max_calls_per_job"}
+        ):
+            raise ValueError("Claude profile must declare every setting explicitly")
+        return value
 
     @model_validator(mode="after")
     def distinct_roles(self) -> Self:
@@ -1176,6 +1205,13 @@ class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
             raise ValueError(
                 "claude.escalation.named_primary_roles.rewrite_max_calls_per_job and "
                 "rewrite_max_output_tokens are set exactly when the rewrite role is granted"
+            )
+        if self.grants(CLAUDE_CONCEPT_SELECT_ROLE) != (
+            self.concept_select_max_calls_per_job is not None
+        ):
+            raise ValueError(
+                "claude.escalation.named_primary_roles.concept_select_max_calls_per_job "
+                "is set exactly when concept_select_primary is granted"
             )
         return self
 

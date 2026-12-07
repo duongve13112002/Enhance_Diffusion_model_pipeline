@@ -35,10 +35,17 @@ from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 
 from image_correction.call_limits import admits
 from image_correction.claude_arm_manifest import ArmJobManifest
+from image_correction.claude_call_ledger import ClaudeNamedSamAdmission, claude_window_budget_hash
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeStageRequest
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
-from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_TRIGGER, ArmLimits, ClaudeCallRole
+from image_correction.claude_settings import (
+    CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_NAMED_PRIMARY_TRIGGER,
+    CLAUDE_PRIMARY_VLM_TRIGGER,
+    ArmLimits,
+    ClaudeCallRole,
+)
 from image_correction.concept_selection_schema import (
     CLOUD_NOT_ALLOWED,
     GEMINI_EDIT_CONCEPT_STAGE,
@@ -222,7 +229,7 @@ class VlmProvider(Protocol):
 
 
 class ClaudeVlmProvider:
-    """The metered Claude arm behind the seam: the pre-registry behaviour, moved without change.
+    """The metered Claude primary arm or named Route A window.
 
     The stage names its arm role, ledger call-id prefix and the profile's window; the adapter
     checks them against the controller's arm so no call can book into another window, role or
@@ -246,16 +253,31 @@ class ClaudeVlmProvider:
     ) -> None:
         if not controller.allows(role):
             raise ClaudeSetupError(f"the Claude role {role} is not enabled by the Claude profile")
-        arm = controller.arm_admission()
+        settings = controller.client.settings
+        named = settings.escalation.named_primary_roles
+        self._named_role_cap: int | None = None
+        if role == CLAUDE_CONCEPT_SELECT_ROLE and named is not None:
+            window = settings.ledger.reader_window
+            if (
+                window is None
+                or named.concept_select_max_calls_per_job is None
+                or manifest.sha256 != named.job_manifest_sha256
+            ):
+                raise ClaudeSetupError("Route A needs its named manifest and configured job cap")
+            self._named_role_cap = named.concept_select_max_calls_per_job
+            arm = ArmIdentity(window, named.authorizing_decision, role)
+        else:
+            admission = controller.arm_admission()
+            arm = ArmIdentity(admission.arm_id, admission.authorizing_decision, role)
         if (
-            manifest.authorizing_decision != arm.authorizing_decision
-            or window_key != arm.authorizing_decision
+            manifest.authorizing_decision != arm.window_decision
+            or window_key != arm.window_decision
             or arm_role != role
             or model_id != controller.model_id
         ):
             raise ClaudeSetupError("the stage settings name another window, role or model")
         self.model_id = controller.model_id
-        self.arm = ArmIdentity(arm.arm_id, arm.authorizing_decision, role)
+        self.arm = arm
         self._controller = controller
         self._manifest = manifest
         self._role = role
@@ -302,6 +324,15 @@ class ClaudeVlmProvider:
         if request.images:
             # This adapter sends text only; the refusal precedes any ledger count.
             raise ProviderSetupError("the claude provider sends no images in this build")
+        named_admission = None
+        if self._named_role_cap is not None:
+            if role_cap != self._named_role_cap:
+                raise ProviderSetupError("Route A's job cap differs from its named grant")
+            named_admission = ClaudeNamedSamAdmission(
+                job_id,
+                claude_window_budget_hash(self._controller.client.settings.ledger),
+                self._manifest.sha256,
+            )
         stage_request = ClaudeStageRequest(
             role=self._role,
             call_id=request.call_id,
@@ -316,9 +347,14 @@ class ClaudeVlmProvider:
                 stage_request,
                 validate,
                 job_id=job_id,
-                trigger=CLAUDE_PRIMARY_VLM_TRIGGER,
+                trigger=(
+                    CLAUDE_PRIMARY_VLM_TRIGGER
+                    if named_admission is None
+                    else CLAUDE_NAMED_PRIMARY_TRIGGER
+                ),
                 deadline=deadline,
                 role_cap=role_cap,
+                named_sam=named_admission,
             )
         return ProviderReply(
             completion.content,
@@ -518,7 +554,10 @@ class ProviderEntry:
 
 
 def _claude_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
-    from image_correction.claude_arm_manifest import load_arm_job_manifest
+    from image_correction.claude_arm_manifest import (
+        load_arm_job_manifest,
+        load_named_primary_manifest,
+    )
     from image_correction.claude_client import official_claude_client
     from image_correction.claude_escalation import escalation_controller_from_settings
     from image_correction.route_a_reply_capture import capturing_client_factory
@@ -538,12 +577,17 @@ def _claude_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
     )
     if controller is None:
         raise ClaudeSetupError("the stage's Claude role is not enabled by the profile")
+    manifest = (
+        load_named_primary_manifest(resolved.project_paths, claude)
+        if build.claude_role == CLAUDE_CONCEPT_SELECT_ROLE
+        and claude.escalation.named_primary_roles is not None
+        else load_arm_job_manifest(
+            resolved.project_paths, claude.escalation.primary_vlm_arm, ArmLimits.of(claude)
+        )
+    )
     return ClaudeVlmProvider(
         controller=controller,
-        # The manifest binds the limit table in force (decisions 412, 457): the one load path.
-        manifest=load_arm_job_manifest(
-            resolved.project_paths, claude.escalation.primary_vlm_arm, ArmLimits.of(claude)
-        ),
+        manifest=manifest,
         role=build.claude_role,
         call_prefix=build.call_prefix,
         model_id=build.model_id,
