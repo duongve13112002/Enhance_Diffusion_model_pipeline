@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -197,16 +197,34 @@ def similarity(a: str, b: str) -> float:
 
 _READER_LINE_BREAK = re.compile(r"\n|<br\s*/?>", re.IGNORECASE)
 _READER_MARKUP = re.compile(r"</?[a-zA-Z][^<>]*>")  # Surya's inline <b>, <i>, <sup> tags
-# protocol-bound: the no-text answer fixed by vlm_judge_reader.READER_PROMPT; a reader line that
-# is exactly this word is that answer, not text (a real sign reading only "NONE" would be lost).
-NO_TEXT_ANSWER = "NONE"
+VLM_READER_FORMAT = "r3-a0-vlm-ocr-lines-v2"
+type ReaderText = str | tuple[str, ...]
 
 
-def reader_lines(text: str) -> list[str]:
-    """Split a reader's output into non-empty lines without markup or the no-text answer."""
+def decode_vlm_transcription(reply: object, finish_reason: object) -> list[str] | None:
+    """Decode a completed reply. An empty array confirms that no text was read."""
 
+    if finish_reason != "stop" or not isinstance(reply, str):
+        return None
+    try:
+        lines = json.loads(reply)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(lines, list) or any(
+        not isinstance(line, str) or not line.strip() or line.splitlines() != [line]
+        for line in lines
+    ):
+        return None
+    return lines
+
+
+def reader_lines(text: ReaderText) -> list[str]:
+    """Read structured lines verbatim and split older text into nonempty lines."""
+
+    if isinstance(text, tuple):
+        return list(text)
     parts = (_READER_MARKUP.sub("", part).strip() for part in _READER_LINE_BREAK.split(text))
-    return [part for part in parts if part and part != NO_TEXT_ANSWER]
+    return [part for part in parts if part]
 
 
 def _mode_form(mode: str) -> Callable[[str], str]:
@@ -277,7 +295,7 @@ def scoring_units(lines: Sequence[Mapping[str, object]], mode: str) -> list[Mapp
     return units
 
 
-def repeated_reader_lines(text: str) -> list[dict[str, object]]:
+def repeated_reader_lines(text: ReaderText) -> list[dict[str, object]]:
     """Reader lines output more than once in one image (a decode loop shows here), most first."""
 
     counts: dict[str, int] = {}
@@ -288,9 +306,14 @@ def repeated_reader_lines(text: str) -> list[dict[str, object]]:
 
 
 def score_reader(
-    ground_truth: Mapping[str, object], outputs: Mapping[str, str], mode: str
+    ground_truth: Mapping[str, object],
+    outputs: Mapping[str, ReaderText],
+    mode: str,
+    *,
+    unverifiable: Collection[str] = (),
+    no_text: Collection[str] = (),
 ) -> dict[str, object]:
-    """Line recall of the certain ground-truth lines in ``mode``; missing output = not found.
+    """Score certain lines, including those whose reader evidence is unverifiable.
 
     Matching is one-to-one and text-only (``match_lines``): readers without boxes (Paddle, the
     VLM text run) are scored by the same rule as boxed readers. Repeated-pattern lines count
@@ -298,22 +321,33 @@ def score_reader(
     """
 
     per_image: list[dict[str, object]] = []
-    found_total = scored_total = 0
+    found_total = scored_total = unverifiable_lines = 0
+    unverifiable_images: list[str] = []
     images = ground_truth["images"]
     assert isinstance(images, list)
     for image in images:
+        image_id = image["image_id"]
         lines = scoring_units(image["lines"], mode)
-        if not lines:
+        ambiguous = image_id in unverifiable
+        if not lines and not ambiguous:
             continue
-        text = outputs.get(image["image_id"])
-        read = [] if text is None else reader_lines(text)
+        text = outputs.get(image_id)
+        if ambiguous:
+            status = "unverifiable"
+            unverifiable_images.append(image_id)
+            unverifiable_lines += len(lines)
+        elif image_id in no_text:
+            status = "no_text"
+        else:
+            status = "text" if text is not None else "missing"
+        read = reader_lines(text) if status == "text" and text is not None else []
         matches = match_lines([line["text"] for line in lines], read, mode)
         hit = {g for g, _, _, _ in matches}
         found_total += len(matches)
         scored_total += len(lines)
         per_image.append(
             {
-                "image_id": image["image_id"],
+                "image_id": image_id,
                 "scored_lines": len(lines),
                 "found": len(matches),
                 "missed": [line["text"] for g, line in enumerate(lines) if g not in hit],
@@ -325,13 +359,17 @@ def score_reader(
                     }
                     for g, start, end, score in matches
                 ],
-                "output_present": text is not None,
+                "output_present": status != "missing",
+                "status": status,
             }
         )
     return {
         "mode": mode,
         "scored_lines": scored_total,
         "found": found_total,
+        "images_in_ground_truth": len(images),
+        "unverifiable_images": sorted(unverifiable_images),
+        "unverifiable_lines": unverifiable_lines,
         "line_recall": None if scored_total == 0 else found_total / scored_total,
         "images": per_image,
     }

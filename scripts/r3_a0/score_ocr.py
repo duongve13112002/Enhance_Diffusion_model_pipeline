@@ -18,35 +18,88 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import load_json, repeated_reader_lines, require_inside, score_reader, sha256_file
+from common import (
+    VLM_READER_FORMAT,
+    ReaderText,
+    decode_vlm_transcription,
+    load_json,
+    repeated_reader_lines,
+    require_inside,
+    score_reader,
+    sha256_file,
+)
 
 
-def read_outputs(path: Path) -> tuple[dict[str, str], dict[str, object]]:
-    """Return ``image_id -> text`` (errors and empty text omitted) and run facts."""
+class ReaderFacts(TypedDict):
+    file_sha256: str
+    images_with_text: int
+    errors: int
+    seconds_total: float
+    seconds_max: float | None
+    unverifiable_images: list[str]
+    no_text_images: list[str]
 
-    outputs: dict[str, str] = {}
+
+def read_outputs(path: Path) -> tuple[dict[str, ReaderText], ReaderFacts]:
+    """Return each verified transcription and the disposition of the other image records."""
+
+    outputs: dict[str, ReaderText] = {}
+    unverifiable: list[str] = []
+    no_text: list[str] = []
+    seen: set[str] = set()
     errors = 0
     seconds: list[float] = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         row = json.loads(raw)
         if row.get("kind") != "image":
             continue
+        image_id = row["image_id"]
+        if image_id in seen:
+            raise ValueError(f"duplicate OCR reader evidence for {image_id!r}")
+        seen.add(image_id)
         if row.get("error"):
             errors += 1
+            unverifiable.append(image_id)
             continue
         if row.get("seconds") is not None:
             seconds.append(float(row["seconds"]))
-        if row.get("text"):
-            outputs[row["image_id"]] = row["text"]
-    facts = {
+        if "reader_format" in row or "transcription" in row:
+            lines = decode_vlm_transcription(row.get("reply"), row.get("finish_reason"))
+            if (
+                row.get("reader_format") != VLM_READER_FORMAT
+                or lines is None
+                or lines != row.get("transcription")
+            ):
+                unverifiable.append(image_id)
+            elif lines:
+                outputs[image_id] = tuple(lines)
+            else:
+                no_text.append(image_id)
+            continue
+        text = row.get("text")
+        stripped = text.strip() if isinstance(text, str) else None
+        # Only the unversioned VLM writer stored the same response in both text and reply.
+        # Its exact historical sentinel could also have been a real transcription (decision 897).
+        if "reply" in row and (not stripped or row["reply"] != text or stripped == "NONE"):
+            unverifiable.append(image_id)
+        elif stripped:
+            outputs[image_id] = text
+        elif isinstance(text, str):
+            no_text.append(image_id)
+        else:
+            unverifiable.append(image_id)
+    facts: ReaderFacts = {
         "file_sha256": sha256_file(path),
         "images_with_text": len(outputs),
         "errors": errors,
         "seconds_total": round(sum(seconds), 3),
         "seconds_max": max(seconds, default=None),
+        "unverifiable_images": sorted(unverifiable),
+        "no_text_images": sorted(no_text),
     }
     return outputs, facts
 
@@ -79,8 +132,16 @@ def main(argv: list[str] | None = None) -> int:
                 for image_id, text in sorted(outputs.items())
                 for row in repeated_reader_lines(text)
             ],
-            "lenient": score_reader(gt, outputs, "lenient"),
-            "strict": score_reader(gt, outputs, "strict"),
+            **{
+                mode: score_reader(
+                    gt,
+                    outputs,
+                    mode,
+                    unverifiable=facts["unverifiable_images"],
+                    no_text=facts["no_text_images"],
+                )
+                for mode in ("lenient", "strict")
+            },
         }
     output = require_inside(root, args.output)
     output.write_text(

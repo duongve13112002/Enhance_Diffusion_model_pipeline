@@ -513,8 +513,7 @@ def main(argv: list[str] | None = None) -> int:
             name: read_boxed(require_inside(root, Path(raw))) for name, raw in args.boxed_reader
         }
         stored = {
-            name: read_outputs(require_inside(root, Path(raw)))[0]
-            for name, raw in args.stored_reader
+            name: read_outputs(require_inside(root, Path(raw))) for name, raw in args.stored_reader
         }
         positions = {
             name: (label, read_boxed(require_inside(root, Path(raw))))
@@ -537,7 +536,15 @@ def main(argv: list[str] | None = None) -> int:
             for row in review["missing_candidates"] + review["likely_misreads"]  # type: ignore[index]
         }
         drifts = [
-            drift(v2, name, stored[name], boxed[name], args.misread_similarity, listed)  # type: ignore[arg-type]
+            drift(
+                v2,  # type: ignore[arg-type]
+                name,
+                stored[name][0],
+                boxed[name],
+                args.misread_similarity,
+                listed,
+                unverifiable=stored[name][1]["unverifiable_images"],
+            )
             for name in sorted(boxed)
         ]
         out.mkdir(parents=True, exist_ok=False)

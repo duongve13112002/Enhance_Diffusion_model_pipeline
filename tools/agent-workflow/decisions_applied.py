@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
-INDEX = ROOT / "tasks" / "DECISIONS_INDEX.md"
 CONFIG_MODULE = Path(__file__).resolve().parent / "memory_hooks_config.py"
 ROWS_MODULE = Path(__file__).resolve().parent / "decision_rows.py"
 ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|(.*)$")

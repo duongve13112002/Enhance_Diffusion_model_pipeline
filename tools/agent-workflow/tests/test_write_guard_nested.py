@@ -48,6 +48,34 @@ def verdict(repo: Path, command: str, tool: str = "Bash", allowed: list[str] | N
     return "B" if blocks else "A"
 
 
+@pytest.mark.parametrize(
+    ("windows", "shell", "word", "is_sink"),
+    [
+        (False, "bash", "nul", False),
+        (False, "bash", "con", False),
+        (False, "bash", "/DEV/NULL", False),
+        (False, "bash", "/dev/null", True),
+        (False, "bash", "$null", False),
+        (False, "ps", "$null", True),
+        (True, "cmd", "NUL", True),
+        (True, "bash", "/dev/null", True),
+        (True, "ps", "/dev/null", False),
+    ],
+)
+def test_only_platform_or_shell_device_sinks_skip_path_checks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: bool,
+    shell: str,
+    word: str,
+    is_sink: bool,
+) -> None:
+    monkeypatch.setattr(st, "WINDOWS", windows)
+    policy = st.PathPolicy(tmp_path, [".tmp"], 5)
+    monkeypatch.setattr(policy, "_candidates", lambda *args: "test path checked")
+    assert (policy.check(st.Target(word, "redirect", shell), [tmp_path]) is None) is is_sink
+
+
 @pytest.fixture(scope="module")
 def nested_repo(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> Path:
     """A fixture repository with a nested entry `.cache/tmp`: a tracked file forced into it, a hard link to a tracked

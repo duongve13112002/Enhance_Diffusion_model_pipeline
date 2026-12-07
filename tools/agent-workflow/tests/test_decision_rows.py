@@ -20,7 +20,6 @@ from hypothesis import strategies as st
 TOOLS = Path(__file__).resolve().parents[1]
 NAME = "DECISIONS_INDEX-closed-20261123.md"
 NAME2 = "DECISIONS_INDEX-closed-20261123b.md"
-TABLE = "| Id | Date | Rule (one line) | Where it lives now |\n|---|---|---|---|\n"
 
 
 def load(name: str, alias: str | None = None) -> ModuleType:
@@ -42,10 +41,9 @@ def row(n: int, marker: str = "applied: a.py", suffix: str = "", rule: str | Non
 
 
 def shard_text(rows: list[str], manifest: str | None = "auto") -> str:
-    head = "# Closed rows\n\nintro\n\n"
     if manifest == "auto":
         manifest = dr.manifest_line(rows)
-    return head + (f"{manifest}\n\n" if manifest else "") + TABLE + "\n".join(rows) + "\n"
+    return arch.shard_text("Closed rows", "intro", rows, manifest)
 
 
 def make_root(
@@ -62,7 +60,7 @@ def make_root(
         [f"[s](archive/{n})" for n in shards] if tokens is None else [f"[s]({t})" for t in tokens]
     )
     (root / "tasks" / "DECISIONS_INDEX.md").write_text(
-        "# Decisions Index\n\n" + "\n\n".join(links) + "\n\n" + TABLE + "\n".join(live) + "\n",
+        arch.shard_text("Decisions Index", "\n\n".join(links), live, None),
         encoding="utf-8",
     )
     for name, content in shards.items():
@@ -206,7 +204,7 @@ def everything(items: set[str]) -> set[str]:
 
 
 def index_text(rows: list[str]) -> str:
-    return "# Decisions Index\n\nintro\n\n" + TABLE + "\n".join(rows) + "\n"
+    return arch.shard_text("Decisions Index", "intro", rows, None)
 
 
 def test_close_moves_only_applied_tracked_resolved_rows(tmp_path) -> None:

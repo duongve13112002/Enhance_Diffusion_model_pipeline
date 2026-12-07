@@ -18,7 +18,6 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
-    StrictBool,
     StrictInt,
     field_validator,
     model_validator,
@@ -50,19 +49,6 @@ class ServiceStatus(StrEnum):
     NOT_READY = "not_ready"
     READY = "ready"
     FAILED = "failed"
-
-
-class ServiceErrorCode(StrEnum):
-    """Provider-neutral failures that callers can handle without vendor parsing."""
-
-    INVALID_REQUEST = "invalid_request"
-    DEADLINE_EXCEEDED = "deadline_exceeded"
-    OVERLOADED = "overloaded"
-    UNAVAILABLE = "unavailable"
-    OUT_OF_MEMORY = "out_of_memory"
-    CANCELLED = "cancelled"
-    UNKNOWN_COMPLETION = "unknown_completion"
-    DEPENDENCY_FAILED = "dependency_failed"
 
 
 class CapabilityDecision(StrEnum):
@@ -227,21 +213,6 @@ class ServiceRequestMetadata(ImmutablePublicModel):
             raise ValueError("expected artifact revision requires an expected model identifier")
         if len(self.required_capabilities) != len(set(self.required_capabilities)):
             raise ValueError("required capabilities must be unique")
-        return self
-
-
-class ServiceError(ImmutablePublicModel):
-    """A redacted, structured service failure with bounded retry guidance."""
-
-    code: ServiceErrorCode
-    message: PublicText
-    retryable: StrictBool
-    retry_after_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
-
-    @model_validator(mode="after")
-    def prevent_unsafe_unknown_completion_retry(self) -> ServiceError:
-        if self.code is ServiceErrorCode.UNKNOWN_COMPLETION and self.retryable:
-            raise ValueError("unknown completion requires idempotent result lookup before retry")
         return self
 
 

@@ -14,8 +14,6 @@ import re
 import sys
 from pathlib import Path
 
-HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PreCompact", "SessionStart")
-
 
 def _hook_summary(
     settings: dict[str, object],

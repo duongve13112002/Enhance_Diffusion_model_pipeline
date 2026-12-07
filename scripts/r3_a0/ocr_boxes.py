@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import normalize_lenient
+from common import ReaderText, normalize_lenient
 from ocr_review import candidate_id, missing_candidates, reader_lines
 
 Box = list[float]
@@ -95,20 +95,29 @@ def locate(
 def drift(
     ground_truth: Mapping[str, object],
     reader: str,
-    stored: Mapping[str, str],
+    stored: Mapping[str, ReaderText],
     rerun: Mapping[str, Mapping[str, object]],
     misread_similarity: float,
     listed: Collection[str],
+    *,
+    unverifiable: Collection[str] = (),
 ) -> dict[str, object]:
     """Reader lines lost or gained between the stored run and the re-run, and the candidate
     rows the gained lines alone would give (``already_listed`` when another reader's line
     put the same candidate on the page). Reported only."""
 
     lost, gained = [], []
+    changed: list[str] = []
     gained_text: dict[str, str] = {}
-    for image_id in sorted({*stored, *rerun}):
-        before = reader_lines(stored.get(image_id, ""))
-        after = reader_lines(str(rerun.get(image_id, {}).get("text", "")))
+    image_ids = {*stored, *rerun, *unverifiable}
+    for image_id in sorted(image_ids.difference(unverifiable)):
+        original = stored.get(image_id, "")
+        latest = str(rerun.get(image_id, {}).get("text", ""))
+        old_text = "\n".join(original) if isinstance(original, tuple) else original
+        if old_text != latest:
+            changed.append(image_id)
+        before = reader_lines(original)
+        after = reader_lines(latest)
         lost += [{"image_id": image_id, "text": t} for t in before if t not in after]
         new = [t for t in after if t not in before]
         gained += [{"image_id": image_id, "text": t} for t in new]
@@ -121,11 +130,9 @@ def drift(
         row["already_listed"] = candidate_id(row) in listed
     return {
         "reader": reader,
-        "images_with_changed_text": sorted(
-            image_id
-            for image_id in {*stored, *rerun}
-            if stored.get(image_id, "") != rerun.get(image_id, {}).get("text", "")
-        ),
+        "images_compared_or_unverifiable": len(image_ids),
+        "unverifiable_images": sorted(set(unverifiable)),
+        "images_with_changed_text": changed,
         "lost_lines": lost,
         "gained_lines": gained,
         "gained_candidates": new_rows,

@@ -174,6 +174,7 @@ def test_score_reader_counts_only_certain_lines_and_missing_output() -> None:
         "missed": ["LANDMARK"],
         "matches": [],
         "output_present": False,
+        "status": "missing",
     }
     assert lenient["images"][0]["matches"] == [
         {"ground_truth": "Phở Bò", "reader": "PHO BO", "similarity": 1.0},
@@ -620,6 +621,79 @@ def test_score_ocr_read_outputs(tmp_path: Path) -> None:
     ) == (1, 3.0, 2.0, 1)
 
 
+def test_ocr_legacy_ambiguity_stays_in_scoring_and_review_denominators(tmp_path: Path) -> None:
+    reader = tmp_path / "reader.jsonl"
+    rows = {
+        "ambiguous_sign": {"text": "NONE", "reply": "NONE"},
+        "ambiguous_empty": {"text": " NONE\n", "reply": " NONE\n"},
+        "ordinary_ocr": {"text": "NONE"},
+        "vlm_text": {"reply": '["NONE"]', "transcription": ["NONE"]},
+        "vlm_no_text": {"reply": "[]", "transcription": []},
+        "truncated": {"reply": "[]", "transcription": [], "finish_reason": "length"},
+        "mismatched": {"reply": '["NONE"]', "transcription": []},
+    }
+    for image_id in ("vlm_text", "vlm_no_text", "truncated", "mismatched"):
+        row = rows[image_id]
+        row["reader_format"] = common.VLM_READER_FORMAT
+        row.setdefault("finish_reason", "stop")
+    _jsonl(reader, *({"kind": "image", "image_id": key, **row} for key, row in rows.items()))
+    outputs, facts = score.read_outputs(reader)
+    assert outputs == {"ordinary_ocr": "NONE", "vlm_text": ("NONE",)}
+    assert facts["no_text_images"] == ["vlm_no_text"]
+    assert facts["unverifiable_images"] == [
+        "ambiguous_empty",
+        "ambiguous_sign",
+        "mismatched",
+        "truncated",
+    ]
+    lines = _repeated_gt("NONE")["images"][0]["lines"]
+    gt = {
+        "images": [
+            {"image_id": image_id, "lines": lines if image_id != "ambiguous_empty" else []}
+            for image_id in rows
+        ],
+    }
+    source = tmp_path / "gt.json"
+    report_path = tmp_path / "scored.json"
+    source.write_text(json.dumps(gt), encoding="utf-8")
+    argv = [
+        "--project-root",
+        str(tmp_path),
+        "--ground-truth",
+        str(source),
+        "--output",
+        str(report_path),
+        "--reader",
+        "r",
+        str(reader),
+    ]
+    assert score.main(argv) == 0
+    strict = json.loads(report_path.read_text(encoding="utf-8"))["readers"]["r"]["strict"]
+    assert (strict["scored_lines"], strict["found"], strict["unverifiable_lines"]) == (6, 2, 3)
+    assert strict["images_in_ground_truth"] == 7
+    outcomes = {image["image_id"]: image for image in strict["images"]}
+    assert outcomes["ambiguous_sign"]["status"] == "unverifiable"
+    assert outcomes["ambiguous_sign"]["missed"] == ["NONE"]
+    assert outcomes["ambiguous_empty"]["status"] == "unverifiable"
+    assert outcomes["vlm_no_text"]["status"] == "no_text"
+    drift = boxes.drift(
+        gt,
+        "r",
+        outputs,
+        {"ambiguous_sign": {"text": "NONE"}},
+        0.5,
+        set(),
+        unverifiable=facts["unverifiable_images"],
+    )
+    assert drift["unverifiable_images"] == facts["unverifiable_images"]
+    assert drift["gained_lines"] == []
+
+
+@pytest.mark.parametrize("reply", ['[""]', '["a\\nb"]', "[1]", "NONE", '["NONE"', "null"])
+def test_vlm_transcription_refuses_unstructured_or_invalid_output(reply: str) -> None:
+    assert common.decode_vlm_transcription(reply, "stop") is None
+
+
 def test_score_ocr_cli_writes_lf_only(tmp_path: Path) -> None:
     # review F6: report bytes must not depend on the OS (CRLF on Windows without newline="\n")
     gt, reader, output = tmp_path / "gt.json", tmp_path / "r.jsonl", tmp_path / "score.json"
@@ -1062,8 +1136,10 @@ def test_missing_candidates_lists_only_text_the_ground_truth_lacks() -> None:
     assert kids and kids[0]["readers"] == {"surya": "BERNIE KIDS", "vlm": "bernie kids"}
     assert kids[0]["unmatched"] == "kids"
     # A reader line made only of known lines, or of a fragment of one, is not a candidate.
-    only_known = {"r": {"p": "Bernie Baby Fashion\nFashi\n<b>Bernie</b>\nNONE"}}
+    only_known = {"r": {"p": "Bernie Baby Fashion\nFashi\n<b>Bernie</b>"}}
     assert review.missing_candidates(shrunk, only_known, 0.5) == ([], [])
+    rows, misreads = review.missing_candidates(shrunk, {"r": {"p": "NONE"}}, 0.5)
+    assert [row["readers"] for row in rows] == [{"r": "NONE"}] and misreads == []
 
 
 def test_missing_candidates_split_misreads_by_similarity() -> None:
@@ -1079,13 +1155,16 @@ def test_missing_candidates_split_misreads_by_similarity() -> None:
     assert new[0]["nearest_ground_truth"] is None and new[0]["similarity"] == 0.0
 
 
-def test_reader_lines_drop_markup_and_the_no_text_answer() -> None:
+def test_reader_lines_preserve_literal_none_in_both_formats() -> None:
     assert review.reader_lines("<b>300</b><br/>A <i>b</i>\n NONE \n\nNONE!") == [
         "300",
         "A b",
+        "NONE",
         "NONE!",
     ]
-    assert f"answer exactly: {common.NO_TEXT_ANSWER}" in judge.READER_PROMPT
+    assert review.reader_lines(("NONE", "<b>sign</b>")) == ["NONE", "<b>sign</b>"]
+    assert common.decode_vlm_transcription('["NONE"]', "stop") == ["NONE"]
+    assert common.decode_vlm_transcription("[]", "stop") == []
     assert review.similarity("", "") == 1.0 and review.similarity("ab", "") == 0.0
 
 
@@ -1094,7 +1173,7 @@ def test_text_without_ground_truth_needs_every_reader() -> None:
     gt = {"images": [_GT["images"][0], {"image_id": "e", "lines": []}, script_only]}
     outputs = {"a": {"p": "t", "e": "t", "f": "t", "s": "t"}, "b": {"e": "t", "f": "t", "s": "t"}}
     assert review.text_without_ground_truth(gt, outputs) == ["e", "f", "s"]
-    outputs["b"]["s"] = "NONE"  # the no-text answer is not text
+    outputs["b"]["s"] = ""
     assert review.text_without_ground_truth(gt, outputs) == ["e", "f"]
     assert review.text_without_ground_truth(gt, {}) == []
 

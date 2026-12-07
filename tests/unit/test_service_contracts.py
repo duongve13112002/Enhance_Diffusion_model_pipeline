@@ -14,8 +14,6 @@ from image_correction.service_contracts import (
     ModelDescriptor,
     ReadinessEvidence,
     RuntimeDescriptor,
-    ServiceError,
-    ServiceErrorCode,
     ServiceInfo,
     ServiceRequestMetadata,
     ServiceStatus,
@@ -134,15 +132,6 @@ def test_public_capability_names_may_describe_tokens_without_containing_a_secret
         == "token-embedding"
     )
     assert info.models == ()
-
-
-def test_unknown_completion_cannot_be_marked_safe_to_retry() -> None:
-    with pytest.raises(ValidationError, match="idempotent result lookup"):
-        ServiceError(
-            code=ServiceErrorCode.UNKNOWN_COMPLETION,
-            message="editor-result-unknown",
-            retryable=True,
-        )
 
 
 def ready_service_info() -> ServiceInfo:
@@ -274,8 +263,6 @@ def test_public_contracts_reject_prefixed_secrets_and_type_coercion() -> None:
         )
     with pytest.raises(ValidationError):
         ExecutionDescriptor(concurrency_limit=True)
-    with pytest.raises(ValidationError):
-        ServiceError(code=ServiceErrorCode.UNAVAILABLE, message="busy", retryable=1)
 
 
 def test_public_model_collections_are_deeply_immutable() -> None:

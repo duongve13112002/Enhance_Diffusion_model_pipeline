@@ -228,9 +228,9 @@ def _check_license_family(name: str, rule: LicenseRule) -> None:
 
 class PublisherRule(_ProfileModel):
     publisher_id: RegistryId
-    name: str = Field(min_length=1, max_length=1_024)
+    name: str = Field(min_length=1)
     authority_tier: str = Field(min_length=1, max_length=128)
-    jurisdiction: str | None = Field(default=None, min_length=1, max_length=256)
+    jurisdiction: str | None = Field(default=None, min_length=1)
 
 
 class RightsClassRule(_ProfileModel):
@@ -368,7 +368,8 @@ class CuratorImportProfile(_ProfileModel):
     stamp_asset_concept_kind: StrictBool
     asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
     selector: str = Field(min_length=1, max_length=4_096)
-    source_title_template: str = Field(min_length=1, max_length=512)
+    source_title_template: str = Field(min_length=1)
+    max_source_title_template_characters: StrictInt = Field(gt=0)
     applicability_facet: str = Field(min_length=1, max_length=128)
     transfer_allowed_properties: tuple[str, ...]
     aliases_separator: str = Field(min_length=1, max_length=1)
@@ -395,6 +396,8 @@ class CuratorImportProfile(_ProfileModel):
     # request still needs ``allow_cloud`` and the deployment its own cloud gates.
     cloud_use: CloudUse
     licenses: dict[str, LicenseRule] = Field(min_length=1)
+    max_publisher_name_characters: StrictInt = Field(gt=0)
+    max_publisher_jurisdiction_characters: StrictInt = Field(gt=0)
     publishers: dict[str, PublisherRule]
     default_publisher: PublisherRule | None
     # User-declared rights classes the import-infor path may write ({} for none).
@@ -462,6 +465,9 @@ class CuratorImportProfile(_ProfileModel):
     @model_validator(mode="after")
     def validate_consistency(self) -> CuratorImportProfile:
         self._validate_refused_identity_patterns()
+        if len(self.source_title_template) > self.max_source_title_template_characters:
+            raise ValueError("source_title_template exceeds max_source_title_template_characters")
+        self._validate_publisher_text_bounds()
         TransferPolicy(
             allowed_properties=frozenset(self.transfer_allowed_properties),
             prohibited_properties=STANDARD_PROHIBITED_TRANSFERS,
@@ -489,6 +495,24 @@ class CuratorImportProfile(_ProfileModel):
                 re.compile(pattern)
             except re.error as error:
                 raise ValueError("identity pattern is not a valid regular expression") from error
+
+    def _validate_publisher_text_bounds(self) -> None:
+        publishers = [
+            *self.publishers.values(),
+            *(rule.publisher for rule in self.rights_classes.values()),
+        ]
+        if self.default_publisher is not None:
+            publishers.append(self.default_publisher)
+        for publisher in publishers:
+            if len(publisher.name) > self.max_publisher_name_characters:
+                raise ValueError("publisher name exceeds max_publisher_name_characters")
+            if (
+                publisher.jurisdiction is not None
+                and len(publisher.jurisdiction) > self.max_publisher_jurisdiction_characters
+            ):
+                raise ValueError(
+                    "publisher jurisdiction exceeds max_publisher_jurisdiction_characters"
+                )
 
 
 def load_import_profile(

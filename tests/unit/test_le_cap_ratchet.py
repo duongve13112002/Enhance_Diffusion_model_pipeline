@@ -149,19 +149,56 @@ def _declaration(file: str, scope: str, field: str) -> ast.AnnAssign:
     raise AssertionError(f"{file}: {scope}.{field} is not declared")
 
 
+def _assert_required_keyword_argument(cap: scan.Cap, name: str) -> None:
+    source = source_root() / cap.file
+    scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef = ast.parse(
+        source.read_text(encoding="utf-8")
+    )
+    for part in cap.scope.split("."):
+        [scope] = [
+            node
+            for node in scope.body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            and node.name == part
+        ]
+    assert isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef)
+    [(argument, default)] = [
+        (arg, default)
+        for arg, default in zip(scope.args.kwonlyargs, scope.args.kw_defaults, strict=True)
+        if arg.arg == name
+    ]
+    assert default is None and isinstance(argument.annotation, ast.Name)
+    assert argument.annotation.id == "int"
+    assert not any(
+        isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load)
+        for node in ast.walk(scope)
+    )
+
+
 def test_forwarding_calls_use_a_required_profile_value_and_have_full_witnesses(
     found: list[scan.Cap], document: dict[str, Any], forwarded: list[dict[str, Any]]
 ) -> None:
     """Verify the explicit forwarding sites separately from source clamp counts."""
     keys = {row["key"] for row in forwarded}
     assert len(keys) == len(forwarded)
-    assert keys.isdisjoint(row["key"] for row in _rows(document))
+    classified = {row["key"]: row for row in _rows(document)}
+    assert keys.isdisjoint(classified)
     actual = {cap.key: cap for cap in found if cap.key in keys}
     assert set(actual) == keys
     for row in forwarded:
         cap = actual[row["key"]]
-        assert cap.value == f"max_bytes={row['operand']}"
-        assert isinstance(ast.parse(row["operand"], mode="eval").body, ast.Name | ast.Attribute)
+        keyword = row.get("keyword", "max_bytes")
+        operand = row["operand"]
+        if keyword == "le":
+            assert cap.callee == "Query" and cap.value == operand
+        else:
+            assert keyword in {"max_bytes", "max_length"} and cap.value == f"{keyword}={operand}"
+        assert isinstance(ast.parse(operand, mode="eval").body, ast.Name | ast.Attribute)
+        assert len(row["reason"]) >= inventory.MIN_REASON_LENGTH
+        if "required_argument" in row:
+            assert "profile_value" not in row and row["required_argument"] == operand
+            _assert_required_keyword_argument(cap, operand)
+            continue
         producer = row["profile_value"]
         owner, field = producer["name"].split(".")
         declaration = _declaration(producer["file"], owner, field)
@@ -169,13 +206,14 @@ def test_forwarding_calls_use_a_required_profile_value_and_have_full_witnesses(
         assert isinstance(declaration.value, ast.Call)
         assert ast.unparse(declaration.value.func) == "Field"
         assert not declaration.value.args
-        [lower_bound] = declaration.value.keywords
-        assert lower_bound.arg == "ge" or (
-            lower_bound.arg == "gt"
-            and ast.unparse(declaration.annotation) == "StrictInt"
-            and ast.unparse(lower_bound.value) == "0"
+        bounds = {bound.arg: ast.unparse(bound.value) for bound in declaration.value.keywords}
+        if keyword == "le":
+            storage_bound = bounds.pop("le")
+            owner_key = f"{producer['file']}::{owner}::{field}::{storage_bound}"
+            assert classified[owner_key]["class"] == "artifact-bound"
+        assert set(bounds) == {"ge"} or (
+            bounds == {"gt": "0"} and ast.unparse(declaration.annotation) == "StrictInt"
         ), row["key"]
-        assert len(row["reason"]) >= inventory.MIN_REASON_LENGTH
     assert_source_witnesses(
         cap_witnesses(actual.values()),
         (row for row in manifest_witnesses(load_manifest(), "C13") if row.key in keys),

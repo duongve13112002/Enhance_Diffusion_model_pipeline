@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import (
+    ReaderText,
     load_json,
     normalize_lenient,
     normalize_strict,
@@ -220,7 +221,7 @@ def _base(key: str) -> str:
 
 def missing_candidates(
     ground_truth: Mapping[str, object],
-    outputs: Mapping[str, Mapping[str, str]],
+    outputs: Mapping[str, Mapping[str, ReaderText]],
     misread_similarity: float,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """Reader lines with text the ground truth lacks, split into new text and likely misreads.
@@ -271,10 +272,9 @@ def missing_candidates(
 
 
 def text_without_ground_truth(
-    ground_truth: Mapping[str, object], outputs: Mapping[str, Mapping[str, str]]
+    ground_truth: Mapping[str, object], outputs: Mapping[str, Mapping[str, ReaderText]]
 ) -> list[str]:
-    """Images where every reader returned text (beyond the no-text answer) but the ground
-    truth has no text line (placeholders do not count as text)."""
+    """Images with text from every reader and only placeholders or no ground truth."""
 
     with_text = {
         image["image_id"]
@@ -327,7 +327,8 @@ def main(argv: list[str] | None = None) -> int:
         v1_sha,
         set(args.low_legibility),
     )
-    outputs = {name: read_outputs(require_inside(root, Path(raw)))[0] for name, raw in args.reader}
+    evidence = {name: read_outputs(require_inside(root, Path(raw))) for name, raw in args.reader}
+    outputs = {name: texts for name, (texts, _) in evidence.items()}
     out.mkdir(parents=True, exist_ok=False)
     for name, document in (
         ("ocr-ground-truth-v2.json", v2),
@@ -347,6 +348,12 @@ def main(argv: list[str] | None = None) -> int:
         "likely_misreads": misreads,
         "text_without_ground_truth": text_without_ground_truth(v2, outputs),
         "reader_images": {name: sorted(by_image) for name, by_image in outputs.items()},
+        "reader_unverifiable_images": {
+            name: facts["unverifiable_images"] for name, (_, facts) in evidence.items()
+        },
+        "reader_no_text_images": {
+            name: facts["no_text_images"] for name, (_, facts) in evidence.items()
+        },
     }
     (out / "review.json").write_text(
         json.dumps(review, indent=1, ensure_ascii=False), "utf-8", newline="\n"

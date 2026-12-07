@@ -206,6 +206,57 @@ def test_identity_pattern_limits_are_required_and_control_validation(
         CuratorImportProfile.model_validate(payload)
 
 
+def test_source_title_template_uses_the_required_profile_limit(
+    profile: CuratorImportProfile,
+) -> None:
+    limit = "max_source_title_template_characters"
+    payload = profile.model_dump(mode="python")
+    template = "x" * profile.max_source_title_template_characters + "{concept}"
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload | {"source_title_template": template})
+    payload["source_title_template"] = template
+    payload[limit] = len(template)
+    assert CuratorImportProfile.model_validate(payload).source_title_template == template
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload | {limit: 0})
+    del payload[limit]
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("field", "limit"),
+    [
+        ("name", "max_publisher_name_characters"),
+        ("jurisdiction", "max_publisher_jurisdiction_characters"),
+    ],
+)
+@pytest.mark.parametrize("placement", ["host", "default", "rights_class"])
+def test_publisher_text_uses_the_required_profile_limit(
+    profile: CuratorImportProfile, field: str, limit: str, placement: str
+) -> None:
+    payload = profile.model_dump(mode="python")
+    host = payload["publishers"]["commons.wikimedia.org"]
+    rights_class = payload["rights_classes"]["rnd_noncommercial"]
+    text = "x" * (payload[limit] + 1)
+    if placement == "host":
+        host[field] = text
+    elif placement == "default":
+        payload["default_publisher"] = host | {field: text}
+    else:
+        rights_class["publisher"][field] = text
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload)
+    payload[limit] = len(text)
+    validated = CuratorImportProfile.model_validate(payload)
+    assert getattr(validated, limit) == len(text)
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload | {limit: str(len(text))})
+    del payload[limit]
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload)
+
+
 def _licence_profile(project_root: Path, license_id: str, **flags: bool) -> CuratorImportProfile:
     """The example profile with one licence row under ``license_id`` (flags default to CC BY)."""
 

@@ -20,15 +20,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import GpuSampler, load_json, require_inside, sha256_file, target_size
+from common import (
+    VLM_READER_FORMAT,
+    GpuSampler,
+    decode_vlm_transcription,
+    load_json,
+    require_inside,
+    sha256_file,
+    target_size,
+)
 
 ANSWERS = ("pass", "fail", "unsure")
 
 # Evaluation prompt of the reader (part of this measurement's identity, recorded in output).
 READER_PROMPT = (
-    "Transcribe every piece of text visible in the image exactly as written, keeping "
-    "diacritics, one text line per output line. Do not describe the image. If the image "
-    "contains no readable text, answer exactly: NONE"
+    "Return only a JSON array of strings. Transcribe every readable line exactly as written, "
+    "keeping diacritics, with one string per line. Return an empty array if no text is readable."
 )
 
 
@@ -209,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         "ground_truth_sha256": sha256_file(gt_path),
         "temperature": temperature,
         "reader_prompt": READER_PROMPT,
+        "reader_format": VLM_READER_FORMAT,
         "judge_max_tokens": args.judge_max_tokens,
         "reader_max_tokens": args.reader_max_tokens,
         "reader_max_long_side": args.reader_max_long_side,
@@ -271,7 +279,10 @@ def main(argv: list[str] | None = None) -> int:
                     "kind": "image",
                     "image_id": image["image_id"],
                     "input_size": input_size,
-                    "text": result.get("reply"),
+                    "reader_format": VLM_READER_FORMAT,
+                    "transcription": decode_vlm_transcription(
+                        result.get("reply"), result.get("finish_reason")
+                    ),
                     **result,
                     "error": error,
                 }

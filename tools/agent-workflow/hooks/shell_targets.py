@@ -37,18 +37,15 @@ START_PROCESS = {"start-process", "saps", "start"}  # PowerShell Start-Process a
 RUN_TIME_WRAPPERS = {"iex", "invoke-expression", "eval", "source", ".", "&", *START_PROCESS}
 # Wrappers that also take their command's arguments from stdin or `:::` (see write_targets).
 STDIN_ARG_WRAPPERS = {"xargs", "parallel"}
-# Strings that are not files (protocol-bound device names and PowerShell sinks).
-SINKS = {
+# Exact device names exposed by POSIX or by Git Bash's POSIX emulation.
+POSIX_DEVICE_SINKS = {
     "/dev/null",
     "/dev/stdout",
     "/dev/stderr",
     "/dev/tty",
-    "nul",
-    "nul:",
-    "$null",
-    "con",
-    "\\\\.\\nul",
 }
+# Reserved DOS device destinations are recognized only on Windows.
+WINDOWS_DEVICE_SINKS = {"nul", "nul:", "con", "\\\\.\\nul"}
 # PowerShell drives that hold no files. `alias:` and `function:` are not sinks: writing there defines a command.
 PS_SINK_DRIVES = {"env", "variable"}
 
@@ -723,7 +720,6 @@ PS_OUTPUT_PARAMS = {
     "wget": ("outfile",),
 }
 PS_TEMP_WRITERS = {"new-temporaryfile": "creates a file in the OS temp directory"}
-LINK_TYPES = ("symboliclink", "junction", "hardlink")
 CD_COMMANDS = {"cd", "chdir", "set-location", "sl", "pushd", "push-location"}
 
 
@@ -1852,7 +1848,11 @@ class PathPolicy:
         if target.shell == "ps":
             text = re.sub(r"(?i)^(?:Microsoft\.PowerShell\.Core\\)?FileSystem::", "", text)
         low = text.lower()
-        if low in SINKS:
+        if (
+            (text in POSIX_DEVICE_SINKS and (not WINDOWS or target.shell == "bash"))
+            or (WINDOWS and low in WINDOWS_DEVICE_SINKS)
+            or (target.shell == "ps" and low == "$null")
+        ):
             return None
         if not text:
             return f"{target.verb} has an empty target"

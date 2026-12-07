@@ -840,6 +840,149 @@
         "name": "KnowledgeCuratorContextSettings.manifest_max_bytes",
         "declaration": "manifest_max_bytes: StrictInt = Field(gt=0)"
       }
+    },
+    {
+      "key": "image_correction/knowledge_concept_labels.py::_read_pinned::data::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The table and approval readers forward the same required byte budget from the loaded label rule.",
+      "profile_value": {
+        "file": "image_correction/knowledge_curator_import.py",
+        "name": "ConceptLabelRule.max_table_bytes",
+        "declaration": "max_table_bytes: StrictInt = Field(gt=0)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_curator_manifest.py::read_folder_approval::approval::max_bytes=profile.manifest_max_bytes",
+      "operand": "profile.manifest_max_bytes",
+      "reason": "The approval reader forwards the Curator profile's required manifest byte limit.",
+      "profile_value": {
+        "file": "image_correction/knowledge_curator_import.py",
+        "name": "CuratorImportProfile.manifest_max_bytes",
+        "declaration": "manifest_max_bytes: StrictInt = Field(gt=0)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_infor_import.py::_scan_folder::text::max_bytes=rule.max_infor_bytes",
+      "operand": "rule.max_infor_bytes",
+      "reason": "The infor parser receives the required per-file byte budget used to read the file.",
+      "profile_value": {
+        "file": "image_correction/knowledge_curator_import.py",
+        "name": "InforImportRule.max_infor_bytes",
+        "declaration": "max_infor_bytes: StrictInt = Field(gt=0)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_infor_import.py::_scan_folder::variants::max_bytes=rule.max_infor_bytes",
+      "operand": "rule.max_infor_bytes",
+      "reason": "The infor parser receives the required per-file byte budget used to read the file.",
+      "profile_value": {
+        "file": "image_correction/knowledge_curator_import.py",
+        "name": "InforImportRule.max_infor_bytes",
+        "declaration": "max_infor_bytes: StrictInt = Field(gt=0)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_api.py::create_knowledge_app.list_assets::-::record_scan_limit",
+      "operand": "record_scan_limit",
+      "keyword": "le",
+      "reason": "The server passes the validated knowledge API record count to each pagination query and the store. The producer's upper bound is SQLite's integer domain.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeApiSettings.record_scan_limit",
+        "declaration": "record_scan_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_api.py::create_knowledge_app.list_reviews::-::record_scan_limit",
+      "operand": "record_scan_limit",
+      "keyword": "le",
+      "reason": "The server passes the validated knowledge API record count to each pagination query and the store. The producer's upper bound is SQLite's integer domain.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeApiSettings.record_scan_limit",
+        "declaration": "record_scan_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_api.py::create_knowledge_app.list_rights::-::record_scan_limit",
+      "operand": "record_scan_limit",
+      "keyword": "le",
+      "reason": "The server passes the validated knowledge API record count to each pagination query and the store. The producer's upper bound is SQLite's integer domain.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeApiSettings.record_scan_limit",
+        "declaration": "record_scan_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)"
+      }
+    },
+    {
+      "key": "image_correction/qwen_reranker_backend.py::QwenRerankerBackend._score_batch::cut::max_length=budget",
+      "operand": "budget",
+      "keyword": "max_length",
+      "reason": "The tokenizer receives the configured sequence budget after reserving the actual prefix and suffix token counts.",
+      "profile_value": {
+        "file": "image_correction/reranker.py",
+        "name": "RerankerIdentity.max_length_tokens",
+        "declaration": "max_length_tokens: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/qwen_reranker_backend.py::QwenRerankerBackend._score_batch::padded::max_length=identity.max_length_tokens",
+      "operand": "identity.max_length_tokens",
+      "keyword": "max_length",
+      "reason": "The tokenizer's padding receives the required sequence length from the configured reranker identity.",
+      "profile_value": {
+        "file": "image_correction/reranker.py",
+        "name": "RerankerIdentity.max_length_tokens",
+        "declaration": "max_length_tokens: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/image_generation.py::GenerationResult.validate_for::images::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "Generation admission requires the caller's byte budget and passes it to decoding. Listener and client callers separately validate their profile values.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/knowledge_production.py::_read_bounded_bytes::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The owned-artifact wrapper passes the required caller budget to the bounded file reader.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/knowledge_production.py::_read_model::encoded::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The stored-model decoder passes the required caller budget into the owned-artifact wrapper.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService._read_owned_bytes::result::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The service's lineage-checking wrapper forwards the explicit budget to the owned-artifact reader.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService._read_owned_model::result::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The service's lineage-checking model reader forwards the required byte budget.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/knowledge_store.py::KnowledgeStore.read_blob::data::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The blob reader validates the positive caller budget and forwards it with the expected content digest.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/support_preview.py::validate_frozen_preview::rebuilt::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "Frozen preview rehydration uses the required caller budget for the initial payload and rebuilt representation.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/wp8_live_io.py::_strict_object::value::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The WP8 object reader forwards the required budget for strict JSON parsing.",
+      "required_argument": "max_bytes"
     }
   ]
 }

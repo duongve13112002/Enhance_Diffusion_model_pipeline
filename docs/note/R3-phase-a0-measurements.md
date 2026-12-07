@@ -23,6 +23,8 @@ Reference long side: 1536 px was used wherever a long-side cap applies (reader i
 
 ## b. Text-reader accuracy
 
+Decision 897 applies when these reader records are scored again. VLM OCR now records a versioned JSON transcription. An empty array explicitly records no readable text, and an array containing the string `NONE` records that literal transcription. An unversioned VLM record with only `NONE` is unverifiable. Its image and eligible ground-truth lines remain in the denominators, with zero matches. Scoring and review expose the disposition, and archived measurement files retain their original bytes. The new format is verified with CPU fixtures.
+
 | Field | Value |
 |---|---|
 | Inputs | Hand transcription `evaluation-data/r3-a0/ocr-ground-truth-v1.json` sha256 `691e2dd8…f60c8` (frozen before any reader run): 49 images triaged, 22 contain text (21 with certain lines), 35 certain lenient lines, 20 certain strict lines; uncertain lines go to the label page. Reader inputs shrink-only to long side 1536 |

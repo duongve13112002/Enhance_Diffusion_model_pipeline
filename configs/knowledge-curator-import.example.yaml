@@ -12,9 +12,10 @@ knowledge_curator_import:
   # Human reviewers allowed to approve or reject. Agent-looking ids are refused as well.
   curator_ids:
     - local-curator
-  # Extra regular expressions (matched case-folded and as written) for ids that may never review.
+  # Count and per-expression character limits for the patterns below.
   max_refused_identity_patterns: 64
   max_refused_identity_pattern_characters: 256
+  # Extra regular expressions (matched case-folded and as written) for ids that may never review.
   refused_identity_patterns: []
   domain: other
   concept_kind: concept
@@ -23,6 +24,7 @@ knowledge_curator_import:
   asset_roles:
     - illustration
   selector: whole-image
+  max_source_title_template_characters: 512
   source_title_template: "Reference image: {concept}"
   applicability_facet: depiction_context
   transfer_allowed_properties:
@@ -167,6 +169,8 @@ knowledge_curator_import:
       granted_actions: [index_text, use_as_editor_input]
   # Source URL host -> publisher record. A host not listed here (and no default_publisher)
   # refuses the row.
+  max_publisher_name_characters: 1024
+  max_publisher_jurisdiction_characters: 256
   publishers:
     commons.wikimedia.org:
       publisher_id: publisher-wikimedia

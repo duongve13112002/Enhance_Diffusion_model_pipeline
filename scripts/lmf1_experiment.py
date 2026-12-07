@@ -535,7 +535,6 @@ class UnitOutcome:
 
 
 UNIT_RECORDED: Final = "recorded"
-UNIT_LOST: Final = "lost"
 
 
 @dataclass(slots=True)
