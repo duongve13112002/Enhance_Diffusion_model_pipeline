@@ -309,6 +309,28 @@ and does not import, index or serve anything: the store import is a separate ste
   Each file is staged, validated, then replaced atomically; the pair is not one transaction, and a
   mixed pair (new JSONL, old ZIP) is refused by the validator. The same input gives the same bytes.
 
+### Rebuild the active Knowledge index in place
+
+From the project root, run the operator command below in the project Python environment. Use the
+profile pair for the actual store and snapshot namespace. The example is the demo706 local pair.
+
+```powershell
+.\.venv\Scripts\python.exe -B scripts/r3_e2e/knowledge_index_rebuild.py --project-root . --config configs/evaluation/demo706-knowledge.local.yaml --embedding-profile configs/evaluation/demo655-embedding-service.local.yaml --log-root runs --startup-timeout-seconds 420 --poll-seconds 2 --shutdown-timeout-seconds 60
+```
+
+The command needs both configured IPv4 loopback ports free. It starts and waits for the matching
+embedding service and Knowledge service, then stops its children in reverse order. The embedding
+profile owns GPU selection, resource budgets, lease, priming and unload behavior. The Knowledge
+profile owns the index build deadline, HTTP limits and curator identity. Child logs are recorded
+in a unique directory under the supplied existing run log root. The script prints the active
+snapshot ID and aggregate catalogue coverage from authenticated index status.
+
+To inspect an existing Knowledge listener, use `--project-root . --config <knowledge-profile>
+--dry-run` with the same script. It issues one status GET. A null coverage report means current
+coverage could not be evaluated. If a write request is interrupted or times out, check status
+before replaying it with the reported `--idempotency-key`. A conflicting candidate or ETag
+refuses activation. See the [Knowledge activation protocol](../../docs/knowledge-platform.md#changing-the-index-text-projection).
+
 ### Generation
 
 The backend-neutral `AsyncImageGenerationClient` uses the production Images Generations

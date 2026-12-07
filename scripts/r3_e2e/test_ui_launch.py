@@ -447,6 +447,32 @@ class RealOps:
         time.sleep(seconds)
 
 
+def wait_healthy(
+    ops: HostOps,
+    pid: int,
+    probe: Callable[[float], bool],
+    *,
+    timeout_seconds: float,
+    probe_timeout_seconds: float,
+    poll_seconds: float,
+) -> float:
+    """Poll a service under one deadline, including the probe and sleep durations."""
+    started = ops.now()
+    deadline = started + timeout_seconds
+    while (remaining := deadline - ops.now()) > 0:
+        if ops.exited(pid):
+            raise LaunchError("service_exited")
+        healthy = probe(min(probe_timeout_seconds, remaining))
+        if ops.exited(pid):
+            raise LaunchError("service_exited")
+        remaining = deadline - ops.now()
+        if healthy and remaining >= 0:
+            return ops.now() - started
+        if remaining > 0:
+            ops.sleep(min(poll_seconds, remaining))
+    raise LaunchError("service_not_healthy")
+
+
 def _windows_free_ram_mb() -> float:
     import ctypes
 
@@ -635,15 +661,14 @@ class Launcher:
         os.replace(temporary, log_dir / STATE_FILE)
 
     def _wait_healthy(self, service: ServiceSpec, pid: int) -> float:
-        started = self._ops.now()
-        timeout = self._settings.sample.probe_timeout_seconds
-        while self._ops.now() - started < service.health_timeout_seconds:
-            if self._ops.exited(pid):
-                raise LaunchError("service_exited")
-            if self._ops.http_ok(service.health_url, timeout):
-                return self._ops.now() - started
-            self._ops.sleep(service.health_poll_seconds)
-        raise LaunchError("service_not_healthy")
+        return wait_healthy(
+            self._ops,
+            pid,
+            lambda seconds: self._ops.http_ok(service.health_url, seconds),
+            timeout_seconds=service.health_timeout_seconds,
+            probe_timeout_seconds=self._settings.sample.probe_timeout_seconds,
+            poll_seconds=service.health_poll_seconds,
+        )
 
     def _read_state(self, log_dir: Path) -> RunState:
         try:
