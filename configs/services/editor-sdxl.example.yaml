@@ -178,6 +178,7 @@ editor:
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
     # none, so the pipeline keeps zero negative embeddings; off in every profile.
     negative_prompt: null
+    max_negative_prompt_characters: 1024
     max_queue_depth: 16
     concurrency_mode: micro_batch
     max_batch_size: 2
@@ -306,6 +307,7 @@ editor:
       # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
       # none, so the pipeline keeps zero negative embeddings; off in every profile.
       negative_prompt: null
+      max_negative_prompt_characters: 1024
       max_queue_depth: 16
       concurrency_mode: micro_batch
       max_batch_size: 2

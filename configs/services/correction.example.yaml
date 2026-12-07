@@ -132,6 +132,7 @@ vision:
   context_size: null
   max_output_tokens: 8192
   sampling_temperature: 0.0
+  sampling_temperature_max: 2.0
   sampling_top_p: 0.95
   sampling_top_k: null
   sampling_min_p: null
@@ -592,6 +593,8 @@ correction:
     gateway_actor_id: correction-gateway
     server_header_enabled: false
     max_metadata_bytes: 2097152
+    max_placement_proposal_bytes: 1048576
+    max_stopped_placement_evidence_bytes: 1048576
     max_prompt_characters: 65536
     max_image_bytes: 33554432
     max_request_bytes: 268435456

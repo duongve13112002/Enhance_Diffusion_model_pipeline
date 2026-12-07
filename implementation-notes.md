@@ -4379,3 +4379,5 @@ T-VL-EMBED fix round 1, CPU part (reviews A F-1..F-9, B B-1..B-9; GPU part `not_
 
 - AUD-040 (`1b16bf20`) retired the embedded listener on six pinned profiles. Pin their resolved settings and restore the exact predecessor listener block only for historical digest checks. [Digest tests](tests/unit/test_auto_reference_off_golden.py)
 - Decisions 869/870 (`5b740b39`) govern the standalone planner and reader labels. The count pairing test covers their primary-arm pairings and retains fallback and cross-role refusals. [Label tests](tests/unit/test_claude_count_route.py)
+
+- C13/C25 runtime-config slice 1 derives collection caps from the existing closed vocabularies. Keep the bound at tuple parsing so oversize input fails there, before the uniqueness and other profile checks. [Collection bounds and verification](docs/note/R3-CEILING-SWEEP.md#runtime-configuration-collection-bounds-c13-slice-1-r-261)

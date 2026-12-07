@@ -1841,6 +1841,7 @@ def _registry_factory_from_settings(
                 enable_vae_slicing=settings.enable_vae_slicing,
                 max_prompt_characters=settings.max_prompt_characters,
                 negative_prompt=settings.negative_prompt,
+                max_negative_prompt_characters=settings.max_negative_prompt_characters,
                 vram_budget_bytes=settings.vram_budget_bytes,
                 vram_reserve_bytes=(
                     resources.gpu_reserve_bytes if resources.device == "cuda" else None

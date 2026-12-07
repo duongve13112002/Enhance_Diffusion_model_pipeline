@@ -35,10 +35,7 @@ MAX_PLAN_ITEMS = 512
 MAX_SHORT_TEXT = 2_048
 MAX_LONG_TEXT = 4_096
 _AUDIT_CONTEXT_KEY = "audit_plan_validation_context"
-_URL_OR_CREDENTIAL_PATTERN = re.compile(
-    r"(?:\b(?:https?|file|ftp)://|\b(?:api[-_ ]?key|access[-_ ]?token|password|credential)s?\b)",
-    re.IGNORECASE,
-)
+_URI_WITH_AUTHORITY = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 class AuditModel(BaseModel):
@@ -542,15 +539,17 @@ class EditOperation(AuditModel):
 
 
 class QueryRequest(AuditModel):
+    """A review note whose text grants no search, network or credential authority."""
+
     query: BoundedText
     reason: BoundedText
 
     @field_validator("query", "reason")
     @classmethod
-    def reject_network_or_credentials(cls, value: str) -> str:
+    def reject_uri_locators(cls, value: str) -> str:
         _require_nonblank(value)
-        if _URL_OR_CREDENTIAL_PATTERN.search(value):
-            raise ValueError("retrieval text must not select a URL or request credentials")
+        if _URI_WITH_AUTHORITY.search(value):
+            raise ValueError("retrieval review text must not select a URL")
         return value
 
 

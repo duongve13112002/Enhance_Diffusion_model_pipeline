@@ -203,7 +203,7 @@ class CorrectionHttpClientSettings(FrozenConfigModel):
 
     contract: Literal["correction-edit-jobs/1"]
     expected_service_id: str = Field(min_length=1, max_length=128)
-    url: str = Field(min_length=1, max_length=2_048)
+    url: str
     allow_remote_endpoint: StrictBool
     api_key_file: str | None = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None

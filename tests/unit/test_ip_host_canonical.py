@@ -102,7 +102,8 @@ def test_service_identity_does_not_depend_on_the_rendering(kind: str) -> None:
             8000,
             "",
         )
-        assert canonical_service_endpoint("http://[::ffff:127.0.0.1]:8000")[0] == "loopback"
+        assert canonical_service_endpoint("http://[::ffff:127.0.0.1]:8000")[0] is None
+        assert canonical_service_endpoint("https://loopback:8000")[0] == "loopback"
         assert canonical_service_endpoint("http://[::ffff:10.0.0.1]:8000")[0] == "10.0.0.1"
 
 

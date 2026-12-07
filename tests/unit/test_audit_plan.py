@@ -531,7 +531,7 @@ def test_review_requires_and_preserves_an_explicit_reason() -> None:
         validate(payload)
 
 
-def test_query_requests_reject_urls_credentials_and_oversized_text() -> None:
+def test_query_requests_reject_uri_locators_and_oversized_text() -> None:
     payload = valid_plan()
     payload["regions"] = []
     payload["edits"] = []
@@ -545,6 +545,23 @@ def test_query_requests_reject_urls_credentials_and_oversized_text() -> None:
     payload["retrieval_requests"] = []
     payload["open_questions"] = ["x" * 2_049]
     with pytest.raises(ValidationError):
+        validate(payload)
+
+
+def test_retrieval_text_is_review_evidence_without_edit_authority() -> None:
+    payload = valid_plan()
+    notes = [{"query": "Credential icons and etiquetas de contraseña", "reason": "Need evidence."}]
+    payload["retrieval_requests"] = notes
+    with pytest.raises(ValidationError, match="edit recommendation cannot hide"):
+        validate(payload)
+
+    payload.update(regions=[], edits=[], recommendation="review")
+    plan = validate(payload)
+    assert plan.model_dump(mode="json")["retrieval_requests"] == notes
+    assert validate(plan.model_dump(mode="json")) == plan
+
+    notes[0]["query"] = "Tệp local+review://example.test/reference"
+    with pytest.raises(ValidationError, match="URL"):
         validate(payload)
 
 

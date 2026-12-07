@@ -15,7 +15,7 @@ from datetime import timedelta
 from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Any, ClassVar, Final, Literal, Self, cast
+from typing import Annotated, Any, ClassVar, Final, Literal, Self, cast, get_args
 from urllib.parse import urlsplit
 
 import yaml
@@ -65,10 +65,13 @@ from .claude_settings import (
     ClaudeCallRole,
     ClaudeSettings,
 )
+from .concept_pool_contracts import MAX_WIRE_POOL_CONCEPTS
+from .concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
 from .contracts import (
     CONCEPT_SELECTION_REPAIR_CALLS,
     ENHANCER_LEDGER_CALLS,
     ENHANCER_REWRITE_CALLS,
+    LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
     PlannerWireRevision,
     RegistryId,
@@ -83,6 +86,7 @@ from .embedding_families import (
     MISTRAL_EMBEDDING_FAMILY,
     MISTRAL_EMBEDDING_REVISION,
     EmbeddingFamily,
+    EmbeddingModality,
     MistralImageSettings,
     validate_embedding_family_contract,
 )
@@ -194,7 +198,7 @@ from .rights_classes import (
     canonical_rights_class_uses,
     parse_rights_class_uses,
 )
-from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
+from .sam3_contracts import SAM_QUERY_MAX_CANDIDATES, SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
@@ -382,7 +386,9 @@ SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
 # Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
 # Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
 # at load, so this only bounds the text a profile may carry.
-SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS = 1_024
+# Compatibility values for the pre-889 runtime evidence projection.
+LEGACY_SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS = 1_024
+LEGACY_VISION_SAMPLING_TEMPERATURE_MAX = 2.0
 FLUX2_KLEIN_REPOSITORY = "black-forest-labs/FLUX.2-klein-4B"
 FLUX2_KLEIN_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 FLUX2_KLEIN_COMPONENT_MANIFEST_PATH = (
@@ -1191,7 +1197,7 @@ class VisionStageOverrides(FrozenConfigModel):
     thinking: StrictBool | None = None
     thinking_budget_tokens: StrictInt | None = Field(default=None, ge=1)
     max_output_tokens: StrictInt | None = Field(default=None, ge=1)
-    sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
+    sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     sampling_top_p: StrictFloat | None = Field(default=None, gt=0.0, le=1.0)
     # Protocol-bound: ``MAX_TOP_K`` is the llama.cpp ``int32_t`` wire width (vlm_runtime).
     sampling_top_k: StrictInt | None = Field(default=None, ge=0, le=MAX_TOP_K)
@@ -1469,7 +1475,8 @@ class VisionSettings(FrozenConfigModel):
     # 262144, the trained context of the only approved VLM identity.
     context_size: StrictInt | None = Field(ge=1_024)
     max_output_tokens: StrictInt = Field(ge=1)
-    sampling_temperature: StrictFloat = Field(ge=0.0, le=2.0)
+    sampling_temperature: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    sampling_temperature_max: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     sampling_top_p: StrictFloat = Field(gt=0.0, le=1.0)
     # Protocol-bound: ``MAX_TOP_K`` is the llama.cpp ``int32_t`` wire width (vlm_runtime).
     sampling_top_k: StrictInt | None = Field(ge=0, le=MAX_TOP_K)
@@ -1697,11 +1704,14 @@ class VisionSettings(FrozenConfigModel):
                 return cast(T, getattr(override, name))
             return base
 
+        temperature = pick("sampling_temperature", self.sampling_temperature)
+        if temperature > self.sampling_temperature_max:
+            raise ValueError("sampling temperature exceeds the vision profile limit")
         return VlmRequestParameters(
             thinking=pick("thinking", self.thinking),
             thinking_budget_tokens=pick("thinking_budget_tokens", self.thinking_budget_tokens),
             max_output_tokens=pick("max_output_tokens", self.max_output_tokens),
-            temperature=pick("sampling_temperature", self.sampling_temperature),
+            temperature=temperature,
             top_p=pick("sampling_top_p", self.sampling_top_p),
             top_k=pick("sampling_top_k", self.sampling_top_k),
             min_p=pick("sampling_min_p", self.sampling_min_p),
@@ -1750,6 +1760,10 @@ class VisionSettings(FrozenConfigModel):
     def validate_deployment_and_artifacts(self) -> VisionSettings:
         from image_correction.qwen_client import validate_base_url
 
+        if self.sampling_temperature_max > LEGACY_VISION_SAMPLING_TEMPERATURE_MAX and (
+            self.runtime != "vllm"
+        ):
+            raise ValueError("only vLLM supports an extended vision temperature range")
         for url in endpoint_urls(self.endpoints):
             validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
         adapter = runtime_adapter(self.runtime)
@@ -2693,7 +2707,9 @@ class ManagedImagesEditSettings(FrozenConfigModel):
     """
 
     mask_encoding: ImagesEditMaskEncoding
-    extension_fields: tuple[ImagesEditExtensionField, ...] = Field(max_length=8)
+    extension_fields: tuple[ImagesEditExtensionField, ...] = Field(
+        max_length=len(get_args(ImagesEditExtensionField))
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -2938,7 +2954,8 @@ class LocalEditorSettings(FrozenConfigModel):
     # its zero negative embeddings (the earlier behaviour). Any other listener
     # declares null. The worker refuses at load a value over either CLIP tokenizer's
     # token limit. Every local-editor profile declares a value, including explicit null.
-    negative_prompt: str | None = Field(max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS)
+    negative_prompt: str | None
+    max_negative_prompt_characters: StrictInt = Field(ge=1)
     # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
     max_queue_depth: StrictInt | None = Field(ge=1)
     max_batch_size: StrictInt | None = Field(ge=1)
@@ -3502,6 +3519,10 @@ class LocalEditorSettings(FrozenConfigModel):
             self.deployment_mode != "managed_local" or self.backend != "sdxl_inpainting"
         ):
             raise ValueError("negative_prompt applies only to a managed SDXL listener")
+        if self.negative_prompt is not None and (
+            len(self.negative_prompt) > self.max_negative_prompt_characters
+        ):
+            raise ValueError("negative_prompt exceeds the editor profile character limit")
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("editor request budget cannot be smaller than one image")
@@ -3926,7 +3947,6 @@ EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES: frozenset[str] = frozenset({"third_party
 
 
 _DEFAULT_URL_PORTS = MappingProxyType({"http": 80, "https": 443})
-_LOOPBACK_ENDPOINT_HOST = "loopback"
 
 
 def canonical_ip_host(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
@@ -3963,13 +3983,13 @@ def canonical_ip_host(address: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
     return f"{text}%{address.scope_id}" if address.scope_id else text
 
 
-def canonical_service_endpoint(base_url: str) -> tuple[str, int, str]:
+def canonical_service_endpoint(base_url: str) -> tuple[str | None, int, str]:
     """Return the ``(host, port, path)`` identity of the server a base URL reaches.
 
     Spelling must not change the answer: scheme and host case, a trailing dot, an omitted
     default port, a trailing slash and every loopback alias (``localhost``, ``127.0.0.0/8``,
-    ``::1``, an IPv4-mapped ``::ffff:127.0.0.1``) name one server. The scheme is dropped
-    because one host and port speaks one scheme.
+    ``::1``, an IPv4-mapped ``::ffff:127.0.0.1``) name one server with a null host identity.
+    The scheme is dropped because one host and port speaks one scheme.
     """
 
     parts = urlsplit(base_url)
@@ -3985,8 +4005,8 @@ def canonical_service_endpoint(base_url: str) -> tuple[str, int, str]:
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
     if host == "localhost" or (address is not None and address.is_loopback):
-        host = _LOOPBACK_ENDPOINT_HOST
-    elif address is not None:
+        return None, port, parts.path.rstrip("/")
+    if address is not None:
         host = canonical_ip_host(address)
     return host, port, parts.path.rstrip("/")
 
@@ -4032,7 +4052,9 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     runtime_id: str
     runtime_revision: str
     mask_encoding: ImagesEditMaskEncoding
-    extension_fields: tuple[ImagesEditExtensionField, ...] = Field(max_length=8)
+    extension_fields: tuple[ImagesEditExtensionField, ...] = Field(
+        max_length=len(get_args(ImagesEditExtensionField))
+    )
     # Required (G9a, decision 315); the SDXL variant requires sdxl_clip_v1.
     prompt_projection: ImagesEditPromptProjection
     flux_prompt_contract: FluxPromptContract | None = None
@@ -4805,7 +4827,7 @@ class EditorSettings(FrozenConfigModel):
 
         from image_correction.qwen_client import validate_base_url
 
-        served: dict[tuple[str, int, str, str], tuple[str, str, str, str, str]] = {}
+        served: dict[tuple[str | None, int, str, str], tuple[str, str, str, str, str]] = {}
         for route_id, route in self.services.items():
             images = self.openai_images_for_route(route_id)
             if not route.enabled or route.protocol != "openai_images_edit" or images is None:
@@ -5104,9 +5126,7 @@ class SqliteSettings(FrozenConfigModel):
 
     sqlite_driver: Literal["stdlib", "pysqlite3"]
     sqlite_minimum_version: str
-    sqlite_accepted_risk: Annotated[str, StringConstraints(strip_whitespace=False)] | None = Field(
-        max_length=1024
-    )
+    sqlite_accepted_risk: Annotated[str, StringConstraints(strip_whitespace=False)] | None
 
     @model_validator(mode="after")
     def validate_sqlite_policy(self) -> SqliteSettings:
@@ -5130,9 +5150,7 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
     sqlite_source_id: str = Field(min_length=1, max_length=256)
     minimum_version: str
     wal_reset_fixed: StrictBool
-    accepted_risk: Annotated[str, StringConstraints(strip_whitespace=False)] | None = Field(
-        max_length=1024
-    )
+    accepted_risk: Annotated[str, StringConstraints(strip_whitespace=False)] | None
 
     @model_validator(mode="after")
     def validate_engine_policy(self) -> SqliteRuntimeIdentity:
@@ -5749,7 +5767,9 @@ class KnowledgeImportSettings(FrozenConfigModel):
     max_total_asset_bytes: StrictInt = Field(gt=0)
     max_compression_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     max_image_pixels: StrictInt = Field(gt=0)
-    allowed_media_types: tuple[str, ...] = Field(min_length=1, max_length=32)
+    allowed_media_types: tuple[str, ...] = Field(
+        min_length=1, max_length=len(KNOWLEDGE_IMPORT_MEDIA_TYPES)
+    )
 
     @field_validator("allowed_media_types")
     @classmethod
@@ -5811,12 +5831,12 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     query_prompt_name: str | None = Field(max_length=64)
     document_prompt_name: str | None = Field(max_length=64)
     # Served input modalities: text, plus image for a managed embeddinggemma2 service.
-    modalities: tuple[str, ...] = Field(min_length=1, max_length=4)
+    modalities: tuple[str, ...] = Field(min_length=1, max_length=len(get_args(EmbeddingModality)))
     image_max_soft_tokens: StrictInt | None
     max_images_per_input: StrictInt | None
     max_image_bytes: StrictInt | None
     max_image_pixels: StrictInt | None
-    allowed_image_media_types: tuple[str, ...] = Field(max_length=8)
+    allowed_image_media_types: tuple[str, ...] = Field(max_length=len(EMBEDDING_IMAGE_MEDIA_TYPES))
     # External only: who applies the prompts, the client (Qwen envelope, third-party
     # server) or the server (our embed-serve, by the input-kind header). Null when managed.
     prompt_owner: Literal["client", "server"] | None
@@ -7062,13 +7082,6 @@ class ConceptPoolSettings(FrozenConfigModel):
         return self.fused_pool_size + self.whole_prompt_pool_size + self.restored_pool_size
 
 
-# protocol-bound: the prompt text a concept request may carry on the versioned concept wire
-# (``concept_retrieval_contracts.MAX_WIRE_TEXT_CHARACTERS``); a profile cap above it names a
-# request the service refuses. Config cannot import the contract module, so a unit test keeps
-# the two equal.
-CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT = 65_536
-
-
 class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
     """R3-CONCEPT-WIRING: the knowledge service's concept-retrieval route (null: no route).
 
@@ -7087,8 +7100,7 @@ class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
     sent_concepts: StrictInt = Field(ge=1)
     model_pool_profile: str = Field(min_length=1)
     catalogue_directory: str = Field(min_length=1)
-    # protocol-bound: the wire text ceiling (``CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT`` above).
-    max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
+    max_prompt_characters: StrictInt = Field(ge=1, le=MAX_WIRE_TEXT_CHARACTERS)
     retrieval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrent_requests: StrictInt = Field(ge=1)
@@ -7138,7 +7150,7 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     # Null exactly when ``restoration`` is off (no model pool is composed then).
     model_pool_profile: str | None = Field(min_length=1)
     # protocol-bound: the wire text ceiling ``concept_pool_contracts`` (the same limit as above).
-    max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
+    max_prompt_characters: StrictInt = Field(ge=1, le=MAX_WIRE_TEXT_CHARACTERS)
     pool_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrent_requests: StrictInt = Field(ge=1)
@@ -7662,6 +7674,8 @@ class CorrectionServiceSettings(FrozenConfigModel):
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
     max_metadata_bytes: StrictInt = Field(ge=1)
+    max_placement_proposal_bytes: StrictInt = Field(ge=1)
+    max_stopped_placement_evidence_bytes: StrictInt = Field(ge=1)
     # Characters allowed in the prompt and, separately, in the enhanced prompt of one correction
     # request (decision 731): a user budget, enforced at ``CorrectionRuntime.submit``. The request
     # record carries no ceiling of its own; the byte bounds below stay the body limits.
@@ -7679,7 +7693,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     reference_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     support_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # Operational retrieval budget inside the versioned SAM candidate collection.
-    sam_max_candidates: StrictInt = Field(ge=1, le=128)
+    sam_max_candidates: StrictInt = Field(ge=1, le=SAM_QUERY_MAX_CANDIDATES)
     candidate_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
@@ -7734,6 +7748,10 @@ class CorrectionServiceSettings(FrozenConfigModel):
         )
         if self.max_request_bytes < self.max_metadata_bytes + self.max_image_bytes:
             raise ValueError("correction request limit cannot hold metadata and one image")
+        if self.max_placement_proposal_bytes > self.max_metadata_bytes:
+            raise ValueError("placement proposal bytes exceed the metadata byte limit")
+        if self.max_stopped_placement_evidence_bytes > self.max_metadata_bytes:
+            raise ValueError("stopped placement evidence bytes exceed the metadata byte limit")
         # Two prompts of the budget at four UTF-8 bytes per character must fit one metadata part.
         if 8 * self.max_prompt_characters > self.max_metadata_bytes:
             raise ValueError("correction max_prompt_characters exceeds the metadata byte bound")
@@ -8044,7 +8062,7 @@ AgreementMemberKind = Literal["vlm", "claude", "sam"]
 CountEnforcement = Literal["qualified_route", "verifier_status"]
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 and a count query asks for
 # ``max_count + 1`` candidates (cap+1 sentinel), so ``max_count`` is at most 127.
-SAM_COUNT_MAX: Final = 127
+SAM_COUNT_MAX: Final = SAM_QUERY_MAX_CANDIDATES - 1
 # Protocol-bound: the routes whose candidate reading production jobs can make (every route
 # but ``none``, which never attests).
 COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset(
@@ -8668,7 +8686,7 @@ class SupportPreviewSettings(FrozenConfigModel):
 
     envelope_dilation_px: StrictInt = Field(ge=0)
     max_envelope_fraction: StrictFloat = Field(gt=0.0, le=1.0)
-    max_plural_candidates: StrictInt = Field(ge=1, le=128)
+    max_plural_candidates: StrictInt = Field(ge=1, le=SAM_QUERY_MAX_CANDIDATES)
     preview_max_side: StrictInt = Field(ge=1)
     expected_external_sam_provenance: SamProvenance | None
     # N055 / user decision 148: reviewed relation support beyond both participant masks.
@@ -9256,9 +9274,7 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # A reply-length budget of the chosen model, no source ceiling (decision 315): it becomes the
     # reply schema's ``maxLength`` and the parser's bound, like the merged-VLM reason budget.
     max_reason_characters: StrictInt = Field(ge=1)
-    # Protocol-bound ceiling: the pool wire carries at most 256 concepts
-    # (``concept_pool_contracts.MAX_WIRE_POOL_CONCEPTS``, pinned equal by a test).
-    max_pool_candidates: StrictInt = Field(ge=1, le=256)
+    max_pool_candidates: StrictInt = Field(ge=1, le=MAX_WIRE_POOL_CONCEPTS)
     call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # No source ceiling (decision 315): the upper bound is the job deadline, which must hold the
@@ -15907,7 +15923,7 @@ class RuntimeSettings(FrozenConfigModel):
 
         from image_correction.generation_registry import GeneratorSettings
 
-        owners: dict[tuple[str, int, str], tuple[str, str]] = {}
+        owners: dict[tuple[str | None, int, str], tuple[str, str]] = {}
 
         def claim(owner: str, base_url: str, model: str) -> None:
             endpoint = canonical_service_endpoint(base_url)
@@ -16136,6 +16152,21 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    vision_profiles = [payload["vision"]]
+    if settings.vlm is not None:
+        vision_profiles.extend(payload["vlm"]["connections"].values())
+    for vision in vision_profiles:
+        if vision is not None and vision.get("sampling_temperature_max") == (
+            LEGACY_VISION_SAMPLING_TEMPERATURE_MAX
+        ):
+            vision.pop("sampling_temperature_max")
+    if settings.editor is not None:
+        editor = payload["editor"]
+        for local in (editor["local"], *editor["local_services"].values()):
+            if local is not None and local["max_negative_prompt_characters"] == (
+                LEGACY_SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
+            ):
+                local.pop("max_negative_prompt_characters")
     if settings.vlm is not None and not settings.vlm.enhancement.same_intent.enabled:
         # A disabled comparison keeps the pre-787 identity of an existing profile.
         payload["vlm"]["enhancement"].pop("same_intent")
@@ -16149,6 +16180,14 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         payload["count_verification"]["qualification"].pop("report_path", None)
     if settings.correction is not None:
         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
+        service = settings.correction.service
+        legacy_placement_bytes = min(
+            service.max_metadata_bytes, LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES
+        )
+        if service.max_placement_proposal_bytes == legacy_placement_bytes:
+            payload["correction"]["service"].pop("max_placement_proposal_bytes")
+        if service.max_stopped_placement_evidence_bytes == legacy_placement_bytes:
+            payload["correction"]["service"].pop("max_stopped_placement_evidence_bytes")
         if settings.correction.source_marks.mode == "off":
             payload["correction"].pop("source_marks", None)
         references = settings.correction.references

@@ -19,7 +19,7 @@ from PIL import Image
 
 from image_correction.auto_reference_access import AutomaticReferenceImage
 
-from .config import SDXL_INPAINT_REVISION, SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
+from .config import SDXL_INPAINT_REVISION
 from .contracts import ImageSize
 from .edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from .editor_contracts import (
@@ -230,6 +230,7 @@ class SdxlBackendConfig:
     artifact_manifest_path: str
     artifact_manifest_sha256: str
     max_prompt_characters: int
+    max_negative_prompt_characters: int
     # R3-A1: the listener's optional negative prompt; None sends no negative prompt.
     negative_prompt: str | None = None
     # B3 (decision 366(3)): this CUDA worker's allocator budget and reserve, set as its
@@ -314,10 +315,14 @@ class SdxlBackendConfig:
         ):
             raise ValueError("SDXL lifecycle settings must be boolean")
         negative = self.negative_prompt
+        if type(self.max_negative_prompt_characters) is not int or (
+            self.max_negative_prompt_characters < 1
+        ):
+            raise ValueError("SDXL negative prompt character limit must be positive")
         if negative is not None and (
             not isinstance(negative, str)
             or not negative.strip()
-            or len(negative) > SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
+            or len(negative) > self.max_negative_prompt_characters
             or any(unicodedata.category(char) == "Cc" for char in negative)
         ):
             raise ValueError("SDXL negative prompt must be bounded printable text")

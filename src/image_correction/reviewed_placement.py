@@ -30,6 +30,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StrictInt,
     field_validator,
     model_validator,
 )
@@ -42,9 +43,14 @@ from image_correction.audit_plan import (
     PlacementPlanData,
     RequirementStatus,
 )
+from image_correction.audit_receipt import AUDIT_RECEIPT_MAX_CALLS
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
-from image_correction.config import PlacementPlanningSettings, PlacementSemanticGuardSettings
+from image_correction.config import (
+    PlacementPlanningSettings,
+    PlacementSemanticGuardSettings,
+)
 from image_correction.contracts import (
+    LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
     CorrectionRequest,
     CorrectionRequestV06,
     RegistryId,
@@ -58,6 +64,7 @@ from image_correction.observation_audit import (
     MAX_ADDED_INSTANCES,
     MAX_EXISTING_INSTANCES,
     MAX_PLACEMENT_CALLS,
+    MAX_PLAN_KINDS,
     PLACEMENT_COORDINATE_SCALE,
     PLACEMENT_REVISION,
     EditProposal,
@@ -103,6 +110,9 @@ class PlacementEvidenceReader(Protocol):
     that a durable COMPLETED transition uses to re-resolve its proof (R3 I3).
     """
 
+    @property
+    def max_stopped_placement_evidence_bytes(self) -> int: ...
+
     def get_job(self, job_id: str) -> DurableCorrectionJob | None: ...
 
     def artifacts_for_job(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]: ...
@@ -116,7 +126,7 @@ class PlacementEvidenceReader(Protocol):
 
 # Protocol-bound discriminants, canonical domain and parser ceiling.
 PLACEMENT_PROPOSAL_MEDIA_TYPE = "application/vnd.image-correction.placement-proposal+json;version=1"
-PROPOSAL_MAX_BYTES = 1_048_576
+PROPOSAL_MAX_BYTES = LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES
 _PROPOSAL_DOMAIN = b"reviewed-placement-proposal-v1\0"
 # R3 protocol-bound identities. The proposal digest domain keeps its v1 name: the
 # schema_version inside the canonical bytes separates versions.
@@ -167,8 +177,10 @@ class PlacementEdit(_PlacementData):
 class PendingPlacementEvidence(_PlacementData):
     """Original observation/reply inputs, with no permission or accepted decision."""
 
-    observations: Annotated[tuple[PlacementObservation, ...], Field(min_length=1, max_length=64)]
-    edits: Annotated[tuple[PlacementEdit, ...], Field(min_length=1, max_length=64)]
+    observations: Annotated[
+        tuple[PlacementObservation, ...], Field(min_length=1, max_length=MAX_PLAN_KINDS)
+    ]
+    edits: Annotated[tuple[PlacementEdit, ...], Field(min_length=1, max_length=MAX_PLAN_KINDS)]
     reply_payload: dict[str, JsonValue]
     candidate_plan_payload: dict[str, JsonValue]
     # Decisions 282b and D4: replies of the second and later placement calls of a
@@ -269,10 +281,17 @@ class PlacementProposal(_PlacementData):
     planner_model_id: RegistryId
     prompt_revision: RegistryId
     prompt_sha256: Sha256Digest
-    response_sha256s: Annotated[tuple[Sha256Digest, ...], Field(min_length=1, max_length=64)]
-    response_artifact_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=64)]
+    response_sha256s: Annotated[
+        tuple[Sha256Digest, ...], Field(min_length=1, max_length=AUDIT_RECEIPT_MAX_CALLS)
+    ]
+    response_artifact_ids: Annotated[
+        tuple[RegistryId, ...], Field(min_length=1, max_length=AUDIT_RECEIPT_MAX_CALLS)
+    ]
     source_media_type: Literal["image/png", "image/jpeg", "image/webp"]
     max_metadata_bytes: int = Field(ge=1)
+    max_placement_proposal_bytes: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
     max_image_bytes: int = Field(ge=1)
     max_image_pixels: int = Field(ge=1)
     created_at: AwareDatetime
@@ -290,6 +309,8 @@ class PlacementProposal(_PlacementData):
 
     @model_validator(mode="after")
     def validate_binding(self) -> Self:
+        if self.proposal_byte_limit > self.max_metadata_bytes:
+            raise ValueError("placement proposal exceeds the metadata byte budget")
         if self.auto_references is not None and (
             self.semantic_guard is None
             or self.auto_references.ledger_sha256 != self.ledger.sha256
@@ -336,6 +357,12 @@ class PlacementProposal(_PlacementData):
             raise ValueError("placement exact plan hash changed")
         revalidate_proposal(self)
         return self
+
+    @property
+    def proposal_byte_limit(self) -> int:
+        if self.max_placement_proposal_bytes is None:
+            return min(self.max_metadata_bytes, PROPOSAL_MAX_BYTES)
+        return self.max_placement_proposal_bytes
 
 
 def canonical_data(value: object) -> bytes:
@@ -432,9 +459,9 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
 
 def strict_placement_json(payload: bytes, *, max_bytes: int) -> Any:
     if (
-        type(payload) is not bytes
-        or not payload
-        or len(payload) > min(max_bytes, PROPOSAL_MAX_BYTES)
+        type(max_bytes) is not int
+        or max_bytes < 1
+        or (type(payload) is not bytes or not payload or len(payload) > max_bytes)
     ):
         raise ValueError("placement payload exceeds its byte bound")
 
@@ -471,14 +498,20 @@ def decode_proposal(payload: bytes, *, max_bytes: int) -> PlacementProposal:
         canonical = canonical_data(raw)
     except RecursionError as error:
         raise ValueError("placement payload nesting is too deep") from error
-    return validate_json_bounded(
+    proposal = validate_json_bounded(
         PlacementProposal, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH
     )
+    if len(payload) > proposal.proposal_byte_limit or (
+        proposal.max_placement_proposal_bytes is not None
+        and proposal.proposal_byte_limit > max_bytes
+    ):
+        raise ValueError("placement payload exceeds its byte bound")
+    return proposal
 
 
 def encode_proposal(proposal: PlacementProposal) -> bytes:
     payload = canonical_data(proposal.model_dump(mode="json"))
-    if decode_proposal(payload, max_bytes=proposal.max_metadata_bytes) != proposal:
+    if decode_proposal(payload, max_bytes=proposal.proposal_byte_limit) != proposal:
         raise ValueError("placement proposal does not round-trip")
     return payload
 
@@ -571,7 +604,10 @@ def validate_placement_child_lineage(
         for item in store.artifacts_for_job(proposal.parent_job_id)
         if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
     ]
-    if len(parent_records) != 1 or parent_records[0].size_bytes > proposal.max_metadata_bytes:
+    stopped_bytes_limit = min(
+        proposal.max_metadata_bytes, store.max_stopped_placement_evidence_bytes
+    )
+    if len(parent_records) != 1 or parent_records[0].size_bytes > stopped_bytes_limit:
         raise ValueError("placement stopped parent evidence is missing or oversized")
     stopped_bytes = store.read_artifact(parent_records[0].artifact_id)
     if (
@@ -580,7 +616,7 @@ def validate_placement_child_lineage(
         or parent_records[0].sha256 != proposal.planning_evidence_sha256
     ):
         raise ValueError("placement stopped parent evidence changed")
-    stopped = strict_placement_json(stopped_bytes, max_bytes=proposal.max_metadata_bytes)
+    stopped = strict_placement_json(stopped_bytes, max_bytes=stopped_bytes_limit)
     # Full typed equality inventories every counterpart, including all receipt
     # fields and semantic identity; a new required field cannot be silently omitted.
     expected = ReviewedPlanLineage(
@@ -657,6 +693,7 @@ def validate_proposal_configuration(
         or settings.placement_planning != proposal.placement_settings
         or settings.placement_semantic_guard != proposal.semantic_guard
         or correction.service.max_metadata_bytes != proposal.max_metadata_bytes
+        or correction.service.max_placement_proposal_bytes != proposal.proposal_byte_limit
         or correction.service.max_image_bytes != proposal.max_image_bytes
         or correction.service.max_image_pixels != proposal.max_image_pixels
         or correction.review.placement_editor_seed != proposal.editor_seed
@@ -706,7 +743,7 @@ def validate_stored_proposal(
     *,
     config_sha256: str,
     evaluated_at: datetime,
-    max_metadata_bytes: int = PROPOSAL_MAX_BYTES,
+    max_metadata_bytes: int | None = None,
 ) -> PlacementProposal:
     """Read owned bytes and independently compare every publication counterpart."""
     from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
@@ -715,8 +752,13 @@ def validate_stored_proposal(
 
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise ValueError("placement evaluation requires an aware clock")
-    if type(max_metadata_bytes) is not int or max_metadata_bytes < 1:
+    if max_metadata_bytes is not None and (
+        type(max_metadata_bytes) is not int or max_metadata_bytes < 1
+    ):
         raise ValueError("placement metadata byte bound is invalid")
+    proposal_bytes = store.max_placement_proposal_bytes
+    if max_metadata_bytes is not None:
+        proposal_bytes = min(proposal_bytes, max_metadata_bytes)
     publication = store.get_placement_publication(proposal_id)
     if publication is None:
         raise ValueError("placement publication is unavailable")
@@ -744,15 +786,13 @@ def validate_stored_proposal(
             raise ValueError("placement artifact bytes changed")
         return payload, record
 
-    payload, record = owned(
-        CorrectionArtifactKind.PLACEMENT_PROPOSAL, min(max_metadata_bytes, PROPOSAL_MAX_BYTES)
-    )
+    payload, record = owned(CorrectionArtifactKind.PLACEMENT_PROPOSAL, proposal_bytes)
     if (
         record.artifact_id != publication.proposal_artifact_id
         or record.media_type != PLACEMENT_PROPOSAL_MEDIA_TYPE
     ):
         raise ValueError("placement artifact kind or media type changed")
-    proposal = decode_proposal(payload, max_bytes=max_metadata_bytes)
+    proposal = decode_proposal(payload, max_bytes=proposal_bytes)
     if payload != encode_proposal(proposal):
         raise ValueError("placement proposal bytes are not canonical")
     if (
@@ -775,10 +815,15 @@ def validate_stored_proposal(
     request_bytes, _ = owned(CorrectionArtifactKind.REQUEST, proposal.max_metadata_bytes)
     if request_bytes != proposal.parent_request.model_dump_json().encode("utf-8"):
         raise ValueError("placement original request changed")
-    stopped, _ = owned(CorrectionArtifactKind.PLANNING_EVIDENCE, proposal.max_metadata_bytes)
+    stopped_bytes_limit = min(
+        proposal.max_metadata_bytes, store.max_stopped_placement_evidence_bytes
+    )
+    if max_metadata_bytes is not None:
+        stopped_bytes_limit = min(stopped_bytes_limit, max_metadata_bytes)
+    stopped, _ = owned(CorrectionArtifactKind.PLANNING_EVIDENCE, stopped_bytes_limit)
     if hashlib.sha256(stopped).hexdigest() != proposal.planning_evidence_sha256:
         raise ValueError("placement stopped planning evidence changed")
-    raw = strict_placement_json(stopped, max_bytes=proposal.max_metadata_bytes)
+    raw = strict_placement_json(stopped, max_bytes=stopped_bytes_limit)
     if (
         raw.get("audit_plan_sha256") != proposal.stopped_plan_sha256
         or raw.get("ledger") != proposal.ledger.model_dump(mode="json")
@@ -986,6 +1031,12 @@ def publish_pending_placement(
         response_artifact_ids=tuple(response_ids),
         source_media_type=assets.source_record.media_type,
         max_metadata_bytes=correction.service.max_metadata_bytes,
+        max_placement_proposal_bytes=(
+            None
+            if correction.service.max_placement_proposal_bytes
+            == min(correction.service.max_metadata_bytes, PROPOSAL_MAX_BYTES)
+            else correction.service.max_placement_proposal_bytes
+        ),
         max_image_bytes=correction.service.max_image_bytes,
         max_image_pixels=correction.service.max_image_pixels,
         created_at=job.updated_at,
@@ -1517,8 +1568,8 @@ def published_placement_proposal(
     publication = store.placement_for_child(child_job_id)
     if publication is None:
         raise ValueError("job is not a placement child")
-    payload = store.read_artifact(publication.proposal_artifact_id)
-    proposal = decode_proposal(payload, max_bytes=PROPOSAL_MAX_BYTES)
+    payload = store.read_placement_proposal_artifact(publication.proposal_artifact_id)
+    proposal = decode_proposal(payload, max_bytes=store.max_placement_proposal_bytes)
     digest = proposal_sha256(proposal)
     if (
         payload != encode_proposal(proposal)

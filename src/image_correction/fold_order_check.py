@@ -119,13 +119,13 @@ class _Verdict(BaseModel):
     candidate: StrictInt = Field(ge=0)
     role: OrderRole
     # Non-negative: a negative index would select an entity from the end of the offered list.
-    taken: tuple[Annotated[StrictInt, Field(ge=0)], ...] = Field(max_length=MAX_ORDER_ENTITIES)
+    taken: tuple[Annotated[StrictInt, Field(ge=0)], ...]
 
 
 class _Reply(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    verdicts: tuple[_Verdict, ...] = Field(max_length=MAX_ORDER_CANDIDATES)
+    verdicts: tuple[_Verdict, ...]
 
 
 def order_check_response_schema() -> dict[str, Any]:
@@ -238,6 +238,8 @@ def parse_order_verdicts(
         reply = _Reply.model_validate(raw)
     except (JsonStructureError, QwenClientError, ValidationError, ValueError) as error:
         raise OrderCheckReplyError("order check reply is not valid") from error
+    if len(reply.verdicts) > min(len(candidates), MAX_ORDER_CANDIDATES):
+        raise OrderCheckReplyError("order check reply exceeds the offered candidate count")
     seen: set[int] = set()
     result: dict[Span, OrderVerdict] = {}
     for verdict in reply.verdicts:
@@ -245,8 +247,10 @@ def parse_order_verdicts(
             raise OrderCheckReplyError("order check reply names an unknown or repeated candidate")
         seen.add(verdict.candidate)
         candidate = candidates[verdict.candidate]
-        if len(set(verdict.taken)) != len(verdict.taken) or any(
-            index >= len(candidate.entities) for index in verdict.taken
+        if (
+            len(verdict.taken) > min(len(candidate.entities), MAX_ORDER_ENTITIES)
+            or len(set(verdict.taken)) != len(verdict.taken)
+            or any(index >= len(candidate.entities) for index in verdict.taken)
         ):
             raise OrderCheckReplyError("order check reply names an entity that was not offered")
         # Only an order can confirm a fold, so the entities a non-order verdict lists are dropped

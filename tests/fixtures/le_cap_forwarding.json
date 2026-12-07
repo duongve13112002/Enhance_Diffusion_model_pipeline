@@ -1,0 +1,195 @@
+{
+  "schema": "le-cap-forwarding-v1",
+  "rows": [
+    {
+      "key": "image_correction/correction_jobs.py::CorrectionJobStore._placement_parent::payload::max_bytes=self.max_placement_proposal_bytes",
+      "operand": "self.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_jobs.py::CorrectionJobStore._placement_parent::proposal::max_bytes=self.max_placement_proposal_bytes",
+      "operand": "self.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_jobs.py::CorrectionJobStore._placement_reference_child::proposal::max_bytes=self.max_placement_proposal_bytes",
+      "operand": "self.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_jobs.py::CorrectionJobStore._require_completion_proof::proposal::max_bytes=self.max_placement_proposal_bytes",
+      "operand": "self.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_jobs.py::CorrectionJobStore._require_completion_proof::proposal::max_bytes=self.max_placement_proposal_bytes#2",
+      "operand": "self.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_jobs.py::CorrectionJobStore.add_artifact::-::max_bytes=self.max_placement_proposal_bytes",
+      "operand": "self.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_jobs.py::CorrectionJobStore.read_placement_proposal_artifact::-::max_bytes=self.max_placement_proposal_bytes",
+      "operand": "self.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_production.py::_preview_support_from_packet::packet::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The support-preview producer or reader receives the required service metadata budget directly.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_review_operator.py::check_plan_region::payload::max_bytes=correction.service.max_metadata_bytes",
+      "operand": "correction.service.max_metadata_bytes",
+      "reason": "The support-preview producer or reader receives the required service metadata budget directly.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_review_operator.py::preview_reviewed_support::-::max_bytes=correction.service.max_metadata_bytes",
+      "operand": "correction.service.max_metadata_bytes",
+      "reason": "The support-preview producer or reader receives the required service metadata budget directly.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/correction_review_operator.py::preview_reviewed_support::payload::max_bytes=correction.service.max_metadata_bytes",
+      "operand": "correction.service.max_metadata_bytes",
+      "reason": "The support-preview producer or reader receives the required service metadata budget directly.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/requirement_planner.py::RequirementPlannerService._attempt::saved::max_bytes=self._max_response_bytes",
+      "operand": "self._max_response_bytes",
+      "reason": "The failure capture receives the selected planner response budget supplied at construction.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "RequirementPlannerSettings.max_response_bytes",
+        "declaration": "max_response_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reviewed_authorizations.py::ReviewedExecutionRegistry._bind_cloud_provenance::raw::max_bytes=correction.service.max_stopped_placement_evidence_bytes",
+      "operand": "correction.service.max_stopped_placement_evidence_bytes",
+      "reason": "Stopped placement evidence uses the required stopped-evidence read budget independently of proposal serialization.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_stopped_placement_evidence_bytes",
+        "declaration": "max_stopped_placement_evidence_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reviewed_placement.py::decode_proposal::raw::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reviewed_placement.py::encode_proposal::-::max_bytes=proposal.proposal_byte_limit",
+      "operand": "proposal.proposal_byte_limit",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reviewed_placement.py::published_placement_proposal::proposal::max_bytes=store.max_placement_proposal_bytes",
+      "operand": "store.max_placement_proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reviewed_placement.py::validate_placement_child_lineage::stopped::max_bytes=stopped_bytes_limit",
+      "operand": "stopped_bytes_limit",
+      "reason": "Stopped placement evidence uses the required stopped-evidence read budget independently of proposal serialization.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_stopped_placement_evidence_bytes",
+        "declaration": "max_stopped_placement_evidence_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reviewed_placement.py::validate_stored_proposal::proposal::max_bytes=proposal_bytes",
+      "operand": "proposal_bytes",
+      "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_placement_proposal_bytes",
+        "declaration": "max_placement_proposal_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reviewed_placement.py::validate_stored_proposal::raw::max_bytes=stopped_bytes_limit",
+      "operand": "stopped_bytes_limit",
+      "reason": "Stopped placement evidence uses the required stopped-evidence read budget independently of proposal serialization.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_stopped_placement_evidence_bytes",
+        "declaration": "max_stopped_placement_evidence_bytes: StrictInt = Field(ge=1)"
+      }
+    }
+  ]
+}

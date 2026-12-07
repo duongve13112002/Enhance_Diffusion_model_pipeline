@@ -103,6 +103,7 @@ def policy(kind: str, **overrides: Any) -> GatewayRequestPolicy:
         "max_image_pixels": 64,
         "max_json_schema_bytes": 2_048,
         "max_json_schema_depth": 8,
+        "sampling_temperature_max": 2.0,
         "max_tokens_field": adapter.max_tokens_field,
         "thinking_budget_field": adapter.thinking_budget_field,
         "repetition_penalty_field": adapter.repetition_penalty_field,

@@ -1976,6 +1976,24 @@
           "ins.add_argument('--max-bytes', type=int, required=True)"
         ]
       }
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_decision889_placement_limit.py::test_nondefault_proposal_budget_binds_authority_and_legacy_bytes_omit_it::-::max_bytes=original.proposal_byte_limit",
+      "class": "test-only",
+      "reason": "The test supplies its own byte limit while exercising legacy and non-default placement encoding and refusal.",
+      "call_sha256": "6548c275cb1c404b03138d25d4b4c2fccc2e8b1213e1957b628f3a20ab38605b"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_decision889_placement_limit.py::test_nondefault_proposal_budget_binds_authority_and_legacy_bytes_omit_it::-::max_bytes=limit",
+      "class": "test-only",
+      "reason": "The test supplies its own byte limit while exercising legacy and non-default placement encoding and refusal.",
+      "call_sha256": "def787d8d55c444d914231635cef1ee209936b36fe2aed0f6e771077de823d35"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_decision889_placement_limit.py::test_nondefault_proposal_budget_binds_authority_and_legacy_bytes_omit_it::-::max_bytes=limit - 1",
+      "class": "test-only",
+      "reason": "The test supplies its own byte limit while exercising legacy and non-default placement encoding and refusal.",
+      "call_sha256": "8c5f326b0a9fc99013349f8bb8cf4c3c05f5a6c4e258c91cc84439564d55033e"
     }
   ]
 }

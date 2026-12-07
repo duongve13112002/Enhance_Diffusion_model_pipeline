@@ -15,6 +15,7 @@ from typing import Any
 REPOSITORY = Path(__file__).resolve().parents[2]
 INVENTORY_PATH = REPOSITORY / "tests" / "support" / "le_cap_inventory.json"
 MARKDOWN_PATH = REPOSITORY / "tasks" / "R3_CONFIG_CLEANUP_LE_INVENTORY.md"
+FORWARDING_PATH = REPOSITORY / "tests" / "fixtures" / "le_cap_forwarding.json"
 SCHEMA = "le-cap-inventory-v1"
 
 CLASSES = (

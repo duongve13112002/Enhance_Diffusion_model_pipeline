@@ -34,6 +34,9 @@ from image_correction.count_observation import (
 )
 from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.sam3_contracts import (
+    SAM_QUERY_MAX_CANDIDATES,
+    SAM_QUERY_MAX_TEXT_CHARACTERS,
+    SAM_REQUEST_MAX_QUERIES,
     SAM_THRESHOLDS_VERSION,
     SamProvenance,
     SamQuery,
@@ -56,13 +59,11 @@ SAM_COUNT_RULE: Final = "sam_count_v1"
 SAM_CONCEPT_REVISION: Final = "SAM_CONCEPT_EN_V02"
 SAM_CONCEPT_SCHEMA: Final = "sam-concept-v1"
 # Protocol-bound: SamQuery.text's wire allocation limit, checked against that schema in tests.
-CONCEPT_MAX_CHARACTERS: Final = 512
+CONCEPT_MAX_CHARACTERS: Final = SAM_QUERY_MAX_TEXT_CHARACTERS
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128, so max_count + 1 <= 128.
-SAM_COUNT_QUERY_MAX: Final = 127
+SAM_COUNT_QUERY_MAX: Final = SAM_QUERY_MAX_CANDIDATES - 1
 # Protocol-bound: ``SamRequest.queries`` holds at most 64 queries.
-_SAM_REQUEST_QUERY_MAX: Final = 64
-# Protocol-bound: the reply bound of the concept call; a longer phrase is refused anyway.
-_CONCEPT_REPLY_MAX: Final = CONCEPT_MAX_CHARACTERS
+_SAM_REQUEST_QUERY_MAX: Final = SAM_REQUEST_MAX_QUERIES
 
 ConceptSource = Literal["verbatim_en", "vlm_english_v1"]
 ConceptRefusal = Literal[
@@ -181,7 +182,7 @@ def render_concept_prompt(
 class _ConceptWire(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
-    english_noun_phrase: str | None = Field(max_length=_CONCEPT_REPLY_MAX)
+    english_noun_phrase: str | None = Field(max_length=CONCEPT_MAX_CHARACTERS)
 
 
 def parse_concept_reply(payload: Mapping[str, Any]) -> str | None:

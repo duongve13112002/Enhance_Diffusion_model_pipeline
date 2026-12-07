@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **664** in 113 files. Classes: protocol-bound 537, artifact-bound 78, safety-bound 49.
+Total caps: **732** in 114 files. Classes: protocol-bound 589, artifact-bound 78, safety-bound 65.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -39,650 +39,718 @@ Total caps: **664** in 113 files. Classes: protocol-bound 537, artifact-bound 78
 | 18 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
 | 19 | `concept_selection_schema.py` | `ConceptSelectionRecord` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
 | 20 | `config.py` | `ManagedServiceApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
-| 21 | `config.py` | `VisionStageOverrides` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 22 | `config.py` | `VisionStageOverrides` | `sampling_top_p` | `1.0` | `gt=0.0` | protocol-bound | keep | R8 |
-| 23 | `config.py` | `VisionStageOverrides` | `sampling_top_k` | `MAX_TOP_K` | `ge=0` | protocol-bound | keep | R10 |
-| 24 | `config.py` | `VisionStageOverrides` | `sampling_min_p` | `1.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 25 | `config.py` | `VisionStageOverrides` | `sampling_presence_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
-| 26 | `config.py` | `VisionStageOverrides` | `sampling_frequency_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
-| 27 | `config.py` | `VisionStageOverrides` | `sampling_seed` | `MAX_SEED` | `ge=0` | protocol-bound | keep | R4 |
-| 28 | `config.py` | `VisionServiceSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
-| 29 | `config.py` | `VisionServiceSettings` | `max_json_schema_depth` | `64` | `ge=2` | safety-bound | keep | R11 |
-| 30 | `config.py` | `VisionSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 31 | `config.py` | `VisionSettings` | `sampling_top_p` | `1.0` | `gt=0.0` | protocol-bound | keep | R8 |
-| 32 | `config.py` | `VisionSettings` | `sampling_top_k` | `MAX_TOP_K` | `ge=0` | protocol-bound | keep | R10 |
-| 33 | `config.py` | `VisionSettings` | `sampling_min_p` | `1.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 34 | `config.py` | `VisionSettings` | `sampling_presence_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
-| 35 | `config.py` | `VisionSettings` | `sampling_frequency_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
-| 36 | `config.py` | `VisionSettings` | `sampling_seed` | `MAX_SEED` | `ge=0` | protocol-bound | keep | R4 |
-| 37 | `config.py` | `VisionSettings` | `server_main_gpu` | `INT32_MAX` | `ge=0` | protocol-bound | keep | R12 |
-| 38 | `config.py` | `SegmentationSettings` | `instance_threshold` | `1` | `ge=0` | protocol-bound | keep | R13 |
-| 39 | `config.py` | `SegmentationSettings` | `mask_threshold` | `1` | `ge=0` | protocol-bound | keep | R13 |
-| 40 | `config.py` | `SegmentationSettings` | `max_queries_per_request` | `SAM_REQUEST_MAX_QUERIES` | `ge=1` | protocol-bound | keep | R14 |
-| 41 | `config.py` | `SegmentationSettings` | `worker_max_frame_bytes` | `UINT32_MAX` | `ge=1` | protocol-bound | keep | R15 |
-| 42 | `config.py` | `SegmentationSettings` | `worker_max_response_bytes` | `UINT32_MAX` | `ge=1` | protocol-bound | keep | R15 |
-| 43 | `config.py` | `GeminiEditorSettings` | `max_reference_images` | `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` | `ge=0` | artifact-bound | keep | R16 |
-| 44 | `config.py` | `GeminiEditorSettings` | `transport_retries` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
-| 45 | `config.py` | `QwenImageRouteSettings` | `max_prompt_tokens` | `QWEN21_ROPE_POSITION_LIMIT` | `ge=64` | artifact-bound | keep | R16 |
-| 46 | `config.py` | `LocalEditorSettings` | `worker_max_frame_bytes` | `UINT32_MAX` | `ge=1` | protocol-bound | keep | R15 |
-| 47 | `config.py` | `GeminiPlannerFallbackSettings` | `transport_retries` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
-| 48 | `config.py` | `GeminiPlannerFallbackSettings` | `repair_attempts` | `1` | `ge=0` | protocol-bound | keep | R17 |
-| 49 | `config.py` | `GeminiPlannerFallbackSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 50 | `config.py` | `RequirementPlannerSettings` | `max_attempts` | `PLANNER_ATTEMPT_PROTOCOL_LIMIT` | `ge=1` | protocol-bound | keep | R18 |
-| 51 | `config.py` | `VlmDiagnosticSettings` | `transport_retries` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
-| 52 | `config.py` | `VlmDiagnosticSettings` | `max_attempts_per_call` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 53 | `config.py` | `VlmDiagnosticSettings` | `max_total_image_bytes` | `GEMINI_INLINE_REQUEST_BYTE_LIMIT` | `ge=1` | protocol-bound | keep | R19 |
-| 54 | `config.py` | `VlmDiagnosticSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 55 | `config.py` | `KnowledgeStoreSettings` | `max_read_records` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
-| 56 | `config.py` | `KnowledgeIndexSettings` | `candidate_limit` | `SQLITE_COUNT_LIMIT_MAX` | `ge=20` | artifact-bound | keep | R6 |
-| 57 | `config.py` | `ManagedEmbeddingApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
-| 58 | `config.py` | `DinoApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
-| 59 | `config.py` | `OcrApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
-| 60 | `config.py` | `OcrSettings` | `worker_frame_max_bytes` | `WORKER_MAX_FRAME_BYTES` | `ge=1` | protocol-bound | keep | R20 |
-| 61 | `config.py` | `KnowledgeCurationLimits` | `region_min_normalized_area` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 62 | `config.py` | `KnowledgeApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
-| 63 | `config.py` | `KnowledgeApiSettings` | `record_scan_limit` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R6 |
-| 64 | `config.py` | `KnowledgeAutoBundleSettings` | `min_dense_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
-| 65 | `config.py` | `KnowledgeConceptRetrievalSettings` | `max_prompt_characters` | `CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT` | `ge=1` | protocol-bound | keep | R21 |
-| 66 | `config.py` | `KnowledgeConceptPoolSettings` | `t` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
-| 67 | `config.py` | `KnowledgeConceptPoolSettings` | `max_prompt_characters` | `CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT` | `ge=1` | protocol-bound | keep | R21 |
-| 68 | `config.py` | `CorrectionServiceSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
-| 69 | `config.py` | `CorrectionStoreSettings` | `max_recovery_jobs` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
-| 70 | `config.py` | `AutomaticAddSettings` | `max_area_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 71 | `config.py` | `AutomaticCountRemovalSettings` | `max_schema_repairs` | `1` | `ge=0` | protocol-bound | keep | R17 |
-| 72 | `config.py` | `SamCountRouteSettings` | `max_count` | `SAM_COUNT_MAX` | `ge=1` | protocol-bound | keep | R18 |
-| 73 | `config.py` | `CorrectionReviewSettings` | `placement_editor_seed` | `EDITOR_SEED_WIRE_MAX` | `ge=0` | protocol-bound | keep | R22 |
-| 74 | `config.py` | `CorrectionTechnicalVerificationSettings` | `max_outside_support_change_ratio` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
-| 75 | `config.py` | `CorrectionTechnicalVerificationSettings` | `max_protected_change_ratio` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
-| 76 | `config.py` | `CorrectionTechnicalVerificationSettings` | `pixel_change_threshold` | `255` | `ge=0` | protocol-bound | keep | R23 |
-| 77 | `config.py` | `CorrectionPreservationSettings` | `png_compress_level` | `MAX_PNG_COMPRESS_LEVEL` | `ge=0` | protocol-bound | keep | R7 |
-| 78 | `config.py` | `SupportPreviewSettings` | `max_envelope_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 79 | `config.py` | `SupportPreviewSettings` | `max_plural_candidates` | `128` | `ge=1` | protocol-bound | keep | R24 |
-| 80 | `config.py` | `SupportPreviewSettings` | `same_instance_min_overlap` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 81 | `config.py` | `SupportPreviewSettings` | `relation_envelope_fraction_ceiling` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 82 | `config.py` | `GenerationConceptSelectionSettings` | `repair_attempts` | `CONCEPT_SELECTION_REPAIR_CALLS` | `ge=CONCEPT_SELECTION_REPAIR_CALLS` | protocol-bound | keep | R25 |
-| 83 | `config.py` | `GenerationConceptSelectionSettings` | `max_pool_candidates` | `256` | `ge=1` | protocol-bound | keep | R26 |
-| 84 | `config.py` | `GenerationRetrievalSettings` | `max_keyword_characters` | `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS` | `ge=1` | protocol-bound | keep | R27 |
-| 85 | `config.py` | `PlacementPlanningSettings` | `max_box_area_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 86 | `config.py` | `PlacementPlanningSettings` | `max_occlusion_fraction` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
-| 87 | `config.py` | `PlacementPlanningSettings` | `min_host_contact_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 88 | `config.py` | `PlacementPlanningSettings` | `host_match_min_iou` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 89 | `config.py` | `PlacementPlanningSettings` | `max_adjacency_gap_fraction` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
-| 90 | `config.py` | `PlacementPlanningSettings` | `max_schema_repairs` | `1` | `ge=0` | protocol-bound | keep | R17 |
-| 91 | `config.py` | `GenerationStoreSettings` | `max_recovery_jobs` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
-| 92 | `config.py` | `GenerationReferenceSendSettings` | `max_decode_pixels` | `_REFERENCE_DECODE_PIXELS_LIMIT` | `ge=1` | safety-bound | keep | R28 |
-| 93 | `config.py` | `GenerationCountReseedSettings` | `candidates_per_round` | `MAX_CANDIDATES_PER_JOB` | `ge=1` | protocol-bound | keep | R29 |
-| 94 | `config.py` | `GenerationCountReseedSettings` | `deadline_share` | `1.0` | `gt=0.0` | protocol-bound | keep | R30 |
-| 95 | `config.py` | `MergedVlmSettings` | `local_attempts` | `PLANNER_LOCAL_MAX_ATTEMPTS` | `ge=1` | artifact-bound | keep | R31 |
-| 96 | `correction_gate.py` | `PreEditorOutcome` | `planner_attempts` | `max_length=PLANNER_ATTEMPT_PROTOCOL_LIMIT` | - | protocol-bound | keep | R32 |
-| 97 | `correction_jobs.py` | `CorrectionStoreLimits` | `max_recovery_jobs` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
-| 98 | `correction_pipeline.py` | `CorrectionPipelineInput` | `preservation_goals` | `max_length=512` | - | protocol-bound | keep | R33 |
-| 99 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `editor_seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
-| 100 | `count_observation.py` | `CountObservation` | `requested` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 101 | `count_observation.py` | `CountObservation` | `observed` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 102 | `count_observation.py` | `CountObservation` | `source` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 103 | `count_observation.py` | `CountObservation` | `change` | `COUNT_VALUE_MAX` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R3 |
-| 104 | `count_observation.py` | `CountObservation` | `merged_change` | `COUNT_VALUE_MAX` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R3 |
-| 105 | `count_qualification.py` | `<module>` | `TrueCount` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 106 | `count_qualification.py` | `<module>` | `UnitFloat` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 107 | `count_qualification.py` | `CountCase` | `source_count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 108 | `count_qualification.py` | `CountCase` | `candidate_count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 109 | `count_qualification.py` | `SamCountReading` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 110 | `count_qualification.py` | `TrialRow` | `expected_total` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
-| 111 | `count_qualification.py` | `TrialRow` | `true_total` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 112 | `count_qualification.py` | `TrialRow` | `source_total` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 113 | `count_qualification.py` | `KindSummary` | `max_count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 114 | `count_source.py` | `CountSourceRecord` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 115 | `count_source_counter.py` | `_CountWire` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 116 | `deterministic_composite.py` | `CompositeProvenance` | `png_compress_level` | `MAX_PNG_COMPRESS_LEVEL` | `ge=0` | protocol-bound | keep | R7 |
-| 117 | `editor_contracts.py` | `DenoiseSchedule` | `effective_strength` | `1` | `gt=0` | protocol-bound | keep | R7 |
-| 118 | `editor_contracts.py` | `EditRequest` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
-| 119 | `editor_contracts.py` | `EditRequest` | `preservation` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R34 |
-| 120 | `editor_smoke.py` | `QualificationCaseEvidence` | `mean_absolute_error` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 121 | `editor_smoke.py` | `QualificationCaseEvidence` | `inside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 122 | `editor_smoke.py` | `QualificationCaseEvidence` | `outside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 123 | `flux2_operations.py` | `FluxGlobalEditSettings` | `guidance_scale` | `1.0` | `ge=1.0` | artifact-bound | keep | R16 |
-| 124 | `flux2_private_http.py` | `HttpInput` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
-| 125 | `flux2_private_http.py` | `HttpSentReference` | `order_index` | `FLUX2_KLEIN_MAX_REFERENCE_IMAGES - 1` | `ge=0` | artifact-bound | keep | R16 |
-| 126 | `flux2_private_http.py` | `HttpReferenceCapRefusal` | `max_pixels_per_reference` | `FLUX_REFERENCE_MAX_PIXELS` | `ge=1` | artifact-bound | keep | R35 |
-| 127 | `flux2_private_http.py` | `HttpReferenceCase` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
-| 128 | `flux2_private_http.py` | `HttpReferenceCase` | `max_pixels_per_reference` | `FLUX_REFERENCE_MAX_PIXELS` | `ge=1` | artifact-bound | keep | R35 |
-| 129 | `flux2_private_http.py` | `FluxHttpReport` | `exercised_reference_count` | `FLUX2_KLEIN_MAX_REFERENCE_IMAGES` | `ge=0` | artifact-bound | keep | R16 |
-| 130 | `flux2_private_http.py` | `FluxHttpReport` | `scheduler_admitted` | `3` | `ge=2` | protocol-bound | keep | R2 |
-| 131 | `flux2_private_http.py` | `FluxHttpReport` | `scheduler_completed` | `3` | `ge=2` | protocol-bound | keep | R2 |
-| 132 | `flux2_private_http.py` | `HttpReferenceCase` | `reference_sha256s` | `max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES` | - | artifact-bound | keep | R36 |
-| 133 | `flux2_private_http.py` | `HttpReferenceCase` | `sent_references` | `max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES` | - | artifact-bound | keep | R36 |
-| 134 | `flux2_smoke.py` | `Flux2CaseEvidence` | `mean_absolute_error` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 135 | `flux2_smoke.py` | `Flux2CaseEvidence` | `inside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 136 | `flux2_smoke.py` | `Flux2CaseEvidence` | `outside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 137 | `flux2_smoke.py` | `Flux2CallEvidence` | `batch_size` | `2` | `ge=1` | protocol-bound | keep | R37 |
-| 138 | `gemini_editor.py` | `GeminiEditorSettings` | `max_reference_images` | `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` | `ge=0` | artifact-bound | keep | R16 |
-| 139 | `gemini_editor.py` | `GeminiEditorSettings` | `max_safe_transport_attempts` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 140 | `gemini_flash_lite_planner.py` | `GeminiFlashLitePlannerSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 141 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `max_calls` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 142 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `color_distance` | `MAX_COLOR_DISTANCE` | `gt=0.0` | protocol-bound | keep | R7 |
-| 143 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `minimum_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R38 |
-| 144 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `minimum_ab_margin` | `1.0` | `gt=0.0` | protocol-bound | keep | R38 |
-| 145 | `gemini_reference_smoke.py` | `ReferenceCall` | `changed_slot` | `SLOT_COUNT` | `ge=1` | protocol-bound | keep | R2 |
-| 146 | `gemini_reference_smoke.py` | `ReferenceCall` | `sequence_number` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 147 | `gemini_reference_smoke.py` | `ReferenceCall` | `attempt_count` | `1` | `ge=0` | protocol-bound | keep | R2 |
-| 148 | `gemini_reference_smoke.py` | `SlotComparison` | `slot` | `SLOT_COUNT` | `ge=1` | protocol-bound | keep | R2 |
-| 149 | `gemini_reference_smoke.py` | `SlotComparison` | `changed_region_expected` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 150 | `gemini_reference_smoke.py` | `SlotComparison` | `changed_region_counterfactual` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 151 | `gemini_reference_smoke.py` | `SlotComparison` | `baseline_region_expected` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 152 | `gemini_reference_smoke.py` | `SlotComparison` | `other_regions_min_expected` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 153 | `gemini_reference_smoke.py` | `SlotComparison` | `other_regions_min_margin` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
-| 154 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `ledger_used_before` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
-| 155 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `ledger_used_after` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 156 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `ledger_used_before` | `len(CASE_IDS)` | `ge=0` | protocol-bound | keep | R2 |
-| 157 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `ledger_used_after` | `6` | `ge=1` | protocol-bound | keep | R2 |
-| 158 | `gemini_smoke.py` | `GeminiCallEvidence` | `attempt_number` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 159 | `gemini_smoke.py` | `GeminiLiveDiagnosticReport` | `image_edit_budget_max` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 160 | `gemini_smoke.py` | `GeminiLiveDiagnosticReport` | `image_edit_budget_used_before` | `GEMINI_CALL_LIMIT_STORAGE_BOUND - 1` | `ge=0` | artifact-bound | keep | R6 |
-| 161 | `gemini_smoke.py` | `GeminiLiveDiagnosticReport` | `image_edit_budget_used_after` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 162 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_max` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
-| 163 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_used_before` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
-| 164 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_used_this_run` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
-| 165 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_used_after` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
-| 166 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `clients_created` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
-| 167 | `gemini_vlm_settings.py` | `GeminiVlmSettings` | `day_window_seconds` | `_DAY_WINDOW_BOUND` | `ge=1` | artifact-bound | keep | R39 |
-| 168 | `gemini_vlm_settings.py` | `GeminiVlmSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
-| 169 | `generation_references.py` | `GenerationAllocationRecord` | `fusion` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 170 | `generation_references.py` | `GenerationAllocationRecord` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
-| 171 | `generation_references.py` | `GenerationReferenceRecord` | `fusion` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 172 | `generation_references.py` | `GenerationReferenceRecord` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
-| 173 | `generation_references.py` | `GenerationReferenceRecord` | `license_id` | `max_length=512` | - | protocol-bound | keep | R40 |
-| 174 | `generation_references.py` | `GenerationReferenceRecord` | `rights_holder` | `max_length=1024` | - | protocol-bound | keep | R41 |
-| 175 | `generation_references.py` | `GenerationReferenceRecord` | `attribution_duties` | `max_length=32` | - | protocol-bound | keep | R42 |
-| 176 | `generation_registry.py` | `ProductCountSettings` | `default` | `PRODUCT_N_SANITY_BOUND` | `ge=1` | protocol-bound | keep | R29 |
-| 177 | `generation_registry.py` | `GeminiGeneratorSettings` | `max_transport_attempts` | `GEMINI_CALL_BUDGET_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 178 | `generation_registry.py` | `GeminiGeneratorSettings` | `max_reference_images` | `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` | `ge=0` | artifact-bound | keep | R16 |
-| 179 | `global_structure_metrics.py` | `<module>` | `UnitFraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 180 | `image_generation.py` | `GenerationEncodingSettings` | `png_compress_level` | `9` | `ge=0` | protocol-bound | keep | R7 |
-| 181 | `image_generation.py` | `GenerationEncodingSettings` | `jpeg_quality` | `100` | `ge=1` | protocol-bound | keep | R7 |
-| 182 | `image_generation.py` | `GenerationEncodingSettings` | `webp_quality` | `100.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 183 | `image_generation.py` | `GenerationEncodingSettings` | `webp_method` | `6` | `ge=0` | protocol-bound | keep | R7 |
-| 184 | `image_generation.py` | `GenerationSettings` | `max_seed` | `SEED_LIMIT` | `ge=0` | protocol-bound | keep | R4 |
-| 185 | `image_generation.py` | `FluxGenerationSettings` | `min_seed` | `SEED_LIMIT` | `ge=0` | protocol-bound | keep | R4 |
-| 186 | `knowledge_auto_bundles.py` | `AutoThresholdSet` | `min_dense_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
-| 187 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
-| 188 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `dense` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 189 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `lexical` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 190 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `fusion` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 191 | `knowledge_auto_bundles.py` | `AutoBundleDrop` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
-| 192 | `knowledge_auto_bundles.py` | `AutoBundleDrop` | `fusion_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 193 | `knowledge_contracts.py` | `NormalizedRegionBox` | `x0` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 194 | `knowledge_contracts.py` | `NormalizedRegionBox` | `y0` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 195 | `knowledge_contracts.py` | `NormalizedRegionBox` | `x1` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 196 | `knowledge_contracts.py` | `NormalizedRegionBox` | `y1` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 197 | `knowledge_curator_import.py` | `CuratorImportProfile` | `pin_min_length` | `PIN_MAX_CHARS` | `ge=PIN_MIN_LENGTH_FLOOR` | safety-bound | keep | R43 |
-| 198 | `knowledge_store.py` | `KnowledgeStoreLimits` | `max_read_records` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
-| 199 | `merged_concept_evidence.py` | `MergedEscalation` | `claude_calls` | `MAX_ESCALATION_CALLS` | `ge=0` | protocol-bound | keep | R17 |
-| 200 | `method_comparison.py` | `ComparisonSpec` | `target_percentile` | `100` | `ge=1` | protocol-bound | keep | R44 |
-| 201 | `observation_audit.py` | `<module>` | `_Coordinate` | `PLACEMENT_COORDINATE_SCALE` | `ge=0` | protocol-bound | keep | R3 |
-| 202 | `observation_audit.py` | `_reply_model` | `fields` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
-| 203 | `observation_audit.py` | `_reply_model` | `fields` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 204 | `preservation_calibration.py` | `<module>` | `UnitFloat` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 205 | `preservation_label_kit.py` | `LabelRoundConfig` | `selection_seed` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
-| 206 | `preservation_metric.py` | `<module>` | `UnitRatio` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 207 | `preservation_metric.py` | `PreservationMetricParameters` | `registration_min_overlap_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 208 | `preservation_metric.py` | `PreservationMetricParameters` | `max_colour_gain_deviation` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 209 | `preservation_metric.py` | `PreservationMetricParameters` | `max_colour_offset` | `255.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 210 | `preservation_metric.py` | `PreservationMetricParameters` | `min_tile_exterior_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 211 | `preservation_metric.py` | `PreservationMetricParameters` | `min_measured_exterior_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 212 | `prompts.py` | `PromptParseLimits` | `max_nesting` | `256` | `ge=1` | safety-bound | keep | R11 |
-| 213 | `qwen21_qualification.py` | `Qwen21PositionBudgetEvidence` | `condition_count` | `1 + QWEN21_MAX_REFERENCE_IMAGES` | `ge=1` | artifact-bound | keep | R16 |
-| 214 | `qwen21_qualification.py` | `Qwen21CaseEvidence` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
-| 215 | `qwen21_qualification.py` | `Qwen21CaseEvidence` | `mean_absolute_error` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 216 | `qwen21_qualification.py` | `Qwen21HttpCandidate` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
-| 217 | `qwen21_qualification.py` | `Qwen21HttpReport` | `exercised_reference_count` | `9` | `ge=0` | protocol-bound | keep | R2 |
-| 218 | `qwen21_qualification.py` | `Qwen21HttpReport` | `scheduler_admitted` | `3` | `ge=2` | protocol-bound | keep | R2 |
-| 219 | `qwen21_qualification.py` | `Qwen21HttpReport` | `scheduler_completed` | `3` | `ge=2` | protocol-bound | keep | R2 |
-| 220 | `reference_downscale.py` | `SentReferenceRecord` | `max_pixels` | `FLUX_REFERENCE_MAX_PIXELS` | `ge=1` | artifact-bound | keep | R45 |
-| 221 | `reference_retrieval.py` | `HybridRetrievalSettings` | `candidate_limit` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R6 |
-| 222 | `reference_retrieval.py` | `RetrievedReference` | `lexical_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 223 | `reference_retrieval.py` | `RetrievedReference` | `dense_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 224 | `reference_retrieval.py` | `RetrievedReference` | `fusion_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 225 | `requirement_ledger.py` | `PlannerAttemptEvidence` | `unmatched_excerpt_count` | `MAX_LEDGER_REQUIREMENTS` | `ge=0` | protocol-bound | keep | R18 |
-| 226 | `requirement_ledger.py` | `PlannerAttemptEvidence` | `uncovered_word_segment_count` | `MAX_LEDGER_REQUIREMENTS` | `ge=0` | protocol-bound | keep | R18 |
-| 227 | `requirement_ledger.py` | `PlannerDetailItem` | `excerpt_length` | `MAX_LEDGER_TEXT` | `ge=1` | protocol-bound | keep | R46 |
-| 228 | `resource_envelope.py` | `HostResourceEvidence` | `total_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 229 | `resource_envelope.py` | `HostResourceEvidence` | `available_bytes` | `MAX_CAPACITY_BYTES` | `ge=0` | artifact-bound | keep | R6 |
-| 230 | `resource_envelope.py` | `HostResourceEvidence` | `requested_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 231 | `resource_envelope.py` | `HostResourceEvidence` | `effective_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 232 | `resource_envelope.py` | `HostResourceEvidence` | `per_worker_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 233 | `resource_envelope.py` | `DeviceResourceEvidence` | `total_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 234 | `resource_envelope.py` | `DeviceResourceEvidence` | `available_bytes` | `MAX_CAPACITY_BYTES` | `ge=0` | artifact-bound | keep | R6 |
-| 235 | `resource_envelope.py` | `DeviceResourceEvidence` | `requested_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 236 | `resource_envelope.py` | `DeviceResourceEvidence` | `effective_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 237 | `resource_envelope.py` | `ResourceEnvelopeEvidence` | `effective_device_vram_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
-| 238 | `result_gate.py` | `FinalResultDecision` | `advisory_check_ids` | `max_length=MAX_GATE_ADVISORY_CHECK_IDS` | - | protocol-bound | keep | R47 |
-| 239 | `reviewed_placement.py` | `PlacementEdit` | `index` | `63` | `ge=0` | protocol-bound | keep | R2 |
-| 240 | `reviewed_placement.py` | `PlacementProposal` | `editor_seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
-| 241 | `reviewed_placement.py` | `PlacementSourceAttestation` | `required_total` | `MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES` | `ge=1` | protocol-bound | keep | R3 |
-| 242 | `reviewed_placement.py` | `PlacementFinalCountAttestation` | `candidate_ordinal` | `63` | `ge=0` | protocol-bound | keep | R2 |
-| 243 | `sam3_contracts.py` | `NormalizedBox` | `x0` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 244 | `sam3_contracts.py` | `NormalizedBox` | `y0` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 245 | `sam3_contracts.py` | `NormalizedBox` | `x1` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 246 | `sam3_contracts.py` | `NormalizedBox` | `y1` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 247 | `sam3_contracts.py` | `SamQuery` | `max_candidates` | `128` | `ge=1` | protocol-bound | keep | R24 |
-| 248 | `sam3_contracts.py` | `SamCandidate` | `score` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 249 | `sam3_contracts.py` | `SamThresholds` | `instance_threshold` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 250 | `sam3_contracts.py` | `SamThresholds` | `mask_threshold` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 251 | `sam_count_dump_records.py` | `<module>` | `UnitScore` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 252 | `sam_count_route.py` | `SamImageCount` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
-| 253 | `sam_count_sweep_profile.py` | `DumpSettings` | `max_candidates` | `128` | `ge=1` | protocol-bound | keep | R24 |
-| 254 | `sam_count_sweep_profile.py` | `DedupeSetting` | `threshold` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
-| 255 | `support_preview.py` | `CountSelectionApproval` | `selection_count` | `128` | `ge=1` | protocol-bound | keep | R2 |
-| 256 | `technical_verifier.py` | `<module>` | `UnitRatio` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
-| 257 | `technical_verifier.py` | `TechnicalVerificationRequest` | `pixel_change_threshold` | `255` | `ge=0` | protocol-bound | keep | R7 |
-| 258 | `vast_host.py` | `_fraction` | `number` | `maximum=1.0` | - | protocol-bound | keep | R48 |
-| 259 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R49 |
-| 260 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R49 |
-| 261 | `vast_remote.py` | `_parse_step` | `count` | `maximum=MAX_PROBE_INPUT_IMAGES` | - | safety-bound | keep | R50 |
-| 262 | `visual_verifier.py` | `VerificationRequirementInput` | `count_merged_change` | `-2` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R2 |
-| 263 | `visual_verifier.py` | `VerificationCountSource` | `count` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
-| 264 | `vlm_selection.py` | `PromptEnhancementSettings` | `calls_per_request` | `ENHANCER_REWRITE_CALLS` | `ge=ENHANCER_REWRITE_CALLS` | protocol-bound | keep | R51 |
-| 265 | `vlm_selection.py` | `PromptEnhancementSettings` | `verification_calls_per_request` | `ENHANCER_LEDGER_CALLS` | `ge=ENHANCER_LEDGER_CALLS` | protocol-bound | keep | R52 |
-| 266 | `wp8_contracts.py` | `GenerationSettings` | `case_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
-| 267 | `wp8_contracts.py` | `GenerationSettings` | `supplement_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
-| 268 | `wp8_contracts.py` | `DilationSettings` | `defect_min_score` | `4` | `ge=1` | protocol-bound | keep | R7 |
-| 269 | `wp8_contracts.py` | `ScoringSettings` | `pm_sample_seed` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
-| 270 | `wp8_contracts.py` | `WP8Rubric` | `semantic_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 271 | `wp8_contracts.py` | `WP8Rubric` | `preservation_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 272 | `wp8_contracts.py` | `WP8Rubric` | `naturalness_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 273 | `wp8_contracts.py` | `RowRecord` | `generation_calls` | `1` | `ge=0` | protocol-bound | keep | R2 |
-| 274 | `wp8_contracts.py` | `ScoreRecord` | `semantic` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 275 | `wp8_contracts.py` | `ScoreRecord` | `preservation` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 276 | `wp8_contracts.py` | `ScoreRecord` | `naturalness` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 277 | `wp8_contracts.py` | `ScoreRecord` | `defect_severity` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 278 | `wp8_grounding.py` | `GroundingAnnotation` | `expected_instances` | `MAX_PROPOSAL_INSTANCES` | `ge=1` | protocol-bound | keep | R18 |
-| 279 | `wp8_grounding.py` | `PlacementProposal` | `schema_repairs` | `16` | `ge=0` | protocol-bound | keep | R2 |
-| 280 | `config.py` | `KnowledgeImageChannelSettings` | `min_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
-| 281 | `count_qualification.py` | `ClaimLabel` | `expected_total` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R53 |
-| 282 | `count_reading_carrier.py` | `CountReadingApproval` | `value` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R53 |
-| 283 | `count_reading_carrier.py` | `CountReadingApproval` | `value_high` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R53 |
-| 284 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `image_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
-| 285 | `reference_image_channel.py` | `ImageChannelThresholds` | `min_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R54 |
-| 286 | `requirement_ledger.py` | `<module>` | `_OptionalCountValue` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R53 |
-| 287 | `requirement_ledger.py` | `<module>` | `_OptionalImageIndex` | `MAX_FIELD_IMAGE_INDEX` | `ge=1` | protocol-bound | keep | R53 |
-| 288 | `requirement_ledger.py` | `LanguageCountRecord` | `value` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R53 |
-| 289 | `requirement_ledger.py` | `LanguageCountRecord` | `value_high` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R53 |
-| 290 | `requirement_ledger.py` | `LanguageImageRecord` | `index` | `MAX_FIELD_IMAGE_INDEX` | `ge=1` | protocol-bound | keep | R53 |
-| 291 | `requirement_ledger.py` | `LanguageItemRecord` | `item` | `MAX_LEDGER_REQUIREMENTS` | `ge=0` | protocol-bound | keep | R53 |
-| 292 | `test_ui/settings.py` | `UiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R55 |
-| 293 | `visual_verifier.py` | `VerificationCountReading` | `value` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R53 |
-| 294 | `visual_verifier.py` | `VerificationCountReading` | `value_high` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R53 |
-| 295 | `config.py` | `CorrectionServiceSettings` | `sam_max_candidates` | `128` | `ge=1` | protocol-bound | keep | R56 |
-| 296 | `knowledge_api.py` | `create_knowledge_app.list_records` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R57 |
-| 297 | `knowledge_api.py` | `create_knowledge_app.list_regions` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R57 |
-| 298 | `knowledge_api.py` | `create_knowledge_app.list_conflicts` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R57 |
-| 299 | `config.py` | `ManagedImagesEditSettings` | `extension_fields` | `max_length=8` | - | protocol-bound | keep | R58 |
-| 300 | `config.py` | `OpenAIImagesEditorSettings` | `extension_fields` | `max_length=8` | - | protocol-bound | keep | R59 |
-| 301 | `config.py` | `KnowledgeServicePrincipalSettings` | `scopes` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_SCOPES)` | - | protocol-bound | keep | R60 |
-| 302 | `config.py` | `KnowledgeAutoBundleBlobSettings` | `allowed_media_types` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)` | - | protocol-bound | keep | R61 |
-| 303 | `config.py` | `CorrectionReferenceKnowledgeSettings` | `allowed_media_types` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)` | - | protocol-bound | keep | R62 |
-| 304 | `config.py` | `GenerationReferenceVerificationSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R63 |
-| 305 | `config.py` | `GenerationConceptSelectionSettings` | `label` | `max_length=64` | - | protocol-bound | keep | R64 |
-| 306 | `config.py` | `GenerationConceptSelectionSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R65 |
-| 307 | `config.py` | `GenerationConceptSelectionSettings` | `prompt_id` | `max_length=128` | - | protocol-bound | keep | R66 |
-| 308 | `config.py` | `GenerationConceptSelectionSettings` | `pick_relations` | `max_length=2` | - | protocol-bound | keep | R67 |
-| 309 | `config.py` | `ModelMemoryConfirmerSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R68 |
-| 310 | `config.py` | `ManagedServiceApiSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R69 |
-| 311 | `config.py` | `VisionServiceSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R70 |
-| 312 | `config.py` | `LocalEditorSettings` | `model_family` | `max_length=128` | - | artifact-bound | keep | R71 |
-| 313 | `config.py` | `LocalEditorSettings` | `model_variant` | `max_length=128` | - | artifact-bound | keep | R71 |
-| 314 | `config.py` | `LocalEditorSettings` | `model_task` | `max_length=128` | - | artifact-bound | keep | R71 |
-| 315 | `config.py` | `LocalEditorSettings` | `model_primary_format` | `max_length=128` | - | artifact-bound | keep | R71 |
-| 316 | `config.py` | `LocalEditorSettings` | `model_quantization_profile` | `max_length=128` | - | artifact-bound | keep | R72 |
-| 317 | `config.py` | `LocalEditorSettings` | `negative_prompt` | `max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS` | - | protocol-bound | keep | R73 |
-| 318 | `config.py` | `OpenAIImagesEditorSettings.reject_unsafe_raw_model_identity` | `-` | `max_length=128` | - | protocol-bound | keep | R74 |
-| 319 | `config.py` | `EditorServiceSelectionSettings` | `model_id` | `max_length=128` | - | protocol-bound | keep | R75 |
-| 320 | `config.py` | `SqliteSettings` | `sqlite_accepted_risk` | `max_length=1024` | - | protocol-bound | keep | R76 |
-| 321 | `config.py` | `SqliteRuntimeIdentity` | `distribution_version` | `max_length=64` | - | safety-bound | keep | R77 |
-| 322 | `config.py` | `SqliteRuntimeIdentity` | `sqlite_source_id` | `max_length=256` | - | safety-bound | keep | R77 |
-| 323 | `config.py` | `SqliteRuntimeIdentity` | `accepted_risk` | `max_length=1024` | - | protocol-bound | keep | R78 |
-| 324 | `config.py` | `RequirementPlannerSettings` | `chain` | `max_length=PLANNER_CHAIN_MAX_MEMBERS` | - | protocol-bound | keep | R79 |
-| 325 | `config.py` | `KnowledgeImportSettings` | `allowed_media_types` | `max_length=32` | - | protocol-bound | keep | R80 |
-| 326 | `config.py` | `KnowledgeEmbeddingSettings` | `query_prompt_name` | `max_length=64` | - | artifact-bound | keep | R81 |
-| 327 | `config.py` | `KnowledgeEmbeddingSettings` | `document_prompt_name` | `max_length=64` | - | artifact-bound | keep | R82 |
-| 328 | `config.py` | `KnowledgeEmbeddingSettings` | `modalities` | `max_length=4` | - | protocol-bound | keep | R83 |
-| 329 | `config.py` | `KnowledgeEmbeddingSettings` | `allowed_image_media_types` | `max_length=8` | - | protocol-bound | keep | R84 |
-| 330 | `config.py` | `KnowledgeApiSettings` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R85 |
-| 331 | `config.py` | `KnowledgeApiSettings` | `gateway_actor_id` | `max_length=128` | - | protocol-bound | keep | R86 |
-| 332 | `config.py` | `CorrectionServiceSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R87 |
-| 333 | `config.py` | `CorrectionServiceSettings` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R88 |
-| 334 | `config.py` | `CorrectionServiceSettings` | `gateway_actor_id` | `max_length=128` | - | protocol-bound | keep | R88 |
-| 335 | `config.py` | `SamCountRouteSettings` | `concept_provider_id` | `max_length=64` | - | protocol-bound | keep | R89 |
-| 336 | `config.py` | `GenerationDinoClientSettings` | `model` | `max_length=256` | - | protocol-bound | keep | R90 |
-| 337 | `config.py` | `GenerationCorrectionSettings` | `provider_profile_id` | `max_length=128` | - | protocol-bound | keep | R91 |
-| 338 | `config.py` | `ConceptRetrievalClientSettings` | `base_url` | `max_length=2048` | - | safety-bound | keep | R92 |
-| 339 | `config.py` | `ConceptRetrievalClientSettings` | `api_key_file` | `max_length=4096` | - | safety-bound | keep | R92 |
-| 340 | `test_ui/settings.py` | `ProfileSettings` | `generator_id` | `max_length=128` | - | protocol-bound | keep | R93 |
-| 341 | `test_ui/settings.py` | `ProfileSettings` | `aspect_ratio` | `max_length=32` | - | protocol-bound | keep | R94 |
-| 342 | `test_ui/settings.py` | `ProfileSettings` | `size` | `max_length=32` | - | protocol-bound | keep | R95 |
-| 343 | `test_ui/settings.py` | `ProfileSettings` | `edit_provider_profile_id` | `max_length=128` | - | protocol-bound | keep | R96 |
-| 344 | `requirement_ledger.py` | `PlannerAttemptDetail` | `negative_target_from_repair` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R97 |
-| 345 | `vlm_selection.py` | `SameIntentSettings` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
-| 346 | `named_edit_manifest.py` | `NamedEditSettings` | `approvals` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R98 |
-| 347 | `named_edit_manifest.py` | `NamedEditManifest` | `jobs` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R98 |
-| 348 | `codex_edit_verification.py` | `CodexIntakeIndex` | `rows` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R98 |
-| 349 | `config.py` | `OcrCloudReaderSettings` | `max_calls` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R6 |
-| 350 | `mistral_multimodal_embedding_artifacts.py` | `VerifiedMistralSnapshot.read` | `-` | `max_bytes=entry.size_bytes` | - | artifact-bound | keep | R99 |
-| 351 | `mistral_multimodal_embedding_artifacts.py` | `_SnapshotManifest` | `archives` | `max_length=0` | - | artifact-bound | keep | R100 |
-| 352 | `mistral_multimodal_embedding_artifacts.py` | `open_mistral_snapshot` | `encoded` | `max_bytes=_MAX_MANIFEST_BYTES` | - | safety-bound | keep | R101 |
-| 353 | `audit_plan.py` | `<module>` | `BoundedText` | `max_length=MAX_SHORT_TEXT` | - | protocol-bound | keep | R1 |
-| 354 | `audit_plan.py` | `<module>` | `LongText` | `max_length=MAX_LONG_TEXT` | - | protocol-bound | keep | R1 |
-| 355 | `audit_plan.py` | `EditOperation` | `preserve_content` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 356 | `audit_plan.py` | `EditOperation` | `reference_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 357 | `audit_plan.py` | `EditOperation` | `region_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 358 | `audit_plan.py` | `EditOperation` | `requirement_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 359 | `audit_plan.py` | `EditOperation` | `target_entity_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 360 | `audit_plan.py` | `RegionProposal` | `target_entity_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 361 | `audit_plan.py` | `RegionProposal` | `target_quotes` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 362 | `audit_plan.py` | `Requirement` | `depends_on` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 363 | `audit_plan.py` | `_PlanData` | `edits` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 364 | `audit_plan.py` | `_PlanData` | `entities` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 365 | `audit_plan.py` | `_PlanData` | `knowledge_decisions` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 366 | `audit_plan.py` | `_PlanData` | `open_questions` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 367 | `audit_plan.py` | `_PlanData` | `regions` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 368 | `audit_plan.py` | `_PlanData` | `requirements` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 369 | `audit_plan.py` | `_PlanData` | `retrieval_requests` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
-| 370 | `audit_receipt.py` | `AuditCallRecord` | `answering_model_id` | `max_length=256` | - | safety-bound | keep | R102 |
-| 371 | `audit_receipt.py` | `AuditCallRecord` | `prompt_revision` | `max_length=128` | - | protocol-bound | keep | R103 |
-| 372 | `audit_receipt.py` | `AuditCallRecord` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R104 |
-| 373 | `audit_receipt.py` | `AuditCallRecord` | `stage` | `max_length=64` | - | protocol-bound | keep | R105 |
-| 374 | `audit_receipt.py` | `AuditExecutionReceiptV2` | `model_id` | `max_length=256` | - | safety-bound | keep | R106 |
-| 375 | `audit_service.py` | `QwenAuditExecutionReceipt` | `model_id` | `max_length=256` | - | safety-bound | keep | R107 |
-| 376 | `audit_service.py` | `QwenAuditExecutionReceipt` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R108 |
-| 377 | `auto_reference_judge_receipt.py` | `JudgeCallRecord` | `answering_model_id` | `max_length=256` | - | safety-bound | keep | R109 |
-| 378 | `auto_reference_judge_receipt.py` | `JudgeCallRecord` | `prompt_revision` | `max_length=128` | - | protocol-bound | keep | R110 |
-| 379 | `auto_reference_judge_receipt.py` | `JudgeExecutionReceipt` | `model_id` | `max_length=256` | - | safety-bound | keep | R111 |
-| 380 | `automatic_placement.py` | `AutomaticPlacementRecord` | `additional_kinds` | `max_length=MAX_PLAN_KINDS - 1` | - | protocol-bound | keep | R112 |
-| 381 | `automatic_placement.py` | `AutomaticPlacementRecord` | `boxes` | `max_length=MAX_PLAN_KINDS * COUNT_VALUE_MAX` | - | protocol-bound | keep | R113 |
-| 382 | `b3_cluster_smoke.py` | `ProbeSettings` | `prompt` | `max_length=512` | - | protocol-bound | keep | R114 |
-| 383 | `concept_pool_contracts.py` | `ConceptPoolRequest` | `text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R115 |
-| 384 | `concept_pool_contracts.py` | `ConceptPoolResponse` | `pool` | `max_length=MAX_WIRE_POOL_CONCEPTS` | - | protocol-bound | keep | R116 |
-| 385 | `concept_pool_contracts.py` | `ConceptPoolResponse` | `restored_text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R117 |
-| 386 | `concept_pool_contracts.py` | `PoolConceptWire` | `asset_ids` | `max_length=MAX_WIRE_ASSET_IDS` | - | protocol-bound | keep | R118 |
-| 387 | `concept_pool_contracts.py` | `PoolConceptWire` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R119 |
-| 388 | `concept_pool_contracts.py` | `PoolConceptWire` | `name` | `max_length=MAX_WIRE_NAME_CHARACTERS` | - | protocol-bound | keep | R120 |
-| 389 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `asset_ids` | `max_length=MAX_WIRE_ASSET_IDS` | - | protocol-bound | keep | R121 |
-| 390 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R122 |
-| 391 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `mention_spans` | `max_length=MAX_WIRE_SPANS` | - | protocol-bound | keep | R123 |
-| 392 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `name` | `max_length=MAX_WIRE_NAME_CHARACTERS` | - | protocol-bound | keep | R124 |
-| 393 | `concept_retrieval_contracts.py` | `ConceptRetrievalRequest` | `text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R125 |
-| 394 | `concept_retrieval_contracts.py` | `ConceptRetrievalResponse` | `concepts` | `max_length=256` | - | protocol-bound | keep | R126 |
-| 395 | `concept_selection_schema.py` | `<module>` | `AssetId` | `max_length=256` | - | protocol-bound | keep | R127 |
-| 396 | `concept_selection_schema.py` | `<module>` | `AssetList` | `max_length=MAX_RECORD_ASSETS` | - | protocol-bound | keep | R128 |
-| 397 | `concept_selection_schema.py` | `ConceptSelectionRecord` | `keywords` | `max_length=MAX_RECORD_ROWS` | - | protocol-bound | keep | R129 |
-| 398 | `concept_selection_schema.py` | `ContextRecord` | `reason` | `max_length=64` | - | protocol-bound | keep | R130 |
-| 399 | `concept_selection_schema.py` | `KeywordRecord` | `bound_records` | `max_length=MAX_RECORD_ROWS` | - | protocol-bound | keep | R131 |
-| 400 | `concept_selection_schema.py` | `KeywordRecord` | `candidates` | `max_length=MAX_RECORD_ROWS` | - | protocol-bound | keep | R132 |
-| 401 | `concept_selection_schema.py` | `KeywordRecord` | `query` | `max_length=MAX_RECORD_TEXT` | - | protocol-bound | keep | R133 |
-| 402 | `concept_selection_schema.py` | `KeywordRecord` | `reading` | `max_length=MAX_RECORD_TEXT` | - | protocol-bound | keep | R134 |
-| 403 | `contracts.py` | `<module>` | `RegistryId` | `max_length=128` | - | protocol-bound | keep | R135 |
-| 404 | `contracts.py` | `<module>` | `Sha256Digest` | `max_length=64` | - | protocol-bound | keep | R136 |
-| 405 | `contracts.py` | `PromptEvidenceIdentity` | `content_type` | `max_length=256` | - | protocol-bound | keep | R137 |
-| 406 | `contracts.py` | `PromptEvidenceIdentity` | `parser_name` | `max_length=256` | - | protocol-bound | keep | R138 |
-| 407 | `contracts.py` | `PromptEvidenceIdentity` | `parser_revision` | `max_length=128` | - | protocol-bound | keep | R139 |
-| 408 | `contracts.py` | `_CorrectionRequestBase` | `output_dir` | `max_length=4096` | - | safety-bound | keep | R140 |
-| 409 | `correction_api.py` | `CorrectionExecutionReceipt` | `final_status` | `max_length=64` | - | protocol-bound | keep | R141 |
-| 410 | `correction_api.py` | `CorrectionExecutionReceipt` | `reason_codes` | `max_length=128` | - | protocol-bound | keep | R142 |
-| 411 | `correction_api.py` | `CorrectionExecutionReceipt` | `replay_disposition` | `max_length=64` | - | protocol-bound | keep | R143 |
-| 412 | `correction_api.py` | `CorrectionExecutionReceipt` | `terminal_stage` | `max_length=64` | - | protocol-bound | keep | R144 |
-| 413 | `correction_api.py` | `CorrectionExecutionReceipt` | `visual_evidence_source` | `max_length=64` | - | protocol-bound | keep | R145 |
-| 414 | `correction_http_client.py` | `CorrectionHttpClientSettings` | `api_key_file` | `max_length=4096` | - | protocol-bound | keep | R146 |
-| 415 | `correction_http_client.py` | `CorrectionHttpClientSettings` | `expected_service_id` | `max_length=128` | - | protocol-bound | keep | R147 |
-| 416 | `correction_jobs_api.py` | `CorrectionUserMaskPart` | `media_type` | `max_length=64` | - | safety-bound | keep | R148 |
-| 417 | `correction_jobs_api.py` | `CorrectionUserMaskPart` | `role` | `max_length=32` | - | safety-bound | keep | R149 |
-| 418 | `correction_pipeline.py` | `CompositeRecord` | `reviewed_support_mask_png` | `max_length=MAX_MASK_IMAGE_BYTES` | - | protocol-bound | keep | R150 |
-| 419 | `correction_pipeline.py` | `CompositeRecord` | `support_mask_png` | `max_length=MAX_MASK_IMAGE_BYTES` | - | protocol-bound | keep | R151 |
-| 420 | `correction_pipeline.py` | `CorrectionPipelineInput` | `auto_reference_assignments` | `max_length=512` | - | protocol-bound | keep | R152 |
-| 421 | `correction_pipeline.py` | `CorrectionPipelineInput` | `dropped_edit_ids` | `max_length=512` | - | protocol-bound | keep | R153 |
-| 422 | `correction_pipeline.py` | `CorrectionPipelineInput` | `dropped_requirement_ids` | `max_length=512` | - | protocol-bound | keep | R154 |
-| 423 | `correction_pipeline.py` | `CorrectionPipelineInput` | `object_fit` | `max_length=512` | - | protocol-bound | keep | R155 |
-| 424 | `correction_pipeline.py` | `CorrectionPipelineInput` | `relation_envelopes` | `max_length=1` | - | protocol-bound | keep | R156 |
-| 425 | `correction_pipeline.py` | `CorrectionPipelineInput` | `requirements` | `max_length=512` | - | protocol-bound | keep | R157 |
-| 426 | `correction_pipeline.py` | `CorrectionPipelineResult` | `dropped_edit_ids` | `max_length=512` | - | protocol-bound | keep | R158 |
-| 427 | `correction_pipeline.py` | `CorrectionPipelineResult` | `object_fit` | `max_length=512` | - | protocol-bound | keep | R159 |
-| 428 | `correction_pipeline.py` | `CorrectionPipelineResult` | `reason_codes` | `max_length=MAX_PIPELINE_REASONS` | - | protocol-bound | keep | R160 |
-| 429 | `correction_pipeline.py` | `CorrectionPipelineResult` | `relation_envelopes` | `max_length=1` | - | protocol-bound | keep | R161 |
-| 430 | `correction_pipeline.py` | `CorrectionPipelineResult` | `stage_timings` | `max_length=32` | - | protocol-bound | keep | R162 |
-| 431 | `correction_pipeline.py` | `PipelineReplayKey` | `prompt_revision` | `max_length=32` | - | protocol-bound | keep | R163 |
-| 432 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `actor_id` | `max_length=128` | - | protocol-bound | keep | R164 |
-| 433 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `authorization_id` | `max_length=128` | - | protocol-bound | keep | R165 |
-| 434 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `capability_id` | `max_length=128` | - | protocol-bound | keep | R166 |
-| 435 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R167 |
-| 436 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `job_id` | `max_length=128` | - | protocol-bound | keep | R168 |
-| 437 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `reference_images` | `max_length=64` | - | protocol-bound | keep | R169 |
-| 438 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `reviewer_id` | `max_length=128` | - | protocol-bound | keep | R170 |
-| 439 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `service_id` | `max_length=128` | - | protocol-bound | keep | R171 |
-| 440 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `capability_id` | `max_length=128` | - | protocol-bound | keep | R172 |
-| 441 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `child_idempotency_key` | `max_length=128` | - | protocol-bound | keep | R173 |
-| 442 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `child_job_id` | `max_length=128` | - | protocol-bound | keep | R174 |
-| 443 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `explicit_reference_ids` | `max_length=64` | - | protocol-bound | keep | R175 |
-| 444 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `lineage_id` | `max_length=128` | - | protocol-bound | keep | R176 |
-| 445 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `parent_actor_id` | `max_length=128` | - | protocol-bound | keep | R177 |
-| 446 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `parent_job_id` | `max_length=128` | - | protocol-bound | keep | R178 |
-| 447 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `planner_model_id` | `max_length=128` | - | protocol-bound | keep | R179 |
-| 448 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `planner_provider_id` | `max_length=128` | - | protocol-bound | keep | R180 |
-| 449 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `reviewer_id` | `max_length=128` | - | protocol-bound | keep | R181 |
-| 450 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `service_id` | `max_length=128` | - | protocol-bound | keep | R182 |
-| 451 | `correction_review_operator.py` | `_ReferenceImageFile` | `image_id` | `max_length=128` | - | protocol-bound | keep | R183 |
-| 452 | `correction_review_operator.py` | `_ReferenceImageFile` | `reference_asset_id` | `max_length=128` | - | protocol-bound | keep | R184 |
-| 453 | `correction_review_operator.py` | `_SupportDecisionFile` | `evidence_id` | `max_length=128` | - | protocol-bound | keep | R185 |
-| 454 | `correction_review_operator.py` | `_SupportDecisionFile` | `relation_envelopes` | `max_length=8` | - | protocol-bound | keep | R186 |
-| 455 | `correction_review_operator.py` | `_SupportDecisionFile` | `reviewed_by` | `max_length=128` | - | protocol-bound | keep | R187 |
-| 456 | `correction_review_operator.py` | `_SupportDecisionFile` | `source_image_id` | `max_length=128` | - | protocol-bound | keep | R188 |
-| 457 | `correction_review_operator.py` | `record_placement_final_count` | `attestation` | `max_bytes=_proposal_metadata_limit(composition.resolved)` | - | protocol-bound | keep | R189 |
-| 458 | `count_qualification.py` | `CountVerifierSet` | `cases` | `max_length=MAX_COUNT_QUALIFICATION_CASES` | - | protocol-bound | keep | R190 |
-| 459 | `count_qualification.py` | `QualificationSummary` | `kinds` | `max_length=2` | - | protocol-bound | keep | R191 |
-| 460 | `count_reading_carrier.py` | `CountReadingApproval` | `noun_quote` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R192 |
-| 461 | `count_removal.py` | `_SelectionWire` | `remove` | `max_length=128` | - | protocol-bound | keep | R193 |
-| 462 | `count_source.py` | `CountSourceRecord` | `entity_text` | `max_length=_SAM_TEXT_MAX` | - | protocol-bound | keep | R194 |
-| 463 | `deterministic_composite.py` | `CompositeProvenance` | `color_chunks` | `max_length=4` | - | protocol-bound | keep | R195 |
-| 464 | `deterministic_composite.py` | `CompositeProvenance` | `decoder` | `max_length=64` | - | protocol-bound | keep | R196 |
-| 465 | `dino_server.py` | `DinoRequest` | `model` | `max_length=256` | - | safety-bound | keep | R197 |
-| 466 | `editor_concurrency_smoke.py` | `SdxlServiceConcurrencyReport` | `batches` | `max_length=2` | - | protocol-bound | keep | R198 |
-| 467 | `editor_concurrency_smoke.py` | `SdxlServiceConcurrencyReport` | `callers` | `max_length=5` | - | protocol-bound | keep | R199 |
-| 468 | `editor_concurrency_smoke.py` | `SdxlServiceConcurrencyReport` | `candidates` | `max_length=3` | - | protocol-bound | keep | R200 |
-| 469 | `editor_concurrency_smoke.py` | `ServiceBatchEvidence` | `admitted_monotonic` | `max_length=8` | - | protocol-bound | keep | R201 |
-| 470 | `editor_concurrency_smoke.py` | `ServiceBatchEvidence` | `request_ids` | `max_length=8` | - | protocol-bound | keep | R202 |
-| 471 | `editor_concurrency_smoke.py` | `ServiceCandidateEvidence` | `candidate_image_id` | `max_length=128` | - | protocol-bound | keep | R203 |
-| 472 | `editor_contracts.py` | `EditBinding` | `change_instruction` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R204 |
-| 473 | `editor_contracts.py` | `EditRequest` | `regions` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R205 |
-| 474 | `editor_contracts.py` | `EditRequest` | `requirements` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R206 |
-| 475 | `editor_contracts.py` | `EditRequest` | `transport_prompt` | `max_length=MAX_TRANSPORT_PROMPT` | - | protocol-bound | keep | R207 |
-| 476 | `editor_contracts.py` | `EditorReferenceBinding` | `allowed_transfers` | `max_length=128` | - | protocol-bound | keep | R208 |
-| 477 | `editor_contracts.py` | `EditorReferenceBinding` | `do_not_transfer` | `max_length=128` | - | protocol-bound | keep | R209 |
-| 478 | `editor_contracts.py` | `EditorReferenceBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R210 |
-| 479 | `editor_contracts.py` | `EditorReferenceBinding` | `role_description` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R211 |
-| 480 | `editor_contracts.py` | `EditorReferenceBinding` | `subject` | `max_length=MAX_REFERENCE_SUBJECT` | - | protocol-bound | keep | R212 |
-| 481 | `editor_contracts.py` | `EditorResult` | `reason_codes` | `max_length=64` | - | protocol-bound | keep | R213 |
-| 482 | `editor_contracts.py` | `MaskExecutionEvidence` | `convention` | `max_length=512` | - | protocol-bound | keep | R214 |
-| 483 | `editor_contracts.py` | `PreservationBinding` | `text` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R215 |
-| 484 | `editor_contracts.py` | `RegionBinding` | `description` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R216 |
-| 485 | `editor_contracts.py` | `RequirementBinding` | `text` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R217 |
-| 486 | `editor_contracts.py` | `RewrittenIntent` | `text` | `max_length=MAX_TRANSPORT_PROMPT` | - | protocol-bound | keep | R218 |
-| 487 | `editor_package_identity.py` | `EditorPackageIdentity` | `manifest_sha256s` | `max_length=4` | - | artifact-bound | keep | R219 |
-| 488 | `editor_package_identity.py` | `EditorPackageIdentity` | `model_id` | `max_length=_MAX_ID` | - | protocol-bound | keep | R220 |
-| 489 | `editor_package_identity.py` | `EditorPackageIdentity` | `package_id` | `max_length=_MAX_ID` | - | protocol-bound | keep | R221 |
-| 490 | `editor_package_identity.py` | `EditorPackageIdentity` | `provider_id` | `max_length=_MAX_ID` | - | protocol-bound | keep | R222 |
-| 491 | `editor_package_identity.py` | `EditorPackageIdentity` | `quantization_profile` | `max_length=_MAX_ID` | - | protocol-bound | keep | R223 |
-| 492 | `editor_package_identity.py` | `EditorPackageIdentity` | `runtime_revision` | `max_length=_MAX_ID` | - | protocol-bound | keep | R224 |
-| 493 | `editor_package_identity.py` | `EditorPackageIdentity` | `source_key_convention` | `max_length=_MAX_ID` | - | protocol-bound | keep | R225 |
-| 494 | `editor_smoke.py` | `GpuRuntimeIdentity` | `driver_version` | `max_length=64` | - | protocol-bound | keep | R226 |
-| 495 | `editor_smoke.py` | `GpuRuntimeIdentity` | `name` | `max_length=256` | - | protocol-bound | keep | R227 |
-| 496 | `editor_smoke.py` | `QualificationCallEvidence` | `case_names` | `max_length=8` | - | protocol-bound | keep | R228 |
-| 497 | `editor_smoke.py` | `SdxlRuntimeIdentity` | `torch_cuda_version` | `max_length=64` | - | protocol-bound | keep | R229 |
-| 498 | `editor_smoke.py` | `SdxlRuntimeIdentity` | `torch_version` | `max_length=128` | - | protocol-bound | keep | R230 |
-| 499 | `embedding_gemma2_artifacts.py` | `_read_verified_json` | `encoded` | `max_bytes=entry.size_bytes` | - | artifact-bound | keep | R231 |
-| 500 | `embedding_live_smoke.py` | `EmbeddingLiveSmokeEvidence` | `semantic_pairs` | `max_length=4` | - | protocol-bound | keep | R232 |
-| 501 | `embedding_live_smoke.py` | `GpuEnvironmentEvidence` | `name` | `max_length=256` | - | protocol-bound | keep | R233 |
-| 502 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `host_os` | `max_length=64` | - | protocol-bound | keep | R234 |
-| 503 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `host_release` | `max_length=128` | - | protocol-bound | keep | R235 |
-| 504 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `torch_cuda_version` | `max_length=64` | - | protocol-bound | keep | R236 |
-| 505 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `torch_version` | `max_length=128` | - | protocol-bound | keep | R237 |
-| 506 | `embedding_server.py` | `EmbeddingHttpRequest` | `model` | `max_length=256` | - | safety-bound | keep | R238 |
-| 507 | `embedding_server.py` | `create_managed_embedding_app.create_embeddings` | `bind_identity` | `max_length=32` | - | safety-bound | keep | R239 |
-| 508 | `embedding_server.py` | `create_managed_embedding_app.create_embeddings` | `input_kind_header` | `max_length=32` | - | safety-bound | keep | R240 |
-| 509 | `evaluation_cases.py` | `EvaluationSuite` | `cases` | `max_length=14` | - | artifact-bound | keep | R241 |
-| 510 | `evaluation_cases.py` | `RequirementExpectation` | `source_span` | `max_length=4096` | - | protocol-bound | keep | R242 |
-| 511 | `evaluation_cases.py` | `RequirementExpectation` | `text` | `max_length=4096` | - | protocol-bound | keep | R243 |
-| 512 | `evaluation_cases.py` | `SelectionExpectation` | `description` | `max_length=2048` | - | protocol-bound | keep | R244 |
-| 513 | `flux2_private_http.py` | `FluxHttpReport` | `capability_id` | `max_length=128` | - | protocol-bound | keep | R245 |
-| 514 | `flux2_private_http.py` | `FluxHttpReport` | `gpu_ids` | `max_length=1` | - | protocol-bound | keep | R246 |
-| 515 | `flux2_private_http.py` | `FluxHttpReport` | `managed_service_id` | `max_length=128` | - | protocol-bound | keep | R247 |
-| 516 | `flux2_private_http.py` | `FluxHttpReport` | `model_id` | `max_length=128` | - | protocol-bound | keep | R248 |
-| 517 | `flux2_private_http.py` | `FluxHttpReport` | `package_id` | `max_length=128` | - | protocol-bound | keep | R249 |
-| 518 | `flux2_private_http.py` | `FluxHttpReport` | `provider_id` | `max_length=128` | - | protocol-bound | keep | R250 |
-| 519 | `flux2_private_http.py` | `FluxHttpReport` | `route_id` | `max_length=128` | - | protocol-bound | keep | R251 |
-| 520 | `flux2_private_http.py` | `FluxHttpReport` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R252 |
-| 521 | `flux2_private_http.py` | `_publish_report` | `-` | `max_bytes=MAX_REPORT_BYTES` | - | safety-bound | keep | R253 |
-| 522 | `flux2_private_http.py` | `_publish_report` | `-` | `max_bytes=MAX_REPORT_BYTES` | - | safety-bound | keep | R254 |
-| 523 | `flux2_private_http.py` | `_validate_reference_case` | `provenance` | `max_bytes=MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R255 |
-| 524 | `flux2_private_http.py` | `run_flux_http_qualification` | `-` | `max_bytes=MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R256 |
-| 525 | `flux2_private_http.py` | `validate_flux_http_report` | `provenance_bytes` | `max_bytes=MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R257 |
-| 526 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `batches` | `max_length=1` | - | protocol-bound | keep | R258 |
-| 527 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `callers` | `max_length=2` | - | protocol-bound | keep | R259 |
-| 528 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `candidates` | `max_length=2` | - | protocol-bound | keep | R260 |
-| 529 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `model_id` | `max_length=128` | - | protocol-bound | keep | R261 |
-| 530 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `provider_id` | `max_length=128` | - | protocol-bound | keep | R262 |
-| 531 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R263 |
-| 532 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceResourceEvidence` | `workers` | `max_length=32` | - | protocol-bound | keep | R264 |
-| 533 | `flux2_smoke.py` | `Flux2CallEvidence` | `case_names` | `max_length=2` | - | protocol-bound | keep | R265 |
-| 534 | `flux2_smoke.py` | `Flux2QualificationReport` | `artifact_manifest_sha256s` | `max_length=4` | - | artifact-bound | keep | R266 |
-| 535 | `flux2_smoke.py` | `Flux2QualificationReport` | `model_id` | `max_length=128` | - | protocol-bound | keep | R267 |
-| 536 | `flux2_smoke.py` | `Flux2QualificationReport` | `provider_id` | `max_length=128` | - | protocol-bound | keep | R268 |
-| 537 | `flux2_smoke.py` | `Flux2QualificationReport` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R269 |
-| 538 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `driver_version` | `max_length=64` | - | protocol-bound | keep | R270 |
-| 539 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `gpu_name` | `max_length=256` | - | protocol-bound | keep | R271 |
-| 540 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R272 |
-| 541 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `torch_cuda_version` | `max_length=64` | - | protocol-bound | keep | R273 |
-| 542 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `torch_version` | `max_length=128` | - | protocol-bound | keep | R274 |
-| 543 | `flux2_smoke.py` | `GpuSample` | `driver_version` | `max_length=64` | - | protocol-bound | keep | R275 |
-| 544 | `flux2_smoke.py` | `GpuSample` | `name` | `max_length=256` | - | protocol-bound | keep | R276 |
-| 545 | `flux_prompt_tokens.py` | `_verify_tokenizer_files` | `data` | `max_bytes=_MAX_TOKENIZER_FILE_BYTES` | - | artifact-bound | keep | R277 |
-| 546 | `gemini_editor.py` | `GeminiEditorSettings` | `secret_path` | `max_length=512` | - | protocol-bound | keep | R278 |
-| 547 | `gemini_flash_lite_planner.py` | `GeminiFlashLitePlannerSettings` | `secret_path` | `max_length=512` | - | protocol-bound | keep | R279 |
-| 548 | `gemini_reference_smoke.py` | `DiagonalReferenceCall` | `ordered_reference_sha256` | `max_length=2` | - | protocol-bound | keep | R280 |
-| 549 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `calls` | `max_length=2` | - | protocol-bound | keep | R281 |
-| 550 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `palette_baseline` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R282 |
-| 551 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `palette_intervention` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R283 |
-| 552 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `slot_comparisons` | `max_length=1` | - | protocol-bound | keep | R284 |
-| 553 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `witness_sha256` | `max_length=2` | - | protocol-bound | keep | R285 |
-| 554 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `calls` | `max_length=6` | - | protocol-bound | keep | R286 |
-| 555 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `palette_baseline` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R287 |
-| 556 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `palette_intervention` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R288 |
-| 557 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `slot_comparisons` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R289 |
-| 558 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `witness_sha256` | `max_length=6` | - | protocol-bound | keep | R290 |
-| 559 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `jpeg` | `max_length=64` | - | protocol-bound | keep | R291 |
-| 560 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `libjpeg_turbo` | `max_length=64` | - | protocol-bound | keep | R292 |
-| 561 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `pillow` | `max_length=64` | - | protocol-bound | keep | R293 |
-| 562 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `zlib` | `max_length=64` | - | protocol-bound | keep | R294 |
-| 563 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `zlib_ng` | `max_length=64` | - | protocol-bound | keep | R295 |
-| 564 | `gemini_reference_smoke.py` | `ReferenceCall` | `ordered_reference_sha256` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R296 |
-| 565 | `gemini_smoke.py` | `GeminiCallEvidence` | `provider_response_id` | `max_length=128` | - | protocol-bound | keep | R297 |
-| 566 | `gemini_smoke.py` | `GeminiCallEvidence` | `reason_codes` | `max_length=64` | - | protocol-bound | keep | R298 |
-| 567 | `gemini_smoke.py` | `GeminiCallEvidence` | `request_id` | `max_length=128` | - | protocol-bound | keep | R299 |
-| 568 | `gemini_smoke.py` | `GeminiCandidateEvidence` | `image_id` | `max_length=128` | - | protocol-bound | keep | R300 |
-| 569 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `calls` | `max_length=GEMINI_CALL_LIMIT_STORAGE_BOUND` | - | protocol-bound | keep | R301 |
-| 570 | `generation_references.py` | `GenerationAllocationRecord` | `record_id` | `max_length=256` | - | protocol-bound | keep | R302 |
-| 571 | `generation_references.py` | `GenerationExcludedRecord` | `reason` | `max_length=64` | - | protocol-bound | keep | R303 |
-| 572 | `generation_references.py` | `GenerationKeywordRecord` | `keyword_id` | `max_length=64` | - | protocol-bound | keep | R304 |
-| 573 | `generation_references.py` | `GenerationReferenceRecord` | `record_id` | `max_length=256` | - | protocol-bound | keep | R305 |
-| 574 | `generation_references.py` | `GenerationReferenceRecord` | `subject` | `max_length=256` | - | protocol-bound | keep | R306 |
-| 575 | `generation_references.py` | `GenerationReferenceRefillRecord` | `call_id` | `max_length=128` | - | protocol-bound | keep | R307 |
-| 576 | `generation_references.py` | `GenerationReferenceRefillRecord` | `candidate_record_id` | `max_length=256` | - | protocol-bound | keep | R308 |
-| 577 | `generation_references.py` | `GenerationReferenceRefillRecord` | `keyword_id` | `max_length=64` | - | protocol-bound | keep | R309 |
-| 578 | `generation_references.py` | `GenerationReferenceRefillRecord` | `replaces_record_id` | `max_length=256` | - | protocol-bound | keep | R310 |
-| 579 | `generation_references.py` | `GenerationReferenceVerdictRecord` | `reason` | `max_length=MAX_VERDICT_REASON_CHARACTERS` | - | protocol-bound | keep | R311 |
-| 580 | `generation_references.py` | `GenerationReferenceVerificationRecord` | `failure` | `max_length=64` | - | protocol-bound | keep | R312 |
-| 581 | `generation_references.py` | `GenerationReferenceVerificationRecord` | `template_id` | `max_length=64` | - | artifact-bound | keep | R313 |
-| 582 | `generation_references.py` | `GenerationReferenceVerificationRecord` | `vlm_model` | `max_length=256` | - | protocol-bound | keep | R314 |
-| 583 | `image_generation.py` | `GenerationSettings` | `output_formats` | `max_length=3` | - | protocol-bound | keep | R315 |
-| 584 | `images_edit_served_evidence.py` | `_load_report` | `encoded` | `max_bytes=MAX_REPORT_BYTES` | - | safety-bound | keep | R316 |
-| 585 | `knowledge_api.py` | `create_knowledge_app.activate_index` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 586 | `knowledge_api.py` | `create_knowledge_app.audit_events` | `cursor` | `max_length=32` | - | protocol-bound | keep | R317 |
-| 587 | `knowledge_api.py` | `create_knowledge_app.commit_import` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R317 |
-| 588 | `knowledge_api.py` | `create_knowledge_app.create_conflict` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R317 |
-| 589 | `knowledge_api.py` | `create_knowledge_app.create_conflict` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 590 | `knowledge_api.py` | `create_knowledge_app.create_region` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R317 |
-| 591 | `knowledge_api.py` | `create_knowledge_app.create_region` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 592 | `knowledge_api.py` | `create_knowledge_app.decide_review` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 593 | `knowledge_api.py` | `create_knowledge_app.dismiss_conflict` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 594 | `knowledge_api.py` | `create_knowledge_app.freeze_bundle` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R317 |
-| 595 | `knowledge_api.py` | `create_knowledge_app.list_assets` | `cursor` | `max_length=32` | - | protocol-bound | keep | R317 |
-| 596 | `knowledge_api.py` | `create_knowledge_app.list_conflicts` | `cursor` | `max_length=32` | - | protocol-bound | keep | R317 |
-| 597 | `knowledge_api.py` | `create_knowledge_app.list_records` | `cursor` | `max_length=32` | - | protocol-bound | keep | R317 |
-| 598 | `knowledge_api.py` | `create_knowledge_app.list_regions` | `cursor` | `max_length=32` | - | protocol-bound | keep | R317 |
-| 599 | `knowledge_api.py` | `create_knowledge_app.list_reviews` | `cursor` | `max_length=32` | - | protocol-bound | keep | R317 |
-| 600 | `knowledge_api.py` | `create_knowledge_app.list_rights` | `cursor` | `max_length=32` | - | protocol-bound | keep | R317 |
-| 601 | `knowledge_api.py` | `create_knowledge_app.resolve_conflict` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 602 | `knowledge_api.py` | `create_knowledge_app.start_index_build` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R317 |
-| 603 | `knowledge_api.py` | `create_knowledge_app.submit_review` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R317 |
-| 604 | `knowledge_api.py` | `create_knowledge_app.submit_review` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 605 | `knowledge_api.py` | `create_knowledge_app.update_record` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 606 | `knowledge_api.py` | `create_knowledge_app.update_rights` | `if_match` | `max_length=256` | - | protocol-bound | keep | R317 |
-| 607 | `knowledge_production.py` | `_AutoBundleOperation` | `principal_id` | `max_length=128` | - | protocol-bound | keep | R318 |
-| 608 | `knowledge_runtime.py` | `load_external_embedding_capability_evidence` | `encoded` | `max_bytes=MAX_EMBEDDING_EVIDENCE_BYTES` | - | protocol-bound | keep | R319 |
-| 609 | `knowledge_store.py` | `KnowledgeStore._verified_blob_exists` | `-` | `max_bytes=expected_bytes` | - | protocol-bound | keep | R320 |
-| 610 | `knowledge_store_backup.py` | `verify_label_change` | `manifest` | `max_bytes=_MANIFEST_MAX_BYTES` | - | safety-bound | keep | R321 |
-| 611 | `merged_concept_evidence.py` | `<module>` | `BoundTarget` | `max_length=256` | - | protocol-bound | keep | R322 |
-| 612 | `preservation_calibration.py` | `<module>` | `Identifier` | `max_length=128` | - | protocol-bound | keep | R323 |
-| 613 | `preservation_label_kit.py` | `<module>` | `Identifier` | `max_length=128` | - | protocol-bound | keep | R324 |
-| 614 | `preservation_metric.py` | `PreservationMeasurement` | `flagged_tile_origins` | `max_length=MAX_REPORTED_FLAGGED_TILES` | - | protocol-bound | keep | R325 |
-| 615 | `prompts.py` | `PromptDiagnostic` | `message` | `max_length=256` | - | protocol-bound | keep | R326 |
-| 616 | `qwen21_component_mapping.py` | `prove_qwen21_closure` | `markers` | `max_bytes=_MAX_MARKER_BYTES` | - | protocol-bound | keep | R327 |
-| 617 | `qwen21_qualification.py` | `Qwen21CaseEvidence` | `reference_sha256s` | `max_length=9` | - | artifact-bound | keep | R328 |
-| 618 | `qwen_condition_size.py` | `QwenGeometryTransport` | `reference_sha256s` | `max_length=9` | - | artifact-bound | keep | R329 |
-| 619 | `qwen_prompt_tokens.py` | `load_verified_qwen_tokenizer` | `-` | `max_bytes=_MAX_PROCESSOR_FILE_BYTES` | - | artifact-bound | keep | R330 |
-| 620 | `qwen_smoke.py` | `QwenConcurrencyObservation` | `visual_summary` | `max_length=256` | - | protocol-bound | keep | R331 |
-| 621 | `qwen_smoke.py` | `VisionSmokeObservation` | `dominant_color` | `max_length=64` | - | protocol-bound | keep | R332 |
-| 622 | `r1_cli_manifests.py` | `PlannerReplayArtifact` | `reference_identities` | `max_length=64` | - | safety-bound | keep | R333 |
-| 623 | `references.py` | `ApplicabilityGate` | `reason_code` | `max_length=128` | - | protocol-bound | keep | R334 |
-| 624 | `requirement_planner.py` | `PlannerImage` | `data` | `max_length=134217728` | - | safety-bound | keep | R335 |
-| 625 | `requirement_reconciliation.py` | `ObservationBinding` | `boxes_xyxy_norm` | `max_length=64` | - | safety-bound | keep | R336 |
-| 626 | `reranker.py` | `RerankerIdentity` | `model` | `max_length=256` | - | protocol-bound | keep | R337 |
-| 627 | `reviewed_placement.py` | `PendingPlacementEvidence` | `additional_reply_payloads` | `max_length=MAX_PLACEMENT_CALLS - 1` | - | protocol-bound | keep | R338 |
-| 628 | `reviewed_plan_lineage.py` | `LineageParent` | `failure_codes` | `max_length=32` | - | protocol-bound | keep | R339 |
-| 629 | `reviewed_plan_lineage.py` | `LineageParent` | `output_dir` | `max_length=4096` | - | safety-bound | keep | R340 |
-| 630 | `route_a_evidence.py` | `<module>` | `BoundRecord` | `max_length=256` | - | protocol-bound | keep | R341 |
-| 631 | `sam3_contracts.py` | `SamQuery` | `box_labels` | `max_length=32` | - | protocol-bound | keep | R342 |
-| 632 | `sam_count_dump_records.py` | `ImageErrorRecord` | `detail` | `max_length=MAX_ERROR_DETAIL` | - | protocol-bound | keep | R343 |
-| 633 | `service_boundary.py` | `load_inbound_security` | `loader` | `max_bytes=MAX_TLS_FILE_BYTES` | - | protocol-bound | keep | R344 |
-| 634 | `service_contracts.py` | `<module>` | `Revision` | `max_length=256` | - | protocol-bound | keep | R345 |
-| 635 | `support_assembly.py` | `_resolve_regions` | `response` | `max_bytes=len(payload)` | - | safety-bound | keep | R346 |
-| 636 | `support_preview.py` | `CountSelectionApproval` | `selected_candidate_ids` | `max_length=128` | - | protocol-bound | keep | R347 |
-| 637 | `support_preview.py` | `load_stored_preview` | `-` | `max_bytes=record.size_bytes` | - | safety-bound | keep | R348 |
-| 638 | `technical_verifier.py` | `TechnicalCheck` | `reason` | `max_length=MAX_TECHNICAL_REASON` | - | protocol-bound | keep | R349 |
-| 639 | `vast_host.py` | `load_host_profile` | `-` | `max_bytes=MAX_PROFILE_BYTES` | - | protocol-bound | keep | R350 |
-| 640 | `vast_remote.py` | `load_remote_profile` | `raw` | `max_bytes=MAX_PROFILE_BYTES` | - | protocol-bound | keep | R351 |
-| 641 | `verification_contracts.py` | `<module>` | `BoundedEvidence` | `max_length=MAX_EVIDENCE_TEXT` | - | protocol-bound | keep | R352 |
-| 642 | `visual_verifier.py` | `GenerationVerificationEscalation` | `claude_filled` | `max_length=512` | - | protocol-bound | keep | R353 |
-| 643 | `visual_verifier.py` | `VisualVerificationRequest` | `requirements` | `max_length=512` | - | protocol-bound | keep | R354 |
-| 644 | `vlm_backend.py` | `AttachedBackend._get` | `answer` | `max_bytes=PROBE_BODY_BYTES` | - | safety-bound | keep | R355 |
-| 645 | `vlm_backend.py` | `_HttpTransport.get` | `-` | `max_bytes=max_bytes` | - | safety-bound | keep | R356 |
-| 646 | `vlm_diagnostic.py` | `DiagnosticCase` | `case_id` | `max_length=64` | - | protocol-bound | keep | R357 |
-| 647 | `wp8_contracts.py` | `<module>` | `ReasonCode` | `max_length=128` | - | protocol-bound | keep | R358 |
-| 648 | `wp8_evaluation.py` | `CandidateReviewFile` | `job_id` | `max_length=128` | - | protocol-bound | keep | R359 |
-| 649 | `wp8_grounding.py` | `parse_annotation` | `-` | `max_bytes=MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R360 |
-| 650 | `wp8_grounding.py` | `parse_visual_review` | `-` | `max_bytes=MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R361 |
-| 651 | `wp8_live.py` | `_candidate_copies` | `stored` | `max_bytes=MAX_CANDIDATE_ARTIFACT_BYTES` | - | safety-bound | keep | R362 |
-| 652 | `wp8_live.py` | `_case_grounding` | `annotation` | `max_bytes=wp8_grounding.MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R363 |
-| 653 | `wp8_live.py` | `_case_grounding` | `visual` | `max_bytes=wp8_grounding.MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R364 |
-| 654 | `wp8_live.py` | `_validate_preview_receipt` | `-` | `max_bytes=len(image)` | - | safety-bound | keep | R365 |
-| 655 | `wp8_live.py` | `import_step_baseline` | `source` | `max_bytes=MAX_BASELINE_IMPORT_BYTES` | - | protocol-bound | keep | R366 |
-| 656 | `wp8_live.py` | `import_step_baseline` | `source_bytes` | `max_bytes=MAX_BASELINE_IMPORT_BYTES` | - | protocol-bound | keep | R367 |
-| 657 | `wp8_live.py` | `run_support_preview_phase` | `old` | `max_bytes=len(overlay)` | - | safety-bound | keep | R368 |
-| 658 | `wp8_live_io.py` | `error_code` | `value` | `max_bytes=MAX_ERROR_BODY_BYTES` | - | protocol-bound | keep | R369 |
-| 659 | `wp8_report.py` | `AdjudicationRecord` | `adjudicated_at` | `max_length=40` | - | protocol-bound | keep | R370 |
-| 660 | `wp8_report.py` | `AdjudicationRecord` | `row_slug` | `max_length=256` | - | protocol-bound | keep | R371 |
-| 661 | `wp8_report.py` | `_Assets.artifact` | `data` | `max_bytes=ref.byte_count` | - | safety-bound | keep | R372 |
-| 662 | `wp8_report.py` | `_Assets.read` | `data` | `max_bytes=asset.byte_count` | - | safety-bound | keep | R373 |
-| 663 | `wp8_report.py` | `_build_model` | `summary_bytes` | `max_bytes=final_report.byte_count` | - | safety-bound | keep | R374 |
-| 664 | `judging_report.py` | `_read_case_file` | `-` | `max_bytes=MAX_DOCUMENT_BYTES` | - | safety-bound | keep | R11 |
+| 21 | `config.py` | `VisionStageOverrides` | `sampling_top_p` | `1.0` | `gt=0.0` | protocol-bound | keep | R8 |
+| 22 | `config.py` | `VisionStageOverrides` | `sampling_top_k` | `MAX_TOP_K` | `ge=0` | protocol-bound | keep | R10 |
+| 23 | `config.py` | `VisionStageOverrides` | `sampling_min_p` | `1.0` | `ge=0.0` | protocol-bound | keep | R8 |
+| 24 | `config.py` | `VisionStageOverrides` | `sampling_presence_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
+| 25 | `config.py` | `VisionStageOverrides` | `sampling_frequency_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
+| 26 | `config.py` | `VisionStageOverrides` | `sampling_seed` | `MAX_SEED` | `ge=0` | protocol-bound | keep | R4 |
+| 27 | `config.py` | `VisionServiceSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
+| 28 | `config.py` | `VisionServiceSettings` | `max_json_schema_depth` | `64` | `ge=2` | safety-bound | keep | R11 |
+| 29 | `config.py` | `VisionSettings` | `sampling_top_p` | `1.0` | `gt=0.0` | protocol-bound | keep | R8 |
+| 30 | `config.py` | `VisionSettings` | `sampling_top_k` | `MAX_TOP_K` | `ge=0` | protocol-bound | keep | R10 |
+| 31 | `config.py` | `VisionSettings` | `sampling_min_p` | `1.0` | `ge=0.0` | protocol-bound | keep | R8 |
+| 32 | `config.py` | `VisionSettings` | `sampling_presence_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
+| 33 | `config.py` | `VisionSettings` | `sampling_frequency_penalty` | `2.0` | `ge=-2.0` | protocol-bound | keep | R8 |
+| 34 | `config.py` | `VisionSettings` | `sampling_seed` | `MAX_SEED` | `ge=0` | protocol-bound | keep | R4 |
+| 35 | `config.py` | `VisionSettings` | `server_main_gpu` | `INT32_MAX` | `ge=0` | protocol-bound | keep | R12 |
+| 36 | `config.py` | `SegmentationSettings` | `instance_threshold` | `1` | `ge=0` | protocol-bound | keep | R13 |
+| 37 | `config.py` | `SegmentationSettings` | `mask_threshold` | `1` | `ge=0` | protocol-bound | keep | R13 |
+| 38 | `config.py` | `SegmentationSettings` | `max_queries_per_request` | `SAM_REQUEST_MAX_QUERIES` | `ge=1` | protocol-bound | keep | R14 |
+| 39 | `config.py` | `SegmentationSettings` | `worker_max_frame_bytes` | `UINT32_MAX` | `ge=1` | protocol-bound | keep | R15 |
+| 40 | `config.py` | `SegmentationSettings` | `worker_max_response_bytes` | `UINT32_MAX` | `ge=1` | protocol-bound | keep | R15 |
+| 41 | `config.py` | `GeminiEditorSettings` | `max_reference_images` | `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` | `ge=0` | artifact-bound | keep | R16 |
+| 42 | `config.py` | `GeminiEditorSettings` | `transport_retries` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
+| 43 | `config.py` | `QwenImageRouteSettings` | `max_prompt_tokens` | `QWEN21_ROPE_POSITION_LIMIT` | `ge=64` | artifact-bound | keep | R16 |
+| 44 | `config.py` | `LocalEditorSettings` | `worker_max_frame_bytes` | `UINT32_MAX` | `ge=1` | protocol-bound | keep | R15 |
+| 45 | `config.py` | `GeminiPlannerFallbackSettings` | `transport_retries` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
+| 46 | `config.py` | `GeminiPlannerFallbackSettings` | `repair_attempts` | `1` | `ge=0` | protocol-bound | keep | R17 |
+| 47 | `config.py` | `GeminiPlannerFallbackSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
+| 48 | `config.py` | `RequirementPlannerSettings` | `max_attempts` | `PLANNER_ATTEMPT_PROTOCOL_LIMIT` | `ge=1` | protocol-bound | keep | R18 |
+| 49 | `config.py` | `VlmDiagnosticSettings` | `transport_retries` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
+| 50 | `config.py` | `VlmDiagnosticSettings` | `max_attempts_per_call` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 51 | `config.py` | `VlmDiagnosticSettings` | `max_total_image_bytes` | `GEMINI_INLINE_REQUEST_BYTE_LIMIT` | `ge=1` | protocol-bound | keep | R19 |
+| 52 | `config.py` | `VlmDiagnosticSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
+| 53 | `config.py` | `KnowledgeStoreSettings` | `max_read_records` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
+| 54 | `config.py` | `KnowledgeIndexSettings` | `candidate_limit` | `SQLITE_COUNT_LIMIT_MAX` | `ge=20` | artifact-bound | keep | R6 |
+| 55 | `config.py` | `ManagedEmbeddingApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
+| 56 | `config.py` | `DinoApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
+| 57 | `config.py` | `OcrApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
+| 58 | `config.py` | `OcrSettings` | `worker_frame_max_bytes` | `WORKER_MAX_FRAME_BYTES` | `ge=1` | protocol-bound | keep | R20 |
+| 59 | `config.py` | `KnowledgeCurationLimits` | `region_min_normalized_area` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 60 | `config.py` | `KnowledgeApiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
+| 61 | `config.py` | `KnowledgeApiSettings` | `record_scan_limit` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R6 |
+| 62 | `config.py` | `KnowledgeAutoBundleSettings` | `min_dense_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
+| 63 | `config.py` | `KnowledgeConceptRetrievalSettings` | `max_prompt_characters` | `MAX_WIRE_TEXT_CHARACTERS` | `ge=1` | protocol-bound | keep | R21 |
+| 64 | `config.py` | `KnowledgeConceptPoolSettings` | `t` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
+| 65 | `config.py` | `KnowledgeConceptPoolSettings` | `max_prompt_characters` | `MAX_WIRE_TEXT_CHARACTERS` | `ge=1` | protocol-bound | keep | R21 |
+| 66 | `config.py` | `CorrectionServiceSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R9 |
+| 67 | `config.py` | `CorrectionStoreSettings` | `max_recovery_jobs` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
+| 68 | `config.py` | `AutomaticAddSettings` | `max_area_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 69 | `config.py` | `AutomaticCountRemovalSettings` | `max_schema_repairs` | `1` | `ge=0` | protocol-bound | keep | R17 |
+| 70 | `config.py` | `SamCountRouteSettings` | `max_count` | `SAM_COUNT_MAX` | `ge=1` | protocol-bound | keep | R18 |
+| 71 | `config.py` | `CorrectionReviewSettings` | `placement_editor_seed` | `EDITOR_SEED_WIRE_MAX` | `ge=0` | protocol-bound | keep | R22 |
+| 72 | `config.py` | `CorrectionTechnicalVerificationSettings` | `max_outside_support_change_ratio` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
+| 73 | `config.py` | `CorrectionTechnicalVerificationSettings` | `max_protected_change_ratio` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
+| 74 | `config.py` | `CorrectionTechnicalVerificationSettings` | `pixel_change_threshold` | `255` | `ge=0` | protocol-bound | keep | R23 |
+| 75 | `config.py` | `CorrectionPreservationSettings` | `png_compress_level` | `MAX_PNG_COMPRESS_LEVEL` | `ge=0` | protocol-bound | keep | R7 |
+| 76 | `config.py` | `SupportPreviewSettings` | `max_envelope_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 77 | `config.py` | `SupportPreviewSettings` | `max_plural_candidates` | `SAM_QUERY_MAX_CANDIDATES` | `ge=1` | protocol-bound | keep | R24 |
+| 78 | `config.py` | `SupportPreviewSettings` | `same_instance_min_overlap` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 79 | `config.py` | `SupportPreviewSettings` | `relation_envelope_fraction_ceiling` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 80 | `config.py` | `GenerationConceptSelectionSettings` | `max_pool_candidates` | `MAX_WIRE_POOL_CONCEPTS` | `ge=1` | protocol-bound | keep | R25 |
+| 81 | `config.py` | `GenerationRetrievalSettings` | `max_keyword_characters` | `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS` | `ge=1` | protocol-bound | keep | R26 |
+| 82 | `config.py` | `PlacementPlanningSettings` | `max_box_area_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 83 | `config.py` | `PlacementPlanningSettings` | `max_occlusion_fraction` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
+| 84 | `config.py` | `PlacementPlanningSettings` | `min_host_contact_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 85 | `config.py` | `PlacementPlanningSettings` | `host_match_min_iou` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 86 | `config.py` | `PlacementPlanningSettings` | `max_adjacency_gap_fraction` | `1.0` | `ge=0.0` | protocol-bound | keep | R13 |
+| 87 | `config.py` | `PlacementPlanningSettings` | `max_schema_repairs` | `1` | `ge=0` | protocol-bound | keep | R17 |
+| 88 | `config.py` | `GenerationStoreSettings` | `max_recovery_jobs` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
+| 89 | `config.py` | `GenerationReferenceSendSettings` | `max_decode_pixels` | `_REFERENCE_DECODE_PIXELS_LIMIT` | `ge=1` | safety-bound | keep | R27 |
+| 90 | `config.py` | `GenerationCountReseedSettings` | `candidates_per_round` | `MAX_CANDIDATES_PER_JOB` | `ge=1` | protocol-bound | keep | R28 |
+| 91 | `config.py` | `GenerationCountReseedSettings` | `deadline_share` | `1.0` | `gt=0.0` | protocol-bound | keep | R29 |
+| 92 | `config.py` | `MergedVlmSettings` | `local_attempts` | `PLANNER_LOCAL_MAX_ATTEMPTS` | `ge=1` | artifact-bound | keep | R30 |
+| 93 | `correction_gate.py` | `PreEditorOutcome` | `planner_attempts` | `max_length=PLANNER_ATTEMPT_PROTOCOL_LIMIT` | - | protocol-bound | keep | R31 |
+| 94 | `correction_jobs.py` | `CorrectionStoreLimits` | `max_recovery_jobs` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
+| 95 | `correction_pipeline.py` | `CorrectionPipelineInput` | `preservation_goals` | `max_length=512` | - | protocol-bound | keep | R32 |
+| 96 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `editor_seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
+| 97 | `count_observation.py` | `CountObservation` | `requested` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 98 | `count_observation.py` | `CountObservation` | `observed` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 99 | `count_observation.py` | `CountObservation` | `source` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 100 | `count_observation.py` | `CountObservation` | `change` | `COUNT_VALUE_MAX` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R3 |
+| 101 | `count_observation.py` | `CountObservation` | `merged_change` | `COUNT_VALUE_MAX` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R3 |
+| 102 | `count_qualification.py` | `<module>` | `TrueCount` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 103 | `count_qualification.py` | `<module>` | `UnitFloat` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 104 | `count_qualification.py` | `CountCase` | `source_count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 105 | `count_qualification.py` | `CountCase` | `candidate_count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 106 | `count_qualification.py` | `SamCountReading` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 107 | `count_qualification.py` | `TrialRow` | `expected_total` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
+| 108 | `count_qualification.py` | `TrialRow` | `true_total` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 109 | `count_qualification.py` | `TrialRow` | `source_total` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 110 | `count_qualification.py` | `KindSummary` | `max_count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 111 | `count_source.py` | `CountSourceRecord` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 112 | `count_source_counter.py` | `_CountWire` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 113 | `deterministic_composite.py` | `CompositeProvenance` | `png_compress_level` | `MAX_PNG_COMPRESS_LEVEL` | `ge=0` | protocol-bound | keep | R7 |
+| 114 | `editor_contracts.py` | `DenoiseSchedule` | `effective_strength` | `1` | `gt=0` | protocol-bound | keep | R7 |
+| 115 | `editor_contracts.py` | `EditRequest` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
+| 116 | `editor_contracts.py` | `EditRequest` | `preservation` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R33 |
+| 117 | `editor_smoke.py` | `QualificationCaseEvidence` | `mean_absolute_error` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 118 | `editor_smoke.py` | `QualificationCaseEvidence` | `inside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 119 | `editor_smoke.py` | `QualificationCaseEvidence` | `outside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 120 | `flux2_operations.py` | `FluxGlobalEditSettings` | `guidance_scale` | `1.0` | `ge=1.0` | artifact-bound | keep | R16 |
+| 121 | `flux2_private_http.py` | `HttpInput` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
+| 122 | `flux2_private_http.py` | `HttpSentReference` | `order_index` | `FLUX2_KLEIN_MAX_REFERENCE_IMAGES - 1` | `ge=0` | artifact-bound | keep | R16 |
+| 123 | `flux2_private_http.py` | `HttpReferenceCapRefusal` | `max_pixels_per_reference` | `FLUX_REFERENCE_MAX_PIXELS` | `ge=1` | artifact-bound | keep | R34 |
+| 124 | `flux2_private_http.py` | `HttpReferenceCase` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
+| 125 | `flux2_private_http.py` | `HttpReferenceCase` | `max_pixels_per_reference` | `FLUX_REFERENCE_MAX_PIXELS` | `ge=1` | artifact-bound | keep | R34 |
+| 126 | `flux2_private_http.py` | `FluxHttpReport` | `exercised_reference_count` | `FLUX2_KLEIN_MAX_REFERENCE_IMAGES` | `ge=0` | artifact-bound | keep | R16 |
+| 127 | `flux2_private_http.py` | `FluxHttpReport` | `scheduler_admitted` | `3` | `ge=2` | protocol-bound | keep | R2 |
+| 128 | `flux2_private_http.py` | `FluxHttpReport` | `scheduler_completed` | `3` | `ge=2` | protocol-bound | keep | R2 |
+| 129 | `flux2_private_http.py` | `HttpReferenceCase` | `reference_sha256s` | `max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES` | - | artifact-bound | keep | R35 |
+| 130 | `flux2_private_http.py` | `HttpReferenceCase` | `sent_references` | `max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES` | - | artifact-bound | keep | R35 |
+| 131 | `flux2_smoke.py` | `Flux2CaseEvidence` | `mean_absolute_error` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 132 | `flux2_smoke.py` | `Flux2CaseEvidence` | `inside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 133 | `flux2_smoke.py` | `Flux2CaseEvidence` | `outside_mask_mae` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 134 | `flux2_smoke.py` | `Flux2CallEvidence` | `batch_size` | `2` | `ge=1` | protocol-bound | keep | R36 |
+| 135 | `gemini_editor.py` | `GeminiEditorSettings` | `max_reference_images` | `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` | `ge=0` | artifact-bound | keep | R16 |
+| 136 | `gemini_editor.py` | `GeminiEditorSettings` | `max_safe_transport_attempts` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 137 | `gemini_flash_lite_planner.py` | `GeminiFlashLitePlannerSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
+| 138 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `max_calls` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 139 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `color_distance` | `MAX_COLOR_DISTANCE` | `gt=0.0` | protocol-bound | keep | R7 |
+| 140 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `minimum_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R37 |
+| 141 | `gemini_reference_smoke.py` | `GeminiReferenceOptions` | `minimum_ab_margin` | `1.0` | `gt=0.0` | protocol-bound | keep | R37 |
+| 142 | `gemini_reference_smoke.py` | `ReferenceCall` | `changed_slot` | `SLOT_COUNT` | `ge=1` | protocol-bound | keep | R2 |
+| 143 | `gemini_reference_smoke.py` | `ReferenceCall` | `sequence_number` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 144 | `gemini_reference_smoke.py` | `ReferenceCall` | `attempt_count` | `1` | `ge=0` | protocol-bound | keep | R2 |
+| 145 | `gemini_reference_smoke.py` | `SlotComparison` | `slot` | `SLOT_COUNT` | `ge=1` | protocol-bound | keep | R2 |
+| 146 | `gemini_reference_smoke.py` | `SlotComparison` | `changed_region_expected` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 147 | `gemini_reference_smoke.py` | `SlotComparison` | `changed_region_counterfactual` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 148 | `gemini_reference_smoke.py` | `SlotComparison` | `baseline_region_expected` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 149 | `gemini_reference_smoke.py` | `SlotComparison` | `other_regions_min_expected` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 150 | `gemini_reference_smoke.py` | `SlotComparison` | `other_regions_min_margin` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
+| 151 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `ledger_used_before` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
+| 152 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `ledger_used_after` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 153 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `ledger_used_before` | `len(CASE_IDS)` | `ge=0` | protocol-bound | keep | R2 |
+| 154 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `ledger_used_after` | `6` | `ge=1` | protocol-bound | keep | R2 |
+| 155 | `gemini_smoke.py` | `GeminiCallEvidence` | `attempt_number` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 156 | `gemini_smoke.py` | `GeminiLiveDiagnosticReport` | `image_edit_budget_max` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 157 | `gemini_smoke.py` | `GeminiLiveDiagnosticReport` | `image_edit_budget_used_before` | `GEMINI_CALL_LIMIT_STORAGE_BOUND - 1` | `ge=0` | artifact-bound | keep | R6 |
+| 158 | `gemini_smoke.py` | `GeminiLiveDiagnosticReport` | `image_edit_budget_used_after` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 159 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_max` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
+| 160 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_used_before` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
+| 161 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_used_this_run` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
+| 162 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `image_edit_budget_used_after` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
+| 163 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `clients_created` | `GEMINI_CALL_LIMIT_STORAGE_BOUND` | `ge=2` | artifact-bound | keep | R6 |
+| 164 | `gemini_vlm_settings.py` | `GeminiVlmSettings` | `day_window_seconds` | `_DAY_WINDOW_BOUND` | `ge=1` | artifact-bound | keep | R38 |
+| 165 | `gemini_vlm_settings.py` | `GeminiVlmSettings` | `sampling_temperature` | `2.0` | `ge=0.0` | protocol-bound | keep | R8 |
+| 166 | `generation_references.py` | `GenerationAllocationRecord` | `fusion` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 167 | `generation_references.py` | `GenerationAllocationRecord` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
+| 168 | `generation_references.py` | `GenerationReferenceRecord` | `fusion` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 169 | `generation_references.py` | `GenerationReferenceRecord` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R7 |
+| 170 | `generation_references.py` | `GenerationReferenceRecord` | `license_id` | `max_length=512` | - | protocol-bound | keep | R39 |
+| 171 | `generation_references.py` | `GenerationReferenceRecord` | `rights_holder` | `max_length=1024` | - | protocol-bound | keep | R40 |
+| 172 | `generation_references.py` | `GenerationReferenceRecord` | `attribution_duties` | `max_length=32` | - | protocol-bound | keep | R41 |
+| 173 | `generation_registry.py` | `ProductCountSettings` | `default` | `PRODUCT_N_SANITY_BOUND` | `ge=1` | protocol-bound | keep | R28 |
+| 174 | `generation_registry.py` | `GeminiGeneratorSettings` | `max_transport_attempts` | `GEMINI_CALL_BUDGET_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 175 | `generation_registry.py` | `GeminiGeneratorSettings` | `max_reference_images` | `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` | `ge=0` | artifact-bound | keep | R16 |
+| 176 | `global_structure_metrics.py` | `<module>` | `UnitFraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 177 | `image_generation.py` | `GenerationEncodingSettings` | `png_compress_level` | `9` | `ge=0` | protocol-bound | keep | R7 |
+| 178 | `image_generation.py` | `GenerationEncodingSettings` | `jpeg_quality` | `100` | `ge=1` | protocol-bound | keep | R7 |
+| 179 | `image_generation.py` | `GenerationEncodingSettings` | `webp_quality` | `100.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 180 | `image_generation.py` | `GenerationEncodingSettings` | `webp_method` | `6` | `ge=0` | protocol-bound | keep | R7 |
+| 181 | `image_generation.py` | `GenerationSettings` | `max_seed` | `SEED_LIMIT` | `ge=0` | protocol-bound | keep | R4 |
+| 182 | `image_generation.py` | `FluxGenerationSettings` | `min_seed` | `SEED_LIMIT` | `ge=0` | protocol-bound | keep | R4 |
+| 183 | `knowledge_auto_bundles.py` | `AutoThresholdSet` | `min_dense_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
+| 184 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
+| 185 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `dense` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 186 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `lexical` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 187 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `fusion` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 188 | `knowledge_auto_bundles.py` | `AutoBundleDrop` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
+| 189 | `knowledge_auto_bundles.py` | `AutoBundleDrop` | `fusion_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 190 | `knowledge_contracts.py` | `NormalizedRegionBox` | `x0` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 191 | `knowledge_contracts.py` | `NormalizedRegionBox` | `y0` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 192 | `knowledge_contracts.py` | `NormalizedRegionBox` | `x1` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 193 | `knowledge_contracts.py` | `NormalizedRegionBox` | `y1` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 194 | `knowledge_curator_import.py` | `CuratorImportProfile` | `pin_min_length` | `PIN_MAX_CHARS` | `ge=PIN_MIN_LENGTH_FLOOR` | safety-bound | keep | R42 |
+| 195 | `knowledge_store.py` | `KnowledgeStoreLimits` | `max_read_records` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R6 |
+| 196 | `merged_concept_evidence.py` | `MergedEscalation` | `claude_calls` | `MAX_ESCALATION_CALLS` | `ge=0` | protocol-bound | keep | R17 |
+| 197 | `method_comparison.py` | `ComparisonSpec` | `target_percentile` | `100` | `ge=1` | protocol-bound | keep | R43 |
+| 198 | `observation_audit.py` | `<module>` | `_Coordinate` | `PLACEMENT_COORDINATE_SCALE` | `ge=0` | protocol-bound | keep | R3 |
+| 199 | `observation_audit.py` | `_reply_model` | `fields` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
+| 200 | `observation_audit.py` | `_reply_model` | `fields` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 201 | `preservation_calibration.py` | `<module>` | `UnitFloat` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 202 | `preservation_label_kit.py` | `LabelRoundConfig` | `selection_seed` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
+| 203 | `preservation_metric.py` | `<module>` | `UnitRatio` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 204 | `preservation_metric.py` | `PreservationMetricParameters` | `registration_min_overlap_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 205 | `preservation_metric.py` | `PreservationMetricParameters` | `max_colour_gain_deviation` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 206 | `preservation_metric.py` | `PreservationMetricParameters` | `max_colour_offset` | `255.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 207 | `preservation_metric.py` | `PreservationMetricParameters` | `min_tile_exterior_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 208 | `preservation_metric.py` | `PreservationMetricParameters` | `min_measured_exterior_fraction` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 209 | `prompts.py` | `PromptParseLimits` | `max_nesting` | `256` | `ge=1` | safety-bound | keep | R11 |
+| 210 | `qwen21_qualification.py` | `Qwen21PositionBudgetEvidence` | `condition_count` | `1 + QWEN21_MAX_REFERENCE_IMAGES` | `ge=1` | artifact-bound | keep | R16 |
+| 211 | `qwen21_qualification.py` | `Qwen21CaseEvidence` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
+| 212 | `qwen21_qualification.py` | `Qwen21CaseEvidence` | `mean_absolute_error` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 213 | `qwen21_qualification.py` | `Qwen21HttpCandidate` | `seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
+| 214 | `qwen21_qualification.py` | `Qwen21HttpReport` | `exercised_reference_count` | `9` | `ge=0` | protocol-bound | keep | R2 |
+| 215 | `qwen21_qualification.py` | `Qwen21HttpReport` | `scheduler_admitted` | `3` | `ge=2` | protocol-bound | keep | R2 |
+| 216 | `qwen21_qualification.py` | `Qwen21HttpReport` | `scheduler_completed` | `3` | `ge=2` | protocol-bound | keep | R2 |
+| 217 | `reference_downscale.py` | `SentReferenceRecord` | `max_pixels` | `FLUX_REFERENCE_MAX_PIXELS` | `ge=1` | artifact-bound | keep | R44 |
+| 218 | `reference_retrieval.py` | `HybridRetrievalSettings` | `candidate_limit` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R6 |
+| 219 | `reference_retrieval.py` | `RetrievedReference` | `lexical_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 220 | `reference_retrieval.py` | `RetrievedReference` | `dense_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 221 | `reference_retrieval.py` | `RetrievedReference` | `fusion_score` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 222 | `requirement_ledger.py` | `PlannerAttemptEvidence` | `unmatched_excerpt_count` | `MAX_LEDGER_REQUIREMENTS` | `ge=0` | protocol-bound | keep | R18 |
+| 223 | `requirement_ledger.py` | `PlannerAttemptEvidence` | `uncovered_word_segment_count` | `MAX_LEDGER_REQUIREMENTS` | `ge=0` | protocol-bound | keep | R18 |
+| 224 | `requirement_ledger.py` | `PlannerDetailItem` | `excerpt_length` | `MAX_LEDGER_TEXT` | `ge=1` | protocol-bound | keep | R45 |
+| 225 | `resource_envelope.py` | `HostResourceEvidence` | `total_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 226 | `resource_envelope.py` | `HostResourceEvidence` | `available_bytes` | `MAX_CAPACITY_BYTES` | `ge=0` | artifact-bound | keep | R6 |
+| 227 | `resource_envelope.py` | `HostResourceEvidence` | `requested_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 228 | `resource_envelope.py` | `HostResourceEvidence` | `effective_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 229 | `resource_envelope.py` | `HostResourceEvidence` | `per_worker_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 230 | `resource_envelope.py` | `DeviceResourceEvidence` | `total_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 231 | `resource_envelope.py` | `DeviceResourceEvidence` | `available_bytes` | `MAX_CAPACITY_BYTES` | `ge=0` | artifact-bound | keep | R6 |
+| 232 | `resource_envelope.py` | `DeviceResourceEvidence` | `requested_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 233 | `resource_envelope.py` | `DeviceResourceEvidence` | `effective_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 234 | `resource_envelope.py` | `ResourceEnvelopeEvidence` | `effective_device_vram_bytes` | `MAX_CAPACITY_BYTES` | `ge=1` | artifact-bound | keep | R6 |
+| 235 | `result_gate.py` | `FinalResultDecision` | `advisory_check_ids` | `max_length=MAX_GATE_ADVISORY_CHECK_IDS` | - | protocol-bound | keep | R46 |
+| 236 | `reviewed_placement.py` | `PlacementEdit` | `index` | `63` | `ge=0` | protocol-bound | keep | R2 |
+| 237 | `reviewed_placement.py` | `PlacementProposal` | `editor_seed` | `9223372036854775807` | `ge=0` | protocol-bound | keep | R4 |
+| 238 | `reviewed_placement.py` | `PlacementSourceAttestation` | `required_total` | `MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES` | `ge=1` | protocol-bound | keep | R3 |
+| 239 | `reviewed_placement.py` | `PlacementFinalCountAttestation` | `candidate_ordinal` | `63` | `ge=0` | protocol-bound | keep | R2 |
+| 240 | `sam3_contracts.py` | `NormalizedBox` | `x0` | `1` | `ge=0` | protocol-bound | keep | R7 |
+| 241 | `sam3_contracts.py` | `NormalizedBox` | `y0` | `1` | `ge=0` | protocol-bound | keep | R7 |
+| 242 | `sam3_contracts.py` | `NormalizedBox` | `x1` | `1` | `ge=0` | protocol-bound | keep | R7 |
+| 243 | `sam3_contracts.py` | `NormalizedBox` | `y1` | `1` | `ge=0` | protocol-bound | keep | R7 |
+| 244 | `sam3_contracts.py` | `SamQuery` | `max_candidates` | `SAM_QUERY_MAX_CANDIDATES` | `ge=1` | protocol-bound | keep | R24 |
+| 245 | `sam3_contracts.py` | `SamCandidate` | `score` | `1` | `ge=0` | protocol-bound | keep | R7 |
+| 246 | `sam3_contracts.py` | `SamThresholds` | `instance_threshold` | `1` | `ge=0` | protocol-bound | keep | R7 |
+| 247 | `sam3_contracts.py` | `SamThresholds` | `mask_threshold` | `1` | `ge=0` | protocol-bound | keep | R7 |
+| 248 | `sam_count_dump_records.py` | `<module>` | `UnitScore` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 249 | `sam_count_route.py` | `SamImageCount` | `count` | `COUNT_VALUE_MAX` | `ge=0` | protocol-bound | keep | R3 |
+| 250 | `sam_count_sweep_profile.py` | `DumpSettings` | `max_candidates` | `128` | `ge=1` | protocol-bound | keep | R24 |
+| 251 | `sam_count_sweep_profile.py` | `DedupeSetting` | `threshold` | `1.0` | `gt=0.0` | protocol-bound | keep | R7 |
+| 252 | `support_preview.py` | `CountSelectionApproval` | `selection_count` | `128` | `ge=1` | protocol-bound | keep | R2 |
+| 253 | `technical_verifier.py` | `<module>` | `UnitRatio` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
+| 254 | `technical_verifier.py` | `TechnicalVerificationRequest` | `pixel_change_threshold` | `255` | `ge=0` | protocol-bound | keep | R7 |
+| 255 | `vast_host.py` | `_fraction` | `number` | `maximum=1.0` | - | protocol-bound | keep | R47 |
+| 256 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R48 |
+| 257 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R48 |
+| 258 | `vast_remote.py` | `_parse_step` | `count` | `maximum=MAX_PROBE_INPUT_IMAGES` | - | safety-bound | keep | R49 |
+| 259 | `visual_verifier.py` | `VerificationRequirementInput` | `count_merged_change` | `-2` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R2 |
+| 260 | `visual_verifier.py` | `VerificationCountSource` | `count` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
+| 261 | `vlm_selection.py` | `PromptEnhancementSettings` | `calls_per_request` | `ENHANCER_REWRITE_CALLS` | `ge=ENHANCER_REWRITE_CALLS` | protocol-bound | keep | R50 |
+| 262 | `vlm_selection.py` | `PromptEnhancementSettings` | `verification_calls_per_request` | `ENHANCER_LEDGER_CALLS` | `ge=ENHANCER_LEDGER_CALLS` | protocol-bound | keep | R51 |
+| 263 | `wp8_contracts.py` | `GenerationSettings` | `case_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
+| 264 | `wp8_contracts.py` | `GenerationSettings` | `supplement_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
+| 265 | `wp8_contracts.py` | `DilationSettings` | `defect_min_score` | `4` | `ge=1` | protocol-bound | keep | R7 |
+| 266 | `wp8_contracts.py` | `ScoringSettings` | `pm_sample_seed` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R4 |
+| 267 | `wp8_contracts.py` | `WP8Rubric` | `semantic_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 268 | `wp8_contracts.py` | `WP8Rubric` | `preservation_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 269 | `wp8_contracts.py` | `WP8Rubric` | `naturalness_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 270 | `wp8_contracts.py` | `RowRecord` | `generation_calls` | `1` | `ge=0` | protocol-bound | keep | R2 |
+| 271 | `wp8_contracts.py` | `ScoreRecord` | `semantic` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 272 | `wp8_contracts.py` | `ScoreRecord` | `preservation` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 273 | `wp8_contracts.py` | `ScoreRecord` | `naturalness` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 274 | `wp8_contracts.py` | `ScoreRecord` | `defect_severity` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 275 | `wp8_grounding.py` | `GroundingAnnotation` | `expected_instances` | `MAX_PROPOSAL_INSTANCES` | `ge=1` | protocol-bound | keep | R18 |
+| 276 | `wp8_grounding.py` | `PlacementProposal` | `schema_repairs` | `16` | `ge=0` | protocol-bound | keep | R2 |
+| 277 | `config.py` | `KnowledgeImageChannelSettings` | `min_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
+| 278 | `count_qualification.py` | `ClaimLabel` | `expected_total` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R52 |
+| 279 | `count_reading_carrier.py` | `CountReadingApproval` | `value` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R52 |
+| 280 | `count_reading_carrier.py` | `CountReadingApproval` | `value_high` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R52 |
+| 281 | `knowledge_auto_bundles.py` | `AutoCandidateScores` | `image_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R13 |
+| 282 | `reference_image_channel.py` | `ImageChannelThresholds` | `min_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R53 |
+| 283 | `requirement_ledger.py` | `<module>` | `_OptionalCountValue` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R52 |
+| 284 | `requirement_ledger.py` | `<module>` | `_OptionalImageIndex` | `MAX_FIELD_IMAGE_INDEX` | `ge=1` | protocol-bound | keep | R52 |
+| 285 | `requirement_ledger.py` | `LanguageCountRecord` | `value` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R52 |
+| 286 | `requirement_ledger.py` | `LanguageCountRecord` | `value_high` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R52 |
+| 287 | `requirement_ledger.py` | `LanguageImageRecord` | `index` | `MAX_FIELD_IMAGE_INDEX` | `ge=1` | protocol-bound | keep | R52 |
+| 288 | `requirement_ledger.py` | `LanguageItemRecord` | `item` | `MAX_LEDGER_REQUIREMENTS` | `ge=0` | protocol-bound | keep | R52 |
+| 289 | `test_ui/settings.py` | `UiSettings` | `port` | `65535` | `ge=1` | protocol-bound | keep | R54 |
+| 290 | `visual_verifier.py` | `VerificationCountReading` | `value` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R52 |
+| 291 | `visual_verifier.py` | `VerificationCountReading` | `value_high` | `MAX_FIELD_COUNT_VALUE` | `ge=0` | protocol-bound | keep | R52 |
+| 292 | `config.py` | `CorrectionServiceSettings` | `sam_max_candidates` | `SAM_QUERY_MAX_CANDIDATES` | `ge=1` | protocol-bound | keep | R55 |
+| 293 | `knowledge_api.py` | `create_knowledge_app.list_records` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R56 |
+| 294 | `knowledge_api.py` | `create_knowledge_app.list_regions` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R56 |
+| 295 | `knowledge_api.py` | `create_knowledge_app.list_conflicts` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R56 |
+| 296 | `config.py` | `ManagedImagesEditSettings` | `extension_fields` | `max_length=len(get_args(ImagesEditExtensionField))` | - | protocol-bound | keep | R57 |
+| 297 | `config.py` | `OpenAIImagesEditorSettings` | `extension_fields` | `max_length=len(get_args(ImagesEditExtensionField))` | - | protocol-bound | keep | R58 |
+| 298 | `config.py` | `KnowledgeServicePrincipalSettings` | `scopes` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_SCOPES)` | - | protocol-bound | keep | R59 |
+| 299 | `config.py` | `KnowledgeAutoBundleBlobSettings` | `allowed_media_types` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)` | - | protocol-bound | keep | R60 |
+| 300 | `config.py` | `CorrectionReferenceKnowledgeSettings` | `allowed_media_types` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)` | - | protocol-bound | keep | R61 |
+| 301 | `config.py` | `GenerationReferenceVerificationSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R62 |
+| 302 | `config.py` | `GenerationConceptSelectionSettings` | `label` | `max_length=64` | - | protocol-bound | keep | R63 |
+| 303 | `config.py` | `GenerationConceptSelectionSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R64 |
+| 304 | `config.py` | `GenerationConceptSelectionSettings` | `prompt_id` | `max_length=128` | - | protocol-bound | keep | R65 |
+| 305 | `config.py` | `GenerationConceptSelectionSettings` | `pick_relations` | `max_length=2` | - | protocol-bound | keep | R66 |
+| 306 | `config.py` | `ModelMemoryConfirmerSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R67 |
+| 307 | `config.py` | `ManagedServiceApiSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R68 |
+| 308 | `config.py` | `VisionServiceSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R69 |
+| 309 | `config.py` | `LocalEditorSettings` | `model_family` | `max_length=128` | - | artifact-bound | keep | R70 |
+| 310 | `config.py` | `LocalEditorSettings` | `model_variant` | `max_length=128` | - | artifact-bound | keep | R70 |
+| 311 | `config.py` | `LocalEditorSettings` | `model_task` | `max_length=128` | - | artifact-bound | keep | R70 |
+| 312 | `config.py` | `LocalEditorSettings` | `model_primary_format` | `max_length=128` | - | artifact-bound | keep | R70 |
+| 313 | `config.py` | `LocalEditorSettings` | `model_quantization_profile` | `max_length=128` | - | artifact-bound | keep | R71 |
+| 314 | `config.py` | `OpenAIImagesEditorSettings.reject_unsafe_raw_model_identity` | `-` | `max_length=128` | - | protocol-bound | keep | R72 |
+| 315 | `config.py` | `EditorServiceSelectionSettings` | `model_id` | `max_length=128` | - | protocol-bound | keep | R73 |
+| 316 | `config.py` | `SqliteRuntimeIdentity` | `distribution_version` | `max_length=64` | - | safety-bound | keep | R74 |
+| 317 | `config.py` | `SqliteRuntimeIdentity` | `sqlite_source_id` | `max_length=256` | - | safety-bound | keep | R74 |
+| 318 | `config.py` | `RequirementPlannerSettings` | `chain` | `max_length=PLANNER_CHAIN_MAX_MEMBERS` | - | protocol-bound | keep | R75 |
+| 319 | `config.py` | `KnowledgeImportSettings` | `allowed_media_types` | `max_length=len(KNOWLEDGE_IMPORT_MEDIA_TYPES)` | - | protocol-bound | keep | R76 |
+| 320 | `config.py` | `KnowledgeEmbeddingSettings` | `query_prompt_name` | `max_length=64` | - | artifact-bound | keep | R77 |
+| 321 | `config.py` | `KnowledgeEmbeddingSettings` | `document_prompt_name` | `max_length=64` | - | artifact-bound | keep | R78 |
+| 322 | `config.py` | `KnowledgeEmbeddingSettings` | `modalities` | `max_length=len(get_args(EmbeddingModality))` | - | protocol-bound | keep | R79 |
+| 323 | `config.py` | `KnowledgeEmbeddingSettings` | `allowed_image_media_types` | `max_length=len(EMBEDDING_IMAGE_MEDIA_TYPES)` | - | protocol-bound | keep | R80 |
+| 324 | `config.py` | `KnowledgeApiSettings` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R81 |
+| 325 | `config.py` | `KnowledgeApiSettings` | `gateway_actor_id` | `max_length=128` | - | protocol-bound | keep | R82 |
+| 326 | `config.py` | `CorrectionServiceSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R83 |
+| 327 | `config.py` | `CorrectionServiceSettings` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R84 |
+| 328 | `config.py` | `CorrectionServiceSettings` | `gateway_actor_id` | `max_length=128` | - | protocol-bound | keep | R84 |
+| 329 | `config.py` | `SamCountRouteSettings` | `concept_provider_id` | `max_length=64` | - | protocol-bound | keep | R85 |
+| 330 | `config.py` | `GenerationDinoClientSettings` | `model` | `max_length=256` | - | protocol-bound | keep | R86 |
+| 331 | `config.py` | `GenerationCorrectionSettings` | `provider_profile_id` | `max_length=128` | - | protocol-bound | keep | R87 |
+| 332 | `config.py` | `ConceptRetrievalClientSettings` | `base_url` | `max_length=2048` | - | safety-bound | keep | R88 |
+| 333 | `config.py` | `ConceptRetrievalClientSettings` | `api_key_file` | `max_length=4096` | - | safety-bound | keep | R88 |
+| 334 | `test_ui/settings.py` | `ProfileSettings` | `generator_id` | `max_length=128` | - | protocol-bound | keep | R89 |
+| 335 | `test_ui/settings.py` | `ProfileSettings` | `aspect_ratio` | `max_length=32` | - | protocol-bound | keep | R90 |
+| 336 | `test_ui/settings.py` | `ProfileSettings` | `size` | `max_length=32` | - | protocol-bound | keep | R91 |
+| 337 | `test_ui/settings.py` | `ProfileSettings` | `edit_provider_profile_id` | `max_length=128` | - | protocol-bound | keep | R92 |
+| 338 | `requirement_ledger.py` | `PlannerAttemptDetail` | `negative_target_from_repair` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R93 |
+| 339 | `vlm_selection.py` | `SameIntentSettings` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 340 | `named_edit_manifest.py` | `NamedEditSettings` | `approvals` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
+| 341 | `named_edit_manifest.py` | `NamedEditManifest` | `jobs` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
+| 342 | `codex_edit_verification.py` | `CodexIntakeIndex` | `rows` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
+| 343 | `config.py` | `OcrCloudReaderSettings` | `max_calls` | `SQLITE_COUNT_LIMIT_MAX` | `ge=1` | artifact-bound | keep | R6 |
+| 344 | `mistral_multimodal_embedding_artifacts.py` | `VerifiedMistralSnapshot.read` | `-` | `max_bytes=entry.size_bytes` | - | artifact-bound | keep | R95 |
+| 345 | `mistral_multimodal_embedding_artifacts.py` | `_SnapshotManifest` | `archives` | `max_length=0` | - | artifact-bound | keep | R96 |
+| 346 | `mistral_multimodal_embedding_artifacts.py` | `open_mistral_snapshot` | `encoded` | `max_bytes=_MAX_MANIFEST_BYTES` | - | safety-bound | keep | R97 |
+| 347 | `audit_plan.py` | `<module>` | `BoundedText` | `max_length=MAX_SHORT_TEXT` | - | protocol-bound | keep | R1 |
+| 348 | `audit_plan.py` | `<module>` | `LongText` | `max_length=MAX_LONG_TEXT` | - | protocol-bound | keep | R1 |
+| 349 | `audit_plan.py` | `EditOperation` | `preserve_content` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 350 | `audit_plan.py` | `EditOperation` | `reference_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 351 | `audit_plan.py` | `EditOperation` | `region_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 352 | `audit_plan.py` | `EditOperation` | `requirement_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 353 | `audit_plan.py` | `EditOperation` | `target_entity_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 354 | `audit_plan.py` | `RegionProposal` | `target_entity_ids` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 355 | `audit_plan.py` | `RegionProposal` | `target_quotes` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 356 | `audit_plan.py` | `Requirement` | `depends_on` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 357 | `audit_plan.py` | `_PlanData` | `edits` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 358 | `audit_plan.py` | `_PlanData` | `entities` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 359 | `audit_plan.py` | `_PlanData` | `knowledge_decisions` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 360 | `audit_plan.py` | `_PlanData` | `open_questions` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 361 | `audit_plan.py` | `_PlanData` | `regions` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 362 | `audit_plan.py` | `_PlanData` | `requirements` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 363 | `audit_plan.py` | `_PlanData` | `retrieval_requests` | `max_length=MAX_PLAN_ITEMS` | - | protocol-bound | keep | R1 |
+| 364 | `audit_receipt.py` | `AuditCallRecord` | `answering_model_id` | `max_length=256` | - | safety-bound | keep | R98 |
+| 365 | `audit_receipt.py` | `AuditCallRecord` | `prompt_revision` | `max_length=128` | - | protocol-bound | keep | R99 |
+| 366 | `audit_receipt.py` | `AuditCallRecord` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R100 |
+| 367 | `audit_receipt.py` | `AuditCallRecord` | `stage` | `max_length=64` | - | protocol-bound | keep | R101 |
+| 368 | `audit_receipt.py` | `AuditExecutionReceiptV2` | `model_id` | `max_length=256` | - | safety-bound | keep | R102 |
+| 369 | `audit_service.py` | `QwenAuditExecutionReceipt` | `model_id` | `max_length=256` | - | safety-bound | keep | R103 |
+| 370 | `audit_service.py` | `QwenAuditExecutionReceipt` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R104 |
+| 371 | `auto_reference_judge_receipt.py` | `JudgeCallRecord` | `answering_model_id` | `max_length=256` | - | safety-bound | keep | R105 |
+| 372 | `auto_reference_judge_receipt.py` | `JudgeCallRecord` | `prompt_revision` | `max_length=128` | - | protocol-bound | keep | R106 |
+| 373 | `auto_reference_judge_receipt.py` | `JudgeExecutionReceipt` | `model_id` | `max_length=256` | - | safety-bound | keep | R107 |
+| 374 | `automatic_placement.py` | `AutomaticPlacementRecord` | `additional_kinds` | `max_length=MAX_PLAN_KINDS - 1` | - | protocol-bound | keep | R108 |
+| 375 | `automatic_placement.py` | `AutomaticPlacementRecord` | `boxes` | `max_length=MAX_PLAN_KINDS * COUNT_VALUE_MAX` | - | protocol-bound | keep | R109 |
+| 376 | `b3_cluster_smoke.py` | `ProbeSettings` | `prompt` | `max_length=512` | - | protocol-bound | keep | R110 |
+| 377 | `concept_pool_contracts.py` | `ConceptPoolRequest` | `text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R111 |
+| 378 | `concept_pool_contracts.py` | `ConceptPoolResponse` | `pool` | `max_length=MAX_WIRE_POOL_CONCEPTS` | - | protocol-bound | keep | R112 |
+| 379 | `concept_pool_contracts.py` | `ConceptPoolResponse` | `restored_text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R113 |
+| 380 | `concept_pool_contracts.py` | `PoolConceptWire` | `asset_ids` | `max_length=MAX_WIRE_ASSET_IDS` | - | protocol-bound | keep | R114 |
+| 381 | `concept_pool_contracts.py` | `PoolConceptWire` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R115 |
+| 382 | `concept_pool_contracts.py` | `PoolConceptWire` | `name` | `max_length=MAX_WIRE_NAME_CHARACTERS` | - | protocol-bound | keep | R116 |
+| 383 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `asset_ids` | `max_length=MAX_WIRE_ASSET_IDS` | - | protocol-bound | keep | R117 |
+| 384 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R118 |
+| 385 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `mention_spans` | `max_length=MAX_WIRE_SPANS` | - | protocol-bound | keep | R119 |
+| 386 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `name` | `max_length=MAX_WIRE_NAME_CHARACTERS` | - | protocol-bound | keep | R120 |
+| 387 | `concept_retrieval_contracts.py` | `ConceptRetrievalRequest` | `text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R121 |
+| 388 | `concept_retrieval_contracts.py` | `ConceptRetrievalResponse` | `concepts` | `max_length=256` | - | protocol-bound | keep | R122 |
+| 389 | `concept_selection_schema.py` | `<module>` | `AssetId` | `max_length=256` | - | protocol-bound | keep | R123 |
+| 390 | `concept_selection_schema.py` | `<module>` | `AssetList` | `max_length=MAX_RECORD_ASSETS` | - | protocol-bound | keep | R124 |
+| 391 | `concept_selection_schema.py` | `ConceptSelectionRecord` | `keywords` | `max_length=MAX_RECORD_ROWS` | - | protocol-bound | keep | R125 |
+| 392 | `concept_selection_schema.py` | `ContextRecord` | `reason` | `max_length=64` | - | protocol-bound | keep | R126 |
+| 393 | `concept_selection_schema.py` | `KeywordRecord` | `bound_records` | `max_length=MAX_RECORD_ROWS` | - | protocol-bound | keep | R127 |
+| 394 | `concept_selection_schema.py` | `KeywordRecord` | `candidates` | `max_length=MAX_RECORD_ROWS` | - | protocol-bound | keep | R128 |
+| 395 | `concept_selection_schema.py` | `KeywordRecord` | `query` | `max_length=MAX_RECORD_TEXT` | - | protocol-bound | keep | R129 |
+| 396 | `concept_selection_schema.py` | `KeywordRecord` | `reading` | `max_length=MAX_RECORD_TEXT` | - | protocol-bound | keep | R130 |
+| 397 | `contracts.py` | `<module>` | `RegistryId` | `max_length=128` | - | protocol-bound | keep | R131 |
+| 398 | `contracts.py` | `<module>` | `Sha256Digest` | `max_length=64` | - | protocol-bound | keep | R132 |
+| 399 | `contracts.py` | `PromptEvidenceIdentity` | `content_type` | `max_length=256` | - | protocol-bound | keep | R133 |
+| 400 | `contracts.py` | `PromptEvidenceIdentity` | `parser_name` | `max_length=256` | - | protocol-bound | keep | R134 |
+| 401 | `contracts.py` | `PromptEvidenceIdentity` | `parser_revision` | `max_length=128` | - | protocol-bound | keep | R135 |
+| 402 | `contracts.py` | `_CorrectionRequestBase` | `output_dir` | `max_length=4096` | - | safety-bound | keep | R136 |
+| 403 | `correction_api.py` | `CorrectionExecutionReceipt` | `final_status` | `max_length=64` | - | protocol-bound | keep | R137 |
+| 404 | `correction_api.py` | `CorrectionExecutionReceipt` | `reason_codes` | `max_length=128` | - | protocol-bound | keep | R138 |
+| 405 | `correction_api.py` | `CorrectionExecutionReceipt` | `replay_disposition` | `max_length=64` | - | protocol-bound | keep | R139 |
+| 406 | `correction_api.py` | `CorrectionExecutionReceipt` | `terminal_stage` | `max_length=64` | - | protocol-bound | keep | R140 |
+| 407 | `correction_api.py` | `CorrectionExecutionReceipt` | `visual_evidence_source` | `max_length=64` | - | protocol-bound | keep | R141 |
+| 408 | `correction_http_client.py` | `CorrectionHttpClientSettings` | `api_key_file` | `max_length=4096` | - | protocol-bound | keep | R142 |
+| 409 | `correction_http_client.py` | `CorrectionHttpClientSettings` | `expected_service_id` | `max_length=128` | - | protocol-bound | keep | R143 |
+| 410 | `correction_jobs_api.py` | `CorrectionUserMaskPart` | `media_type` | `max_length=64` | - | safety-bound | keep | R144 |
+| 411 | `correction_jobs_api.py` | `CorrectionUserMaskPart` | `role` | `max_length=32` | - | safety-bound | keep | R145 |
+| 412 | `correction_pipeline.py` | `CompositeRecord` | `reviewed_support_mask_png` | `max_length=MAX_MASK_IMAGE_BYTES` | - | protocol-bound | keep | R146 |
+| 413 | `correction_pipeline.py` | `CompositeRecord` | `support_mask_png` | `max_length=MAX_MASK_IMAGE_BYTES` | - | protocol-bound | keep | R147 |
+| 414 | `correction_pipeline.py` | `CorrectionPipelineInput` | `auto_reference_assignments` | `max_length=512` | - | protocol-bound | keep | R148 |
+| 415 | `correction_pipeline.py` | `CorrectionPipelineInput` | `dropped_edit_ids` | `max_length=512` | - | protocol-bound | keep | R149 |
+| 416 | `correction_pipeline.py` | `CorrectionPipelineInput` | `dropped_requirement_ids` | `max_length=512` | - | protocol-bound | keep | R150 |
+| 417 | `correction_pipeline.py` | `CorrectionPipelineInput` | `object_fit` | `max_length=512` | - | protocol-bound | keep | R151 |
+| 418 | `correction_pipeline.py` | `CorrectionPipelineInput` | `relation_envelopes` | `max_length=1` | - | protocol-bound | keep | R152 |
+| 419 | `correction_pipeline.py` | `CorrectionPipelineInput` | `requirements` | `max_length=512` | - | protocol-bound | keep | R153 |
+| 420 | `correction_pipeline.py` | `CorrectionPipelineResult` | `dropped_edit_ids` | `max_length=512` | - | protocol-bound | keep | R154 |
+| 421 | `correction_pipeline.py` | `CorrectionPipelineResult` | `object_fit` | `max_length=512` | - | protocol-bound | keep | R155 |
+| 422 | `correction_pipeline.py` | `CorrectionPipelineResult` | `reason_codes` | `max_length=MAX_PIPELINE_REASONS` | - | protocol-bound | keep | R156 |
+| 423 | `correction_pipeline.py` | `CorrectionPipelineResult` | `relation_envelopes` | `max_length=1` | - | protocol-bound | keep | R157 |
+| 424 | `correction_pipeline.py` | `CorrectionPipelineResult` | `stage_timings` | `max_length=32` | - | protocol-bound | keep | R158 |
+| 425 | `correction_pipeline.py` | `PipelineReplayKey` | `prompt_revision` | `max_length=32` | - | protocol-bound | keep | R159 |
+| 426 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `actor_id` | `max_length=128` | - | protocol-bound | keep | R160 |
+| 427 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `authorization_id` | `max_length=128` | - | protocol-bound | keep | R161 |
+| 428 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `capability_id` | `max_length=128` | - | protocol-bound | keep | R162 |
+| 429 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R163 |
+| 430 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `job_id` | `max_length=128` | - | protocol-bound | keep | R164 |
+| 431 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `reference_images` | `max_length=64` | - | protocol-bound | keep | R165 |
+| 432 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `reviewer_id` | `max_length=128` | - | protocol-bound | keep | R166 |
+| 433 | `correction_review_operator.py` | `OperatorReviewDecisionFile` | `service_id` | `max_length=128` | - | protocol-bound | keep | R167 |
+| 434 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `capability_id` | `max_length=128` | - | protocol-bound | keep | R168 |
+| 435 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `child_idempotency_key` | `max_length=128` | - | protocol-bound | keep | R169 |
+| 436 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `child_job_id` | `max_length=128` | - | protocol-bound | keep | R170 |
+| 437 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `explicit_reference_ids` | `max_length=64` | - | protocol-bound | keep | R171 |
+| 438 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `lineage_id` | `max_length=128` | - | protocol-bound | keep | R172 |
+| 439 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `parent_actor_id` | `max_length=128` | - | protocol-bound | keep | R173 |
+| 440 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `parent_job_id` | `max_length=128` | - | protocol-bound | keep | R174 |
+| 441 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `planner_model_id` | `max_length=128` | - | protocol-bound | keep | R175 |
+| 442 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `planner_provider_id` | `max_length=128` | - | protocol-bound | keep | R176 |
+| 443 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `reviewer_id` | `max_length=128` | - | protocol-bound | keep | R177 |
+| 444 | `correction_review_operator.py` | `ReviewedForkPacketFile` | `service_id` | `max_length=128` | - | protocol-bound | keep | R178 |
+| 445 | `correction_review_operator.py` | `_ReferenceImageFile` | `image_id` | `max_length=128` | - | protocol-bound | keep | R179 |
+| 446 | `correction_review_operator.py` | `_ReferenceImageFile` | `reference_asset_id` | `max_length=128` | - | protocol-bound | keep | R180 |
+| 447 | `correction_review_operator.py` | `_SupportDecisionFile` | `evidence_id` | `max_length=128` | - | protocol-bound | keep | R181 |
+| 448 | `correction_review_operator.py` | `_SupportDecisionFile` | `relation_envelopes` | `max_length=8` | - | protocol-bound | keep | R182 |
+| 449 | `correction_review_operator.py` | `_SupportDecisionFile` | `reviewed_by` | `max_length=128` | - | protocol-bound | keep | R183 |
+| 450 | `correction_review_operator.py` | `_SupportDecisionFile` | `source_image_id` | `max_length=128` | - | protocol-bound | keep | R184 |
+| 451 | `correction_review_operator.py` | `record_placement_final_count` | `attestation` | `max_bytes=_proposal_metadata_limit(composition.resolved)` | - | protocol-bound | keep | R185 |
+| 452 | `count_qualification.py` | `CountVerifierSet` | `cases` | `max_length=MAX_COUNT_QUALIFICATION_CASES` | - | protocol-bound | keep | R186 |
+| 453 | `count_qualification.py` | `QualificationSummary` | `kinds` | `max_length=2` | - | protocol-bound | keep | R187 |
+| 454 | `count_reading_carrier.py` | `CountReadingApproval` | `noun_quote` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R188 |
+| 455 | `count_removal.py` | `_SelectionWire` | `remove` | `max_length=128` | - | protocol-bound | keep | R189 |
+| 456 | `count_source.py` | `CountSourceRecord` | `entity_text` | `max_length=_SAM_TEXT_MAX` | - | protocol-bound | keep | R190 |
+| 457 | `deterministic_composite.py` | `CompositeProvenance` | `color_chunks` | `max_length=4` | - | protocol-bound | keep | R191 |
+| 458 | `deterministic_composite.py` | `CompositeProvenance` | `decoder` | `max_length=64` | - | protocol-bound | keep | R192 |
+| 459 | `dino_server.py` | `DinoRequest` | `model` | `max_length=256` | - | safety-bound | keep | R193 |
+| 460 | `editor_concurrency_smoke.py` | `SdxlServiceConcurrencyReport` | `batches` | `max_length=2` | - | protocol-bound | keep | R194 |
+| 461 | `editor_concurrency_smoke.py` | `SdxlServiceConcurrencyReport` | `callers` | `max_length=5` | - | protocol-bound | keep | R195 |
+| 462 | `editor_concurrency_smoke.py` | `SdxlServiceConcurrencyReport` | `candidates` | `max_length=3` | - | protocol-bound | keep | R196 |
+| 463 | `editor_concurrency_smoke.py` | `ServiceBatchEvidence` | `admitted_monotonic` | `max_length=8` | - | protocol-bound | keep | R197 |
+| 464 | `editor_concurrency_smoke.py` | `ServiceBatchEvidence` | `request_ids` | `max_length=8` | - | protocol-bound | keep | R198 |
+| 465 | `editor_concurrency_smoke.py` | `ServiceCandidateEvidence` | `candidate_image_id` | `max_length=128` | - | protocol-bound | keep | R199 |
+| 466 | `editor_contracts.py` | `EditBinding` | `change_instruction` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R200 |
+| 467 | `editor_contracts.py` | `EditRequest` | `regions` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R201 |
+| 468 | `editor_contracts.py` | `EditRequest` | `requirements` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R202 |
+| 469 | `editor_contracts.py` | `EditRequest` | `transport_prompt` | `max_length=MAX_TRANSPORT_PROMPT` | - | protocol-bound | keep | R203 |
+| 470 | `editor_contracts.py` | `EditorReferenceBinding` | `allowed_transfers` | `max_length=128` | - | protocol-bound | keep | R204 |
+| 471 | `editor_contracts.py` | `EditorReferenceBinding` | `do_not_transfer` | `max_length=128` | - | protocol-bound | keep | R205 |
+| 472 | `editor_contracts.py` | `EditorReferenceBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R206 |
+| 473 | `editor_contracts.py` | `EditorReferenceBinding` | `role_description` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R207 |
+| 474 | `editor_contracts.py` | `EditorReferenceBinding` | `subject` | `max_length=MAX_REFERENCE_SUBJECT` | - | protocol-bound | keep | R208 |
+| 475 | `editor_contracts.py` | `EditorResult` | `reason_codes` | `max_length=64` | - | protocol-bound | keep | R209 |
+| 476 | `editor_contracts.py` | `MaskExecutionEvidence` | `convention` | `max_length=512` | - | protocol-bound | keep | R210 |
+| 477 | `editor_contracts.py` | `PreservationBinding` | `text` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R211 |
+| 478 | `editor_contracts.py` | `RegionBinding` | `description` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R212 |
+| 479 | `editor_contracts.py` | `RequirementBinding` | `text` | `max_length=MAX_TEXT` | - | protocol-bound | keep | R213 |
+| 480 | `editor_contracts.py` | `RewrittenIntent` | `text` | `max_length=MAX_TRANSPORT_PROMPT` | - | protocol-bound | keep | R214 |
+| 481 | `editor_package_identity.py` | `EditorPackageIdentity` | `manifest_sha256s` | `max_length=4` | - | artifact-bound | keep | R215 |
+| 482 | `editor_package_identity.py` | `EditorPackageIdentity` | `model_id` | `max_length=_MAX_ID` | - | protocol-bound | keep | R216 |
+| 483 | `editor_package_identity.py` | `EditorPackageIdentity` | `package_id` | `max_length=_MAX_ID` | - | protocol-bound | keep | R217 |
+| 484 | `editor_package_identity.py` | `EditorPackageIdentity` | `provider_id` | `max_length=_MAX_ID` | - | protocol-bound | keep | R218 |
+| 485 | `editor_package_identity.py` | `EditorPackageIdentity` | `quantization_profile` | `max_length=_MAX_ID` | - | protocol-bound | keep | R219 |
+| 486 | `editor_package_identity.py` | `EditorPackageIdentity` | `runtime_revision` | `max_length=_MAX_ID` | - | protocol-bound | keep | R220 |
+| 487 | `editor_package_identity.py` | `EditorPackageIdentity` | `source_key_convention` | `max_length=_MAX_ID` | - | protocol-bound | keep | R221 |
+| 488 | `editor_smoke.py` | `GpuRuntimeIdentity` | `driver_version` | `max_length=64` | - | protocol-bound | keep | R222 |
+| 489 | `editor_smoke.py` | `GpuRuntimeIdentity` | `name` | `max_length=256` | - | protocol-bound | keep | R223 |
+| 490 | `editor_smoke.py` | `QualificationCallEvidence` | `case_names` | `max_length=8` | - | protocol-bound | keep | R224 |
+| 491 | `editor_smoke.py` | `SdxlRuntimeIdentity` | `torch_cuda_version` | `max_length=64` | - | protocol-bound | keep | R225 |
+| 492 | `editor_smoke.py` | `SdxlRuntimeIdentity` | `torch_version` | `max_length=128` | - | protocol-bound | keep | R226 |
+| 493 | `embedding_gemma2_artifacts.py` | `_read_verified_json` | `encoded` | `max_bytes=entry.size_bytes` | - | artifact-bound | keep | R227 |
+| 494 | `embedding_live_smoke.py` | `EmbeddingLiveSmokeEvidence` | `semantic_pairs` | `max_length=4` | - | protocol-bound | keep | R228 |
+| 495 | `embedding_live_smoke.py` | `GpuEnvironmentEvidence` | `name` | `max_length=256` | - | protocol-bound | keep | R229 |
+| 496 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `host_os` | `max_length=64` | - | protocol-bound | keep | R230 |
+| 497 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `host_release` | `max_length=128` | - | protocol-bound | keep | R231 |
+| 498 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `torch_cuda_version` | `max_length=64` | - | protocol-bound | keep | R232 |
+| 499 | `embedding_live_smoke.py` | `RuntimeEnvironmentEvidence` | `torch_version` | `max_length=128` | - | protocol-bound | keep | R233 |
+| 500 | `embedding_server.py` | `EmbeddingHttpRequest` | `model` | `max_length=256` | - | safety-bound | keep | R234 |
+| 501 | `embedding_server.py` | `create_managed_embedding_app.create_embeddings` | `bind_identity` | `max_length=32` | - | safety-bound | keep | R235 |
+| 502 | `embedding_server.py` | `create_managed_embedding_app.create_embeddings` | `input_kind_header` | `max_length=32` | - | safety-bound | keep | R236 |
+| 503 | `evaluation_cases.py` | `EvaluationSuite` | `cases` | `max_length=14` | - | artifact-bound | keep | R237 |
+| 504 | `evaluation_cases.py` | `RequirementExpectation` | `source_span` | `max_length=4096` | - | protocol-bound | keep | R238 |
+| 505 | `evaluation_cases.py` | `RequirementExpectation` | `text` | `max_length=4096` | - | protocol-bound | keep | R239 |
+| 506 | `evaluation_cases.py` | `SelectionExpectation` | `description` | `max_length=2048` | - | protocol-bound | keep | R240 |
+| 507 | `flux2_private_http.py` | `FluxHttpReport` | `capability_id` | `max_length=128` | - | protocol-bound | keep | R241 |
+| 508 | `flux2_private_http.py` | `FluxHttpReport` | `gpu_ids` | `max_length=1` | - | protocol-bound | keep | R242 |
+| 509 | `flux2_private_http.py` | `FluxHttpReport` | `managed_service_id` | `max_length=128` | - | protocol-bound | keep | R243 |
+| 510 | `flux2_private_http.py` | `FluxHttpReport` | `model_id` | `max_length=128` | - | protocol-bound | keep | R244 |
+| 511 | `flux2_private_http.py` | `FluxHttpReport` | `package_id` | `max_length=128` | - | protocol-bound | keep | R245 |
+| 512 | `flux2_private_http.py` | `FluxHttpReport` | `provider_id` | `max_length=128` | - | protocol-bound | keep | R246 |
+| 513 | `flux2_private_http.py` | `FluxHttpReport` | `route_id` | `max_length=128` | - | protocol-bound | keep | R247 |
+| 514 | `flux2_private_http.py` | `FluxHttpReport` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R248 |
+| 515 | `flux2_private_http.py` | `_publish_report` | `-` | `max_bytes=MAX_REPORT_BYTES` | - | safety-bound | keep | R249 |
+| 516 | `flux2_private_http.py` | `_publish_report` | `-` | `max_bytes=MAX_REPORT_BYTES` | - | safety-bound | keep | R250 |
+| 517 | `flux2_private_http.py` | `_validate_reference_case` | `provenance` | `max_bytes=MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R251 |
+| 518 | `flux2_private_http.py` | `run_flux_http_qualification` | `-` | `max_bytes=MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R252 |
+| 519 | `flux2_private_http.py` | `validate_flux_http_report` | `provenance_bytes` | `max_bytes=MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R253 |
+| 520 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `batches` | `max_length=1` | - | protocol-bound | keep | R254 |
+| 521 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `callers` | `max_length=2` | - | protocol-bound | keep | R255 |
+| 522 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `candidates` | `max_length=2` | - | protocol-bound | keep | R256 |
+| 523 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `model_id` | `max_length=128` | - | protocol-bound | keep | R257 |
+| 524 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `provider_id` | `max_length=128` | - | protocol-bound | keep | R258 |
+| 525 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceReport` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R259 |
+| 526 | `flux2_service_concurrency_smoke.py` | `Flux2ServiceResourceEvidence` | `workers` | `max_length=32` | - | protocol-bound | keep | R260 |
+| 527 | `flux2_smoke.py` | `Flux2CallEvidence` | `case_names` | `max_length=2` | - | protocol-bound | keep | R261 |
+| 528 | `flux2_smoke.py` | `Flux2QualificationReport` | `artifact_manifest_sha256s` | `max_length=4` | - | artifact-bound | keep | R262 |
+| 529 | `flux2_smoke.py` | `Flux2QualificationReport` | `model_id` | `max_length=128` | - | protocol-bound | keep | R263 |
+| 530 | `flux2_smoke.py` | `Flux2QualificationReport` | `provider_id` | `max_length=128` | - | protocol-bound | keep | R264 |
+| 531 | `flux2_smoke.py` | `Flux2QualificationReport` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R265 |
+| 532 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `driver_version` | `max_length=64` | - | protocol-bound | keep | R266 |
+| 533 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `gpu_name` | `max_length=256` | - | protocol-bound | keep | R267 |
+| 534 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `runtime_revision` | `max_length=128` | - | protocol-bound | keep | R268 |
+| 535 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `torch_cuda_version` | `max_length=64` | - | protocol-bound | keep | R269 |
+| 536 | `flux2_smoke.py` | `Flux2RuntimeIdentity` | `torch_version` | `max_length=128` | - | protocol-bound | keep | R270 |
+| 537 | `flux2_smoke.py` | `GpuSample` | `driver_version` | `max_length=64` | - | protocol-bound | keep | R271 |
+| 538 | `flux2_smoke.py` | `GpuSample` | `name` | `max_length=256` | - | protocol-bound | keep | R272 |
+| 539 | `flux_prompt_tokens.py` | `_verify_tokenizer_files` | `data` | `max_bytes=_MAX_TOKENIZER_FILE_BYTES` | - | artifact-bound | keep | R273 |
+| 540 | `gemini_editor.py` | `GeminiEditorSettings` | `secret_path` | `max_length=512` | - | protocol-bound | keep | R274 |
+| 541 | `gemini_flash_lite_planner.py` | `GeminiFlashLitePlannerSettings` | `secret_path` | `max_length=512` | - | protocol-bound | keep | R275 |
+| 542 | `gemini_reference_smoke.py` | `DiagonalReferenceCall` | `ordered_reference_sha256` | `max_length=2` | - | protocol-bound | keep | R276 |
+| 543 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `calls` | `max_length=2` | - | protocol-bound | keep | R277 |
+| 544 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `palette_baseline` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R278 |
+| 545 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `palette_intervention` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R279 |
+| 546 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `slot_comparisons` | `max_length=1` | - | protocol-bound | keep | R280 |
+| 547 | `gemini_reference_smoke.py` | `GeminiReferenceExperimentReport` | `witness_sha256` | `max_length=2` | - | protocol-bound | keep | R281 |
+| 548 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `calls` | `max_length=6` | - | protocol-bound | keep | R282 |
+| 549 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `palette_baseline` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R283 |
+| 550 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `palette_intervention` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R284 |
+| 551 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `slot_comparisons` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R285 |
+| 552 | `gemini_reference_smoke.py` | `GeminiReferenceReport` | `witness_sha256` | `max_length=6` | - | protocol-bound | keep | R286 |
+| 553 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `jpeg` | `max_length=64` | - | protocol-bound | keep | R287 |
+| 554 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `libjpeg_turbo` | `max_length=64` | - | protocol-bound | keep | R288 |
+| 555 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `pillow` | `max_length=64` | - | protocol-bound | keep | R289 |
+| 556 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `zlib` | `max_length=64` | - | protocol-bound | keep | R290 |
+| 557 | `gemini_reference_smoke.py` | `ImageCodecIdentity` | `zlib_ng` | `max_length=64` | - | protocol-bound | keep | R291 |
+| 558 | `gemini_reference_smoke.py` | `ReferenceCall` | `ordered_reference_sha256` | `max_length=SLOT_COUNT` | - | protocol-bound | keep | R292 |
+| 559 | `gemini_smoke.py` | `GeminiCallEvidence` | `provider_response_id` | `max_length=128` | - | protocol-bound | keep | R293 |
+| 560 | `gemini_smoke.py` | `GeminiCallEvidence` | `reason_codes` | `max_length=64` | - | protocol-bound | keep | R294 |
+| 561 | `gemini_smoke.py` | `GeminiCallEvidence` | `request_id` | `max_length=128` | - | protocol-bound | keep | R295 |
+| 562 | `gemini_smoke.py` | `GeminiCandidateEvidence` | `image_id` | `max_length=128` | - | protocol-bound | keep | R296 |
+| 563 | `gemini_smoke.py` | `GeminiLiveQualificationReport` | `calls` | `max_length=GEMINI_CALL_LIMIT_STORAGE_BOUND` | - | protocol-bound | keep | R297 |
+| 564 | `generation_references.py` | `GenerationAllocationRecord` | `record_id` | `max_length=256` | - | protocol-bound | keep | R298 |
+| 565 | `generation_references.py` | `GenerationExcludedRecord` | `reason` | `max_length=64` | - | protocol-bound | keep | R299 |
+| 566 | `generation_references.py` | `GenerationKeywordRecord` | `keyword_id` | `max_length=64` | - | protocol-bound | keep | R300 |
+| 567 | `generation_references.py` | `GenerationReferenceRecord` | `record_id` | `max_length=256` | - | protocol-bound | keep | R301 |
+| 568 | `generation_references.py` | `GenerationReferenceRecord` | `subject` | `max_length=256` | - | protocol-bound | keep | R302 |
+| 569 | `generation_references.py` | `GenerationReferenceRefillRecord` | `call_id` | `max_length=128` | - | protocol-bound | keep | R303 |
+| 570 | `generation_references.py` | `GenerationReferenceRefillRecord` | `candidate_record_id` | `max_length=256` | - | protocol-bound | keep | R304 |
+| 571 | `generation_references.py` | `GenerationReferenceRefillRecord` | `keyword_id` | `max_length=64` | - | protocol-bound | keep | R305 |
+| 572 | `generation_references.py` | `GenerationReferenceRefillRecord` | `replaces_record_id` | `max_length=256` | - | protocol-bound | keep | R306 |
+| 573 | `generation_references.py` | `GenerationReferenceVerdictRecord` | `reason` | `max_length=MAX_VERDICT_REASON_CHARACTERS` | - | protocol-bound | keep | R307 |
+| 574 | `generation_references.py` | `GenerationReferenceVerificationRecord` | `failure` | `max_length=64` | - | protocol-bound | keep | R308 |
+| 575 | `generation_references.py` | `GenerationReferenceVerificationRecord` | `template_id` | `max_length=64` | - | artifact-bound | keep | R309 |
+| 576 | `generation_references.py` | `GenerationReferenceVerificationRecord` | `vlm_model` | `max_length=256` | - | protocol-bound | keep | R310 |
+| 577 | `image_generation.py` | `GenerationSettings` | `output_formats` | `max_length=3` | - | protocol-bound | keep | R311 |
+| 578 | `images_edit_served_evidence.py` | `_load_report` | `encoded` | `max_bytes=MAX_REPORT_BYTES` | - | safety-bound | keep | R312 |
+| 579 | `knowledge_api.py` | `create_knowledge_app.activate_index` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 580 | `knowledge_api.py` | `create_knowledge_app.audit_events` | `cursor` | `max_length=32` | - | protocol-bound | keep | R313 |
+| 581 | `knowledge_api.py` | `create_knowledge_app.commit_import` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R313 |
+| 582 | `knowledge_api.py` | `create_knowledge_app.create_conflict` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R313 |
+| 583 | `knowledge_api.py` | `create_knowledge_app.create_conflict` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 584 | `knowledge_api.py` | `create_knowledge_app.create_region` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R313 |
+| 585 | `knowledge_api.py` | `create_knowledge_app.create_region` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 586 | `knowledge_api.py` | `create_knowledge_app.decide_review` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 587 | `knowledge_api.py` | `create_knowledge_app.dismiss_conflict` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 588 | `knowledge_api.py` | `create_knowledge_app.freeze_bundle` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R313 |
+| 589 | `knowledge_api.py` | `create_knowledge_app.list_assets` | `cursor` | `max_length=32` | - | protocol-bound | keep | R313 |
+| 590 | `knowledge_api.py` | `create_knowledge_app.list_conflicts` | `cursor` | `max_length=32` | - | protocol-bound | keep | R313 |
+| 591 | `knowledge_api.py` | `create_knowledge_app.list_records` | `cursor` | `max_length=32` | - | protocol-bound | keep | R313 |
+| 592 | `knowledge_api.py` | `create_knowledge_app.list_regions` | `cursor` | `max_length=32` | - | protocol-bound | keep | R313 |
+| 593 | `knowledge_api.py` | `create_knowledge_app.list_reviews` | `cursor` | `max_length=32` | - | protocol-bound | keep | R313 |
+| 594 | `knowledge_api.py` | `create_knowledge_app.list_rights` | `cursor` | `max_length=32` | - | protocol-bound | keep | R313 |
+| 595 | `knowledge_api.py` | `create_knowledge_app.resolve_conflict` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 596 | `knowledge_api.py` | `create_knowledge_app.start_index_build` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R313 |
+| 597 | `knowledge_api.py` | `create_knowledge_app.submit_review` | `idempotency_key` | `max_length=128` | - | protocol-bound | keep | R313 |
+| 598 | `knowledge_api.py` | `create_knowledge_app.submit_review` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 599 | `knowledge_api.py` | `create_knowledge_app.update_record` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 600 | `knowledge_api.py` | `create_knowledge_app.update_rights` | `if_match` | `max_length=256` | - | protocol-bound | keep | R313 |
+| 601 | `knowledge_production.py` | `_AutoBundleOperation` | `principal_id` | `max_length=128` | - | protocol-bound | keep | R314 |
+| 602 | `knowledge_runtime.py` | `load_external_embedding_capability_evidence` | `encoded` | `max_bytes=MAX_EMBEDDING_EVIDENCE_BYTES` | - | protocol-bound | keep | R315 |
+| 603 | `knowledge_store.py` | `KnowledgeStore._verified_blob_exists` | `-` | `max_bytes=expected_bytes` | - | protocol-bound | keep | R316 |
+| 604 | `knowledge_store_backup.py` | `verify_label_change` | `manifest` | `max_bytes=_MANIFEST_MAX_BYTES` | - | safety-bound | keep | R317 |
+| 605 | `merged_concept_evidence.py` | `<module>` | `BoundTarget` | `max_length=256` | - | protocol-bound | keep | R318 |
+| 606 | `preservation_calibration.py` | `<module>` | `Identifier` | `max_length=128` | - | protocol-bound | keep | R319 |
+| 607 | `preservation_label_kit.py` | `<module>` | `Identifier` | `max_length=128` | - | protocol-bound | keep | R320 |
+| 608 | `preservation_metric.py` | `PreservationMeasurement` | `flagged_tile_origins` | `max_length=MAX_REPORTED_FLAGGED_TILES` | - | protocol-bound | keep | R321 |
+| 609 | `prompts.py` | `PromptDiagnostic` | `message` | `max_length=256` | - | protocol-bound | keep | R322 |
+| 610 | `qwen21_component_mapping.py` | `prove_qwen21_closure` | `markers` | `max_bytes=_MAX_MARKER_BYTES` | - | protocol-bound | keep | R323 |
+| 611 | `qwen21_qualification.py` | `Qwen21CaseEvidence` | `reference_sha256s` | `max_length=9` | - | artifact-bound | keep | R324 |
+| 612 | `qwen_condition_size.py` | `QwenGeometryTransport` | `reference_sha256s` | `max_length=9` | - | artifact-bound | keep | R325 |
+| 613 | `qwen_prompt_tokens.py` | `load_verified_qwen_tokenizer` | `-` | `max_bytes=_MAX_PROCESSOR_FILE_BYTES` | - | artifact-bound | keep | R326 |
+| 614 | `qwen_smoke.py` | `QwenConcurrencyObservation` | `visual_summary` | `max_length=256` | - | protocol-bound | keep | R327 |
+| 615 | `qwen_smoke.py` | `VisionSmokeObservation` | `dominant_color` | `max_length=64` | - | protocol-bound | keep | R328 |
+| 616 | `r1_cli_manifests.py` | `PlannerReplayArtifact` | `reference_identities` | `max_length=64` | - | safety-bound | keep | R329 |
+| 617 | `references.py` | `ApplicabilityGate` | `reason_code` | `max_length=128` | - | protocol-bound | keep | R330 |
+| 618 | `requirement_planner.py` | `PlannerImage` | `data` | `max_length=134217728` | - | safety-bound | keep | R331 |
+| 619 | `requirement_reconciliation.py` | `ObservationBinding` | `boxes_xyxy_norm` | `max_length=64` | - | safety-bound | keep | R332 |
+| 620 | `reranker.py` | `RerankerIdentity` | `model` | `max_length=256` | - | protocol-bound | keep | R333 |
+| 621 | `reviewed_placement.py` | `PendingPlacementEvidence` | `additional_reply_payloads` | `max_length=MAX_PLACEMENT_CALLS - 1` | - | protocol-bound | keep | R334 |
+| 622 | `reviewed_plan_lineage.py` | `LineageParent` | `failure_codes` | `max_length=32` | - | protocol-bound | keep | R335 |
+| 623 | `reviewed_plan_lineage.py` | `LineageParent` | `output_dir` | `max_length=4096` | - | safety-bound | keep | R336 |
+| 624 | `route_a_evidence.py` | `<module>` | `BoundRecord` | `max_length=256` | - | protocol-bound | keep | R337 |
+| 625 | `sam3_contracts.py` | `SamQuery` | `box_labels` | `max_length=32` | - | protocol-bound | keep | R338 |
+| 626 | `sam_count_dump_records.py` | `ImageErrorRecord` | `detail` | `max_length=MAX_ERROR_DETAIL` | - | protocol-bound | keep | R339 |
+| 627 | `service_boundary.py` | `load_inbound_security` | `loader` | `max_bytes=MAX_TLS_FILE_BYTES` | - | protocol-bound | keep | R340 |
+| 628 | `service_contracts.py` | `<module>` | `Revision` | `max_length=256` | - | protocol-bound | keep | R341 |
+| 629 | `support_assembly.py` | `_resolve_regions` | `response` | `max_bytes=len(payload)` | - | safety-bound | keep | R342 |
+| 630 | `support_preview.py` | `CountSelectionApproval` | `selected_candidate_ids` | `max_length=128` | - | protocol-bound | keep | R343 |
+| 631 | `support_preview.py` | `load_stored_preview` | `-` | `max_bytes=record.size_bytes` | - | safety-bound | keep | R344 |
+| 632 | `technical_verifier.py` | `TechnicalCheck` | `reason` | `max_length=MAX_TECHNICAL_REASON` | - | protocol-bound | keep | R345 |
+| 633 | `vast_host.py` | `load_host_profile` | `-` | `max_bytes=MAX_PROFILE_BYTES` | - | protocol-bound | keep | R346 |
+| 634 | `vast_remote.py` | `load_remote_profile` | `raw` | `max_bytes=MAX_PROFILE_BYTES` | - | protocol-bound | keep | R347 |
+| 635 | `verification_contracts.py` | `<module>` | `BoundedEvidence` | `max_length=MAX_EVIDENCE_TEXT` | - | protocol-bound | keep | R348 |
+| 636 | `visual_verifier.py` | `GenerationVerificationEscalation` | `claude_filled` | `max_length=512` | - | protocol-bound | keep | R349 |
+| 637 | `visual_verifier.py` | `VisualVerificationRequest` | `requirements` | `max_length=512` | - | protocol-bound | keep | R350 |
+| 638 | `vlm_backend.py` | `AttachedBackend._get` | `answer` | `max_bytes=PROBE_BODY_BYTES` | - | safety-bound | keep | R351 |
+| 639 | `vlm_backend.py` | `_HttpTransport.get` | `-` | `max_bytes=max_bytes` | - | safety-bound | keep | R352 |
+| 640 | `vlm_diagnostic.py` | `DiagnosticCase` | `case_id` | `max_length=64` | - | protocol-bound | keep | R353 |
+| 641 | `wp8_contracts.py` | `<module>` | `ReasonCode` | `max_length=128` | - | protocol-bound | keep | R354 |
+| 642 | `wp8_evaluation.py` | `CandidateReviewFile` | `job_id` | `max_length=128` | - | protocol-bound | keep | R355 |
+| 643 | `wp8_grounding.py` | `parse_annotation` | `-` | `max_bytes=MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R356 |
+| 644 | `wp8_grounding.py` | `parse_visual_review` | `-` | `max_bytes=MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R357 |
+| 645 | `wp8_live.py` | `_candidate_copies` | `stored` | `max_bytes=MAX_CANDIDATE_ARTIFACT_BYTES` | - | safety-bound | keep | R358 |
+| 646 | `wp8_live.py` | `_case_grounding` | `annotation` | `max_bytes=wp8_grounding.MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R359 |
+| 647 | `wp8_live.py` | `_case_grounding` | `visual` | `max_bytes=wp8_grounding.MAX_GROUNDING_INPUT_BYTES` | - | protocol-bound | keep | R360 |
+| 648 | `wp8_live.py` | `_validate_preview_receipt` | `-` | `max_bytes=len(image)` | - | safety-bound | keep | R361 |
+| 649 | `wp8_live.py` | `import_step_baseline` | `source` | `max_bytes=MAX_BASELINE_IMPORT_BYTES` | - | protocol-bound | keep | R362 |
+| 650 | `wp8_live.py` | `import_step_baseline` | `source_bytes` | `max_bytes=MAX_BASELINE_IMPORT_BYTES` | - | protocol-bound | keep | R363 |
+| 651 | `wp8_live.py` | `run_support_preview_phase` | `old` | `max_bytes=len(overlay)` | - | safety-bound | keep | R364 |
+| 652 | `wp8_live_io.py` | `error_code` | `value` | `max_bytes=MAX_ERROR_BODY_BYTES` | - | protocol-bound | keep | R365 |
+| 653 | `wp8_report.py` | `AdjudicationRecord` | `adjudicated_at` | `max_length=40` | - | protocol-bound | keep | R366 |
+| 654 | `wp8_report.py` | `AdjudicationRecord` | `row_slug` | `max_length=256` | - | protocol-bound | keep | R367 |
+| 655 | `wp8_report.py` | `_Assets.artifact` | `data` | `max_bytes=ref.byte_count` | - | safety-bound | keep | R368 |
+| 656 | `wp8_report.py` | `_Assets.read` | `data` | `max_bytes=asset.byte_count` | - | safety-bound | keep | R369 |
+| 657 | `wp8_report.py` | `_build_model` | `summary_bytes` | `max_bytes=final_report.byte_count` | - | safety-bound | keep | R370 |
+| 658 | `correction_gate.py` | `PreEditorOutcome` | `placement_answerers` | `max_length=64` | - | protocol-bound | keep | R371 |
+| 659 | `correction_jobs_api.py` | `CorrectionClarificationDocument` | `question` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R372 |
+| 660 | `observation_audit.py` | `<module>` | `_WireBox` | `max_length=4` | - | protocol-bound | keep | R373 |
+| 661 | `observation_audit.py` | `_reply_model` | `-` | `max_length=COUNT_VALUE_MAX` | - | protocol-bound | keep | R374 |
+| 662 | `observation_audit.py` | `_reply_model` | `-` | `max_length=MAX_SCENE_OBJECTS` | - | protocol-bound | keep | R375 |
+| 663 | `observation_audit.py` | `_reply_model` | `fields` | `max_length=COUNT_VALUE_MAX` | - | protocol-bound | keep | R374 |
+| 664 | `observation_audit.py` | `_reply_model` | `item_model` | `max_length=MAX_KEEP_BOXES` | - | protocol-bound | keep | R375 |
+| 665 | `planner_attribution.py` | `EditProviderFailure` | `status` | `599` | `ge=100` | protocol-bound | keep | R376 |
+| 666 | `requirement_ledger.py` | `<module>` | `_OptionalQuote` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R377 |
+| 667 | `requirement_ledger.py` | `BoundEditCount` | `value` | `MAX_FIELD_COUNT_VALUE` | `gt=0` | protocol-bound | keep | R378 |
+| 668 | `requirement_ledger.py` | `BoundSourceSelector` | `remove_count` | `MAX_FIELD_COUNT_VALUE` | `gt=0` | protocol-bound | keep | R378 |
+| 669 | `requirement_ledger.py` | `BoundSourceSelector` | `retained_anchors` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R379 |
+| 670 | `requirement_ledger.py` | `FoldedFragment` | `model_carriers` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R380 |
+| 671 | `requirement_ledger.py` | `LanguageCountRecord` | `noun_quote` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R381 |
+| 672 | `requirement_ledger.py` | `LanguageFieldsRecord` | `items` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R382 |
+| 673 | `requirement_ledger.py` | `LanguageFieldsRecord` | `language` | `max_length=MAX_PAYLOAD_LANGUAGES` | - | protocol-bound | keep | R383 |
+| 674 | `requirement_ledger.py` | `LanguageFieldsRecord` | `shapes` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R384 |
+| 675 | `requirement_ledger.py` | `LanguageItemRecord` | `reasons` | `max_length=MAX_FIELD_REASONS` | - | safety-bound | keep | R385 |
+| 676 | `requirement_ledger.py` | `LedgerDiagnostic` | `message` | `max_length=256` | - | protocol-bound | keep | R386 |
+| 677 | `requirement_ledger.py` | `LedgerRequirement` | `depends_on` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R387 |
+| 678 | `requirement_ledger.py` | `LedgerRequirement` | `text` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R388 |
+| 679 | `requirement_ledger.py` | `PlannerAttemptDetail` | `issues` | `max_length=DETAIL_MAX_ISSUES` | - | safety-bound | keep | R389 |
+| 680 | `requirement_ledger.py` | `PlannerAttemptDetail` | `items` | `max_length=DETAIL_MAX_ITEMS` | - | safety-bound | keep | R390 |
+| 681 | `requirement_ledger.py` | `PlannerAttemptDetail` | `uncovered` | `max_length=DETAIL_MAX_UNCOVERED` | - | safety-bound | keep | R391 |
+| 682 | `requirement_ledger.py` | `PlannerAttemptEvidence` | `schema_error_codes` | `max_length=8` | - | safety-bound | keep | R392 |
+| 683 | `requirement_ledger.py` | `PlannerAttemptEvidence` | `schema_error_locations` | `max_length=8` | - | safety-bound | keep | R393 |
+| 684 | `requirement_ledger.py` | `PlannerClarification` | `question` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R394 |
+| 685 | `requirement_ledger.py` | `PlannerDetailItem` | `covered_by` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R395 |
+| 686 | `requirement_ledger.py` | `PlannerDetailItem` | `depends_on` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R396 |
+| 687 | `requirement_ledger.py` | `PlannerNonVisualItem` | `excerpt` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R397 |
+| 688 | `requirement_ledger.py` | `PlannerRequirementItem` | `covered_by` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R398 |
+| 689 | `requirement_ledger.py` | `PlannerRequirementItem` | `depends_on` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R399 |
+| 690 | `requirement_ledger.py` | `PlannerRequirementItem` | `excerpt` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R400 |
+| 691 | `requirement_ledger.py` | `PlannerSourceContext` | `left_context` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R401 |
+| 692 | `requirement_ledger.py` | `PlannerSourceContext` | `right_context` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R401 |
+| 693 | `requirement_ledger.py` | `PlannerSourceSelector` | `retained_anchors` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R379 |
+| 694 | `requirement_ledger.py` | `RequirementLedger` | `bound_edit_counts` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R379 |
+| 695 | `requirement_ledger.py` | `RequirementLedger` | `diagnostics` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R402 |
+| 696 | `requirement_ledger.py` | `RequirementLedger` | `folded_fragments` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R403 |
+| 697 | `requirement_ledger.py` | `RequirementLedger` | `requirements` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R404 |
+| 698 | `requirement_ledger.py` | `RequirementLedger` | `source_selector_count` | `MAX_LEDGER_REQUIREMENTS` | `ge=0` | protocol-bound | keep | R379 |
+| 699 | `requirement_ledger.py` | `RequirementLedger` | `source_selectors` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R379 |
+| 700 | `requirement_ledger.py` | `RequirementPlannerPayload` | `language` | `max_length=MAX_PAYLOAD_LANGUAGES` | - | protocol-bound | keep | R405 |
+| 701 | `requirement_ledger.py` | `RequirementPlannerPayload` | `non_visual` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R406 |
+| 702 | `requirement_ledger.py` | `RequirementPlannerPayload` | `requirements` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R407 |
+| 703 | `requirement_ledger.py` | `RequirementPlannerPayload` | `source_selectors` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R379 |
+| 704 | `requirement_ledger.py` | `RequirementSourceSpan` | `excerpt` | `max_length=MAX_LEDGER_TEXT` | - | safety-bound | keep | R408 |
+| 705 | `requirement_ledger.py` | `RequirementSourceSpan` | `locator` | `max_length=2048` | - | safety-bound | keep | R409 |
+| 706 | `requirement_reconciliation.py` | `ObservationBinding` | `evidence` | `max_length=2048` | - | protocol-bound | keep | R410 |
+| 707 | `requirement_reconciliation.py` | `ObservationReconciliation` | `covered_requirement_ids` | `max_length=512` | - | protocol-bound | keep | R411 |
+| 708 | `requirement_reconciliation.py` | `ObservationReconciliation` | `reason_codes` | `max_length=128` | - | protocol-bound | keep | R412 |
+| 709 | `requirement_reconciliation.py` | `QwenObservationReport` | `coverage_notes` | `max_length=4096` | - | protocol-bound | keep | R413 |
+| 710 | `requirement_reconciliation.py` | `QwenObservationReport` | `edit_requirement_ids` | `max_length=512` | - | protocol-bound | keep | R414 |
+| 711 | `requirement_reconciliation.py` | `QwenObservationReport` | `observations` | `max_length=512` | - | protocol-bound | keep | R415 |
+| 712 | `reviewed_placement.py` | `PlacementEdit` | `instruction` | `max_length=65536` | - | protocol-bound | keep | R416 |
+| 713 | `reviewed_placement.py` | `PlacementEdit` | `target` | `max_length=4096` | - | protocol-bound | keep | R417 |
+| 714 | `reviewed_placement.py` | `PlacementFinalCountAttestation` | `final_instances` | `max_length=MAX_FINAL_INSTANCES` | - | protocol-bound | keep | R418 |
+| 715 | `reviewed_placement.py` | `PlacementObservation` | `evidence` | `max_length=65536` | - | protocol-bound | keep | R419 |
+| 716 | `reviewed_placement.py` | `PlacementSourceAttestation` | `source_instances` | `max_length=MAX_EXISTING_INSTANCES` | - | protocol-bound | keep | R420 |
+| 717 | `reviewed_placement.py` | `decode_attestation_record` | `raw` | `max_bytes=ATTESTATION_MAX_BYTES` | - | protocol-bound | keep | R421 |
+| 718 | `reviewed_placement.py` | `parse_final_count_attestation` | `raw` | `max_bytes=min(max_bytes, ATTESTATION_MAX_BYTES)` | - | protocol-bound | keep | R422 |
+| 719 | `reviewed_plan_lineage.py` | `ReviewedLedgerLineage` | `parent_attempts` | `max_length=2` | - | protocol-bound | keep | R423 |
+| 720 | `reviewed_plan_lineage.py` | `ReviewedPlanLineage` | `references` | `max_length=MAX_LINEAGE_ITEMS` | - | safety-bound | keep | R424 |
+| 721 | `correction_gate.py` | `PreEditorOutcome` | `provider_failures` | `max_length=MAX_EDIT_PROVIDER_FAILURES` | - | protocol-bound | keep | R425 |
+| 722 | `correction_pipeline.py` | `CorrectionPipelineResult` | `provider_failures` | `max_length=MAX_EDIT_PROVIDER_FAILURES` | - | protocol-bound | keep | R425 |
+| 723 | `requirement_ledger.py` | `RequirementLedger` | `planner_attempts` | `max_length=MAX_PLANNER_ATTEMPTS` | - | protocol-bound | keep | R426 |
+| 724 | `reviewed_placement.py` | `PendingPlacementEvidence` | `edits` | `max_length=MAX_PLAN_KINDS` | - | protocol-bound | keep | R427 |
+| 725 | `reviewed_placement.py` | `PendingPlacementEvidence` | `observations` | `max_length=MAX_PLAN_KINDS` | - | protocol-bound | keep | R427 |
+| 726 | `reviewed_placement.py` | `PlacementProposal` | `response_artifact_ids` | `max_length=AUDIT_RECEIPT_MAX_CALLS` | - | protocol-bound | keep | R428 |
+| 727 | `reviewed_placement.py` | `PlacementProposal` | `response_sha256s` | `max_length=AUDIT_RECEIPT_MAX_CALLS` | - | protocol-bound | keep | R428 |
+| 728 | `sam3_contracts.py` | `SamQuery` | `text` | `max_length=SAM_QUERY_MAX_TEXT_CHARACTERS` | - | protocol-bound | keep | R429 |
+| 729 | `sam3_contracts.py` | `SamQueryResult` | `candidates` | `max_length=SAM_QUERY_MAX_CANDIDATES` | - | protocol-bound | keep | R429 |
+| 730 | `sam_count_route.py` | `SamImageCount` | `phrase` | `max_length=CONCEPT_MAX_CHARACTERS` | - | protocol-bound | keep | R429 |
+| 731 | `sam_count_route.py` | `_ConceptWire` | `english_noun_phrase` | `max_length=CONCEPT_MAX_CHARACTERS` | - | protocol-bound | keep | R429 |
+| 732 | `judging_report.py` | `_read_case_file` | `-` | `max_bytes=MAX_DOCUMENT_BYTES` | - | safety-bound | keep | R11 |
 
 ## Reasons
 
@@ -695,7 +763,7 @@ Total caps: **664** in 113 files. Classes: protocol-bound 537, artifact-bound 78
 | R5 | protocol-bound | 1 | TCP/UDP port range of the socket API (16-bit) |
 | R6 | artifact-bound | 45 | SQLite INTEGER storage limit (signed 64-bit): the largest value the ledger column, count parameter or evidence integer can hold; not a deployment ceiling |
 | R7 | protocol-bound | 76 | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
-| R8 | protocol-bound | 15 | documented parameter range of the OpenAI-compatible, Gemini or Anthropic API |
+| R8 | protocol-bound | 13 | documented parameter range of the OpenAI-compatible, Gemini or Anthropic API |
 | R9 | protocol-bound | 7 | 16-bit socket port domain with zero disallowed for a configured listener. |
 | R10 | protocol-bound | 2 | int32 wire width of top_k on the narrowest supported runtime (llama.cpp int32_t, vlm_runtime.MAX_TOP_K); vLLM and SGLang take larger ints, so the shared bound is the narrowest |
 | R11 | safety-bound | 3 | parser, archive or import bound that guards against hostile or corrupt input |
@@ -712,356 +780,411 @@ Total caps: **664** in 113 files. Classes: protocol-bound 537, artifact-bound 78
 | R22 | protocol-bound | 1 | seed range of the editor wire (EditRequest.seed) and of the placement record that stores it: a non-negative signed 64-bit integer; not the VLM sampler's int32 seed, which this field wrongly borrowed before A3 |
 | R23 | protocol-bound | 1 | Technical pixel differences are expressed in decoded 8-bit channel units. |
 | R24 | protocol-bound | 3 | SAM wire bound of 128 candidates per query; the plural probe asks for one more as a sentinel and clamps at the wire, so the profile follows the wire |
-| R25 | protocol-bound | 1 | implementation capability stated in the source: the stage implements no more repair or retry than this, a larger value would be ignored; the bound is the constant the stage itself checks (contracts.CONCEPT_SELECTION_REPAIR_CALLS) |
-| R26 | protocol-bound | 1 | concept-pool-v1 wire carries at most MAX_WIRE_POOL_CONCEPTS concepts (256, pinned equal by a test); a larger pool limit could never be reached |
-| R27 | protocol-bound | 1 | query characters of the knowledge auto-bundle request schema (named wire constant); the profile follows the wire |
-| R28 | safety-bound | 1 | decompression-bomb bound on a reference decoded once before downscaling (_REFERENCE_DECODE_PIXELS_LIMIT; PM ruling, decision 462 spirit) |
-| R29 | protocol-bound | 2 | fixed-width identifier or index field of an artifact name or record |
-| R30 | protocol-bound | 1 | mathematical domain (PM ruling A3): a share of the job deadline in (0, 1]; above 1 no round could fit the job deadline, which the start rule already checks |
-| R31 | artifact-bound | 1 | planner ledger vocabulary (PM ruling A3): requirement_ledger.py:458 refuses two attempts of one kind per provider and the stage labels every attempt after the first reevaluation, so a third local attempt cannot be recorded |
-| R32 | protocol-bound | 1 | index or count field of an evidence record fixed by the qualification protocol (the planner attempt sequence PLANNER_ATTEMPT_PROTOCOL_LIMIT that the ledger and the profile requirement_planner.max_attempts share) |
-| R33 | protocol-bound | 1 | count of the preservation goals of a pipeline input, fixed at 512 by the verifier chain (VerificationValidationContext, ResultGateInput, the visual verifier and the R1 manifests each bound it at 512); the intake keeps the same wire bound so a larger list is refused there and not by a later stage |
-| R34 | protocol-bound | 1 | count of the preservation bindings of an editor request, MAX_BINDINGS (512), the same bound as the verification item list that the result gate reads; support assembly refuses a larger union by name before the request is built |
-| R35 | artifact-bound | 2 | reference area of the pinned FLUX.2 Klein pipeline (FLUX_REFERENCE_MAX_PIXELS, decision 55); the FLUX-only evidence record echoes the listener cap that the same constant bounds |
-| R36 | artifact-bound | 2 | property of the pinned model or provider model family (FLUX2_KLEIN_MAX_REFERENCE_IMAGES, the BFL Klein card count; the FLUX-only HTTP evidence record echoes the same constant that the profile count is checked against) |
-| R37 | protocol-bound | 1 | the live FLUX.2 smoke sends at most two cases in one native-list call (case_names has the same bound); the record mirrors that fixed scenario |
-| R38 | protocol-bound | 2 | mathematical unit interval; the actual acceptance floor is required qualification fixture-plan configuration |
-| R39 | artifact-bound | 1 | float cutoff arithmetic of a REAL ledger column: the integer is converted to a double, so the bound only keeps that conversion in range (an int above 2**1023 raises OverflowError); it is not the SQLite INTEGER limit and clamps no deployment value |
-| R40 | protocol-bound | 1 | width of the licence identifier of the durable licence record (LicenceEntry, 512 characters); the generation reference record repeats it so a copy the record would refuse is refused at intake |
-| R41 | protocol-bound | 1 | width of the rights holder of the durable licence record (LicenceEntry, 1,024 characters); the generation reference record repeats it so a copy the record would refuse is refused at intake |
-| R42 | protocol-bound | 1 | count of the attribution duties of the durable licence record (LicenceEntry, 32 items); the generation reference record repeats it so a copy the record would refuse is refused at intake |
-| R43 | safety-bound | 1 | authentication PIN policy bound |
-| R44 | protocol-bound | 1 | mathematical domain of a percentile (0 to 100), not a deployment choice |
-| R45 | artifact-bound | 1 | reference area of the pinned FLUX.2 Klein pipeline (FLUX_REFERENCE_MAX_PIXELS, decision 55); only the FLUX route downscales, a Qwen-Image reference is never resized |
-| R46 | protocol-bound | 1 | length of an unlocated reply excerpt in a stored planner-attempt record: the reply schema already caps an excerpt at MAX_LEDGER_TEXT characters, so the record's length field cannot exceed what the parser accepts (the record keeps the length, never the text) |
-| R47 | protocol-bound | 1 | index or count field of an evidence record fixed by the qualification protocol (union of the optional requirement ids and the optional preservation ids, each capped at MAX_GATE_REASONS in ResultGateInput) |
-| R48 | protocol-bound | 1 | utilization fraction: it cannot exceed 1.0 (mathematical domain of the quantity); the lower bound 0.5 is checked next to it |
-| R49 | protocol-bound | 2 | bytes per cache element: the widest floating-point element is 8 bytes (format domain of the quantity) |
-| R50 | safety-bound | 1 | MAX_PROBE_INPUT_IMAGES: a reference-count probe never sends more input images than this safety constant in one request; the command line is tied to it |
-| R51 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_REWRITE_CALLS, tied by test) |
-| R52 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_LEDGER_CALLS, tied by test) |
-| R53 | protocol-bound | 11 | Versioned planner/count reply parser bound, shared with its stored evidence record; constrains hostile field representations, not a deployment or model choice. |
-| R54 | protocol-bound | 1 | Mathematical domain of a cosine similarity: its exact range is [-1, 1], independent of the configured quality threshold. |
-| R55 | protocol-bound | 1 | TCP/UDP port is a 16-bit unsigned protocol field; the configured listener port must be representable. |
-| R56 | protocol-bound | 1 | Mirrors the versioned SAM request wire bound (SamQuery.max_candidates le=128, sam3_contracts.py): the correction profile must not accept a value the SAM service refuses. |
-| R57 | protocol-bound | 3 | Query parameter of a knowledge-store list endpoint whose upper bound is the validated profile value KnowledgeApiSettings.record_scan_limit (a variable, not a source literal; the scanner matches the keyword); the profile value itself is bounded by SQLITE_COUNT_LIMIT_MAX. |
-| R58 | protocol-bound | 1 | ImagesEditExtensionField is seed or strength; the owner refuses duplicates, so the two-symbol extension wire cannot exceed eight entries. Governing consumer: config.py:2663,2686-2688. |
-| R59 | protocol-bound | 1 | The same two-symbol ImagesEditExtensionField wire and duplicate refusal govern the external endpoint. Governing consumer: config.py:2663,4278-4279. |
-| R60 | protocol-bound | 1 | Unique scopes must be a subset of the exact receiver route scope vocabulary; its cardinality is the ceiling. Governing consumer: config.py:314-327,6745-6749; knowledge_service_identity.py:76,108. |
-| R61 | protocol-bound | 1 | Unique media types must be a subset of the three raster decode media types; its cardinality is the ceiling. Governing consumer: config.py:328,6772-6776; knowledge_auto_bundles.py:282-284. |
-| R62 | protocol-bound | 1 | The client rejects duplicates and anything outside the same three-type raster wire domain. Governing consumer: config.py:328,8697-8702; auto_reference_client.py:234. |
-| R63 | protocol-bound | 1 | profile_provider_id admits only local, claude or gemini; every legal wire symbol is shorter than 64 characters. Governing consumer: config.py:9034-9040; vlm_provider_ids.py:31-35,82-93. |
-| R64 | protocol-bound | 1 | The label must equal evidence_class_of(provider_id), a closed evidence vocabulary whose longest value fits 64 characters. Governing consumer: config.py:9165-9169; concept_selection_schema.py:54-66,186-194. |
-| R65 | protocol-bound | 1 | profile_provider_id admits only the three explicit provider wire symbols, all shorter than 64 characters. Governing consumer: config.py:9140-9142; vlm_provider_ids.py:31-35,82-93. |
-| R66 | protocol-bound | 1 | resolve_prompt accepts only the registered prompt ids, each shorter than 128 characters, and checks its exact digest. Governing consumer: config.py:9204; concept_selection_prompts.py:354-368,386-399. |
-| R67 | protocol-bound | 1 | The parser accepts only (), (same,) or (same,narrower), depending on prompt kind; no legal relation tuple exceeds two. Governing consumer: config.py:9204; concept_selection_prompts.py:34,371-383. |
-| R68 | protocol-bound | 1 | profile_provider_id admits only the three explicit provider wire symbols, all shorter than 64 characters. Governing consumer: config.py:10691-10696; vlm_provider_ids.py:31-35,82-93. |
-| R69 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:1058-1061 service-id grammar; contracts.py:82-88 RegistryId used in service evidence |
-| R70 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:1292-1295 service-id grammar; contracts.py:82-88 RegistryId |
-| R71 | artifact-bound | 4 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:3221-3290,3627-3642 approved Qwen/FLUX component and safetensors package identities; fixed family/variant/task/format strings |
-| R72 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. editor_package_identity.py:107 quantization_profile width128; config.py:3221-3290,3627-3642 approved package identities |
-| R73 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. local_editor.py:315-324 Sdxl backend rejects negative_prompt above SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS |
-| R74 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. images_edit_endpoint.py:100,295-304 model multipart field byte bound; openai_transport_safety.py:25-35 identifier parser |
-| R75 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:14376-14389 route model binding; OpenAIImagesEditorSettings.model / images_edit_endpoint.py:100,295-304 (128); editor_package_identity.py:113 package model id |
-| R76 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. sqlite_driver.py:58-65 SqlitePolicy accepted-risk ASCII parser refuses above 1024 |
-| R77 | safety-bound | 2 | PM ruling C4A-UPSTREAM-01(b): bounded parsing of runtime-generated non-choice metadata. Producer: sqlite_driver.py:122,129,172-200; gemini_smoke.py:444-446,574-576. |
-| R78 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. sqlite_driver.py:58-65 same SqlitePolicy parser; config.py:5118-5119 runtime identity validates it |
-| R79 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:5023-5040 PLANNER_CHAIN_COMBINATIONS; :5524-5529 rejects unsupported sequences, at most two members |
-| R80 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:308-310 five implemented MIME types; :5727-5734 unique subset validator |
-| R81 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:96-102,208-211 immutable embeddinggemma2 query prompt-name allowlist |
-| R82 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:96-102,208-211 immutable embeddinggemma2 document prompt-name allowlist |
-| R83 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:235-243 unique text/image modalities, at most two |
-| R84 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:105-106,280-283 unique subset of PNG/JPEG/WebP, at most three |
-| R85 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. knowledge_contracts.py:452 actor_id RegistryId; contracts.py:82-88 width128; config.py:6693-6698 development-actor grammar |
-| R86 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:751-777 gateway-actor grammar; knowledge_contracts.py:452 actor_id RegistryId / contracts.py:82-88 |
-| R87 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. correction_http_client.py:133 expected_service_id width128; contracts.py:82-88 and r1_cli_manifests.py:90 service_id RegistryId |
-| R88 | protocol-bound | 2 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): correction_jobs_api.py:1791-1796 / correction_production.py:299-303 forwards the actor; correction_jobs.py:877,97,5517-5519 validates actor_id with the 128-character identifier grammar. |
-| R89 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. vlm_provider_ids.py:31-35 closed provider ids; config.py:8033-8037 profile_provider_id normalizer |
-| R90 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. dino_server.py:80 request.model width256; ocr_contracts.py:76 inherited text-reader request.model width256 |
-| R91 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. contracts.py:330 CorrectionRequest.provider_profile_id uses RegistryId from :82-88 (128) |
-| R92 | safety-bound | 2 | orphan client schema, no constructor (src/image_correction/config.py:11120; src/image_correction/concept_retrieval_client.py:30,63,69; grep src/ scripts/ tools/); retained safety-bound by PM closeout ruling. |
-| R93 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:54,145-148 generator-id grammar (64); run_generation_e2e.py:352 (128); shared GENERATOR_ID_PATTERN and RegistryId at load |
-| R94 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:127 aspect-ratio four-digit grammar; run_generation_e2e.py:386-389 fullmatch; shared ASPECT_RATIO_PATTERN at load |
-| R95 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:128 size four-digit grammar; run_generation_e2e.py:391 fullmatch; shared SIZE_PATTERN at load |
-| R96 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. contracts.py:82-88 RegistryId (128); run_generation_e2e.py:424-428 consumer TypeAdapter; shared RegistryId at load |
-| R97 | protocol-bound | 1 | The repair evidence records at most one index per entry of the bounded first planner reply (decision 795). |
-| R98 | safety-bound | 3 | The registered edit document reuses the source approval parser's 1000-entry intake limit. |
-| R99 | artifact-bound | 1 | The exact member length comes from the authenticated snapshot manifest and bounds the member read. |
-| R100 | artifact-bound | 1 | The reviewed unpacked Mistral snapshot manifest explicitly excludes archive members from its authenticated file inventory. |
-| R101 | safety-bound | 1 | Bounds untrusted manifest allocation before JSON decode and pinned digest validation. |
-| R102 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:79. |
-| R103 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:80. |
-| R104 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:81. |
-| R105 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:82. |
-| R106 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:84. |
-| R107 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:85. |
-| R108 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:86. |
-| R109 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:123. |
-| R110 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:124. |
-| R111 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:126. |
-| R112 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:127. |
-| R113 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:128. |
-| R114 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:129. |
-| R115 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:145. |
-| R116 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:146. |
-| R117 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:147. |
-| R118 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:148. |
-| R119 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:149. |
-| R120 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:150. |
-| R121 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:151. |
-| R122 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:152. |
-| R123 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:153. |
-| R124 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:154. |
-| R125 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:155. |
-| R126 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:156. |
-| R127 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:157. |
-| R128 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:158. |
-| R129 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:159. |
-| R130 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:92. |
-| R131 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:93. |
-| R132 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:94. |
-| R133 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:95. |
-| R134 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:96. |
-| R135 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:97. |
-| R136 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:98. |
-| R137 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:99. |
-| R138 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:100. |
-| R139 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:101. |
-| R140 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:104. |
-| R141 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:105. |
-| R142 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:106. |
-| R143 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:107. |
-| R144 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:108. |
-| R145 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:109. |
-| R146 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:115. |
-| R147 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:116. |
-| R148 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:123. |
-| R149 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:124. |
-| R150 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:125. |
-| R151 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:126. |
-| R152 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:127. |
-| R153 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:128. |
-| R154 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:129. |
-| R155 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:130. |
-| R156 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:132. |
-| R157 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:133. |
-| R158 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:135. |
-| R159 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:140. |
-| R160 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:141. |
-| R161 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:142. |
-| R162 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:143. |
-| R163 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:144. |
-| R164 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:146. |
-| R165 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:147. |
-| R166 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:148. |
-| R167 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:149. |
-| R168 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:150. |
-| R169 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:151. |
-| R170 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:152. |
-| R171 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:153. |
-| R172 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:154. |
-| R173 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:155. |
-| R174 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:156. |
-| R175 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:158. |
-| R176 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:159. |
-| R177 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:160. |
-| R178 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:161. |
-| R179 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:162. |
-| R180 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:163. |
-| R181 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:165. |
-| R182 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:166. |
-| R183 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:167. |
-| R184 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:169. |
-| R185 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:170. |
-| R186 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:171. |
-| R187 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:172. |
-| R188 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:173. |
-| R189 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:177. |
-| R190 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:183. |
-| R191 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:184. |
-| R192 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:190. |
-| R193 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:191. |
-| R194 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:62. |
-| R195 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:63. |
-| R196 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:64. |
-| R197 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:66. |
-| R198 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:71. |
-| R199 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:72. |
-| R200 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:73. |
-| R201 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:74. |
-| R202 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:75. |
-| R203 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:76. |
-| R204 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:78. |
-| R205 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:86. |
-| R206 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:87. |
-| R207 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:88. |
-| R208 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:89. |
-| R209 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:90. |
-| R210 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:92. |
-| R211 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:94. |
-| R212 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:95. |
-| R213 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:96. |
-| R214 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:97. |
-| R215 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:100. |
-| R216 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:102. |
-| R217 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:107. |
-| R218 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:108. |
-| R219 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:109. |
-| R220 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:110. |
-| R221 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:111. |
-| R222 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:112. |
-| R223 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:113. |
-| R224 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:114. |
-| R225 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:115. |
-| R226 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:122. |
-| R227 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:123. |
-| R228 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:124. |
-| R229 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:125. |
-| R230 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:126. |
-| R231 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:127. |
-| R232 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:129. |
-| R233 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:130. |
-| R234 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:131. |
-| R235 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:132. |
-| R236 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:133. |
-| R237 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:134. |
-| R238 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:135. |
-| R239 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:136. |
-| R240 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:137. |
-| R241 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:143. |
-| R242 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:147. |
-| R243 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:148. |
-| R244 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:149. |
-| R245 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:151. |
-| R246 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:152. |
-| R247 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:153. |
-| R248 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:154. |
-| R249 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:155. |
-| R250 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:156. |
-| R251 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:157. |
-| R252 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:158. |
-| R253 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:161. |
-| R254 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:69. |
-| R255 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:72. |
-| R256 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:74. |
-| R257 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:78. |
-| R258 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:79. |
-| R259 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:80. |
-| R260 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:81. |
-| R261 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:82. |
-| R262 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:83. |
-| R263 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:84. |
-| R264 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:85. |
-| R265 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:86. |
-| R266 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:87. |
-| R267 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:88. |
-| R268 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:89. |
-| R269 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:90. |
-| R270 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:91. |
-| R271 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:92. |
-| R272 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:93. |
-| R273 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:94. |
-| R274 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:95. |
-| R275 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:96. |
-| R276 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:97. |
-| R277 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:98. |
-| R278 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:101. |
-| R279 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:102. |
-| R280 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:103. |
-| R281 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:104. |
-| R282 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:106. |
-| R283 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:107. |
-| R284 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:108. |
-| R285 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:109. |
-| R286 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:111. |
-| R287 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:113. |
-| R288 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:114. |
-| R289 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:115. |
-| R290 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:116. |
-| R291 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:117. |
-| R292 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:118. |
-| R293 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:119. |
-| R294 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:120. |
-| R295 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:121. |
-| R296 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:123. |
-| R297 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:124. |
-| R298 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:125. |
-| R299 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:126. |
-| R300 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:127. |
-| R301 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:128. |
-| R302 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:134. |
-| R303 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:135. |
-| R304 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:136. |
-| R305 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:140. |
-| R306 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:142. |
-| R307 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:143. |
-| R308 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:144. |
-| R309 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:145. |
-| R310 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:146. |
-| R311 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:147. |
-| R312 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:148. |
-| R313 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:149. |
-| R314 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:150. |
-| R315 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:158. |
-| R316 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:165. |
-| R317 | protocol-bound | 22 | Knowledge API cursor, revision precondition or idempotency identifier width. |
-| R318 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:70. |
-| R319 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:74. |
-| R320 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:75. |
-| R321 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:77. |
-| R322 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:84. |
-| R323 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:102. |
-| R324 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:104. |
-| R325 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:106. |
-| R326 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:107. |
-| R327 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:112. |
-| R328 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:113. |
-| R329 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:147. |
-| R330 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:151. |
-| R331 | protocol-bound | 1 | Closed Qwen vision-smoke reply schema bounds the compact concurrency observation summary. |
-| R332 | protocol-bound | 1 | Closed Qwen vision-smoke reply schema bounds the single dominant-colour label. |
-| R333 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:60. |
-| R334 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:81. |
-| R335 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:123. |
-| R336 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:126. |
-| R337 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:133. |
-| R338 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:139. |
-| R339 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:158. |
-| R340 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:65. |
-| R341 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:70. |
-| R342 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:74. |
-| R343 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:79. |
-| R344 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:84. |
-| R345 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:86. |
-| R346 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:111. |
-| R347 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:112. |
-| R348 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:118. |
-| R349 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:120. |
-| R350 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:132. |
-| R351 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:133. |
-| R352 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:134. |
-| R353 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:147. |
-| R354 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:57. |
-| R355 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:58. |
-| R356 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:59. |
-| R357 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:60. |
-| R358 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:67. |
-| R359 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:94. |
-| R360 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:82. |
-| R361 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:83. |
-| R362 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:87. |
-| R363 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:88. |
-| R364 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:91. |
-| R365 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:98. |
-| R366 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:99. |
-| R367 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:100. |
-| R368 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:109. |
-| R369 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:112. |
-| R370 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:116. |
-| R371 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:118. |
-| R372 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:120. |
-| R373 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:123. |
-| R374 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:125. |
+| R25 | protocol-bound | 1 | concept-pool-v1 wire carries at most MAX_WIRE_POOL_CONCEPTS concepts (256, pinned equal by a test); a larger pool limit could never be reached |
+| R26 | protocol-bound | 1 | query characters of the knowledge auto-bundle request schema (named wire constant); the profile follows the wire |
+| R27 | safety-bound | 1 | decompression-bomb bound on a reference decoded once before downscaling (_REFERENCE_DECODE_PIXELS_LIMIT; PM ruling, decision 462 spirit) |
+| R28 | protocol-bound | 2 | fixed-width identifier or index field of an artifact name or record |
+| R29 | protocol-bound | 1 | mathematical domain (PM ruling A3): a share of the job deadline in (0, 1]; above 1 no round could fit the job deadline, which the start rule already checks |
+| R30 | artifact-bound | 1 | planner ledger vocabulary (PM ruling A3): requirement_ledger.py:458 refuses two attempts of one kind per provider and the stage labels every attempt after the first reevaluation, so a third local attempt cannot be recorded |
+| R31 | protocol-bound | 1 | index or count field of an evidence record fixed by the qualification protocol (the planner attempt sequence PLANNER_ATTEMPT_PROTOCOL_LIMIT that the ledger and the profile requirement_planner.max_attempts share) |
+| R32 | protocol-bound | 1 | count of the preservation goals of a pipeline input, fixed at 512 by the verifier chain (VerificationValidationContext, ResultGateInput, the visual verifier and the R1 manifests each bound it at 512); the intake keeps the same wire bound so a larger list is refused there and not by a later stage |
+| R33 | protocol-bound | 1 | count of the preservation bindings of an editor request, MAX_BINDINGS (512), the same bound as the verification item list that the result gate reads; support assembly refuses a larger union by name before the request is built |
+| R34 | artifact-bound | 2 | reference area of the pinned FLUX.2 Klein pipeline (FLUX_REFERENCE_MAX_PIXELS, decision 55); the FLUX-only evidence record echoes the listener cap that the same constant bounds |
+| R35 | artifact-bound | 2 | property of the pinned model or provider model family (FLUX2_KLEIN_MAX_REFERENCE_IMAGES, the BFL Klein card count; the FLUX-only HTTP evidence record echoes the same constant that the profile count is checked against) |
+| R36 | protocol-bound | 1 | the live FLUX.2 smoke sends at most two cases in one native-list call (case_names has the same bound); the record mirrors that fixed scenario |
+| R37 | protocol-bound | 2 | mathematical unit interval; the actual acceptance floor is required qualification fixture-plan configuration |
+| R38 | artifact-bound | 1 | float cutoff arithmetic of a REAL ledger column: the integer is converted to a double, so the bound only keeps that conversion in range (an int above 2**1023 raises OverflowError); it is not the SQLite INTEGER limit and clamps no deployment value |
+| R39 | protocol-bound | 1 | width of the licence identifier of the durable licence record (LicenceEntry, 512 characters); the generation reference record repeats it so a copy the record would refuse is refused at intake |
+| R40 | protocol-bound | 1 | width of the rights holder of the durable licence record (LicenceEntry, 1,024 characters); the generation reference record repeats it so a copy the record would refuse is refused at intake |
+| R41 | protocol-bound | 1 | count of the attribution duties of the durable licence record (LicenceEntry, 32 items); the generation reference record repeats it so a copy the record would refuse is refused at intake |
+| R42 | safety-bound | 1 | authentication PIN policy bound |
+| R43 | protocol-bound | 1 | mathematical domain of a percentile (0 to 100), not a deployment choice |
+| R44 | artifact-bound | 1 | reference area of the pinned FLUX.2 Klein pipeline (FLUX_REFERENCE_MAX_PIXELS, decision 55); only the FLUX route downscales, a Qwen-Image reference is never resized |
+| R45 | protocol-bound | 1 | length of an unlocated reply excerpt in a stored planner-attempt record: the reply schema already caps an excerpt at MAX_LEDGER_TEXT characters, so the record's length field cannot exceed what the parser accepts (the record keeps the length, never the text) |
+| R46 | protocol-bound | 1 | index or count field of an evidence record fixed by the qualification protocol (union of the optional requirement ids and the optional preservation ids, each capped at MAX_GATE_REASONS in ResultGateInput) |
+| R47 | protocol-bound | 1 | utilization fraction: it cannot exceed 1.0 (mathematical domain of the quantity); the lower bound 0.5 is checked next to it |
+| R48 | protocol-bound | 2 | bytes per cache element: the widest floating-point element is 8 bytes (format domain of the quantity) |
+| R49 | safety-bound | 1 | MAX_PROBE_INPUT_IMAGES: a reference-count probe never sends more input images than this safety constant in one request; the command line is tied to it |
+| R50 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_REWRITE_CALLS, tied by test) |
+| R51 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_LEDGER_CALLS, tied by test) |
+| R52 | protocol-bound | 11 | Versioned planner/count reply parser bound, shared with its stored evidence record; constrains hostile field representations, not a deployment or model choice. |
+| R53 | protocol-bound | 1 | Mathematical domain of a cosine similarity: its exact range is [-1, 1], independent of the configured quality threshold. |
+| R54 | protocol-bound | 1 | TCP/UDP port is a 16-bit unsigned protocol field; the configured listener port must be representable. |
+| R55 | protocol-bound | 1 | Mirrors the versioned SAM request wire bound (SamQuery.max_candidates le=128, sam3_contracts.py): the correction profile must not accept a value the SAM service refuses. |
+| R56 | protocol-bound | 3 | Query parameter of a knowledge-store list endpoint whose upper bound is the validated profile value KnowledgeApiSettings.record_scan_limit (a variable, not a source literal; the scanner matches the keyword); the profile value itself is bounded by SQLITE_COUNT_LIMIT_MAX. |
+| R57 | protocol-bound | 1 | Managed Images Edit derives its input cardinality from ImagesEditExtensionField and requires unique entries. |
+| R58 | protocol-bound | 1 | The Images Edit client derives its input cardinality from ImagesEditExtensionField and requires unique entries. |
+| R59 | protocol-bound | 1 | Unique scopes must be a subset of the exact receiver route scope vocabulary; its cardinality is the ceiling. Governing consumer: config.py:314-327,6745-6749; knowledge_service_identity.py:76,108. |
+| R60 | protocol-bound | 1 | Unique media types must be a subset of the three raster decode media types; its cardinality is the ceiling. Governing consumer: config.py:328,6772-6776; knowledge_auto_bundles.py:282-284. |
+| R61 | protocol-bound | 1 | The client rejects duplicates and anything outside the same three-type raster wire domain. Governing consumer: config.py:328,8697-8702; auto_reference_client.py:234. |
+| R62 | protocol-bound | 1 | profile_provider_id admits only local, claude or gemini; every legal wire symbol is shorter than 64 characters. Governing consumer: config.py:9034-9040; vlm_provider_ids.py:31-35,82-93. |
+| R63 | protocol-bound | 1 | The label must equal evidence_class_of(provider_id), a closed evidence vocabulary whose longest value fits 64 characters. Governing consumer: config.py:9165-9169; concept_selection_schema.py:54-66,186-194. |
+| R64 | protocol-bound | 1 | profile_provider_id admits only the three explicit provider wire symbols, all shorter than 64 characters. Governing consumer: config.py:9140-9142; vlm_provider_ids.py:31-35,82-93. |
+| R65 | protocol-bound | 1 | resolve_prompt accepts only the registered prompt ids, each shorter than 128 characters, and checks its exact digest. Governing consumer: config.py:9204; concept_selection_prompts.py:354-368,386-399. |
+| R66 | protocol-bound | 1 | The parser accepts only (), (same,) or (same,narrower), depending on prompt kind; no legal relation tuple exceeds two. Governing consumer: config.py:9204; concept_selection_prompts.py:34,371-383. |
+| R67 | protocol-bound | 1 | profile_provider_id admits only the three explicit provider wire symbols, all shorter than 64 characters. Governing consumer: config.py:10691-10696; vlm_provider_ids.py:31-35,82-93. |
+| R68 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:1058-1061 service-id grammar; contracts.py:82-88 RegistryId used in service evidence |
+| R69 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:1292-1295 service-id grammar; contracts.py:82-88 RegistryId |
+| R70 | artifact-bound | 4 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:3221-3290,3627-3642 approved Qwen/FLUX component and safetensors package identities; fixed family/variant/task/format strings |
+| R71 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. editor_package_identity.py:107 quantization_profile width128; config.py:3221-3290,3627-3642 approved package identities |
+| R72 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. images_edit_endpoint.py:100,295-304 model multipart field byte bound; openai_transport_safety.py:25-35 identifier parser |
+| R73 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:14376-14389 route model binding; OpenAIImagesEditorSettings.model / images_edit_endpoint.py:100,295-304 (128); editor_package_identity.py:113 package model id |
+| R74 | safety-bound | 2 | PM ruling C4A-UPSTREAM-01(b): bounded parsing of runtime-generated non-choice metadata. Producer: sqlite_driver.py:122,129,172-200; gemini_smoke.py:444-446,574-576. |
+| R75 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:5023-5040 PLANNER_CHAIN_COMBINATIONS; :5524-5529 rejects unsupported sequences, at most two members |
+| R76 | protocol-bound | 1 | C4a QA F1/F2. Knowledge import bounds the input by its structural-validator media vocabulary and requires a unique subset. |
+| R77 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:96-102,208-211 immutable embeddinggemma2 query prompt-name allowlist |
+| R78 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:96-102,208-211 immutable embeddinggemma2 document prompt-name allowlist |
+| R79 | protocol-bound | 1 | C4a QA F1/F2. The embedding protocol uses a unique subset of EmbeddingModality with text required by the family validator. |
+| R80 | protocol-bound | 1 | C4a QA F1/F2. The embedding image protocol uses a unique subset of EMBEDDING_IMAGE_MEDIA_TYPES validated by the embedding family. |
+| R81 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. knowledge_contracts.py:452 actor_id RegistryId; contracts.py:82-88 width128; config.py:6693-6698 development-actor grammar |
+| R82 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:751-777 gateway-actor grammar; knowledge_contracts.py:452 actor_id RegistryId / contracts.py:82-88 |
+| R83 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. correction_http_client.py:133 expected_service_id width128; contracts.py:82-88 and r1_cli_manifests.py:90 service_id RegistryId |
+| R84 | protocol-bound | 2 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): correction_jobs_api.py:1791-1796 / correction_production.py:299-303 forwards the actor; correction_jobs.py:877,97,5517-5519 validates actor_id with the 128-character identifier grammar. |
+| R85 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. vlm_provider_ids.py:31-35 closed provider ids; config.py:8033-8037 profile_provider_id normalizer |
+| R86 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. dino_server.py:80 request.model width256; ocr_contracts.py:76 inherited text-reader request.model width256 |
+| R87 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. contracts.py:330 CorrectionRequest.provider_profile_id uses RegistryId from :82-88 (128) |
+| R88 | safety-bound | 2 | orphan client schema, no constructor (src/image_correction/config.py:11120; src/image_correction/concept_retrieval_client.py:30,63,69; grep src/ scripts/ tools/); retained safety-bound by PM closeout ruling. |
+| R89 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:54,145-148 generator-id grammar (64); run_generation_e2e.py:352 (128); shared GENERATOR_ID_PATTERN and RegistryId at load |
+| R90 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:127 aspect-ratio four-digit grammar; run_generation_e2e.py:386-389 fullmatch; shared ASPECT_RATIO_PATTERN at load |
+| R91 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:128 size four-digit grammar; run_generation_e2e.py:391 fullmatch; shared SIZE_PATTERN at load |
+| R92 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. contracts.py:82-88 RegistryId (128); run_generation_e2e.py:424-428 consumer TypeAdapter; shared RegistryId at load |
+| R93 | protocol-bound | 1 | The repair evidence records at most one index per entry of the bounded first planner reply (decision 795). |
+| R94 | safety-bound | 3 | The registered edit document reuses the source approval parser's 1000-entry intake limit. |
+| R95 | artifact-bound | 1 | The exact member length comes from the authenticated snapshot manifest and bounds the member read. |
+| R96 | artifact-bound | 1 | The reviewed unpacked Mistral snapshot manifest explicitly excludes archive members from its authenticated file inventory. |
+| R97 | safety-bound | 1 | Bounds untrusted manifest allocation before JSON decode and pinned digest validation. |
+| R98 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:79. |
+| R99 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:80. |
+| R100 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:81. |
+| R101 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:82. |
+| R102 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:84. |
+| R103 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:85. |
+| R104 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:86. |
+| R105 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:123. |
+| R106 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:124. |
+| R107 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:126. |
+| R108 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:127. |
+| R109 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:128. |
+| R110 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:129. |
+| R111 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:145. |
+| R112 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:146. |
+| R113 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:147. |
+| R114 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:148. |
+| R115 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:149. |
+| R116 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:150. |
+| R117 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:151. |
+| R118 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:152. |
+| R119 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:153. |
+| R120 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:154. |
+| R121 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:155. |
+| R122 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:156. |
+| R123 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:157. |
+| R124 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:158. |
+| R125 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:159. |
+| R126 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:92. |
+| R127 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:93. |
+| R128 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:94. |
+| R129 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:95. |
+| R130 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:96. |
+| R131 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:97. |
+| R132 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:98. |
+| R133 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:99. |
+| R134 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:100. |
+| R135 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:101. |
+| R136 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:104. |
+| R137 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:105. |
+| R138 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:106. |
+| R139 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:107. |
+| R140 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:108. |
+| R141 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:109. |
+| R142 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:115. |
+| R143 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:116. |
+| R144 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:123. |
+| R145 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:124. |
+| R146 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:125. |
+| R147 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:126. |
+| R148 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:127. |
+| R149 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:128. |
+| R150 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:129. |
+| R151 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:130. |
+| R152 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:132. |
+| R153 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:133. |
+| R154 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:135. |
+| R155 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:140. |
+| R156 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:141. |
+| R157 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:142. |
+| R158 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:143. |
+| R159 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:144. |
+| R160 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:146. |
+| R161 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:147. |
+| R162 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:148. |
+| R163 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:149. |
+| R164 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:150. |
+| R165 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:151. |
+| R166 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:152. |
+| R167 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:153. |
+| R168 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:154. |
+| R169 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:155. |
+| R170 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:156. |
+| R171 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:158. |
+| R172 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:159. |
+| R173 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:160. |
+| R174 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:161. |
+| R175 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:162. |
+| R176 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:163. |
+| R177 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:165. |
+| R178 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:166. |
+| R179 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:167. |
+| R180 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:169. |
+| R181 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:170. |
+| R182 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:171. |
+| R183 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:172. |
+| R184 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:173. |
+| R185 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:177. |
+| R186 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:183. |
+| R187 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:184. |
+| R188 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:190. |
+| R189 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:191. |
+| R190 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:62. |
+| R191 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:63. |
+| R192 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:64. |
+| R193 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:66. |
+| R194 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:71. |
+| R195 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:72. |
+| R196 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:73. |
+| R197 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:74. |
+| R198 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:75. |
+| R199 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:76. |
+| R200 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:78. |
+| R201 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:86. |
+| R202 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:87. |
+| R203 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:88. |
+| R204 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:89. |
+| R205 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:90. |
+| R206 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:92. |
+| R207 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:94. |
+| R208 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:95. |
+| R209 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:96. |
+| R210 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:97. |
+| R211 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:100. |
+| R212 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:102. |
+| R213 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:107. |
+| R214 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:108. |
+| R215 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:109. |
+| R216 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:110. |
+| R217 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:111. |
+| R218 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:112. |
+| R219 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:113. |
+| R220 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:114. |
+| R221 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:115. |
+| R222 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:122. |
+| R223 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:123. |
+| R224 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:124. |
+| R225 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:125. |
+| R226 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:126. |
+| R227 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:127. |
+| R228 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:129. |
+| R229 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:130. |
+| R230 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:131. |
+| R231 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:132. |
+| R232 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:133. |
+| R233 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:134. |
+| R234 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:135. |
+| R235 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:136. |
+| R236 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:137. |
+| R237 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:143. |
+| R238 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:147. |
+| R239 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:148. |
+| R240 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:149. |
+| R241 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:151. |
+| R242 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:152. |
+| R243 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:153. |
+| R244 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:154. |
+| R245 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:155. |
+| R246 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:156. |
+| R247 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:157. |
+| R248 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:158. |
+| R249 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:161. |
+| R250 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:69. |
+| R251 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:72. |
+| R252 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:74. |
+| R253 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:78. |
+| R254 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:79. |
+| R255 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:80. |
+| R256 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:81. |
+| R257 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:82. |
+| R258 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:83. |
+| R259 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:84. |
+| R260 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:85. |
+| R261 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:86. |
+| R262 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:87. |
+| R263 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:88. |
+| R264 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:89. |
+| R265 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:90. |
+| R266 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:91. |
+| R267 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:92. |
+| R268 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:93. |
+| R269 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:94. |
+| R270 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:95. |
+| R271 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:96. |
+| R272 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:97. |
+| R273 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:98. |
+| R274 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:101. |
+| R275 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:102. |
+| R276 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:103. |
+| R277 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:104. |
+| R278 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:106. |
+| R279 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:107. |
+| R280 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:108. |
+| R281 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:109. |
+| R282 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:111. |
+| R283 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:113. |
+| R284 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:114. |
+| R285 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:115. |
+| R286 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:116. |
+| R287 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:117. |
+| R288 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:118. |
+| R289 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:119. |
+| R290 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:120. |
+| R291 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:121. |
+| R292 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:123. |
+| R293 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:124. |
+| R294 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:125. |
+| R295 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:126. |
+| R296 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:127. |
+| R297 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:128. |
+| R298 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:134. |
+| R299 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:135. |
+| R300 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:136. |
+| R301 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:140. |
+| R302 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:142. |
+| R303 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:143. |
+| R304 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:144. |
+| R305 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:145. |
+| R306 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:146. |
+| R307 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:147. |
+| R308 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:148. |
+| R309 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:149. |
+| R310 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:150. |
+| R311 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:158. |
+| R312 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:165. |
+| R313 | protocol-bound | 22 | Knowledge API cursor, revision precondition or idempotency identifier width. |
+| R314 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:70. |
+| R315 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:74. |
+| R316 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:75. |
+| R317 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:77. |
+| R318 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:84. |
+| R319 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:102. |
+| R320 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:104. |
+| R321 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:106. |
+| R322 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:107. |
+| R323 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:112. |
+| R324 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:113. |
+| R325 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:147. |
+| R326 | artifact-bound | 1 | Full runtime declaration and consumer witness. Reviewed as artifact-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-06.md:151. |
+| R327 | protocol-bound | 1 | Closed Qwen vision-smoke reply schema bounds the compact concurrency observation summary. |
+| R328 | protocol-bound | 1 | Closed Qwen vision-smoke reply schema bounds the single dominant-colour label. |
+| R329 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:60. |
+| R330 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:81. |
+| R331 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:123. |
+| R332 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:126. |
+| R333 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:133. |
+| R334 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:139. |
+| R335 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:158. |
+| R336 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:65. |
+| R337 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:70. |
+| R338 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:74. |
+| R339 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:79. |
+| R340 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:84. |
+| R341 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:86. |
+| R342 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:111. |
+| R343 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:112. |
+| R344 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:118. |
+| R345 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:120. |
+| R346 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:132. |
+| R347 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:133. |
+| R348 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:134. |
+| R349 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:147. |
+| R350 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:57. |
+| R351 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:58. |
+| R352 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:59. |
+| R353 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:60. |
+| R354 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:67. |
+| R355 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-09.md:94. |
+| R356 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:82. |
+| R357 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:83. |
+| R358 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:87. |
+| R359 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:88. |
+| R360 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:91. |
+| R361 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:98. |
+| R362 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:99. |
+| R363 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:100. |
+| R364 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:109. |
+| R365 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:112. |
+| R366 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:116. |
+| R367 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:118. |
+| R368 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:120. |
+| R369 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:123. |
+| R370 | safety-bound | 1 | Full runtime declaration and consumer witness. Reviewed as safety-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-10.md:125. |
+| R371 | protocol-bound | 1 | Resolved 2026-11-24 (read, reasoned). Distinct identities, not calls. One placement audit uses one client: every audit execution opens one `with self._service_context(), self._client_context() as client` (`audit_service.py:558`, `:704`, `:807`, `:912`), and `model_identity` is that client's `_model_id` (`audit_provider_clients.py:409`), so `execution.answerers` holds one identity per audit; the many calls (`MAX_PLACEMENT_CALLS` 1,024) add replies, not identities. Consumers agree: `correction_gate.py:304-314` and `placement_verification.py:566-571` need a unique non-empty list that contains the receipt model and have no length rule. 64 is the stored-evidence list width. Not run live; a future multi-client audit would need 65 distinct identities to fail. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:112. |
+| R372 | protocol-bound | 1 | The question is the ledger's own question text under the same constant; the ledger field itself was not opened. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:122. |
+| R373 | protocol-bound | 1 | Placement reply wire represents a box as four coordinates on the defined coordinate grid. |
+| R374 | protocol-bound | 2 | Observation reply and parser share the documented R-195 count domain of 0 through 999. |
+| R375 | protocol-bound | 2 | Observation wire emits the same bounded list schema its parser enforces and names the bounds refusal. |
+| R376 | protocol-bound | 1 | RFC 9110 section 15 limits HTTP status codes to the integers 100 through 599. |
+| R377 | safety-bound | 1 | Z3: planner reply, `MAX_LEDGER_TEXT` 4,096. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:92. |
+| R378 | protocol-bound | 2 | The planner wire and ledger share the checked numeric representation from planner_wire_schema.py and language_fields.py. The stored value carries a bound model count. |
+| R379 | protocol-bound | 6 | The planner wire and ledger share the 512-item protocol domain. Selector or dependency identifiers must address admitted rows, and readers check membership. |
+| R380 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:93. |
+| R381 | safety-bound | 1 | Z3 (stored copy of a capped reply field). Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:94. |
+| R382 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:95. |
+| R383 | protocol-bound | 1 | `contracts/REQUIREMENT_PLANNER.md:199` ("the root `language` (at most 8 BCP 47 tags)"); wire schema `planner_wire_schema.py:309` `maxItems`. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:96. |
+| R384 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:97. |
+| R385 | safety-bound | 1 | Source comment `:833`: never more reasons than the checker has distinct checks. The count of distinct checks was not enumerated this turn (`unmeasured`); the pattern `_REASON_CODE` bounds each code. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:98. |
+| R386 | protocol-bound | 1 | Producers are fixed strings; 256 never binds. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:99. |
+| R387 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:100. |
+| R388 | safety-bound | 1 | Z3. Joined carrier text above 4,096: `unmeasured`. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:101. |
+| R389 | safety-bound | 1 | Stored diagnostic evidence is truncated with an explicit omitted counter, never refused. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:102. |
+| R390 | safety-bound | 1 | As row 44. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:103. |
+| R391 | safety-bound | 1 | As row 44. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:104. |
+| R392 | safety-bound | 1 | Evidence record size; producer truncation equals the field width. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:105. |
+| R393 | safety-bound | 1 | As row 47. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:106. |
+| R394 | protocol-bound | 1 | `contracts/REQUIREMENT_PLANNER.md:78`: "at most 4096 characters in the payload". Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:107. |
+| R395 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:108. |
+| R396 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:109. |
+| R397 | safety-bound | 1 | Z3. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:110. |
+| R398 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:111. |
+| R399 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:112. |
+| R400 | safety-bound | 1 | Z3. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:113. |
+| R401 | safety-bound | 2 | Context strings are untrusted locations in the planner reply. The same wire width and local parser bound each field before exact source-span binding. |
+| R402 | protocol-bound | 1 | The distinct codes come from the closed `PlannerIssueCode` set, far below 512 (set size not counted this turn). Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:114. |
+| R403 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:115. |
+| R404 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:117. |
+| R405 | protocol-bound | 1 | As row 38. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:118. |
+| R406 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:119. |
+| R407 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:120. |
+| R408 | safety-bound | 1 | Z3 (stored copy). Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:121. |
+| R409 | safety-bound | 1 | Bounds a stored locator that can embed prompt-derived key names; refusal by the pydantic model. Enumeration of locator forms: `unmeasured`. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:122. |
+| R410 | protocol-bound | 1 | Z2 (`MAX_SHORT_TEXT`). Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:127. |
+| R411 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:128. |
+| R412 | protocol-bound | 1 | The distinct reason set is a handful of literals; `dict.fromkeys` dedups; 128 is the identifier width. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:129. |
+| R413 | protocol-bound | 1 | Z2. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:130. |
+| R414 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:131. |
+| R415 | protocol-bound | 1 | Z1. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:132. |
+| R416 | protocol-bound | 1 | Z2 (`MAX_TRANSPORT_PROMPT`, `..._4B-runtime-03` rows 83, 84). Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:142. |
+| R417 | protocol-bound | 1 | Z2. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:143. |
+| R418 | protocol-bound | 1 | Z4 (box list bound). Measured in `..._4B-runtime-02` F1: a 64-instance attestation is 2,595 bytes. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:144. |
+| R419 | protocol-bound | 1 | Z2: the schema width equals the envelope and never binds the plan evidence. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:145. |
+| R420 | protocol-bound | 1 | Z4. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:149. |
+| R421 | protocol-bound | 1 | Measured in `..._4B-runtime-02` F1: the largest schema-valid source attestation (256 clauses, 64 instances) is 37,747 bytes, so 262,144 never binds a legal record. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:150. |
+| R422 | protocol-bound | 1 | Measured in `..._4B-runtime-02` F1: the largest legal final attestation is 2,595 bytes, so the clamp never binds a legal object (same call as that file's row 86, `protocol-bound`). Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-07.md:153. |
+| R423 | protocol-bound | 1 | This record keeps only the local planner sequence of one initial call and one repair. |
+| R424 | safety-bound | 1 | The core permits at most 64 references as a vendor-neutral safety bound (`docs/note/N016-qwen-image-2-1-weellm-service-planning.md:44`, item 3; `MAX_REFERENCES` 64, `editor_contracts.py:43`); the profile ceiling is 10. Reviewed in R3_T93_RATCHET_EVIDENCE_4B-runtime-08.md:69. |
+| R425 | protocol-bound | 2 | Diagnostic wire capacity is derived from the closed role vocabulary and the per-role record limit. record_edit_provider_failure applies that same per-role limit and de-duplicates the records. |
+| R426 | protocol-bound | 1 | The stored sequence shares the versioned attempt slots enforced when the profile selects a planner attempt count. |
+| R427 | protocol-bound | 2 | Stored placement items follow the kind domain the planner admitted for the placement request. |
+| R428 | protocol-bound | 2 | The paired response evidence lists follow the maximum call count of the versioned audit receipt. |
+| R429 | protocol-bound | 4 | The admitted SAM settings and versioned request, concept reply or result share the SAM wire allocation and count sentinel. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

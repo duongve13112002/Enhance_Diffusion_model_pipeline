@@ -197,6 +197,7 @@ vision:
   context_size: 28672
   max_output_tokens: 8192
   sampling_temperature: 0.0
+  sampling_temperature_max: 2.0
   sampling_top_p: 0.95
   sampling_top_k: 40
   sampling_min_p: 0.05
@@ -287,6 +288,7 @@ editor:
     transport_retries: 0
   local: &external_project_editor
     negative_prompt: null
+    max_negative_prompt_characters: 1024
     reference_manifest_required: false
     backend: null
     model_package_id: null

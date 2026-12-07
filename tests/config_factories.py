@@ -316,7 +316,7 @@ def make_flux2_backend_config(**kwargs: Any) -> Flux2BackendConfig:
 def make_sdxl_backend_config(**kwargs: Any) -> SdxlBackendConfig:
     # B3: a CUDA SDXL child needs its byte budget; test-owned 8 GB values (7 GiB, reserve 0).
     gpu_budget = {"vram_budget_bytes": 7 << 30, "vram_reserve_bytes": 0}
-    defaults = {"max_prompt_characters": 16_384}
+    defaults = {"max_prompt_characters": 16_384, "max_negative_prompt_characters": 1_024}
     if kwargs.get("device") == "cuda":
         defaults.update(gpu_budget)
     return SdxlBackendConfig(**_filled(kwargs, defaults))

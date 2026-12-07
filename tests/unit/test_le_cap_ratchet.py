@@ -48,12 +48,21 @@ def _rows(document: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+@pytest.fixture(scope="module")
+def forwarded() -> list[dict[str, Any]]:
+    document = inventory.load(inventory.FORWARDING_PATH)
+    assert document["schema"] == "le-cap-forwarding-v1"
+    return _rows(document)
+
+
 def test_scan_reads_the_runtime_source() -> None:
     assert len(scan.source_files(source_root())) >= MIN_MODULES
 
 
-def test_every_cap_is_classified(found: list[scan.Cap], document: dict[str, Any]) -> None:
-    classified = {row["key"] for row in _rows(document)}
+def test_every_cap_is_classified(
+    found: list[scan.Cap], document: dict[str, Any], forwarded: list[dict[str, Any]]
+) -> None:
+    classified = {row["key"] for row in [*_rows(document), *forwarded]}
     missing = [cap.key for cap in found if cap.key not in classified]
     assert not missing, (
         f"{len(missing)} unclassified le= cap(s); a cap on a user or deployment value is a "
@@ -77,10 +86,13 @@ def test_row_keys_are_unique(document: dict[str, Any]) -> None:
     assert len(keys) == len(set(keys))
 
 
-def test_counts_match(found: list[scan.Cap], document: dict[str, Any]) -> None:
+def test_counts_match(
+    found: list[scan.Cap], document: dict[str, Any], forwarded: list[dict[str, Any]]
+) -> None:
     rows = _rows(document)
     assert document["schema"] == inventory.SCHEMA
-    assert document["total"] == len(rows) == len(found)
+    assert document["total"] == len(rows)
+    assert len(rows) + len(forwarded) == len(found)
     assert document["by_class"] == inventory.counts_by_class(rows)
 
 
@@ -135,6 +147,34 @@ def _declaration(file: str, scope: str, field: str) -> ast.AnnAssign:
                 ):
                     return statement
     raise AssertionError(f"{file}: {scope}.{field} is not declared")
+
+
+def test_forwarding_calls_use_a_required_profile_value_and_have_full_witnesses(
+    found: list[scan.Cap], document: dict[str, Any], forwarded: list[dict[str, Any]]
+) -> None:
+    """Verify the explicit forwarding sites separately from source clamp counts."""
+    keys = {row["key"] for row in forwarded}
+    assert len(keys) == len(forwarded)
+    assert keys.isdisjoint(row["key"] for row in _rows(document))
+    actual = {cap.key: cap for cap in found if cap.key in keys}
+    assert set(actual) == keys
+    for row in forwarded:
+        cap = actual[row["key"]]
+        assert cap.value == f"max_bytes={row['operand']}"
+        assert isinstance(ast.parse(row["operand"], mode="eval").body, ast.Name | ast.Attribute)
+        producer = row["profile_value"]
+        owner, field = producer["name"].split(".")
+        declaration = _declaration(producer["file"], owner, field)
+        assert ast.unparse(declaration) == producer["declaration"]
+        assert isinstance(declaration.value, ast.Call)
+        assert ast.unparse(declaration.value.func) == "Field"
+        assert not declaration.value.args
+        assert {keyword.arg for keyword in declaration.value.keywords} == {"ge"}
+        assert len(row["reason"]) >= inventory.MIN_REASON_LENGTH
+    assert_source_witnesses(
+        cap_witnesses(actual.values()),
+        (row for row in manifest_witnesses(load_manifest(), "C13") if row.key in keys),
+    )
 
 
 def test_ceiling_free_fields_have_no_cap_and_no_hidden_default(

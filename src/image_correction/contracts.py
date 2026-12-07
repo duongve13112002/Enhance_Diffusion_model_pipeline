@@ -41,6 +41,7 @@ WIRE_SCHEMA_VERSION_V06: Literal["0.6"] = "0.6"
 # allows no other fallback, so no sequence is longer. ``requirement_planner.max_attempts``
 # may lower it, never raise it.
 PLANNER_ATTEMPT_PROTOCOL_LIMIT = 4
+LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES = 1_048_576
 PlannerWireRevision = Literal["v15", "v16"]
 # Capability-bound (decision 322): the cloud planner fallback and each cloud editor route
 # execute one ledger-reserved logical call per job or candidate and have no multi-call loop,
@@ -133,6 +134,7 @@ class CorrectionPolicy(ContractModel):
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
+    # Legacy wire form. CorrectionRuntime resolves omitted requests from the selected profile.
     preservation_mode: Literal["semantic", "pixel_exact"] = "semantic"
     require_same_size: StrictBool = True
     # Safety-bound (section 10, pixel integrity): a request asking for either is refused by

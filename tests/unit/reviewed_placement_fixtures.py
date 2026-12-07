@@ -282,6 +282,7 @@ def persist_placement_fixture(
     mode_source: str | None = None,
     candidate_review_mode: str | None = None,
     user_mask: bytes | None = None,
+    max_stopped_placement_evidence_bytes: int = 1_048_576,
 ) -> tuple[CorrectionJobStore, PlacementFixture]:
     """Publish actual encoded proposal bytes through the public store APIs.
 
@@ -315,6 +316,7 @@ def persist_placement_fixture(
             max_recovery_jobs=10,
             retention_seconds=0,
         ),
+        max_stopped_placement_evidence_bytes=max_stopped_placement_evidence_bytes,
     )
     parent, _ = store.create_job(
         proposal.parent_job_id,

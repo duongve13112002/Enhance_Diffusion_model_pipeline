@@ -1072,7 +1072,10 @@ class ReviewedExecutionRegistry:
                 )
                 if found is None:
                     raise ValueError("automatic placement evidence is unavailable")
-                raw = strict_placement_json(found[0].planning_evidence, max_bytes=limit)
+                raw = strict_placement_json(
+                    found[0].planning_evidence,
+                    max_bytes=correction.service.max_stopped_placement_evidence_bytes,
+                )
                 view = audit_receipt_view(parse_audit_receipt(raw.get("placement_receipt")))
                 provider, model, source = view.provider_id, view.model_id, view.evidence_source
             else:

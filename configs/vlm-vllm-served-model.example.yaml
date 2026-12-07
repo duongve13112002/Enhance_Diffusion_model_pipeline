@@ -232,6 +232,7 @@ vision:
   context_size: null
   max_output_tokens: 8192
   sampling_temperature: 0.0
+  sampling_temperature_max: 2.0
   sampling_top_p: 0.95
   sampling_top_k: 40
   sampling_min_p: 0.05

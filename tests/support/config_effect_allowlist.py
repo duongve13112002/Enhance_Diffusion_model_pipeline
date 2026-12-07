@@ -716,6 +716,13 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         ("config.GenerationStoreSettings.max_resumes_bound",),
     ),
     *_mapping(
+        "local_editor.py",
+        "SdxlBackendConfig.__post_init__",
+        "The editor registry forwards this setting into the worker backend config. The backend "
+        "refuses negative prompts above the selected limit before the pipeline is loaded.",
+        ("config.LocalEditorSettings.max_negative_prompt_characters",),
+    ),
+    *_mapping(
         "sam3_adapter.py",
         "Sam3Adapter._prepare_prompts",
         "Parity plan queries travel in SamRequest; the adapter forwards box prompts and labels "

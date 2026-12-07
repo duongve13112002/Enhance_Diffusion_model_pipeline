@@ -38,6 +38,7 @@ from image_correction.commit_identity import (
     is_commit_token,
     new_commit_token,
 )
+from image_correction.contracts import LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES
 from image_correction.deliverable_label import (
     BEST_EFFORT_TOKENS,
     MAX_UNMET_REQUIREMENTS,
@@ -779,11 +780,25 @@ class CorrectionJobStore:
         database_path: str | Path,
         artifact_root: str | Path,
         limits: CorrectionStoreLimits,
+        *,
+        max_placement_proposal_bytes: int = LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
+        max_stopped_placement_evidence_bytes: int = LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
     ) -> None:
         if not isinstance(limits, CorrectionStoreLimits):
             raise TypeError("limits must be CorrectionStoreLimits")
+        if type(max_placement_proposal_bytes) is not int or max_placement_proposal_bytes < 1:
+            raise ValueError("placement proposal byte limit must be positive")
+        if (
+            type(max_stopped_placement_evidence_bytes) is not int
+            or max_stopped_placement_evidence_bytes < 1
+        ):
+            raise ValueError("stopped placement evidence byte limit must be positive")
         self._project_root = resolve_project_root(project_root)
         self._limits = limits
+        # Standalone replay stores use historical bounds. Runtime composition supplies both
+        # required service profile values.
+        self._max_placement_proposal_bytes = max_placement_proposal_bytes
+        self._max_stopped_placement_evidence_bytes = max_stopped_placement_evidence_bytes
         self._auto_reference_leases: set[AutoReferenceLease] = set()
         self._origin_pid = os.getpid()
         self._handoff_busy_count = 0
@@ -1410,7 +1425,6 @@ class CorrectionJobStore:
         # Data decoding is deliberately local and never creates execution authority.
         from image_correction.reviewed_placement import (
             PLACEMENT_PROPOSAL_MEDIA_TYPE,
-            PROPOSAL_MAX_BYTES,
             decode_proposal,
             proposal_sha256,
         )
@@ -1436,8 +1450,12 @@ class CorrectionJobStore:
             PLACEMENT_PROPOSAL_MEDIA_TYPE,
         ):
             raise CorrectionJobConflictError("placement proposal artifact role or owner differs")
-        payload = self.read_artifact(publication.proposal_artifact_id)
-        proposal = decode_proposal(payload, max_bytes=PROPOSAL_MAX_BYTES)
+        payload = self._read_artifact(
+            connection,
+            publication.proposal_artifact_id,
+            max_bytes=self.max_placement_proposal_bytes,
+        )
+        proposal = decode_proposal(payload, max_bytes=self.max_placement_proposal_bytes)
         if (
             proposal_sha256(proposal) != publication.proposal_sha256
             or proposal.proposal_id != publication.proposal_id
@@ -1481,7 +1499,6 @@ class CorrectionJobStore:
         """
 
         from image_correction.reviewed_placement import (
-            PROPOSAL_MAX_BYTES,
             decode_proposal,
             resolve_attested_decision,
             validate_placement_child_lineage,
@@ -1490,8 +1507,12 @@ class CorrectionJobStore:
         reader = _TransactionPlacementReader(self, connection)
         try:
             proposal = decode_proposal(
-                reader.read_artifact(publication.proposal_artifact_id),
-                max_bytes=PROPOSAL_MAX_BYTES,
+                self._read_artifact(
+                    connection,
+                    publication.proposal_artifact_id,
+                    max_bytes=self.max_placement_proposal_bytes,
+                ),
+                max_bytes=self.max_placement_proposal_bytes,
             )
             validate_placement_child_lineage(reader, proposal)
             resolve_attested_decision(reader, proposal, decision)
@@ -2352,13 +2373,12 @@ class CorrectionJobStore:
         if kind is CorrectionArtifactKind.PLACEMENT_PROPOSAL:
             from image_correction.reviewed_placement import (
                 PLACEMENT_PROPOSAL_MEDIA_TYPE,
-                PROPOSAL_MAX_BYTES,
                 decode_proposal,
             )
 
             if media_type != PLACEMENT_PROPOSAL_MEDIA_TYPE:
                 raise CorrectionJobConflictError("placement proposal media type differs")
-            decode_proposal(data, max_bytes=PROPOSAL_MAX_BYTES)
+            decode_proposal(data, max_bytes=self.max_placement_proposal_bytes)
         elif kind in {
             CorrectionArtifactKind.PLACEMENT_ATTESTATION,
             CorrectionArtifactKind.PLACEMENT_FINAL_ATTESTATION,
@@ -2592,7 +2612,24 @@ class CorrectionJobStore:
         with self._connection() as connection:
             return self._read_artifact(connection, artifact_id)
 
-    def _read_artifact(self, connection: sqlite3.Connection, artifact_id: str) -> bytes:
+    @property
+    def max_placement_proposal_bytes(self) -> int:
+        return self._max_placement_proposal_bytes
+
+    @property
+    def max_stopped_placement_evidence_bytes(self) -> int:
+        return self._max_stopped_placement_evidence_bytes
+
+    def read_placement_proposal_artifact(self, artifact_id: str) -> bytes:
+        _validate_identifier(artifact_id, "artifact_id")
+        with self._connection() as connection:
+            return self._read_artifact(
+                connection, artifact_id, max_bytes=self.max_placement_proposal_bytes
+            )
+
+    def _read_artifact(
+        self, connection: sqlite3.Connection, artifact_id: str, *, max_bytes: int | None = None
+    ) -> bytes:
         row = connection.execute(
             """
             SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
@@ -2604,6 +2641,8 @@ class CorrectionJobStore:
         if row is None:
             raise CorrectionJobConflictError("correction artifact does not exist")
         record = _artifact_from_row(row)
+        if max_bytes is not None and record.size_bytes > max_bytes:
+            raise CorrectionJobConflictError("placement artifact exceeds its configured byte limit")
         if record.kind in _AUTO_REFERENCE_DERIVED_KINDS:
             started, _ = self._auto_reference_purge_reasons(record.job_id)
             if started - {"job_ended"} or self.placement_parent_reference_revoked(record.job_id):
@@ -3113,7 +3152,6 @@ class CorrectionJobStore:
     def _placement_reference_child(self, parent_job_id: str) -> str | None:
         """Resolve cleanup ownership from frozen F4 data, never mutable caller input."""
         from image_correction.reviewed_placement import (
-            PROPOSAL_MAX_BYTES,
             decode_proposal,
             proposal_sha256,
         )
@@ -3126,12 +3164,13 @@ class CorrectionJobStore:
             for item in self.artifacts_for_job(parent_job_id)
             if item.artifact_id == publication.proposal_artifact_id
             and item.kind is CorrectionArtifactKind.PLACEMENT_PROPOSAL
-            and item.size_bytes <= PROPOSAL_MAX_BYTES
+            and item.size_bytes <= self.max_placement_proposal_bytes
         ]
         if len(records) != 1:
             raise AutoReferencePurgeError("parent reference proposal ownership is unverifiable")
         proposal = decode_proposal(
-            self.read_artifact(records[0].artifact_id), max_bytes=PROPOSAL_MAX_BYTES
+            self.read_placement_proposal_artifact(records[0].artifact_id),
+            max_bytes=self.max_placement_proposal_bytes,
         )
         if (
             proposal_sha256(proposal) != publication.proposal_sha256
@@ -3337,7 +3376,7 @@ class CorrectionJobStore:
         """
         from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
         from image_correction.requirement_ledger import RequirementLedger
-        from image_correction.reviewed_placement import PROPOSAL_MAX_BYTES, PendingPlacementEvidence
+        from image_correction.reviewed_placement import PendingPlacementEvidence
 
         job = self.get_job(job_id)
         if (
@@ -3352,7 +3391,7 @@ class CorrectionJobStore:
             for item in self.artifacts_for_job(job_id)
             if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
         ]
-        if len(records) != 1 or records[0].size_bytes > PROPOSAL_MAX_BYTES:
+        if len(records) != 1 or records[0].size_bytes > self.max_stopped_placement_evidence_bytes:
             return False
         try:
             payload = loads_bounded(
@@ -5034,6 +5073,10 @@ class _TransactionPlacementReader:
     def __init__(self, store: CorrectionJobStore, connection: sqlite3.Connection) -> None:
         self._store = store
         self._connection = connection
+
+    @property
+    def max_stopped_placement_evidence_bytes(self) -> int:
+        return self._store.max_stopped_placement_evidence_bytes
 
     def get_job(self, job_id: str) -> DurableCorrectionJob | None:
         _validate_identifier(job_id, "job_id")

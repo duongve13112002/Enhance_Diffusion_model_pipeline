@@ -45,3 +45,17 @@ Evidence for the sweep that removed `le`/`lt` ceilings from user and deployment 
 ## Verification status
 
 Source and CPU tests only (focused files through `test_slot`); no live GPU or Linux run. Mutants and the Configuration audit rows are in the task file. Open items: R3-CEILING-SWEEP-2 (collection and length caps, raised floors, untied hand-written validator ceilings).
+
+### Runtime configuration collection bounds (C13 slice 1, R-261)
+
+Managed and external Images Edit extension lists derive their size limit from the form-field vocabulary. Knowledge import media types and embedding modalities and image media types derive theirs from the corresponding protocol vocabularies. Existing validators enforce uniqueness, membership and required values. The bounds apply while parsing the collection. The focused profile test checks a different valid ordering or subset, plus refusal of missing, invalid and oversized values. Installed Pydantic 2.13.5 declares `Field(max_length=...)` as a constraint on iterable inputs. See [profile schema](../../src/image_correction/config.py) and [profile test](../../tests/unit/test_runtime_config_protocol_collections.py).
+
+### Correction HTTP origin (C13 slice 2, R-261)
+
+The required correction client `url` follows the canonical origin validator and HTTPX parser. The profile loader bounds the YAML bytes. Remote origins still require HTTPS, explicit approval, and a credential. The offline test covers parser admission past the former field width and refusal for deletion of the field, a missing opt-in, and an origin with a path. See [client schema](../../src/image_correction/correction_http_client.py) and [profile test](../../tests/unit/test_correction_http_origin_profile.py).
+
+### Profile limits and replay (C13/C25 slice 3, decision 889)
+
+[Profile declarations](../../configs/README.md#explicit-settings-in-every-profile-r-255-r3-explicit-config) cover the vision temperature, SDXL negative prompt and placement proposal limits. Existing effective values preserve the old settings hashes and canonical proposal bytes. A proposal authored with a different configured limit carries that limit in its hashed record, and replay checks it against the trusted store budget. The C13 forwarding registry records the required profile producer and observed call operand separately from the source-cap ceiling. C25 audit retrieval notes can mention credentials in any language. The typed review gate requires review and the text grants no execution authority. See the [sampling tests](../../tests/unit/test_decision889_sampling_limits.py), [proposal tests](../../tests/unit/test_decision889_placement_limit.py), and [audit tests](../../tests/unit/test_audit_plan.py).
+
+The stopped-evidence reader has a separate required service setting. CPU replay verifies refusal at the historical setting and admission of the same 1.5 MiB record with a 2 MiB override. The proposal budget remains 1 MiB in both cases. [Replay test](../../tests/unit/test_decision889_placement_limit.py)

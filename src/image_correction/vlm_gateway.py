@@ -95,12 +95,9 @@ _MAX_CONTENT_PARTS = 256
 # forwarded (S5; no profile key). The group captures the declared subtype that the decoded
 # magic bytes must match.
 _DATA_IMAGE_URL = re.compile(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]*={0,2})")
-# Protocol-bound WP10 sampler ranges (``VlmRequestParameters`` in ``vlm_runtime.py`` and
-# ``VisionStageOverrides`` in ``config.py``): (minimum, maximum, minimum inclusive). They
-# are mirrored here so the hash-bound ``vlm_runtime.py`` stays unchanged; a unit test
-# pins them to the configuration bounds.
+# Protocol-bound WP10 sampler ranges: (minimum, maximum, minimum inclusive).
+# The selected vision profile supplies the separate temperature ceiling.
 _FLOAT_SAMPLER_RANGES: dict[str, tuple[float, float, bool]] = {
-    "temperature": (0.0, 2.0, True),
     "top_p": (0.0, 1.0, False),
     "min_p": (0.0, 1.0, True),
     "presence_penalty": (-2.0, 2.0, True),
@@ -150,6 +147,7 @@ class GatewayRequestPolicy:
     max_image_pixels: int
     max_json_schema_bytes: int
     max_json_schema_depth: int
+    sampling_temperature_max: float
     max_tokens_field: str
     thinking_budget_field: str | None
     repetition_penalty_field: str
@@ -169,6 +167,10 @@ class GatewayRequestPolicy:
                 raise ValueError("gateway request budgets must be positive integers")
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("gateway total image budget is smaller than one image budget")
+        if type(self.sampling_temperature_max) is not float or (
+            not math.isfinite(self.sampling_temperature_max) or self.sampling_temperature_max < 0
+        ):
+            raise ValueError("gateway temperature limit must be a finite nonnegative number")
 
 
 def gateway_request_policy(vision: Any) -> GatewayRequestPolicy:
@@ -189,6 +191,7 @@ def gateway_request_policy(vision: Any) -> GatewayRequestPolicy:
         max_image_pixels=service.max_image_pixels,
         max_json_schema_bytes=service.max_json_schema_bytes,
         max_json_schema_depth=service.max_json_schema_depth,
+        sampling_temperature_max=vision.sampling_temperature_max,
         max_tokens_field=adapter.max_tokens_field,
         thinking_budget_field=adapter.thinking_budget_field,
         repetition_penalty_field=adapter.repetition_penalty_field,
@@ -693,7 +696,10 @@ def _in_float_range(value: object, bounds: tuple[float, float, bool]) -> bool:
 
 
 def _validate_sampler_fields(payload: dict[str, Any], policy: GatewayRequestPolicy) -> None:
-    ranges = _FLOAT_SAMPLER_RANGES | {policy.repetition_penalty_field: _REPETITION_PENALTY_RANGE}
+    ranges = _FLOAT_SAMPLER_RANGES | {
+        "temperature": (0.0, policy.sampling_temperature_max, True),
+        policy.repetition_penalty_field: _REPETITION_PENALTY_RANGE,
+    }
     for name, bounds in ranges.items():
         value = payload.get(name)
         if value is not None and not _in_float_range(value, bounds):

@@ -30,6 +30,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # Protocol-bound: queries one SAM request can carry (versioned request schema). The service
 # setting ``segmentation.max_queries_per_request`` follows this bound, never the reverse.
 SAM_REQUEST_MAX_QUERIES = 64
+SAM_QUERY_MAX_CANDIDATES = 128
+SAM_QUERY_MAX_TEXT_CHARACTERS = 512
 MAX_MASK_BYTES = 32 * 1024 * 1024
 
 
@@ -73,13 +75,13 @@ class SamQuery(SamContractModel):
     """One text, geometry, or combined grounding request."""
 
     query_id: str
-    text: str | None = Field(default=None, max_length=512)
+    text: str | None = Field(default=None, max_length=SAM_QUERY_MAX_TEXT_CHARACTERS)
     boxes: tuple[NormalizedBox, ...] = Field(default=(), max_length=32)
     box_labels: tuple[Literal[0, 1], ...] = Field(default=(), max_length=32)
     selection: Literal["one", "all"] = "all"
     # Protocol-bound (R3-CEILING-SWEEP Q2): the versioned SAM request schema; the count route
     # asks for ``max_count + 1`` candidates, so ``SAM_COUNT_MAX`` follows this bound.
-    max_candidates: StrictInt = Field(ge=1, le=128)
+    max_candidates: StrictInt = Field(ge=1, le=SAM_QUERY_MAX_CANDIDATES)
 
     @field_validator("query_id")
     @classmethod
@@ -187,7 +189,7 @@ class SamQueryResult(SamContractModel):
 
     query_id: str
     status: Literal["detected", "not_detected", "review_required", "resource_limited"]
-    candidates: tuple[SamCandidate, ...] = Field(default=(), max_length=128)
+    candidates: tuple[SamCandidate, ...] = Field(default=(), max_length=SAM_QUERY_MAX_CANDIDATES)
 
     @model_validator(mode="after")
     def status_matches_candidates(self) -> SamQueryResult:

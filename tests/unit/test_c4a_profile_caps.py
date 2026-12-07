@@ -600,6 +600,24 @@ def _ruling_retained_rows() -> list[dict[str, Any]]:
             ("PM ruling C4A-UPSTREAM-01(b)", "orphan client schema, no constructor", "C4a QA F1/F2")
         )
     ]
+    # Decision 889 moved these three C4a witnesses from field metadata to their effective owners.
+    for scope, field in (
+        ("LocalEditorSettings", "negative_prompt"),
+        ("SqliteSettings", "sqlite_accepted_risk"),
+        ("SqliteRuntimeIdentity", "accepted_risk"),
+    ):
+        rows.append(
+            {
+                "key": f"image_correction/config.py::{scope}::{field}::effective-width",
+                "file": "image_correction/config.py",
+                "scope": scope,
+                "field": field,
+                "reason": "C4a QA F1/F2; decision 889 effective runtime width",
+                "class": "protocol-bound",
+                "action": "keep",
+                "effective_width": True,
+            }
+        )
     assert len(rows) == 34
     assert all(
         row["class"] in {"protocol-bound", "artifact-bound", "safety-bound"}
@@ -618,10 +636,35 @@ def test_ruling_external_and_mixed_widths_still_refuse_oversize(row: dict[str, A
     module = row["file"].removeprefix("image_correction/").removesuffix(".py").replace("/", ".")
     name = row["scope"].split(".")[0]
     schema = _schema(module, name)
+    if row.get("effective_width"):
+        field_name = row["field"]
+        if name == "LocalEditorSettings":
+            raw = _close_payload("dev.yaml", "editor.local")
+            limit = raw["max_negative_prompt_characters"]
+        elif name == "SqliteSettings":
+            raw = {"sqlite_driver": "stdlib", "sqlite_minimum_version": "3.0.0"}
+            limit = 1024
+        else:
+            raw = {
+                "driver": "stdlib",
+                "module_version": "test",
+                "distribution_version": "test",
+                "sqlite_version": "3.49.1",
+                "sqlite_source_id": "test source",
+                "minimum_version": "3.0.0",
+                "wal_reset_fixed": False,
+            }
+            limit = 1024
+        assert getattr(schema.model_validate(raw | {field_name: "a" * limit}), field_name) == (
+            "a" * limit
+        )
+        with pytest.raises(ValidationError, match=field_name.replace("sqlite_", "").split("_")[0]):
+            schema.model_validate(raw | {field_name: "a" * (limit + 1)})
+        return
     if row["field"] == "-":
-        assert issubclass(schema, OpenAIImagesEditorSettings)
+        assert schema is OpenAIImagesEditorSettings
         with pytest.raises(ValueError, match="must match the editor model identity"):
-            schema.reject_unsafe_raw_model_identity("a" * 129)
+            OpenAIImagesEditorSettings.reject_unsafe_raw_model_identity("a" * 129)
         return
     field = schema.model_fields[row["field"]]
     limits = [

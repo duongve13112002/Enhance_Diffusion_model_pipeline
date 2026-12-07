@@ -101,7 +101,7 @@ class VlmRequestParameters:
             # supported runtime (N030 A.1-A.2), so the answer must keep room.
             if self.thinking_budget_tokens >= self.max_output_tokens:
                 raise ValueError("thinking budget must stay below max_output_tokens")
-        _require_float("temperature", self.temperature, 0.0, 2.0, minimum_inclusive=True)
+        _require_float("temperature", self.temperature, 0.0, math.inf, minimum_inclusive=True)
         _require_float("top_p", self.top_p, 0.0, 1.0, minimum_inclusive=False)
         if self.top_k is not None:
             _require_int("top_k", self.top_k, 0, MAX_TOP_K)

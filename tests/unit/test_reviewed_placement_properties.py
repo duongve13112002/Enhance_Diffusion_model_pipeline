@@ -108,10 +108,14 @@ def test_t02_every_schema_field_or_nested_value_is_rejected_or_changes_exact_has
 ) -> None:
     proposal = placement_fixture().proposal
     raw = proposal.model_dump(mode="json")
-    # Only this named null field is omitted; populated parent metadata is bound by
-    # the synthesized-placement tests. Any future schema field still fails here.
+    # The baseline form omits both named null fields. Their non-null forms have
+    # separate tests. Any future schema field still fails here.
     assert proposal.auto_references is None
-    wire_fields = set(PlacementProposal.model_fields) - {"auto_references"}
+    assert proposal.max_placement_proposal_bytes is None
+    wire_fields = set(PlacementProposal.model_fields) - {
+        "auto_references",
+        "max_placement_proposal_bytes",
+    }
     assert set(raw) == wire_fields
     original_hash = proposal_sha256(proposal)
     paths = _paths(raw)

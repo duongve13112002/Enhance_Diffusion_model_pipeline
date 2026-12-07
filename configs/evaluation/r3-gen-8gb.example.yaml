@@ -136,6 +136,7 @@ vision:
   context_size: 28672
   max_output_tokens: 8192
   sampling_temperature: 0.0
+  sampling_temperature_max: 2.0
   sampling_top_p: 0.95
   sampling_top_k: 40
   sampling_min_p: 0.05
@@ -726,6 +727,7 @@ editor:
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
     # none, so the pipeline keeps zero negative embeddings; off in every profile.
     negative_prompt: null
+    max_negative_prompt_characters: 1024
     max_queue_depth: 16
     concurrency_mode: micro_batch
     max_batch_size: 2
@@ -790,6 +792,7 @@ editor:
     sdxl: *sdxl_editor
     flux2-klein:
       negative_prompt: null
+      max_negative_prompt_characters: 1024
       reference_manifest_required: true
       backend: flux2_klein_native_mask
       flux_global_edit:
@@ -985,6 +988,7 @@ editor:
         concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-service-qualification.
     qwen-image:
       negative_prompt: null
+      max_negative_prompt_characters: 1024
       reference_manifest_required: true
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -1185,6 +1189,7 @@ editor:
         concurrency_evidence_sha256: e3065b0a33b230ccb459e88148e50c2b06dd3b0b651102f3a53fef2217496cab
     qwen-image-2048:
       negative_prompt: null
+      max_negative_prompt_characters: 1024
       reference_manifest_required: true
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -2443,6 +2448,8 @@ correction:
     gateway_actor_id: null
     server_header_enabled: false
     max_metadata_bytes: 2097152
+    max_placement_proposal_bytes: 1048576
+    max_stopped_placement_evidence_bytes: 1048576
     max_prompt_characters: 65536
     max_image_bytes: 33554432
     max_request_bytes: 268435456
