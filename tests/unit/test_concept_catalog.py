@@ -15,6 +15,7 @@ from image_correction.concept_catalog import (
     ActiveCatalogue,
     ConceptCatalogue,
     ConceptCatalogueError,
+    IndexedAsset,
     activate_catalogue,
     build_concept_catalogue,
     stage_catalogue_snapshot,
@@ -219,13 +220,59 @@ def catalogue_of(
     text_projection: str = "semantic_text_v3",
     evaluated_at: datetime = NOW,
     rights_class_uses: RightsClassUses | None = None,
+    indexed_assets: set[IndexedAsset] | None = None,
 ) -> ConceptCatalogue:
     return build_concept_catalogue(
         records,
         text_projection=text_projection,
         evaluated_at=evaluated_at,
         rights_class_uses={} if rights_class_uses is None else rights_class_uses,
+        indexed_assets=indexed_assets,
     )
+
+
+def asset_membership(records: Sequence[KnowledgeRecord]) -> set[IndexedAsset]:
+    return {
+        (row.payload.asset.asset_id, row.payload.asset.version_id, row.payload.asset.sha256)
+        for row in records
+        if isinstance(row.payload, AssetPayload)
+    }
+
+
+def test_index_membership_counts_complete_partial_and_zero_by_exact_asset() -> None:
+    first = simple_records()
+    complete = simple_records("rice", "Rice", asset_id="asset-rice")
+    zero = simple_records("bun-cha", "Bún chả", asset_id="asset-bun")
+    extra = wrap(asset_payload("asset-extra", ("as-pho-bo",)), "asset-extra-v1")
+    wrong_digest = "0" * 64
+    bun_id, bun_version, _ = next(iter(asset_membership(zero)))
+    membership = (
+        asset_membership(first) | asset_membership(complete) | {(bun_id, bun_version, wrong_digest)}
+    )
+    catalogue = catalogue_of([*first, *complete, *zero, extra], indexed_assets=membership)
+    assert catalogue.by_id()["pho-bo"].asset_ids == ("asset-pho",)
+    assert set(catalogue.by_id()) == {"pho-bo", "rice"}
+    coverage = catalogue.coverage
+    assert coverage is not None
+    assert coverage.aggregate() == {
+        "complete": 1,
+        "partial": 1,
+        "zero": 1,
+        "indexed_links": 2,
+        "excluded_links": 2,
+    }
+    assert coverage.pending_index
+    assert coverage.excluded_by_reason == {"asset_not_indexed": 1, "asset_version_not_indexed": 1}
+
+
+def test_old_asset_version_produces_zero_coverage_instead_of_an_offer() -> None:
+    records = simple_records()
+    asset_id, _, digest = next(iter(asset_membership(records)))
+    catalogue = catalogue_of(records, indexed_assets={(asset_id, "old-version", digest)})
+    assert catalogue.concepts == ()
+    assert catalogue.coverage is not None
+    assert catalogue.coverage.zero == 1
+    assert catalogue.coverage.excluded_by_reason == {"asset_version_not_indexed": 1}
 
 
 def test_a_concept_with_an_active_asset_is_listed_with_the_production_projection() -> None:

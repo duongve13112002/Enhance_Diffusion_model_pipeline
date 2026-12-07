@@ -34,7 +34,8 @@ from typing import Any, Literal
 
 from image_correction.concept_catalog import (
     ActiveCatalogue,
-    build_concept_catalogue,
+    CatalogueKey,
+    ConceptCatalogue,
     stage_catalogue_snapshot,
 )
 from image_correction.concept_model_pool import ConceptModelPool
@@ -58,7 +59,6 @@ from image_correction.concept_window_scoring import WindowScorer
 from image_correction.concept_window_stage import WindowSettings, plan_windows
 from image_correction.config import KnowledgeConceptRetrievalSettings
 from image_correction.embedding_families import EmbeddingRunIdentity
-from image_correction.knowledge_contracts import KnowledgeRecord
 from image_correction.reference_retrieval import HybridRetrievalSettings
 
 Kind = Literal["query", "document"]
@@ -210,11 +210,17 @@ def profile_digest(settings: KnowledgeConceptRetrievalSettings, *extra: str) -> 
 
 @dataclass
 class _Active:
-    revision: str
+    key: CatalogueKey
     catalogue: ActiveCatalogue
     identity: EmbeddingRunIdentity
     stack: ConceptRetrievalStack
     path: Path
+    readers: int = 0
+
+    def close(self) -> None:
+        self.catalogue.close()
+        with contextlib.suppress(OSError):
+            self.path.unlink()
 
 
 class ConceptRetrievalService:
@@ -224,8 +230,8 @@ class ConceptRetrievalService:
         settings: KnowledgeConceptRetrievalSettings,
         retrieval: HybridRetrievalSettings,
         catalogue_directory: Path,
-        load_records: Callable[[], Awaitable[Sequence[KnowledgeRecord]]],
-        index_revision: Callable[[], Awaitable[str | None]],
+        catalogue_key: Callable[[], Awaitable[CatalogueKey | None]],
+        load_catalogue: Callable[[CatalogueKey], Awaitable[ConceptCatalogue]],
         embedder: RuntimeEmbedder,
         models: ModelLender,
         digests: ServiceDigests,
@@ -240,8 +246,8 @@ class ConceptRetrievalService:
         self._settings = settings
         self._retrieval = retrieval
         self._directory = catalogue_directory
-        self._load_records = load_records
-        self._index_revision = index_revision
+        self._catalogue_key = catalogue_key
+        self._load_catalogue = load_catalogue
         self._embedder = embedder
         self._models = models
         self._digests = digests
@@ -249,6 +255,7 @@ class ConceptRetrievalService:
         self._max_document = max_document_characters
         self._monotonic = monotonic
         self._active: _Active | None = None
+        self._empty_key: CatalogueKey | None = None
         self._build: asyncio.Task[None] | None = None
         self._closed = False
         self._running = 0
@@ -262,9 +269,9 @@ class ConceptRetrievalService:
         for leftover in self._directory.glob("*.sqlite"):
             with contextlib.suppress(OSError):
                 leftover.unlink()
-        revision = await self._index_revision()
-        if revision is not None:
-            self._kick(revision)
+        key = await self._catalogue_key()
+        if key is not None:
+            self._kick(key)
 
     async def retrieve(self, request: ConceptRetrievalRequest) -> ConceptRetrievalResponse:
         started = self._monotonic()
@@ -318,10 +325,17 @@ class ConceptRetrievalService:
             if active is None:
                 return failed("catalogue_unusable")
             identity = self._identity(active)
+            active.readers += 1
             try:
                 result = await active.stack.run(request.text, model_quotes=request.model_quotes)
             except StackFailureError as error:
                 return failed(error.code, identity)
+            finally:
+                active.readers -= 1
+                if self._active is not active and not active.readers:
+                    active.close()
+            if await self._catalogue_key() != active.key or self._rights_lapsed(active):
+                return failed("catalogue_unusable")
             if result.refusal is not None:
                 return failed(result.refusal, identity)
             return self._response(request, active, identity, result, started)
@@ -334,17 +348,17 @@ class ConceptRetrievalService:
 
     async def _current(self) -> _Active | None:
         try:
-            revision = await self._index_revision()
+            key = await self._catalogue_key()
         except asyncio.CancelledError:
             raise
         except Exception:
             return None
-        if revision is None:
+        if key is None or key == self._empty_key:
             return None
         active = self._active
-        if active is not None and active.revision == revision and not self._rights_lapsed(active):
+        if active is not None and active.key == key and not self._rights_lapsed(active):
             return active
-        self._kick(revision)
+        self._kick(key)
         return None
 
     def _rights_lapsed(self, active: _Active) -> bool:
@@ -353,22 +367,19 @@ class ConceptRetrievalService:
         horizon = active.catalogue.catalogue.rights_horizon
         return horizon is not None and self._now() >= horizon
 
-    def _kick(self, revision: str) -> None:
+    def _kick(self, key: CatalogueKey) -> None:
         if self._closed or (self._build is not None and not self._build.done()):
             return
-        self._build = asyncio.create_task(self._build_catalogue(revision))
+        self._build = asyncio.create_task(self._build_catalogue(key))
         self._build.add_done_callback(_observe)
 
-    async def _build_catalogue(self, revision: str) -> None:
+    async def _build_catalogue(self, key: CatalogueKey) -> None:
         async with asyncio.timeout(self._settings.catalogue_build_seconds):
-            records = await self._load_records()
-            catalogue = await asyncio.to_thread(
-                build_concept_catalogue,
-                records,
-                text_projection=self._retrieval.text_projection,
-                evaluated_at=self._now(),
-                rights_class_uses=self._retrieval.rights_class_uses,
-            )
+            catalogue = await self._load_catalogue(key)
+            if not catalogue.concepts:
+                self._empty_key = key
+                self._replace_active(None)
+                return
             if any(len(item.text) > self._max_document for item in catalogue.concepts):
                 raise ValueError("a concept text exceeds the reranker document bound")
             identity = await self._embedder.identity()
@@ -391,16 +402,17 @@ class ConceptRetrievalService:
         except BaseException:
             scorer.__exit__(None, None, None)
             raise
-        previous, self._active = self._active, _Active(revision, active, identity, stack, path)
-        if previous is not None:
-            previous.catalogue.close()
-            with contextlib.suppress(OSError):
-                previous.path.unlink()
+        self._replace_active(_Active(key, active, identity, stack, path))
+
+    def _replace_active(self, active: _Active | None) -> None:
+        previous, self._active = self._active, active
+        if previous is not None and not previous.readers:
+            previous.close()
 
     def _identity(self, active: _Active) -> ConceptRetrievalIdentity:
         digests = self._digests
         return ConceptRetrievalIdentity(
-            snapshot_id=active.revision,
+            snapshot_id=active.key[0],
             catalogue_sha256=active.catalogue.catalogue.sha256,
             embedder_identity_sha256=active.identity.sha256(),
             reranker_identity_sha256=digests.reranker_identity_sha256,
@@ -457,11 +469,7 @@ class ConceptRetrievalService:
             build.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await build
-        active, self._active = self._active, None
-        if active is not None:
-            active.catalogue.close()
-            with contextlib.suppress(OSError):
-                active.path.unlink()
+        self._replace_active(None)
         closer = getattr(self._models, "aclose", None)
         if callable(closer):
             await closer()

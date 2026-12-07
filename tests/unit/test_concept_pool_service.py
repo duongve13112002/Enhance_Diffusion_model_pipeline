@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from image_correction.concept_catalog import CatalogueKey, ConceptCatalogue, IndexedAsset
 from image_correction.concept_pool_binding import PoolBindingRegistry
 from image_correction.concept_pool_contracts import (
     ConceptPoolRequest,
@@ -38,13 +39,13 @@ from image_correction.knowledge_contracts import (
 )
 from tests.unit.test_concept_catalog import (
     NOW,
+    asset_membership,
+    catalogue_of,
     concept_payload,
     rights_payload,
     simple_records,
     wrap,
 )
-from tests.unit.test_concept_retrieval_stack import FOLDED
-from tests.unit.test_reference_retrieval import retrieval_settings
 
 PRINCIPAL = "principal-a"
 DIGESTS = PoolDigests(restorer_identity_sha256="a" * 64, profile_sha256="b" * 64)
@@ -147,6 +148,8 @@ def block(**changes: Any) -> dict[str, Any]:
 class Harness:
     def __init__(self, project_tmp: Path, **changes: Any) -> None:
         self.revision: str | None = "rev-1"
+        self.generation = 0
+        self.membership: set[IndexedAsset] | None = None
         self.clock: datetime = NOW
         self.records: list[Any] = [
             *simple_records(
@@ -169,9 +172,8 @@ class Harness:
         restoring = self.settings.restoration
         self.service = ConceptPoolService(
             settings=self.settings,
-            retrieval=retrieval_settings(project_tmp, **FOLDED),
-            load_records=self._load,
-            index_revision=self._revision,
+            catalogue_key=self._key,
+            load_catalogue=self._catalogue,
             embedder=self.embedder,
             models=self.lender if restoring else None,
             digests=DIGESTS if restoring else PLAIN_DIGESTS,
@@ -184,8 +186,13 @@ class Harness:
         self.records_calls += 1
         return self.records
 
-    async def _revision(self) -> str | None:
-        return self.revision
+    async def _key(self) -> CatalogueKey | None:
+        return None if self.revision is None else (self.revision, self.generation)
+
+    async def _catalogue(self, _key: CatalogueKey) -> ConceptCatalogue:
+        return catalogue_of(
+            await self._load(), evaluated_at=self.clock, indexed_assets=self.membership
+        )
 
     async def settle(self) -> None:
         build = self.service._build
@@ -507,6 +514,27 @@ async def test_a_new_index_revision_makes_the_old_catalogue_unusable_at_once(
     assert after.identity is not None and after.identity.snapshot_id == "rev-2"
 
 
+async def test_store_commit_invalidates_pool_without_a_new_index(project_tmp: Path) -> None:
+    item = Harness(project_tmp)
+    item.membership = asset_membership(item.records)
+    try:
+        await item.ready()
+        before = await item.pool("pho bo")
+        assert before.pool[0].asset_ids == ("asset-pho",)
+        item.records = [record for record in item.records if record.record_id != "asset-pho"]
+        item.generation += 1
+        stale = await item.pool("pho bo")
+        assert stale.failure == "catalogue_unusable"
+        await item.settle()
+        after = await item.pool("pho bo")
+        assert after.status == "ok"
+        assert all("asset-pho" not in concept.asset_ids for concept in after.pool)
+        assert after.identity is not None and before.identity is not None
+        assert after.identity.snapshot_id == before.identity.snapshot_id
+    finally:
+        await item.service.close()
+
+
 async def test_pool_catalogue_rights_lapse_is_unusable(project_tmp: Path) -> None:
     expiry = NOW + timedelta(hours=1)
     item = Harness(project_tmp)
@@ -555,10 +583,19 @@ async def test_pool_catalogue_excludes_retired_unapproved_and_assetless_concepts
 
 async def test_the_build_is_single_flight(project_tmp: Path) -> None:
     item = Harness(project_tmp)
+    ready = asyncio.Event()
+    load = item._load
+
+    async def blocked() -> list[Any]:
+        await ready.wait()
+        return await load()
+
+    item._load = blocked  # type: ignore[method-assign]
     try:
         await item.service.start()
         answers = await asyncio.gather(*(item.pool("phở bò") for _ in range(2)))
         assert {answer.failure for answer in answers} == {"catalogue_unusable"}
+        ready.set()
         await item.settle()
     finally:
         await item.service.close()
@@ -655,7 +692,7 @@ async def test_close_stops_a_running_build(project_tmp: Path) -> None:
         await gate.wait()
         return item.records
 
-    item.service._load_records = blocked  # type: ignore[assignment]
+    item._load = blocked  # type: ignore[method-assign]
     await item.service.start()
     build = item.service._build
     assert build is not None and not build.done()
@@ -670,9 +707,8 @@ def test_a_restoring_pool_needs_its_lender_timeout_and_identity(project_tmp: Pat
     )
     registry = PoolBindingRegistry(max_entries=1, ttl_seconds=1.0)
     common: dict[str, Any] = {
-        "retrieval": retrieval_settings(project_tmp, **FOLDED),
-        "load_records": lambda: None,
-        "index_revision": lambda: None,
+        "catalogue_key": lambda: None,
+        "load_catalogue": lambda _key: None,
         "embedder": Embedder(),
         "bindings": registry,
     }

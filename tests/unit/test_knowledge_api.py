@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from collections.abc import Awaitable, Callable
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
 import image_correction.knowledge_api as knowledge_api_module
+from image_correction.concept_catalog import CatalogueCoverage
 from image_correction.config import KnowledgeApiSettings, KnowledgeCurationLimits
 from image_correction.curator_retrieval import CuratorRetrievalResult
 from image_correction.knowledge_api import (
@@ -248,6 +250,7 @@ def _client(
     authorizer: FixedAuthorizer | None = None,
     api_settings: KnowledgeApiSettings | None = None,
     production_service: KnowledgeProductionService | None = None,
+    catalogue_health: Callable[[], Awaitable[CatalogueCoverage | None]] | None = None,
 ) -> TestClient:
     settings = api_settings or _api_settings()
     app = create_knowledge_app(
@@ -264,6 +267,7 @@ def _client(
         record_scan_limit=17,
         authorizer=authorizer or FixedAuthorizer(GatewayPrincipal("curator-7")),
         production_service=production_service,
+        catalogue_health=catalogue_health,
     )
     return TestClient(app, raise_server_exceptions=False)
 
@@ -889,6 +893,46 @@ class CompleteProductionService(IndexOnlyService):
     ) -> FrozenReferenceBundle | None:
         self.calls.append(("bundle", (bundle_id, actor_id)))
         return self.bundle if bundle_id == "bundle-test" else None
+
+
+def test_catalogue_details_are_authenticated_but_aggregate_health_is_public(
+    project_root: Path, project_tmp: Path
+) -> None:
+    coverage = CatalogueCoverage(
+        complete=3,
+        partial=1,
+        zero=2,
+        indexed_links=4,
+        excluded_links=2,
+        pending_index=True,
+        excluded_by_reason={"asset_not_indexed": 2},
+    )
+
+    class CoveredIndex(IndexOnlyService):
+        async def get_index_status(self) -> IndexStatus:
+            status = await super().get_index_status()
+            return status.model_copy(update={"catalogue_coverage": coverage})
+
+    async def health_coverage() -> CatalogueCoverage:
+        return coverage
+
+    store = _store(project_root, project_tmp)
+    denied = _client(
+        store,
+        authorizer=FixedAuthorizer(None),
+        production_service=CoveredIndex(),
+        catalogue_health=health_coverage,
+    )
+    assert denied.get("/knowledge-v1/index/status").status_code in {401, 403}
+    health = denied.get("/health")
+    assert health.status_code == 200
+    assert health.json()["catalogue_coverage"] == coverage.aggregate()
+    authorized = _client(store, production_service=CoveredIndex())
+    status = authorized.get("/knowledge-v1/index/status")
+    assert status.status_code == 200
+    detail = status.json()["catalogueCoverage"]
+    assert detail["pending_index"] is True
+    assert detail["excluded_by_reason"] == {"asset_not_indexed": 2}
 
 
 def test_injected_index_service_is_used_and_deadline_is_enforced(

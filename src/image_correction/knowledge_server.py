@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import ipaddress
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -328,7 +327,6 @@ def compose_curator_service(
         concept_retrieval_service = compose_concept_retrieval_service(
             resolved,
             runtime,
-            store,
             concrete,
             owned_embeddings,
             concept_backend_factories,
@@ -346,7 +344,6 @@ def compose_curator_service(
         concept_pool_service = compose_concept_pool_service(
             resolved,
             runtime,
-            store,
             concrete,
             owned_embeddings,
             pool_bindings,
@@ -390,6 +387,7 @@ def compose_curator_service(
         # QA round 2: an owned in-process embedding reports a stranded lease or a
         # failed backend close on /health, as ``embed-serve`` does.
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
+        catalogue_health=None if concrete is None else concrete.catalogue_coverage,
         auto_bundle_service=auto_bundle_service,
         concept_retrieval_service=concept_retrieval_service,
         concept_pool_service=concept_pool_service,
@@ -526,29 +524,9 @@ def _runtime_embedder(runtime: KnowledgeRuntimeSettings, embeddings: object) -> 
     )
 
 
-def _store_readers(
-    store: KnowledgeStore,
-    runtime: KnowledgeRuntimeSettings,
-    production: ConcreteKnowledgeProductionService,
-) -> tuple[Callable[[], Awaitable[Sequence[Any]]], Callable[[], Awaitable[str | None]]]:
-    """The catalogue builders' record loader and active index revision reader."""
-
-    # The scan bound the production index build reads the same heads with.
-    max_records = runtime.api.record_scan_limit
-
-    async def load_records() -> Sequence[Any]:
-        return await asyncio.to_thread(store.list_current, max_records, require_complete=True)
-
-    async def index_revision() -> str | None:
-        return (await production.get_index_status()).active_revision
-
-    return load_records, index_revision
-
-
 def compose_concept_retrieval_service(
     resolved: ResolvedRuntimeSettings,
     runtime: KnowledgeRuntimeSettings,
-    store: KnowledgeStore,
     production: ConcreteKnowledgeProductionService,
     embeddings: object,
     factories: ConceptBackendFactories | None,
@@ -584,13 +562,12 @@ def compose_concept_retrieval_service(
             composed.restorer_identity_sha256,
         ),
     )
-    load_records, index_revision = _store_readers(store, runtime, production)
     return ConceptRetrievalService(
         settings=settings,
         retrieval=runtime.retrieval,
         catalogue_directory=directory,
-        load_records=load_records,
-        index_revision=index_revision,
+        catalogue_key=production.catalogue_key,
+        load_catalogue=production.load_concept_catalogue,
         embedder=_runtime_embedder(runtime, embeddings),
         models=composed.lender,
         digests=digests,
@@ -606,7 +583,6 @@ def compose_concept_retrieval_service(
 def compose_concept_pool_service(
     resolved: ResolvedRuntimeSettings,
     runtime: KnowledgeRuntimeSettings,
-    store: KnowledgeStore,
     production: ConcreteKnowledgeProductionService,
     embeddings: object,
     bindings: PoolBindingRegistry,
@@ -640,12 +616,10 @@ def compose_concept_pool_service(
         if composed is None
         else (composed.pool_profile_sha256, composed.restorer_identity_sha256)
     )
-    load_records, index_revision = _store_readers(store, runtime, production)
     return ConceptPoolService(
         settings=settings,
-        retrieval=runtime.retrieval,
-        load_records=load_records,
-        index_revision=index_revision,
+        catalogue_key=production.catalogue_key,
+        load_catalogue=production.load_concept_catalogue,
         embedder=_runtime_embedder(runtime, embeddings),
         models=None if composed is None else composed.lender,
         digests=PoolDigests(

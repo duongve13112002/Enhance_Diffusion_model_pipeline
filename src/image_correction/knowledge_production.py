@@ -21,6 +21,14 @@ from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from image_correction.concept_catalog import (
+    SEMANTIC_PROJECTIONS,
+    CatalogueCoverage,
+    CatalogueKey,
+    ConceptCatalogue,
+    ConceptCatalogueError,
+    build_concept_catalogue,
+)
 from image_correction.concept_pool_binding import PoolBindingRegistry
 from image_correction.config import KnowledgeAutoBundleSettings
 from image_correction.contracts import RegistryId, Sha256Digest
@@ -137,6 +145,7 @@ from image_correction.knowledge_store import (
     KnowledgeBlobUnavailableError,
     KnowledgeStore,
     KnowledgeStoredJsonError,
+    KnowledgeStoreError,
 )
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendFactory,
@@ -941,6 +950,8 @@ class ConcreteKnowledgeProductionService:
         self._path_identity_failure: str | None = None
         self._directory_lineages = _pin_production_directories(runtime, self._paths)
         self._lock = asyncio.Lock()
+        self._catalogue_lock = asyncio.Lock()
+        self._catalogue: tuple[CatalogueKey, ConceptCatalogue] | None = None
         self._bundle_lock = asyncio.Lock()
         # R3-A2: one lock per in-flight (principal, job, ledger) key, so identical
         # retries serialize while independent jobs freeze concurrently.
@@ -987,8 +998,89 @@ class ConcreteKnowledgeProductionService:
         )
 
     async def get_index_status(self) -> IndexStatus:
+        active = self._active
+        coverage = await self.catalogue_coverage(build=True)
         async with self._lock:
-            return self._status()
+            if self._active is not active:
+                coverage = None
+            return self._status().model_copy(update={"catalogue_coverage": coverage})
+
+    async def catalogue_key(self) -> CatalogueKey | None:
+        """Identify the activated index and the current generation of this pinned store."""
+        active = self._active
+        if active is None or self._closed:
+            return None
+        generation = await _run_owned_thread(self._store_generation)
+        if self._active is not active or self._closed:
+            return None
+        return active.snapshot.descriptor.snapshot_id, generation
+
+    def _store_generation(self) -> int:
+        with self._store.read_snapshot() as snapshot:
+            return snapshot.commit_generation()
+
+    def _cached_catalogue(self, key: CatalogueKey) -> ConceptCatalogue | None:
+        cached = self._catalogue
+        if cached is None or cached[0] != key:
+            return None
+        catalogue = cached[1]
+        horizon = catalogue.rights_horizon
+        return catalogue if horizon is None or self._now() < horizon else None
+
+    async def load_concept_catalogue(self, key: CatalogueKey) -> ConceptCatalogue:
+        """Project live approved facts through exact membership in the captured index."""
+        async with self._catalogue_lock:
+            cached = self._cached_catalogue(key)
+            if cached is not None:
+                return cached
+            active = self._active
+            if active is None or active.snapshot.descriptor.snapshot_id != key[0]:
+                raise ConceptCatalogueError("the active index changed during catalogue build")
+            catalogue = await _run_owned_thread(self._project_live_catalogue, active, key[1])
+            if self._active is not active or await self.catalogue_key() != key:
+                raise ConceptCatalogueError("the catalogue inputs changed during build")
+            self._catalogue = key, catalogue
+            return catalogue
+
+    def _project_live_catalogue(
+        self, active: ActivatedKnowledgeIndex, generation: int
+    ) -> ConceptCatalogue:
+        with self._store.read_snapshot() as snapshot:
+            if snapshot.commit_generation() != generation:
+                raise ConceptCatalogueError("the knowledge store advanced during catalogue build")
+            heads = snapshot.list_current(
+                self._runtime.api.record_scan_limit, require_complete=True
+            )
+        membership = {
+            (item.reference_asset_id, item.reference_version_id, item.reference_sha256)
+            for row in active.snapshot.records
+            if (item := row.candidate) is not None
+        }
+        return build_concept_catalogue(
+            heads,
+            text_projection=self._runtime.retrieval.text_projection,
+            evaluated_at=self._now(),
+            rights_class_uses=self._runtime.retrieval.rights_class_uses,
+            indexed_assets=membership,
+        )
+
+    async def catalogue_coverage(self, *, build: bool = False) -> CatalogueCoverage | None:
+        """Return current coverage. Public health only reads already projected data."""
+        if self._runtime.retrieval.text_projection not in SEMANTIC_PROJECTIONS:
+            return None
+        try:
+            async with asyncio.timeout(
+                milliseconds_to_seconds(self._runtime.api.public_request_timeout_ms)
+            ):
+                key = await self.catalogue_key()
+                if key is None:
+                    return None
+                catalogue = (
+                    await self.load_concept_catalogue(key) if build else self._cached_catalogue(key)
+                )
+                return None if catalogue is None else catalogue.coverage
+        except (ConceptCatalogueError, KnowledgeStoreError, TimeoutError):
+            return None
 
     async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
         if self._transfer_reader_policy is None or self._transfer_reader_factory is None:
@@ -1614,6 +1706,10 @@ class ConcreteKnowledgeProductionService:
                 principal_id=principal_id,
                 request_sha256=request_sha256,
             )
+            if self._active is not active and any(keyword.concept_id for keyword in keywords):
+                raise KnowledgeApiError(
+                    409, "concept_binding_stale", "The active index changed during bundle freeze."
+                )
             byte_size, sha256 = self._write_json(
                 self._auto_bundle_path(bundle.bundle_id), bundle.model_dump(mode="json")
             )

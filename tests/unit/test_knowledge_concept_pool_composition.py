@@ -125,7 +125,7 @@ def test_the_composed_service_is_the_pool_service_over_the_block_and_shares_the_
 
     def capture(*args: Any) -> Any:
         service = original(*args)
-        seen.append((args[1].concept_pool, args[3], args[5], service))
+        seen.append((args[1].concept_pool, args[2], args[4], service))
         return service
 
     monkeypatch.setattr(knowledge_server, "compose_concept_pool_service", capture)
@@ -164,11 +164,11 @@ def test_both_routes_share_one_model_pool_when_the_pool_restores(
     pool = knowledge_server.compose_concept_pool_service
 
     def capture_retrieval(*args: Any) -> Any:
-        handed["retrieval"] = args[6]
+        handed["retrieval"] = args[5]
         return retrieval(*args)
 
     def capture_pool(*args: Any) -> Any:
-        handed["pool"] = args[7]
+        handed["pool"] = args[6]
         return pool(*args)
 
     monkeypatch.setattr(knowledge_server, "compose_concept_retrieval_service", capture_retrieval)

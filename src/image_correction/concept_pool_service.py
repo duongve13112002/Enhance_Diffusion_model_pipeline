@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from image_correction.concept_catalog import ConceptCatalogue, build_concept_catalogue
+from image_correction.concept_catalog import CatalogueKey, ConceptCatalogue
 from image_correction.concept_model_pool import ConceptModelPool
 from image_correction.concept_pool_binding import PoolBinding, PoolBindingRegistry
 from image_correction.concept_pool_contracts import (
@@ -63,8 +63,6 @@ from image_correction.knowledge_auto_bundles import (
     letter_script_families,
     normalize_ingress_text,
 )
-from image_correction.knowledge_contracts import KnowledgeRecord
-from image_correction.reference_retrieval import HybridRetrievalSettings
 
 
 class PoolEmbedder(Protocol):
@@ -113,7 +111,7 @@ class _StageFailureError(RuntimeError):
 
 @dataclass
 class _Active:
-    revision: str
+    key: CatalogueKey
     catalogue: ConceptCatalogue
     identity: EmbeddingRunIdentity
     # concept id -> (short description, its vectors in ``vector_texts`` order)
@@ -126,9 +124,8 @@ class ConceptPoolService:
         self,
         *,
         settings: KnowledgeConceptPoolSettings,
-        retrieval: HybridRetrievalSettings,
-        load_records: Callable[[], Awaitable[Sequence[KnowledgeRecord]]],
-        index_revision: Callable[[], Awaitable[str | None]],
+        catalogue_key: Callable[[], Awaitable[CatalogueKey | None]],
+        load_catalogue: Callable[[CatalogueKey], Awaitable[ConceptCatalogue]],
         embedder: PoolEmbedder,
         models: RestorerLender | None,
         digests: PoolDigests,
@@ -147,9 +144,8 @@ class ConceptPoolService:
             raise ValueError("a restoring pool needs a restorer identity digest")
         self._now = now or (lambda: datetime.now(UTC))
         self._settings = settings
-        self._retrieval = retrieval
-        self._load_records = load_records
-        self._index_revision = index_revision
+        self._catalogue_key = catalogue_key
+        self._load_catalogue = load_catalogue
         self._embedder = embedder
         self._models = models
         self._digests = digests
@@ -158,6 +154,7 @@ class ConceptPoolService:
         self._close_models = close_models
         self._monotonic = monotonic
         self._active: _Active | None = None
+        self._empty_key: CatalogueKey | None = None
         self._build: asyncio.Task[None] | None = None
         self._closed = False
         self._running = 0
@@ -167,9 +164,9 @@ class ConceptPoolService:
     async def start(self) -> None:
         """Begin the first catalogue build; it never waits for it."""
 
-        revision = await self._index_revision()
-        if revision is not None:
-            self._kick(revision)
+        key = await self._catalogue_key()
+        if key is not None:
+            self._kick(key)
 
     async def pool(self, request: ConceptPoolRequest, principal_id: str) -> ConceptPoolResponse:
         started = self._monotonic()
@@ -237,6 +234,8 @@ class ConceptPoolService:
                 log_stage_failure("embedder", "embedder_failed", error)
                 return failed("embedder_failed")
             ranked = await asyncio.to_thread(rank_concepts, vector, active.vectors)
+            if await self._catalogue_key() != active.key or self._rights_lapsed(active):
+                return failed("catalogue_unusable")
             chosen = pool_of(ranked, self._settings.k, self._settings.t)
             by_id = active.catalogue.by_id()
             pool = tuple(
@@ -254,7 +253,7 @@ class ConceptPoolService:
                 request,
                 query=query,
                 identity=ConceptPoolIdentity(
-                    snapshot_id=active.revision,
+                    snapshot_id=active.key[0],
                     catalogue_sha256=active.catalogue.sha256,
                     embedder_identity_sha256=active.identity.sha256(),
                     restorer_identity_sha256=self._digests.restorer_identity_sha256,
@@ -278,7 +277,7 @@ class ConceptPoolService:
                     PoolBinding(
                         job_id=request.job_id,
                         query_sha256=query_sha256(query),
-                        snapshot_id=active.revision,
+                        snapshot_id=active.key[0],
                         catalogue_sha256=active.catalogue.sha256,
                         concepts={item.concept_id: item.asset_ids for item in pool},
                     ),
@@ -316,17 +315,17 @@ class ConceptPoolService:
 
     async def _current(self) -> _Active | None:
         try:
-            revision = await self._index_revision()
+            key = await self._catalogue_key()
         except asyncio.CancelledError:
             raise
         except Exception:
             return None
-        if revision is None:
+        if key is None or key == self._empty_key:
             return None
         active = self._active
-        if active is not None and active.revision == revision and not self._rights_lapsed(active):
+        if active is not None and active.key == key and not self._rights_lapsed(active):
             return active
-        self._kick(revision)
+        self._kick(key)
         return None
 
     def _rights_lapsed(self, active: _Active) -> bool:
@@ -335,22 +334,19 @@ class ConceptPoolService:
         horizon = active.catalogue.rights_horizon
         return horizon is not None and self._now() >= horizon
 
-    def _kick(self, revision: str) -> None:
+    def _kick(self, key: CatalogueKey) -> None:
         if self._closed or (self._build is not None and not self._build.done()):
             return
-        self._build = asyncio.create_task(self._build_catalogue(revision))
+        self._build = asyncio.create_task(self._build_catalogue(key))
         self._build.add_done_callback(_observe)
 
-    async def _build_catalogue(self, revision: str) -> None:
+    async def _build_catalogue(self, key: CatalogueKey) -> None:
         async with asyncio.timeout(self._settings.catalogue_build_seconds):
-            records = await self._load_records()
-            catalogue = await asyncio.to_thread(
-                build_concept_catalogue,
-                records,
-                text_projection=self._retrieval.text_projection,
-                evaluated_at=self._now(),
-                rights_class_uses=self._retrieval.rights_class_uses,
-            )
+            catalogue = await self._load_catalogue(key)
+            if not catalogue.concepts:
+                self._empty_key = key
+                self._active = None
+                return
             identity = await self._embedder.identity()
             cleaned = {
                 item.concept_id: concept_texts(
@@ -375,7 +371,7 @@ class ConceptPoolService:
                 concept_id: tuple(by_text[text] for text in group)
                 for concept_id, group in texts.items()
             }
-        self._active = _Active(revision, catalogue, identity, shorts, vectors)
+        self._active = _Active(key, catalogue, identity, shorts, vectors)
 
     @property
     def model_pool(self) -> ConceptModelPool | None:

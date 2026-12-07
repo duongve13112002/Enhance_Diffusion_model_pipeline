@@ -25,11 +25,12 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from image_correction.concept_window_scoring import WindowScorer
 from image_correction.knowledge_contracts import (
@@ -80,6 +81,17 @@ SEMANTIC_PROJECTIONS: Final = ("semantic_text_v2", "semantic_text_v3")
 # Protocol-bound: the catalogue digest schema.
 _CATALOGUE_SCHEMA: Final = "concept-catalogue-v1"
 
+CatalogueKey = tuple[str, int]
+IndexedAsset = tuple[str, str, str]
+LinkExclusion = Literal[
+    "asset_inactive",
+    "assertion_inactive",
+    "text_rights_unavailable",
+    "asset_not_indexed",
+    "asset_version_not_indexed",
+    "concept_unusable",
+]
+
 
 class ConceptCatalogueError(RuntimeError):
     """The store snapshot cannot produce a usable concept catalogue."""
@@ -94,6 +106,26 @@ class CatalogueConcept:
     asset_ids: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class CatalogueCoverage:
+    complete: int
+    partial: int
+    zero: int
+    indexed_links: int
+    excluded_links: int
+    pending_index: bool
+    excluded_by_reason: Mapping[LinkExclusion, int]
+
+    def aggregate(self) -> dict[str, int]:
+        return {
+            "complete": self.complete,
+            "partial": self.partial,
+            "zero": self.zero,
+            "indexed_links": self.indexed_links,
+            "excluded_links": self.excluded_links,
+        }
+
+
 @dataclass(frozen=True)
 class ConceptCatalogue:
     """The concepts of one store snapshot, sorted by id, with their digest."""
@@ -105,6 +137,7 @@ class ConceptCatalogue:
     # The first instant a rights policy that admitted an asset expires (``None``: none expires).
     # It is not part of the digest: the digest binds what the catalogue holds, not when it lapses.
     rights_horizon: datetime | None
+    coverage: CatalogueCoverage | None = None
 
     def by_id(self) -> Mapping[str, CatalogueConcept]:
         return {item.concept_id: item for item in self.concepts}
@@ -160,6 +193,7 @@ def build_concept_catalogue(
     text_projection: str,
     evaluated_at: datetime,
     rights_class_uses: RightsClassUses,
+    indexed_assets: Set[IndexedAsset] | None = None,
 ) -> ConceptCatalogue:
     """The catalogue of ``records`` (the current heads of one snapshot) at ``evaluated_at``.
 
@@ -175,6 +209,8 @@ def build_concept_catalogue(
         raise ConceptCatalogueError("the catalogue evaluation time needs a timezone")
     active = [record for record in records if _active_approved(record)]
     by_id = {record.record_id: record for record in active}
+    heads = {record.record_id: record for record in records}
+    indexed_ids = {asset_id for asset_id, _, _ in indexed_assets or ()}
     concepts: dict[str, ConceptPayload] = {
         record.record_id: record.payload
         for record in active
@@ -183,40 +219,64 @@ def build_concept_catalogue(
     }
     assets: dict[str, set[str]] = {}
     facts: dict[str, dict[str, AssertionTextFacts]] = {}
+    excluded: dict[tuple[str, str], LinkExclusion] = {}
     expiries: list[datetime] = []
-    for record in active:
+    for record in records:
         payload = record.payload
-        if not isinstance(payload, AssetPayload) or (
-            payload.asset.lifecycle_state is not LifecycleState.ACTIVE
-        ):
+        if not isinstance(payload, AssetPayload):
             continue
-        own_rights = _text_rights(
-            by_id, record, payload.asset.rights_policy_id, evaluated_at, rights_class_uses
+        asset = payload.asset
+        asset_active = _active_approved(record) and asset.lifecycle_state is LifecycleState.ACTIVE
+        own_rights = (
+            _text_rights(by_id, record, asset.rights_policy_id, evaluated_at, rights_class_uses)
+            if asset_active
+            else None
         )
-        if own_rights is None:
-            continue
-        for assertion_id in payload.asset.assertion_ids:
-            assertion_record = by_id.get(assertion_id)
+        for assertion_id in sorted(asset.assertion_ids):
+            assertion_record = heads.get(assertion_id)
             if assertion_record is None or not isinstance(
                 assertion_record.payload, AssertionPayload
             ):
                 continue
             assertion = assertion_record.payload.assertion
-            if assertion.withdrawn or assertion.status is AssertionStatus.UNVERIFIED:
-                continue
             concept = concepts.get(assertion.subject_id)
             if concept is None:
+                continue
+            link = (assertion.subject_id, asset.asset_id)
+            if not asset_active:
+                excluded.setdefault(link, "asset_inactive")
+                continue
+            if (
+                not _active_approved(assertion_record)
+                or assertion.withdrawn
+                or assertion.status is AssertionStatus.UNVERIFIED
+            ):
+                excluded.setdefault(link, "assertion_inactive")
+                continue
+            if own_rights is None:
+                excluded.setdefault(link, "text_rights_unavailable")
                 continue
             source_rights = _source_text_rights(
                 by_id, record, assertion, evaluated_at, rights_class_uses
             )
             if source_rights is None:
+                excluded.setdefault(link, "text_rights_unavailable")
                 continue
             expiries.extend(
                 policy.expires_at
                 for policy in (own_rights, source_rights)
                 if policy.expires_at is not None
             )
+            if (
+                indexed_assets is not None
+                and (asset.asset_id, asset.version_id, asset.sha256) not in indexed_assets
+            ):
+                excluded[link] = (
+                    "asset_version_not_indexed"
+                    if asset.asset_id in indexed_ids
+                    else "asset_not_indexed"
+                )
+                continue
             assets.setdefault(assertion.subject_id, set()).add(payload.asset.asset_id)
             fact = AssertionTextFacts(
                 preferred_label=concept.concept.preferred_label,
@@ -236,16 +296,39 @@ def build_concept_catalogue(
         )
         if built is None:
             skipped += 1
+            for asset_id in assets[concept_id]:
+                excluded[concept_id, asset_id] = "concept_unusable"
         else:
             listed.append(built)
-    if not listed:
+    if not listed and indexed_assets is None:
         raise ConceptCatalogueError("the knowledge snapshot has no retrievable concept")
+    coverage = None
+    if indexed_assets is not None:
+        for entry in listed:
+            for asset_id in entry.asset_ids:
+                excluded.pop((entry.concept_id, asset_id), None)
+        partial = len(
+            {concept_id for concept_id, _ in excluded} & {entry.concept_id for entry in listed}
+        )
+        reasons = Counter(excluded.values())
+        coverage = CatalogueCoverage(
+            complete=len(listed) - partial,
+            partial=partial,
+            zero=len(concepts) - len(listed),
+            indexed_links=sum(len(entry.asset_ids) for entry in listed),
+            excluded_links=len(excluded),
+            pending_index=bool(
+                reasons["asset_not_indexed"] or reasons["asset_version_not_indexed"]
+            ),
+            excluded_by_reason=dict(reasons),
+        )
     return ConceptCatalogue(
         concepts=tuple(listed),
         text_projection=text_projection,
         skipped=skipped,
         sha256=_digest(listed, text_projection),
         rights_horizon=min(expiries) if expiries else None,
+        coverage=coverage,
     )
 
 

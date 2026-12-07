@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from image_correction.concept_catalog import CatalogueKey, ConceptCatalogue, IndexedAsset
 from image_correction.concept_retrieval_contracts import (
     ConceptRetrievalRequest,
     ConceptRetrievalResponse,
@@ -33,7 +34,14 @@ from image_correction.concept_retrieval_service import (
 from image_correction.config import KnowledgeConceptRetrievalSettings
 from image_correction.embedding_families import EmbeddingRunIdentity, qwen3_prompt_identity
 from image_correction.openai_embeddings import EmbeddingBatchResult
-from tests.unit.test_concept_catalog import NOW, rights_payload, simple_records, wrap
+from tests.unit.test_concept_catalog import (
+    NOW,
+    asset_membership,
+    catalogue_of,
+    rights_payload,
+    simple_records,
+    wrap,
+)
 from tests.unit.test_concept_model_pool import FakeSharedLeases, _paths, _warm
 from tests.unit.test_concept_retrieval_stack import (
     CONCEPTS,
@@ -107,6 +115,8 @@ class Harness:
     def __init__(self, project_tmp: Path, **changes: Any) -> None:
         self.directory = project_tmp / "catalogues"
         self.revision: str | None = "rev-1"
+        self.generation = 0
+        self.membership: set[IndexedAsset] | None = None
         self.records_calls = 0
         self.records_error: Exception | None = None
         self.clock = NOW
@@ -125,8 +135,8 @@ class Harness:
             settings=self.settings,
             retrieval=retrieval_settings(project_tmp, **FOLDED),
             catalogue_directory=self.directory,
-            load_records=self._load,
-            index_revision=self._revision,
+            catalogue_key=self._key,
+            load_catalogue=self._catalogue,
             embedder=self.embedder,  # type: ignore[arg-type]
             models=self.lender,
             digests=DIGESTS,
@@ -149,10 +159,15 @@ class Harness:
             raise self.records_error
         return self.records
 
-    async def _revision(self) -> str | None:
+    async def _key(self) -> CatalogueKey | None:
         if isinstance(self.revision, Exception):
             raise self.revision
-        return self.revision
+        return None if self.revision is None else (self.revision, self.generation)
+
+    async def _catalogue(self, _key: CatalogueKey) -> ConceptCatalogue:
+        return catalogue_of(
+            await self._load(), evaluated_at=self.clock, indexed_assets=self.membership
+        )
 
     async def settle(self) -> None:
         """Wait for the running build to end, whatever its outcome (a failed build is data)."""
@@ -272,6 +287,26 @@ def test_a_new_index_revision_makes_the_old_catalogue_unusable_at_once(project_t
     assert (stale.status, stale.failure) == ("failed", "catalogue_unusable")
     assert after.status == "ok" and after.identity.snapshot_id == "rev-2"
     assert len(old_files) == 1 and len(new_files) == 1 and old_files != new_files
+
+
+def test_store_commit_invalidates_merged_catalogue_without_new_index(project_tmp: Path) -> None:
+    async def body(harness: Harness) -> None:
+        harness.membership = asset_membership(harness.records)
+        await harness.ready()
+        before = await harness.service.retrieve(request())
+        assert any(concept.concept_id == "pho" for concept in before.concepts)
+        harness.records = [record for record in harness.records if record.record_id != "asset-pho"]
+        harness.generation += 1
+        stale = await harness.service.retrieve(request())
+        assert stale.failure == "catalogue_unusable"
+        await harness.settle()
+        after = await harness.service.retrieve(request())
+        assert after.status == "ok"
+        assert all("asset-pho" not in concept.asset_ids for concept in after.concepts)
+        assert after.identity is not None and before.identity is not None
+        assert after.identity.snapshot_id == before.identity.snapshot_id
+
+    run_with(project_tmp, body)
 
 
 def test_a_rights_grant_that_lapses_makes_the_catalogue_unusable_until_it_is_rebuilt(
@@ -643,7 +678,6 @@ def test_close_cancels_a_build_that_is_still_running(project_tmp: Path) -> None:
             return []
 
         harness._load = hang  # type: ignore[method-assign]
-        harness.service._load_records = hang
         await harness.service.start()
         await started.wait()
         await harness.service.close()
@@ -671,7 +705,7 @@ def test_the_build_is_bounded_by_the_profile_deadline(project_tmp: Path) -> None
             await asyncio.sleep(30)
             return []
 
-        harness.service._load_records = hang
+        harness._load = hang  # type: ignore[method-assign]
         await harness.service.start()
         build = harness.service._build
         assert build is not None

@@ -31,6 +31,7 @@ from pydantic import (
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from image_correction.concept_catalog import CatalogueCoverage
 from image_correction.concept_model_pool import ConceptModelPool
 from image_correction.concept_pool_contracts import (
     ConceptPoolRequest,
@@ -306,6 +307,9 @@ class IndexStatus(StrictApiModel):
     finished_at: datetime | None = Field(alias="finishedAt")
     failure_code: str | None = Field(alias="failureCode")
     etag: str
+    catalogue_coverage: CatalogueCoverage | None = Field(
+        default=None, alias="catalogueCoverage", exclude_if=lambda coverage: coverage is None
+    )
 
     model_config = ConfigDict(
         extra="forbid",
@@ -812,6 +816,7 @@ def create_knowledge_app(
     production_service: KnowledgeProductionService | None = None,
     lease_declaration: GpuLeaseManager | None = None,
     health_reason: Callable[[], str | None] = lambda: None,
+    catalogue_health: Callable[[], Awaitable[CatalogueCoverage | None]] | None = None,
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
     concept_retrieval_service: ConceptRetrievalPort | None = None,
     concept_pool_service: ConceptPoolPort | None = None,
@@ -1070,11 +1075,13 @@ def create_knowledge_app(
                     "reason": "sqlite_runtime_unavailable",
                 },
             )
+        coverage = None if catalogue_health is None else await catalogue_health()
         return {
             "status": "degraded" if identity["accepted_risk"] is not None else "alive",
             "service": "knowledge-curator",
             "protocol_version": "v1",
             "sqlite": identity,
+            **({"catalogue_coverage": coverage.aggregate()} if coverage is not None else {}),
         }
 
     @app.get("/runtime-config.json")

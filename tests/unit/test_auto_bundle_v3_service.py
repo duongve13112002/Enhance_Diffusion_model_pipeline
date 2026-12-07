@@ -12,9 +12,10 @@ import hashlib
 import unicodedata
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -27,6 +28,11 @@ from image_correction.knowledge_auto_bundles import (
     SERVICE_PRINCIPAL_ID,
     AutoBundleRequest,
 )
+from image_correction.knowledge_contracts import KnowledgeLifecycleState
+from image_correction.knowledge_production import (
+    ConcreteKnowledgeProductionService as ProductionService,
+)
+from image_correction.knowledge_production import ProductionEmbeddingRuntime
 from image_correction.knowledge_store import KnowledgeStore
 from tests.support.store_transfer import (
     LabelledStoreProductionService as ConcreteKnowledgeProductionService,
@@ -357,6 +363,23 @@ async def test_nfd_and_nfc_keywords_share_one_binding(
     assert nfd == nfc and nfd.keywords[0].status == "matched"
 
 
+async def test_promotion_during_concept_freeze_refuses_before_writing(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with service_with(project_root, project_tmp) as env:
+        original = env.service._freeze_auto_bundle_active
+
+        async def promote_after_scoring(*args: Any, **kwargs: Any) -> Any:
+            bundle = await original(*args, **kwargs)
+            # Model a promotion with the same index bytes at the publication boundary.
+            env.service._active = replace(env.service._active)
+            return bundle
+
+        monkeypatch.setattr(env.service, "_freeze_auto_bundle_active", promote_after_scoring)
+        await _expect_error(freeze(env), 409, "concept_binding_stale")
+        assert _operation_files(env.service) == []
+
+
 async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
     project_root: Path, project_tmp: Path
 ) -> None:
@@ -383,15 +406,6 @@ async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
         async def embed_queries(self, texts: Any) -> list[tuple[float, ...]]:
             return [(1.0, 0.0, 0.0) for _ in texts]
 
-    async def records() -> Any:
-        # The whole labelled corpus: concept, assertions, asset and policies.
-        return list(index_fixture._corpus())
-
-    revision_holder: dict[str, str | None] = {"value": None}
-
-    async def revision() -> str | None:
-        return revision_holder["value"]
-
     pool = ConceptPoolService(
         settings=KnowledgeConceptPoolSettings.model_validate(
             {
@@ -409,9 +423,8 @@ async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
                 "binding_max_entries": 8,
             }
         ),
-        retrieval=runtime.retrieval,
-        load_records=records,
-        index_revision=revision,
+        catalogue_key=service.catalogue_key,
+        load_catalogue=service.load_concept_catalogue,
         embedder=Embedder(),
         models=None,
         digests=PoolDigests(restorer_identity_sha256=None, profile_sha256="d" * 64),
@@ -420,11 +433,14 @@ async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
         now=lambda: NOW,
     )
     try:
-        revision_holder["value"] = await _activate(service)
+        await _activate(service)
         await pool.start()
         build = pool._build
         assert build is not None
         await asyncio.wait({build})
+        coverage = (await service.get_index_status()).catalogue_coverage
+        assert coverage is not None and coverage.complete == 1 and not coverage.pending_index
+        assert await service.catalogue_coverage() == coverage
         answer = await pool.pool(
             ConceptPoolRequest(contract_version="concept-pool-v1", job_id="job-1", text=QUERY),
             PRINCIPAL,
@@ -443,9 +459,52 @@ async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
             409,
             "concept_binding_unknown",
         )
+        key_before = await service.catalogue_key()
+        head = store.get_current(offered.asset_ids[0])
+        assert head is not None
+        store.create_version(
+            index_fixture._record(
+                head.payload,
+                version_id=f"{head.record_id}-withdrawn",
+                revision_number=head.revision_number + 1,
+                revision_of=head.version_id,
+                lifecycle=KnowledgeLifecycleState.WITHDRAWN,
+            ),
+            actor_id="curator-1",
+            idempotency_key="withdraw-offered-asset",
+            expected_version_id=head.version_id,
+        )
+        key_after = await service.catalogue_key()
+        assert key_before is not None and key_after is not None
+        assert key_after[0] == key_before[0] and key_after[1] > key_before[1]
+        assert await service.catalogue_coverage() is None
+        refused = await pool.pool(
+            ConceptPoolRequest(contract_version="concept-pool-v1", job_id="job-2", text=QUERY),
+            PRINCIPAL,
+        )
+        assert refused.failure == "catalogue_unusable"
+        rebuild = pool._build
+        assert rebuild is not None
+        await rebuild
+        coverage_after = (await service.get_index_status()).catalogue_coverage
+        assert coverage_after is not None and coverage_after.zero == 1
+        assert coverage_after.excluded_by_reason == {"asset_inactive": 1}
     finally:
         await pool.close()
         await service.close()
+    reopened = ProductionService(
+        store=store,
+        runtime=runtime,
+        embeddings=cast(ProductionEmbeddingRuntime, embedding),
+        now=lambda: NOW,
+        transfer_reader_policy=service._transfer_reader_policy,
+        transfer_reader_factory=service._transfer_reader_factory,
+    )
+    try:
+        assert await reopened.catalogue_key() == key_after
+        assert (await reopened.get_index_status()).catalogue_coverage == coverage_after
+    finally:
+        await reopened.close()
     (resolved,) = bundle.keywords
     assert resolved.status == "matched" and resolved.concept_id == offered.concept_id
     assert resolved.concept_pool_sha256 == answer.pool_sha256
