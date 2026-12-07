@@ -9,8 +9,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -455,22 +457,39 @@ def test_real_busy_codes_and_integrity_mapping(driver, project_tmp):
             connection.execute("rollback")
 
 
-def test_retrieval_progress_cancellation_is_translated(driver, project_tmp, monkeypatch):
+def test_retrieval_progress_cancellation_is_translated(
+    driver: SqliteDriver, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings = retrieval_settings(project_tmp).model_copy(update={"sqlite_policy": driver.policy})
     records = tuple(record(f"r-{i}", "pilot insignia", (1.0, 0.0, 0.0)) for i in range(1200))
     snapshot = build_retrieval_snapshot(settings, records)
     retriever = HybridReferenceRetriever(settings)
+    retriever.activate(snapshot)
+    active = retriever._require_active()
+    connection = active.lexical.connection
     cancel = threading.Event()
-    original = retriever._sqlite.connect
 
-    def connect(*args, **kwargs):
-        connection = original(*args, **kwargs)
-        cancel.set()  # Arrives after snapshot file verification, before the SQL VM.
-        return connection
+    def install_progress(handler: Callable[[], int] | None, opcodes: int) -> None:
+        if handler is None:
+            connection.set_progress_handler(None, opcodes)
+            return
 
-    monkeypatch.setattr(retriever._sqlite, "connect", connect)
-    with pytest.raises(HybridRetrievalError, match="cancelled"):
-        retriever._lexical_scores_cancellable(snapshot, "insignia", cancel, time.monotonic() + 5)
+        def cancel_in_vm() -> int:
+            cancel.set()
+            return handler()
+
+        connection.set_progress_handler(cancel_in_vm, opcodes)
+
+    # Forward SQL to the selected driver and inject cancellation only inside its real VM.
+    progress_double = SimpleNamespace(
+        execute=connection.execute, set_progress_handler=install_progress
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(active.lexical, "connection", progress_double)
+        with pytest.raises(HybridRetrievalError, match="cancelled"):
+            retriever._lexical_scores_cancellable(active, "insignia", cancel, time.monotonic() + 5)
+    assert cancel.is_set()
+    assert not active.lexical.in_use
     assert not list(settings.snapshot_path.parent.glob("*.tmp"))
 
 

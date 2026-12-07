@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **663** in 112 files. Classes: protocol-bound 537, artifact-bound 78, safety-bound 48.
+Total caps: **664** in 113 files. Classes: protocol-bound 537, artifact-bound 78, safety-bound 49.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -682,6 +682,7 @@ Total caps: **663** in 112 files. Classes: protocol-bound 537, artifact-bound 78
 | 661 | `wp8_report.py` | `_Assets.artifact` | `data` | `max_bytes=ref.byte_count` | - | safety-bound | keep | R372 |
 | 662 | `wp8_report.py` | `_Assets.read` | `data` | `max_bytes=asset.byte_count` | - | safety-bound | keep | R373 |
 | 663 | `wp8_report.py` | `_build_model` | `summary_bytes` | `max_bytes=final_report.byte_count` | - | safety-bound | keep | R374 |
+| 664 | `judging_report.py` | `_read_case_file` | `-` | `max_bytes=MAX_DOCUMENT_BYTES` | - | safety-bound | keep | R11 |
 
 ## Reasons
 
@@ -697,7 +698,7 @@ Total caps: **663** in 112 files. Classes: protocol-bound 537, artifact-bound 78
 | R8 | protocol-bound | 15 | documented parameter range of the OpenAI-compatible, Gemini or Anthropic API |
 | R9 | protocol-bound | 7 | 16-bit socket port domain with zero disallowed for a configured listener. |
 | R10 | protocol-bound | 2 | int32 wire width of top_k on the narrowest supported runtime (llama.cpp int32_t, vlm_runtime.MAX_TOP_K); vLLM and SGLang take larger ints, so the shared bound is the narrowest |
-| R11 | safety-bound | 2 | parser, archive or import bound that guards against hostile or corrupt input |
+| R11 | safety-bound | 3 | parser, archive or import bound that guards against hostile or corrupt input |
 | R12 | protocol-bound | 1 | int32 argument width of the llama-server --main-gpu flag; no deployment choice is clamped |
 | R13 | protocol-bound | 12 | Mathematical range of the named normalized fraction, score, overlap or cosine. |
 | R14 | protocol-bound | 1 | queries one SAM request can carry (SamRequest.queries, versioned request schema); the service setting follows the wire, so a larger value could never be reached |

@@ -1283,6 +1283,9 @@
         "image_correction/round_agreement.py": [
           "MAX_REQUIREMENTS_BYTES=4194304"
         ],
+        "image_correction/sam3_adapter.py": [
+          "MAX_MASK_BYTES=33554432"
+        ],
         "image_correction/sam3_client.py": [
           "_MAX_ERROR_RESPONSE_BYTES=4096"
         ],
@@ -1476,8 +1479,10 @@
         "image_correction/sam3_process_ownership.py": [
           "MAX_OWNED_PROCESSES=4096"
         ],
+        "image_correction/test_ui/display.py": [
+          "_MAX_IMAGES_PER_RUN=64"
+        ],
         "image_correction/test_ui/runs.py": [
-          "_MAX_IMAGES_PER_RUN=64",
           "_MAX_LISTED_RUNS=50"
         ],
         "image_correction/vast_host.py": [

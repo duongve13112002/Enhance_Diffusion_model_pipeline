@@ -3234,7 +3234,8 @@
       ["image_correction/wp8_report.py::AdjudicationRecord::row_slug::max_length=256",1,202,null,"bf9698fa61fdcc8937b05aac39c9df97a4ac9e2199d74b278ddfe58fd1a6dd9c","unchanged",715],
       ["image_correction/wp8_report.py::_Assets.artifact::data::max_bytes=ref.byte_count",1,845,null,"1f8571018b2d728df37dd5d91059209baa32a008c1ae1b3c25fe271e51c31a05","unchanged",854],
       ["image_correction/wp8_report.py::_Assets.read::data::max_bytes=asset.byte_count",1,864,null,"34e0788206c1a1f2a2a63571116ef5a3f10c8fe5fb127ef9d1f8060490679aed","unchanged",855],
-      ["image_correction/wp8_report.py::_build_model::summary_bytes::max_bytes=final_report.byte_count",1,976,null,"c22b509406649563f460d28f96835e61e94ceda04da2f5869288662d200419b4","unchanged",856]
+      ["image_correction/wp8_report.py::_build_model::summary_bytes::max_bytes=final_report.byte_count",1,976,null,"c22b509406649563f460d28f96835e61e94ceda04da2f5869288662d200419b4","unchanged",856],
+      ["image_correction/judging_report.py::_read_case_file::-::max_bytes=MAX_DOCUMENT_BYTES",1,326,null,"df6eb24718771dfb7f4e0271b7f1bcce3edadec822d53a1f158a2dc4ce3d1923","unchanged",868]
     ]},
     {"id": "4B-runtime-01", "cluster": "C13", "rows": [
       ["image_correction/audit_plan.py::RegionProposal::sam_text::max_length=256",1,368,null,"8f558fbb4f47d8397d54ade8515faf0101781c345dd03b166ac70a683ae89af0","unregistered",null],
