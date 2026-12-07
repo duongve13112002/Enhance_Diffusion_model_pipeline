@@ -22,7 +22,7 @@ from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import GpuLeaseManager, slot_gpu_leases_from_settings
 from .host_service_set import GpuServiceKind, lease_participant_label
 from .image_generation import json_digest
-from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, emit_failure, run_listener
 from .paths import ProjectPathError, managed_environment_paths, scoped_runtime_environment
 from .private_flux_evaluation import (
     FluxRouteError,
@@ -298,6 +298,7 @@ def serve_editor_service(
                         ) from error
                 service = flux_service_from_settings(resolved, selected_route_id)
             except FluxRouteError as error:
+                emit_failure("configuration")
                 raise ManagedServiceServerError("FLUX route evidence is invalid") from error
         elif local.backend == "qwen_image_2_1":
             if selected_route_id is None:

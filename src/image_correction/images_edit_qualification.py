@@ -191,7 +191,8 @@ from .openai_images_editor import (
 )
 from .openai_transport_safety import reject_ambient_openai_configuration
 from .outbound_tls import client_verify, resolve_ca_bundle
-from .owned_service_diagnostics import CREDENTIALS_REFUSED, SETUP_REFUSED, startup_failure
+from .owned_service_diagnostics import CREDENTIALS_REFUSED, SETUP_REFUSED, startup_refusal
+from .owned_service_events import StartupPhase
 from .process_origin import child_origin_environment
 from .qualification_settings import (
     QualificationCriteria,
@@ -4036,6 +4037,7 @@ def run_images_edit_qualification(
     exercise = ExerciseResult()
     exercised = False
     failure: BaseException | None = None
+    startup_phase: StartupPhase | None = None
     reaped = tree_reaped = endpoint_gone = False
     try:
         if sys.platform == "win32":
@@ -4103,9 +4105,11 @@ def run_images_edit_qualification(
         owned_process = process
 
         def check_alive() -> None:
+            nonlocal startup_phase
             if owned_process.poll() is not None:
-                reason = startup_failure(output / SERVER_LOG_NAME)
-                if reason is not None:
+                refusal = startup_refusal(output / SERVER_LOG_NAME)
+                if refusal is not None:
+                    reason, startup_phase = refusal
                     raise ImagesEditQualificationError(reason)
                 raise ImagesEditQualificationError("the owned editor-serve exited")
 
@@ -4212,6 +4216,7 @@ def run_images_edit_qualification(
                     else tls_report_schema_version(mode.schema_version),
                     "passed": False,
                     "failed_check": qualification_failed_check(failure),
+                    "startup_phase": startup_phase,
                     "error_type": type(failure).__name__ if failure is not None else "teardown",
                     # Only this module's fixed messages are kept; other text may carry detail.
                     "error_reason": (

@@ -30,6 +30,8 @@ from .owned_service_events import (
 )
 from .owned_service_events import (
     EVENTS,
+    PHASES,
+    StartupPhase,
     emit_failure,
     event_sink,
 )
@@ -46,6 +48,11 @@ _EVENTS = EVENTS
 _DRAIN_SECONDS = 5.0
 _READ_BYTES = 4096
 _LOG_BYTES = 8192
+_PHASE_LINES = {
+    f"startup_phase_{phase}".encode("ascii"): cast(StartupPhase, phase) for phase in PHASES
+}
+
+type StartupFailureReason = Literal["owned_child_credentials_refused", "owned_child_setup_refused"]
 
 
 def failure_events(log_path: Path) -> tuple[str, ...]:
@@ -68,18 +75,30 @@ def credential_failure(log_path: Path) -> bool:
     return startup_failure(log_path) == CREDENTIALS_REFUSED
 
 
-def startup_failure(
-    log_path: Path,
-) -> Literal["owned_child_credentials_refused", "owned_child_setup_refused"] | None:
-    """Only complete fixed events are report authority; descendant events are separate."""
+def startup_failure(log_path: Path) -> StartupFailureReason | None:
+    """Return the first owned startup failure from the fixed log vocabulary."""
+    refusal = startup_refusal(log_path)
+    return None if refusal is None else refusal[0]
+
+
+def startup_refusal(log_path: Path) -> tuple[StartupFailureReason, StartupPhase | None] | None:
+    """Pair an owned refusal with its fixed phase when the log records both."""
+    phase: StartupPhase | None = None
     try:
         with log_path.open("rb") as stream:
             lines = stream.read(_LOG_BYTES).split(b"\n")
             for line in lines[:-1]:
                 if line == CREDENTIALS_REFUSED.encode("ascii"):
-                    return "owned_child_credentials_refused"
+                    return (
+                        "owned_child_credentials_refused",
+                        phase if phase == "credentials" else None,
+                    )
                 if line == SETUP_REFUSED.encode("ascii"):
-                    return "owned_child_setup_refused"
+                    return "owned_child_setup_refused", phase if phase != "credentials" else None
+                # The stream drainer may write between a phase and its refusal. A descendant
+                # refusal or any other intervening line ends the candidate phase.
+                if line != b"child_output_redacted":
+                    phase = _PHASE_LINES.get(line)
     except OSError:
         pass
     return None

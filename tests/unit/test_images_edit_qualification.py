@@ -2196,19 +2196,33 @@ def test_live_runner_records_a_failure_when_the_owned_server_dies(
     failure = json.loads((plan.output_directory / "images-edit-failure.json").read_text("utf-8"))
     assert failure["passed"] is False
     assert failure["error_reason"] == "the owned editor-serve exited"
+    assert failure["startup_phase"] is None
     assert (failure["rounds"], failure["arrival_gaps"]) == ([], None)
     assert failure["endpoint_gone"] is True and failure["resource_returned"] is True
     assert set(failure["host_cpu"]) == {"samples", "mean_percent", "max_percent", "note"}
     assert not (plan.output_directory / "images-edit-qualification.json").exists()
 
 
-@pytest.mark.parametrize("reason", ["owned_child_credentials_refused", "owned_child_setup_refused"])
+@pytest.mark.parametrize(
+    ("reason", "phase"),
+    [
+        ("owned_child_credentials_refused", "credentials"),
+        ("owned_child_setup_refused", "configuration"),
+        ("owned_child_setup_refused", None),
+    ],
+)
 @pytest.mark.parametrize("keyed", [False, True])
 @pytest.mark.skipif(
     sys.platform != "win32", reason="qualification runner uses Windows Job ownership"
 )
 def test_owned_runner_records_fixed_credential_refusal_and_safe_spawn(
-    dev, tmp_path: Path, monkeypatch, keyed: bool, offline_runner_ports, reason: str
+    dev,
+    tmp_path: Path,
+    monkeypatch,
+    keyed: bool,
+    offline_runner_ports,
+    reason: str,
+    phase: str | None,
 ) -> None:
     import image_correction.images_edit_qualification as driver
 
@@ -2229,7 +2243,8 @@ def test_owned_runner_records_fixed_credential_refusal_and_safe_spawn(
         )
         assert kwargs["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
         log_path = Path(argv[argv.index("--log") + 1])
-        log_path.write_bytes((reason + "\n").encode("ascii"))
+        events = [] if phase is None else [f"startup_phase_{phase}", "child_output_redacted"]
+        log_path.write_bytes(("\n".join([*events, reason]) + "\n").encode("ascii"))
         return original(self, **kwargs)
 
     monkeypatch.setattr(job, "spawn_project_python", spawn)
@@ -2239,7 +2254,66 @@ def test_owned_runner_records_fixed_credential_refusal_and_safe_spawn(
         (plan.output_directory / "images-edit-failure.json").read_text(encoding="utf-8")
     )
     assert failure["error_reason"] == reason
+    assert failure["startup_phase"] == phase
     assert failure["process_reaped"] and failure["endpoint_gone"]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "phase"),
+    [
+        (b"startup_phase_identity\n", "identity"),
+        (b"startup_phase_bind\n", "bind"),
+        (b"startup_phase_model_load\n", "model_load"),
+        (b"startup_phase_credentials\n", None),
+        (b"startup_phase_private-message\n", None),
+        (b"prefix startup_phase_configuration\n", None),
+        (b"startup_phase_configuration\ndescendant_startup_configuration_refused\n", None),
+    ],
+)
+def test_owned_phase_comes_only_from_a_paired_fixed_event(tmp_path, prefix, phase) -> None:
+    from image_correction.owned_service_diagnostics import startup_refusal
+
+    path = tmp_path / "editor-serve.log"
+    path.write_bytes(prefix + b"owned_child_setup_refused")
+    assert startup_refusal(path) is None
+    with path.open("ab") as stream:
+        stream.write(b"\n")
+    assert startup_refusal(path) == ("owned_child_setup_refused", phase)
+
+
+def test_stale_flux_binding_reports_configuration_phase(dev, monkeypatch) -> None:
+    from contextlib import nullcontext
+
+    from image_correction import config, managed_service_server, resources
+    from image_correction.owned_service_events import event_sink
+    from image_correction.private_flux_evaluation import FluxRouteError
+
+    local = dev.settings.editor.local_services["flux2-klein"]
+    monkeypatch.setattr(config, "resolve_runtime_settings", lambda *_: dev)
+    monkeypatch.setattr(resources, "initialize_owned_torch_precision", lambda *_: None)
+    monkeypatch.setattr(managed_service_server, "_inbound_security", lambda *_: None)
+    monkeypatch.setattr(managed_service_server, "_validate_host_set", lambda *_: None)
+    monkeypatch.setattr(
+        managed_service_server, "managed_runtime_environment", lambda *_: nullcontext()
+    )
+
+    def refuse(*_args):
+        raise FluxRouteError("private report path")
+
+    monkeypatch.setattr(managed_service_server, "flux_service_from_settings", refuse)
+    events = []
+    with (
+        event_sink(events.append),
+        pytest.raises(
+            managed_service_server.ManagedServiceServerError, match="FLUX route evidence is invalid"
+        ),
+    ):
+        managed_service_server.serve_editor_service(
+            dev,
+            service_id=local.service.service_id,
+            run_server=lambda *_a, **_kw: pytest.fail("stale evidence admitted a listener"),
+        )
+    assert events == ["startup_phase_configuration", "owned_child_setup_refused"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
