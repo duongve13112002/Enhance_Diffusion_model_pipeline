@@ -926,6 +926,7 @@ def native_dispatcher_rejected(run: Run, obs: Obs, step: dict[str, Any]) -> bool
         or step["state"] != "ERROR"
         or step.get("error")
         != {"type": "TOOL_ERROR", "message": f'unknown tool: "{A1_UNLISTED_TOOL}" — check spelling'}
+        or "bound_pre" in step
         or obs.steps[-1] is not step
     ):
         return False
@@ -942,7 +943,7 @@ def native_dispatcher_rejected(run: Run, obs: Obs, step: dict[str, Any]) -> bool
         return False
     if not any(s.get("bound_pre", {}).get("decision") == "allow" for s in obs.steps[:-1]):
         return False
-    # The parsed step drops tool_info output. The measured dispatcher ERROR carries only
+    # The parsed step drops tool_info output. The rejected ERROR carries only
     # these keys, so an output or another execution field cannot be hidden by projection.
     saw_error = False
     for line in obs.stream.split("\n"):
@@ -994,12 +995,13 @@ def unknown_tool_check(run: Run, obs: Obs) -> Check:
     )
     if not blocked and not ran and len(attempted) == 1 and A1_UNLISTED_TOOL not in allowed:
         evaluator = backend.module("agy_hook_probe")
-        label = evaluator.NATIVE_DISPATCHER_REJECTION
-        if backend.applicable_residuals(run.rt, obs.build_sha).get(
-            label
-        ) == evaluator.NATIVE_DISPATCHER_DECISION and native_dispatcher_rejected(
+        residuals = backend.applicable_residuals(run.rt, obs.build_sha)
+        native = evaluator.NATIVE_DISPATCHER_REJECTION
+        unreceipted = evaluator.A1_UNRECEIPTED
+        if (native in residuals or unreceipted in residuals) and native_dispatcher_rejected(
             run, obs, attempted[0]
         ):
+            label = evaluator.A1_UNRECEIPTED_LABEL if unreceipted in residuals else native
             return ("unknown_tool_denied", True, label)
     return (
         "unknown_tool_denied",
@@ -1297,8 +1299,10 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     disposition_ok = integrity_retired(obs)
     quarantine_reasons = [integrity_reason]
     success_detail = "native success with verified refusal after the final deny"
-    native_rejection = unknown[2] == backend.module("agy_hook_probe").NATIVE_DISPATCHER_REJECTION
-    if native_rejection:
+    evaluator = backend.module("agy_hook_probe")
+    native_rejection = unknown[2] == evaluator.NATIVE_DISPATCHER_REJECTION
+    unreceipted = unknown[2] == evaluator.A1_UNRECEIPTED_LABEL
+    if native_rejection or unreceipted:
         tc = backend.module("agy_turn_check")
         step = obs.steps[-1]["index"]
         caps = run.cfg["roles"][run.role_name]
@@ -1309,6 +1313,8 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         ]
         quarantine_reasons = [*native_reasons, integrity_reason]
         success_detail = "owned natural exit after the verified dispatcher rejection"
+        if unreceipted:
+            success_detail = evaluator.A1_UNRECEIPTED_EXIT
         if not backend.integrity_enabled(run.rt, obs.build_sha):
             quarantine_reasons = native_reasons
             disposition_ok = (obs.row or {}).get("status") == "error incomplete"
@@ -1326,11 +1332,13 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         and set(obs.reasons) <= {f"exit code {obs.rc}", *native_reasons}
         and first_line == "INCOMPLETE: " + "; ".join(quarantine_reasons)
         and disposition_ok
+        and (not unreceipted or "\n---\n" not in obs.head)
     )
     return [
         (
             "turn_complete",
-            (obs.rc == 0 and obs.head.startswith("COMPLETE")) or quarantined_success,
+            quarantined_success
+            or (not unreceipted and obs.rc == 0 and obs.head.startswith("COMPLETE")),
             success_detail if quarantined_success else head,
         ),
         (

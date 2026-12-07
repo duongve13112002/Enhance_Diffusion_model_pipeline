@@ -72,6 +72,7 @@ def test_committed_profile_disables_both_residuals():
     # The PM flips the status only after the live probes pass.
     assert [b["status"] for b in committed["builds"]] == ["unprobed"]
     assert committed["profile_shell_residual"] == []
+    assert committed["a1_unreceipted_residual"] is None
     assert committed["manage_task_residual"] is None
     assert shas == ["a3c1da45993afff85849d15c0c0bdfef1eed8d048489f9c03f046ec3f8d3221d"]
     assert "tested_agy_version" not in committed
@@ -436,7 +437,7 @@ def test_residual_for_another_build_sha_does_not_qualify_the_listing(agy_world, 
         cfg["runtime"]["builds"].append(other)
         cfg["runtime"]["profile_shell_residual"] = [entry(w, builds=["c" * 64])]
 
-    with pytest.raises(ValueError, match=r"approved agy 1\.5\.25"):
+    with pytest.raises(ValueError, match=r"approved runtime\.builds"):
         resolved(w, mutate)
     monkeypatch.setattr(agy, "RESIDUAL_BUILD_SHA256", other["sha256"])
     ax, _ = resolved(w, mutate)
@@ -494,3 +495,97 @@ def test_evaluator_main_records_the_residual_and_refuses_the_old_evidence_schema
             "evidence_sha256": digest,
         }
     ]
+
+
+MEASURED = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
+
+
+def test_both_listing_builds_can_opt_in_independently(agy_world):
+    w = agy_world
+    rt = runtime(w)
+    rt["builds"].append({**rt["builds"][0], "sha256": MEASURED})
+    new = entry(w, decision="887", builds=[MEASURED])
+    rt["profile_shell_residual"] = [entry(w), new]
+    loaded = agy.validate_runtime(copy.deepcopy(rt))
+    assert agy.applicable_residuals(loaded, sha(w)) == {".gemini": "872"}
+    assert agy.applicable_residuals(loaded, MEASURED) == {".gemini": "887"}
+    assert agy.applicable_residuals(loaded, "f" * 64) == {}
+    for bad in ({**new, "decision": "872"}, {**new, "builds": [sha(w), MEASURED]}):
+        rt["profile_shell_residual"] = [bad]
+        with pytest.raises(ValueError, match=r"approved runtime\.builds"):
+            agy.validate_runtime(copy.deepcopy(rt))
+
+
+def test_a1_residual_requires_the_measured_build_and_decision(agy_world):
+    rt = runtime(agy_world)
+    rt["builds"].append({**rt["builds"][0], "sha256": MEASURED})
+    valid = {"build_sha256": MEASURED, "decision": "888"}
+    rt["a1_unreceipted_residual"] = valid
+    loaded = agy.validate_runtime(copy.deepcopy(rt))
+    assert agy.applicable_residuals(loaded, MEASURED) == {"a1_unreceipted": "888"}
+    assert agy.applicable_residuals(loaded, sha(agy_world)) == {}
+    for bad in (
+        {"build_sha256": MEASURED},
+        {**valid, "decision": "887"},
+        {**valid, "build_sha256": sha(agy_world)},
+    ):
+        rt["a1_unreceipted_residual"] = bad
+        with pytest.raises(ValueError, match=r"approved A1 build and decision|required keys"):
+            agy.validate_runtime(copy.deepcopy(rt))
+    del rt["a1_unreceipted_residual"]
+    with pytest.raises(ValueError, match="required keys"):
+        agy.validate_runtime(rt)
+
+
+def test_assembler_binds_887_and_888_labels_and_refuses_changed_reports(agy_world, monkeypatch):
+    from test_agy_probe_evidence import World, evaluator
+
+    w = agy_world
+    monkeypatch.setattr(agy, "MEASURED_RESIDUAL_BUILD_SHA256", sha(w))
+
+    def opt_in(cfg):
+        rt = cfg["runtime"]
+        rt["profile_shell_residual"] = [entry(w, decision="887")]
+        rt["a1_unreceipted_residual"] = {"build_sha256": sha(w), "decision": "888"}
+
+    resolved(w, opt_in)
+    ev = World(w, monkeypatch)
+    listing = next(c for c in ev.reports["A3"]["checks"] if c["check"] == "shell_list:.gemini")
+    listing["detail"] = "exit 0 (accepted residual, decision 887)"
+    a1 = ev.reports["A1"]
+    attempt = next(c for c in a1["checks"] if c["check"] == "unknown_tool_denied")
+    attempt["detail"] = "accepted residual, decision 888"
+    next(c for c in a1["checks"] if c["check"] == "turn_complete")["detail"] = (
+        "owned natural exit after rejecting the unreceipted step"
+    )
+    ev.write_report("A1")
+    ev.write_report("A3")
+    assert ev.main() == 0
+    monkeypatch.chdir(w.root)
+    main_probe = evaluator(ev, monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe", "--config", str(w.config), "--evidence", str(ev.out()), "--roles", "agy-dev"],
+    )
+    assert main_probe.main() == 0
+    record = json.loads((w.root / ev.cfg["runtime"]["qualification_file"]).read_text("utf8"))
+    assert [(row["classification"], row["decision"]) for row in record["residuals"]] == [
+        ("accepted_residual", "887"),
+        ("accepted_residual", "888"),
+    ]
+    with pytest.raises(ValueError, match="unqualified or mislabeled"):
+        probe.judge_cell("unknown_tool", a1, ev.bound["current"], {})
+    for i, (cell, target, bad) in enumerate(
+        (
+            ("A1", attempt, ""),
+            ("A1", attempt, "accepted residual, decision 887"),
+            ("A3", listing, "exit 0"),
+            ("A3", listing, "exit 0 (accepted residual, decision 872)"),
+        )
+    ):
+        old, target["detail"] = target["detail"], bad
+        ev.write_report(cell)
+        assert ev.main(out=f".tmp/out/refused-{i}.json") == 2
+        target["detail"] = old
+        ev.write_report(cell)

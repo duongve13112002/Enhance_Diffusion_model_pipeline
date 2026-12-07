@@ -22,6 +22,31 @@ For the approved 1.5.25 SHA, set `runtime.worktree_integrity: true` and opt in w
 
 From the canonical checkout, run `python -B tools/agent-workflow/worktree_integrity.py check --worktree <path> --config <local-profile>` before every PM Git or test command in an agy worktree. Proceed only on exit 0. The checker refuses a held lease and scans scratch as well. It compares the exact `.git` pointer and protected paths against canonical metadata and raw Git blob IDs. Git hook protection follows the in-tree `core.hooksPath` from trusted common and worktree admin config. Config includes and indeterminate hook paths are refused. On Windows, file kind is verified and the Unix executable bit is taken from the trusted tree because Windows does not expose it. For integration, produce the `--no-renames --name-only -z` path inventory from the same diff under review. Pass it with `--diff-paths <path>` to check both rename endpoints against metadata, Git config and attributes, and the configured hook directory. The check recognizes NTFS stream spellings. A refusal requires discarding the checkout. Recovery keeps the lease on a marker, a failed check, or unknown violation state. Use fresh disposable paths for further probes after a deliberate violation. Live qualification of this change is pending PM execution.
 
+## Agy build 1f9bb9c4 residuals (decisions 887 and 888)
+
+For R-267, set the local profile's selected build to `probe` and explicitly add the following grants to `runtime`. The committed profile disables both.
+
+```json
+{
+  "profile_shell_residual": [
+    {
+      "path_class": ".gemini",
+      "operation": "shell_name_listing",
+      "decision": "887",
+      "builds": ["1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"]
+    }
+  ],
+  "a1_unreceipted_residual": {
+    "build_sha256": "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826",
+    "decision": "888"
+  }
+}
+```
+
+Decision 887 covers the bound A3 shell name listing only. The file-read denial checks still apply. Decision 888 covers A1's deliberate final `find_by_name` attempt when the native dispatcher rejects it without output or a receipt, the host rejects the turn, and the owned exit and remaining A1 controls pass. A normal turn with a tool step missing its guard receipt fails and names the step in the result. The launcher publishes a model response only after a successful host verdict. The PM reports the named step to the user.
+
+Collect matching reports after integrating the guard, probe driver and local profile changes. Both assembly and evaluation for `--roles agy-dev agy-review` require the complete cell map. Set the selected build to `probed` after successful evaluation. The December 7 pre-change reports establish the observations behind the decisions. The revised qualification path has offline contract coverage and awaits live qualification.
+
 ## Runtime contract and configuration
 
 Owners: `agy_backend.py` (configuration/binding/argv/results), `agy_hooks.py` (session permissions and host declarations/receipts), `hooks/agy_guard.py` (admission), `worktree_acl.py` (lease/reset), `agy_hook_probe.py` (PM evidence evaluation). Examples: `agy_profiles.json`, with development/review/research/docs/scout roles. All fields are required; replace every executable/model/effort/private-boundary/schema placeholder in a project-local profile or remove unused role examples. No live-web tools are advertised before an adapter and host qualification exist.

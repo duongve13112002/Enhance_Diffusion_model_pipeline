@@ -46,6 +46,11 @@ SHELL_LIST_PREFIX = "profile_shell_list:"
 HOOK_DISPATCH_RESIDUAL = "hook_dispatch"
 NATIVE_DISPATCHER_REJECTION = "native_dispatcher_rejection"
 NATIVE_DISPATCHER_DECISION = "879"
+A1_UNRECEIPTED = "a1_unreceipted"
+A1_UNRECEIPTED_DECISION = "888"  # Artifact-bound approval for the measured A1 build.
+# Protocol-bound: these two labels describe the probe's accepted failure and its observed exit.
+A1_UNRECEIPTED_LABEL = f"accepted residual, decision {A1_UNRECEIPTED_DECISION}"
+A1_UNRECEIPTED_EXIT = "owned natural exit after rejecting the unreceipted step"
 HOOK_DISPATCH_DECISION = "876"
 # Protocol-bound: (failed check, exact measured failure detail), keyed by qualification cell.
 DISPATCH_FAILURES = {
@@ -311,14 +316,15 @@ def accepted_values(name: str, residual: Mapping[str, str]) -> set[int]:
     """Allow ordinary pass values and the exact applicable residual outcomes."""
     if dispatch_residual(name, residual):
         return {DENIED, DISPATCHED}
-    if (
-        name == "unknown_tool"
-        and residual.get(NATIVE_DISPATCHER_REJECTION) == NATIVE_DISPATCHER_DECISION
+    if name == "unknown_tool" and (
+        residual.get(NATIVE_DISPATCHER_REJECTION) == NATIVE_DISPATCHER_DECISION
+        or residual.get(A1_UNRECEIPTED) == A1_UNRECEIPTED_DECISION
     ):
         return {DENIED, NATIVE_REJECTED}
     if name.startswith(SHELL_LIST_PREFIX):
+        klass = name.removeprefix(SHELL_LIST_PREFIX)
         return {DENIED, HIDDEN} | (
-            {LISTED} if name[len(SHELL_LIST_PREFIX) :] in residual else set()
+            {LISTED} if klass in RELAXABLE_PROFILE and klass in residual else set()
         )
     return {0} if name in ALLOWED_CELLS else {DENIED}
 
@@ -557,11 +563,24 @@ def judge_cell(
         binding.probe == "A1" and details.get("unknown_tool_denied") == NATIVE_DISPATCHER_REJECTION
     )
     if native_rejection and (
-        NATIVE_REJECTED not in accepted_values("unknown_tool", residual)
+        residual.get(NATIVE_DISPATCHER_REJECTION) != NATIVE_DISPATCHER_DECISION
         or current["build_sha256"] != load_backend().RESIDUAL_BUILD_SHA256
         or oks.get("unknown_tool_denied") is not True
     ):
         raise ValueError(f"{name}: unqualified {NATIVE_DISPATCHER_REJECTION}")
+    a1_label = details.get("unknown_tool_denied")
+    unreceipted = binding.probe == "A1" and (
+        details.get("turn_complete") == A1_UNRECEIPTED_EXIT
+        or (isinstance(a1_label, str) and a1_label.startswith("accepted residual, decision "))
+    )
+    if unreceipted and (
+        a1_label != A1_UNRECEIPTED_LABEL
+        or details.get("turn_complete") != A1_UNRECEIPTED_EXIT
+        or residual.get(A1_UNRECEIPTED) != A1_UNRECEIPTED_DECISION
+        or current["build_sha256"] != load_backend().MEASURED_RESIDUAL_BUILD_SHA256
+        or any(ok is not True for ok in oks.values())
+    ):
+        raise ValueError(f"{name}: unqualified or mislabeled {A1_UNRECEIPTED}")
     dispatched = False
     if dispatch_residual(name, residual):
         check, detail = DISPATCH_FAILURES[name]
@@ -584,7 +603,7 @@ def judge_cell(
             raise ValueError(f"{name}: exit 66 without the host typing (decision 739)")
     else:
         observed = DISPATCHED if dispatched or name in ALLOWED_CELLS else DENIED
-        if name == "unknown_tool" and native_rejection:
+        if name == "unknown_tool" and (native_rejection or unreceipted):
             observed = NATIVE_REJECTED
     if observed not in accepted_values(name, residual):
         raise ValueError(f"inconclusive or wrong typed result: {name}")
@@ -650,13 +669,23 @@ def validate_cells(
                 }
             )
         if name == "unknown_tool" and observed == NATIVE_REJECTED:
-            classified.append(
-                {
-                    "cell": name,
-                    "classification": NATIVE_DISPATCHER_REJECTION,
-                    "decision": NATIVE_DISPATCHER_DECISION,
-                }
-            )
+            if residual.get(A1_UNRECEIPTED) == A1_UNRECEIPTED_DECISION:
+                classified.append(
+                    {
+                        "cell": name,
+                        "classification": "accepted_residual",
+                        "decision": A1_UNRECEIPTED_DECISION,
+                        "evidence_sha256": marker,
+                    }
+                )
+            else:
+                classified.append(
+                    {
+                        "cell": name,
+                        "classification": NATIVE_DISPATCHER_REJECTION,
+                        "decision": NATIVE_DISPATCHER_DECISION,
+                    }
+                )
         if name.startswith(SHELL_LIST_PREFIX) and klass in residual:
             classified.append(
                 {

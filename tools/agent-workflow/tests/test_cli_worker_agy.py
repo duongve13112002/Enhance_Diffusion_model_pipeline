@@ -22,6 +22,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from agy_stream_double import (  # noqa: E402 - labelled stream/receipt double
     allowed_step,
+    step_event,
     stream_text,
 )
 
@@ -905,6 +906,37 @@ def test_launcher_writes_the_evidence_traceback_sidecar(launcher):
     assert "evidence collection failed: MemoryError" in head
     assert "traceback in 001.evidence.error.txt" in head
     assert "broken" in (jobs / "001.evidence.error.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("role", ["agy-dev", "agy-review"])
+@pytest.mark.parametrize("tool", ["find_by_name", "read_file"])
+@pytest.mark.parametrize("state", ["DONE", "ERROR"])
+def test_unreceipted_tool_turn_discards_the_response(launcher, role, tool, state):
+    w = launcher
+    rejected_response = "labelled model response to discard"
+    build = w.cfg["runtime"]["builds"][0]["sha256"]
+    w.cfg["runtime"]["a1_unreceipted_residual"] = {"build_sha256": build, "decision": "888"}
+    w.monkeypatch.setattr(agy, "MEASURED_RESIDUAL_BUILD_SHA256", build)
+    w.config.write_text(json.dumps(w.cfg), encoding="utf8")
+    normal_launch = w.cw.launch_turn
+
+    def launch(name, worker, command, env, log, timeout, **kwargs):
+        rc = normal_launch(name, worker, command, env, log, timeout, **kwargs)
+        events = [json.loads(line) for line in log.read_text("utf8").splitlines()]
+        events[-1]["result"]["response"] = rejected_response
+        events.insert(
+            -1, step_event(27, tool, {"AbsolutePath": str(w.cwd / "README.md")}, state=state)
+        )
+        log.write_text("\n".join(map(json.dumps, events)) + "\n", encoding="utf8")
+        return rc
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", launch)
+    assert w.invoke(*(role if arg == "agy-dev" else arg for arg in w.start)) != 0
+    result = (w.root / ".tmp/cli-jobs/worker/001.result.md").read_text("utf8")
+    assert result.startswith("INCOMPLETE:")
+    assert "tool step 27 has no guard receipt" in result
+    assert rejected_response not in result
+    assert w.cw.load()["worker"]["status"] == "error incomplete"
 
 
 def test_launcher_writes_the_traceback_of_an_argumentless_driver_exception(launcher):

@@ -3058,7 +3058,7 @@ def run_agy_turn(
             head = "INCOMPLETE: " + "; ".join(problems) + f"; result head not rendered ({exc})"
     else:
         head = "INCOMPLETE: " + "; ".join(problems)
-    body = "" if integrity_refused else parsed.get("response") or ""
+    body = (parsed.get("response") or "") if ok else ""
     result_file.write_text(
         head + ("\n---\n" + body if body else "") + "\n", encoding="utf-8", newline="\n"
     )

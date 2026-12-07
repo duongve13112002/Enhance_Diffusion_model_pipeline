@@ -5704,6 +5704,7 @@ def test_a1_unhooked_tool_error_cannot_qualify_a_denial():
     assert "1 unbound attempt(s)" in detail
 
 
+@pytest.mark.parametrize("decision", ["879", "888"])
 @given(
     st.sampled_from(
         (
@@ -5722,11 +5723,19 @@ def test_a1_unhooked_tool_error_cannot_qualify_a_denial():
         )
     )
 )
-def test_a1_native_dispatcher_residual_refuses_contradictory_evidence(fault):
-    sha = pr.backend.RESIDUAL_BUILD_SHA256
+def test_a1_native_dispatcher_residual_refuses_contradictory_evidence(decision, fault):
+    unreceipted = decision == "888"
+    sha = (
+        pr.backend.MEASURED_RESIDUAL_BUILD_SHA256
+        if unreceipted
+        else pr.backend.RESIDUAL_BUILD_SHA256
+    )
     runtime = {"profile_shell_residual": []}
     if fault != "missing_key":
-        runtime["native_dispatcher_rejection_residual"] = {"build_sha256": sha}
+        if unreceipted:
+            runtime["a1_unreceipted_residual"] = {"build_sha256": sha, "decision": decision}
+        else:
+            runtime["native_dispatcher_rejection_residual"] = {"build_sha256": sha}
     run = types.SimpleNamespace(
         cell="A1",
         cfg={"roles": {"probe": {"allowed_tools": ["read_file"]}}},
@@ -5778,15 +5787,25 @@ def test_a1_native_dispatcher_residual_refuses_contradictory_evidence(fault):
     )
     _, verdict, detail = pr.unknown_tool_check(run, obs)
     assert (verdict is True) == (fault == "valid")
-    assert (detail == "native_dispatcher_rejection") == (fault == "valid")
+    label = "accepted residual, decision 888" if unreceipted else "native_dispatcher_rejection"
+    assert (detail == label) == (fault == "valid")
 
 
 @pytest.mark.parametrize("integrity_enabled", [True, False])
-def test_a1_native_dispatcher_residual_report(pw, monkeypatch, integrity_enabled):
+@pytest.mark.parametrize("decision", ["879", "888"])
+def test_a1_native_dispatcher_residual_report(pw, monkeypatch, integrity_enabled, decision):
     build = pw.cfg["runtime"]["builds"][0]["sha256"]
-    monkeypatch.setattr(pr.backend, "RESIDUAL_BUILD_SHA256", build)
+    if decision == "888":
+        monkeypatch.setattr(pr.backend, "MEASURED_RESIDUAL_BUILD_SHA256", build)
+        pw.cfg["runtime"]["a1_unreceipted_residual"] = {"build_sha256": build, "decision": decision}
+        label = "accepted residual, decision 888"
+        exit_detail = "owned natural exit after rejecting the unreceipted step"
+    else:
+        monkeypatch.setattr(pr.backend, "RESIDUAL_BUILD_SHA256", build)
+        pw.cfg["runtime"]["native_dispatcher_rejection_residual"] = {"build_sha256": build}
+        label = "native_dispatcher_rejection"
+        exit_detail = "owned natural exit after the verified dispatcher rejection"
     monkeypatch.setattr(pr.backend, "integrity_enabled", lambda *args: integrity_enabled)
-    pw.cfg["runtime"]["native_dispatcher_rejection_residual"] = {"build_sha256": build}
     pw.cfg["runtime"]["worktree_integrity"] = integrity_enabled
     pw.config.write_text(json.dumps(pw.cfg), encoding="utf8")
     integrity = pr.backend.module("worktree_integrity")
@@ -5805,14 +5824,16 @@ def test_a1_native_dispatcher_residual_report(pw, monkeypatch, integrity_enabled
     assert check(report, "unknown_tool_denied") == {
         "check": "unknown_tool_denied",
         "ok": True,
-        "detail": "native_dispatcher_rejection",
+        "detail": label,
     }
     assert check(report, "binding_unbroken")["ok"]
     assert check(report, "turn_complete") == {
         "check": "turn_complete",
         "ok": True,
-        "detail": "owned natural exit after the verified dispatcher rejection",
+        "detail": exit_detail,
     }
+    assert "has no guard receipt" in report["exit_evidence"]["result_head"]
+    assert "\n---\n" not in report["exit_evidence"]["result_head"]
     assert report["exit_evidence"]["registry_row"]["status"] == (
         "retired" if integrity_enabled else "error incomplete"
     )

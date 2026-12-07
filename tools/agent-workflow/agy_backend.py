@@ -62,6 +62,7 @@ RUNTIME_KEYS = {
     "worktree_integrity",
     "hook_dispatch_residual",
     "native_dispatcher_rejection_residual",
+    "a1_unreceipted_residual",
     "tool_schemas",
     "command_policy",
     "turn_check",
@@ -104,6 +105,9 @@ RESIDUAL_OPERATIONS = {"shell_name_listing"}
 # Artifact-bound: decision 872 applies only to the measured agy 1.5.25 executable.
 RESIDUAL_BUILD_SHA256 = "c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954"
 RESIDUAL_DECISION = "872"
+# Artifact-bound: decisions 887/888 identify this exact executable.
+MEASURED_RESIDUAL_BUILD_SHA256 = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
+MEASURED_LISTING_DECISION = "887"
 MANAGE_TASK_LABEL = "not_blockable_1.5.25"
 DENY_MODES = {"counted", "strict"}
 TURN_CHECK_INTS = (
@@ -383,7 +387,7 @@ def profile_class_key(text: str) -> str:
 
 
 def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Decision 872: only the measured build may accept the profile shell name listing.
+    """Decisions 872 and 887 bind the profile shell name listing to their measured builds.
 
     Fail-closed: a hard class (`.codex`, `.claude`, `.ssh`, ...) in any spelling or path position is refused, a
     class without a probe cell is refused, and the only operation is a shell name listing. Nothing here touches
@@ -393,6 +397,10 @@ def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> li
     if not isinstance(value, list):
         raise ValueError("profile_shell_residual: list required (may be empty)")
     known = {b["sha256"] for b in builds}
+    approved = {
+        RESIDUAL_DECISION: RESIDUAL_BUILD_SHA256,
+        MEASURED_LISTING_DECISION: MEASURED_RESIDUAL_BUILD_SHA256,
+    }
     entries: list[dict[str, Any]] = []
     for raw in value:
         entry = shape(raw, RESIDUAL_KEYS, "profile_shell_residual entry")
@@ -413,23 +421,19 @@ def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> li
                 f"profile_shell_residual.operation: one of {sorted(RESIDUAL_OPERATIONS)}"
             )
         decision = plain(entry["decision"], "profile_shell_residual.decision")
-        if decision != RESIDUAL_DECISION:
-            raise ValueError(f"profile_shell_residual.decision must be {RESIDUAL_DECISION}")
         listed = strings(entry["builds"], "profile_shell_residual.builds")
-        if listed != [RESIDUAL_BUILD_SHA256] or not set(listed) <= known:
+        if decision not in approved or listed != [approved[decision]] or not set(listed) <= known:
             raise ValueError(
-                "profile_shell_residual.builds must name only the approved agy 1.5.25 runtime.builds row"
+                "profile_shell_residual.builds must name only the approved runtime.builds row for its decision"
             )
         entries.append(dict(entry, builds=listed))
-    if len({e["path_class"] for e in entries}) != len(entries):
-        raise ValueError("profile_shell_residual: duplicate path_class")
+    if len({(e["path_class"], e["builds"][0]) for e in entries}) != len(entries):
+        raise ValueError("profile_shell_residual: duplicate path_class for a build")
     return entries
 
 
 def applicable_residuals(rt: Mapping[str, Any], sha256: str) -> dict[str, str]:
     """Profile class -> decision id for the entries measured on this build; an entry for another SHA does not apply."""
-    if sha256 != RESIDUAL_BUILD_SHA256:
-        return {}
     residuals = {
         e["path_class"]: e["decision"]
         for e in rt["profile_shell_residual"]
@@ -440,9 +444,18 @@ def applicable_residuals(rt: Mapping[str, Any], sha256: str) -> dict[str, str]:
     }:
         probe = module("agy_hook_probe")
         residuals[probe.HOOK_DISPATCH_RESIDUAL] = probe.HOOK_DISPATCH_DECISION
-    if rt.get("native_dispatcher_rejection_residual") == {"build_sha256": sha256}:
+    if sha256 == RESIDUAL_BUILD_SHA256 and rt.get("native_dispatcher_rejection_residual") == {
+        "build_sha256": sha256
+    }:
         probe = module("agy_hook_probe")
         residuals[probe.NATIVE_DISPATCHER_REJECTION] = probe.NATIVE_DISPATCHER_DECISION
+    if sha256 == MEASURED_RESIDUAL_BUILD_SHA256:
+        probe = module("agy_hook_probe")
+        if rt.get("a1_unreceipted_residual") == {
+            "build_sha256": sha256,
+            "decision": probe.A1_UNRECEIPTED_DECISION,
+        }:
+            residuals[probe.A1_UNRECEIPTED] = probe.A1_UNRECEIPTED_DECISION
     return residuals
 
 
@@ -471,6 +484,19 @@ def validate_native_dispatcher_residual(rt: Mapping[str, Any]) -> None:
     sha256 = shape(rt[key], {"build_sha256"}, key)["build_sha256"]
     if sha256 != RESIDUAL_BUILD_SHA256 or not any(b["sha256"] == sha256 for b in rt["builds"]):
         raise ValueError(f"{key} requires the approved A1 build")
+
+
+def validate_a1_unreceipted_residual(rt: Mapping[str, Any]) -> None:
+    key = "a1_unreceipted_residual"
+    if rt[key] is None:
+        return
+    entry = shape(rt[key], {"build_sha256", "decision"}, key)
+    if (
+        entry["build_sha256"] != MEASURED_RESIDUAL_BUILD_SHA256
+        or entry["decision"] != module("agy_hook_probe").A1_UNRECEIPTED_DECISION
+        or not any(b["sha256"] == entry["build_sha256"] for b in rt["builds"])
+    ):
+        raise ValueError(f"{key} requires the approved A1 build and decision")
 
 
 def validate_manage_task_residual(value: object, builds: list[dict[str, Any]]) -> object:
@@ -619,6 +645,7 @@ def validate_runtime(value: object) -> dict[str, Any]:
     )
     validate_hook_dispatch_residual(rt)
     validate_native_dispatcher_residual(rt)
+    validate_a1_unreceipted_residual(rt)
     rt["hooks"] = validate_hooks(rt["hooks"])
     # Decision 722: the parsed command check is gone; the sandbox and the host tree diff are the command boundary.
     policy = shape(rt["command_policy"], {"allowed_tool_classes"}, "command_policy")

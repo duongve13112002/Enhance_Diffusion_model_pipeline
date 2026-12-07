@@ -5,6 +5,7 @@
 
 - [Agy command-output headers](R3-agy-command-output-headers.md) records the measured exit framing and A4 pairing rule for R-261. Use it when diagnosing an unverified connect result. The captured headers have offline regression coverage.
 - [Agy worktree integrity](R3-agy-parity.md#worktree-integrity-decision-876) covers PM preflight, profile opt-in, trusted hook configuration, and retained-lease recovery and disposal. The rules have offline contract coverage. Live qualification is pending.
+- [Agy build 1f9bb9c4 residuals](R3-agy-parity.md#agy-build-1f9bb9c4-residuals-decisions-887-and-888) covers the A1 and A3 profile grants, rejected-turn response handling, and PM qualification setup. Verified offline with labelled doubles. Live qualification is pending.
 
 - [OCR upstream observation and paid readers](R3-ocr-readers.md#ocr-upstream-observation-and-cloud-verification-readers) covers the versioned proof, caller authorization and durable call windows for disabled-by-default Gemini and Claude profiles. Verified with CPU and synthetic provider contracts. Live OCR quality and spending are unmeasured.
 
