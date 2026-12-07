@@ -15,6 +15,7 @@ from image_correction.wait_limits import UINT32_MAX
 
 from .auto_reference_access import explicit_bytes
 from .editor_contracts import EditorResult, EditRequest
+from .editor_progress import EditPhase
 from .sam3_worker_protocol import (
     WorkerProtocolError,
     WorkerResidencyReport,
@@ -210,6 +211,16 @@ def parse_report(payload: dict[str, Any], generation: int) -> WorkerResidencyRep
         return residency_report_from_wire(payload["report"])
     except WorkerProtocolError as error:
         raise EditorWorkerProtocolError(str(error)) from error
+
+
+def parse_phase(payload: dict[str, Any], generation: int) -> EditPhase:
+    check_envelope(payload, generation, "phase", {"phase"})
+    if type(payload["phase"]) is not str:
+        raise EditorWorkerProtocolError("editor worker phase must be a string")
+    try:
+        return EditPhase(payload["phase"])
+    except ValueError as error:
+        raise EditorWorkerProtocolError("editor worker phase is invalid") from error
 
 
 def progress_payload(

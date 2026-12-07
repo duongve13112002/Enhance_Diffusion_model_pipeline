@@ -1,7 +1,7 @@
 """Private fixed-entrypoint editor child: one batch, one result, then exit.
 
-A launch with ``persistent`` (SDXL edit only, decision 320) instead serves further
-batches until its parent closes the pipe and reports its own memory after each result.
+A launch with ``persistent`` serves supported edit batches until its parent closes the
+pipe and reports its own memory after each result.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Any, BinaryIO, TextIO
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
+from .editor_progress import EditPhase
 from .process_origin import require_parent_origin
 from .sam3_process_ownership import establish_linux_parent_death
 from .wait_limits import bounded_int32
@@ -130,6 +131,23 @@ def _measure_residency(torch: Any, device: str) -> Any:
     return WorkerResidencyReport(rss, *(cuda if cuda is not None else (None,) * 3))
 
 
+def _cap_warm_flux_allocator(torch: Any, gpu_id: int, budget: int, reserve: int) -> None:
+    from .local_editor import LocalEditorError
+    from .resource_admission import AdmissionError, allocator_fraction
+
+    cuda = torch.cuda
+    if cuda.memory_allocated(gpu_id) != 0:
+        raise LocalEditorError("resource_limited", "The FLUX GPU allocator is not empty.")
+    total = cuda.get_device_properties(gpu_id).total_memory
+    try:
+        fraction = allocator_fraction(budget, reserve, total, device_total_bytes=total)
+    except AdmissionError as error:
+        raise LocalEditorError(
+            "resource_limited", "The FLUX budget plus reserve exceeds the device."
+        ) from error
+    cuda.set_per_process_memory_fraction(fraction, gpu_id)
+
+
 def _progress_writer(
     wire: BinaryIO, generation: int, frame_limit: int
 ) -> Callable[[int, int | None], None]:
@@ -154,6 +172,19 @@ def _progress_writer(
             )
             write_frame(wire, payload, frame_limit)
             completed += 1
+
+    return report
+
+
+def _phase_writer(wire: BinaryIO, generation: int, frame_limit: int) -> Callable[[EditPhase], None]:
+    from .editor_worker_protocol import envelope, write_frame
+
+    sent: set[EditPhase] = set()
+
+    def report(phase: EditPhase) -> None:
+        if phase not in sent:
+            write_frame(wire, envelope(generation, "phase", phase=phase.value), frame_limit)
+            sent.add(phase)
 
     return report
 
@@ -227,9 +258,9 @@ def _run_generation(
             raise ValueError("invalid diagnostic launch")
         persistent = launch["persistent"]
         if type(persistent) is not bool or (
-            persistent and (diagnostic or launch["backend_id"] != "sdxl_inpaint")
+            persistent
+            and (diagnostic or launch["backend_id"] not in {"sdxl_inpaint", FLUX2_BACKEND_ID})
         ):
-            # FLUX.2 and Qwen-Image compute cores are single-use; only SDXL may stay warm.
             raise ValueError("invalid persistent editor launch")
         root = Path(launch["project_root"]).resolve(strict=True)
         if (
@@ -281,6 +312,7 @@ def _run_generation(
             kill_seconds=launch["kill_seconds"],
             cpu_threads=launch["cpu_threads"],
             max_process_rss_bytes=launch["max_process_rss_bytes"],
+            persistent=persistent,
             reference_generation=(
                 ReferenceGenerationLimits.from_wire(launch["reference_generation"])
                 if "reference_generation" in launch
@@ -341,8 +373,25 @@ def _run_generation(
             Flux2KleinNativeMaskBackend | Qwen21ReferenceEditBackend | SdxlDiffusersBackend
         )
         if isinstance(config.backend, Flux2BackendConfig):
-            backend_instance = Flux2ImageBackend(config.backend)
-            backend_instance.prepare_edit(requests)
+            if persistent:
+                backend_instance = Flux2KleinNativeMaskBackend(
+                    config.backend, persistent_edits=True
+                )
+                for request in requests:
+                    backend_instance.compatibility_key(request)
+                if config.backend.device == "cuda":
+                    assert config.backend.gpu_id is not None
+                    assert config.backend.vram_budget_bytes is not None
+                    assert config.backend.vram_reserve_bytes is not None
+                    _cap_warm_flux_allocator(
+                        torch,
+                        config.backend.gpu_id,
+                        config.backend.vram_budget_bytes,
+                        config.backend.vram_reserve_bytes,
+                    )
+            else:
+                backend_instance = Flux2ImageBackend(config.backend)
+                backend_instance.prepare_edit(requests)
         elif isinstance(config.backend, Qwen21BackendConfig):
             backend_instance = Qwen21ReferenceEditBackend(config.backend)
         else:
@@ -365,7 +414,10 @@ def _run_generation(
         backend_instance.load()
         write_frame(wire, envelope(generation, "ready"), frame_limit)
         while True:
-            with step_reporting(_progress_writer(wire, generation, frame_limit)):
+            with step_reporting(
+                _progress_writer(wire, generation, frame_limit),
+                phase_reporter=_phase_writer(wire, generation, frame_limit),
+            ):
                 if diagnostic:
                     assert isinstance(backend_instance, Qwen21ReferenceEditBackend)
                     result = diagnostic_inference(backend_instance, requests[0])
@@ -383,9 +435,7 @@ def _run_generation(
                     write_frame(wire, result_payload(results, generation), frame_limit)
             if not persistent:
                 return 0
-            sdxl = config.backend
-            assert isinstance(sdxl, SdxlBackendConfig)
-            device = "cpu" if sdxl.device == "cpu" else f"cuda:{sdxl.gpu_id}"
+            device = "cpu" if config.backend.device == "cpu" else f"cuda:{config.backend.gpu_id}"
             write_frame(
                 wire,
                 report_frame(generation, _measure_residency(torch, device)),

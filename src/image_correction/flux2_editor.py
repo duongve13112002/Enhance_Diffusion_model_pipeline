@@ -47,7 +47,7 @@ from .editor_contracts import (
     reference_input_manifest,
 )
 from .editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
-from .editor_progress import pipeline_step_total, report_denoise_step
+from .editor_progress import EditPhase, pipeline_step_total, report_denoise_step, report_edit_phase
 from .local_editor import (
     BackendCompatibilityKey,
     EditorWorkItem,
@@ -315,10 +315,11 @@ FluxPipelineLoader = Callable[[Flux2BackendConfig], tuple[Any, ModuleType]]
 
 @dataclass(slots=True)
 class Flux2KleinNativeMaskBackend:
-    """One-shot streamed FLUX pipeline called only with an audited native API."""
+    """Native pipeline with an optional process-owned materialized lifetime."""
 
     config: Flux2BackendConfig
     pipeline_loader: FluxPipelineLoader | None = field(default=None, repr=False)
+    persistent_edits: bool = field(default=False, kw_only=True)
     backend_id: str = field(default=FLUX2_BACKEND_ID, init=False)
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
@@ -329,6 +330,12 @@ class Flux2KleinNativeMaskBackend:
     )
     _denoise_schedule: DenoiseSchedule | None = field(default=None, init=False, repr=False)
     _inference_consumed: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if type(self.persistent_edits) is not bool or (
+            self.persistent_edits and self.config.safetensors_package_json is None
+        ):
+            raise ValueError("persistent FLUX edit requires a materialized safetensors package")
 
     @property
     def loaded(self) -> bool:
@@ -379,6 +386,7 @@ class Flux2KleinNativeMaskBackend:
                 )
             )
         images = self.infer_raw_batch(raw_items)
+        report_edit_phase(EditPhase.ENCODE)
         return tuple(
             self._result(item.request, image) for item, image in zip(items, images, strict=True)
         )
@@ -476,6 +484,10 @@ class Flux2KleinNativeMaskBackend:
             raise LocalEditorError("runtime_failed", "FLUX returned an invalid image batch.")
         if any(not isinstance(image, Image.Image) or image.size != first_size for image in images):
             raise LocalEditorError("invalid_output", "FLUX returned invalid image geometry.")
+        if self.persistent_edits:
+            # The pinned inpaint call rebuilds timesteps (including scheduler indices),
+            # latent inputs and callback state on entry. Keep the guarded scheduler.
+            self._inference_consumed = False
         return tuple(images)
 
     def unload(self) -> None:
@@ -506,6 +518,14 @@ class Flux2KleinNativeMaskBackend:
             )
             if self.config.reference_size_policy == "per_reference":
                 install_per_reference_hook(pipeline, multiple=self.config.source_size_multiple)
+            if self.persistent_edits and (
+                getattr(pipeline.transformer, "is_cache_enabled", None) is not False
+                or pipeline.scheduler.__class__.__name__ != "FlowMatchEulerDiscreteScheduler"
+            ):
+                raise LocalEditorError(
+                    "lifecycle_reuse_unsupported",
+                    "FLUX warm edit requires the uncached pinned scheduler.",
+                )
             _install_finite_guards(pipeline, torch)
             self._pipeline = pipeline
             self._torch = torch
@@ -924,6 +944,11 @@ def _install_finite_guards(pipeline: Any, torch: ModuleType) -> None:
             "unsupported_runtime", "FLUX transformer finite-value hook is invalid."
         )
     pipeline._image_correction_finite_hook_handles = [hook]
+    register_pre_hook = getattr(transformer, "register_forward_pre_hook", None)
+    if callable(register_pre_hook):
+        pipeline._image_correction_finite_hook_handles.append(
+            register_pre_hook(lambda _module, _inputs: report_edit_phase(EditPhase.DENOISE))
+        )
     for owner, name, stage in (
         (pipeline, "encode_prompt", "prompt"),
         (pipeline, "prepare_latents", "latent_init"),
@@ -946,6 +971,8 @@ def _install_finite_guards(pipeline: Any, torch: ModuleType) -> None:
             _stage: str = stage,
             **kwargs: Any,
         ) -> Any:
+            if _stage == "decode":
+                report_edit_phase(EditPhase.DECODE)
             _require_finite((args, kwargs), torch, _stage)
             value = _original(*args, **kwargs)
             _require_finite(value, torch, _stage)

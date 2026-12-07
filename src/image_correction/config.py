@@ -2685,7 +2685,7 @@ SDXL_CUDA_CAPABILITIES: Final = ResourceCapabilities(
     release_proofs=frozenset({"process_exit"}),
 )
 # FLUX.2 and Qwen-Image stream weights under the WeeLLM budget (``library_budget``). They are
-# heavy and single-use: no ``budgeted`` sharing (Q1) and no warm residency.
+# heavy and single-use: no ``budgeted`` sharing (Q1) and no streamed warm residency.
 WEELLM_CUDA_CAPABILITIES: Final = ResourceCapabilities(
     caps=frozenset({"library_budget"}),
     shares=frozenset({"exclusive", "time_shared"}),
@@ -3430,6 +3430,16 @@ class LocalEditorSettings(FrozenConfigModel):
             )
         if not cuda:
             capabilities = CPU_PROCESS_CAPABILITIES
+        elif (
+            self.backend == "flux2_klein_native_mask"
+            and self.safetensors_package is not None
+            and resources.lifecycle.unload == "warm"
+        ):
+            capabilities = replace(
+                WEELLM_CUDA_CAPABILITIES,
+                caps=frozenset({"allocator_fraction"}),
+                unloads=frozenset({"warm"}),
+            )
         elif weellm:
             capabilities = WEELLM_CUDA_CAPABILITIES
         else:
@@ -3455,12 +3465,28 @@ class LocalEditorSettings(FrozenConfigModel):
         pool = self.warm_pool
         if pool is None:
             return
-        if self.backend != "sdxl_inpainting":
-            # The FLUX.2 and Qwen-Image compute cores raise ``lifecycle_reuse_unsupported``
-            # on a second inference (``_inference_consumed``), so only SDXL can stay warm.
+        if self.backend == "flux2_klein_native_mask":
+            if (
+                self.safetensors_package is None
+                or resources.device != "cuda"
+                or resources.worker_count != 1
+                or self.images_edit is None
+                or self.images_edit.mask_encoding == "none"
+                or (
+                    self.images_generations is not None
+                    and self.images_generations.mode != "disabled"
+                )
+                or (self.flux_global_edit is not None and self.flux_global_edit.mode != "disabled")
+                or (self.reference_generation is not None and self.reference_generation.enabled)
+            ):
+                raise ValueError(
+                    "FLUX warm residency requires one materialized safetensors CUDA native-mask "
+                    "edit worker with all other operation modes disabled"
+                )
+        elif self.backend != "sdxl_inpainting":
             raise ValueError(
-                "editor warm pool is supported for the SDXL inpainting backend only: the "
-                "FLUX.2 and Qwen-Image compute cores are single-use"
+                "editor warm pool is supported only for SDXL inpainting and the materialized "
+                "FLUX native-mask edit route"
             )
         assert self.worker_shutdown_seconds is not None
         assert self.worker_kill_seconds is not None

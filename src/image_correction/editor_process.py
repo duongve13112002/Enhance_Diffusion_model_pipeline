@@ -22,8 +22,15 @@ from image_correction.wait_limits import bounded_wait
 
 from .auto_reference_access import AutomaticReferenceImage
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
-from .editor_contracts import EditorResult, EditRequest, reference_input_manifest
+from .editor_contracts import (
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    MaskTransport,
+    reference_input_manifest,
+)
 from .editor_failure import EDITOR_FAILURE_STATUS
+from .editor_progress import EditPhase
 from .editor_worker_protocol import (
     MAX_BATCH_ITEMS,
     MAX_PROGRESS_FRAMES,
@@ -32,6 +39,7 @@ from .editor_worker_protocol import (
     check_envelope,
     encode_frame,
     minimum_result_frame_bytes,
+    parse_phase,
     parse_progress,
     parse_report,
     parse_results,
@@ -108,16 +116,25 @@ class EditorProcessConfig:
     # R3 GEN-WIRE: limits of the ``canvas=none`` capability; ``None`` leaves it disabled in
     # the admission backend and the child. Outside the backend configuration on purpose.
     reference_generation: ReferenceGenerationLimits | None = None
-    # Warm pool (decision 320): the child serves further SDXL edit batches until it is
+    # Warm pool: the child serves further supported edit batches until it is
     # unloaded and reports its own memory after every result. Off: one child per batch.
     persistent: bool = False
 
     def __post_init__(self) -> None:
         if type(self.persistent) is not bool:
             raise ValueError("editor persistent flag must be a strict boolean")
-        if self.persistent and not isinstance(self.backend, SdxlBackendConfig):
-            # FLUX.2 and Qwen-Image compute cores are single-use (``_inference_consumed``).
-            raise ValueError("only an SDXL editor child can stay resident")
+        if self.persistent and not (
+            isinstance(self.backend, SdxlBackendConfig)
+            or (
+                isinstance(self.backend, Flux2BackendConfig)
+                and self.backend.safetensors_package_json is not None
+                and self.backend.device == "cuda"
+                and self.reference_generation is None
+            )
+        ):
+            raise ValueError(
+                "persistent editor requires SDXL or materialized FLUX native-mask edit"
+            )
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
         if self.backend.project_root != root:
@@ -216,6 +233,19 @@ class EditorStepTelemetry:
     completed: bool
 
 
+@dataclass(frozen=True, slots=True)
+class EditorPhaseTelemetry:
+    """Parent-clock intervals for a batch. Missing boundaries remain unknown."""
+
+    reused_worker: bool
+    startup_seconds: float | None
+    conditioning_seconds: float | None
+    denoise_seconds: float | None
+    decode_seconds: float | None
+    output_seconds: float | None
+    teardown_seconds: float | None
+
+
 class _StepClock:
     """Mutable telemetry of one generation; guarded by the adapter's telemetry lock."""
 
@@ -226,14 +256,17 @@ class _StepClock:
         "first_step_at",
         "last_step_at",
         "max_interval",
+        "phase_starts",
         "ready_at",
         "result_at",
+        "reused_worker",
         "started_at",
         "steps",
+        "teardown_seconds",
         "total",
     )
 
-    def __init__(self, started_at: float | None = None) -> None:
+    def __init__(self, started_at: float | None = None, *, reused_worker: bool = False) -> None:
         self.active = started_at is not None
         self.started_at = started_at
         self.ready_at: float | None = None
@@ -245,6 +278,9 @@ class _StepClock:
         self.total: int | None = None
         self.max_interval: float | None = None
         self.completed = False
+        self.reused_worker = reused_worker
+        self.phase_starts: dict[EditPhase, float] = {}
+        self.teardown_seconds: float | None = None
 
     def step(self, at: float, steps: int, call_step: int, total: int | None) -> None:
         if self.last_step_at is not None:
@@ -287,12 +323,31 @@ class _StepClock:
                 else (self.result_at if self.result_at is not None else now) - self.started_at
             ),
             seconds_in_phase=None if since is None else now - since,
-            startup_seconds=_interval(self.started_at, self.ready_at),
+            startup_seconds=None
+            if self.reused_worker
+            else _interval(self.started_at, self.ready_at),
             first_step_seconds=_interval(self.ready_at, self.first_step_at),
             max_step_seconds=self.max_interval,
             mean_step_seconds=mean,
             tail_seconds=_interval(self.last_step_at, self.result_at),
             completed=self.completed,
+        )
+
+    def phases(self) -> EditorPhaseTelemetry:
+        return EditorPhaseTelemetry(
+            reused_worker=self.reused_worker,
+            startup_seconds=None
+            if self.reused_worker
+            else _interval(self.started_at, self.ready_at),
+            conditioning_seconds=_interval(self.ready_at, self.phase_starts.get(EditPhase.DENOISE)),
+            denoise_seconds=_interval(
+                self.phase_starts.get(EditPhase.DENOISE), self.phase_starts.get(EditPhase.DECODE)
+            ),
+            decode_seconds=_interval(
+                self.phase_starts.get(EditPhase.DECODE), self.phase_starts.get(EditPhase.ENCODE)
+            ),
+            output_seconds=_interval(self.phase_starts.get(EditPhase.ENCODE), self.result_at),
+            teardown_seconds=self.teardown_seconds,
         )
 
 
@@ -307,6 +362,7 @@ def read_generation_frames(
     limit: int,
     on_ready: Callable[[], None],
     on_progress: Callable[[int, int, int | None], None],
+    on_phase: Callable[[EditPhase], None] | None = None,
     resident: bool = False,
 ) -> dict[str, Any]:
     """Read ``ready``, any bounded ``progress`` frames, then return the terminal frame.
@@ -319,15 +375,26 @@ def read_generation_frames(
 
     if not resident:
         first = read_frame(stream, limit)
-        if first.get("kind") == "progress":
+        if first.get("kind") in {"progress", "phase"}:
             raise EditorWorkerProtocolError("editor worker sent progress before readiness")
         if first.get("kind") != "ready":
             return first
         check_envelope(first, generation, "ready", set())
     on_ready()
     steps = 0
+    phase_order = tuple(EditPhase)
+    last_phase = -1
     while True:
         frame = read_frame(stream, limit)
+        if frame.get("kind") == "phase":
+            phase = parse_phase(frame, generation)
+            index = phase_order.index(phase)
+            if index <= last_phase:
+                raise EditorWorkerProtocolError("editor worker phase order is invalid")
+            last_phase = index
+            if on_phase is not None:
+                on_phase(phase)
+            continue
         if frame.get("kind") != "progress":
             return frame
         if steps >= MAX_PROGRESS_FRAMES:
@@ -522,6 +589,10 @@ class EditorProcessAdapter:
         with self._telemetry_lock:
             self._step_clock.ready_at = now
 
+    def phase_telemetry(self) -> EditorPhaseTelemetry:
+        with self._telemetry_lock:
+            return self._step_clock.phases()
+
     def _telemetry_step(self, steps: int, call_step: int, total: int | None) -> None:
         now = time.monotonic()
         with self._telemetry_lock:
@@ -532,6 +603,11 @@ class EditorProcessAdapter:
         with self._telemetry_lock:
             self._step_clock.result_at = now
             self._step_clock.completed = completed
+
+    def _telemetry_phase(self, phase: EditPhase) -> None:
+        now = time.monotonic()
+        with self._telemetry_lock:
+            self._step_clock.phase_starts[phase] = now
 
     def _telemetry_stopped(self) -> None:
         with self._telemetry_lock:
@@ -771,7 +847,9 @@ class EditorProcessAdapter:
                 process = self._process
                 spawned_at = time.monotonic()
                 with self._telemetry_lock:
-                    self._step_clock = _StepClock(spawned_at)
+                    self._step_clock = _StepClock(spawned_at, reused_worker=True)
+                with self._state_lock:
+                    self._last_startup_seconds = None
             elif sys.platform == "linux":
                 spawned_at = time.monotonic()
                 process = self._start(
@@ -788,6 +866,7 @@ class EditorProcessAdapter:
             reports: list[WorkerResidencyReport | None] = []
             failures: list[BaseException] = []
             graceful = False
+            reusable = False
             reason = "completed"
 
             def exchange() -> None:
@@ -819,6 +898,7 @@ class EditorProcessAdapter:
                         limit=self.config.max_frame_bytes,
                         on_ready=on_ready,
                         on_progress=self._telemetry_step,
+                        on_phase=self._telemetry_phase,
                         resident=reuse,
                     )
                     self._telemetry_result(first.get("kind") == "result")
@@ -918,13 +998,18 @@ class EditorProcessAdapter:
                 with self._state_lock:
                     self._last_inference_seconds = time.monotonic() - ready_at[0]
                 graceful = True
+                reusable = not isinstance(self.config.backend, Flux2BackendConfig) or all(
+                    isinstance(result, EditorResult)
+                    and result.status is EditorResultStatus.COMPLETED
+                    for result in results
+                )
                 return results
             except BaseException:
                 if reason == "completed":
                     reason = "runtime_failed"
                 raise
             finally:
-                if persistent and graceful and not failures and reports:
+                if persistent and reusable and not failures and reports and reports[-1] is not None:
                     self._keep_resident(reports[-1])
                 else:
                     self._stop(reason, graceful=graceful)
@@ -1102,6 +1187,16 @@ class EditorProcessAdapter:
         identities = [item.request.request_id for item in items]
         if len(identities) != len(set(identities)):
             raise EditorWorkerProtocolError("editor worker request identities are duplicated")
+        if (
+            self.config.persistent
+            and isinstance(self.config.backend, Flux2BackendConfig)
+            and any(
+                not isinstance(item.request, EditRequest)
+                or item.request.selected_mask_transport is not MaskTransport.NATIVE_MASK
+                for item in items
+            )
+        ):
+            raise LocalEditorError("unsupported", "Persistent FLUX requires native-mask edit.")
         if any(isinstance(item, ReferenceGenerationWorkItem) for item in items):
             # Pipeline conditioning is shared across a batch: exactly one reference request.
             if len(items) != 1 or not isinstance(items[0], ReferenceGenerationWorkItem):
@@ -1167,6 +1262,7 @@ class EditorProcessAdapter:
             ) from error
 
     def _stop(self, reason: str, *, graceful: bool) -> None:
+        teardown_started = time.monotonic()
         with self._state_lock:
             process = self._process
             self._resident = False
@@ -1229,6 +1325,8 @@ class EditorProcessAdapter:
                 self._process = None
                 self._cleanup_verified = True
                 self._healthy = True
+                with self._telemetry_lock:
+                    self._step_clock.teardown_seconds = time.monotonic() - teardown_started
                 self._telemetry_stopped()
             except BaseException as error:
                 self._healthy = False

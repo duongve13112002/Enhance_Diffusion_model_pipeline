@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import inspect
+import io
 import json
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +21,7 @@ from pydantic import ValidationError
 from test_flux2_editor import (
     FakeFiniteResult,
     FakeGenerator,
+    FakeScheduler,
     FakeTensor,
     NativePipeline,
     backend_config,
@@ -66,11 +70,23 @@ from image_correction.editor_contracts import (
     ReferenceSupport,
     reference_input_manifest,
 )
+from image_correction.editor_process import read_generation_frames
+from image_correction.editor_safetensors import (
+    SAFETENSORS_PROVIDER_ID,
+    SAFETENSORS_RUNTIME_REVISION,
+)
 from image_correction.editor_service import (
     EditorManagedService,
     _restore_request,
     _result_wire,
     create_editor_app,
+)
+from image_correction.editor_worker_protocol import (
+    batch_payload,
+    encode_frame,
+    parse_report,
+    parse_results,
+    read_frame,
 )
 from image_correction.flux2_editor import (
     FLUX2_RUNTIME_REVISION,
@@ -88,6 +104,7 @@ from image_correction.private_flux_evaluation import (
     load_flux_route_binding,
 )
 from image_correction.references import ReferenceRole
+from image_correction.sam3_worker_protocol import WorkerResidencyReport
 from tests.config_factories import make_editor_external_client_config, make_editor_service_config
 
 
@@ -105,12 +122,12 @@ def _experimental_capabilities(count: int = 3) -> EditorCapabilities:
     return EditorCapabilities.model_validate(payload)
 
 
-def _reference_request(count: int) -> EditRequest:
+def _reference_request(count: int, *, side: int = 16) -> EditRequest:
     request = make_request(
         "reference-experiment",
         active_capabilities=_experimental_capabilities(),
-        source_bytes=png(16, 16, color=(1, 2, 3)),
-        mask_bytes=png(16, 16, color=255),
+        source_bytes=png(side, side, color=(1, 2, 3)),
+        mask_bytes=png(side, side, color=255),
     )
     requirement_id = request.requirements[0].requirement_id
     edit_id = request.edits[0].edit_id
@@ -184,6 +201,193 @@ def _torch() -> SimpleNamespace:
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
         cuda=SimpleNamespace(empty_cache=lambda: None),
     )
+
+
+class FlowMatchEulerDiscreteScheduler(FakeScheduler):
+    """Synthetic pinned-scheduler stand-in used only in the parity test."""
+
+
+class WarmReferencePipeline(ReferencePipeline):
+    def __init__(self) -> None:
+        super().__init__()
+        self.transformer.is_cache_enabled = False
+        self.scheduler = FlowMatchEulerDiscreteScheduler()
+
+    def __call__(self, **kwargs: object) -> object:
+        inputs = dict(kwargs)
+        refs = inputs["image_reference"]
+        generators = inputs["generator"]
+        masks = inputs["mask_image"]
+        prompts = inputs["prompt"]
+        assert isinstance(refs, list) and isinstance(generators, list) and isinstance(masks, list)
+        assert isinstance(prompts, list) and isinstance(prompts[0], str)
+        # Give both binding order and per-request inputs a visible effect on the bytes.
+        color = (
+            refs[0].getpixel((0, 0))[0],
+            generators[0].seed,
+            hashlib.sha256(prompts[0].encode()).digest()[0] ^ masks[0].getpixel((0, 0)),
+        )
+        self.result_images = [Image.new("RGB", masks[0].size, color)]
+        return super().__call__(**kwargs)
+
+
+def test_materialized_flux_child_keeps_exact_cold_warm_parity(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.editor_process as process
+    import image_correction.editor_worker as worker
+    import image_correction.flux2_editor as flux
+
+    base = backend_config(project_tmp)
+    snapshot = base.component_snapshot_path
+    (snapshot / "transformer").mkdir()
+    (snapshot / "text_encoder").mkdir()
+    config = replace(
+        base,
+        transformer_gguf_path=snapshot / "transformer",
+        text_encoder_gguf_path=snapshot / "text_encoder",
+        prefetch=False,
+        safetensors_package_json=json.dumps(
+            {
+                "layout": "complete_diffusers_snapshot",
+                "snapshot_path": snapshot.relative_to(project_tmp).as_posix(),
+                "transformer_path": None,
+                "manifest_path": "configs/artifacts/fixture.json",
+                "manifest_sha256": "a" * 64,
+                "source_key_convention": "diffusers",
+            }
+        ),
+        reference_evaluation_enabled=True,
+        reference_size_policy="one_size",
+        reference_hard_limit=3,
+        reference_soft_limit=1,
+        reference_overflow_mode="warning",
+        max_total_reference_pixels=16 * 16 * 3,
+    )
+    caps = _experimental_capabilities().model_dump(mode="python")
+    caps.update(
+        provider_id=SAFETENSORS_PROVIDER_ID,
+        model_id="flux2-klein-4b-distilled-safetensors-snapshot-v1",
+        runtime_revision=SAFETENSORS_RUNTIME_REVISION,
+    )
+    for name in ("mask_execution_evidence", "concurrency_evidence"):
+        caps[name]["binding"]["runtime_revision"] = SAFETENSORS_RUNTIME_REVISION
+    first = _reference_request(2).model_copy(
+        update={"capabilities": EditorCapabilities.model_validate(caps), "seed": 11}
+    )
+    alternate = _reference_request(2, side=32)
+    assert alternate.native_mask is not None
+    second = alternate.model_copy(
+        update={
+            "request_id": "different-edit",
+            "capabilities": first.capabilities,
+            "seed": 17,
+            "transport_prompt": "Change only the approved masked region.",
+            "references": tuple(reversed(alternate.references)),
+            "native_mask": alternate.native_mask.model_copy(
+                update={
+                    "image": image_payload(
+                        "alternate-mask", ImageRole.NATIVE_MASK, png(32, 32, color=0)
+                    )
+                }
+            ),
+        }
+    )
+    third = first.model_copy(update={"request_id": "repeat-edit"})
+    pipelines: list[WarmReferencePipeline] = []
+
+    def load(_config: object) -> tuple[WarmReferencePipeline, SimpleNamespace]:
+        pipeline = WarmReferencePipeline()
+        pipelines.append(pipeline)
+        return pipeline, torch
+
+    torch = _torch()
+    torch.get_float32_matmul_precision = lambda: "highest"
+    torch.set_num_threads = lambda _count: None
+    torch.set_num_interop_threads = lambda _count: None
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(sys, "prefix", str(project_tmp / ".venv"))
+    monkeypatch.setattr(process, "project_editor_python", lambda _root: Path(sys.executable))
+    monkeypatch.setattr(worker, "require_parent_origin", lambda: None)
+    monkeypatch.setattr(flux, "_load_pinned_weellm_pipeline", load)
+    monkeypatch.setattr(worker, "_cap_warm_flux_allocator", lambda *_args: None)
+    report = WorkerResidencyReport(4096, 1024, 512, 128)
+    monkeypatch.setattr(worker, "_measure_residency", lambda *_args: report)
+
+    limit = 4_194_304
+
+    def run(requests: tuple[EditRequest, ...], *, persistent: bool) -> tuple[EditorResult, ...]:
+        launch = json.dumps(
+            {
+                "project_root": str(project_tmp),
+                "backend_id": config_id,
+                "backend": asdict(config),
+                "max_image_bytes": 1_000_000,
+                "max_request_body_bytes": 2_000_000,
+                "max_frame_bytes": limit,
+                "max_output_bytes": config.max_output_bytes,
+                "max_batch_size": 1,
+                "startup_timeout_seconds": 2.0,
+                "request_timeout_seconds": 2.0,
+                "memory_poll_seconds": 0.1,
+                "shutdown_seconds": 1.0,
+                "kill_seconds": 1.0,
+                "cpu_threads": 1,
+                "max_process_rss_bytes": config.ram_budget_bytes,
+                "persistent": persistent,
+            },
+            default=str,
+        )
+        source = io.BytesIO(
+            b"".join(encode_frame(batch_payload((req,), 1), limit) for req in requests)
+        )
+        wire, diagnostics = io.BytesIO(), io.StringIO()
+        assert worker._run_generation(launch, 1, source, wire, diagnostics) == 0, (
+            diagnostics.getvalue()
+        )
+        wire.seek(0)
+        results = []
+        for index, req in enumerate(requests):
+            payload = read_generation_frames(
+                wire,
+                generation=1,
+                limit=limit,
+                on_ready=lambda: None,
+                on_progress=lambda *_args: None,
+                resident=index > 0,
+            )
+            results.extend(
+                parse_results(payload, 1, (req,), max_output_bytes=config.max_output_bytes)
+            )
+            if persistent:
+                assert parse_report(read_frame(wire, limit), 1) == report
+        assert wire.read() == b""
+        return tuple(results)
+
+    config_id = first.capabilities.backend_id
+    requests = (first, second, third)
+    cold = tuple(run((request,), persistent=False)[0] for request in requests)
+    warm = run(requests, persistent=True)
+    assert [len(pipeline.calls) for pipeline in pipelines] == [1, 1, 1, 3]
+    assert warm == cold
+    assert all(pipeline.transformer.handle.removed for pipeline in pipelines)
+    first_result, second_result, third_result = warm
+    assert first_result.candidate and second_result.candidate and third_result.candidate
+    assert first_result.candidate.data == third_result.candidate.data
+    assert first_result.candidate.data != second_result.candidate.data
+    for request, result, control in zip(requests, warm, cold, strict=True):
+        assert result.provenance is not None and result.candidate is not None
+        assert control.candidate is not None
+        with (
+            Image.open(io.BytesIO(result.candidate.data)) as warm_image,
+            Image.open(io.BytesIO(control.candidate.data)) as cold_image,
+        ):
+            assert warm_image.tobytes() == cold_image.tobytes()
+        assert (
+            hashlib.sha256(result.candidate.data).hexdigest()
+            == result.provenance.raw_candidate_sha256
+        )
+        assert result.provenance.reference_inputs == reference_input_manifest(request)
 
 
 def test_reference_order_and_warning_reach_exact_native_call(project_tmp: Path) -> None:

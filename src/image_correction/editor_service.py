@@ -61,7 +61,7 @@ from .editor_package_identity import (
     require_package_identity,
     require_served_labels,
 )
-from .editor_process import EditorProcessAdapter, EditorProcessConfig
+from .editor_process import EditorPhaseTelemetry, EditorProcessAdapter, EditorProcessConfig
 from .editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
     SafetensorsPackageProof,
@@ -171,6 +171,7 @@ _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
 # Protocol-bound schema identifier of the authenticated step-telemetry route.
 STEP_TELEMETRY_SCHEMA = "editor-step-telemetry-v1"
+PHASE_TELEMETRY_SCHEMA = "editor-phase-telemetry-v1"
 # Evidence-bound capability ID prefixes minted by each backend's qualification or
 # route binding (protocol-bound), with the provider and the artifact-bound reference
 # ceiling of that backend: the service admits references only for these.
@@ -230,6 +231,13 @@ class _EndpointAdmission:
 
 
 @dataclass(frozen=True, slots=True)
+class EditorBatchTiming:
+    queue_seconds: tuple[float | None, ...]
+    lease_wait_seconds: float
+    worker: EditorPhaseTelemetry | None
+
+
+@dataclass(frozen=True, slots=True)
 class EditorBatchObservation:
     """Non-sensitive evidence for one service-dispatched backend batch."""
 
@@ -241,6 +249,7 @@ class EditorBatchObservation:
     # Per-caller service admission times in ``request_ids`` order (R2 P2-A): the arrival
     # gaps that a batch window must cover are measured from these.
     admitted_monotonic: tuple[float, ...] = ()
+    timing: EditorBatchTiming | None = None
 
 
 EditorBatchObserver = Callable[[EditorBatchObservation], None]
@@ -973,6 +982,7 @@ class EditorManagedService:
                 lease.release()
 
     def _process_batch(self, work_items: tuple[Any, ...]) -> tuple[Any, ...]:
+        dispatched = time.monotonic()
         with self._lock:
             if self._closed or self._unhealthy or not self._available_slots:
                 raise ServiceBusyError("editor service has no available device worker")
@@ -981,8 +991,11 @@ class EditorManagedService:
             if slot is None:
                 slot = self._available_slots[0]
             self._available_slots.remove(slot)
-            self._warm.pop(slot, None)
+            warm = self._warm.pop(slot, None)
             registry = self._registries[slot]
+        if warm is not None:
+            self._check_warm_dispatch(slot, registry, warm)
+        lease_started = time.monotonic()
         self._acquire_slot_lease(slot, work_items)
         started = time.monotonic()
         outcome = "completed"
@@ -1055,6 +1068,10 @@ class EditorManagedService:
                     self._unhealthy = True
                 raise
             finally:
+                backend = registry.resolve(self.capabilities.backend_id)
+                phases = (
+                    backend.phase_telemetry() if isinstance(backend, EditorProcessAdapter) else None
+                )
                 with self._lock:
                     if not self._unhealthy:
                         self._available_slots.append(slot)
@@ -1069,12 +1086,47 @@ class EditorManagedService:
                         for item in work_items
                         if item.admitted_monotonic is not None
                     ),
+                    timing=EditorBatchTiming(
+                        queue_seconds=tuple(
+                            None
+                            if item.admitted_monotonic is None
+                            else dispatched - item.admitted_monotonic
+                            for item in work_items
+                        ),
+                        lease_wait_seconds=started - lease_started,
+                        worker=phases,
+                    ),
                 )
                 with self._lock:
                     self._recent_batches.append(observation)
                     del self._recent_batches[:-8]
                 if self._batch_observer is not None:
                     self._batch_observer(observation)
+
+    def _check_warm_dispatch(
+        self, slot: int, registry: EditorBackendRegistry, warm: _WarmSlot
+    ) -> None:
+        """Check again after claiming a warm slot so new peer waiters can take the lease."""
+        try:
+            refusal = self._warm_refusal(slot, warm.report, release_proof=True)
+            if refusal is None and warm.deadline > time.monotonic():
+                return
+            registry.unload()
+            self._release_slot_lease(slot)
+        except BaseException:
+            with self._lock:
+                self._unhealthy = True
+            raise
+        with self._lock:
+            if refusal is None:
+                self._warm_evictions["idle"] = self._warm_evictions.get("idle", 0) + 1
+            else:
+                self._warm_refusals[refusal] = self._warm_refusals.get(refusal, 0) + 1
+            if refusal == "warm_refused_contention":
+                self._available_slots.append(slot)
+        if refusal == "warm_refused_contention":
+            # Do not race an existing peer waiter for the lease we just released.
+            raise ServiceBusyError("editor yielded the GPU to a waiting peer")
 
     def _count(self, counters: dict[str, int], name: str) -> None:
         with self._lock:
@@ -2152,7 +2204,10 @@ def create_editor_app(
             # for every backend, so a served-endpoint qualification can measure the HTTP
             # arrival gaps a batch window must cover (P2-A). Only request IDs, times and a
             # fixed outcome code are listed, and the route requires the service key.
-            "recent_batches": [asdict(item) for item in service.recent_batch_observations()],
+            "recent_batches": [
+                {key: value for key, value in asdict(item).items() if key != "timing"}
+                for item in service.recent_batch_observations()
+            ],
         }
         if weellm_backend:
             # The loopback-only WeeLLM HTTP qualifications bind the serving process; the
@@ -2186,6 +2241,14 @@ def create_editor_app(
         # Same service-key boundary as service-info; timing only, no request content.
         authorize(request)
         return service.step_telemetry_snapshot()
+
+    @app.get("/v1/phase-telemetry")
+    async def phase_telemetry(request: Request) -> dict[str, Any]:
+        authorize(request)
+        return {
+            "schema_version": PHASE_TELEMETRY_SCHEMA,
+            "recent_batches": [asdict(item) for item in service.recent_batch_observations()],
+        }
 
     @app.post("/v1/edit")
     async def edit(request: Request) -> Any:

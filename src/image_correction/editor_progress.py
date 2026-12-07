@@ -16,29 +16,53 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from enum import StrEnum
 
 StepReporter = Callable[[int, int | None], None]
 
+
+class EditPhase(StrEnum):
+    """Start of a native edit phase, in execution order."""
+
+    DENOISE = "denoising"
+    DECODE = "decoding"
+    ENCODE = "encoding"
+
+
+PhaseReporter = Callable[[EditPhase], None]
+
 _LOCK = threading.Lock()
 _REPORTER: StepReporter | None = None
+_PHASE_REPORTER: PhaseReporter | None = None
 
 
 @contextmanager
-def step_reporting(reporter: StepReporter) -> Iterator[None]:
+def step_reporting(
+    reporter: StepReporter, *, phase_reporter: PhaseReporter | None = None
+) -> Iterator[None]:
     """Install ``reporter`` for the duration of one worker generation."""
 
-    global _REPORTER
+    global _REPORTER, _PHASE_REPORTER
     if not callable(reporter):
         raise TypeError("editor step reporter must be callable")
     with _LOCK:
         if _REPORTER is not None:
             raise RuntimeError("an editor step reporter is already installed")
         _REPORTER = reporter
+        _PHASE_REPORTER = phase_reporter
     try:
         yield
     finally:
         with _LOCK:
             _REPORTER = None
+            _PHASE_REPORTER = None
+
+
+def report_edit_phase(phase: EditPhase) -> None:
+    with _LOCK:
+        reporter = _PHASE_REPORTER
+    if reporter is not None:
+        reporter(phase)
 
 
 def report_denoise_step(call_step: int, total_steps: int | None) -> None:
@@ -66,4 +90,12 @@ def pipeline_step_total(pipeline: object) -> int | None:
     return value if type(value) is int and value >= 1 else None
 
 
-__all__ = ["StepReporter", "pipeline_step_total", "report_denoise_step", "step_reporting"]
+__all__ = [
+    "EditPhase",
+    "PhaseReporter",
+    "StepReporter",
+    "pipeline_step_total",
+    "report_denoise_step",
+    "report_edit_phase",
+    "step_reporting",
+]

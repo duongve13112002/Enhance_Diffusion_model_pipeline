@@ -1,4 +1,4 @@
-"""Editor warm-pool configuration: required key, SDXL-only residency, budgets (decision 320).
+"""Editor warm-pool configuration, supported routes and declared budgets.
 
 B3: the residency choice is ``resources.lifecycle`` (``unload: warm`` plus its idle timeout);
 the pre-B3 ``resource_residency``/``idle_grace_seconds``/``allow_warm_pool`` keys are refused.
@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 import yaml
 from pydantic import ValidationError
+from test_editor_safetensors import _local_settings
 
-from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.config import LocalEditorSettings, RuntimeSettings, load_runtime_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = "configs/dev.yaml"
@@ -112,9 +113,54 @@ def test_a_single_use_compute_core_refuses_a_warm_pool(backend: str) -> None:
         item for item in data["editor"]["local_services"].values() if item["backend"] == backend
     )
     _make_warm(entry)
-    # The WeeLLM capability table offers no warm unload, and the SDXL-only rule backs it.
-    with pytest.raises(ValidationError, match=r"unload=warm|SDXL inpainting backend only"):
+    with pytest.raises(ValidationError, match=r"unload=warm|warm residency|warm pool is supported"):
         RuntimeSettings.model_validate(data)
+
+
+def _warm_materialized_flux() -> dict[str, Any]:
+    raw, _ = _local_settings(ROOT, "flux2_klein_native_mask", "complete_diffusers_snapshot")
+    _make_warm(raw)
+    raw["resources"]["cap"] = "allocator_fraction"
+    raw["images_generations"]["mode"] = "disabled"
+    raw["flux_global_edit"]["mode"] = "disabled"
+    if raw["reference_generation"] is not None:
+        raw["reference_generation"]["enabled"] = False
+    return raw
+
+
+def test_warm_materialized_flux_is_an_explicit_edit_only_override() -> None:
+    data = _warm_materialized_flux()
+    data["resources"]["lifecycle"]["idle_timeout_seconds"] = 17.0
+    data["warm_pool"] = _pool(ram_budget_bytes=4_294_967_296, contention_poll_seconds=2.5)
+    settings = LocalEditorSettings.model_validate(data)
+    assert settings.allow_warm_pool and settings.idle_grace_seconds == 17.0
+    assert settings.warm_pool is not None
+    assert settings.warm_pool.ram_budget_bytes == 4_294_967_296
+    assert settings.warm_pool.contention_poll_seconds == 2.5
+    committed = load_runtime_settings(PROFILE, ROOT).settings.editor.local_services["flux2-klein"]
+    assert committed.resource_residency == "unload_when_idle" and committed.warm_pool is None
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value", "error"),
+    [
+        ("images_generations", "mode", "qualification", "other operation modes disabled"),
+        ("flux_global_edit", "mode", "qualification", "other operation modes disabled"),
+        ("resources", "workers_per_gpu", 2, "one materialized"),
+        ("resources", "cap", "library_budget", "cap=library_budget"),
+        ("warm_pool", "approval_decision", None, "approval_decision"),
+        ("warm_pool", "cpu_threads_budget", 1, "cpu_threads_budget"),
+        ("warm_pool", "vram_budget_bytes", None, "vram_budget_bytes"),
+        ("warm_pool", "contention_poll_seconds", 1_000_000.0, "shorter than"),
+    ],
+)
+def test_warm_materialized_flux_refuses_unsupported_settings(
+    section: str, key: str, value: object, error: str
+) -> None:
+    data = _warm_materialized_flux()
+    data[section][key] = value
+    with pytest.raises(ValidationError, match=error):
+        LocalEditorSettings.model_validate(data)
 
 
 @pytest.mark.parametrize(

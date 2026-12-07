@@ -42,16 +42,19 @@ from image_correction.editor_process import (
     read_generation_frames,
 )
 from image_correction.editor_progress import (
+    EditPhase,
     pipeline_step_total,
     report_denoise_step,
+    report_edit_phase,
     step_reporting,
 )
 from image_correction.editor_service import (
+    PHASE_TELEMETRY_SCHEMA,
     STEP_TELEMETRY_SCHEMA,
     EditorManagedService,
     create_editor_app,
 )
-from image_correction.editor_worker import _progress_writer
+from image_correction.editor_worker import _phase_writer, _progress_writer
 from image_correction.editor_worker_protocol import (
     MAX_PROGRESS_STEPS,
     EditorWorkerProtocolError,
@@ -160,6 +163,67 @@ def test_worker_progress_writer_emits_consecutive_frames_and_withholds_bad_total
         previous = parsed[-1][0]
     assert parsed == [(1, 1, 2), (2, 2, 2), (3, 1, 2), (4, 3, None)]
     assert wire.read() == b""
+
+
+@pytest.mark.parametrize("resident", [False, True])
+def test_native_edit_phase_frames_measure_cold_and_reused_batches(resident: bool) -> None:
+    wire = io.BytesIO()
+    if not resident:
+        wire.write(encode_frame(envelope(4, "ready"), LIMIT))
+    with step_reporting(lambda *_args: None, phase_reporter=_phase_writer(wire, 4, LIMIT)):
+        report_edit_phase(EditPhase.DENOISE)
+        report_edit_phase(EditPhase.DENOISE)
+        report_edit_phase(EditPhase.DECODE)
+        report_edit_phase(EditPhase.ENCODE)
+    result = envelope(4, "result", results=[])
+    wire.write(encode_frame(result, LIMIT))
+    wire.seek(0)
+    clock = _StepClock(10.0, reused_worker=resident)
+    times = iter((13.0, 17.0, 19.0))
+    assert (
+        read_generation_frames(
+            wire,
+            generation=4,
+            limit=LIMIT,
+            resident=resident,
+            on_ready=lambda: setattr(clock, "ready_at", 11.0),
+            on_progress=lambda *_args: None,
+            on_phase=lambda phase: clock.phase_starts.__setitem__(phase, next(times)),
+        )
+        == result
+    )
+    clock.result_at = 20.0
+    timing = clock.phases()
+    assert timing.reused_worker is resident
+    assert timing.startup_seconds == (None if resident else 1.0)
+    assert (timing.conditioning_seconds, timing.denoise_seconds) == (2.0, 4.0)
+    assert (timing.decode_seconds, timing.output_seconds) == (2.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        (envelope(1, "phase", phase="encoding"),),
+        (envelope(1, "ready"), envelope(2, "phase", phase="denoising")),
+        (envelope(1, "ready"), envelope(1, "phase", phase="unknown")),
+        (
+            envelope(1, "ready"),
+            envelope(1, "phase", phase="encoding"),
+            envelope(1, "phase", phase="denoising"),
+        ),
+    ],
+)
+def test_phase_frames_refuse_unordered_unbound_or_unknown_boundaries(
+    frames: tuple[dict[str, object], ...],
+) -> None:
+    with pytest.raises(EditorWorkerProtocolError):
+        read_generation_frames(
+            _stream(*frames),
+            generation=1,
+            limit=LIMIT,
+            on_ready=lambda: None,
+            on_progress=lambda *_args: None,
+        )
 
 
 def test_read_generation_frames_reports_ready_steps_then_returns_the_result() -> None:
@@ -361,6 +425,11 @@ async def test_step_telemetry_route_is_authenticated_and_lists_process_workers(
             response = await client.get(
                 "/v1/step-telemetry", headers={"Authorization": "Bearer service-test"}
             )
+            assert (await client.get("/v1/phase-telemetry")).status_code == 401
+            phases = await client.get(
+                "/v1/phase-telemetry", headers={"Authorization": "Bearer service-test"}
+            )
+            assert phases.json() == {"schema_version": PHASE_TELEMETRY_SCHEMA, "recent_batches": []}
         assert response.status_code == 200
         body = response.json()
         assert body["schema_version"] == STEP_TELEMETRY_SCHEMA

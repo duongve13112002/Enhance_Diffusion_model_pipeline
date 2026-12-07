@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 from test_local_editor import failed_result, make_request
 
 from image_correction.editor_contracts import EditorResultStatus
-from image_correction.editor_worker import _run_generation
+from image_correction.editor_worker import _cap_warm_flux_allocator, _run_generation
 from image_correction.editor_worker_protocol import (
     EditorWorkerProtocolError,
     batch_payload,
@@ -18,6 +19,7 @@ from image_correction.editor_worker_protocol import (
     read_frame,
     result_payload,
 )
+from image_correction.local_editor import LocalEditorError
 
 
 def test_worker_protocol_round_trips_binary_request_and_result() -> None:
@@ -191,12 +193,11 @@ def _launch_message(launch_json: str) -> str:
         {"persistent": 1},
         {"persistent": "true"},
         {"persistent": None},
-        {"persistent": True, "backend_id": "flux2_klein_native_mask"},
         {"persistent": True, "backend_id": "qwen_image_2_1"},
         {"persistent": True, "qwen_diagnostic": True},
     ],
 )
-def test_worker_refuses_a_persistent_launch_that_is_not_strictly_sdxl(
+def test_worker_refuses_an_invalid_persistent_launch(
     overrides: dict[str, object],
 ) -> None:
     assert _launch_message(_launch(**overrides)) == "invalid persistent editor launch"
@@ -205,6 +206,24 @@ def test_worker_refuses_a_persistent_launch_that_is_not_strictly_sdxl(
 def test_worker_requires_the_persistent_launch_key() -> None:
     message = _launch_message(_launch(persistent=_MISSING))
     assert message == "invalid trusted editor worker launch"
+
+
+def test_warm_flux_allocator_applies_the_declared_bytes_and_refuses_overcommit() -> None:
+    fractions: list[tuple[float, int]] = []
+    cuda = SimpleNamespace(
+        memory_allocated=lambda _gpu: 0,
+        get_device_properties=lambda _gpu: SimpleNamespace(total_memory=1000),
+        set_per_process_memory_fraction=lambda fraction, gpu: fractions.append((fraction, gpu)),
+    )
+    torch = SimpleNamespace(cuda=cuda)
+    _cap_warm_flux_allocator(torch, 2, 500, 100)
+    assert fractions == [(0.5, 2)]
+    with pytest.raises(LocalEditorError, match="budget plus reserve"):
+        _cap_warm_flux_allocator(torch, 2, 950, 100)
+    cuda.memory_allocated = lambda _gpu: 1
+    with pytest.raises(LocalEditorError, match="allocator is not empty"):
+        _cap_warm_flux_allocator(torch, 2, 500, 100)
+    assert fractions == [(0.5, 2)]
 
 
 def test_worker_report_frame_round_trips_and_binds_the_generation() -> None:

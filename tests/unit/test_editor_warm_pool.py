@@ -608,6 +608,37 @@ def test_a_warm_child_keeps_its_lease_and_serves_the_next_batch_without_reacquir
     assert leases.service.snapshot()["held_gpu_ids"] == []
 
 
+def test_dispatch_yields_to_a_peer_seen_before_the_idle_monitor(
+    declared_peer: _Leases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.concurrency import ServiceBusyError
+
+    backend = WarmBackend(report())
+    service = shared_service(backend, declared_peer)
+    held_at_unload: list[list[int]] = []
+    backend.on_unload = lambda: held_at_unload.append(
+        declared_peer.service.snapshot()["held_gpu_ids"]
+    )
+    try:
+        edit(service, "complete-1")
+        assert residency(service)["warm_slots"] == [0]
+        dispatch_thread = threading.get_ident()
+        monkeypatch.setattr(
+            declared_peer.slots,
+            "waiting_peers",
+            lambda _slot: ("sam3",) if threading.get_ident() == dispatch_thread else (),
+        )
+        request = make_request("request-peer-race", active_capabilities=service.capabilities)
+        with pytest.raises(ServiceBusyError, match="yielded"):
+            service._process_batch((EditorWorkItem(request),))
+        assert backend.events == ["batch", "unload"]
+        assert held_at_unload == [[declared_peer.gpu]]
+        assert declared_peer.service.snapshot()["held_gpu_ids"] == []
+        assert residency(service)["warm_slots"] == []
+    finally:
+        service.close()
+
+
 def test_a_busy_child_never_yields_mid_batch_and_does_not_stay_warm_after(
     declared_peer: _Leases,
 ) -> None:
