@@ -1,4 +1,4 @@
-"""Write the PM resolution of one failed job (decisions 728, 860, 873 and 882).
+"""Write the PM resolution of one failed job (decisions 728, 860, 873, 882 and 893).
 
   pm_resolution.py --project-root . --config configs/evaluation/r3-verdict-gate.example.yaml \\
       --job-dir runs/<run>/<run id>/<case> --fix-commit <40 hex> \\
@@ -6,15 +6,12 @@
 
 Decision 882 uses --fix-config and --archived-config for a Claude planner compiler refusal.
 For a timeout, --failed-call-evidence is the original receipt and --evidence the diagnostic 400.
+Decision 893 uses --knowledge-profile for a recorded catalogue pool outage.
 
-The job's own recorded failure code, its id, prompt digest and the bytes of ``job.json`` and
-``terminal.json`` are read here, so a resolution cannot be copied to another job or kept after the
-record changed. Before anything is written the gate's own check runs (``check_resolution``: the
-failure code must be configured, the commit must be an ancestor of this checkout's HEAD that changed
-a configured fix path, the evidence must be a regular file inside a configured root), so the tool
-cannot write a record the gate would refuse for these reasons. The record is created whole and
-atomically; an existing one needs ``--replace`` and is kept as ``<name>.superseded-<sha8>``.
-Exit codes: 0 written, 2 refused.
+The writer derives the failure code from the job and binds its id, prompt digest, and the bytes of
+``job.json`` and ``terminal.json``. The gate's artifact validator checks the evidence and the
+selected fix form before the writer creates the sidecar atomically. ``--replace`` keeps the prior
+record as ``<name>.superseded-<sha8>``. Exit codes are 0 for written and 2 for refused.
 """
 
 from __future__ import annotations
@@ -30,10 +27,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from image_correction.concept_selection_schema import POOL_UNAVAILABLE
+
 if TYPE_CHECKING or __package__:
     from .previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from .resolution_check import (
         CODE_INELIGIBLE,
+        CONCEPT_POOL_UNAVAILABLE,
         KEYWORD_JUDGE_FAILURE,
         KEYWORD_JUDGE_RESPONSE_FAILURE,
         PLANNER_FAILURE,
@@ -45,6 +45,7 @@ if TYPE_CHECKING or __package__:
         JobBytes,
         PmResolutionConfig,
         ResolutionRefusal,
+        bind_knowledge_profile,
         build_config_fix,
         file_binding,
         read_job,
@@ -55,6 +56,7 @@ else:
     from previous_job_gate import EVIDENCE_AREA, JOB_FILE, TERMINAL_FILE, load_config
     from resolution_check import (
         CODE_INELIGIBLE,
+        CONCEPT_POOL_UNAVAILABLE,
         KEYWORD_JUDGE_FAILURE,
         KEYWORD_JUDGE_RESPONSE_FAILURE,
         PLANNER_FAILURE,
@@ -66,6 +68,7 @@ else:
         JobBytes,
         PmResolutionConfig,
         ResolutionRefusal,
+        bind_knowledge_profile,
         build_config_fix,
         file_binding,
         read_job,
@@ -82,6 +85,7 @@ def build_resolution(
     *,
     fix_commit: str | None = None,
     fix_config: dict[str, Any] | None = None,
+    knowledge_profile: dict[str, str] | None = None,
     evidence_path: str,
     evidence_sha256: str,
     reason: str,
@@ -91,7 +95,7 @@ def build_resolution(
 
     if not reason.strip():
         raise ToolError("reason_empty")
-    if (fix_commit is None) == (fix_config is None):
+    if sum(form is not None for form in (fix_commit, fix_config, knowledge_profile)) != 1:
         raise ToolError("exactly_one_fix_form_required")
     document: dict[str, Any] = {
         "schema": RESOLUTION_SCHEMA,
@@ -107,6 +111,15 @@ def build_resolution(
         "decided_at": decided_at.isoformat(timespec="seconds"),
         "written_by": WRITER,
     }
+    if knowledge_profile is not None:
+        if not job.concept_pool_unavailable:
+            raise ResolutionRefusal(CODE_INELIGIBLE)
+        document.update(
+            knowledge_profile=knowledge_profile,
+            kind=CONCEPT_POOL_UNAVAILABLE,
+            failure_code=POOL_UNAVAILABLE,
+        )
+        return document
     if fix_config is not None:
         if job.claude_config_failure is None:
             raise ResolutionRefusal(CODE_INELIGIBLE)
@@ -155,6 +168,7 @@ def prepare(
     record_limit: int,
     fix_commit: str | None = None,
     fix_config: str | None = None,
+    knowledge_profile: str | None = None,
     archived_config: str | None = None,
     failed_call_evidence: str | None = None,
     evidence: str,
@@ -171,7 +185,18 @@ def prepare(
         terminal_file=TERMINAL_FILE,
         project_root=root.resolve(),
     )
-    if fix_config is None:
+    profile_binding = None
+    if knowledge_profile is not None:
+        if fix_commit is not None or fix_config is not None:
+            raise ToolError("exactly_one_fix_form_required")
+        if archived_config is not None or failed_call_evidence is not None:
+            raise ToolError("configuration_proof_requires_fix_config")
+        if not job.concept_pool_unavailable:
+            raise ResolutionRefusal(CODE_INELIGIBLE)
+        profile_binding = bind_knowledge_profile(root, knowledge_profile, config)
+        binding = None
+        evidence_binding = file_binding(root, evidence, config.max_evidence_bytes)
+    elif fix_config is None:
         if archived_config is not None or failed_call_evidence is not None:
             raise ToolError("configuration_proof_requires_fix_config")
         binding = None
@@ -202,6 +227,7 @@ def prepare(
         job,
         fix_commit=fix_commit,
         fix_config=binding,
+        knowledge_profile=profile_binding,
         evidence_path=evidence_binding["path"],
         evidence_sha256=evidence_binding["sha256"],
         reason=reason,
@@ -227,6 +253,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fix = parser.add_mutually_exclusive_group(required=True)
     fix.add_argument("--fix-commit", help="the full 40-hex commit id of the fix")
     fix.add_argument("--fix-config", help="the changed runtime profile under configs/")
+    fix.add_argument("--knowledge-profile", help="the fixed project-relative knowledge profile")
     parser.add_argument("--archived-config", help="the previous run's hash-matching profile")
     parser.add_argument("--failed-call-evidence", help="the original receipt for a timed-out call")
     parser.add_argument("--evidence", required=True, help="the measured evidence file")
@@ -246,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             record_limit=config.max_record_bytes,
             fix_commit=args.fix_commit,
             fix_config=args.fix_config,
+            knowledge_profile=args.knowledge_profile,
             archived_config=args.archived_config,
             failed_call_evidence=args.failed_call_evidence,
             evidence=args.evidence,

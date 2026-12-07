@@ -28,6 +28,9 @@ An evaluation timeout requires both its job-owned ambiguous receipt and the same
 Decision 885 accepts a failed Claude planner reply through the provider fix-commit form. Its
 successful, identity-verified call receipt must bind to the deciding attempt before any Git check.
 Decision 886 uses those fix paths for a job-bound Claude keyword-judge reply refusal.
+Decision 893 binds a fixed knowledge profile for a zero-reference job whose entire requested
+catalogue selection recorded ``pool_unavailable`` and whose trim and payload show no sends or
+drops. The gate rechecks the admitted profile's bytes and validates its non-null concept pool.
 
 Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
 edit of a fix path counts as touching it; a later commit may revert the fix (the HEAD id and the
@@ -79,6 +82,8 @@ from image_correction.audit_provider_clients import READER_CALL_KIND, READER_ROL
 from image_correction.claude_requirement_provider import planner_call_id_prefix
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.concept_mentions import MODEL_READING_MISSING
+from image_correction.concept_selection_schema import POOL_UNAVAILABLE
+from image_correction.config import ConfigurationError, load_service_settings
 from image_correction.e2e_job_evidence import (
     HASH as HASH,
 )
@@ -95,6 +100,7 @@ from image_correction.e2e_job_evidence import (
 )
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_keyword_evidence import NO_REQUESTABLE_KEYWORDS
+from image_correction.generation_references import reference_trim_problem
 from image_correction.generation_untrusted_keywords import LEDGER_MODE, TRUSTED_JUDGE_MODE
 from image_correction.planner_attribution import LEDGER_CAUSE_TABLE
 from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
@@ -116,6 +122,7 @@ if TYPE_CHECKING or __package__:
         row_of,
     )
     from .tool_config import (
+        REGISTRY_ID,
         StrictModel,
         ToolError,
         project_path,
@@ -136,6 +143,7 @@ else:
         row_of,
     )
     from tool_config import (
+        REGISTRY_ID,
         StrictModel,
         ToolError,
         project_path,
@@ -150,6 +158,7 @@ RESOLVES: Final = "references_zero"
 WRITER: Final = "pm"
 PLANNER_FAILURE: Final = "planner_failure"
 KEYWORD_JUDGE_FAILURE: Final = "keyword_judge_failure"
+CONCEPT_POOL_UNAVAILABLE: Final = "concept_pool_unavailable"
 RESOLUTION_KEYS: Final = frozenset(
     {
         "schema",
@@ -321,6 +330,7 @@ class PmResolutionConfig(StrictModel):
     planner_fix_paths: tuple[StrictStr, ...] = Field(min_length=1)
     planner_provider_fix_paths: tuple[StrictStr, ...] = Field(min_length=1)
     planner_provider_config_fixes: dict[StrictStr, tuple[StrictStr, ...]] = Field(min_length=1)
+    knowledge_profile_roots: tuple[StrictStr, ...] = Field(min_length=1)
     # Fewest path components a fix path needs, so a top-level file or a package directory cannot
     # make nearly any later commit qualify. A deployment choice (S23): the PM sets it.
     min_fix_path_depth: StrictInt = Field(ge=1)
@@ -367,7 +377,7 @@ class PmResolutionConfig(StrictModel):
                 raise ValueError("fix_paths needs distinct project-relative files")
         return value
 
-    @field_validator("evidence_roots")
+    @field_validator("evidence_roots", "knowledge_profile_roots")
     @classmethod
     def _roots(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len({item.casefold() for item in value}) != len(value) or not all(
@@ -734,6 +744,7 @@ class JobBytes:
     claude_config_failure: ClaudeConfigFailure | None
     claude_reply_failure: ClaudeReplyFailure | None = None
     claude_keyword_judge_failed: bool = False
+    concept_pool_unavailable: bool = False
 
 
 def require_regular_file(path: Path, code: str) -> None:
@@ -1012,6 +1023,52 @@ def _keyword_judge_reply_failed(
     )
 
 
+def _concept_pool_unavailable(
+    record: Mapping[str, Any], retrieval: Mapping[str, Any], row: Mapping[str, Any], job_id: str
+) -> bool:
+    """The stored bundle stages enumerate requests independently of the outcome map."""
+    if (
+        row["cause"] != CAUSE_NONE_SENT
+        or row["zero_reason"] != REASON_UNRECORDED
+        or retrieval.get("status") != "text_only"
+        or "failure" not in retrieval
+        or retrieval["failure"] is not None
+        or not _is_hash(retrieval.get("bundle_sha256"))
+    ):
+        return False
+    stages = retrieval.get("stages")
+    selection = retrieval.get("catalogue_selection")
+    trim = retrieval.get("reference_trim")
+    payload = record.get("reference_payload")
+    if (
+        not isinstance(stages, Mapping)
+        or not isinstance(selection, Mapping)
+        or not isinstance(trim, Mapping)
+        or not isinstance(payload, Mapping)
+    ):
+        return False
+    requested = stages.get("requested")
+    return (
+        stages.get("job_id") == job_id
+        and stages.get("bundle_sha256") == retrieval["bundle_sha256"]
+        and stages.get("kept") == []
+        and isinstance(requested, list)
+        and bool(requested)
+        and all(isinstance(item, str) and re.fullmatch(REGISTRY_ID, item) for item in requested)
+        and len(requested) == len(selection)
+        and set(requested) == set(selection)
+        and all(outcome == POOL_UNAVAILABLE for outcome in selection.values())
+        and trim.get("sent") == []
+        and trim.get("dropped") == []
+        and reference_trim_problem(retrieval) is None
+        and payload.get("dropped") == {}
+        and all(
+            type(payload.get(key)) is int and payload[key] == 0
+            for key in ("sent", "user_sent", "wire_sent")
+        )
+    )
+
+
 def read_job(
     job_dir: Path,
     limit: int,
@@ -1068,6 +1125,7 @@ def read_job(
         config_sha256=job.get("config_sha256"),
         claude_reply_failure=reply_failure,
         claude_keyword_judge_failed=_keyword_judge_reply_failed(record, retrieval, row),
+        concept_pool_unavailable=_concept_pool_unavailable(record, retrieval, row, receipt.job_id),
         claude_config_failure=_claude_config_failure(
             abort_evidence if job.get("reason_code") == PLANNER_IDENTITY_MISSING else None,
             receipt.job_id,
@@ -1098,20 +1156,24 @@ class AppliedResolution:
     evidence_sha256: str
     kind: str | None
     fix_config: Mapping[str, Any] | None = None
+    knowledge_profile: Mapping[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
+        fix: dict[str, Any]
+        if self.knowledge_profile is not None:
+            fix = {"knowledge_profile": dict(self.knowledge_profile)}
+        elif self.fix_config is not None:
+            fix = {"fix_config": dict(self.fix_config)}
+        else:
+            fix = {
+                "fix_commit": self.fix_commit,
+                "matched_fix_paths": list(self.matched_fix_paths),
+                "head": self.head,
+            }
         return {
             "job_id": self.job_id,
             "failure_code": self.failure_code,
-            **(
-                {"fix_config": dict(self.fix_config)}
-                if self.fix_config is not None
-                else {
-                    "fix_commit": self.fix_commit,
-                    "matched_fix_paths": list(self.matched_fix_paths),
-                    "head": self.head,
-                }
-            ),
+            **fix,
             "evidence_path": self.evidence_path[:MAX_ECHO_CHARS],
             "evidence_sha256": self.evidence_sha256,
             **({"kind": self.kind} if self.kind is not None else {}),
@@ -1145,16 +1207,23 @@ def _config_shape_ok(value: object) -> bool:
 
 
 def _shape_problem(document: Mapping[str, Any]) -> list[str]:
+    pool_fix = document.get("kind") == CONCEPT_POOL_UNAVAILABLE
     config_fix = "fix_config" in document
-    config_keys = (RESOLUTION_KEYS - {"fix_commit"}) | {"kind", "fix_config"}
-    allowed = (config_keys,) if config_fix else (RESOLUTION_KEYS, RESOLUTION_KEYS | {"kind"})
+    profile_keys = (RESOLUTION_KEYS - {"fix_commit"}) | {"kind"}
+    allowed: tuple[frozenset[str], ...]
+    if pool_fix:
+        allowed = (profile_keys | {"knowledge_profile"},)
+    elif config_fix:
+        allowed = (profile_keys | {"fix_config"},)
+    else:
+        allowed = (RESOLUTION_KEYS, RESOLUTION_KEYS | {"kind"})
     if frozenset(document) not in allowed:
         return ["keys"]
     reason = document["reason"]
     checks = {
         "schema": document["schema"] == RESOLUTION_SCHEMA,
         "kind": "kind" not in document
-        or document["kind"] in (PLANNER_FAILURE, KEYWORD_JUDGE_FAILURE),
+        or document["kind"] in (PLANNER_FAILURE, KEYWORD_JUDGE_FAILURE, CONCEPT_POOL_UNAVAILABLE),
         "resolves": document["resolves"] == RESOLVES,
         "written_by": document["written_by"] == WRITER,
         "reason": isinstance(reason, str) and bool(reason.strip()),
@@ -1167,7 +1236,9 @@ def _shape_problem(document: Mapping[str, Any]) -> list[str]:
         "failure_code": isinstance(document["failure_code"], str),
         "evidence": _file_binding_ok(document["evidence"]),
     }
-    if config_fix:
+    if pool_fix:
+        checks["knowledge_profile"] = _file_binding_ok(document["knowledge_profile"])
+    elif config_fix:
         checks["fix_config"] = _config_shape_ok(document["fix_config"])
     else:
         checks["fix_commit"] = isinstance(document["fix_commit"], str) and (
@@ -1229,6 +1300,48 @@ def _current_profile(root: Path, name: str, limit: int) -> tuple[str, bytes]:
     except ToolError as error:
         raise ResolutionRefusal(CODE_CONFIG, error="profile_path_invalid") from error
     return path.relative_to(root.resolve()).as_posix(), _regular_bytes(path, limit, CODE_CONFIG)
+
+
+def _knowledge_profile_path(root: Path, name: str, config: PmResolutionConfig) -> Path:
+    if plain_relative(name, 1):
+        candidate = Path(name)
+        for area in map(Path, config.knowledge_profile_roots):
+            if candidate != area and candidate.is_relative_to(area):
+                try:
+                    return project_path(root, name, area=area)
+                except (OSError, ToolError) as error:
+                    raise ResolutionRefusal(
+                        CODE_CONFIG, error="knowledge_profile_path_invalid"
+                    ) from error
+    raise ResolutionRefusal(CODE_CONFIG, error="knowledge_profile_path_invalid")
+
+
+def bind_knowledge_profile(root: Path, name: str, config: PmResolutionConfig) -> dict[str, str]:
+    path = _knowledge_profile_path(root, name, config)
+    data = _regular_bytes(path, config.max_evidence_bytes, CODE_CONFIG)
+    return {
+        "path": path.relative_to(root.resolve()).as_posix(),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def _check_knowledge_profile(
+    root: Path, binding: Mapping[str, Any], config: PmResolutionConfig
+) -> None:
+    path = _knowledge_profile_path(root, binding["path"], config)
+    data = _regular_bytes(path, config.max_evidence_bytes, CODE_CONFIG)
+    if (
+        path.relative_to(root.resolve()).as_posix() != binding["path"]
+        or hashlib.sha256(data).hexdigest() != binding["sha256"]
+    ):
+        raise ResolutionRefusal(CODE_CONFIG, error="knowledge_profile_digest_mismatch")
+    try:
+        resolved = load_service_settings(path, root, "knowledge", encoded=data)
+    except (ConfigurationError, OSError) as error:
+        raise ResolutionRefusal(CODE_CONFIG, error="knowledge_profile_invalid") from error
+    knowledge = resolved.settings.knowledge
+    if knowledge is None or knowledge.concept_pool is None:
+        raise ResolutionRefusal(CODE_CONFIG, error="knowledge_concept_pool_missing")
 
 
 def _run_environment(root: Path, job_dir: Path, limit: int) -> bytes:
@@ -1425,11 +1538,14 @@ def validate_resolution_artifacts(
     kind = document.get("kind")
     planner = kind == PLANNER_FAILURE
     keyword_judge = kind == KEYWORD_JUDGE_FAILURE
+    pool_fix = kind == CONCEPT_POOL_UNAVAILABLE
     fix_config = document.get("fix_config")
     config_failure = job.claude_config_failure if fix_config is not None else None
     code: object
     fix_paths: tuple[str, ...] | None = None
-    if fix_config is not None:
+    if pool_fix:
+        code = POOL_UNAVAILABLE if job.concept_pool_unavailable else None
+    elif fix_config is not None:
         code = config_failure.code if planner and config_failure is not None else None
     elif planner:
         code = job.planner_failure
@@ -1448,7 +1564,7 @@ def validate_resolution_artifacts(
     if (
         not isinstance(code, str)
         or code != document["failure_code"]
-        or (fix_config is None and fix_paths is None)
+        or (not pool_fix and fix_config is None and fix_paths is None)
         # Decision 740: a recorded retrieval failure is the typed form of the old unrecorded
         # zero; eligibility still needs the operator's failure code to match (never widened).
         or (
@@ -1473,10 +1589,26 @@ def validate_resolution_artifacts(
         raise ResolutionRefusal(CODE_TERMINAL)
     assert decided is not None
     limit = now_seconds + config.max_future_skew_seconds
-    if not terminal <= decided <= limit:
+    if not terminal <= decided <= limit or (pool_fix and decided == terminal):
         raise ResolutionRefusal(CODE_TIME, error="decided_at_out_of_order")
     evidence, raw = _evidence(root, job_dir, document["evidence"], config)
     evidence_path = evidence.relative_to(root.resolve()).as_posix()
+    if pool_fix:
+        knowledge_profile = document["knowledge_profile"]
+        _check_knowledge_profile(root, knowledge_profile, config)
+        if git.is_tracked(evidence_path):
+            raise ResolutionRefusal(CODE_EVIDENCE, error="tracked_by_git")
+        return AppliedResolution(
+            job_id=job.job_id,
+            failure_code=code,
+            fix_commit=None,
+            matched_fix_paths=(),
+            head=None,
+            evidence_path=evidence_path,
+            evidence_sha256=document["evidence"]["sha256"],
+            kind=CONCEPT_POOL_UNAVAILABLE,
+            knowledge_profile=knowledge_profile,
+        )
     if fix_config is not None:
         assert config_failure is not None
         _check_config_fix(fix_config, raw, job, config_failure, root, job_dir, config)

@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## S25 concept pool resolution (decision 893, R-261)
+
+The stored bundle stages enumerate the requested IDs independently of the catalogue outcomes. The checker uses those IDs and the trim and payload receipts to prove the outage shape. The knowledge-serve loader validates the same bytes that the gate hashes. A successful resolution establishes the recorded failure and the admitted profile snapshot. Live recovery is separate evidence. [Operator workflow](scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028)
+
 ## Human judging evidence (SUS-002, R-261)
 
 Case IDs are canonicalized by key. The order of images within a display role is part of the evidence. V1 verdicts remain visible in reports while acceptance uses v2. [Judging report and export](scripts/r3_e2e/README.md#three-verdict-judging-report-judging_reportpy-r-261)

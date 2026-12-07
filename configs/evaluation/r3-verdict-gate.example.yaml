@@ -69,6 +69,9 @@ pm_resolution:
   # Decision 882: target values for the configuration form of a Claude planner fix.
   planner_provider_config_fixes:
     claude.response_format_mode: [prompt_only]
+  # Decision 893: roots for a fixed knowledge-serve profile, relative to the project.
+  knowledge_profile_roots:
+    - configs/evaluation
   # Fewest path components a fix path above needs (3 keeps src/<package> from matching nearly
   # any commit). Required; a lower value widens what counts as "the fix touched this path".
   min_fix_path_depth: 3
