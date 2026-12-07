@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Exact retrieval performance (R-260, R-261)
+
+PERF-003 and PERF-004 reuse the admitted index and preserve Python float reduction order at cosine thresholds. The activation lifetime follows the validated snapshot, with no independent cache policy. [Runtime and resource behavior](docs/knowledge-platform.md#exact-retrieval-activation)
+
 ## Merged VLM fingerprints (R-261)
 
 Reproduce the established v18/v19 digests by hashing the shared planner template with its v15 payload version filled in. [Offline evidence](docs/note/R3-planner-v16-binding.md#offline-evidence)

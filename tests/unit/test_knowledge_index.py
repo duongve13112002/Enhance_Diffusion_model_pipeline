@@ -8,7 +8,6 @@ import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
 from pathlib import Path
 from typing import cast
 
@@ -75,7 +74,6 @@ from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
     HybridRetrievalError,
     HybridRetrievalSettings,
-    RetrievalSnapshot,
 )
 from image_correction.references import (
     AssertionStatus,
@@ -1181,6 +1179,11 @@ async def test_production_build_idempotency_and_activation_conflicts_are_explici
     with pytest.raises(KnowledgeApiError) as closed_service:
         await service.start_index_build(actor_id="curator-1", idempotency_key="after-close")
     assert closed_service.value.code == "production_service_closed"
+    with pytest.raises(KnowledgeApiError) as closed_activation:
+        await service.activate_index(
+            build_id=ready.build_id, actor_id="curator-1", expected_etag=ready.etag
+        )
+    assert closed_activation.value.code == "production_service_closed"
 
 
 @pytest.mark.asyncio
@@ -1222,14 +1225,18 @@ async def test_concrete_production_retrieval_requests_overlap(
         applicabilityContext=_context(),
     )
 
-    barrier = threading.Barrier(2)
+    lexical_barrier = threading.Barrier(2)
+    ranking_barrier = threading.Barrier(2)
     original_lexical = HybridReferenceRetriever._lexical_scores_cancellable
-    original_cosine = reference_retrieval._normalized_cosine
-    ranking_tasks: list[asyncio.Task[object] | None] = []
+    original_cosine = reference_retrieval._cosine_from_dot
+    ranking_threads: set[int] = set()
+
+    def unexpected_activation(self: HybridReferenceRetriever, snapshot: object) -> None:
+        pytest.fail("request must reuse the activated snapshot")
 
     def synchronized_lexical(
         self: HybridReferenceRetriever,
-        snapshot: RetrievalSnapshot,
+        snapshot: reference_retrieval._ActiveRetrieval,
         query_text: str,
         cancellation: threading.Event,
         deadline_monotonic: float,
@@ -1241,25 +1248,37 @@ async def test_concrete_production_retrieval_requests_overlap(
             cancellation,
             deadline_monotonic,
         )
-        barrier.wait(timeout=1.0)
+        lexical_barrier.wait(timeout=1.0)
         return result
 
-    def observed_cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
-        ranking_tasks.append(asyncio.current_task())
-        return original_cosine(left, right)
+    def observed_cosine(numerator: float, denominator: float) -> float:
+        thread_id = threading.get_ident()
+        if thread_id not in ranking_threads:
+            ranking_threads.add(thread_id)
+            ranking_barrier.wait(timeout=1.0)
+        return original_cosine(numerator, denominator)
 
     monkeypatch.setattr(
         HybridReferenceRetriever,
         "_lexical_scores_cancellable",
         synchronized_lexical,
     )
-    monkeypatch.setattr(reference_retrieval, "_normalized_cosine", observed_cosine)
-    first, second = await asyncio.gather(service.retrieve(request), service.retrieve(request))
+    monkeypatch.setattr(reference_retrieval, "_cosine_from_dot", observed_cosine)
+    monkeypatch.setattr(HybridReferenceRetriever, "activate", unexpected_activation)
+    changed = request.model_copy(
+        update={
+            "applicability_context": _context().model_copy(update={"target_entity_id": "other"})
+        }
+    )
+    first, second = await asyncio.gather(service.retrieve(request), service.retrieve(changed))
 
-    assert first == second
+    assert first.snapshot_id == second.snapshot_id
+    assert first.candidates[0].record_id == second.candidates[0].record_id
+    assert first.candidates[0].candidate.target_entity_id == _context().target_entity_id
+    assert second.candidates[0].candidate.target_entity_id == "other"
     assert embedding.max_active == 2
-    assert len(set(ranking_tasks)) == 2
-    assert any(current is not following for current, following in pairwise(ranking_tasks))
+    assert len(ranking_threads) == 2
+    assert threading.get_ident() not in ranking_threads
     await service.close()
 
 
@@ -1395,13 +1414,13 @@ async def test_dense_ranking_deadline_preserves_timeout_api_semantics(
         actor_id="curator-1",
         expected_etag=ready.etag,
     )
-    original_cosine = reference_retrieval._normalized_cosine
+    original_cosine = reference_retrieval._cosine_from_dot
 
-    def slow_cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+    def slow_cosine(numerator: float, denominator: float) -> float:
         threading.Event().wait(timeout=0.12)
-        return original_cosine(left, right)
+        return original_cosine(numerator, denominator)
 
-    monkeypatch.setattr(reference_retrieval, "_normalized_cosine", slow_cosine)
+    monkeypatch.setattr(reference_retrieval, "_cosine_from_dot", slow_cosine)
     ledger = _ledger()
     with pytest.raises(KnowledgeApiError) as error:
         await service.retrieve(
@@ -1902,6 +1921,7 @@ async def test_index_projection_close_retains_worker_then_skips_embedding(
     assert service._close_task is not None
     with pytest.raises(KnowledgeApiError, match="bounded cancellation"):
         await service._close_task
+    assert service._active is None
     assert embedding.closed is True
     assert not any(
         thread.name.startswith("knowledge-index-build") for thread in threading.enumerate()
@@ -2497,7 +2517,7 @@ async def test_close_cancels_retrieval_and_drains_owned_sqlite_worker(
 
     def cancellable_lexical(
         self: HybridReferenceRetriever,
-        snapshot: RetrievalSnapshot,
+        snapshot: reference_retrieval._ActiveRetrieval,
         query_text: str,
         cancellation: threading.Event,
         deadline_monotonic: float,
@@ -2578,7 +2598,7 @@ async def test_close_timeout_second_cancellation_never_orphans_sqlite_worker(
 
     def delayed_cancellation(
         self: HybridReferenceRetriever,
-        snapshot: RetrievalSnapshot,
+        snapshot: reference_retrieval._ActiveRetrieval,
         query_text: str,
         cancellation: threading.Event,
         deadline_monotonic: float,
@@ -2691,7 +2711,7 @@ async def test_repeated_close_cancellation_drains_retrieval_and_closes_provider(
 
     def cancellation_suppressing_retrieval(
         self: HybridReferenceRetriever,
-        snapshot: RetrievalSnapshot,
+        snapshot: reference_retrieval._ActiveRetrieval,
         query_text: str,
         cancellation: threading.Event,
         deadline_monotonic: float,

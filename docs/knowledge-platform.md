@@ -23,6 +23,12 @@ The user superseded the earlier two-domain pilot with exactly 400 non-dummy, sou
 | Curator SPA | `frontend/` | React/TypeScript/Vite screens, strict same-origin public config, typed mapping, keyboard navigation, unit tests and Playwright flows. |
 | Application schema | `contracts.py`, `reference_pipeline.py` | Schema 0.5 semantics remain unchanged; additive schema 0.6 binds prompt evidence and an optional exact frozen-bundle identity. A 0.5 request never enables retrieval implicitly. |
 
+### Exact retrieval activation
+
+The knowledge service prepares one retriever for each validated active snapshot. It checks the record and SQLite digests, compares the FTS rows against the bound records, then keeps the FTS image and scaled binary64 vectors with that activation. Requests reuse the captured activation across promotion, and retired activations are released after their last reader. Cold startup restores the snapshot during service composition. Admin promotion prepares the candidate in an owned worker before publishing it.
+
+FTS queries use the configured match form, BM25 weights and candidate limit against the verified in-memory copy. Dense scoring uses binary64 products and the existing Python float summation order. Curator queries keep bounded top candidates, while automatic bundle callers receive the complete rank order required by their selection policy. Both scoring paths run in joined workers with the request deadline. This uses one additional binary64 matrix and SQLite image per retained activation.
+
 ## Running the development knowledge service
 
 Use the project Python 3.12 virtual environment. Configuration loading validates paths but never reads credential contents. Service startup does not load embedding/editor models; an admitted index or retrieval operation may lazily load the configured embedding provider and must release owned resources when its queue drains.

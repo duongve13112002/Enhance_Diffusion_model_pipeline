@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
+import random
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +21,7 @@ from image_correction.reference_retrieval import (
     HybridRetrievalError,
     HybridRetrievalSettings,
     RetrievalRecord,
+    _raw_cosine,
     build_retrieval_snapshot,
 )
 from image_correction.references import (
@@ -316,6 +321,59 @@ def test_snapshot_publication_and_activation_are_atomic_and_immutable(
     after_activation = retriever.retrieve(requirement, (0.0, 1.0, 0.0))
     assert after_activation.snapshot_id == second.descriptor.snapshot_id
     assert after_activation.candidates[0].record_id == "second"
+
+
+@pytest.mark.asyncio
+async def test_compact_cosine_matches_every_binary64_score(project_tmp: Path) -> None:
+    settings = retrieval_settings(project_tmp)
+    rng = random.Random(260)
+    tiny = math.ulp(0.0)
+    large = math.ldexp(1.0, 1023)
+    vectors = [
+        (large, tiny, -large),
+        (large, -tiny, large),
+        (-large, tiny, large),
+        (tiny, -tiny, 1.0),
+        (1.0, -0.0, -tiny),
+        (1.0, -0.0, -tiny),
+        (1.0, tiny, math.nextafter(1.0, 0.0)),
+    ]
+    vectors.extend((rng.uniform(-1, 1), rng.random(), rng.random()) for _ in range(40))
+    records = tuple(record(f"ref-{i:02}", "indigo", vector) for i, vector in enumerate(vectors))
+    retriever = HybridReferenceRetriever(settings)
+    retriever.activate(build_retrieval_snapshot(settings, records))
+
+    for vector in vectors:
+        ranked = await retriever.score_records_async(
+            "", vector, deadline_monotonic=time.monotonic() + 2
+        )
+        expected = [(_raw_cosine(vector, row.vector), row.record_id) for row in records]
+        expected.sort(key=lambda item: (-((item[0] + 1.0) / 2.0), -item[0], item[1]))
+        assert [(item.raw_cosine.hex(), item.record.record_id) for item in ranked.records] == [
+            (raw.hex(), record_id) for raw, record_id in expected
+        ]
+
+
+def test_activation_refuses_lexical_rows_that_disagree_with_bound_records(
+    project_tmp: Path,
+) -> None:
+    settings = retrieval_settings(project_tmp)
+    first = build_retrieval_snapshot(settings, (record("first", "blue insignia", (1.0, 0.0, 0.0)),))
+    second = build_retrieval_snapshot(
+        settings, (record("second", "blue insignia", (1.0, 0.0, 0.0)),)
+    )
+    retriever = HybridReferenceRetriever(settings)
+    retriever.activate(first)
+    descriptor = second.descriptor.model_copy(
+        update={"database_sha256": hashlib.sha256(first.database_bytes).hexdigest()}
+    )
+    mixed = second.model_copy(
+        update={"descriptor": descriptor, "database_bytes": first.database_bytes}
+    )
+    with pytest.raises(HybridRetrievalError, match="lexical snapshot records are inconsistent"):
+        retriever.activate(mixed)
+    assert retriever.active_snapshot_id() == first.descriptor.snapshot_id
+    assert not list(first.descriptor.database_path.parent.glob("*.query"))
 
 
 def test_snapshot_binds_text_projection_and_activation_refuses_a_mismatch(

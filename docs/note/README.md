@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Exact retrieval activation](../knowledge-platform.md#exact-retrieval-activation) describes the bound SQLite image, binary64 scoring and activation lifetime for R-260 and R-261. Use it when tracing curator retrieval or automatic bundle ranking. Verified with a synthetic CPU benchmark and ranked-score hashes.
+
 - [Planner v6/v16 and Claude reply contracts](R3-planner-v16-binding.md) covers opt-in setup, revision forwarding, merged v15 fingerprint stability, binding and count-reader replay, resume checks, the Claude HTTP 400 audit, compact structured-output admission, and the r10–r11 prompt-only fixes. Verified offline with CPU doubles. Live acceptance remains unmeasured.
 - [Planner selectors and source audit](N026-language-neutral-planner-observation-audit.md#question-and-purpose) traces source-only selectors and mask binding. Earlier live results used older contracts.
 

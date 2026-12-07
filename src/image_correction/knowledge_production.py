@@ -1015,11 +1015,12 @@ class ConcreteKnowledgeProductionService:
         self, *, build_id: str, actor_id: str, expected_etag: str
     ) -> IndexStatus:
         async with self._lock:
+            self._require_open()
             if self._state.state != "ready" or self._state.build_id != build_id:
                 raise KnowledgeApiError(409, "index_build_not_ready", "Index build is not ready.")
             if expected_etag != self._status().etag:
                 raise KnowledgeApiError(409, "index_etag_mismatch", "Index status changed.")
-            candidate = self._load_candidate_snapshot()
+            candidate = await _run_owned_index_stage(self._load_candidate_snapshot)
             candidate_database = self._required_candidate_database()
             candidate_manifest = self._state.candidate_manifest_path
             if candidate_manifest is None:
@@ -1104,13 +1105,12 @@ class ConcreteKnowledgeProductionService:
             expected_count=1,
         )
         evaluator = KnowledgeRequirementEvaluator(active.evidence, lambda _: context)
-        retriever = HybridReferenceRetriever(self._runtime.retrieval, evaluator)
-        retriever.activate(active.snapshot)
         try:
-            result = await retriever.retrieve_async(
+            result = await active.retriever.retrieve_async(
                 requirement,
                 embedding.vectors[0],
                 deadline_monotonic=deadline,
+                candidate_evaluator=evaluator,
             )
         except HybridRetrievalTimeoutError:
             raise KnowledgeApiError(
@@ -1239,9 +1239,8 @@ class ConcreteKnowledgeProductionService:
             raise KnowledgeApiError(
                 409, "retrieval_result_changed", "The active trusted snapshot changed."
             )
-        documents = {record.record_id: record for record in active.snapshot.records}
         selections = tuple(
-            _snapshot_selection(documents.get(item.record_id), item.candidate)
+            _snapshot_selection(active.retriever.record_by_id(item.record_id), item.candidate)
             for item in candidates
         )
         evaluated_at = self._now()
@@ -1722,13 +1721,6 @@ class ConcreteKnowledgeProductionService:
                 "The active index was built with another embedding identity.",
             )
         image_thresholds = self._image_channel_thresholds(descriptor)
-        retriever = HybridReferenceRetriever(retrieval)
-        try:
-            retriever.activate(active.snapshot)
-        except HybridRetrievalError:
-            raise KnowledgeApiError(
-                500, "retrieval_failed", "Knowledge retrieval failed."
-            ) from None
         snapshot_id = active.snapshot.descriptor.snapshot_id
         policy = AutoSelectionPolicy(
             min_dense_cosine=settings.min_dense_cosine,
@@ -1749,7 +1741,6 @@ class ConcreteKnowledgeProductionService:
                 resolutions = await self._resolve_auto_keywords(
                     keywords,
                     embedding.vectors,
-                    retriever,
                     active,
                     policy=policy,
                     evaluated_at=evaluated_at,
@@ -1759,11 +1750,10 @@ class ConcreteKnowledgeProductionService:
                     bound_assets=bound_assets,
                     image_thresholds=image_thresholds,
                 )
-                documents = {record.record_id: record for record in active.snapshot.records}
                 selections: list[_SnapshotSelection] = []
                 for resolution in resolutions:
                     for entry in resolution.entries:
-                        document = documents.get(entry.record_id)
+                        document = active.retriever.record_by_id(entry.record_id)
                         # The snapshot candidate carries the index-time gate evidence ids,
                         # so the conflict check touches at least what the curator freeze
                         # would.
@@ -1868,7 +1858,6 @@ class ConcreteKnowledgeProductionService:
         self,
         keywords: Sequence[NormalizedKeyword],
         vectors: Sequence[tuple[float, ...]],
-        retriever: HybridReferenceRetriever,
         active: ActivatedKnowledgeIndex,
         *,
         policy: AutoSelectionPolicy,
@@ -1883,7 +1872,7 @@ class ConcreteKnowledgeProductionService:
         resolutions: list[AutoKeywordResolution] = []
         for keyword, vector in zip(keywords, vectors, strict=True):
             try:
-                scored = await retriever.score_records_async(
+                scored = await active.retriever.score_records_async(
                     keyword.query_text,
                     vector,
                     deadline_monotonic=deadline,
@@ -1904,7 +1893,9 @@ class ConcreteKnowledgeProductionService:
             if image_thresholds is not None:
                 try:
                     # The text query vector is also the image query: one space, two orders.
-                    candidates = apply_image_channel(candidates, vector, image_thresholds)
+                    candidates = await _run_owned_thread(
+                        apply_image_channel, candidates, vector, image_thresholds
+                    )
                 except ValueError:
                     raise KnowledgeApiError(
                         500, "retrieval_failed", "Knowledge retrieval failed."
@@ -2338,6 +2329,7 @@ class ConcreteKnowledgeProductionService:
         except BaseException as error:
             owned_error = error
         async with self._lock:
+            self._active = None
             for task in retrieval_tasks:
                 if task.done():
                     self._retrieval_tasks.discard(task)
