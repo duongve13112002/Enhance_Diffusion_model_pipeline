@@ -148,7 +148,9 @@ from .reference_generation import (
 from .references import EDITOR_INPUT_ROLES
 from .resource_envelope import (
     ResourceEnvelope,
+    ResourceEnvelopeError,
     ResourceInventoryProbe,
+    admit_device_vram,
     discover_resource_inventory,
     evaluate_resource_envelope,
     validate_managed_cuda_environment,
@@ -480,6 +482,7 @@ class EditorManagedService:
         # R2 WP12-A1 host GPU leases: held from before a batch until a successful unload.
         self._gpu_leases: SlotGpuLeases | None = None
         self._slot_leases: dict[int, GpuLease] = {}
+        self._resource_probe_timeout_seconds: float | None = None
         self._warm_policy = config.warm
         self._warm: dict[int, _WarmSlot] = {}
         self._evicting: dict[int, WorkerResidencyReport] = {}
@@ -923,32 +926,33 @@ class EditorManagedService:
         ):
             raise LocalEditorError("invalid_image", "Editor source and mask geometry differs.")
 
-    def attach_gpu_leases(self, leases: SlotGpuLeases) -> None:
+    def attach_gpu_leases(
+        self, leases: SlotGpuLeases, *, resource_probe_timeout_seconds: float | None = None
+    ) -> None:
         """Coordinate each worker slot's GPU with other services on this host."""
 
         with self._lock:
             if self._gpu_leases is not None:
                 raise RuntimeError("editor GPU leases are already attached")
             self._gpu_leases = leases
+            self._resource_probe_timeout_seconds = resource_probe_timeout_seconds
 
     def gpu_lease_snapshot(self) -> dict[str, Any] | None:
         with self._lock:
             leases = self._gpu_leases
         return None if leases is None else leases.snapshot()
 
-    def _acquire_slot_lease(self, slot: int, work_items: tuple[EditorWorkItem, ...]) -> None:
+    def _acquire_slot_lease(self, slot: int, deadline: float | None) -> GpuLease | None:
         # Bounded by the lease timeout and the batch deadline; waits outside the lock.
         leases = self._gpu_leases
         if leases is None:
-            return
+            return None
         with self._lock:
             if slot in self._slot_leases:
                 # A warm compute child kept its GPU lease while idle.
-                return
+                return None
         try:
-            lease = leases.acquire(
-                slot, deadline=earliest_deadline(item.deadline_monotonic for item in work_items)
-            )
+            lease = leases.acquire(slot, deadline=deadline)
         except BaseException:
             with self._lock:
                 self._available_slots.append(slot)
@@ -964,6 +968,54 @@ class EditorManagedService:
             raise
         with self._lock:
             self._slot_leases[slot] = lease
+        return lease
+
+    def _admit_cold_slot_vram(
+        self, slot: int, deadline: float | None, new_lease: GpuLease | None
+    ) -> None:
+        envelope = self.resource_envelope
+        if envelope is None or not envelope.device_budgets:
+            return
+        budget = envelope.device_budgets[slot]
+        if budget.available_bytes is not None:
+            return
+        with self._lock:
+            lease = self._slot_leases.get(slot)
+        timeout = self._resource_probe_timeout_seconds
+        if (
+            self._gpu_leases is None
+            or self._gpu_leases.manager.policy.mode != "host_lease"
+            or lease is None
+            or lease.gpu_ids != (budget.device_id,)
+            or timeout is None
+        ):
+            raise ServiceBusyError("Time-shared editor has no configured GPU lease for this slot.")
+        if new_lease is None:
+            # The warm worker already passed admission and retained its lease.
+            return
+
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ServiceDeadlineError("Editor deadline expired before VRAM admission.")
+            timeout = min(timeout, remaining)
+        try:
+            inventory = discover_resource_inventory(timeout, True)
+            device = next(
+                (device for device in inventory.devices if device.device_id == budget.device_id),
+                None,
+            )
+            admit_device_vram(device, budget.effective_bytes, require_available=True)
+        except ResourceEnvelopeError as error:
+            if deadline is not None and deadline <= time.monotonic():
+                raise ServiceDeadlineError(
+                    "Editor deadline expired during VRAM admission."
+                ) from None
+            raise ServiceBusyError(
+                "Editor GPU cannot currently admit the configured VRAM budget."
+            ) from error
+        if deadline is not None and deadline <= time.monotonic():
+            raise ServiceDeadlineError("Editor deadline expired during VRAM admission.")
 
     def _bind_lease_descriptors(self, slot: int, descriptors: tuple[int, ...]) -> None:
         backend = self._registries[slot].resolve(self.capabilities.backend_id)
@@ -996,10 +1048,12 @@ class EditorManagedService:
         if warm is not None:
             self._check_warm_dispatch(slot, registry, warm)
         lease_started = time.monotonic()
-        self._acquire_slot_lease(slot, work_items)
+        deadline = earliest_deadline(item.deadline_monotonic for item in work_items)
+        new_lease = self._acquire_slot_lease(slot, deadline)
         started = time.monotonic()
         outcome = "completed"
         try:
+            self._admit_cold_slot_vram(slot, deadline, new_lease)
             if any(isinstance(item, ReferenceGenerationWorkItem) for item in work_items):
                 # Conditioning is shared across a pipeline batch: one request per batch.
                 if len(work_items) != 1:
@@ -1431,6 +1485,7 @@ def editor_service_from_settings(
     package_identity: EditorPackageIdentity | None = None,
     batch_observer: EditorBatchObserver | None = None,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
+    defer_time_shared_vram: bool = False,
 ) -> EditorManagedService:
     """Build the managed service; FLUX and Qwen also pass their evidence's package.
 
@@ -1469,6 +1524,7 @@ def editor_service_from_settings(
     resource_envelope = editor_resource_envelope_from_settings(
         resolved,
         resource_inventory_probe=resource_inventory_probe,
+        defer_time_shared_vram=defer_time_shared_vram,
     )
     return EditorManagedService(
         service_config,
@@ -1574,6 +1630,7 @@ def editor_resource_envelope_from_settings(
     resolved: object,
     *,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
+    defer_time_shared_vram: bool = False,
 ) -> ResourceEnvelope:
     """Discover and admit a managed editor before artifact or model construction."""
 
@@ -1594,8 +1651,8 @@ def editor_resource_envelope_from_settings(
         else resource_inventory_probe
     )
     inventory = probe(settings.resource_probe_timeout_seconds, cuda)
-    # The same declared bytes for every backend (B3): SDXL, FLUX.2 and Qwen-Image alike need
-    # budget plus reserve free on each GPU and their RAM budget available on the host.
+    # Managed listeners with a time-shared lease check free VRAM on cold dispatch.
+    # Standalone qualifications still require live availability at preflight.
     return evaluate_resource_envelope(
         inventory,
         selected_device_ids=tuple(resources.gpu_ids),
@@ -1603,6 +1660,7 @@ def editor_resource_envelope_from_settings(
         device_vram_budget_bytes=settings.vram_budget_bytes,
         device_vram_reserve_bytes=resources.gpu_reserve_bytes,
         host_worker_count=resources.worker_count,
+        defer_free_vram=defer_time_shared_vram and resources.share == "time_shared",
     )
 
 

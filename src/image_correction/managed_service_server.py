@@ -184,7 +184,15 @@ def _attach_gpu_leases(
     )
     if leases is None:
         return None
-    service.attach_gpu_leases(leases)
+    if isinstance(service, EditorManagedService):
+        service.attach_gpu_leases(
+            leases,
+            resource_probe_timeout_seconds=_required_attr(
+                section, "resource_probe_timeout_seconds"
+            ),
+        )
+    else:
+        service.attach_gpu_leases(leases)
     leases.manager.publish_protocol()
     return leases.manager
 
@@ -332,7 +340,9 @@ def serve_editor_service(
                 raise ManagedServiceServerError("Qwen-Image route evidence is invalid") from error
         else:
             capabilities = _load_editor_capabilities(resolved, local, api)
-            service = editor_service_from_settings(resolved, capabilities=capabilities)
+            service = editor_service_from_settings(
+                resolved, capabilities=capabilities, defer_time_shared_vram=True
+            )
         declared: GpuLeaseManager | None = None
         try:
             declared = _attach_gpu_leases(

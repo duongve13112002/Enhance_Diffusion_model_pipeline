@@ -175,12 +175,16 @@ class ResourceInventory:
 class DeviceResourceBudget:
     device_id: int
     total_bytes: int
-    available_bytes: int
+    available_bytes: int | None
     requested_bytes: int | None
     effective_bytes: int
 
     def __post_init__(self) -> None:
-        DeviceMemory(self.device_id, self.total_bytes, self.available_bytes)
+        DeviceMemory(
+            self.device_id,
+            self.total_bytes,
+            0 if self.available_bytes is None else self.available_bytes,
+        )
         if self.requested_bytes is not None and (
             type(self.requested_bytes) is not int or self.requested_bytes < 1
         ):
@@ -188,7 +192,7 @@ class DeviceResourceBudget:
         if (
             type(self.effective_bytes) is not int
             or not 1 <= self.effective_bytes <= self.total_bytes
-            or self.effective_bytes > self.available_bytes
+            or (self.available_bytes is not None and self.effective_bytes > self.available_bytes)
         ):
             raise ValueError("effective device budget is invalid")
 
@@ -246,7 +250,7 @@ class ResourceEnvelope:
             raise ValueError("device budget summary is inconsistent")
 
     def evidence(self) -> dict[str, object]:
-        """Return structured non-secret evidence suitable for lifecycle reports."""
+        """Return the capacity snapshot, with deferred available VRAM represented by null."""
 
         return {
             "host": {
@@ -570,12 +574,13 @@ def evaluate_resource_envelope(
     device_vram_budget_bytes: int | None,
     device_vram_reserve_bytes: int,
     host_worker_count: int,
+    defer_free_vram: bool = False,
 ) -> ResourceEnvelope:
     """Admit the declared budgets against current capacity; never reduce one (B3).
 
     The host must have ``host_worker_count * worker_ram_budget_bytes`` available. Each
-    selected GPU must exist and hold ``budget + reserve`` in total and free now (one worker per
-    GPU). A budget that does not fit is refused (``ResourceAdmissionError``), never clamped.
+    selected GPU must exist and hold ``budget + reserve`` in total (one worker per GPU).
+    Only callers that will admit free VRAM under a later GPU lease may defer that check.
     """
 
     for value in (worker_ram_budget_bytes, device_vram_reserve_bytes):
@@ -613,18 +618,14 @@ def evaluate_resource_envelope(
     device_budgets: list[DeviceResourceBudget] = []
     for device_id in selected_device_ids:
         assert device_need is not None
-        discovered = by_id.get(device_id)
-        if discovered is None:
-            raise ResourceAdmissionError("A selected GPU is missing from the local inventory.")
-        if discovered.total_bytes < device_need:
-            raise ResourceAdmissionError("Selected GPU VRAM is below the budget plus reserve.")
-        if discovered.available_bytes < device_need:
-            raise ResourceAdmissionError("Currently available GPU VRAM cannot satisfy the budget.")
+        discovered = admit_device_vram(
+            by_id.get(device_id), device_need, require_available=not defer_free_vram
+        )
         device_budgets.append(
             DeviceResourceBudget(
                 device_id=device_id,
                 total_bytes=discovered.total_bytes,
-                available_bytes=discovered.available_bytes,
+                available_bytes=None if defer_free_vram else discovered.available_bytes,
                 requested_bytes=device_need,
                 effective_bytes=device_need,
             )
@@ -639,6 +640,20 @@ def evaluate_resource_envelope(
         device_budgets=tuple(device_budgets),
         effective_device_vram_bytes=device_need,
     )
+
+
+def admit_device_vram(
+    device: DeviceMemory | None, required_bytes: int, *, require_available: bool
+) -> DeviceMemory:
+    """Validate the selected board and its full budget, including its configured reserve."""
+
+    if device is None:
+        raise ResourceAdmissionError("A selected GPU is missing from the local inventory.")
+    if device.total_bytes < required_bytes:
+        raise ResourceAdmissionError("Selected GPU VRAM is below the budget plus reserve.")
+    if require_available and device.available_bytes < required_bytes:
+        raise ResourceAdmissionError("Currently available GPU VRAM cannot satisfy the budget.")
+    return device
 
 
 def _validate_capacity(total_bytes: int, available_bytes: int, label: str) -> None:

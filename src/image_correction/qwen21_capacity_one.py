@@ -201,7 +201,9 @@ def qwen21_capacity_one_service_from_settings(
     ) != (1, 1, 1, 1) or service_config.batch_window_seconds != 0:
         raise Qwen21CapacityOneError("Qwen capacity-one service configuration differs")
     envelope = editor_resource_envelope_from_settings(
-        resolved, resource_inventory_probe=resource_inventory_probe
+        resolved,
+        resource_inventory_probe=resource_inventory_probe,
+        defer_time_shared_vram=True,
     )
     return EditorManagedService(
         service_config,

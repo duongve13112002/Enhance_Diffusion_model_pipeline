@@ -2153,7 +2153,9 @@ def qwen21_service_from_settings(
         resolved, capabilities=binding.capabilities
     )
     envelope = editor_resource_envelope_from_settings(
-        resolved, resource_inventory_probe=resource_inventory_probe
+        resolved,
+        resource_inventory_probe=resource_inventory_probe,
+        defer_time_shared_vram=True,
     )
     return EditorManagedService(
         service_config,

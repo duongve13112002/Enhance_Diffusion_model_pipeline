@@ -399,7 +399,9 @@ def flux_service_from_settings(
         resolved, capabilities=binding.capabilities
     )
     resource_envelope = editor_resource_envelope_from_settings(
-        resolved, resource_inventory_probe=resource_inventory_probe
+        resolved,
+        resource_inventory_probe=resource_inventory_probe,
+        defer_time_shared_vram=True,
     )
     registry_factory = _registry_factory_from_settings(
         resolved, resource_envelope=resource_envelope
