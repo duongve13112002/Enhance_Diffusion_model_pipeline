@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Human judging evidence (SUS-002, R-261)
+
+Case IDs are canonicalized by key. The order of images within a display role is part of the evidence. V1 verdicts remain visible in reports while acceptance uses v2. [Judging report and export](scripts/r3_e2e/README.md#three-verdict-judging-report-judging_reportpy-r-261)
+
 ## Exact retrieval performance (R-260, R-261)
 
 PERF-003 and PERF-004 reuse the admitted index and preserve Python float reduction order at cosine thresholds. The activation lifetime follows the validated snapshot, with no independent cache policy. [Runtime and resource behavior](docs/knowledge-platform.md#exact-retrieval-activation)

@@ -7,7 +7,7 @@ run, one case per run under ``<runs_subdir>/runs/<run id>/case-1``. A user-uploa
 not a registered set, so the source-approval check of the command line (decision 485) does not
 apply; the digest of the uploaded bytes is bound in the case row like any other source.
 
-``export-labels`` writes a ``judging-user-verdicts/1`` file for one run from the labels the page
+``export-labels`` writes a verdict file for one run from the labels the page
 stored. It is the only path from a label to R-261.
 
 Exit codes: 0 ok, 2 setup or refusal (one JSON line with a fixed reason), 3 unexpected error.

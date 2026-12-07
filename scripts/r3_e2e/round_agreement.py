@@ -30,6 +30,7 @@ from types import ModuleType
 from typing import Any
 
 from image_correction.followup_edit_plan import FollowupPlanError, read_generation_outcomes
+from image_correction.judging_evidence import part_a_labels_are_legacy
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.round_agreement import (
     RoundAgreementError,
@@ -195,6 +196,10 @@ def build_rubric_command(args: argparse.Namespace) -> dict[str, Any]:
         {key: value.images() for key, value in sets.items()},
         requirements,
     )
+    for image in rubric["images"]:
+        key, _, case_id = image["image_id"].partition(":")
+        terminal = sets[key].run_dir / case_id / "terminal.json"
+        image["terminal_path"] = terminal.relative_to(paths.root).as_posix()
     text = json.dumps(rubric, ensure_ascii=False, indent=1) + "\n"
     written = _write_new(paths, args.output, text)
     return {
@@ -225,6 +230,12 @@ def compare_command(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     labels = labels_document.get("labels")
     if not isinstance(labels, dict):
         raise RoundError("labels_invalid")
+    try:
+        legacy = part_a_labels_are_legacy(
+            paths.root, args.rubric_sha256, rubric["images"], labels_document
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        raise RoundError("labels_display_evidence_differs") from None
     judge_bytes = _read_bytes(paths, args.judge, "judge")
     lines = judge_bytes.decode("utf-8", "replace").splitlines()
     if len(lines) > MAX_ROWS:
@@ -241,9 +252,18 @@ def compare_command(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if key not in sets or case_id not in sets[key].prompts:
             raise RoundError("rubric_image_not_in_sets")
         documents[identifier] = sets[key].job_documents(case_id)
+    if not legacy:
+        for image in rubric["images"]:
+            key, _, case_id = image["image_id"].partition(":")
+            terminal = sets[key].run_dir / case_id / "terminal.json"
+            if image.get("terminal_path") != terminal.relative_to(paths.root).as_posix():
+                raise RoundError("labels_display_evidence_differs")
     relation, scope = check_relation(documents, args.expected_relation)
     comparison = agreement.compare(rubric, judge, labels, args.alpha, args.target)
     require_complete_labels(comparison)
+    if legacy:
+        for name in ("requirements", "intent_met", "quality"):
+            comparison[name]["verdict"] = "legacy"
     report = round_report(
         comparison,
         relation=relation,
@@ -267,6 +287,8 @@ def compare_command(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         rubric_sha256=args.rubric_sha256,
         labels_sha256=_sha256(labels_bytes),
         judge_sha256=_sha256(judge_bytes),
+        label_evidence="legacy" if legacy else "bound_v2",
+        legacy_excluded=len(judged) if legacy else 0,
         alpha=args.alpha,
         target=args.target,
     )
@@ -313,6 +335,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "independence_scope": report["independence_scope"],
         "requirements": report["requirements"].get("verdict"),
         "intent_met": report["intent_met"].get("verdict"),
+        "legacy_excluded": report["legacy_excluded"],
         "option_b_notice": report["option_b_notice"],
     }
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))

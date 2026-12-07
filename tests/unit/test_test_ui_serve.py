@@ -635,7 +635,7 @@ def test_export_labels_writes_the_bound_user_verdict_file(
     out = json.loads(capsys.readouterr().out)
     exported = project / out["export"]
     assert exported.parent.name == "exports"
-    assert json.loads(exported.read_text("utf-8"))["schema"] == "judging-user-verdicts/1"
+    assert json.loads(exported.read_text("utf-8"))["schema"] == "judging-ui-verdicts/2"
     # A run with no labels, and an id that is not a run id, are fixed refusals.
     assert serve.main([*argv, "--run-id", "ui-run-2"]) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "failed"

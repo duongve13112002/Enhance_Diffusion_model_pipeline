@@ -2,15 +2,12 @@
 
 Labels live under the UI's own root, one create-only file per label
 (``labels/<run>/<case>/user-label.<n>.json``): a later label never overwrites an earlier one, and
-the newest wins when read. Each label binds the SHA-256 of the case's ``terminal.json`` at the
-time it was given; an export refuses a label whose evidence has changed since. The export is the
-only way a label reaches the R-261 report: it writes a ``judging-user-verdicts/1`` document bound
-to the run's ``report_digest`` and nothing is written into any R-261 location.
+the newest wins when read. A v2 label binds the report case and the UI's ordered image evidence.
+An export verifies the evidence again. V1 labels remain readable as legacy.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -19,7 +16,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from image_correction.judging_report import USER_VERDICTS_SCHEMA, ReportError, report_digest
+from image_correction.judging_report import (
+    LEGACY_USER_VERDICTS_SCHEMA,
+    UI_USER_VERDICTS_SCHEMA,
+    ReportError,
+    run_evidence,
+    ui_case_digest,
+    ui_report_digest,
+)
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate
 from image_correction.test_ui.ids import (
     IdRefusedError,
@@ -28,7 +32,8 @@ from image_correction.test_ui.ids import (
     contained_child,
 )
 
-LABEL_SCHEMA: Final = "r3-test-ui-label/1"
+LEGACY_LABEL_SCHEMA: Final = "r3-test-ui-label/1"
+LABEL_SCHEMA: Final = "r3-test-ui-label/2"
 _LABEL_FILE: Final = re.compile(r"^user-label\.([0-9]{1,6})\.json$")
 # Protocol-bound vocabularies of the R-261 user-verdict document.
 _VERDICTS: Final = frozenset({"pass", "fail"})
@@ -52,12 +57,18 @@ class LabelStore:
         self._runs = runs_root
         self._max_note = max_note_characters
 
-    def _terminal_bytes(self, run_id: str, case_id: str) -> bytes:
-        path = contained_child(self._runs, run_id, case_id, "terminal.json")
+    def display_digest(self, run_id: str, case_id: str) -> str:
+        run_dir = contained_child(self._runs, check_run_id(run_id))
+        case_id = check_case_id(case_id)
+        if not run_dir.is_dir() or not contained_child(run_dir, case_id, "terminal.json").is_file():
+            raise LabelRefusedError("label_case_unknown")
         try:
-            return path.read_bytes()
-        except OSError:
-            raise LabelRefusedError("label_case_unknown") from None
+            evidence = run_evidence(run_dir)
+            if case_id not in evidence.readable_terminals:
+                raise LabelRefusedError("label_case_unknown")
+            return ui_case_digest(run_dir, evidence, case_id)
+        except ReportError:
+            raise LabelRefusedError("label_report_unreadable") from None
 
     def add(
         self,
@@ -67,6 +78,7 @@ class LabelStore:
         verdict: object,
         criteria: object,
         note: object,
+        expected_display_digest: str | None = None,
     ) -> int:
         """Store one new label and return its ordinal; an existing label is never touched."""
 
@@ -88,7 +100,9 @@ class LabelStore:
             or has_lone_surrogate(note)
         ):
             raise LabelRefusedError("label_note_invalid")
-        terminal = self._terminal_bytes(run_id, case_id)
+        display_digest = self.display_digest(run_id, case_id)
+        if expected_display_digest is not None and expected_display_digest != display_digest:
+            raise LabelRefusedError("label_evidence_changed")
         self._labels.mkdir(parents=True, exist_ok=True)
         case_dir = contained_child(self._labels, run_id, case_id)
         case_dir.mkdir(parents=True, exist_ok=True)
@@ -99,7 +113,7 @@ class LabelStore:
             "verdict": verdict,
             "criteria": cleaned,
             "note": note,
-            "terminal_sha256": hashlib.sha256(terminal).hexdigest(),
+            "display_digest": display_digest,
             "created_at": datetime.now(UTC).isoformat(),
         }
         data = encode_document(document)
@@ -141,11 +155,12 @@ class LabelStore:
                 continue
             if (
                 isinstance(document, dict)
-                and document.get("schema") == LABEL_SCHEMA
+                and document.get("schema") in (LABEL_SCHEMA, LEGACY_LABEL_SCHEMA)
                 and document.get("run_id") == run_id
                 and document.get("case_id") == case_id
             ):
                 document["ordinal"] = ordinal
+                document["legacy"] = document["schema"] == LEGACY_LABEL_SCHEMA
                 return document
         return None
 
@@ -161,13 +176,19 @@ class LabelStore:
             return []
 
     def export(self, run_id: str, destination_dir: Path) -> Path:
-        """Write the next ``judging-user-verdicts/1`` file for ``run_id`` (create-only)."""
+        """Write the next create-only verdict file for the run."""
 
         run_id = check_run_id(run_id)
         run_dir = contained_child(self._runs, run_id)
         if not run_dir.is_dir():
             raise LabelRefusedError("label_case_unknown")
+        try:
+            evidence = run_evidence(run_dir)
+        except ReportError:
+            raise LabelRefusedError("label_report_unreadable") from None
         verdicts: list[dict[str, Any]] = []
+        displays: dict[str, str] = {}
+        legacy: list[dict[str, Any]] = []
         for case_id in self.case_ids(run_id):
             try:
                 check_case_id(case_id)
@@ -176,28 +197,38 @@ class LabelStore:
             label = self.latest(run_id, case_id)
             if label is None:
                 continue
-            current = hashlib.sha256(self._terminal_bytes(run_id, case_id)).hexdigest()
-            if label.get("terminal_sha256") != current:
+            if case_id not in evidence.terminal_hashes:
                 raise LabelRefusedError("label_evidence_changed")
-            verdicts.append(
-                {
-                    "case_id": case_id,
-                    "verdict": label["verdict"],
-                    "criteria": label["criteria"],
-                    "note": label["note"],
-                }
-            )
-        if not verdicts:
+            row = {
+                "case_id": case_id,
+                "verdict": label["verdict"],
+                "criteria": label["criteria"],
+                "note": label["note"],
+            }
+            if label["legacy"]:
+                if label.get("terminal_sha256") != evidence.terminal_hashes[case_id]:
+                    raise LabelRefusedError("label_evidence_changed")
+                legacy.append(row)
+                continue
+            if case_id not in evidence.readable_terminals:
+                raise LabelRefusedError("label_evidence_changed")
+            try:
+                current = ui_case_digest(run_dir, evidence, case_id)
+            except ReportError:
+                raise LabelRefusedError("label_evidence_changed") from None
+            if label.get("display_digest") != current:
+                raise LabelRefusedError("label_evidence_changed")
+            displays[case_id] = current
+            verdicts.append(row)
+        if not verdicts and not legacy:
             raise LabelRefusedError("label_none_to_export")
-        try:
-            digest = report_digest(run_dir)
-        except ReportError:
-            raise LabelRefusedError("label_report_unreadable") from None
         document = {
-            "schema": USER_VERDICTS_SCHEMA,
+            "schema": UI_USER_VERDICTS_SCHEMA if verdicts else LEGACY_USER_VERDICTS_SCHEMA,
             "run_id": run_id,
-            "report_digest": digest,
-            "verdicts": verdicts,
+            "report_digest": ui_report_digest(evidence, displays)
+            if verdicts
+            else evidence.legacy_digest,
+            "verdicts": verdicts or legacy,
         }
         data = encode_document(document)
         destination_dir.mkdir(parents=True, exist_ok=True)

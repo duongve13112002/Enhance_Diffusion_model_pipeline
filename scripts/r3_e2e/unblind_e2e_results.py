@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from image_correction.judging_evidence import displayed_file_sha256
 from image_correction.vlm_arm import (
     ARM_HAIKU_BANNER,
     ARM_HAIKU_PRIMARY,
@@ -37,8 +38,10 @@ from image_correction.vlm_arm import (
 )
 
 if TYPE_CHECKING or __package__:
+    from .display_binding import blind_display_digest
     from .tool_config import reserved_component
 else:
+    from display_binding import blind_display_digest
     from tool_config import reserved_component
 
 
@@ -269,14 +272,16 @@ def parse_ratings_file(ratings_path: Path) -> dict[str, Any]:
         "b_usable",
         "notes",
     ]
-    if header != expected_header:
+    bound_header = [*expected_header, "display_digest"]
+    if header not in (expected_header, bound_header):
         raise ValidationError(f"Invalid CSV header. Expected {expected_header}, got {header}")
 
     if len(rows) < 2:
         raise ValidationError("CSV export contains no rating records.")
 
-    if any(len(row) != len(expected_header) for row in rows[1:]):
-        raise ValidationError("CSV rows must have exactly 13 columns.")
+    if any(len(row) != len(header) for row in rows[1:]):
+        raise ValidationError("CSV rows must match the header column count.")
+    display_digest = rows[1][-1] if header == bound_header else None
     page_version = rows[1][1]
     seed_str = rows[1][2]
     timestamp = rows[1][3]
@@ -288,7 +293,7 @@ def parse_ratings_file(ratings_path: Path) -> dict[str, Any]:
     # Group CSV rows by case_id
     cases_dict: dict[str, dict[str, Any]] = {}
     for r in rows[1:]:
-        if r[1:4] != rows[1][1:4]:
+        if r[1:4] != rows[1][1:4] or (header == bound_header and r[-1] != display_digest):
             raise ValidationError("CSV metadata differs between rows.")
         cid = r[0]
         try:
@@ -348,6 +353,7 @@ def parse_ratings_file(ratings_path: Path) -> dict[str, Any]:
 
     return {
         "page_version": page_version,
+        "display_digest": display_digest,
         "seed": seed,
         "timestamp": timestamp,
         "rater_id": None,  # Protocol CSV has no rater-id column; do not invent identity.
@@ -578,6 +584,7 @@ def compute_protocol_metrics(
     *,
     confidence_alpha: float,
     metric_targets: dict[str, float],
+    legacy: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Apply protocol populations; empty samples are never evidence of acceptance.
 
@@ -641,8 +648,10 @@ def compute_protocol_metrics(
             if n
             else None,
             "target": target,
-            "passed": passed,
-            "status": "not_evaluable"
+            "passed": None if legacy else passed,
+            "status": "legacy"
+            if legacy
+            else "not_evaluable"
             if not n
             else ("info" if target is None else ("pass" if passed else "shortfall")),
         }
@@ -701,6 +710,29 @@ def compute_protocol_metrics(
         },
     }
     return metrics
+
+
+def verify_blind_display(root: Path, key: dict[str, Any], ratings: dict[str, Any]) -> bool:
+    """Return whether the ratings are legacy, or verify their v2 display receipt."""
+    digest = ratings.get("display_digest")
+    if "display_evidence" not in key and digest is None:
+        return True
+    receipt = key.get("display_evidence")
+    if (
+        not isinstance(receipt, dict)
+        or not isinstance(digest, str)
+        or digest != receipt.get("digest")
+    ):
+        raise ValidationError("Blind display digest is missing or mismatched.")
+    try:
+        output = validate_path_containment(root / receipt["directory"], root)
+        actual = blind_display_digest(root, output, key, receipt["cases"])
+        page_sha256 = displayed_file_sha256(root, output / "index.html")
+    except (OSError, ValueError, TypeError, KeyError):
+        raise ValidationError("Blind display evidence is unreadable.") from None
+    if actual != digest or page_sha256 != receipt.get("page_sha256"):
+        raise ValidationError("Blind display evidence changed.")
+    return False
 
 
 def verify_arm_bindings(hidden_identities: Any, root: Path) -> None:
@@ -1045,6 +1077,7 @@ def unblind_and_evaluate(
         blinding_key=blinding_key,
         prompts_data=prompts_data,
     )
+    legacy = verify_blind_display(effective_root, blinding_key, rater_data)
 
     # Stage 4: Un-blinding Join
     unblinded_cases = unblind_responses(
@@ -1060,6 +1093,8 @@ def unblind_and_evaluate(
         "seed": blinding_key.get("seed"),
         "timestamp": rater_data.get("timestamp"),
         "rater_id": rater_data.get("rater_id"),
+        "label_evidence": "legacy" if legacy else "bound_v2",
+        "legacy_excluded": len(unblinded_cases) if legacy else 0,
     }
     unblinded_payload: dict[str, Any]
     if set(partitions) <= {ARM_UNLABELLED}:
@@ -1068,6 +1103,7 @@ def unblind_and_evaluate(
             prompts_data,
             confidence_alpha=confidence_alpha,
             metric_targets=metric_targets,
+            legacy=legacy,
         )
         report_markdown = generate_markdown_report(
             metrics=metrics,
@@ -1090,6 +1126,7 @@ def unblind_and_evaluate(
                     [item for item in prompts_data if item.get("id") in case_ids],
                     confidence_alpha=confidence_alpha,
                     metric_targets=metric_targets,
+                    legacy=legacy,
                 ),
             }
         report_markdown = generate_arm_report(
@@ -1101,6 +1138,12 @@ def unblind_and_evaluate(
         )
         # No top-level "metrics": a pooled result across arms does not exist.
         unblinded_payload = {"metadata": metadata, "arms": arm_results, "cases": unblinded_cases}
+
+    if legacy:
+        report_markdown = (
+            f"**Legacy labels excluded from acceptance: {len(unblinded_cases)}.**\n\n"
+            + report_markdown
+        )
 
     if include_add_review:
         if evaluation_config is None:

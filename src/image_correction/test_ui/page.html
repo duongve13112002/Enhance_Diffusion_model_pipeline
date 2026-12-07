@@ -220,7 +220,7 @@ function stageBlock(run, stage) {
 function labelForm(stageRunId) {
   const caseId = "case-1";
   const form = el("div"); form.append(el("b", "Your verdict: "));
-  const verdict = el("select"); ["pass", "fail"].forEach((v) => verdict.append(el("option", v)));
+  const verdict = el("select"); ["", "pass", "fail"].forEach((v) => verdict.append(el("option", v)));
   const crit = {};
   form.append(verdict);
   ["T4", "T5", "T7"].forEach((name) => {
@@ -231,21 +231,25 @@ function labelForm(stageRunId) {
   const save = el("button", "Save label"); save.type = "button";
   const out = el("span", "", "note");
   const fields = [verdict, ...Object.values(crit), note, save];
+  let displayDigest;
   fields.forEach((field) => { field.disabled = true; });
-  api("/api/labels/" + encodeURIComponent(stageRunId) + "/" + caseId).then(({label}) => {
-    if (label) {
+  api("/api/labels/" + encodeURIComponent(stageRunId) + "/" + caseId).then(({label, display_digest}) => {
+    displayDigest = display_digest;
+    if (label && !label.legacy && label.display_digest === displayDigest) {
       verdict.value = label.verdict;
       Object.entries(crit).forEach(([name, field]) => {
         field.value = label.criteria?.[name] ?? "na";
       });
       note.value = label.note ?? "";
+    } else if (label) {
+      out.textContent = label.legacy ? " Legacy verdict: " + label.verdict : " Evidence changed. Rejudge this stage.";
     }
-    fields.forEach((field) => { field.disabled = false; });
+    if (displayDigest) fields.forEach((field) => { field.disabled = false; });
   }).catch((e) => { out.textContent = " Could not load label: " + e.message; out.className = "err"; });
   save.addEventListener("click", async () => {
     try {
       const criteria = {}; Object.keys(crit).forEach((k) => { criteria[k] = crit[k].value; });
-      const r = await api("/api/labels", "POST", {run_id: stageRunId, case_id: caseId, verdict: verdict.value, criteria, note: note.value});
+      const r = await api("/api/labels", "POST", {run_id: stageRunId, case_id: caseId, verdict: verdict.value, criteria, note: note.value, display_digest: displayDigest});
       out.textContent = " saved #" + r.ordinal;
     } catch (e) { out.textContent = " " + e.message; out.className = "err"; }
   });

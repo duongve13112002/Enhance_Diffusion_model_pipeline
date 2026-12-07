@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Judging evidence binding](../../scripts/r3_e2e/README.md#three-verdict-judging-report-judging_reportpy-r-261) covers v2 displayed artifact identity, legacy label exclusion and offline export. Covered by synthetic CPU contracts and a preimage property.
+
 - [Exact retrieval activation](../knowledge-platform.md#exact-retrieval-activation) describes the bound SQLite image, binary64 scoring and activation lifetime for R-260 and R-261. Use it when tracing curator retrieval or automatic bundle ranking. Verified with a synthetic CPU benchmark and ranked-score hashes.
 
 - [Knowledge index record capacity](../knowledge-platform.md#index-record-capacity) traces profile limits for projection, artifact reads and curator bundle selection. CPU regressions cover these limits and ranking parity for R-260 and R-261.

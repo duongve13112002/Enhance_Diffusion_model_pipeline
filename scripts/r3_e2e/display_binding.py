@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from image_correction.judging_evidence import displayed_file_sha256, evidence_digest
+
 if TYPE_CHECKING or __package__:
     from .tool_config import (
         CONFIG_BYTES,
@@ -25,6 +27,38 @@ else:
         project_path,
         read_bounded,
         strict_json,
+    )
+
+
+_BLIND_DISPLAY_DOMAIN = "r3-e2e-blind-display/2"
+
+
+def blind_display_digest(
+    root: Path, output: Path, key: dict[str, Any], rows: list[dict[str, Any]]
+) -> str:
+    """Bind the private case mapping to the exact bytes in the public A/B page."""
+    cases = []
+    for row in rows:
+        case = row["display"]
+        paths = (
+            case["image_a"],
+            case["image_b"],
+            *(reference["path"] for reference in case["references"]),
+        )
+        assets = []
+        for relative in paths:
+            path = Path(relative)
+            if path.parts != ("assets", path.name) or path.suffix != ".png":
+                raise ValueError("Invalid blind display asset path.")
+            assets.append(displayed_file_sha256(root, output / path))
+        terminals = [
+            [relative, displayed_file_sha256(root, root / relative)]
+            for relative in row["terminal_files"]
+        ]
+        cases.append([row["case_id"], case, terminals, assets])
+    return evidence_digest(
+        _BLIND_DISPLAY_DOMAIN,
+        [{name: value for name, value in key.items() if name != "display_evidence"}, cases],
     )
 
 

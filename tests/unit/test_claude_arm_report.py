@@ -350,6 +350,7 @@ def unblind(
         json.dumps(
             {
                 "page_version": "1.0.0",
+                "display_digest": key["display_evidence"]["digest"],
                 "seed": SEED,
                 "timestamp": "2026-10-08T12:00:00Z",
                 "rater_id": "test_user",
@@ -862,18 +863,14 @@ def test_a_key_run_directory_outside_the_project_is_refused(
         unblind(env, edit_key=point)
 
 
-def test_a_key_with_no_run_link_at_all_is_legacy_the_named_residual(tmp_path: Path) -> None:
-    # Residual (named in the task report): a key hand-edited to carry neither a label nor a run
-    # directory cannot be tied to a run by the key alone; only the generator, which refuses an
-    # unlinked case whose images sit in a labelled run, closes that gap by code.
+def test_a_v2_key_cannot_drop_its_run_identity_after_judging(tmp_path: Path) -> None:
     env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
 
     def strip(key: dict[str, Any]) -> None:
         key["hidden_arm_identity"] = {cid: {} for cid in key["hidden_arm_identity"]}
 
-    payload, report = unblind(env, edit_key=strip)
-
-    assert "arms" not in payload and ARM_HAIKU_BANNER not in report
+    with pytest.raises(_unblind_mod.ValidationError, match="Blind display evidence changed"):
+        unblind(env, edit_key=strip)
 
 
 def test_a_row_of_another_arm_in_the_run_keeps_its_case_out_of_the_arm(tmp_path: Path) -> None:

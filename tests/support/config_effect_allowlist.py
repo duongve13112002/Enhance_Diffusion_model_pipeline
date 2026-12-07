@@ -454,6 +454,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("correction_http_client", _TEST_UI + " (its edit client)"),
     ("test_ui", _TEST_UI),
     ("test_ui.app", _TEST_UI),
+    ("test_ui.display", _TEST_UI + " (ordered stage images for display and judging)"),
     ("test_ui.documents", _TEST_UI + " (lossless ASCII JSON for service text)"),
     ("test_ui.ids", _TEST_UI),
     ("test_ui.labels", _TEST_UI),
@@ -489,6 +490,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "scripts/r3_e2e (run_followup_edits, round_agreement, write_source_approval); no served "
         "path",
     ),
+    ("judging_evidence", "Offline R-261 judging and test UI artifact hashing; no served path"),
     (
         "judging_report",
         "R-261 judging report data side, imported only by scripts/r3_e2e/judging_report.py",

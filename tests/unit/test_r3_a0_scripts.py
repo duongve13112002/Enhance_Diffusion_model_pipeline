@@ -589,6 +589,7 @@ def test_label_page_escapes_text_and_omits_certain_lines(tmp_path: Path) -> None
         ],
     }
     page = label.build_page(_rubric(), ground_truth, "r" * 64, "g" * 64, root, page_dir)
+    assert "r3-a0-user-labels-v2" in page and "display_digest: DISPLAY" in page
     assert "A &lt;b&gt;cat&lt;/b&gt;" in page and "<b>cat</b>" not in page
     assert "&lt;i&gt;Phở&lt;/i&gt;" in page
     assert "CERTAIN-ONLY" not in page and "ALSO-CERTAIN" not in page
@@ -918,9 +919,31 @@ def test_agreement_cli_refuses_foreign_rubric_or_labels(tmp_path: Path) -> None:
     assert agreement.main([*base, "--rubric-sha256", sha]) == 0
     written = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
     assert written["requirements"]["agree"] == 1 and written["labels_sha256"]
+    assert written["label_evidence"] == "legacy" and written["requirements"]["verdict"] == "legacy"
     with pytest.raises(SystemExit) as raised:
         agreement.main([*base, "--rubric-sha256", sha, "--alpha", "1"])
     assert raised.value.code == 2
+
+    shown = tmp_path / "shown.png"
+    shown.write_bytes(b"reviewed")
+    images = [item | {"path": shown.name} for item in _RUBRIC["images"]]
+    rubric.write_text(json.dumps(_RUBRIC | {"images": images}), encoding="utf-8")
+    sha = common.sha256_file(rubric)
+    labels.write_text(
+        json.dumps(
+            {
+                "schema": label.PART_A_LABEL_SCHEMA,
+                "rubric_sha256": sha,
+                "display_digest": label.part_a_display_digest(tmp_path, sha, images),
+                "labels": {"a|x|0": "pass"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert agreement.main([*base, "--rubric-sha256", sha]) == 0
+    shown.write_bytes(b"replaced")
+    with pytest.raises(SystemExit, match="do not bind the current Part A display"):
+        agreement.main([*base, "--rubric-sha256", sha])
 
 
 def _gt_line(text: str, lenient: str, strict: str) -> dict[str, str]:

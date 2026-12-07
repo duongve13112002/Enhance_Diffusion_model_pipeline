@@ -33,10 +33,20 @@ from image_correction.vlm_arm import (
 )
 
 if TYPE_CHECKING or __package__:
-    from .display_binding import binding_destination, new_binding_id, persist_binding
+    from .display_binding import (
+        binding_destination,
+        blind_display_digest,
+        new_binding_id,
+        persist_binding,
+    )
     from .tool_config import reserved_component
 else:
-    from display_binding import binding_destination, new_binding_id, persist_binding
+    from display_binding import (
+        binding_destination,
+        blind_display_digest,
+        new_binding_id,
+        persist_binding,
+    )
     from tool_config import reserved_component
 
 # Protocol bound: exported JSON numbers must retain exact integer identity in JavaScript.
@@ -136,6 +146,8 @@ def build_html_page(
     seed: int,
     cases_data: list[dict[str, Any]],
     add_cases: list[dict[str, Any]] | None = None,
+    *,
+    display_digest: str | None = None,
 ) -> str:
     """Build the single-page static HTML markup for blind evaluation.
 
@@ -728,7 +740,8 @@ def build_html_page(
 
       const PAGE_VERSION = {script_json(page_version)};
       const SEED = {seed};
-      const STORAGE_KEY = "r3_e2e_ratings_" + PAGE_VERSION + "_" + SEED;
+      const DISPLAY_DIGEST = {script_json(display_digest)};
+      const STORAGE_KEY = "r3_e2e_ratings_" + PAGE_VERSION + "_" + SEED + "_" + DISPLAY_DIGEST;
 
       const rawData = JSON.parse(document.getElementById("evaluation-data").textContent);
       const cases = rawData;
@@ -748,7 +761,8 @@ def build_html_page(
           const saved = localStorage.getItem(STORAGE_KEY);
           if (saved) {{
             const parsed = JSON.parse(saved);
-            if (parsed && Array.isArray(parsed.responses)) {{
+            if (parsed && parsed.display_digest === DISPLAY_DIGEST &&
+                Array.isArray(parsed.responses)) {{
               parsed.responses.forEach(r => {{
                 if (r && r.case_id) {{
                   ratingsState[r.case_id] = r;
@@ -1053,6 +1067,7 @@ def build_html_page(
 
         return {{
           page_version: PAGE_VERSION,
+          display_digest: DISPLAY_DIGEST,
           seed: SEED,
           timestamp: new Date().toISOString(),
           rater_id: raterId,
@@ -1081,7 +1096,7 @@ def build_html_page(
         // b_req_fidelity,a_artefact,b_artefact,exterior_preservation,a_usable,b_usable,notes
         const header = "case_id,page_version,seed,timestamp,req_idx," +
           "a_req_fidelity,b_req_fidelity,a_artefact,b_artefact," +
-          "exterior_preservation,a_usable,b_usable,notes";
+          "exterior_preservation,a_usable,b_usable,notes,display_digest";
         const rows = [header];
 
         payload.responses.forEach(r => {{
@@ -1114,7 +1129,8 @@ def build_html_page(
               pres,
               aUse,
               bUse,
-              notesClean
+              notesClean,
+              DISPLAY_DIGEST || ""
             ].map(value => '"' + String(value).replace(/"/g, '""') + '"').join(","));
           }}
         }});
@@ -1634,6 +1650,7 @@ def generate_label_page(
         else None,
     }
     public = []
+    display_rows = []
     copies: list[tuple[Path, Path]] = []
     for idx, case in enumerate(cases):
         cid = case["case_id"]
@@ -1675,6 +1692,15 @@ def generate_label_page(
                 )
             )
         public.append(item)
+        terminal_files = {
+            (parent / "terminal.json").relative_to(effective_root).as_posix()
+            for image in (gen, corr)
+            for parent in image.parents
+            if parent.is_relative_to(effective_root) and (parent / "terminal.json").is_file()
+        }
+        display_rows.append(
+            {"case_id": cid, "display": item, "terminal_files": sorted(terminal_files)}
+        )
     add_display: list[dict[str, Any]] = []
     if add_manifest_path is not None:
         add_path = validate_path_containment(add_manifest_path, effective_root)
@@ -1698,8 +1724,8 @@ def generate_label_page(
                 if pixel_hash(pixels) != item[name + "_pixel_hash"]:
                     raise ValueError("Copied ADD pixel evidence mismatch.")
     # Bind no-op evidence to the decoded source pixels actually shown in the page.
-    for item in public:
-        cid = next(cid for cid, blind in key["blind_ids"].items() if blind == item["case_id"])
+    for row in display_rows:
+        cid, item = row["case_id"], row["display"]
         assignment = key["ab_assignment"][cid]
         gen_asset = item["image_a"] if assignment["A"] == "generation" else item["image_b"]
         corr_asset = item["image_b"] if assignment["A"] == "generation" else item["image_a"]
@@ -1713,13 +1739,21 @@ def generate_label_page(
                 "generation_pixel_sha256": pixel_hash(gen_pixels),
                 "correction_pixel_sha256": pixel_hash(corr_pixels),
             }
+    digest = blind_display_digest(effective_root, output, key, display_rows)
+    page = build_html_page(page_version, seed, public, add_display, display_digest=digest)
+    key["display_evidence"] = {
+        "digest": digest,
+        "directory": output.relative_to(effective_root).as_posix(),
+        "cases": display_rows,
+        "page_sha256": hashlib.sha256(page.encode("utf-8")).hexdigest(),
+    }
     validate_path_containment(key_path, effective_root)
     validate_path_containment(html_path, effective_root)
     keys.mkdir(parents=True, exist_ok=True)
     with key_path.open("x", encoding="utf-8") as stream:
         json.dump(key, stream, indent=2, sort_keys=True)
-    with html_path.open("x", encoding="utf-8") as stream:
-        stream.write(build_html_page(page_version, seed, public, add_display))
+    with html_path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(page)
     if add_display:
         persist_binding(effective_root, add_binding_dir, add_path, html_path, add_display)
     return html_path, key_path

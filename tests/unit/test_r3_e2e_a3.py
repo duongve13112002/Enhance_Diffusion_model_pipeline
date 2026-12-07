@@ -561,6 +561,7 @@ def test_label_anonymous_ids_and_private_join(tmp_path):
     display_id = key["blind_ids"]["private-model-case"]
     export = {
         "page_version": "1.0.0",
+        "display_digest": key["display_evidence"]["digest"],
         "seed": 19,
         "timestamp": "2026-10-09T00:00:00Z",
         "rater_id": "user",

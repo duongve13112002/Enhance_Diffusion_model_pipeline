@@ -109,6 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "output": target.relative_to(paths.root).as_posix(),
                 "report_digest": report.report_digest,
                 "cases": len(report.cases),
+                "legacy_user_excluded": report.legacy_user_excluded,
                 "flows": {flow.flow: flow.status for flow in report.flows},
             }
         )

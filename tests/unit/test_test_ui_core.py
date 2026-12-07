@@ -7,7 +7,6 @@ attack classes of the pre-mortem (replay, expiry, wrong profile, overwrite, drif
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import threading
@@ -21,7 +20,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.config import ConfigurationError, PlannerChainMember, load_runtime_settings
-from image_correction.judging_report import report_digest
+from image_correction.judging_report import (
+    UI_USER_VERDICTS_SCHEMA,
+    report_digest,
+    run_evidence,
+    ui_case_digest,
+    ui_report_digest,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate
 from image_correction.test_ui.ids import (
@@ -925,9 +930,12 @@ def test_the_export_binds_the_run_digest_and_is_create_only(
     second = labels.export("ui-run-1", exports)
     assert first != second and first.exists() and second.exists()
     document = json.loads(first.read_text("utf-8"))
-    assert document["schema"] == "judging-user-verdicts/1"
+    assert document["schema"] == UI_USER_VERDICTS_SCHEMA
     assert document["run_id"] == "ui-run-1"
-    assert document["report_digest"] == report_digest(run_dir)
+    evidence = run_evidence(run_dir)
+    assert document["report_digest"] == ui_report_digest(
+        evidence, {"case-1": ui_case_digest(run_dir, evidence, "case-1")}
+    )
     assert document["verdicts"] == [
         {"case_id": "case-1", "verdict": "pass", "criteria": {"T7": "na"}, "note": "n"}
     ]
@@ -944,6 +952,31 @@ def test_an_export_refuses_a_label_whose_evidence_changed(
         labels.export("ui-run-1", exports)
     assert caught.value.code == "label_evidence_changed"
     assert not exports.exists() or not list(exports.iterdir())
+
+
+def test_ui_display_change_refuses_stale_save_and_export(
+    store: tuple[LabelStore, Path, Path],
+) -> None:
+    labels, runs, exports = store
+    run_dir = make_run(runs, body="{}")
+    image = run_dir / "case-1" / "display-only.png"
+    image.write_bytes(b"first")
+    snapshot = labels.display_digest("ui-run-1", "case-1")
+    labels.add(
+        "ui-run-1", "case-1", verdict="pass", criteria={}, note="", expected_display_digest=snapshot
+    )
+    image.write_bytes(b"second")
+    with pytest.raises(LabelRefusedError, match="label_evidence_changed"):
+        labels.add(
+            "ui-run-1",
+            "case-1",
+            verdict="pass",
+            criteria={},
+            note="",
+            expected_display_digest=snapshot,
+        )
+    with pytest.raises(LabelRefusedError, match="label_evidence_changed"):
+        labels.export("ui-run-1", exports)
 
 
 def test_an_export_without_labels_or_without_a_run_is_refused(
@@ -963,11 +996,11 @@ def test_the_note_limit_is_a_setting() -> None:
 
 def test_report_digest_is_the_digest_build_report_binds(tmp_path: Path) -> None:
     run_dir = make_run(tmp_path, body="{}")
-    other = copy.copy(run_dir)
-    digest = report_digest(other)
+    digest = report_digest(run_dir)
     assert len(digest) == 64
     (run_dir / "case-1" / "terminal.json").write_text('{"x":1}', encoding="utf-8")
     assert report_digest(run_dir) != digest
     expected_row = [["case-1", hashlib.sha256(b'{"x":1}').hexdigest()]]
     text = json.dumps(expected_row, separators=(",", ":"), ensure_ascii=True)
-    assert report_digest(run_dir) == hashlib.sha256(text.encode("ascii")).hexdigest()
+    assert run_evidence(run_dir).legacy_digest == hashlib.sha256(text.encode("ascii")).hexdigest()
+    assert report_digest(run_dir) != run_evidence(run_dir).legacy_digest

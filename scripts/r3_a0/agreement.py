@@ -22,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import load_json, require_inside, sha256_file
 from label_page import QUALITY_KEY
 
+from image_correction.judging_evidence import part_a_labels_are_legacy
+
 ANSWERS = ("pass", "fail", "unsure")
 _BISECTION_STEPS = 200  # protocol-bound: far below float resolution after 200 halvings
 
@@ -125,7 +127,10 @@ def compare(
     intent_pairs: list[dict[str, object]] = []
     quality_pairs: list[dict[str, object]] = []
     missing: list[str] = []
-    for image in rubric["images"]:  # type: ignore[union-attr]
+    images = rubric["images"]
+    if not isinstance(images, list):
+        raise ValueError("rubric images must be a list")
+    for image in images:
         image_id = image["image_id"]
         requirements = rubric["cases"][image["case"]]["requirements"]  # type: ignore[index]
         judge_side, user_side = [], []
@@ -209,20 +214,31 @@ def main(argv: list[str] | None = None) -> int:
     labels_doc = load_json(labels_path)
     if not isinstance(labels_doc, dict) or labels_doc.get("rubric_sha256") != args.rubric_sha256:
         raise SystemExit("the user labels were not made against this rubric")
+    rubric = load_json(rubric_path)
+    if not isinstance(rubric, dict):
+        raise SystemExit("the rubric must be an object")
+    try:
+        legacy = part_a_labels_are_legacy(root, args.rubric_sha256, rubric["images"], labels_doc)
+    except (OSError, ValueError, TypeError, KeyError):
+        raise SystemExit("the user labels do not bind the current Part A display") from None
     judge_path = require_inside(root, args.judge)
     rows = [json.loads(line) for line in judge_path.read_text(encoding="utf-8").splitlines()]
     report = {
         "rubric_sha256": args.rubric_sha256,
         "labels_sha256": sha256_file(labels_path),
         "judge_sha256": sha256_file(judge_path),
+        "label_evidence": "legacy" if legacy else "bound_v2",
         **compare(
-            load_json(rubric_path),  # type: ignore[arg-type]
+            rubric,
             judge_answers(rows),
             labels_doc["labels"],
             args.alpha,
             args.target,
         ),
     }
+    if legacy:
+        for name in ("requirements", "intent_met", "quality"):
+            report[name]["verdict"] = "legacy"
     output = require_inside(root, args.output)
     output.write_text(json.dumps(report, indent=1, ensure_ascii=False), "utf-8", newline="\n")
     for name in ("requirements", "intent_met", "quality"):

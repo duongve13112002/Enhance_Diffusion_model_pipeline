@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.test_ui.display import stage_images
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate, read_document
 from image_correction.test_ui.ids import (
     IdRefusedError,
@@ -49,10 +50,8 @@ FLOW_SCHEMA: Final = "r3-test-ui-flow/1"
 CASE_ID: Final = "case-1"
 _ERROR_CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _EXTENSIONS: Final = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
-_IMAGE_SUFFIXES: Final = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 # Safety-bound: how many runs the page lists.
 _MAX_LISTED_RUNS: Final = 50
-_MAX_IMAGES_PER_RUN: Final = 64
 
 
 class RunRefusedError(Exception):
@@ -705,18 +704,7 @@ class RunManager:
         """Image files of one stage's case, in a stable order (the page addresses them by index)."""
 
         case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
-        found: list[Path] = []
-        if not case_dir.is_dir():
-            return found
-        for base, names, files in os.walk(case_dir, followlinks=False):
-            names[:] = sorted(name for name in names if not (Path(base) / name).is_symlink())
-            for name in sorted(files):
-                path = Path(base) / name
-                if path.suffix.lower() in _IMAGE_SUFFIXES and not path.is_symlink():
-                    found.append(path)
-            if len(found) >= _MAX_IMAGES_PER_RUN:
-                break
-        return sorted(found)[:_MAX_IMAGES_PER_RUN]
+        return stage_images(case_dir)
 
     def image_path(self, stage_run_id: str, index: object) -> Path:
         files = self.images(stage_run_id)

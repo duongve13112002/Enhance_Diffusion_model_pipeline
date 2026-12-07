@@ -27,12 +27,13 @@ Fail-closed invariants (decision 130 allowlists):
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
@@ -44,14 +45,21 @@ from image_correction.config import load_profile_yaml
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.judging_evidence import displayed_file_sha256, evidence_digest
 from image_correction.model_memory_pass import LABEL
-from image_correction.safe_artifact_io import read_at_most
+from image_correction.safe_artifact_io import read_bounded_project_file
+from image_correction.test_ui.display import stage_display_digest
 
 # Protocol-bound: document schema ids and wire names (the page and the files share them).
 PROFILE_SCHEMA: Final = "r3-judging-report-profile-v1"
 CASES_SCHEMA: Final = "judging-report-cases/1"
-USER_VERDICTS_SCHEMA: Final = "judging-user-verdicts/1"
-AGENT_VERDICTS_SCHEMA: Final = "judging-agent-verdicts/1"
+LEGACY_USER_VERDICTS_SCHEMA: Final = "judging-user-verdicts/1"
+LEGACY_AGENT_VERDICTS_SCHEMA: Final = "judging-agent-verdicts/1"
+USER_VERDICTS_SCHEMA: Final = "judging-user-verdicts/2"
+UI_USER_VERDICTS_SCHEMA: Final = "judging-ui-verdicts/2"
+AGENT_VERDICTS_SCHEMA: Final = "judging-agent-verdicts/2"
+_CASE_DIGEST_DOMAIN: Final = "judging-case-evidence/2"
+_REPORT_DIGEST_DOMAIN: Final = "judging-report-evidence/2"
 # Decision 493 / E1: the label of an output whose canvas was a reference photo.
 CANVAS_LABEL: Final = "reference_used_as_canvas"
 # T-E2f: the exact label of a pass the model-memory pass lifted (never reference-verified).
@@ -159,6 +167,7 @@ class _CaseEntry(_Strict):
     flow: Literal["generation", "edit", "generate_edit"]
     prompt: str | None = None
     source_image: str | None = None
+    reference_images: list[str] = Field(default_factory=list)
     cohort: Literal["clean", "messy"] | None = None
     labels: list[str] = Field(default_factory=list)
 
@@ -178,14 +187,18 @@ class _VerdictEntry(_Strict):
 
 
 class _UserDocument(_Strict):
-    schema_id: Literal["judging-user-verdicts/1"] = Field(alias="schema")
+    schema_id: Literal[
+        "judging-user-verdicts/1", "judging-user-verdicts/2", "judging-ui-verdicts/2"
+    ] = Field(alias="schema")
     run_id: str
     report_digest: str
     verdicts: list[_VerdictEntry]
 
 
 class _AgentDocument(_Strict):
-    schema_id: Literal["judging-agent-verdicts/1"] = Field(alias="schema")
+    schema_id: Literal["judging-agent-verdicts/1", "judging-agent-verdicts/2"] = Field(
+        alias="schema"
+    )
     reviewer: Annotated[str, Field(min_length=1, max_length=128)]
     run_id: str
     report_digest: str
@@ -223,6 +236,9 @@ class Case:
     automatic: Automatic
     agent: Verdict | None
     user: Verdict | None
+    reference_images: tuple[str, ...] = ()
+    legacy_agent: Verdict | None = None
+    legacy_user: Verdict | None = None
 
     @property
     def is_canvas(self) -> bool:
@@ -290,6 +306,10 @@ class Report:
     user_loaded: bool
     unclassified: tuple[str, ...] = field(default=())
 
+    @property
+    def legacy_user_excluded(self) -> int:
+        return sum(case.legacy_user is not None for case in self.cases)
+
 
 # --- reading ---------------------------------------------------------------------------------
 
@@ -303,11 +323,11 @@ def _read_case_file(run_dir: Path, case_id: str, name: str) -> bytes | None:
     if _contained(run_dir, (case_id, name)) is None:
         return None
     try:
-        with (run_dir / case_id / name).open("rb") as stream:
-            data = read_at_most(stream, MAX_DOCUMENT_BYTES + 1)
-    except OSError:
+        return read_bounded_project_file(
+            run_dir / case_id / name, max_bytes=MAX_DOCUMENT_BYTES, project_root=run_dir
+        )
+    except (OSError, ValueError):
         return None
-    return data if len(data) <= MAX_DOCUMENT_BYTES else None
 
 
 def _json(data: bytes, code: str) -> Any:
@@ -348,7 +368,7 @@ def _contained(run_dir: Path, parts: tuple[str, ...]) -> str | None:
     for part in parts:
         current = current / part
         try:
-            if current.is_symlink():
+            if current.is_symlink() or current.is_junction():
                 return None
         except OSError:
             return None
@@ -463,26 +483,40 @@ def _load_verdicts(
     data: bytes,
     schema: Literal["user", "agent"],
     *,
-    run_id: str,
-    digest: str,
-    case_ids: set[str],
-) -> tuple[str | None, dict[str, Verdict]]:
+    run_dir: Path,
+    evidence: RunEvidence,
+) -> tuple[str | None, dict[str, Verdict], dict[str, Verdict]]:
     code = f"{schema}_verdicts_invalid"
     payload = _json(data, code)
     try:
         document = (_UserDocument if schema == "user" else _AgentDocument).model_validate(payload)
     except ValidationError:
         raise ReportError(code) from None
-    if document.run_id != run_id or document.report_digest != digest:
+    legacy = document.schema_id in {LEGACY_AGENT_VERDICTS_SCHEMA, LEGACY_USER_VERDICTS_SCHEMA}
+    if document.run_id != run_dir.name:
         raise ReportError("verdicts_bound_to_other_run")
     verdicts: dict[str, Verdict] = {}
     for entry in document.verdicts:
-        if entry.case_id not in case_ids or entry.case_id in verdicts or "\x00" in entry.note:
+        if (
+            entry.case_id not in evidence.case_digests
+            or entry.case_id in verdicts
+            or "\x00" in entry.note
+            or (not legacy and entry.case_id not in evidence.readable_terminals)
+        ):
             raise ReportError(code)
         criteria: dict[str, str] = {str(key): str(value) for key, value in entry.criteria.items()}
         verdicts[entry.case_id] = Verdict(entry.verdict, criteria, entry.note)
+    if document.schema_id == UI_USER_VERDICTS_SCHEMA:
+        digest = ui_report_digest(
+            evidence,
+            {case_id: ui_case_digest(run_dir, evidence, case_id) for case_id in verdicts},
+        )
+    else:
+        digest = evidence.legacy_digest if legacy else evidence.digest
+    if document.report_digest != digest:
+        raise ReportError("verdicts_bound_to_other_run")
     reviewer = document.reviewer if isinstance(document, _AgentDocument) else None
-    return reviewer, verdicts
+    return (reviewer, {}, verdicts) if legacy else (reviewer, verdicts, {})
 
 
 def _case_list(run_dir: Path, cases_data: bytes | None) -> list[tuple[str, _CaseEntry | None]]:
@@ -503,35 +537,138 @@ def _case_list(run_dir: Path, cases_data: bytes | None) -> list[tuple[str, _Case
     for child in children:
         if (
             CASE_ID.fullmatch(child.name)
-            and child.is_dir()
             and not child.is_symlink()
+            and not child.is_junction()
+            and child.is_dir()
             and (child / "terminal.json").is_file()
         ):
             found.append((child.name, None))
     return found
 
 
-def _digest(rows: Iterable[tuple[str, bytes | None]]) -> str:
-    document = [
-        [case_id, None if data is None else hashlib.sha256(data).hexdigest()]
-        for case_id, data in sorted(rows)
-    ]
+def _legacy_digest(case_digests: Mapping[str, str], terminals: Mapping[str, str]) -> str:
+    document = [[case_id, terminals.get(case_id)] for case_id in sorted(case_digests)]
     text = json.dumps(document, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
-def report_digest(run_dir: Path, cases_data: bytes | None = None) -> str:
-    """The digest a user-verdict file must name: the same one ``build_report`` binds.
+@dataclass(frozen=True, slots=True)
+class RunEvidence:
+    cases: tuple[Case, ...]
+    case_digests: Mapping[str, str]
+    digest: str
+    legacy_digest: str
+    terminal_hashes: Mapping[str, str]
+    readable_terminals: frozenset[str]
 
-    The R3 test UI exports its labels against it (R-267), so a label can only be read back
-    for the exact ``terminal.json`` bytes it was given for."""
 
+def _case_digest(run_dir: Path, case: Case, terminal_sha256: str | None) -> str:
+    # Positions in lists are display order. Each role holds [path, byte hash] pairs.
+    groups = {
+        "source": (case.source_image,) if case.source_image is not None else (),
+        "references": case.reference_images,
+        "deliverable": (case.automatic.final_image,) if case.automatic.final_image else (),
+        "candidates": case.automatic.candidate_images,
+    }
+    try:
+        artifacts = {
+            role: [[path, displayed_file_sha256(run_dir, run_dir / path)] for path in paths]
+            for role, paths in groups.items()
+        }
+    except (OSError, ValueError):
+        raise ReportError("displayed_artifact_unreadable") from None
+    return evidence_digest(
+        _CASE_DIGEST_DOMAIN,
+        {
+            "case_id": case.case_id,
+            "terminal_sha256": terminal_sha256,
+            "flow": case.flow,
+            "prompt": case.prompt,
+            "cohort": case.cohort,
+            "labels": case.labels,
+            "artifacts": artifacts,
+        },
+    )
+
+
+def run_evidence(run_dir: Path, cases_data: bytes | None = None) -> RunEvidence:
+    """Read the display and the evidence it shows in the same pass."""
     listed = _case_list(run_dir, cases_data)
     if not listed:
         raise ReportError("no_cases")
-    return _digest(
-        (case_id, _read_case_file(run_dir, case_id, "terminal.json")) for case_id, _ in listed
+    cases: list[Case] = []
+    terminal_hashes: dict[str, str] = {}
+    readable: set[str] = set()
+    digests: dict[str, str] = {}
+    for case_id, entry in listed:
+        data = _read_case_file(run_dir, case_id, "terminal.json")
+        row: object = None
+        if data is not None:
+            terminal_hashes[case_id] = hashlib.sha256(data).hexdigest()
+            # An unreadable terminal is reported as pending.
+            with contextlib.suppress(ValueError, RecursionError):
+                row = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+        labels = _row_labels(row)
+        source = None
+        references: list[str] = []
+        if entry is not None:
+            labels = tuple(dict.fromkeys((*entry.labels, *labels)))
+            source = _source_path(run_dir, entry.source_image)
+            if entry.source_image is not None and source is None:
+                raise ReportError("displayed_artifact_unreadable")
+            for path in entry.reference_images:
+                resolved = _source_path(run_dir, path)
+                if resolved is None:
+                    raise ReportError("displayed_artifact_unreadable")
+                references.append(resolved)
+        automatic = automatic_verdict(run_dir, case_id, row)
+        if isinstance(row, Mapping):
+            readable.add(case_id)
+            if row.get("deliverable_file") is not None and automatic.final_image is None:
+                raise ReportError("displayed_artifact_unreadable")
+            paths = row.get("candidate_files")
+            if paths is not None and (
+                not isinstance(paths, list) or len(paths) != len(automatic.candidate_images)
+            ):
+                raise ReportError("displayed_artifact_unreadable")
+        case = Case(
+            case_id=case_id,
+            flow=entry.flow if entry is not None else derived_flow(row),
+            prompt=None if entry is None else entry.prompt,
+            cohort=None if entry is None else entry.cohort,
+            labels=labels,
+            source_image=source,
+            automatic=automatic,
+            agent=None,
+            user=None,
+            reference_images=tuple(references),
+        )
+        cases.append(case)
+        digests[case_id] = _case_digest(run_dir, case, terminal_hashes.get(case_id))
+    return RunEvidence(
+        tuple(cases),
+        digests,
+        evidence_digest(_REPORT_DIGEST_DOMAIN, digests),
+        _legacy_digest(digests, terminal_hashes),
+        terminal_hashes,
+        frozenset(readable),
     )
+
+
+def report_digest(run_dir: Path, cases_data: bytes | None = None) -> str:
+    """The v2 digest of the case set, terminal bytes, and displayed evidence."""
+    return run_evidence(run_dir, cases_data).digest
+
+
+def ui_case_digest(run_dir: Path, evidence: RunEvidence, case_id: str) -> str:
+    try:
+        return stage_display_digest(run_dir, case_id, evidence.case_digests[case_id])
+    except (OSError, ValueError):
+        raise ReportError("displayed_artifact_unreadable") from None
+
+
+def ui_report_digest(evidence: RunEvidence, displays: Mapping[str, str]) -> str:
+    return evidence_digest(UI_USER_VERDICTS_SCHEMA, [evidence.digest, dict(displays)])
 
 
 def build_report(
@@ -547,51 +684,29 @@ def build_report(
 
     if hardware not in profile.latency.hardware:
         raise ReportError("hardware_unknown")
-    listed = _case_list(run_dir, cases_data)
-    if not listed:
-        raise ReportError("no_cases")
-    terminal: dict[str, bytes | None] = {
-        case_id: _read_case_file(run_dir, case_id, "terminal.json") for case_id, _ in listed
-    }
-    digest = _digest(terminal.items())
-    ids = set(terminal)
-    reviewer, agent = (
-        (None, {})
+    evidence = run_evidence(run_dir, cases_data)
+    reviewer, agent, legacy_agent = (
+        (None, {}, {})
         if agent_data is None
-        else _load_verdicts(agent_data, "agent", run_id=run_dir.name, digest=digest, case_ids=ids)
+        else _load_verdicts(agent_data, "agent", run_dir=run_dir, evidence=evidence)
     )
-    _, user = (
-        (None, {})
+    _, user, legacy_user = (
+        (None, {}, {})
         if user_data is None
-        else _load_verdicts(user_data, "user", run_id=run_dir.name, digest=digest, case_ids=ids)
+        else _load_verdicts(user_data, "user", run_dir=run_dir, evidence=evidence)
     )
-    cases: list[Case] = []
-    for case_id, entry in listed:
-        data = terminal[case_id]
-        row: object = None
-        if data is not None:
-            try:
-                row = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
-            except (ValueError, RecursionError):
-                row = None
-        labels = _row_labels(row)
-        if entry is not None:
-            labels = tuple(dict.fromkeys((*entry.labels, *labels)))
-        cases.append(
-            Case(
-                case_id=case_id,
-                flow=entry.flow if entry is not None else derived_flow(row),
-                prompt=None if entry is None else entry.prompt,
-                cohort=None if entry is None else entry.cohort,
-                labels=labels,
-                source_image=None if entry is None else _source_path(run_dir, entry.source_image),
-                automatic=automatic_verdict(run_dir, case_id, row),
-                agent=agent.get(case_id),
-                user=user.get(case_id),
-            )
+    cases = tuple(
+        replace(
+            case,
+            agent=agent.get(case.case_id),
+            user=user.get(case.case_id),
+            legacy_agent=legacy_agent.get(case.case_id),
+            legacy_user=legacy_user.get(case.case_id),
         )
+        for case in evidence.cases
+    )
     return summarise(
-        run_dir.name, hardware, digest, profile, tuple(cases), reviewer, user_data is not None
+        run_dir.name, hardware, evidence.digest, profile, cases, reviewer, user_data is not None
     )
 
 

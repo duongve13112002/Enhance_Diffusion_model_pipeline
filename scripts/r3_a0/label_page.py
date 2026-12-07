@@ -15,6 +15,9 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
+
+from image_correction.judging_evidence import PART_A_LABEL_SCHEMA, part_a_display_digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -43,7 +46,7 @@ def radio_group(name: str, values: tuple[str, ...]) -> str:
     )
 
 
-def judge_rows(rubric: dict, root: Path, page_dir: Path) -> list[str]:
+def judge_rows(rubric: dict[str, Any], root: Path, page_dir: Path) -> list[str]:
     sections = []
     for image in rubric["images"]:
         case = rubric["cases"][image["case"]]
@@ -69,7 +72,7 @@ def judge_rows(rubric: dict, root: Path, page_dir: Path) -> list[str]:
     return sections
 
 
-def ocr_rows(ground_truth: dict, root: Path, page_dir: Path) -> list[str]:
+def ocr_rows(ground_truth: dict[str, Any], root: Path, page_dir: Path) -> list[str]:
     image_root = require_inside(root, root / ground_truth["image_root"])
     sections = []
     for image in ground_truth["images"]:
@@ -103,7 +106,8 @@ def ocr_rows(ground_truth: dict, root: Path, page_dir: Path) -> list[str]:
 
 SCRIPT = """
 function saveLabels() {
-  const out = {schema: "r3-a0-user-labels-v1", rubric_sha256: RUBRIC, ground_truth_sha256: GT,
+  const out = {schema: SCHEMA, rubric_sha256: RUBRIC, ground_truth_sha256: GT,
+               display_digest: DISPLAY,
                saved_at: new Date().toISOString(), labels: {}};
   for (const el of document.querySelectorAll("input")) {
     if ((el.type === "radio" && el.checked) || (el.type === "text" && el.value.trim())) {
@@ -126,8 +130,14 @@ STYLE = (
 
 
 def build_page(
-    rubric: dict, ground_truth: dict, rubric_sha: str, gt_sha: str, root: Path, page_dir: Path
+    rubric: dict[str, Any],
+    ground_truth: dict[str, Any],
+    rubric_sha: str,
+    gt_sha: str,
+    root: Path,
+    page_dir: Path,
 ) -> str:
+    display = part_a_display_digest(root, rubric_sha, rubric["images"])
     judge = judge_rows(rubric, root, page_dir)
     ocr = ocr_rows(ground_truth, root, page_dir)
     return (
@@ -142,6 +152,7 @@ def build_page(
         f"<h2>Part A: {len(judge)} images</h2>{''.join(judge)}"
         f"<h2>Part B: {len(ocr)} images with uncertain text</h2>{''.join(ocr)}"
         f"<script>const RUBRIC={json.dumps(rubric_sha)};const GT={json.dumps(gt_sha)};"
+        f"const SCHEMA={json.dumps(PART_A_LABEL_SCHEMA)};const DISPLAY={json.dumps(display)};"
         f"{SCRIPT}</script>"
         "</body></html>"
     )
@@ -163,11 +174,13 @@ def main(argv: list[str] | None = None) -> int:
         if sha256_file(path) != expected:
             raise SystemExit(f"{path.name} does not match its frozen sha256")
     page_dir = require_inside(root, args.out_dir)
-    page_dir.mkdir(parents=True, exist_ok=False)
     rubric, ground_truth = load_json(rubric_path), load_json(gt_path)
+    if not isinstance(rubric, dict) or not isinstance(ground_truth, dict):
+        raise SystemExit("the rubric and ground truth must be objects")
     page = build_page(
         rubric, ground_truth, args.rubric_sha256, args.ground_truth_sha256, root, page_dir
     )
+    page_dir.mkdir(parents=True, exist_ok=False)
     (page_dir / "index.html").write_text(page, encoding="utf-8", newline="\n")
     print(page_dir / "index.html")
     return 0

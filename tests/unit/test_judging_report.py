@@ -9,6 +9,7 @@ a pass; a verdict file counts only when it names this run's ``report_digest``, k
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -26,6 +27,8 @@ from image_correction.judging_report import (
     AGENT_VERDICTS_SCHEMA,
     CANVAS_LABEL,
     CASES_SCHEMA,
+    LEGACY_AGENT_VERDICTS_SCHEMA,
+    LEGACY_USER_VERDICTS_SCHEMA,
     MAX_NOTE_CHARACTERS,
     MODEL_MEMORY_LABEL,
     USER_VERDICTS_SCHEMA,
@@ -40,6 +43,7 @@ from image_correction.judging_report import (
     build_report,
     export_document,
     load_profile,
+    report_digest,
     summarise,
 )
 from image_correction.judging_report_html import render_page
@@ -975,7 +979,7 @@ def test_a_verdict_file_of_another_run_or_changed_evidence_is_refused(tmp_path: 
         lambda d: d["verdicts"].append(verdict("g3", "pass", note="x" * 4001)),
         lambda d: d["verdicts"].append(verdict("g3", "pass", note="a\x00b")),
         lambda d: d["verdicts"].append(verdict("g3", "pass", extra=1)),
-        lambda d: d.update(schema="judging-user-verdicts/2"),
+        lambda d: d.update(schema="judging-user-verdicts/3"),
         lambda d: d.update(extra=1),
         lambda d: d.pop("verdicts"),
     ],
@@ -1170,13 +1174,8 @@ def test_only_images_inside_the_run_folder_are_linked(tmp_path: Path) -> None:
         },
     )
     (tmp_path / "escape.png").write_bytes(b"png")
-    report = build_report(run, profile(), hardware="h200")
-    auto = report.cases[0].automatic
-    assert auto.final_image is None
-    assert auto.candidate_images == ("g1/candidates/candidate-0.png",)
-    page = render_page(report)
-    assert 'src="g1/candidates/candidate-0.png"' in page
-    assert "escape.png" not in page
+    with pytest.raises(ReportError, match="displayed_artifact_unreadable"):
+        build_report(run, profile(), hardware="h200")
 
 
 def _page_attribute(page: str, tag: str, name: str) -> str:
@@ -1267,7 +1266,97 @@ def test_a_symlinked_image_is_not_linked(tmp_path: Path) -> None:
         (run / "g1" / "candidates" / "link.png").symlink_to(target)
     except OSError:
         pytest.skip("symlinks unavailable on this host")
-    assert build_report(run, profile(), hardware="h200").cases[0].automatic.candidate_images == ()
+    with pytest.raises(ReportError, match="displayed_artifact_unreadable"):
+        build_report(run, profile(), hardware="h200")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["source.png", "ref-a.png", "ref-b.png", "g1/deliverable.png", "g1/candidates/candidate-0.png"],
+)
+def test_v2_label_refuses_changed_and_missing_displayed_bytes(tmp_path: Path, path: str) -> None:
+    run = make_run(tmp_path, {"g1": row_pass()})
+    for name in ("source.png", "ref-a.png", "ref-b.png"):
+        (run / name).write_bytes(b"input")
+    cases = cases_doc(
+        [case_entry("g1", source_image="source.png", reference_images=["ref-a.png", "ref-b.png"])]
+    )
+    report = build_report(run, profile(), hardware="l40s", cases_data=cases)
+    page = render_page(report)
+    assert 'src="ref-a.png"' in page and 'src="ref-b.png"' in page
+    user = verdicts_doc(report, "user", [verdict("g1", "pass")])
+    (run / path).write_bytes(b"other")
+    assert report_digest(run, cases) != report.report_digest
+    with pytest.raises(ReportError, match="verdicts_bound_to_other_run"):
+        build_report(run, profile(), hardware="l40s", cases_data=cases, user_data=user)
+    (run / path).unlink()
+    with pytest.raises(ReportError, match="displayed_artifact_unreadable"):
+        report_digest(run, cases)
+
+
+def test_legacy_label_is_readable_and_excluded_from_acceptance(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"g1": row_pass()})
+    terminal_hash = hashlib.sha256((run / "g1" / "terminal.json").read_bytes()).hexdigest()
+    legacy_preimage = json.dumps([["g1", terminal_hash]], separators=(",", ":")).encode("ascii")
+    legacy_digest = hashlib.sha256(legacy_preimage).hexdigest()
+    document = {
+        "schema": LEGACY_USER_VERDICTS_SCHEMA,
+        "run_id": run.name,
+        "report_digest": legacy_digest,
+        "verdicts": [verdict("g1", "pass", note="historical observation")],
+    }
+    report = build_report(
+        run,
+        profile(min_jobs_per_flow=1),
+        hardware="l40s",
+        user_data=json.dumps(document).encode(),
+        agent_data=json.dumps(
+            document | {"schema": LEGACY_AGENT_VERDICTS_SCHEMA, "reviewer": "pm"}
+        ).encode(),
+    )
+    assert report.cases[0].legacy_user is not None and report.cases[0].legacy_agent is not None
+    assert report.cases[0].user is None and report.cases[0].agent is None
+    assert report.legacy_user_excluded == 1 and report.agreement.pairs == 0
+    assert report.flows[0].judged == 0 and report.flows[0].status == "pending"
+    page = render_page(report)
+    assert "<b>legacy</b>" in page and "historical observation" in page
+    assert not re.search(r'<input type="radio"[^>]+value="pass" checked', page)
+    with pytest.raises(ReportError, match="verdicts_bound_to_other_run"):
+        build_report(
+            run,
+            profile(),
+            hardware="l40s",
+            user_data=json.dumps(document | {"schema": USER_VERDICTS_SCHEMA}).encode(),
+        )
+
+
+@given(
+    st.dictionaries(
+        st.from_regex(r"[a-z]{1,4}", fullmatch=True), st.text(), min_size=2, max_size=6
+    ),
+    st.data(),
+)
+def test_property_display_preimage_is_canonical_and_roles_are_bound(
+    prompts: dict[str, str], data: st.DataObject
+) -> None:
+    from image_correction.judging_evidence import evidence_digest
+
+    ids = list(prompts)
+    permuted_ids = data.draw(st.permutations(ids))
+    roles = {"source": ["source.png", "sha-a"], "deliverable": ["result.png", "sha-b"]}
+    cases = {case_id: {"prompt": prompts[case_id], "images": roles} for case_id in ids}
+    canonical = evidence_digest("judging-test/2", cases)
+    reordered = {
+        case_id: {"images": dict(reversed(roles.items())), "prompt": prompts[case_id]}
+        for case_id in permuted_ids
+    }
+    assert evidence_digest("judging-test/2", reordered) == canonical
+    reordered[ids[0]]["images"] = {
+        "source": roles["deliverable"],
+        "deliverable": roles["source"],
+    }
+    assert evidence_digest("judging-test/2", reordered) != canonical
+    assert evidence_digest("judging-test/1", cases) != canonical
 
 
 # --- properties ------------------------------------------------------------------------------

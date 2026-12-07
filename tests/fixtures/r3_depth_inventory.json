@@ -1964,7 +1964,7 @@
   },
   {
     "file": "judging_report.py",
-    "function": "build_report",
+    "function": "run_evidence",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",

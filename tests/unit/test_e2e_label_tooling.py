@@ -546,6 +546,7 @@ def test_unblind_metric_calculation(tmp_path: Path) -> None:
         "seed": seed,
         "timestamp": "2026-10-08T12:00:00Z",
         "rater_id": "test_user",
+        "display_digest": key_data["display_evidence"]["digest"],
         "responses": full_responses,
     }
     export_file = env["root_dir"] / "full_export.json"
@@ -727,6 +728,10 @@ def test_unblind_csv_export_format(tmp_path: Path) -> None:
                 ]
             )
 
+    key = json.loads(key_path.read_text(encoding="utf-8"))
+    csv_rows[0].append("display_digest")
+    for row in csv_rows[1:]:
+        row.append(key["display_evidence"]["digest"])
     csv_file = env["root_dir"] / "ratings.csv"
     with open(csv_file, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -1034,7 +1039,12 @@ def join_bundle(tmp_path: Path) -> tuple[dict, dict, dict]:
         key_dir=env["root_dir"] / "private",
     )
     key = json.loads(key_path.read_text(encoding="utf-8"))
-    export: dict[str, Any] = {"page_version": "2.3", "seed": 17, "responses": []}
+    export: dict[str, Any] = {
+        "page_version": "2.3",
+        "seed": 17,
+        "display_digest": key["display_evidence"]["digest"],
+        "responses": [],
+    }
     for prompt in env["prompts_cases"]:
         export["responses"].append(
             {
@@ -1048,6 +1058,54 @@ def join_bundle(tmp_path: Path) -> tuple[dict, dict, dict]:
         )
     env["key_path"] = key_path
     return env, key, export
+
+
+@pytest.mark.parametrize("asset", ["image_a", "image_b", "reference", "page"])
+def test_blind_display_verification_refuses_changed_and_missing_bytes(
+    join_bundle: tuple, asset: str
+) -> None:
+    env, key, export = join_bundle
+    root = env["root_dir"]
+    receipt = key["display_evidence"]
+    directory = root / receipt["directory"]
+    display = receipt["cases"][0]["display"]
+    if asset == "reference":
+        display = next(row["display"] for row in receipt["cases"] if row["display"]["references"])
+        path = directory / display["references"][0]["path"]
+    elif asset == "page":
+        path = directory / "index.html"
+    else:
+        path = directory / display[asset]
+    assert not _unblind_mod.verify_blind_display(root, key, export)
+    with pytest.raises(ValidationError, match="digest is missing or mismatched"):
+        _unblind_mod.verify_blind_display(root, key, export | {"display_digest": "0" * 64})
+    path.write_bytes(path.read_bytes() + b"changed")
+    with pytest.raises(ValidationError, match="evidence changed"):
+        _unblind_mod.verify_blind_display(root, key, export)
+    path.unlink()
+    with pytest.raises(ValidationError, match="evidence is unreadable"):
+        _unblind_mod.verify_blind_display(root, key, export)
+
+
+def test_blind_legacy_export_remains_readable_with_no_acceptance(join_bundle: tuple) -> None:
+    env, key, export = join_bundle
+    del key["display_evidence"]
+    del export["display_digest"]
+    env["key_path"].write_text(json.dumps(key), encoding="utf-8")
+    path = env["root_dir"] / "legacy-ratings.json"
+    path.write_text(json.dumps(export), encoding="utf-8")
+    data, report = unblind_and_evaluate(
+        path,
+        env["key_path"],
+        env["prompts_file"],
+        root_dir=env["root_dir"],
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
+    )
+    assert data["metadata"]["label_evidence"] == "legacy"
+    assert data["metadata"]["legacy_excluded"] == len(data["cases"])
+    assert data["metrics"]["r_usable_e2e"]["passed"] is None
+    assert "Legacy labels excluded from acceptance" in report
 
 
 @pytest.mark.parametrize(

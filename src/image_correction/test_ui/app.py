@@ -50,7 +50,7 @@ _JSON_KEYS: Final = {
         {"flow", "profile_id", "prompt", "edit_prompt", "image_base64", "confirm_token"}
     ),
     "gate": frozenset({"profile_id", "flow"}),
-    "label": frozenset({"run_id", "case_id", "verdict", "criteria", "note"}),
+    "label": frozenset({"run_id", "case_id", "verdict", "criteria", "note", "display_digest"}),
 }
 
 
@@ -244,21 +244,28 @@ def create_app(
 
     async def add_label(request: Request) -> Response:
         body = await _json_body(request, "label")
+        display_digest = body.get("display_digest")
+        if display_digest is not None and not isinstance(display_digest, str):
+            raise LabelRefusedError("label_evidence_changed")
         ordinal = labels.add(
             check_run_id(body.get("run_id")),
             check_case_id(body.get("case_id")),
             verdict=body.get("verdict"),
             criteria=body.get("criteria", {}),
             note=body.get("note", ""),
+            expected_display_digest=display_digest,
         )
         return _json({"ordinal": ordinal}, status=201)
 
     async def get_label(request: Request) -> Response:
-        label = labels.latest(
-            check_run_id(request.path_params["stage_run_id"]),
-            check_case_id(request.path_params["case_id"]),
-        )
-        return _json({"label": label})
+        run_id = check_run_id(request.path_params["stage_run_id"])
+        case_id = check_case_id(request.path_params["case_id"])
+        label = labels.latest(run_id, case_id)
+        try:
+            display_digest = labels.display_digest(run_id, case_id)
+        except LabelRefusedError:
+            display_digest = None
+        return _json({"label": label, "display_digest": display_digest})
 
     routes = [
         Route("/", index, methods=["GET"]),

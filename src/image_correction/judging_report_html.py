@@ -27,6 +27,7 @@ from image_correction.judging_report import (
     FlowSummary,
     Metric,
     Report,
+    Verdict,
     cell_criterion,
     cell_t1,
     cell_t2,
@@ -88,6 +89,7 @@ def _images(report_case: Case) -> str:
     parts: list[str] = []
     groups = (
         ("Ảnh gốc", (report_case.source_image,) if report_case.source_image else ()),
+        ("Ảnh tham chiếu", report_case.reference_images),
         (
             "Kết quả",
             (report_case.automatic.final_image,) if report_case.automatic.final_image else (),
@@ -141,7 +143,10 @@ def _automatic_cell(case: Case) -> str:
 def _agent_cell(case: Case, reviewer: str | None) -> str:
     who = "" if reviewer is None else f"<div>{esc(reviewer)}</div>"
     if case.agent is None:
-        return f'<td class="agent"><h4>PM/agent</h4>{_badge("pending")}<div>chưa có</div>{who}</td>'
+        return (
+            f'<td class="agent"><h4>PM/agent</h4>{_badge("pending")}{who}'
+            f"{_legacy_verdict(case.legacy_agent)}</td>"
+        )
     crit = "".join(
         f"<li>{esc(key)}: {esc(STATE_LABELS.get(value, value))}</li>"
         for key, value in sorted(case.agent.criteria.items())
@@ -150,6 +155,16 @@ def _agent_cell(case: Case, reviewer: str | None) -> str:
     return (
         f'<td class="agent"><h4>PM/agent</h4>{_badge(case.agent.verdict)}{who}'
         f"<ul>{crit}</ul>{note}</td>"
+    )
+
+
+def _legacy_verdict(verdict: Verdict | None) -> str:
+    if verdict is None:
+        return ""
+    criteria = ", ".join(f"{key} {STATE_LABELS[value]}" for key, value in verdict.criteria.items())
+    return (
+        f"<p><b>legacy</b> — {esc(STATE_LABELS[verdict.verdict])} {esc(criteria)}"
+        f"<br>{esc(verdict.note)}</p>"
     )
 
 
@@ -176,7 +191,7 @@ def _user_cell(case: Case) -> str:
     return (
         f'<td class="user"><h4>Người dùng</h4>{radios}<div>{"".join(selects)}</div>'
         f'<textarea rows="2" maxlength="{MAX_NOTE_CHARACTERS}" placeholder="ghi chú">'
-        f"{esc(note)}</textarea></td>"
+        f"{esc(note)}</textarea>{_legacy_verdict(case.legacy_user)}</td>"
     )
 
 
@@ -424,6 +439,7 @@ def render_page(report: Report) -> str:
         "<span>Giám khảo tự động khớp người dùng: "
         f"<b>{agreement.agree}/{agreement.pairs}</b></span>"
         f"<span>Đạt giả (tự động đạt, người dùng không đạt): <b>{agreement.false_pass}</b></span>"
+        f"<span>Nhãn legacy không tính vào R-261: <b>{report.legacy_user_excluded}</b></span>"
         f"<span>{agent_line}</span></p>"
         "<p>Ô trống luôn là <b>chưa chấm</b>, không bao giờ là đạt.</p>"
         f"{warning}<h2>Ba luồng</h2>{flows}{tables}{_canvas_section(report)}"

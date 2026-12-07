@@ -366,6 +366,7 @@ def test_configured_sixty_prompt_label_join(tmp_path):
     response = {
         "seed": 205,
         "page_version": "1.0.0",
+        "display_digest": key["display_evidence"]["digest"],
         "timestamp": "2026-10-09T00:00:00Z",
         "rater_id": "user",
         "responses": [

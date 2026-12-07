@@ -25,6 +25,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from image_correction.judging_evidence import PART_A_LABEL_SCHEMA, part_a_display_digest
 from image_correction.round_agreement import (
     REQUIREMENTS_SCHEMA,
     RoundAgreementError,
@@ -337,9 +338,14 @@ def _write_answers(
     (root / "evaluation-data" / "judge.jsonl").write_text(
         "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
     )
-    (root / "evaluation-data" / "labels.json").write_text(
-        json.dumps({"rubric_sha256": labels_sha or rubric_sha, "labels": labels}), encoding="utf-8"
-    )
+    rubric = json.loads((root / "evaluation-data" / "rubric.json").read_text(encoding="utf-8"))
+    document = {
+        "schema": PART_A_LABEL_SCHEMA,
+        "rubric_sha256": labels_sha or rubric_sha,
+        "display_digest": part_a_display_digest(root, rubric_sha, rubric["images"]),
+        "labels": labels,
+    }
+    (root / "evaluation-data" / "labels.json").write_text(json.dumps(document), encoding="utf-8")
 
 
 def _compare(
@@ -369,6 +375,34 @@ def _prepared(
     rows, labels = _answers(rubric, judge=judge, user=user)
     _write_answers(root, built["rubric_sha256"], rows, labels)
     return str(built["rubric_sha256"])
+
+
+@pytest.mark.parametrize("artifact", ["path", "terminal_path"])
+def test_round_refuses_labels_after_display_evidence_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], artifact: str
+) -> None:
+    sha = _prepared(tmp_path, capsys)
+    rubric = json.loads((tmp_path / "evaluation-data" / "rubric.json").read_text(encoding="utf-8"))
+    path = tmp_path / rubric["images"][0][artifact]
+    path.write_bytes(path.read_bytes() + b" ")
+    assert _compare(tmp_path, sha) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "labels_display_evidence_differs"
+
+
+def test_legacy_round_labels_are_diagnostic_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sha = _prepared(tmp_path, capsys)
+    labels = tmp_path / "evaluation-data" / "labels.json"
+    document = json.loads(labels.read_text(encoding="utf-8"))
+    document["schema"] = "r3-a0-user-labels-v1"
+    del document["display_digest"]
+    labels.write_text(json.dumps(document), encoding="utf-8")
+    assert _compare(tmp_path, sha) == 1
+    report = json.loads((tmp_path / "evaluation-data" / "report.json").read_text(encoding="utf-8"))
+    assert report["label_evidence"] == "legacy"
+    assert report["legacy_excluded"] == sum(map(len, CASES.values()))
+    assert report["intent_met"]["verdict"] == "legacy"
 
 
 def test_the_built_rubric_has_every_job_of_both_sets(
