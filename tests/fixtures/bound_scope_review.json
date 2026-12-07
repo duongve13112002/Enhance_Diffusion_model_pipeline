@@ -1539,6 +1539,12 @@
       "call_sha256": "bbb2c91a41ebd5af011eee5e975432673c015c8a1eda6d3384bdb0a71311f8f7"
     },
     {
+      "key": "scripts-cap::tests/unit/test_semantic_default_a2.py::test_a2_placement_both_completions_require_final_count_proof.corrupted::-::max_bytes=max_bytes",
+      "class": "test-only",
+      "reason": "The test double forwards the store-supplied byte bound for ordinary artifact reads and replaces the designated completion proof with corrupt fixture bytes.",
+      "call_sha256": "dd95ea99b613419461282ef531c9c7f88e3c805330b2dd177aa623f4ebbb88cb"
+    },
+    {
       "key": "scripts-cap::tests/unit/test_support_preview.py::test_review_required_frozen_response_keeps_single_selection_but_refuses_plural::payload::max_bytes=1000000",
       "class": "test-only",
       "reason": "In test_review_required_frozen_response_keeps_single_selection_but_refuses_plural, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",

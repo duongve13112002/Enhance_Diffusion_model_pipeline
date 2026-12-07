@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **732** in 114 files. Classes: protocol-bound 589, artifact-bound 78, safety-bound 65.
+Total caps: **969** in 124 files. Classes: protocol-bound 758, artifact-bound 128, safety-bound 83.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -751,6 +751,243 @@ Total caps: **732** in 114 files. Classes: protocol-bound 589, artifact-bound 78
 | 730 | `sam_count_route.py` | `SamImageCount` | `phrase` | `max_length=CONCEPT_MAX_CHARACTERS` | - | protocol-bound | keep | R429 |
 | 731 | `sam_count_route.py` | `_ConceptWire` | `english_noun_phrase` | `max_length=CONCEPT_MAX_CHARACTERS` | - | protocol-bound | keep | R429 |
 | 732 | `judging_report.py` | `_read_case_file` | `-` | `max_bytes=MAX_DOCUMENT_BYTES` | - | safety-bound | keep | R11 |
+| 733 | `generation_jobs.py` | `GenerationJobStore._unlink_purged_bytes` | `-` | `max_bytes=artifact.byte_size` | - | artifact-bound | keep | R430 |
+| 734 | `knowledge_curator_manifest.py` | `prepare_folder_manifest.verify_input` | `-` | `max_bytes=size` | - | artifact-bound | keep | R431 |
+| 735 | `knowledge_curator_manifest.py` | `read_curator_config` | `-` | `max_bytes=MAX_CONFIG_BYTES` | - | safety-bound | keep | R432 |
+| 736 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._load_auto_bundle` | `encoded` | `max_bytes=stored.byte_size` | - | artifact-bound | keep | R433 |
+| 737 | `knowledge_production.py` | `_atomic_json_write` | `-` | `max_bytes=len(encoded)` | - | artifact-bound | keep | R434 |
+| 738 | `auto_reference_evidence.py` | `<module>` | `StatedAttribute` | `max_length=MAX_STATED_ATTRIBUTE_CHARACTERS` | - | protocol-bound | keep | R435 |
+| 739 | `auto_reference_evidence.py` | `<module>` | `StatedText` | `max_length=MAX_STATED_TEXT_CHARACTERS` | - | protocol-bound | keep | R436 |
+| 740 | `auto_reference_evidence.py` | `AutoStatedFacet` | `name` | `max_length=64` | - | protocol-bound | keep | R437 |
+| 741 | `auto_reference_evidence.py` | `AutoKeywordOutcome` | `query` | `max_length=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS` | - | protocol-bound | keep | R435 |
+| 742 | `auto_reference_evidence.py` | `AutoKeywordOutcome` | `edit_ids` | `max_length=512` | - | protocol-bound | keep | R438 |
+| 743 | `auto_reference_evidence.py` | `AutoRequirementRestore` | `observation_type` | `max_length=64` | - | protocol-bound | keep | R439 |
+| 744 | `auto_reference_evidence.py` | `AutoRequirementRestore` | `evidence` | `max_length=2048` | - | protocol-bound | keep | R440 |
+| 745 | `auto_reference_evidence.py` | `AutoEditRestore` | `change_instruction` | `max_length=4096` | - | protocol-bound | keep | R441 |
+| 746 | `auto_reference_evidence.py` | `AutoEditRestore` | `preserve_content` | `max_length=512` | - | protocol-bound | keep | R442 |
+| 747 | `auto_reference_evidence.py` | `AutoSynthesizedEdit` | `requirement_ids` | `max_length=512` | - | protocol-bound | keep | R443 |
+| 748 | `auto_reference_evidence.py` | `AutoSynthesizedEdit` | `entity_ids` | `max_length=8` | - | safety-bound | keep | R444 |
+| 749 | `auto_reference_evidence.py` | `AutoSynthesizedEdit` | `region_ids` | `max_length=16` | - | safety-bound | keep | R445 |
+| 750 | `auto_reference_evidence.py` | `AutoPlanSynthesis` | `base_coverage_notes` | `max_length=4096` | - | protocol-bound | keep | R446 |
+| 751 | `auto_reference_evidence.py` | `AutoPlanSynthesis` | `requirement_restores` | `max_length=512` | - | protocol-bound | keep | R447 |
+| 752 | `auto_reference_evidence.py` | `AutoPlanSynthesis` | `edit_restores` | `max_length=512` | - | protocol-bound | keep | R448 |
+| 753 | `auto_reference_evidence.py` | `AutoPlanSynthesis` | `rewritten_edit_ids` | `max_length=512` | - | protocol-bound | keep | R449 |
+| 754 | `auto_reference_evidence.py` | `AutoPlanSynthesis` | `synthesized_edits` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R450 |
+| 755 | `auto_reference_evidence.py` | `AutoNegationReader` | `model_id` | `max_length=256` | - | protocol-bound | keep | R451 |
+| 756 | `auto_reference_evidence.py` | `AutoNegationJudgement` | `reply_sha256s` | `max_length=1` | - | protocol-bound | keep | R452 |
+| 757 | `auto_reference_evidence.py` | `AutoNegationJudgement` | `model` | `max_length=256` | - | safety-bound | keep | R453 |
+| 758 | `auto_reference_evidence.py` | `AutoNegationJudgement` | `verdicts` | `max_length=4 * MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R454 |
+| 759 | `auto_reference_evidence.py` | `AutoMixedSpanOutcome` | `sub_spans` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R455 |
+| 760 | `auto_reference_evidence.py` | `AutoMixedSpanOutcome` | `unsupported_sub_spans` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R455 |
+| 761 | `auto_reference_evidence.py` | `AutoMixedSpanRepair` | `split_request_sha256s` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R455 |
+| 762 | `auto_reference_evidence.py` | `AutoMixedSpanRepair` | `split_reply_sha256s` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R455 |
+| 763 | `auto_reference_evidence.py` | `AutoMixedSpanRepair` | `rejudge_reply_sha256s` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R455 |
+| 764 | `auto_reference_evidence.py` | `AutoMixedSpanRepair` | `outcomes` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R455 |
+| 765 | `auto_reference_evidence.py` | `AutoCatalogueReference` | `record_id` | `max_length=256` | - | protocol-bound | keep | R456 |
+| 766 | `auto_reference_evidence.py` | `AutoReferenceEvidence` | `keywords` | `max_length=4 * MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R457 |
+| 767 | `auto_reference_evidence.py` | `AutoReferenceEvidence` | `excluded` | `max_length=4 * MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R458 |
+| 768 | `auto_reference_evidence.py` | `AutoReferenceEvidence` | `placement_response_sha256s` | `max_length=MAX_PLACEMENT_REPLIES` | - | safety-bound | keep | R459 |
+| 769 | `auto_reference_evidence.py` | `AutoReferenceEvidence` | `cap_reasons` | `max_length=32` | - | protocol-bound | keep | R460 |
+| 770 | `auto_reference_evidence.py` | `AutoReferenceEvidence` | `frozen_unproven_requirement_ids` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R461 |
+| 771 | `auto_reference_evidence.py` | `AutoReferenceAllocation` | `record_id` | `max_length=256` | - | protocol-bound | keep | R462 |
+| 772 | `auto_reference_evidence.py` | `AutoReferenceOverlay` | `assignments` | `max_length=512` | - | protocol-bound | keep | R463 |
+| 773 | `auto_reference_evidence.py` | `AutoReferenceOverlay` | `identity_targets` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R464 |
+| 774 | `auto_reference_evidence.py` | `AutoReferenceRecord` | `identity` | `max_length=MAX_AUTO_KEYWORDS` | - | protocol-bound | keep | R465 |
+| 775 | `auto_reference_evidence.py` | `AutoReferenceRecord` | `cap_reasons` | `max_length=32` | - | protocol-bound | keep | R466 |
+| 776 | `correction_gate.py` | `PreEditorOutcome` | `reason_codes` | `max_length=_MAX_REASON_CODES` | - | protocol-bound | keep | R467 |
+| 777 | `diacritics_restoration.py` | `RestorerIdentity` | `model` | `max_length=256` | - | artifact-bound | keep | R468 |
+| 778 | `editor_contracts.py` | `PreservationBinding` | `bound_requirement_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R469 |
+| 779 | `editor_contracts.py` | `RegionBinding` | `requirement_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R470 |
+| 780 | `editor_contracts.py` | `RegionBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R471 |
+| 781 | `editor_contracts.py` | `EditorReferenceBinding` | `requirement_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R472 |
+| 782 | `editor_contracts.py` | `EditorReferenceBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R473 |
+| 783 | `editor_contracts.py` | `EditBinding` | `requirement_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R474 |
+| 784 | `editor_contracts.py` | `EditBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R475 |
+| 785 | `editor_contracts.py` | `EditBinding` | `preservation_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R476 |
+| 786 | `editor_contracts.py` | `EditBinding` | `membership_target_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R469 |
+| 787 | `editor_contracts.py` | `RegionGuideBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R477 |
+| 788 | `editor_contracts.py` | `RegionGuideBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R478 |
+| 789 | `editor_contracts.py` | `NativeMaskBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R479 |
+| 790 | `editor_contracts.py` | `NativeMaskBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R480 |
+| 791 | `editor_contracts.py` | `EditRequest` | `edits` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R481 |
+| 792 | `generation_http_client.py` | `GenerationHttpClientSettings` | `expected_service_id` | `max_length=128` | - | protocol-bound | keep | R482 |
+| 793 | `generation_http_client.py` | `GenerationHttpClientSettings` | `api_key_file` | `max_length=4096` | - | protocol-bound | keep | R483 |
+| 794 | `generation_references.py` | `GenerationKeywordRecord` | `query` | `max_length=4096` | - | protocol-bound | keep | R484 |
+| 795 | `knowledge_api.py` | `SupersessionBody` | `superseding_record_id` | `max_length=128` | - | protocol-bound | keep | R485 |
+| 796 | `knowledge_auto_bundles.py` | `AutoBundleFacet` | `name` | `max_length=64` | - | protocol-bound | keep | R486 |
+| 797 | `knowledge_auto_bundles.py` | `AutoBundleFacet` | `value` | `max_length=_MAX_FACET_VALUE_CHARACTERS` | - | protocol-bound | keep | R486 |
+| 798 | `knowledge_auto_bundles.py` | `AutoBundleKeyword` | `query` | `max_length=_MAX_QUERY_INPUT_CHARACTERS` | - | protocol-bound | keep | R486 |
+| 799 | `knowledge_auto_bundles.py` | `AutoBundleKeyword` | `facets` | `max_length=len(AUTO_FACET_NAMES)` | - | protocol-bound | keep | R486 |
+| 800 | `knowledge_auto_bundles.py` | `AutoBundleRequest` | `keywords` | `max_length=_MAX_REQUEST_KEYWORDS` | - | protocol-bound | keep | R486 |
+| 801 | `knowledge_auto_bundles.py` | `AutoThresholdSet` | `fusion_algorithm` | `max_length=64` | - | artifact-bound | keep | R487 |
+| 802 | `knowledge_auto_bundles.py` | `AutoBundleRights` | `attribution_duties` | `max_length=_MAX_ATTRIBUTION_DUTIES` | - | protocol-bound | keep | R488 |
+| 803 | `knowledge_auto_bundles.py` | `AutoBundleEntry` | `record_id` | `max_length=256` | - | protocol-bound | keep | R489 |
+| 804 | `knowledge_auto_bundles.py` | `AutoBundleEntry` | `variant_tag` | `max_length=MAX_VARIANT_TAG_CHARACTERS` | - | protocol-bound | keep | R490 |
+| 805 | `knowledge_auto_bundles.py` | `AutoBundleDrop` | `record_id` | `max_length=256` | - | protocol-bound | keep | R489 |
+| 806 | `knowledge_auto_bundles.py` | `AutoKeywordResolution` | `query_text` | `max_length=_MAX_QUERY_INPUT_CHARACTERS` | - | protocol-bound | keep | R486 |
+| 807 | `knowledge_auto_bundles.py` | `AutoProjectionEntry` | `record_id` | `max_length=256` | - | protocol-bound | keep | R489 |
+| 808 | `knowledge_auto_bundles.py` | `AutoReferenceBundleBody` | `snapshot_id` | `max_length=128` | - | protocol-bound | keep | R491 |
+| 809 | `knowledge_auto_bundles.py` | `AutoReferenceBundleBody` | `keywords` | `max_length=_MAX_REQUEST_KEYWORDS` | - | protocol-bound | keep | R486 |
+| 810 | `knowledge_concept_labels.py` | `ConceptLabelApproval` | `table_file` | `max_length=255` | - | protocol-bound | keep | R492 |
+| 811 | `knowledge_curator_import.py` | `InforImportRule` | `infor_filename` | `max_length=255` | - | protocol-bound | keep | R493 |
+| 812 | `knowledge_curator_import.py` | `InforImportRule` | `variants_filename` | `max_length=255` | - | protocol-bound | keep | R493 |
+| 813 | `knowledge_curator_import.py` | `CuratorImportProfile` | `aliases_separator` | `max_length=1` | - | protocol-bound | keep | R494 |
+| 814 | `knowledge_curator_import.py` | `CuratorImportProfile` | `catalogue_filename` | `max_length=255` | - | protocol-bound | keep | R493 |
+| 815 | `knowledge_curator_import.py` | `load_import_profile` | `raw` | `max_bytes=MAX_CONFIG_BYTES` | - | safety-bound | keep | R495 |
+| 816 | `knowledge_index.py` | `IndexEmbeddingRequest` | `model` | `max_length=256` | - | artifact-bound | keep | R496 |
+| 817 | `knowledge_index.py` | `IndexEmbeddingRequest` | `revision` | `max_length=256` | - | artifact-bound | keep | R496 |
+| 818 | `knowledge_index.py` | `RequirementApplicabilityContext` | `target_entity_id` | `max_length=256` | - | protocol-bound | keep | R497 |
+| 819 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._freeze_bundle_serialized` | `existing_operation` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R498 |
+| 820 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.freeze_auto_bundle` | `existing` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R498 |
+| 821 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._load_auto_bundle` | `stored` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R498 |
+| 822 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._load_state` | `state` | `max_bytes=_STATE_MAX_BYTES` | - | safety-bound | keep | R499 |
+| 823 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._load_active_snapshot` | `pointer` | `max_bytes=_ACTIVE_POINTER_MAX_BYTES` | - | safety-bound | keep | R499 |
+| 824 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._read_snapshot_manifest` | `persisted` | `max_bytes=self._snapshot_manifest_max_bytes()` | - | protocol-bound | keep | R500 |
+| 825 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._read_snapshot_manifest` | `database_bytes` | `max_bytes=self._snapshot_database_max_bytes()` | - | protocol-bound | keep | R500 |
+| 826 | `licence_provenance.py` | `LicenceEntry` | `uses` | `max_length=len(LICENCE_USES)` | - | protocol-bound | keep | R501 |
+| 827 | `merged_concept_evidence.py` | `MergedConceptRow` | `bound` | `max_length=MAX_BOUND_TARGETS` | - | protocol-bound | keep | R502 |
+| 828 | `merged_concept_evidence.py` | `MergedConceptEvidence` | `model` | `max_length=256` | - | artifact-bound | keep | R503 |
+| 829 | `observation_audit.py` | `_reply_model` | `fields` | `max_length=MAX_COUNT_SPAN_CHARACTERS` | - | protocol-bound | keep | R504 |
+| 830 | `prompts.py` | `PromptEnvelope` | `content_type` | `max_length=256` | - | protocol-bound | keep | R505 |
+| 831 | `qwen21_qualification.py` | `Qwen21TextEncoderClosure` | `unused_parameters` | `max_length=8` | - | artifact-bound | keep | R506 |
+| 832 | `qwen21_qualification.py` | `Qwen21TextEncoderClosure` | `marker_formats` | `max_length=8` | - | artifact-bound | keep | R506 |
+| 833 | `qwen21_qualification.py` | `Qwen21TextEncoderClosure` | `convrot_group_sizes` | `max_length=8` | - | artifact-bound | keep | R506 |
+| 834 | `qwen21_qualification.py` | `Qwen21QualificationReport` | `provider_id` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 835 | `qwen21_qualification.py` | `Qwen21QualificationReport` | `model_id` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 836 | `qwen21_qualification.py` | `Qwen21QualificationReport` | `runtime_revision` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 837 | `qwen21_qualification.py` | `Qwen21QualificationReport` | `artifact_manifest_sha256s` | `max_length=4` | - | artifact-bound | keep | R508 |
+| 838 | `qwen21_qualification.py` | `Qwen21QualificationReport` | `reference_files` | `max_length=9` | - | artifact-bound | keep | R508 |
+| 839 | `qwen21_qualification.py` | `Qwen21QualificationReport` | `reference_sha256s` | `max_length=9` | - | artifact-bound | keep | R508 |
+| 840 | `qwen21_qualification.py` | `Qwen21QualificationReport` | `cases` | `max_length=2` | - | artifact-bound | keep | R508 |
+| 841 | `qwen21_qualification.py` | `Qwen21ServiceReport` | `provider_id` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 842 | `qwen21_qualification.py` | `Qwen21ServiceReport` | `model_id` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 843 | `qwen21_qualification.py` | `Qwen21ServiceReport` | `runtime_revision` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 844 | `qwen21_qualification.py` | `Qwen21ServiceReport` | `callers` | `max_length=2` | - | protocol-bound | keep | R509 |
+| 845 | `qwen21_qualification.py` | `Qwen21ServiceReport` | `batches` | `max_length=1` | - | protocol-bound | keep | R509 |
+| 846 | `qwen21_qualification.py` | `Qwen21ServiceReport` | `candidates` | `max_length=2` | - | protocol-bound | keep | R509 |
+| 847 | `qwen21_qualification.py` | `Qwen21HttpCandidate` | `reference_sha256s` | `max_length=9` | - | artifact-bound | keep | R508 |
+| 848 | `qwen21_qualification.py` | `Qwen21HttpReport` | `route_id` | `max_length=128` | - | artifact-bound | keep | R510 |
+| 849 | `qwen21_qualification.py` | `Qwen21HttpReport` | `managed_service_id` | `max_length=128` | - | artifact-bound | keep | R510 |
+| 850 | `qwen21_qualification.py` | `Qwen21HttpReport` | `package_id` | `max_length=128` | - | artifact-bound | keep | R510 |
+| 851 | `qwen21_qualification.py` | `Qwen21HttpReport` | `capability_id` | `max_length=128` | - | artifact-bound | keep | R510 |
+| 852 | `qwen21_qualification.py` | `Qwen21HttpReport` | `provider_id` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 853 | `qwen21_qualification.py` | `Qwen21HttpReport` | `model_id` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 854 | `qwen21_qualification.py` | `Qwen21HttpReport` | `runtime_revision` | `max_length=128` | - | artifact-bound | keep | R507 |
+| 855 | `qwen21_qualification.py` | `Qwen21HttpReport` | `gpu_ids` | `max_length=1` | - | protocol-bound | keep | R509 |
+| 856 | `qwen21_qualification.py` | `Qwen21HttpReport` | `callers` | `max_length=2` | - | protocol-bound | keep | R509 |
+| 857 | `qwen21_qualification.py` | `Qwen21HttpReport` | `candidates` | `max_length=2` | - | protocol-bound | keep | R509 |
+| 858 | `qwen21_qualification.py` | `validate_qwen21_qualification_report` | `provenance` | `max_bytes=_MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R511 |
+| 859 | `qwen21_qualification.py` | `validate_qwen21_http_report` | `provenance` | `max_bytes=_MAX_PROVENANCE_BYTES` | - | safety-bound | keep | R511 |
+| 860 | `qwen_condition_size.py` | `QwenSizingPlan` | `condition_input_sizes` | `max_length=10` | - | artifact-bound | keep | R512 |
+| 861 | `qwen_condition_size.py` | `QwenSizingPlan` | `expected_condition_sizes` | `max_length=10` | - | artifact-bound | keep | R512 |
+| 862 | `r1_cli_manifests.py` | `ReplayReferenceArtifact` | `requirement_ids` | `max_length=512` | - | protocol-bound | keep | R513 |
+| 863 | `r1_cli_manifests.py` | `ReplayReferenceArtifact` | `preservation_ids` | `max_length=512` | - | protocol-bound | keep | R513 |
+| 864 | `r1_cli_manifests.py` | `VisualReplayArtifact` | `requirements` | `max_length=512` | - | protocol-bound | keep | R513 |
+| 865 | `r1_cli_manifests.py` | `VisualReplayArtifact` | `preservation_goals` | `max_length=512` | - | protocol-bound | keep | R513 |
+| 866 | `r1_cli_manifests.py` | `_load_manifest` | `raw` | `max_bytes=MAX_MANIFEST_BYTES` | - | safety-bound | keep | R514 |
+| 867 | `r1_cli_manifests.py` | `_load_image_artifact` | `data` | `max_bytes=descriptor.byte_count` | - | artifact-bound | keep | R515 |
+| 868 | `reference_retrieval.py` | `RetrievalRecord` | `record_id` | `max_length=256` | - | protocol-bound | keep | R516 |
+| 869 | `reference_retrieval.py` | `RetrievalSnapshotDescriptor` | `snapshot_id` | `max_length=128` | - | protocol-bound | keep | R516 |
+| 870 | `references.py` | `ReferenceConcept` | `preferred_label` | `max_length=MAX_CONCEPT_LABEL_CHARACTERS` | - | protocol-bound | keep | R517 |
+| 871 | `references.py` | `ReferenceConcept` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R517 |
+| 872 | `references.py` | `ReferenceAsset` | `content_type` | `max_length=256` | - | protocol-bound | keep | R518 |
+| 873 | `references.py` | `ReferenceAsset` | `variant_tag` | `max_length=MAX_VARIANT_TAG_CHARACTERS` | - | protocol-bound | keep | R517 |
+| 874 | `requirement_ledger.py` | `<module>` | `SourceSelectorExcerpt` | `max_length=MAX_SOURCE_SELECTOR_CHARACTERS` | - | protocol-bound | keep | R519 |
+| 875 | `result_gate.py` | `ResultGateInput` | `requirements` | `max_length=MAX_GATE_REASONS` | - | protocol-bound | keep | R520 |
+| 876 | `result_gate.py` | `ResultGateInput` | `preservation_goals` | `max_length=MAX_GATE_REASONS` | - | protocol-bound | keep | R520 |
+| 877 | `result_gate.py` | `FinalResultDecision` | `reason_codes` | `max_length=MAX_GATE_REASONS` | - | protocol-bound | keep | R520 |
+| 878 | `reviewed_placement.py` | `PlacementSourceAttestation` | `clause_verdicts` | `max_length=MAX_CHECKLIST_CLAUSES` | - | protocol-bound | keep | R521 |
+| 879 | `route_a_evidence.py` | `RouteAConceptRow` | `keyword_id` | `max_length=64` | - | protocol-bound | keep | R522 |
+| 880 | `sam3_contracts.py` | `SamQuery` | `boxes` | `max_length=32` | - | protocol-bound | keep | R523 |
+| 881 | `sam3_contracts.py` | `SamRequest` | `queries` | `max_length=SAM_REQUEST_MAX_QUERIES` | - | protocol-bound | keep | R524 |
+| 882 | `sprint4_evaluation.py` | `ExpectationMismatch` | `expectation_id` | `max_length=128` | - | artifact-bound | keep | R525 |
+| 883 | `sprint4_evaluation.py` | `ExpectationMismatch` | `codes` | `max_length=4` | - | protocol-bound | keep | R526 |
+| 884 | `sprint4_evaluation.py` | `RawAttemptArtifact` | `artifact_id` | `max_length=128` | - | artifact-bound | keep | R525 |
+| 885 | `sprint4_evaluation.py` | `EvaluationCaseRecord` | `run_id` | `max_length=128` | - | artifact-bound | keep | R525 |
+| 886 | `sprint4_evaluation.py` | `EvaluationCaseRecord` | `qwen_failure_code` | `max_length=128` | - | protocol-bound | keep | R527 |
+| 887 | `sprint4_evaluation.py` | `EvaluationCaseRecord` | `raw_attempt_artifacts` | `max_length=2` | - | protocol-bound | keep | R528 |
+| 888 | `sprint4_evaluation.py` | `LunaCaseInput` | `references` | `max_length=16` | - | artifact-bound | keep | R529 |
+| 889 | `sprint4_evaluation.py` | `LunaQwenEvidence` | `qwen_failure_code` | `max_length=128` | - | protocol-bound | keep | R527 |
+| 890 | `sprint4_evaluation.py` | `LunaQwenEvidence` | `raw_attempt_artifacts` | `max_length=2` | - | protocol-bound | keep | R528 |
+| 891 | `sprint4_evaluation.py` | `LunaCaseExport` | `image_sha256s` | `max_length=17` | - | artifact-bound | keep | R529 |
+| 892 | `sprint4_evaluation.py` | `LunaEvaluationBundle` | `bundle_id` | `max_length=128` | - | artifact-bound | keep | R525 |
+| 893 | `sprint4_evaluation.py` | `LunaEvaluationBundle` | `run_id` | `max_length=128` | - | artifact-bound | keep | R525 |
+| 894 | `sprint4_evaluation.py` | `LunaEvaluationBundle` | `cases` | `max_length=14` | - | artifact-bound | keep | R530 |
+| 895 | `sprint4_evaluation.py` | `Sprint4EvaluationResult` | `run_id` | `max_length=128` | - | artifact-bound | keep | R525 |
+| 896 | `sprint4_evaluation.py` | `Sprint4EvaluationResult` | `records` | `max_length=14` | - | artifact-bound | keep | R530 |
+| 897 | `sprint4_evaluation.py` | `Sprint4EvaluationResult` | `resumed_case_ids` | `max_length=14` | - | artifact-bound | keep | R530 |
+| 898 | `sprint4_evaluation.py` | `Sprint4EvaluationResult` | `record_paths` | `max_length=14` | - | artifact-bound | keep | R530 |
+| 899 | `support_preview.py` | `RelationEnvelopeSelection` | `relation_requirement_ids` | `max_length=64` | - | protocol-bound | keep | R531 |
+| 900 | `support_preview.py` | `RelationEnvelopeSelection` | `role_requirement_bindings` | `max_length=64` | - | protocol-bound | keep | R531 |
+| 901 | `support_preview.py` | `RelationEnvelopeEvidence` | `relation_requirement_ids` | `max_length=64` | - | protocol-bound | keep | R531 |
+| 902 | `technical_verifier.py` | `TechnicalVerificationRequest` | `claimed_candidate_media_type` | `max_length=64` | - | protocol-bound | keep | R532 |
+| 903 | `technical_verifier.py` | `TechnicalVerificationReport` | `candidate_media_type` | `max_length=64` | - | protocol-bound | keep | R532 |
+| 904 | `technical_verifier.py` | `TechnicalVerificationReport` | `candidate_mode` | `max_length=32` | - | protocol-bound | keep | R532 |
+| 905 | `technical_verifier.py` | `TechnicalVerificationReport` | `checks` | `max_length=MAX_TECHNICAL_CHECKS` | - | protocol-bound | keep | R532 |
+| 906 | `verification_contracts.py` | `NewIssue` | `affected_requirement_ids` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 907 | `verification_contracts.py` | `StructuralComparison` | `objects` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 908 | `verification_contracts.py` | `VerificationValidationContext` | `requirements` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 909 | `verification_contracts.py` | `VerificationValidationContext` | `preservation_goals` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 910 | `verification_contracts.py` | `VerificationPayload` | `checks` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 911 | `verification_contracts.py` | `VerificationPayload` | `preservation_checks` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 912 | `verification_contracts.py` | `VerificationPayload` | `new_issues` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 913 | `verification_contracts.py` | `VerificationPayload` | `uncertainties` | `max_length=MAX_VERIFICATION_ITEMS` | - | protocol-bound | keep | R533 |
+| 914 | `verification_contracts.py` | `VerificationEscalation` | `claude_filled` | `max_length=2 * MAX_VERIFICATION_ITEMS + 1` | - | protocol-bound | keep | R533 |
+| 915 | `verification_contracts.py` | `VerificationEscalation` | `disagreements` | `max_length=2 * MAX_VERIFICATION_ITEMS + 1` | - | protocol-bound | keep | R533 |
+| 916 | `visual_verifier.py` | `VerificationReference` | `requirement_ids` | `max_length=512` | - | protocol-bound | keep | R534 |
+| 917 | `visual_verifier.py` | `VerificationReference` | `preservation_ids` | `max_length=512` | - | protocol-bound | keep | R534 |
+| 918 | `visual_verifier.py` | `VisualVerificationRequest` | `preservation_goals` | `max_length=512` | - | protocol-bound | keep | R534 |
+| 919 | `visual_verifier.py` | `VisualVerificationRequest` | `count_source_references` | `max_length=512` | - | protocol-bound | keep | R534 |
+| 920 | `visual_verifier.py` | `GenerationVerificationRequest` | `requirements` | `max_length=512` | - | protocol-bound | keep | R534 |
+| 921 | `visual_verifier.py` | `GenerationVerificationEscalation` | `disagreements` | `max_length=512` | - | protocol-bound | keep | R535 |
+| 922 | `wp8_contracts.py` | `<module>` | `RunId` | `max_length=64` | - | protocol-bound | keep | R536 |
+| 923 | `wp8_contracts.py` | `<module>` | `ServiceId` | `max_length=128` | - | protocol-bound | keep | R536 |
+| 924 | `wp8_contracts.py` | `SuiteSettings` | `case_ids` | `max_length=14` | - | artifact-bound | keep | R537 |
+| 925 | `wp8_contracts.py` | `SuiteSettings` | `reference_variant_case_ids` | `max_length=14` | - | artifact-bound | keep | R537 |
+| 926 | `wp8_contracts.py` | `ThinkingSettings` | `measured_stages` | `max_length=2` | - | protocol-bound | keep | R538 |
+| 927 | `wp8_contracts.py` | `DeliverySettings` | `allowed_asset_formats` | `max_length=3` | - | protocol-bound | keep | R538 |
+| 928 | `wp8_contracts.py` | `WP8Settings` | `routes` | `max_length=3` | - | protocol-bound | keep | R538 |
+| 929 | `wp8_contracts.py` | `RubricScale` | `anchors` | `max_length=5` | - | protocol-bound | keep | R539 |
+| 930 | `wp8_contracts.py` | `parse_wp8_settings` | `raw` | `max_bytes=MAX_SETTINGS_BYTES` | - | safety-bound | keep | R540 |
+| 931 | `wp8_contracts.py` | `PlanningEvidence` | `job_state` | `max_length=64` | - | protocol-bound | keep | R536 |
+| 932 | `wp8_contracts.py` | `ReleaseEvidence` | `terminal_state` | `max_length=64` | - | protocol-bound | keep | R536 |
+| 933 | `wp8_contracts.py` | `RowRecord` | `artifacts` | `max_length=32` | - | protocol-bound | keep | R541 |
+| 934 | `wp8_contracts.py` | `ScoreRecord` | `row_slug` | `max_length=256` | - | protocol-bound | keep | R542 |
+| 935 | `wp8_contracts.py` | `ScoreRecord` | `scored_at` | `max_length=40` | - | protocol-bound | keep | R542 |
+| 936 | `wp8_evaluation.py` | `ProfileRecord` | `route_id` | `max_length=128` | - | protocol-bound | keep | R543 |
+| 937 | `wp8_evaluation.py` | `ProfileRecord` | `relative_path` | `max_length=512` | - | artifact-bound | keep | R544 |
+| 938 | `wp8_evaluation.py` | `DebitRecord` | `row_slug` | `max_length=256` | - | protocol-bound | keep | R545 |
+| 939 | `wp8_evaluation.py` | `DebitRecord` | `job_id` | `max_length=128` | - | protocol-bound | keep | R545 |
+| 940 | `wp8_evaluation.py` | `DebitRecord` | `authorization_id` | `max_length=128` | - | protocol-bound | keep | R545 |
+| 941 | `wp8_evaluation.py` | `DebitRecord` | `created_at` | `max_length=40` | - | protocol-bound | keep | R546 |
+| 942 | `wp8_evaluation.py` | `UnitPlanRecord` | `unit_id` | `max_length=200` | - | protocol-bound | keep | R543 |
+| 943 | `wp8_evaluation.py` | `UnitPlanRecord` | `job_id` | `max_length=128` | - | protocol-bound | keep | R545 |
+| 944 | `wp8_evaluation.py` | `UnitPlanRecord` | `state` | `max_length=64` | - | protocol-bound | keep | R545 |
+| 945 | `wp8_evaluation.py` | `UnitPlanRecord` | `reason_code` | `max_length=128` | - | protocol-bound | keep | R545 |
+| 946 | `wp8_evaluation.py` | `UnitPlanRecord` | `bundle_path` | `max_length=512` | - | artifact-bound | keep | R544 |
+| 947 | `wp8_evaluation.py` | `UnitPlanRecord` | `planning_evidence_path` | `max_length=512` | - | artifact-bound | keep | R544 |
+| 948 | `wp8_evaluation.py` | `UnitPlanRecord` | `submitted_at` | `max_length=40` | - | protocol-bound | keep | R546 |
+| 949 | `wp8_evaluation.py` | `UnitPlanRecord` | `settled_at` | `max_length=40` | - | protocol-bound | keep | R546 |
+| 950 | `wp8_evaluation.py` | `ForkRecord` | `row_slug` | `max_length=256` | - | protocol-bound | keep | R545 |
+| 951 | `wp8_evaluation.py` | `ForkRecord` | `unit_id` | `max_length=200` | - | protocol-bound | keep | R543 |
+| 952 | `wp8_evaluation.py` | `ForkRecord` | `parent_job_id` | `max_length=128` | - | protocol-bound | keep | R545 |
+| 953 | `wp8_evaluation.py` | `ForkRecord` | `child_job_id` | `max_length=128` | - | protocol-bound | keep | R545 |
+| 954 | `wp8_evaluation.py` | `ForkRecord` | `child_state` | `max_length=64` | - | protocol-bound | keep | R545 |
+| 955 | `wp8_evaluation.py` | `ForkRecord` | `reviewer_id` | `max_length=128` | - | protocol-bound | keep | R547 |
+| 956 | `wp8_evaluation.py` | `ForkRecord` | `created_at` | `max_length=40` | - | protocol-bound | keep | R546 |
+| 957 | `wp8_evaluation.py` | `CandidateReviewFile` | `row_slug` | `max_length=256` | - | protocol-bound | keep | R545 |
+| 958 | `wp8_evaluation.py` | `CandidateReviewFile` | `reviewer_id` | `max_length=128` | - | protocol-bound | keep | R547 |
+| 959 | `wp8_grounding.py` | `PlacementProposal` | `instance_boxes` | `max_length=MAX_PROPOSAL_INSTANCES` | - | protocol-bound | keep | R548 |
+| 960 | `edit_batching.py` | `partition_passes` | `bins` | `high=high` | - | protocol-bound | keep | R549 |
+| 961 | `edit_batching.py` | `partition_passes` | `bins` | `low=low` | - | protocol-bound | keep | R549 |
+| 962 | `edit_batching.py` | `partition_passes` | `bins` | `high=high` | - | protocol-bound | keep | R549 |
+| 963 | `edit_batching.py` | `partition_passes` | `bins` | `low=low` | - | protocol-bound | keep | R549 |
+| 964 | `curator_retrieval.py` | `CuratorRetrievalRequest` | `query` | `max_length=4096` | - | protocol-bound | keep | R550 |
+| 965 | `curator_retrieval.py` | `CuratorRetrievalRequest` | `requirement_id` | `max_length=128` | - | protocol-bound | keep | R485 |
+| 966 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.freeze_for_curator` | `existing_owner` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R551 |
+| 967 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.get_bundle` | `bundle` | `max_bytes=self._bundle_file_max_bytes()` | - | protocol-bound | keep | R500 |
+| 968 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.get_curator_bundle` | `operation` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R551 |
+| 969 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.get_curator_bundle` | `owner` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R551 |
 
 ## Reasons
 
@@ -1185,6 +1422,128 @@ Total caps: **732** in 114 files. Classes: protocol-bound 589, artifact-bound 78
 | R427 | protocol-bound | 2 | Stored placement items follow the kind domain the planner admitted for the placement request. |
 | R428 | protocol-bound | 2 | The paired response evidence lists follow the maximum call count of the versioned audit receipt. |
 | R429 | protocol-bound | 4 | The admitted SAM settings and versioned request, concept reply or result share the SAM wire allocation and count sentinel. |
+| R430 | artifact-bound | 1 | File verification reads exactly the recorded artifact length and checks that length and SHA-256 before unlinking. |
+| R431 | artifact-bound | 1 | Repeat verification binds the captured file's exact byte length and SHA-256 to the folder manifest. |
+| R432 | safety-bound | 1 | Reads the curator configuration through the shared configuration document parser's MAX_CONFIG_BYTES integrity boundary. |
+| R433 | artifact-bound | 1 | Reads the owned frozen bundle at exactly the stored length and verifies its SHA-256. |
+| R434 | artifact-bound | 1 | Read-after-write verification is bound to exactly the encoded bytes just written and their SHA-256. |
+| R435 | protocol-bound | 2 | Automatic-reference evidence carries the same KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS input width as the keyword wire contract. |
+| R436 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:87. |
+| R437 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:119. |
+| R438 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:91. |
+| R439 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:118. |
+| R440 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:117. |
+| R441 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:89. |
+| R442 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:90. |
+| R443 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:122. |
+| R444 | safety-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:120. |
+| R445 | safety-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:121. |
+| R446 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:98. |
+| R447 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:100. |
+| R448 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:99. |
+| R449 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:101. |
+| R450 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:102. |
+| R451 | protocol-bound | 1 | Evidence model identity follows the automatic-reference producer's 256-character model ID format. |
+| R452 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:96. |
+| R453 | safety-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:95. |
+| R454 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:97. |
+| R455 | protocol-bound | 6 | One result per frozen automatic-bundle keyword. The bundle request and evidence share the bounded keyword domain. |
+| R456 | protocol-bound | 1 | Copies the selected AutoBundleEntry record_id, whose parsed wire width is 256 characters. |
+| R457 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:108. |
+| R458 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:106. |
+| R459 | safety-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:109. |
+| R460 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:105. |
+| R461 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:107. |
+| R462 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:103. |
+| R463 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:111. |
+| R464 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:112. |
+| R465 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:114. |
+| R466 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:113. |
+| R467 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-02.md:114. |
+| R468 | artifact-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:65. |
+| R469 | protocol-bound | 2 | IDs are selected from the same bounded audit-plan requirement registry, which admits at most MAX_PLAN_ITEMS = 512. |
+| R470 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:104. |
+| R471 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:103. |
+| R472 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:93. |
+| R473 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:91. |
+| R474 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:82. |
+| R475 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:81. |
+| R476 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:79. |
+| R477 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:106. |
+| R478 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:105. |
+| R479 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:99. |
+| R480 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:98. |
+| R481 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-03.md:83. |
+| R482 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:133. |
+| R483 | protocol-bound | 1 | Decision 315, 457, 694. Reviewed consumer and current cap in R3_T93_RATCHET_EVIDENCE_4B-runtime-04.md:132. |
+| R484 | protocol-bound | 1 | Persisted generation keyword query carries the bounded retrieval wire query width. |
+| R485 | protocol-bound | 2 | Registry identifier bounds on the knowledge API record identifier fields. |
+| R486 | protocol-bound | 7 | Versioned automatic-bundle input and replay share the declared query, keyword and facet domains and reject out-of-schema records. |
+| R487 | artifact-bound | 1 | The snapshot binds the recorded implemented fusion algorithm identity used by the frozen threshold artifact. |
+| R488 | protocol-bound | 1 | The frozen rights-policy record carries the closed attribution-duty collection bound. |
+| R489 | protocol-bound | 3 | Parsed, dropped and projected bundle entries use the same record-id width in the versioned bundle record. |
+| R490 | protocol-bound | 1 | Copies the reference asset variant identifier with its shared MAX_VARIANT_TAG_CHARACTERS wire format. |
+| R491 | protocol-bound | 1 | The automatic bundle names the snapshot through the retrieval record's 128-character snapshot identifier. |
+| R492 | protocol-bound | 1 | The approval refers to one owned table basename, not an arbitrary nested deployment path. |
+| R493 | protocol-bound | 3 | A single file-name component is validated for the curator's directory import. |
+| R494 | protocol-bound | 1 | The separator is a single delimiter code point in the import parser; the operator chooses the actual delimiter. |
+| R495 | safety-bound | 1 | The loader bounds curator profile input at the shared MAX_CONFIG_BYTES document parser limit. |
+| R496 | artifact-bound | 2 | Exact selected embedding model and revision are part of the index identity supplied to the injected runtime. |
+| R497 | protocol-bound | 1 | The applicability context binds a machine entity identifier used by the index relation record. |
+| R498 | safety-bound | 3 | Reads the service-owned frozen-operation metadata envelope within its explicit bounded parser budget. |
+| R499 | safety-bound | 2 | Reads only the small internal pointer or run state record used to resolve the owned index snapshot. |
+| R500 | protocol-bound | 3 | Versioned bundle/snapshot byte envelope derives capacity from validated record counts, embedding dimensions and the serialized per-record budget. |
+| R501 | protocol-bound | 1 | One entry per permitted licence use in the closed provenance vocabulary. |
+| R502 | protocol-bound | 1 | Closed merged-concept evidence schema uses one binding per bounded target in its graph window. |
+| R503 | artifact-bound | 1 | The evidence records the model identity bound to the merged concept read. |
+| R504 | protocol-bound | 1 | Count reply grammar uses the count-span parser width shared by the typed count evidence. |
+| R505 | protocol-bound | 1 | Width of the structured MIME identifier used to choose the prompt parser. |
+| R506 | artifact-bound | 3 | Pinned text encoder closure artifact describes its bounded component structure. |
+| R507 | artifact-bound | 9 | Stored qualification identity of the pinned Qwen route and implementation revision. |
+| R508 | artifact-bound | 5 | Base and HTTP Qwen qualification artifacts encode the pinned components and one source plus up to nine reference inputs. |
+| R509 | protocol-bound | 6 | Qualification protocol records a single managed slot, two callers, one micro-batch and their two per-call outcomes. |
+| R510 | artifact-bound | 4 | Recorded route package and capability identifiers produced for the fixed qualification artifact. |
+| R511 | safety-bound | 2 | Bounds the versioned qualification provenance parser before hashing and validating the stored record. |
+| R512 | artifact-bound | 2 | The pinned Qwen-Image-2.1 package supports ten condition images. Both lists describe the same condition sequence. |
+| R513 | protocol-bound | 4 | R1 replay stores the same bounded requirement and preservation ID sets as the audited plan and verifier context. |
+| R514 | safety-bound | 1 | R1 replay and smoke CLI readers use the versioned manifest parser's bounded input envelope. |
+| R515 | artifact-bound | 1 | The bound is the exact encoded length described by the digest-bound image descriptor. |
+| R516 | protocol-bound | 2 | The retrieval snapshot and record identifiers match the corresponding automatic-bundle wire identifier fields. |
+| R517 | protocol-bound | 3 | Shared concept and variant widths bound the corresponding store and retrieval wire fields. |
+| R518 | protocol-bound | 1 | Bounds a MIME media-type identifier in the typed reference asset record. |
+| R519 | protocol-bound | 1 | The extracted source-selector excerpt uses the same MAX_SOURCE_SELECTOR_CHARACTERS invariant as the ledger selector validation. |
+| R520 | protocol-bound | 3 | Bounded result-gate evidence variants mirror the per-plan verification item domain and closed result reason record. |
+| R521 | protocol-bound | 1 | One verdict per member of the reviewed placement checklist, with the shared checklist capacity. |
+| R522 | protocol-bound | 1 | The automatic bundle uses a bounded stable keyword identity to link a recorded concept pick. |
+| R523 | protocol-bound | 1 | SAM wire geometry requires a same-sized list of box labels, with the identical 32-item bound. |
+| R524 | protocol-bound | 1 | The application request assembler refuses input beyond the same SAM_REQUEST_MAX_QUERIES wire capacity. |
+| R525 | artifact-bound | 6 | Machine identity of a frozen Sprint4 evaluation run, requirement expectation or its recorded artifact. |
+| R526 | protocol-bound | 1 | Mismatch codes come from the small closed ExpectationMismatchCode enum. |
+| R527 | protocol-bound | 2 | The failure code field holds machine result identifiers from the pinned Qwen client, not exception prose. |
+| R528 | protocol-bound | 2 | Records the original and single repair output of the reviewed evaluation attempt protocol. |
+| R529 | artifact-bound | 2 | Frozen Luna replay has at most sixteen reference images and one case source, all represented by content hashes. |
+| R530 | artifact-bound | 4 | Sprint4 report is keyed to the frozen fourteen-case C01–C14 evaluation suite. |
+| R531 | protocol-bound | 3 | The selection and evidence sides share the fixed relation-envelope binding schema. |
+| R532 | protocol-bound | 4 | Bounds machine media-type/mode identifiers and the finite technical-check record. |
+| R533 | protocol-bound | 10 | V06 reply and its bound validation context share MAX_VERIFICATION_ITEMS. A combined escalation lists both families and one overall delta. |
+| R534 | protocol-bound | 5 | Verifier request carries the bounded audit-plan identifiers and source-provenance rows checked by the V06 context. |
+| R535 | protocol-bound | 1 | One disagreement per bounded generation verification requirement in the escalation record. |
+| R536 | protocol-bound | 4 | Width of a machine identifier or lifecycle state in the frozen WP8 record protocol. |
+| R537 | artifact-bound | 2 | Case set is bound to the frozen C01–C14 Sprint4 suite. Reference-variant IDs must be a subset. |
+| R538 | protocol-bound | 3 | Versioned WP8 route family, output format and measured-stage domains are finite and discriminated. |
+| R539 | protocol-bound | 1 | Five levels form the fixed WP8 rubric scale and are validated as an ordered complete set. |
+| R540 | safety-bound | 1 | The bootstrap loader bounds the settings document before any settings-derived runtime limit is available. |
+| R541 | protocol-bound | 1 | Finite set of named artifact roles produced by the WP8 row contract and validated on replay. |
+| R542 | protocol-bound | 2 | Identifier and ISO-8601 timestamp in the versioned WP8 score record. |
+| R543 | protocol-bound | 3 | Generated evaluation route and planning-unit identifiers are recorded in the versioned WP8 evidence. |
+| R544 | artifact-bound | 3 | Generated run-local record paths identify owned profile, planning bundle and evidence artifacts. |
+| R545 | protocol-bound | 11 | Machine IDs and state or reason codes from the owned job evidence carried by the WP8 replay records. |
+| R546 | protocol-bound | 4 | Timestamp strings represent producer-generated ISO-8601 instants in this versioned WP8 record. |
+| R547 | protocol-bound | 2 | The reviewed-fork and input evidence bind the same scoped reviewer identity field. |
+| R548 | protocol-bound | 1 | Proposal geometry records one instance box for each expected instance in the same MAX_PROPOSAL_INSTANCES domain. |
+| R549 | protocol-bound | 4 | Partition search visits mathematical lower and upper bounds derived from the group sizes and admitted per-pass edit limit. |
+| R550 | protocol-bound | 1 | The retrieval request's wire query width is the same as the published concept retrieval contract. |
+| R551 | safety-bound | 3 | Reads an authenticated Curator owner or frozen-operation sidecar within the bounded parser envelope for service-owned metadata. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

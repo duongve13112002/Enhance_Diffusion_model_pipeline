@@ -182,6 +182,30 @@ def test_profile_rejects_cloud_grant_and_overlapping_identities(project_root: Pa
         CuratorImportProfile.model_validate({**base, "unexpected": 1})
 
 
+@pytest.mark.parametrize(
+    ("limit", "patterns"),
+    [
+        ("max_refused_identity_patterns", ("a", "b")),
+        ("max_refused_identity_pattern_characters", ("^a",)),
+    ],
+)
+def test_identity_pattern_limits_are_required_and_control_validation(
+    profile: CuratorImportProfile, limit: str, patterns: tuple[str, ...]
+) -> None:
+    payload = profile.model_dump(mode="python") | {
+        limit: 2,
+        "refused_identity_patterns": patterns,
+    }
+    assert CuratorImportProfile.model_validate(payload).refused_identity_patterns == patterns
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload | {limit: 1})
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload | {limit: "2"})
+    del payload[limit]
+    with pytest.raises(ValidationError, match=limit):
+        CuratorImportProfile.model_validate(payload)
+
+
 def _licence_profile(project_root: Path, license_id: str, **flags: bool) -> CuratorImportProfile:
     """The example profile with one licence row under ``license_id`` (flags default to CC BY)."""
 

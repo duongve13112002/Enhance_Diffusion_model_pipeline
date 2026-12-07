@@ -1390,6 +1390,25 @@ def restore_pinned_stack_payload(
     record_property: Callable[[str, str], None],
 ) -> dict[str, Any]:
     """Project an ordered stack dump onto the input pinned by the decision-638 witness."""
+    # AUD-005 made the disabled Curator context explicit in these stacks.
+    assert payload["knowledge"]["api"].pop("curator_context") is None
+
+    # Decision 889 declared the historical limits. Check their values before removing the leaves.
+    vision_profiles = [
+        payload["vision"],
+        *(payload.get("vlm") or {}).get("connections", {}).values(),
+    ]
+    for vision in vision_profiles:
+        if vision is not None:
+            assert vision.pop("sampling_temperature_max") == 2.0
+    editor = payload["editor"]
+    for local in (editor["local"], *editor["local_services"].values()):
+        if local is not None:
+            assert local.pop("max_negative_prompt_characters") == 1_024
+    service = payload["correction"]["service"]
+    assert service.pop("max_placement_proposal_bytes") == 1_048_576
+    assert service.pop("max_stopped_placement_evidence_bytes") == 1_048_576
+
     # Reffix required both declarations. These historical stacks retained legacy authority.
     assert payload["correction"]["references"].pop("catalogue") is None
     assert payload["generation_pipeline"]["retrieval"].pop("catalogue_required") is False

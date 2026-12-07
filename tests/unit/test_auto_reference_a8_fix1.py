@@ -667,8 +667,20 @@ def test_retry_profile_override_reaches_store_factory(monkeypatch):
     payload["correction"]["store"].update(
         handoff_max_attempts=7, handoff_retry_backoff_seconds=0.123
     )
+    service = payload["correction"]["service"]
+    service.update(max_placement_proposal_bytes=32_768, max_stopped_placement_evidence_bytes=65_536)
     configured = replace(resolved, settings=RuntimeSettings.model_validate(payload))
-    monkeypatch.setattr(runtime, "CorrectionJobStore", lambda *args: args[-1])
+
+    def capture_limits(
+        *args, max_placement_proposal_bytes: int, max_stopped_placement_evidence_bytes: int
+    ):
+        assert max_placement_proposal_bytes == service["max_placement_proposal_bytes"]
+        assert (
+            max_stopped_placement_evidence_bytes == service["max_stopped_placement_evidence_bytes"]
+        )
+        return args[-1]
+
+    monkeypatch.setattr(runtime, "CorrectionJobStore", capture_limits)
     limits = runtime.correction_store_from_runtime(configured)
     assert limits.handoff_max_attempts == 7
     assert limits.handoff_retry_backoff_seconds == 0.123

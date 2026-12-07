@@ -1718,7 +1718,7 @@ async def test_wrong_claude_rewrites_fail_the_same_checks(
 async def test_a_claude_reader_failure_detail_never_follows_the_local_attempt_reason(
     tmp_path: Path,
 ) -> None:
-    """The reader's class-name detail is attempt-scoped: it describes only its own reason."""
+    """The bounded reader detail describes only the attempt that observed the refusal."""
     import hashlib as _hashlib
 
     from image_correction.auto_reference_negation_judge import NegationJudgeReply
@@ -1764,7 +1764,7 @@ async def test_a_claude_reader_failure_detail_never_follows_the_local_attempt_re
     assert "reason_detail" not in lineage
     claude_attempt = lineage["escalation"]["claude_attempt"]
     assert claude_attempt["reason"] == "model_text_reader_reply_invalid"
-    assert claude_attempt["reason_detail"] == "ValueError"
+    assert claude_attempt["reason_detail"] == "fields.0.presence_consistency"
 
 
 @pytest.mark.asyncio

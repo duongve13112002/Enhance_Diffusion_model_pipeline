@@ -190,6 +190,656 @@
         "name": "CorrectionServiceSettings.max_stopped_placement_evidence_bytes",
         "declaration": "max_stopped_placement_evidence_bytes: StrictInt = Field(ge=1)"
       }
+    },
+    {
+      "key": "image_correction/count_qualification.py::_run_trial::request::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The prepared qualification run forwards correction.service.max_image_bytes through each image parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/count_qualification.py::run_qualification::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The prepared qualification run forwards correction.service.max_image_bytes through each image parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/count_qualification.py::run_qualification.worker::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The prepared qualification run forwards correction.service.max_image_bytes through each image parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/flux2_private_http.py::validate_flux_http_report::image::max_bytes=local.max_output_bytes",
+      "operand": "local.max_output_bytes",
+      "reason": "FLUX qualification uses the configured output byte budget when reading served evidence.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::-::max_bytes=local.max_output_bytes",
+      "operand": "local.max_output_bytes",
+      "reason": "FLUX qualification uses the configured output byte budget when reading served evidence.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::-::max_bytes=local.max_image_bytes",
+      "operand": "local.max_image_bytes",
+      "reason": "FLUX qualification sends the configured image byte budget directly to the bounded input reader.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/flux2_private_http.py::_read_input::data::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "FLUX qualification sends the configured image byte budget directly to the bounded input reader.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/flux2_private_http.py::_validate_reference_case::image::max_bytes=local.max_output_bytes",
+      "operand": "local.max_output_bytes",
+      "reason": "FLUX qualification uses the configured output byte budget when reading served evidence.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/flux2_private_http.py::_validate_sent_references::data::max_bytes=local.max_image_bytes",
+      "operand": "local.max_image_bytes",
+      "reason": "FLUX qualification sends the configured image byte budget directly to the bounded input reader.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/image_generation.py::GenerationResult.response::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The generation service response serializer forwards the configured output byte bound.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/image_generation_client.py::AsyncImageGenerationClient._generate_admitted::images::max_bytes=self._settings.max_candidate_bytes",
+      "operand": "self._settings.max_candidate_bytes",
+      "reason": "The generation client forwards its configured byte budget to candidate admission.",
+      "profile_value": {
+        "file": "image_correction/image_generation_client.py",
+        "name": "GenerationClientSettings.max_candidate_bytes",
+        "declaration": "max_candidate_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/image_generation_client.py::AsyncImageGenerationClient._generate_admitted::-::max_bytes=self._settings.max_candidate_bytes",
+      "operand": "self._settings.max_candidate_bytes",
+      "reason": "The generation client forwards its configured byte budget to candidate admission.",
+      "profile_value": {
+        "file": "image_correction/image_generation_client.py",
+        "name": "GenerationClientSettings.max_candidate_bytes",
+        "declaration": "max_candidate_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService.read_auto_bundle_blob.read_and_decode::data::max_bytes=settings.blobs.max_blob_bytes",
+      "operand": "settings.blobs.max_blob_bytes",
+      "reason": "Automatic-bundle blob input keeps the loaded profile byte bound through read and decode.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeAutoBundleBlobSettings.max_blob_bytes",
+        "declaration": "max_blob_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService._auto_blob_verifier.verify::data::max_bytes=blobs.max_blob_bytes",
+      "operand": "blobs.max_blob_bytes",
+      "reason": "Automatic-bundle blob input keeps the loaded profile byte bound through read and decode.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeAutoBundleBlobSettings.max_blob_bytes",
+        "declaration": "max_blob_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService._read_reference_image::data::max_bytes=channel.max_image_bytes",
+      "operand": "channel.max_image_bytes",
+      "reason": "The owned knowledge reference image read forwards its selected channel's byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeImageChannelSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/qwen21_qualification.py::validate_qwen21_http_report::image::max_bytes=local.max_output_bytes",
+      "operand": "local.max_output_bytes",
+      "reason": "Qwen qualification applies the configured editor output byte bound to artifact verification.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reference_generation.py::ReferenceGenerationClient._generate_admitted::images::max_bytes=settings.max_candidate_bytes",
+      "operand": "settings.max_candidate_bytes",
+      "reason": "Reference generation verifies candidate bytes under the configured generation client budget.",
+      "profile_value": {
+        "file": "image_correction/image_generation_client.py",
+        "name": "GenerationClientSettings.max_candidate_bytes",
+        "declaration": "max_candidate_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/reference_generation.py::ReferenceGenerationClient._verify_receipt::-::max_bytes=self._settings.max_candidate_bytes",
+      "operand": "self._settings.max_candidate_bytes",
+      "reason": "Reference generation verifies candidate bytes under the configured generation client budget.",
+      "profile_value": {
+        "file": "image_correction/image_generation_client.py",
+        "name": "GenerationClientSettings.max_candidate_bytes",
+        "declaration": "max_candidate_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::read_reviewer_file::data::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "WP8 reviewer-file reader and parser forward the required service metadata bound stored in the selected ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::fork_expectation::payload::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "Bound reviewer rows retain the correction service metadata budget recorded in their ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::parse_fork_packet::packet::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "WP8 reviewer-file reader and parser forward the required service metadata bound stored in the selected ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::parse_plan_decision::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "WP8 reviewer-file reader and parser forward the required service metadata bound stored in the selected ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_comparison::-::max_bytes=limit",
+      "operand": "limit",
+      "reason": "Comparison parsing takes the profile-bound metadata byte budget for the frozen fork.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_comparison::-::max_bytes=limit#2",
+      "operand": "limit",
+      "reason": "Comparison parsing takes the profile-bound metadata byte budget for the frozen fork.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_comparison::packet::max_bytes=limit",
+      "operand": "limit",
+      "reason": "Comparison parsing takes the profile-bound metadata byte budget for the frozen fork.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_comparison::decision::max_bytes=limit",
+      "operand": "limit",
+      "reason": "Comparison parsing takes the profile-bound metadata byte budget for the frozen fork.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::parse_candidate_review::value::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "WP8 reviewer-file reader and parser forward the required service metadata bound stored in the selected ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_score::-::max_bytes=run.settings.limits.max_score_bytes",
+      "operand": "run.settings.limits.max_score_bytes",
+      "reason": "Stored WP8 score read forwards the configured score byte budget.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_score_bytes",
+        "declaration": "max_score_bytes: StrictInt = Field(ge=256)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::select_dilation::-::max_bytes=bound",
+      "operand": "bound",
+      "reason": "Dilation decision read forwards the frozen row profile's metadata budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::select_dilation::decision::max_bytes=bound",
+      "operand": "bound",
+      "reason": "Dilation decision read forwards the frozen row profile's metadata budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::validate_run::-::max_bytes=run.settings.limits.max_manifest_bytes",
+      "operand": "run.settings.limits.max_manifest_bytes",
+      "reason": "WP8 run manifest read forwards the configured manifest byte budget.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_manifest_bytes",
+        "declaration": "max_manifest_bytes: StrictInt = Field(ge=1024)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::run_fork_phase::-::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::run_fork_phase::packet::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::run_support_preview_phase::-::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::run_support_preview_phase::fork_packet::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_decision_for::-::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_decision_for::decision::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::run_candidate_review_phase::-::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::run_candidate_review_phase::review::max_bytes=profile.max_metadata_bytes",
+      "operand": "profile.max_metadata_bytes",
+      "reason": "WP8 ProfileRecord carries the loaded service metadata byte budget to its reviewer-file reader and parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live_io.py::parse_job_receipt::value::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "WP8 job receipt parsing receives the correction jobs response byte budget from the loaded service profile.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_response_bytes",
+        "declaration": "max_response_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live_io.py::JobsClient._receipt::-::max_bytes=self._max",
+      "operand": "self._max",
+      "reason": "WP8 job receipt parsing receives the correction jobs response byte budget from the loaded service profile.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_response_bytes",
+        "declaration": "max_response_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_report.py::load_adjudication::-::max_bytes=run.settings.limits.max_score_bytes",
+      "operand": "run.settings.limits.max_score_bytes",
+      "reason": "WP8 adjudication reader uses its configured score byte budget.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_score_bytes",
+        "declaration": "max_score_bytes: StrictInt = Field(ge=256)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_report.py::import_scores::value::max_bytes=limits.max_manifest_bytes",
+      "operand": "limits.max_manifest_bytes",
+      "reason": "WP8 report manifest writer and reader forward the configured manifest file byte budget.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_manifest_bytes",
+        "declaration": "max_manifest_bytes: StrictInt = Field(ge=1024)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_report.py::_build_model::-::max_bytes=settings.limits.max_manifest_bytes",
+      "operand": "settings.limits.max_manifest_bytes",
+      "reason": "WP8 report manifest writer and reader forward the configured manifest file byte budget.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_manifest_bytes",
+        "declaration": "max_manifest_bytes: StrictInt = Field(ge=1024)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_report.py::score_import_path::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "WP8 report manifest writer and reader forward the configured manifest file byte budget.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_manifest_bytes",
+        "declaration": "max_manifest_bytes: StrictInt = Field(ge=1024)"
+      }
+    },
+    {
+      "key": "image_correction/claude_client.py::ClaudeStageClient.complete::saved::max_bytes=self.settings.max_response_bytes",
+      "operand": "self.settings.max_response_bytes",
+      "reason": "Claude stage failure capture receives the required stage response byte budget.",
+      "profile_value": {
+        "file": "image_correction/claude_settings.py",
+        "name": "ClaudeSettings.max_response_bytes",
+        "declaration": "max_response_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/cli.py::_correction_review_register::decision::max_bytes=maximum",
+      "operand": "maximum",
+      "reason": "The CLI loads its correction service profile and passes its metadata bound into the reviewed-artifact parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/cli.py::_correction_support_preview::packet::max_bytes=correction.service.max_metadata_bytes",
+      "operand": "correction.service.max_metadata_bytes",
+      "reason": "The CLI loads its correction service profile and passes its metadata bound into the reviewed-artifact parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/cli.py::_correction_relation_envelope_proposal::packet::max_bytes=correction.service.max_metadata_bytes",
+      "operand": "correction.service.max_metadata_bytes",
+      "reason": "The CLI loads its correction service profile and passes its metadata bound into the reviewed-artifact parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/cli.py::_correction_review_fork::packet::max_bytes=maximum",
+      "operand": "maximum",
+      "reason": "The CLI loads its correction service profile and passes its metadata bound into the reviewed-artifact parser.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/editor_process.py::EditorProcessAdapter._decode_generation_result::-::max_bytes=self.config.max_output_bytes",
+      "operand": "self.config.max_output_bytes",
+      "reason": "The editor-process client validates decoded generation output under its loaded output byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/editor_service.py::EditorManagedService._process_batch::-::max_bytes=self.config.max_output_bytes",
+      "operand": "self.config.max_output_bytes",
+      "reason": "The managed editor and its HTTP serializers forward the selected editor output byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/editor_service.py::EditorManagedService._process_batch::-::max_bytes=self.config.max_output_bytes#2",
+      "operand": "self.config.max_output_bytes",
+      "reason": "The managed editor and its HTTP serializers forward the selected editor output byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/editor_service.py::create_editor_app.reference_generation_response::body::max_bytes=service.config.max_output_bytes",
+      "operand": "service.config.max_output_bytes",
+      "reason": "The managed editor and its HTTP serializers forward the selected editor output byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/editor_service.py::create_editor_app.images_generation_route::raw::max_bytes=service.config.max_request_body_bytes",
+      "operand": "service.config.max_request_body_bytes",
+      "reason": "Generation HTTP request reads use the selected editor request-body byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_request_body_bytes",
+        "declaration": "max_request_body_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/editor_service.py::create_editor_app.images_generation_route::body::max_bytes=service.config.max_output_bytes",
+      "operand": "service.config.max_output_bytes",
+      "reason": "The managed editor and its HTTP serializers forward the selected editor output byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/image_generation.py::generation_calls_response::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "Both paths of the HTTP generation-response helper forward the byte bound supplied by the editor service.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/image_generation.py::generation_calls_response::-::max_bytes=max_bytes#2",
+      "operand": "max_bytes",
+      "reason": "Both paths of the HTTP generation-response helper forward the byte bound supplied by the editor service.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_output_bytes",
+        "declaration": "max_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/merged_vlm_service.py::MergedVlmService._accept::saved::max_bytes=planning.max_response_bytes",
+      "operand": "planning.max_response_bytes",
+      "reason": "Failure capture forwards the loaded planner response byte budget.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "RequirementPlannerSettings.max_response_bytes",
+        "declaration": "max_response_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/r1_cli_manifests.py::write_editor_live_smoke_manifest::data::max_bytes=max_image_bytes",
+      "operand": "max_image_bytes",
+      "reason": "The manifest writer uses the required image budget of the selected managed local editor.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "LocalEditorSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::bind_comparison::-::max_bytes=run.profile(fork.profile_id).max_metadata_bytes",
+      "operand": "run.profile(fork.profile_id).max_metadata_bytes",
+      "reason": "Bound reviewer rows retain the correction service metadata budget recorded in their ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::bind_comparison::packet::max_bytes=run.profile(fork.profile_id).max_metadata_bytes",
+      "operand": "run.profile(fork.profile_id).max_metadata_bytes",
+      "reason": "Bound reviewer rows retain the correction service metadata budget recorded in their ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::bind_comparison::-::max_bytes=run.profile(fork.profile_id).max_metadata_bytes#2",
+      "operand": "run.profile(fork.profile_id).max_metadata_bytes",
+      "reason": "Bound reviewer rows retain the correction service metadata budget recorded in their ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::bind_comparison::-::max_bytes=run.profile(fork.profile_id).max_metadata_bytes#3",
+      "operand": "run.profile(fork.profile_id).max_metadata_bytes",
+      "reason": "Bound reviewer rows retain the correction service metadata budget recorded in their ProfileRecord.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_metadata_bytes",
+        "declaration": "max_metadata_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/curator_retrieval.py::CuratorContext._load::encoded::max_bytes=settings.manifest_max_bytes",
+      "operand": "settings.manifest_max_bytes",
+      "reason": "The digest-checked grant manifest reader takes the required positive byte budget of the configured Curator context.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeCuratorContextSettings.manifest_max_bytes",
+        "declaration": "manifest_max_bytes: StrictInt = Field(gt=0)"
+      }
     }
   ]
 }

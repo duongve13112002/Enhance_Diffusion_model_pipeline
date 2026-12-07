@@ -100,8 +100,24 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
 ) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
-    # f38208ca made the legacy planner selections explicit. Reverse the exact byte addition.
     data = path.read_bytes()
+    # AUD-005 declared the disabled Curator context in the base profiles.
+    curator_context = b"\n    curator_context: null\n"
+    assert data.count(curator_context) == 1
+    data = data.replace(curator_context, b"\n")
+
+    # Decision 889 added seven declarations to each base while keeping its effective limits.
+    for declaration, count in (
+        (b"\n  sampling_temperature_max: 2.0\n", 1),
+        (b"\n    max_negative_prompt_characters: 1024\n", 1),
+        (b"\n      max_negative_prompt_characters: 1024\n", 3),
+        (b"\n    max_placement_proposal_bytes: 1048576\n", 1),
+        (b"\n    max_stopped_placement_evidence_bytes: 1048576\n", 1),
+    ):
+        assert data.count(declaration) == count
+        data = data.replace(declaration, b"\n")
+
+    # f38208ca made the legacy planner selections explicit. Reverse the exact byte addition.
     planner_header = b"\nrequirement_planner:\n"
     declared = planner_header + b"  wire_revision: v15\n  count_verdict:\n    route: none\n"
     assert data.count(declared) == 1

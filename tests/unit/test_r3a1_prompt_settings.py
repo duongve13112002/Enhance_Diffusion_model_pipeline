@@ -26,7 +26,6 @@ from image_correction.config import (
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     SDXL_INPAINT_REPOSITORY,
     SDXL_INPAINT_REVISION,
-    SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS,
     LocalEditorSettings,
     RuntimeSettings,
     load_runtime_settings,
@@ -146,7 +145,8 @@ def test_sdxl_negative_prompt_override_and_its_bounds() -> None:
     assert settings.editor.local.negative_prompt == NEGATIVE
     assert settings.editor.local.model_dump(mode="python")["negative_prompt"] == NEGATIVE
 
-    put("x" * SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS)
+    profile_max_chars = mirrors[0]["max_negative_prompt_characters"]
+    put("x" * profile_max_chars)
     assert RuntimeSettings.model_validate(payload).editor.local is not None
 
     put("")
@@ -157,7 +157,7 @@ def test_sdxl_negative_prompt_override_and_its_bounds() -> None:
         ("   ", "non-blank printable"),
         ("blurry\x07", "non-blank printable"),
         ("blurry\nlow quality", "non-blank printable"),
-        ("x" * (SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS + 1), "at most 1024"),
+        ("x" * (profile_max_chars + 1), "negative_prompt exceeds"),
         (5, "valid string"),
     ):
         put(invalid)
@@ -241,29 +241,38 @@ def test_live_smoke_backend_and_digest_follow_the_negative_prompt(project_tmp: P
     configured = editor_smoke._backend_config(
         project_tmp, snapshot, _sdxl_local_settings(negative_prompt=NEGATIVE)
     )
+    overridden = editor_smoke._backend_config(
+        project_tmp, snapshot, _sdxl_local_settings(max_negative_prompt_characters=2_048)
+    )
 
     assert unset.negative_prompt is None
     assert configured.negative_prompt == NEGATIVE
     # The digest of an unset negative prompt is the pre-R3-A1 digest (no key at all).
     earlier = asdict(unset)
+    assert earlier.pop("max_negative_prompt_characters") == 1_024
     del earlier["negative_prompt"]
     earlier["project_root"] = "."
     earlier["snapshot_path"] = unset.snapshot_path.relative_to(unset.project_root).as_posix()
     earlier["artifact_manifest_sha256"] = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
     encoded = json.dumps(earlier, sort_keys=True, separators=(",", ":")).encode()
     assert editor_smoke._config_sha256(unset) == hashlib.sha256(encoded).hexdigest()
+    earlier["negative_prompt"] = NEGATIVE
+    encoded = json.dumps(earlier, sort_keys=True, separators=(",", ":")).encode()
+    assert editor_smoke._config_sha256(configured) == hashlib.sha256(encoded).hexdigest()
     assert editor_smoke._config_sha256(configured) != editor_smoke._config_sha256(unset)
+    assert overridden.max_negative_prompt_characters == 2_048
+    assert editor_smoke._config_sha256(overridden) != editor_smoke._config_sha256(unset)
 
 
 @pytest.mark.parametrize(
     "invalid",
-    ["", "   ", "blurry\x00", "x" * (SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS + 1), 5],
+    ["", "   ", "blurry\x00", "x" * 33, 5],
 )
 def test_sdxl_backend_config_refuses_an_invalid_negative_prompt(
     project_tmp: Path, invalid: object
 ) -> None:
     with pytest.raises(ValueError, match="negative prompt must be bounded printable text"):
-        backend_config(project_tmp, negative_prompt=invalid)
+        backend_config(project_tmp, negative_prompt=invalid, max_negative_prompt_characters=32)
 
 
 class _Tokenizer:

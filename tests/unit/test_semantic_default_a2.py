@@ -541,9 +541,11 @@ async def test_a2_placement_both_completions_require_final_count_proof(
             if record.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
         )
 
-        def corrupted(connection: Any, artifact_id: str) -> bytes:
+        def corrupted(connection: Any, artifact_id: str, *, max_bytes: int | None = None) -> bytes:
             return (
-                b"{}" if artifact_id == lineage.artifact_id else original(connection, artifact_id)
+                b"{}"
+                if artifact_id == lineage.artifact_id
+                else original(connection, artifact_id, max_bytes=max_bytes)
             )
 
         monkeypatch.setattr(store, "_read_artifact", corrupted)

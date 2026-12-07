@@ -458,7 +458,7 @@ def test_zero_width_space_joins_words_residual_uni_05() -> None:
 def test_caseless_folding_is_locale_independent_uni_06() -> None:
     assert normalize_ingress_text("MAJOR", field="facet") == "major"
     assert normalize_ingress_text("Straße", field="facet") == "strasse"
-    assert normalize_ingress_text("ΣΑΣ", field="facet") == "\u03c3\u03b1\u03c2"
+    assert normalize_ingress_text("ΣΑΣ", field="facet") == "\u03c3\u03b1\u03c3"
     # Turkish dotted capital I folds to i plus U+0307 in every locale.
     assert normalize_ingress_text("İSTANBUL", field="facet") == "i\u0307stanbul"
     assert normalize_ingress_text("ISTANBUL", field="facet") == "istanbul"
@@ -470,20 +470,18 @@ ACUTE = chr(0x0301)
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        # Review P3-c: the folded query is the embedded text, so it keeps the standard
-        # final sigma instead of the casefold spelling "χωρίσ".
-        ("γάτα χωρίς καπέλο", "γάτα χωρίς καπέλο"),
-        ("ΓΆΤΑ ΧΩΡΊΣ ΚΑΠΈΛΟ", "γάτα χωρίς καπέλο"),
-        ("γάτα χωρίσ καπέλο", "γάτα χωρίς καπέλο"),
-        ("ΟΔΟΣ.", "οδος."),
-        ("ΟΔΟΣ-ΣΤΑΘΜΟΣ", "οδος-σταθμος"),
+        ("γάτα χωρίς καπέλο", "γάτα χωρίσ καπέλο"),
+        ("ΓΆΤΑ ΧΩΡΊΣ ΚΑΠΈΛΟ", "γάτα χωρίσ καπέλο"),
+        ("γάτα χωρίσ καπέλο", "γάτα χωρίσ καπέλο"),
+        ("ΟΔΟΣ.", "οδοσ."),
+        ("ΟΔΟΣ-ΣΤΑΘΜΟΣ", "οδοσ-σταθμοσ"),
         (f"ΑΣ{ACUTE}Β", f"ασ{ACUTE}β"),  # noqa: RUF001
         ("Σ", "σ"),  # noqa: RUF001
         ("ς", "σ"),  # noqa: RUF001
-        ("σςσ", "σσς"),
+        ("σςσ", "\u03c3" * 3),
     ],
 )
-def test_casefolding_keeps_the_greek_final_sigma(raw: str, expected: str) -> None:
+def test_casefolding_uses_unicode_default_caseless_form(raw: str, expected: str) -> None:
     assert normalize_ingress_text(raw, field="keyword") == expected
     assert normalize_ingress_text(expected, field="keyword") == expected
 
@@ -503,19 +501,7 @@ def test_sigma_forms_fold_caselessly_to_one_spelling_property(text: str) -> None
         text.replace(sigma, final_sigma),
     ):
         assert normalize_ingress_text(variant, field="keyword") == folded
-    assert folded.replace(final_sigma, sigma) == unicodedata.normalize("NFC", folded.casefold())
-
-
-def test_no_nfd_code_point_lowercases_to_more_than_one_character() -> None:
-    # ``_caseless`` aligns its Final_Sigma probe with the NFD text by position.
-    expanding = [
-        code
-        for code in range(0x110000)
-        if not 0xD800 <= code <= 0xDFFF
-        and unicodedata.normalize("NFD", chr(code)) == chr(code)
-        and len(chr(code).lower()) != 1
-    ]
-    assert expanding == []
+    assert folded == unicodedata.normalize("NFC", folded.casefold())
 
 
 @pytest.mark.parametrize(
@@ -1386,6 +1372,9 @@ def test_threshold_digest_binds_the_text_projection_n076() -> None:
         threshold_set_digest(legacy.model_copy(update={"record_text_form": "markdown_v1"}))
     with pytest.raises(ValidationError):
         threshold_set_digest(legacy.model_copy(update={"version": "auto-threshold-set-v3"}))
+    old_normalization = "nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"
+    with pytest.raises(ValidationError, match="query_normalization"):
+        threshold_set_digest(legacy.model_copy(update={"query_normalization": old_normalization}))
 
 
 def test_bundle_rejects_entries_that_break_the_selection_invariants() -> None:

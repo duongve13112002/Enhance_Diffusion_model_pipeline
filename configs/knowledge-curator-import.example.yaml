@@ -13,6 +13,8 @@ knowledge_curator_import:
   curator_ids:
     - local-curator
   # Extra regular expressions (matched case-folded and as written) for ids that may never review.
+  max_refused_identity_patterns: 64
+  max_refused_identity_pattern_characters: 256
   refused_identity_patterns: []
   domain: other
   concept_kind: concept

@@ -267,7 +267,6 @@
           "len(name) > 128"
         ],
         "image_correction/knowledge_curator_import.py": [
-          "len(pattern) > 256",
           "len(value) > 4096"
         ],
         "image_correction/knowledge_index.py": [

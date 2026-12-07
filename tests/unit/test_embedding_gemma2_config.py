@@ -322,7 +322,7 @@ def test_gpu_lease_override_selects_the_lease_wrapper(
         ({"modalities": ("text", "video")}, "'video' is unsupported"),
         ({"modalities": ("text", "audio")}, "'audio' is unsupported"),
         ({"modalities": ("image",)}, "must include text"),
-        ({"modalities": ("text", "image", "text")}, "non-empty unique list"),
+        ({"modalities": ("text", "text")}, "non-empty unique list"),
         ({"query_prompt_name": "Document"}, "query prompt name is outside the closed set"),
         ({"query_prompt_name": "searchquery"}, "query prompt name is outside the closed set"),
         ({"query_prompt_name": None}, "query prompt name is outside the closed set"),

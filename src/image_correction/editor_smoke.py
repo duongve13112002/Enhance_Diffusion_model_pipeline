@@ -38,6 +38,7 @@ from image_correction.safe_artifact_io import read_at_most
 from image_correction.wait_limits import bounded_wait
 
 from .config import (
+    LEGACY_SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS,
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     SDXL_INPAINT_REVISION,
@@ -1358,6 +1359,9 @@ def _config_sha256(config: SdxlBackendConfig) -> str:
     # R3-A1: an unset negative prompt leaves the earlier configuration digest intact.
     if payload.get("negative_prompt") is None:
         payload.pop("negative_prompt", None)
+    # Decision 889: the legacy cap was implicit in qualification evidence.
+    if config.max_negative_prompt_characters == LEGACY_SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS:
+        del payload["max_negative_prompt_characters"]
     payload["project_root"] = "."
     payload["snapshot_path"] = config.snapshot_path.relative_to(config.project_root).as_posix()
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()

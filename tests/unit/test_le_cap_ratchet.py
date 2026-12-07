@@ -169,7 +169,12 @@ def test_forwarding_calls_use_a_required_profile_value_and_have_full_witnesses(
         assert isinstance(declaration.value, ast.Call)
         assert ast.unparse(declaration.value.func) == "Field"
         assert not declaration.value.args
-        assert {keyword.arg for keyword in declaration.value.keywords} == {"ge"}
+        [lower_bound] = declaration.value.keywords
+        assert lower_bound.arg == "ge" or (
+            lower_bound.arg == "gt"
+            and ast.unparse(declaration.annotation) == "StrictInt"
+            and ast.unparse(lower_bound.value) == "0"
+        ), row["key"]
         assert len(row["reason"]) >= inventory.MIN_REASON_LENGTH
     assert_source_witnesses(
         cap_witnesses(actual.values()),

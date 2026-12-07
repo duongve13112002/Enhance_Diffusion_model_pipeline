@@ -358,7 +358,9 @@ class CuratorImportProfile(_ProfileModel):
     schema_version: Literal["knowledge-curator-import-v1"]
     importer_id: RegistryId
     curator_ids: tuple[RegistryId, ...] = Field(min_length=1)
-    refused_identity_patterns: tuple[str, ...] = Field(max_length=64)
+    max_refused_identity_patterns: StrictInt = Field(ge=0)
+    max_refused_identity_pattern_characters: StrictInt = Field(gt=0)
+    refused_identity_patterns: tuple[str, ...]
     domain: KnowledgeDomain
     concept_kind: ConceptKind
     # Batch E1b: stamp the kind on every imported asset (so retrieval can tell a place from a
@@ -413,18 +415,6 @@ class CuratorImportProfile(_ProfileModel):
             validate_rights_class_name(name)
         return value
 
-    @field_validator("refused_identity_patterns")
-    @classmethod
-    def validate_patterns(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        for pattern in value:
-            if not pattern or len(pattern) > 256:
-                raise ValueError("identity patterns must be bounded and non-empty")
-            try:
-                re.compile(pattern)
-            except re.error as error:
-                raise ValueError("identity pattern is not a valid regular expression") from error
-        return value
-
     @field_validator("source_title_template")
     @classmethod
     def validate_template(cls, value: str) -> str:
@@ -471,6 +461,7 @@ class CuratorImportProfile(_ProfileModel):
 
     @model_validator(mode="after")
     def validate_consistency(self) -> CuratorImportProfile:
+        self._validate_refused_identity_patterns()
         TransferPolicy(
             allowed_properties=frozenset(self.transfer_allowed_properties),
             prohibited_properties=STANDARD_PROHIBITED_TRANSFERS,
@@ -485,6 +476,19 @@ class CuratorImportProfile(_ProfileModel):
         if any(enabled != self.vlm_prescreen_enabled for enabled in screen_fields):
             raise ValueError("VLM pre-screen profile, stage and image budget must match enablement")
         return self
+
+    def _validate_refused_identity_patterns(self) -> None:
+        if len(self.refused_identity_patterns) > self.max_refused_identity_patterns:
+            raise ValueError("refused_identity_patterns exceeds max_refused_identity_patterns")
+        for pattern in self.refused_identity_patterns:
+            if not pattern or len(pattern) > self.max_refused_identity_pattern_characters:
+                raise ValueError(
+                    "identity pattern is empty or exceeds max_refused_identity_pattern_characters"
+                )
+            try:
+                re.compile(pattern)
+            except re.error as error:
+                raise ValueError("identity pattern is not a valid regular expression") from error
 
 
 def load_import_profile(

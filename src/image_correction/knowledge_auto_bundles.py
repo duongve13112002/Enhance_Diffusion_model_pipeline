@@ -140,10 +140,9 @@ PER_KEYWORD_LIMIT_EXCEEDED = "per_keyword_limit_exceeded"
 AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v4"] = "auto_reference_bundle_v4"
 # v4 (R3-KB-IMPORT): binds the lexical form, its column weights and the rights-class use map.
 AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v4"] = "auto-threshold-set-v4"
-# v3 (R3-FIX-282-B P3-c): casefolding keeps the Greek final sigma, so the embedded query
-# is a standard spelling ("χωρίς", not "χωρίσ"); a v2 peer is refused by the literal.
-QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"] = (
-    "nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"
+# v4 (R-SIGMA): bind Unicode's default caseless form into the threshold identity.
+QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v4"] = (
+    "nfc-blank-space-drop-ignorable-casefold-v4"
 )
 # Artifact-bound: NFC and casefolding follow the runtime's Unicode data, so its version
 # is bound into the threshold set beside the normalization id.
@@ -357,7 +356,7 @@ class AutoThresholdSet(_AutoModel):
     lexical_column_weights: dict[LexicalColumn, StrictFloat]
     # Canonical form: class names sorted, each use list sorted and unique.
     rights_class_uses: dict[str, tuple[str, ...]]
-    query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"]
+    query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-v4"]
     unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
     facet_policy: Literal["stated-must-match-unstated-unconstrained-v1"]
     multiplicity_policy: Literal["same-identity-or-top1-v2"]
@@ -1695,31 +1694,8 @@ def _normalize_once(value: str, field: Literal["keyword", "facet"]) -> str:
         if category in _REMOVED_CATEGORIES or is_default_ignorable(character):
             continue
         characters.append(character)
-    return _collapse_spaces(_caseless("".join(characters)))
-
-
-_SIGMAS: Final = frozenset("Σσς")
-
-
-def _caseless(text: str) -> str:
-    """Casefold ``text``, keeping a final sigma (``ς``) where Final_Sigma holds."""
-
-    decomposed = unicodedata.normalize("NFD", text)
-    if _SIGMAS.isdisjoint(decomposed):
-        return unicodedata.normalize("NFC", decomposed.casefold())
-    # ``str.lower`` applies Final_Sigma to a capital sigma only, so every sigma form is
-    # probed as a capital; casefold alone maps every form to the medial sigma (U+03C3). The only
-    # code point whose lowercase is longer than one character (U+0130) decomposes under
-    # NFD, so the probe stays aligned; a future Unicode version that breaks this is refused.
-    probe = "".join("Σ" if character in _SIGMAS else character for character in decomposed)
-    probe = probe.lower()
-    if len(probe) != len(decomposed):
-        raise RuntimeError("str.lower changed the length of an NFD text; Final_Sigma unproven")
-    folded = "".join(
-        probe[index] if character in _SIGMAS else character.casefold()
-        for index, character in enumerate(decomposed)
-    )
-    return unicodedata.normalize("NFC", folded)
+    folded = unicodedata.normalize("NFD", "".join(characters)).casefold()
+    return _collapse_spaces(unicodedata.normalize("NFC", folded))
 
 
 def _collapse_spaces(text: str) -> str:
