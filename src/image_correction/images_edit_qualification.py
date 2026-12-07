@@ -125,6 +125,7 @@ from .editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
+from .editor_failure import EDITOR_FAILURE_STATUS
 from .editor_process import (
     EditorProcessConfig,
     _creation_flags,
@@ -206,7 +207,11 @@ from .reference_downscale import (
     planned_reference_size,
     require_uniform_reference_sizes,
 )
-from .reference_generation import CANVAS_NONE, REFERENCE_GENERATION_CAPABILITY
+from .reference_generation import (
+    CANVAS_NONE,
+    REFERENCE_CLIENT_CODES,
+    REFERENCE_GENERATION_CAPABILITY,
+)
 from .reference_prompt_compiler import QWEN_IMAGE_INDEXED_V1, compile_qwen_indexed_instruction
 from .references import ReferenceRole
 from .runtime_pins import (
@@ -240,51 +245,24 @@ MAX_CPU_SAMPLES = 100_000
 WRONG_MODEL = "images-edit-qualification-wrong-model"
 # Protocol-bound: the capped FLUX.2 Klein listener refuses these before admission with 422.
 _REFERENCE_REFUSAL_STATUS = 422
-# Protocol-bound: only these endpoint refusal codes may enter qualification records.
-_QUALIFICATION_ERROR_CODES = frozenset(
-    {
-        "model_mismatch",
-        "mask_invalid",
-        "mask_geometry_mismatch",
-        "mask_unsupported",
-        "size_mismatch",
-        "reference_limit_exceeded",
-        "reference_too_large",
-        "reference_geometry_mismatch",
-        "reference_size_not_multiple",
-        "overloaded",
-    }
-)
+# Protocol-bound: the listener shares backend failures and canvas-generation errors.
+# The remaining codes come from the native/global Images Edit handler and multipart parser.
+_EDITOR_REPORTED_FAILURE_CODES = frozenset(EDITOR_FAILURE_STATUS) | REFERENCE_CLIENT_CODES
+_QUALIFICATION_ERROR_CODES = _EDITOR_REPORTED_FAILURE_CODES | {
+    "edit_deadline_infeasible",
+    "global_edit_disabled",
+    "global_edit_evidence_invalid",
+    "mask_encoding_mismatch",
+    "mask_geometry_mismatch",
+    "mask_invalid",
+    "mask_required",
+    "output_format_unsupported",
+    "size_mismatch",
+    "strength_invalid",
+}
 _UNRECOGNIZED_ERROR_CODE = "unrecognized_error_code"
-# Protocol-bound: the batch outcomes a served editor listener reports in ``service-info``
-# (``editor_service``: ``completed``, ``failed``, ``cleanup_failed`` or the code of a
-# ``LocalEditorError`` its adapter raised). Any other string is replaced before it can enter a
-# qualification record, because the listener's answer is not trusted free text (R2 B3).
-_SERVICE_BATCH_OUTCOMES = frozenset(
-    {
-        "completed",
-        "failed",
-        "cleanup_failed",
-        "capability_mismatch",
-        "deadline_exceeded",
-        "flux_non_finite_mask_blend",
-        "incompatible_batch",
-        "invalid_image",
-        "invalid_mask",
-        "invalid_output",
-        "invalid_request",
-        "lifecycle_reuse_unsupported",
-        "output_too_large",
-        "prompt_too_long",
-        "request_too_large",
-        "resource_limited",
-        "runtime_failed",
-        "setup_required",
-        "unsupported",
-        "unsupported_backend",
-        "unsupported_runtime",
-    }
-)
+# Protocol-bound batch outcomes in service-info. Unrecognized strings remain untrusted.
+_SERVICE_BATCH_OUTCOMES = _EDITOR_REPORTED_FAILURE_CODES | {"completed", "failed"}
 _UNRECOGNIZED_BATCH_OUTCOME = "unrecognized_batch_outcome"
 _EXTENSION_FIELDS: tuple[ExtensionField, ...] = ("seed", "strength")
 # Position-indexed projections a reference case can exercise (R3-A1).
@@ -1714,10 +1692,19 @@ def _success_body_problem(body: bytes, limit: int, forms: Sequence[str]) -> str 
     return None
 
 
-def _refused_error_body(raw: bytes) -> bytes:
+def _qualification_error_code(value: object, forms: Sequence[str]) -> str:
+    if (
+        isinstance(value, str)
+        and value in _QUALIFICATION_ERROR_CODES
+        and not _carries_credential(value, forms)
+    ):
+        return value
+    return _UNRECOGNIZED_ERROR_CODE
+
+
+def _refused_error_body(raw: bytes, forms: Sequence[str] = ()) -> bytes:
     """Refuse excess depth; otherwise return a fixed allowlisted code or refusal sentinel."""
 
-    code = _UNRECOGNIZED_ERROR_CODE
     try:
         document = (
             loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
@@ -1730,8 +1717,7 @@ def _refused_error_body(raw: bytes) -> bytes:
         document = None
     error = document.get("error") if isinstance(document, dict) else None
     candidate = error.get("code") if isinstance(error, dict) else None
-    if isinstance(candidate, str) and candidate in _QUALIFICATION_ERROR_CODES:
-        code = candidate
+    code = _qualification_error_code(candidate, forms)
     return json.dumps({"error": {"code": code, "message": _REFUSED_ERROR_MESSAGE}}).encode("ascii")
 
 
@@ -1817,7 +1803,7 @@ def _boundary_transport(
                 return http.Response(
                     status,
                     headers={"content-type": "application/json"},
-                    content=_refused_error_body(raw),
+                    content=_refused_error_body(raw, forms),
                 )
             if headers is None:
                 _close_quietly(stream)
@@ -2721,11 +2707,7 @@ def _call_edit(
     try:
         response = client.images.edit(**kwargs)
     except openai.APIStatusError as error:
-        code = (
-            error.code
-            if isinstance(error.code, str) and error.code in _QUALIFICATION_ERROR_CODES
-            else _UNRECOGNIZED_ERROR_CODE
-        )
+        code = _qualification_error_code(error.code, _credential_forms(_probe_secrets(probe)))
         return error.status_code, code, None, time.monotonic() - started
     elapsed = time.monotonic() - started
     data = getattr(response, "data", None)

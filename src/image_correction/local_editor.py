@@ -849,6 +849,10 @@ def _negative_prompt_fits(pipeline: Any, negative_prompt: str | None) -> bool:
 
 
 def _is_out_of_memory(error: BaseException, torch: ModuleType) -> bool:
+    """Recognize host allocation errors as well as backend-specific memory exhaustion."""
+
+    if isinstance(error, MemoryError):
+        return True
     out_of_memory = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", ())
     return isinstance(error, out_of_memory) or "out of memory" in str(error).casefold()
 

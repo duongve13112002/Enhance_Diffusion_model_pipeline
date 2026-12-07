@@ -25,3 +25,7 @@ Installed Diffusers `0.41.0.dev0`: regular `pipeline_flux2_klein.py:179-205` and
 The managed runtime requires the approved WeeLLM `f9330d1` pin and verified project-local component closure. This workstation has `de0fa799`; no dependency was changed. Missing pin/artifacts return setup errors. No model was loaded or downloaded in this attempt.
 
 Labelled CPU pipeline doubles test real validation, scheduling, worker receipts and Pillow encoding. ASGI tests use actual ordered image bytes and the generic OpenAI-compatible client. Real Windows process tests cover termination and descendant closure. These checks do not qualify GPU inference, throughput, preservation, reference influence or image quality. Historical qualification bytes remain unchanged and do not bind the changed source/profiles.
+
+### Images Edit failure reports
+
+The served qualifier retains registered editor and Images Edit error codes with their HTTP status. Its response boundary drops raw error text and suppresses unknown or credential-matching codes. Both failed live step 07 attempts recorded `MemoryError` at the pinned WeeLLM GGUF read-buffer allocation in `gguf_seek.py:125`. The shared editor classifier preserves bare Python allocation failures as `out_of_memory`, including when the exception message is empty. CPU replay with a finite pipeline double passed the recorded full-mask upload, and an injected allocation failure returned HTTP 507. Live memory headroom and image completion await the rerun.
