@@ -9,7 +9,7 @@ S04 | Outcome-deciding defaults (route, verifier, deadline, fail-closed) go to t
 S05 | Paid run = per-run go; budgets are ceilings: Haiku 439 gen rerun 500 total, Gemini check after 439 max 10, no Vast spend without go | decisions 365, 478, 491, 480, 417 | run-profile ledger
 S06 | Questions: board + Vietnamese `cau-hoi-cho-ban.md`, recommendation and example, end "Việc bạn cần làm:"; read the board every wake | agreement 2026-10-11, decision 503 | `question_guard.py` G4 (503)
 S07 | GPU: `nvidia-smi` first, peer notices "starting GPU job"/"GPU free", busy = recheck 30 min, never kill, one heavy model | `docs/shared/AGENT_PEER_RULES.md` | `gpu_preflight.py`
-S08 | Each GPU test: one job, STOP, PM verdict per image after opening the ORIGINAL input | decision 439 | G2 `previous_job_gate.py` + `pm_verdict.py`
+S08 | Each GPU test: 3-5 jobs per run, STOP, PM verdict per image after opening the ORIGINAL input | decisions 439, 898 | G2 `previous_job_gate.py` + `pm_verdict.py`
 S09 | Build every approved feature before the GPU round; requalify once | 298d (archive) | remembered only
 S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S <= 480 min, all GGUF, is the R-261 gate | decisions 504-509 | remembered only
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop 2B = VRAM stopgap (2B not OK = Haiku) | decisions 218, 408, 222, 236 | remembered only

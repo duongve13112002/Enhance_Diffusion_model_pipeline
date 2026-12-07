@@ -1,0 +1,78 @@
+{
+  "authorizing_decision": "899",
+  "jobs": [
+    {
+      "mode": "generate",
+      "original_sha256": "3e8c69c1831d7c61bf65560cd7ef9d2a042c68e056efe3a9875d293aa5756413"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "46ab8e19a2346100c169b8ad4f48d1875e2d3df7f4cb285bed45680e1082e4d1"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "4d01c7c3cdb70cad125dd079101a3af30991d4ee268d6100e1a88d0c73bc698a"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "4eee291321cc23eee3e7d92baaa0255313f69d4da12f53692c46313a7c213463"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "5189726ab55b5e2abcb283ee2b52a43e954a5e384fa2d14c073d854c1083b227"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "5b538c180e1c266e06b5176fc270de3fe6cb21d81da9ad722d77d37065cf3705"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "5de54b2d5959f8e6d5cf181ed94e032833670d121c3f9929efea7c8f37942c5f"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "95c328fb53807999942b0b142216c5973dc393eae1ea0c7cc4bf777988bfd3f9"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "dd9327d965441d1105b832ed6a7b4fc6b9f0be8c37433c1625be87ae60c8dd44"
+    },
+    {
+      "mode": "generate",
+      "original_sha256": "df1546adbefe1f1ab73ce6d300383a7341127120e9074e67ecab0d6754e83c2d"
+    }
+  ],
+  "limits": {
+    "attempts_per_call": 1,
+    "calls_per_day": 160,
+    "calls_per_job": 10,
+    "calls_per_key_per_day": 160,
+    "concept_select_max_calls_per_job": 3,
+    "concept_select_model_id": "claude-haiku-5-5",
+    "day_window_seconds": 86400,
+    "granted_roles": [
+      "concept_select_primary",
+      "prompt_enhancement_primary",
+      "reference_verify_primary"
+    ],
+    "ledger_budget_sha256": "868653409afdc7ccc56a7156c445af13589916342fa7064d19bec2dceb7e25e6",
+    "ledger_path": "runs/claude-provider/c11-haiku-laptop-4-route-a.sqlite3",
+    "max_api_errors": 20,
+    "reader_window": "c11-haiku-laptop-4-route-a",
+    "rewrite_inference": {
+      "effort": null,
+      "thinking_budget_tokens": null,
+      "thinking_display": "omitted",
+      "thinking_mode": "adaptive"
+    },
+    "rewrite_max_calls_per_job": 1,
+    "rewrite_max_output_tokens": 1024,
+    "role_ceilings": {
+      "concept_select_primary": 70,
+      "prompt_enhancement_primary": 46,
+      "reference_verify_primary": 46
+    },
+    "role_ceilings_partition": true
+  },
+  "schema": "claude-named-primary-manifest-v1"
+}
