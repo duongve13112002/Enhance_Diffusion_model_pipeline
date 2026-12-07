@@ -2339,7 +2339,9 @@ def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
             retention_seconds=store.retention_seconds,
         ),
         max_placement_proposal_bytes=correction.service.max_placement_proposal_bytes,
-        max_stopped_placement_evidence_bytes=correction.service.max_stopped_placement_evidence_bytes,
+        max_stopped_placement_evidence_bytes=(
+            correction.service.max_stopped_placement_evidence_bytes
+        ),
     )
 
 
