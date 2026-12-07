@@ -128,6 +128,12 @@ count validator and the FLUX.2 test exercises the named rewrite and same-intent
 check. Live reply acceptance and image quality remain unmeasured.
 [Wire tests](../../tests/unit/test_claude_prompt_only_roles.py)
 
+## r13 entity target refusal and repair
+
+The captured r13 planner reply indexed the count row from the `empty` attribute and the parking-lot relation. The prompt requires entity targets. Redirecting those two dependencies and the relation anchor to the parking-lot entity reproduces the recorded repair hash. Both selector arrays are empty.
+
+The partial v6 lineage comparison protects source-bound edges that pass the dependency, relation anchor and command coverage checks. Valid participants compare by source identity when a reply has malformed peers. The replay reaches a trusted generation ledger offline. Live retrieval, correction, and image quality remain unmeasured. [Regression tests](../../tests/unit/test_planner_v16_repair_targets.py)
+
 ## Structured-output admission checks
 
 The Claude adapter regression checks the full v6 schema in the user message,

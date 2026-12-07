@@ -32,8 +32,12 @@ Repair compares a role-keyed projection of checked focal spans, declarations
 and links. Reply-local reorderings may preserve the same graph. Unreadable or
 unsafe protected scope refuses repair. An otherwise eligible repair can use a
 bounded raw first reply that establishes the absence of selector and negative
-scope, even if ordinary binding failed. Decisions 795 and 856 retain their
-specific repair exceptions. Evidence binds the wire and the checked spans.
+scope, even if ordinary binding failed. In that partial graph, protect each
+source-bound edge that passes the applicable dependency, relation anchor or
+command coverage rules. A repair may re-point an illegal edge subject to the
+final decoding, source-binding, coverage and trust checks. Decisions 795 and
+856 retain their specific repair exceptions. Evidence binds the wire and the
+checked spans.
 
 A v6 quantitative edit needs a matching prompt-count verdict. The opt-in
 `count_verdict.route: reader` asks the configured Claude `reviewed_second_reader`

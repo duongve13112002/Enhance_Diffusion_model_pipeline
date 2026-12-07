@@ -2109,6 +2109,67 @@ _BINDING_MESSAGES: Final = {
 }
 
 
+_EdgeFailure = tuple[str, int | None]
+_PlannerEdgeField = Literal["depends_on", "covered_by"]
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannerEdgeCheck:
+    graph: tuple[int, ...]
+    legal: tuple[int, ...]
+    index_failures: tuple[_EdgeFailure, ...]
+    source_failure: str | None
+    target_failures: tuple[_EdgeFailure, ...]
+
+
+def _check_planner_edges(
+    requirements: Sequence[PlannerRequirementItem | None],
+    index: int,
+    item: PlannerRequirementItem,
+    field: _PlannerEdgeField,
+) -> _PlannerEdgeCheck:
+    """Check one edge declaration. An unavailable row cannot prove a legal peer."""
+    if field == "depends_on":
+        indexes = item.depends_on or ()
+        prefix = "planner_binding"
+        source_allowed = not indexes or item.kind in _DEPENDENT_KINDS
+    else:
+        indexes = item.covered_by or ()
+        prefix = "planner_coverage"
+        source_allowed = item.covered_by is None or (
+            item.kind is RequirementKind.EVENT and item.requested_edit
+        )
+    distinct = tuple(dict.fromkeys(indexes))
+    in_range = tuple(target for target in distinct if 0 <= target < len(requirements))
+    graph = tuple(target for target in in_range if target != index)
+    index_failures: list[_EdgeFailure] = []
+    if len(distinct) != len(indexes):
+        index_failures.append((f"{prefix}_duplicate", None))
+    if index in distinct:
+        index_failures.append((f"{prefix}_self", index))
+    if len(in_range) != len(distinct):
+        index_failures.append((f"{prefix}_range", None))
+    source_failure = None if source_allowed else f"{prefix}_kind"
+    legal: list[int] = []
+    target_failures: list[_EdgeFailure] = []
+    for position in in_range:
+        target = requirements[position]
+        if target is None:
+            continue
+        target_allowed = (
+            target.kind is RequirementKind.ENTITY
+            if field == "depends_on"
+            else target.kind is not RequirementKind.EVENT or not target.requested_edit
+        )
+        if not target_allowed:
+            target_failures.append((f"{prefix}_target_kind", position))
+        elif source_allowed and position != index:
+            legal.append(position)
+    return _PlannerEdgeCheck(
+        graph, tuple(legal), tuple(index_failures), source_failure, tuple(target_failures)
+    )
+
+
 def planner_binding_failures(
     requirements: Sequence[PlannerRequirementItem],
     *,
@@ -2126,61 +2187,55 @@ def planner_binding_failures(
     """
 
     found: list[tuple[str, int | None, int | None]] = []
-    graph: dict[str, tuple[str, ...]] = {}
-    count = len(requirements)
-    for index, item in enumerate(requirements):
-        dependencies = item.depends_on or ()
-        if len(dependencies) != len(set(dependencies)):
-            found.append(("planner_binding_duplicate", index, None))
-        if index in dependencies:
-            found.append(("planner_binding_self", index, index))
-        if any(target < 0 or target >= count for target in dependencies):
-            found.append(("planner_binding_range", index, None))
-        # A self edge is already its own failure; the cycle rule names only longer loops.
-        graph[str(index)] = tuple(
-            str(target)
-            for target in dict.fromkeys(dependencies)
-            if 0 <= target < count and target != index
-        )
+    dependencies = [
+        _check_planner_edges(requirements, index, item, "depends_on")
+        for index, item in enumerate(requirements)
+    ]
+    for index, check in enumerate(dependencies):
+        found.extend((code, index, target) for code, target in check.index_failures)
     if not any(code == "planner_binding_range" for code, _i, _t in found):
+        # Self edges have their own failure. Longer loops keep the raw graph diagnostic.
+        graph = {
+            str(index): tuple(map(str, check.graph)) for index, check in enumerate(dependencies)
+        }
         try:
             _require_acyclic(graph)
         except ValueError:
             found.append(("planner_binding_cycle", None, None))
-    for index, item in enumerate(requirements):
-        if item.depends_on and item.kind not in _DEPENDENT_KINDS:
-            found.append(("planner_binding_kind", index, None))
-        for target_index in dict.fromkeys(item.depends_on or ()):
-            if not 0 <= target_index < count:
-                continue
-            target = requirements[target_index]
-            if target.kind is not RequirementKind.ENTITY:
-                found.append(("planner_binding_target_kind", index, target_index))
+    for index, check in enumerate(dependencies):
+        if check.source_failure is not None:
+            found.append((check.source_failure, index, None))
+        found.extend((code, index, target) for code, target in check.target_failures)
     # covered_by rules, after every depends_on rule (the order the refusal always had).
     for index, item in enumerate(requirements):
-        carriers = item.covered_by
-        if carriers is None:
+        if item.covered_by is None:
             continue
-        if item.kind is not RequirementKind.EVENT or not item.requested_edit:
-            found.append(("planner_coverage_kind", index, None))
-        if len(carriers) != len(set(carriers)):
-            found.append(("planner_coverage_duplicate", index, None))
-        if index in carriers:
-            found.append(("planner_coverage_self", index, index))
-        if any(target < 0 or target >= count for target in carriers):
-            found.append(("planner_coverage_range", index, None))
-        for target_index in dict.fromkeys(carriers):
-            if 0 <= target_index < count and (
-                requirements[target_index].kind is RequirementKind.EVENT
-                and requirements[target_index].requested_edit
-            ):
-                found.append(("planner_coverage_target_kind", index, target_index))
+        check = _check_planner_edges(requirements, index, item, "covered_by")
+        if check.source_failure is not None:
+            found.append((check.source_failure, index, None))
+        found.extend((code, index, target) for code, target in check.index_failures)
+        found.extend((code, index, target) for code, target in check.target_failures)
     for index, item in enumerate(requirements):
         error = _negative_target_error(requirements, index, item, typed_negatives=typed_negatives)
         if error is not None:
             scope_target = item.negative_target
             found.append((error, index, scope_target if isinstance(scope_target, int) else None))
     return tuple(found)
+
+
+def planner_relation_binding_problem(
+    item: PlannerRequirementItem, dependencies: Collection[int], count: int
+) -> str | None:
+    """Check the anchor structure against the dependencies admitted by the caller."""
+    if item.relation_type is None and item.relation_anchor is None:
+        return None
+    if item.relation_type is None or item.relation_anchor is None:
+        return "relation_incomplete"
+    if item.kind is not RequirementKind.RELATION:
+        return "relation_on_wrong_kind"
+    if not 0 <= item.relation_anchor < count or item.relation_anchor not in dependencies:
+        return "relation_anchor_not_participant"
+    return None
 
 
 def _negative_target_error(
@@ -2493,6 +2548,15 @@ def selector_baseline(
         or (contextual and any(index is not None for index in trace.duplicate_of))
     ):
         return UNREADABLE_SELECTORS
+    if contextual and any(
+        planner_relation_binding_problem(row, row.depends_on or (), len(payload.requirements))
+        for row in payload.requirements
+    ):
+        protected = _scope_free_contextual_declarations(
+            original, payload.model_dump(mode="json"), protect_root=True
+        )
+        if protected is not None:
+            return SelectorBaseline("present", protected_declarations=protected)
     digest = _planner_declarations_sha256(
         payload,
         trace.item_spans,
@@ -2551,6 +2615,9 @@ def _planner_declarations_sha256(
 
 
 # Authority is projected by an allowlist. Only verified locations replace the source text.
+CONTEXTUAL_DIGEST_ROOT = frozenset(
+    {"stage", "contract_version", "coverage_complete", "language", "clarification"}
+)
 CONTEXTUAL_DIGEST_SCALARS = frozenset(
     {
         "segment",
@@ -2634,9 +2701,8 @@ def _contextual_declarations_sha256(
             if isinstance(value, str):
                 item[key] = unicodedata.normalize("NFC", value)
         declarations.append(json.dumps(item, sort_keys=True, ensure_ascii=False))
-    root_fields = {"stage", "contract_version", "coverage_complete", "language", "clarification"}
     if set(RequirementPlannerPayload.model_fields) != (
-        root_fields | {"requirements", "source_selectors", "non_visual"}
+        CONTEXTUAL_DIGEST_ROOT | {"requirements", "source_selectors", "non_visual"}
     ):
         return None
     if set(PlannerNonVisualItem.model_fields) != CONTEXTUAL_DIGEST_LOCATION | {"segment"}:
@@ -2647,7 +2713,7 @@ def _contextual_declarations_sha256(
     ):
         return None
     graph = {
-        "root": payload.model_dump(mode="json", include=root_fields),
+        "root": payload.model_dump(mode="json", include=set(CONTEXTUAL_DIGEST_ROOT)),
         "rows": sorted(declarations),
         "non_visual": sorted(non_visual_spans),
     }
@@ -2857,7 +2923,7 @@ def repair_changes_operation_declarations(
 
 
 def _scope_free_contextual_declarations(
-    original: PromptEnvelope, plan: object
+    original: PromptEnvelope, plan: object, *, protect_root: bool = False
 ) -> frozenset[str] | None:
     """Read protected facts from a bounded v6 reply that proves both scopes absent."""
     if (
@@ -2885,6 +2951,10 @@ def _scope_free_contextual_declarations(
     raw = original.raw_content
     bound: dict[int, tuple[PlannerRequirementItem, Span, set[str]]] = {}
     declarations: set[str] = set()
+    if protect_root:
+        declarations.update(
+            json.dumps(("root", name, plan.get(name))) for name in CONTEXTUAL_DIGEST_ROOT
+        )
     for index, value in enumerate(rows):
         unreadable: set[str] = set()
         try:
@@ -2914,23 +2984,37 @@ def _scope_free_contextual_declarations(
         ):
             bound[index] = (row, (location[1], location[2]), unreadable)
 
-    for row, span, unreadable in bound.values():
+    # Keep original positions. An event with an unreadable flag cannot establish coverage.
+    located: list[PlannerRequirementItem | None] = [None] * len(rows)
+    for index, (row, _, unreadable) in bound.items():
+        if row.kind is not RequirementKind.EVENT or "requested_edit" not in unreadable:
+            located[index] = row
+
+    for index, (row, span, unreadable) in bound.items():
         key = (span, row.kind.value)
         scalars = row.model_dump(mode="json", include=set(CONTEXTUAL_DIGEST_SCALARS - unreadable))
+        dependencies = _check_planner_edges(located, index, row, "depends_on")
+        relation_problem = planner_relation_binding_problem(row, dependencies.legal, len(rows))
+        if relation_problem == "relation_on_wrong_kind" or (
+            relation_problem == "relation_incomplete" and row.relation_anchor is not None
+        ):
+            scalars.pop("relation_type", None)
         for name, value in scalars.items():
             normalized = unicodedata.normalize("NFC", value) if isinstance(value, str) else value
             declarations.add(json.dumps((key, name, normalized)))
-        for name, indexes in (
-            ("depends_on", row.depends_on),
-            ("covered_by", row.covered_by),
-            ("relation_anchor", None if row.relation_anchor is None else (row.relation_anchor,)),
+        coverage = _check_planner_edges(located, index, row, "covered_by")
+        for name, indexes, check in (
+            ("depends_on", row.depends_on, dependencies),
+            ("covered_by", row.covered_by, coverage),
         ):
-            peers = sorted(
-                (bound[i][1], bound[i][0].kind.value) for i in indexes or () if i in bound
-            )
-            if indexes is not None and len(peers) == len(indexes):
+            peers = sorted((bound[i][1], bound[i][0].kind.value) for i in check.legal)
+            if indexes is not None and check.source_failure is None and len(peers) == len(indexes):
                 declarations.add(json.dumps((key, name, peers)))
             declarations.update(json.dumps((key, name, peer)) for peer in peers)
+        if relation_problem is None and row.relation_anchor is not None:
+            target, target_span, _ = bound[row.relation_anchor]
+            peer = (target_span, target.kind.value)
+            declarations.add(json.dumps((key, "relation_anchor", peer)))
 
     non_visual = plan.get("non_visual")
     if not isinstance(non_visual, list) or len(non_visual) > MAX_LEDGER_REQUIREMENTS:
@@ -3007,8 +3091,12 @@ def repair_changes_selectors(
         else frozenset()
     )
     after = selector_baseline(original, repaired, missing_negative_spans=missing)
+    if after.protected_declarations is not None:
+        return True
     if first.protected_declarations is not None:
-        protected = _scope_free_contextual_declarations(original, repaired.model_dump(mode="json"))
+        protected = _scope_free_contextual_declarations(
+            original, repaired.model_dump(mode="json"), protect_root=True
+        )
         return (
             after.state != "present"
             or protected is None

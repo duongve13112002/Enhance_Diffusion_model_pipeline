@@ -34,6 +34,7 @@ from image_correction.requirement_ledger import (
     PlannerRequirementItem,
     RequirementLedger,
     RequirementPlannerPayload,
+    planner_relation_binding_problem,
 )
 from image_correction.vlm_provider_ids import PROVIDER_GEMINI, PROVIDER_LOCAL
 
@@ -327,15 +328,10 @@ def _relation_problem(
     items there) and is located in the prompt.
     """
 
-    if item.relation_type is None and item.relation_anchor is None:
-        return None, None
-    if item.relation_type is None or item.relation_anchor is None:
-        return "relation_incomplete", None
-    if item.kind is not RequirementKind.RELATION:
-        return "relation_on_wrong_kind", None
+    problem = planner_relation_binding_problem(item, item.depends_on or (), len(items))
+    if problem is not None or item.relation_anchor is None or item.relation_type is None:
+        return problem, None
     anchor = item.relation_anchor
-    if anchor >= len(items) or item.depends_on is None or anchor not in item.depends_on:
-        return "relation_anchor_not_participant", None
     if span is None or spans[anchor] is None:
         return "relation_anchor_not_located", None
     return None, RelationReading(item.relation_type, anchor)
