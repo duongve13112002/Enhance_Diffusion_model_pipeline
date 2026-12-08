@@ -135,6 +135,7 @@ Bind every implementer, reviewer and the PM.
   - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
   - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
 - In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
+- WORKER LAUNCH (decision 907): workers are interactive CLI sessions in their own consoles per [docs/note/R3-interactive-cli-workers.md](docs/note/R3-interactive-cli-workers.md) (Antigravity and Claude Code; Codex only with a user go). The old print-mode route (`cli_worker.py`, `claude -p`, `agy -p`, `codex exec`) returns only when the user asks.
 - Agent state: `.agents/registry.json`. Log: `.agents/log.md`.
 <!-- ORCHESTRATION:END -->
 

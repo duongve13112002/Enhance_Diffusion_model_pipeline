@@ -2,6 +2,8 @@ Updated: 2026-10-28. Source: the user's agent-reuse rules (pasted 2026-10-28), t
 
 # Agent orchestration and reuse rules (apply now, to every task from here on)
 
+**Worker launch (decision 907, overrides any print-mode or `cli_worker.py` recipe below):** start workers as interactive CLI sessions in their own consoles per `docs/note/R3-interactive-cli-workers.md`. The old print-mode route returns only when the user asks.
+
 **Order when this file is first received:**
 1. Do section 12 (save the rules to files so they persist).
 2. Do section 2 (start-up, CLI checks).

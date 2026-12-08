@@ -15,7 +15,7 @@ S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S <= 480 mi
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop 2B = VRAM stopgap (2B not OK = Haiku) | decisions 218, 408, 222, 236 | remembered only
 S12 | Push freely to `r3-batch-20261011`; repo public only during Actions, never push during a run; main per batch after its green CI; "merge" = into the batch | decisions 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX in the same session with an `applied:` marker | memory stay-on-flow | `decisions_applied.py check`
-S14 | Follow `.agents/ORCHESTRATION.md` (read before assigning); max 3 agents (613: 5/project); workers only via `cli_worker.py` | decisions 500, 501, 613 | `cli_worker.py`
+S14 | Follow `.agents/ORCHESTRATION.md`; 5 busy/project (613); workers = interactive consoles per `docs/note/R3-interactive-cli-workers.md`; print mode/`cli_worker.py` only on user request | 500, 613, 907 | remembered only
 S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~200K; retire > ~250K or area change | 2026-10-28/29 (archive); 716 "27 A nha" | remembered only
 S16 | Every brief: Step 0 STOP only for large tasks (878), footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py`
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
