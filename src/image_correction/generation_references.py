@@ -222,6 +222,7 @@ class GenerationKeyword:
     source_span: tuple[int, int] | None = None
     refusal_code: str | None = None
     entity_span_query: str | None = None
+    entity_span: tuple[int, int] | None = None
 
     @property
     def can_judge(self) -> bool:

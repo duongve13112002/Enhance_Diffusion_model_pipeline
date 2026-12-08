@@ -1,7 +1,9 @@
 # Requirement planner prompts
 
-V37 is the standalone v16 opt-in. It requests payload version `"6"` and adds
-focal-quote context and typed roles before the shared graph checks. V38 uses
+V39 (superseding V37) is the standalone v16 opt-in. It requests payload version `"6"`, adds
+focal-quote context and typed roles before the shared graph checks, routes count-limit
+boundary negatives whose counted noun lies outside `excerpt` to `negative_target="predicate"`,
+and keeps quantifiers/classifiers out of `entity` spans when a `count` item owns the phrase. V38 uses
 the same payload for operation-retag repair. See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
 
 ## V33 (wire v15)

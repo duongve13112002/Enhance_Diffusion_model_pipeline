@@ -316,14 +316,16 @@ def _bind_entity_rows(
     for segment, item in zip(tuple(segments), keywords, strict=True):
         if item.entity_span_query is None:
             continue
-        span = item.source_span
+        span = item.entity_span if item.entity_span is not None else item.source_span
         raw = document.get(
             "caller_prompt_text" if item.source == "caller_enhanced" else "request_text"
         )
         if (
             raw is None
+            or item.source_span is None
             or span is None
             or not 0 <= span[0] < span[1] <= len(raw)
+            or not (item.source_span[0] <= span[0] < span[1] <= item.source_span[1])
             or unicodedata.normalize("NFC", raw[span[0] : span[1]]) != item.entity_span_query
             or (item.status == "request" and item.entity_span_query == item.query)
             or not generation_subject_is_safe(item.entity_span_query)
@@ -519,6 +521,11 @@ def apply_judgement(
         for item in keyword_set.requested
         if item.keyword_id in affirmed
     }
+    occupied_spans.update(
+        (item.source, item.entity_span)
+        for item in keyword_set.requested
+        if item.keyword_id in affirmed and item.entity_span is not None
+    )
     occupied_texts = {
         unicodedata.normalize("NFC", item.query)
         for item in keyword_set.requested
@@ -538,16 +545,23 @@ def apply_judgement(
     for item in keyword_set.keywords:
         if item.status == "query_unsupported" and item.keyword_id in entity_rows:
             entity = item.entity_span_query
+            entity_span = item.entity_span if item.entity_span is not None else item.source_span
             location = (item.source, item.source_span)
+            entity_location = (item.source, entity_span)
             cause = entity_refusals[item.keyword_id]
-            if entity is None or item.source_span is None:
+            if entity is None or item.source_span is None or entity_span is None:
                 cause = "entity_span_unknown"
             elif entity in denied_texts:
                 cause = "entity_span_negated"
-            elif location in occupied_spans or entity in occupied_texts:
+            elif (
+                location in occupied_spans
+                or entity_location in occupied_spans
+                or entity in occupied_texts
+            ):
                 cause = "entity_span_duplicate"
             if cause is None and entity is not None:
                 occupied_spans.add(location)
+                occupied_spans.add(entity_location)
                 occupied_texts.add(entity)
                 keywords.append(
                     replace(
@@ -556,12 +570,15 @@ def apply_judgement(
                         refusal_code=None,
                         query=entity,
                         subject=entity,
+                        source_span=entity_span,
                         stated_attributes=(),
                         facets=(),
                     )
                 )
             else:
-                keywords.append(replace(item, refusal_code=cause, entity_span_query=None))
+                keywords.append(
+                    replace(item, refusal_code=cause, entity_span_query=None, entity_span=None)
+                )
             continue
         if item.status != "request":
             keywords.append(item)
@@ -580,20 +597,34 @@ def apply_judgement(
             excluded.append(_excluded(item, NEGATED_BY_JUDGE))
         elif verdict == "not_plain":
             entity = item.entity_span_query if item.keyword_id in entity_rows else None
+            entity_span = item.entity_span if item.entity_span is not None else item.source_span
             location = (item.source, item.source_span)
+            entity_location = (item.source, entity_span)
             code = "judge_not_plain"
             if entity is not None:
                 if entity_refusal is not None:
                     code = entity_refusal
                 elif entity in denied_texts:
                     code = _ENTITY_REFUSAL_BY_VERDICT["negated"]
-                elif location in occupied_spans or entity in occupied_texts:
+                elif (
+                    location in occupied_spans
+                    or entity_location in occupied_spans
+                    or entity in occupied_texts
+                ):
                     code = "entity_span_duplicate"
                 else:
                     occupied_spans.add(location)
+                    occupied_spans.add(entity_location)
                     occupied_texts.add(entity)
                     keywords.append(
-                        replace(item, query=entity, subject=entity, stated_attributes=(), facets=())
+                        replace(
+                            item,
+                            query=entity,
+                            subject=entity,
+                            source_span=entity_span,
+                            stated_attributes=(),
+                            facets=(),
+                        )
                     )
                     continue
             keywords.append(replace(item, status=NOT_PLAIN_STATUS, refusal_code=code))

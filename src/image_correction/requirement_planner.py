@@ -2524,7 +2524,16 @@ _CONTEXTUAL_PLANNER_TEXT = (
     " counted_removal for a removed count with its count and noun quotations; swap for a"
     " replacement relation linking its separately tagged source and destination. A requested"
     " replacement event is a command with explicit coverage and both endpoints."
-    " A preservation constraint is an unflagged negative. A selector references a removal"
+    " A preservation constraint is an unflagged negative. A negated quantity or count-limit"
+    " boundary clause whose counted noun sits outside its focal excerpt uses kind negative,"
+    " negative_target predicate, depends_on naming that entity, and requested_edit false"
+    " (role preservation or negative); never use an integer negative_target unless that entity"
+    " lies inside the negative item's own focal excerpt. Keep leading quantifiers and"
+    " classifiers out of entity spans whenever a count item covers the quantity phrase: the"
+    " entity item owns only the noun phrase without the quantifier, and the count item owns"
+    " the quantifier-plus-noun span with depends_on naming that entity and count_noun_quote"
+    " matching it. Never emit a bare quantifier alone as a count excerpt without its counted"
+    " noun inside that excerpt. A selector references a removal"
     " negative or a counted_removal carrier, never a command. Keep source-only qualifiers"
     " in selectors and represent their retained anchors separately. Keep actual final"
     " obligations, counts and preservation in requirements. Cover all meaningful edit text"
@@ -2835,7 +2844,7 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = (
             "REQUIREMENT_LEDGER_RETAG_REPAIR_V38"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V37"
+            else "REQUIREMENT_LEDGER_V39"
         )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",

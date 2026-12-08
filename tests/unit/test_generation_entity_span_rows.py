@@ -25,7 +25,11 @@ from image_correction.generation_untrusted_keywords import JUDGE_TEMPLATE_ID
 from image_correction.language_fields import CountReading
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.reader_judges import reader_judge
-from image_correction.requirement_ledger import LanguageImageRecord, RequirementLedger
+from image_correction.requirement_ledger import (
+    LanguageCountRecord,
+    LanguageImageRecord,
+    RequirementLedger,
+)
 from tests.support.generation_prose import Item, prose_ledger
 from tests.unit.test_generation_polarity_admission import _judge, _runtime
 from tests.unit.test_generation_retrieval import retrieval_settings
@@ -524,3 +528,241 @@ def test_a_non_affirmative_relation_dependant_blocks_a_disjoint_entity_row() -> 
     keywords = _set(original, _tag_span(ledger, 2, polarity="negative"))
     assert keywords.requested[0].query == "bright lamp"
     assert keywords.requested[0].entity_span_query is None
+
+
+@pytest.mark.parametrize("with_attribute", [True, False], ids=["with-attribute", "entity-only"])
+def test_recorded_gen_vn_02_direct_entity_count_noun_quote_recovers_subspan(
+    with_attribute: bool,
+) -> None:
+    prompt = PHO if with_attribute else "Một bát phở bò"
+    items: list[Item] = [("entity", "Một bát phở bò", [])]
+    if with_attribute:
+        items.append(("attribute", "nóng", [0]))
+    original, ledger = prose_ledger(prompt, items)
+    ledger = _tag_span(
+        ledger,
+        0,
+        count=LanguageCountRecord(
+            noun_quote="bát phở bò",
+            basis="total",
+            value=1,
+            unit="single",
+            digit_bound=False,
+            start=0,
+            end=14,
+        ),
+    )
+    keyword_set = _set(original, ledger)
+    assert keyword_set.requested[0].entity_span_query == "bát phở bò"
+    assert keyword_set.requested[0].entity_span == (4, 14)
+    assert keyword_set.requested[0].source_span == (0, 14)
+
+    after, record, calls = _read(
+        prompt,
+        keyword_set,
+        lambda text: "not_plain" if "Một" in text else "affirmed",
+    )
+    assert record["entity_span_rows"] == ["G1"]
+    assert len(calls) == 1
+    sent_rows = json.loads(calls[0]["user_text"])["segments"]
+    entity_row = next(row for row in sent_rows if "raw_span" in row)
+    assert entity_row["text"] == "bát phở bò"
+    assert entity_row["raw_span"] == [4, 14]
+    (kept,) = after.requested
+    assert kept.query == "bát phở bò"
+    assert kept.source_span == (4, 14)
+    assert keyword_decisions(after)[0].code == "entity_span_affirmed"
+
+
+@pytest.mark.parametrize("decomposed", [False, True], ids=["nfc", "nfd"])
+def test_count_dependent_noun_quote_recovers_subspan_on_entity_and_nfd(decomposed: bool) -> None:
+    form = "NFD" if decomposed else "NFC"
+    quantity_entity = unicodedata.normalize(form, "Một bát phở bò")
+    noun = unicodedata.normalize(form, "bát phở bò")
+    prompt = f"{quantity_entity} {unicodedata.normalize(form, 'nóng')}"
+    original, ledger = prose_ledger(
+        prompt,
+        [
+            ("entity", quantity_entity, []),
+            ("count", quantity_entity, [0]),
+            ("attribute", unicodedata.normalize(form, "nóng"), [0]),
+        ],
+    )
+    ledger = _tag_span(
+        ledger,
+        1,
+        count=LanguageCountRecord(
+            noun_quote=noun,
+            basis="total",
+            value=1,
+            unit="single",
+            digit_bound=False,
+            start=0,
+            end=len(quantity_entity),
+        ),
+    )
+    keyword_set = _set(original, ledger)
+    expected_start = len(unicodedata.normalize(form, "Một "))
+    expected_end = len(quantity_entity)
+    (candidate,) = keyword_set.requested
+    assert candidate.entity_span_query == "bát phở bò"
+    assert candidate.entity_span == (expected_start, expected_end)
+
+    after, _, calls = _read(
+        prompt,
+        keyword_set,
+        lambda text: "affirmed" if text == "bát phở bò" else "not_plain",
+    )
+    assert len(calls) == 1
+    (kept,) = after.requested
+    assert kept.source_span == (expected_start, expected_end)
+    assert unicodedata.normalize("NFC", prompt[kept.source_span[0] : kept.source_span[1]]) == (
+        "bát phở bò"
+    )
+
+
+def test_count_noun_quote_subspan_fails_closed_when_ambiguous_or_conflicting() -> None:
+    prompt = "two cup or cup bright"
+    original, ledger = prose_ledger(
+        prompt,
+        [
+            ("entity", "two cup or cup", []),
+            ("count", "two cup or cup", [0]),
+            ("attribute", "bright", [0]),
+        ],
+    )
+    # Ambiguous noun_quote ("cup" occurs twice inside entity): falls back to full entity span.
+    ambiguous = _tag_span(
+        ledger,
+        1,
+        count=LanguageCountRecord(
+            noun_quote="cup",
+            basis="total",
+            value=2,
+            unit="single",
+            digit_bound=False,
+            start=0,
+            end=14,
+        ),
+    )
+    assert _set(original, ambiguous).requested[0].entity_span_query == "two cup or cup"
+    assert _set(original, ambiguous).requested[0].entity_span == (0, 14)
+
+    # Conflicting noun_quotes across entity and dependent count items: falls back to full span.
+    conflicting = _tag_span(
+        ambiguous,
+        0,
+        count=LanguageCountRecord(
+            noun_quote="cup or cup",
+            basis="total",
+            value=2,
+            unit="single",
+            digit_bound=False,
+            start=0,
+            end=14,
+        ),
+    )
+    assert _set(original, conflicting).requested[0].entity_span_query == "two cup or cup"
+
+    # Refused count item record is ignored for subspan extraction (status != "ok" or reasons).
+    refused = _tag_span(ambiguous, 1, status="refused", reasons=("count_incomplete",))
+    entity_req = next(item for item in refused.requirements if item.kind.value == "entity")
+    assert (
+        generation_keywords._count_noun_subspan(refused, entity_req, prompt, frozenset(), {})
+        is None
+    )
+
+    # Non-affirmative count dependent blocks entity_span_query (and leaves entity without subspan).
+    disjoint_prompt = "exactly two cup or cup bright"
+    disjoint_orig, disjoint_ledger = prose_ledger(
+        disjoint_prompt,
+        [
+            ("entity", "two cup or cup", []),
+            ("count", "exactly two cup or cup", [0]),
+            ("attribute", "bright", [0]),
+        ],
+    )
+    negated = _tag_span(
+        _tag_span(
+            disjoint_ledger,
+            1,
+            count=LanguageCountRecord(
+                noun_quote="cup or cup",
+                basis="total",
+                value=2,
+                unit="single",
+                digit_bound=False,
+                start=0,
+                end=22,
+            ),
+        ),
+        1,
+        polarity="negative",
+    )
+    assert _set(disjoint_orig, negated).requested[0].entity_span_query is None
+
+
+def test_tampered_entity_span_outside_source_span_is_refused() -> None:
+    prompt = "Một bát phở bò nóng"
+    original, ledger = prose_ledger(
+        prompt, [("entity", "Một bát phở bò", []), ("attribute", "nóng", [0])]
+    )
+    ledger = _tag_span(
+        ledger,
+        0,
+        count=LanguageCountRecord(
+            noun_quote="bát phở bò",
+            basis="total",
+            value=1,
+            unit="single",
+            digit_bound=False,
+            start=0,
+            end=14,
+        ),
+    )
+    keyword_set = _set(original, ledger)
+    tampered = replace(
+        keyword_set,
+        keywords=(
+            replace(keyword_set.keywords[0], entity_span=(15, 19), entity_span_query="nóng"),
+        ),
+    )
+    after, record, calls = _read(prompt, tampered, "affirmed")
+    assert calls == []
+    assert after.requested == ()
+    assert record["judge"]["failure"] == "judge_failed"
+
+
+def test_query_unsupported_long_composed_keyword_adopts_count_noun_subspan() -> None:
+    prompt = "Một bát phở bò rất rất dài"
+    original, ledger = prose_ledger(
+        prompt,
+        [("entity", "Một bát phở bò", []), ("attribute", "rất rất dài", [0])],
+    )
+    ledger = _tag_span(
+        ledger,
+        0,
+        count=LanguageCountRecord(
+            noun_quote="bát phở bò",
+            basis="total",
+            value=1,
+            unit="single",
+            digit_bound=False,
+            start=0,
+            end=14,
+        ),
+    )
+    keyword_set = _set(original, ledger, max_keyword_characters=16)
+    (candidate,) = keyword_set.keywords
+    assert candidate.status == "query_unsupported"
+    assert candidate.entity_span_query == "bát phở bò"
+    assert candidate.entity_span == (4, 14)
+
+    after, _, calls = _read(prompt, keyword_set, "affirmed")
+    assert len(calls) == 1
+    sent = json.loads(calls[0]["user_text"])["segments"][0]
+    assert sent["text"] == "bát phở bò"
+    assert sent["raw_span"] == [4, 14]
+    (kept,) = after.requested
+    assert kept.query == "bát phở bò"
+    assert kept.source_span == (4, 14)

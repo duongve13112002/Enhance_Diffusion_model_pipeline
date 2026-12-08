@@ -58,6 +58,7 @@ class KeywordCandidate:
     subject: str | None = None
     refusal_code: str | None = None
     entity_span_query: str | None = None
+    entity_span: tuple[int, int] | None = None
 
     @property
     def ledger_id(self) -> str:

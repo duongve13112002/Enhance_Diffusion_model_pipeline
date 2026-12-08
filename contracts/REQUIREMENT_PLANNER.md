@@ -3,8 +3,9 @@
 ## Payload v6, wire v16
 
 `requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16`
-and `REQUIREMENT_LEDGER_V37` for the standalone Claude, Gemini and local Qwen
-planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V38`.
+and `REQUIREMENT_LEDGER_V39` (superseding `REQUIREMENT_LEDGER_V37`) for the
+standalone Claude, Gemini and local Qwen planner. Operation-retag repair uses
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V38`.
 They share one validator. Committed base profiles pin v15. Profile
 load refuses merged/nested v16 with `planner_wire_revision_unsupported`.
 See [profile setup](../configs/README.md#requirement-planner-wire-and-count-verdict).

@@ -360,6 +360,7 @@ def _candidate_keyword(
         source_span=_source_span(ledger, candidate.requirement_id),
         refusal_code=candidate.refusal_code,
         entity_span_query=candidate.entity_span_query,
+        entity_span=candidate.entity_span,
     )
 
 

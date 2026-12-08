@@ -1264,3 +1264,178 @@ async def test_zero_references_model_reading_missing_after_trusted_ledger_refuse
         )
     assert caught.value.code == "asset_count_unavailable"
     assert caught.value.detail["reason"] == "no_merged_retrieval_record"
+
+
+def test_v16_prompt_guidance_covers_count_boundary_negatives_and_quantifier_splits() -> None:
+    v16 = render_requirement_planner_prompt_for_envelopes(
+        env("Năm quả trứng trong một cái rổ tre, không nhiều hơn không ít hơn."),
+        None,
+        source_image=None,
+        attempt=PlannerAttemptKind.NORMAL,
+        previous_content=None,
+        language_fields=True,
+        count_noun=True,
+        relation=True,
+        wire_revision="v16",
+    )
+    v15 = render_requirement_planner_prompt_for_envelopes(
+        env("red fox"),
+        None,
+        source_image=None,
+        attempt=PlannerAttemptKind.NORMAL,
+        previous_content=None,
+        language_fields=True,
+        count_noun=True,
+        relation=True,
+        wire_revision="v15",
+    )
+    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V39"
+    assert v15.prompt_revision == "REQUIREMENT_LEDGER_V33"
+    assert "negative_target predicate" in v16.system_text
+    assert "never use an integer negative_target unless that entity" in v16.system_text
+    assert "Keep leading quantifiers and classifiers out of entity spans" in v16.system_text
+    assert "Never emit a bare quantifier alone as a count excerpt" in v16.system_text
+    assert "Wire v16:" not in v15.system_text
+
+
+@pytest.mark.asyncio
+async def test_v16_exact_count_boundary_clause_and_quantifier_split() -> None:
+    raw = "Năm quả trứng trong một cái rổ tre, không nhiều hơn không ít hơn."
+    trusted_body = reply(
+        row(
+            "quả trứng",
+            "entity",
+            change_kind="object_add",
+            polarity="affirmative",
+            plain_noun_phrase=True,
+        ),
+        row(
+            "Năm quả trứng",
+            "count",
+            change_kind="count",
+            depends_on=[0],
+            negative_target="none",
+            requested_edit=False,
+            polarity="affirmative",
+            count_basis="total",
+            count_value=5,
+            count_unit="single",
+            count_quote="Năm",
+            count_noun_quote="quả trứng",
+        ),
+        row(
+            "cái rổ tre",
+            "entity",
+            change_kind="object_add",
+            polarity="affirmative",
+            plain_noun_phrase=True,
+        ),
+        row(
+            "trong một cái rổ tre",
+            "relation",
+            change_kind="layout",
+            depends_on=[0, 2],
+            negative_target="none",
+            requested_edit=False,
+            polarity="affirmative",
+            relation_type="in",
+            relation_anchor=2,
+        ),
+        row(
+            "không nhiều hơn không ít hơn.",
+            "negative",
+            role="preservation",
+            change_kind="count",
+            depends_on=[0],
+            negative_target="predicate",
+            requested_edit=False,
+            polarity="negative",
+            negation_quote="không nhiều hơn không ít hơn",
+        ),
+        language=["vi"],
+    )
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [json.dumps(trusted_body)])
+    provider_id, model_id = PLANNER_IDENTITY
+    provider.descriptor = provider.descriptor.model_copy(
+        update={"provider_id": provider_id, "model_id": model_id}
+    )
+    service = make_requirement_planner_service(
+        qwen=provider,
+        wire_revision="v16",
+        include_source_image=False,
+        max_attempts=1,
+        primary_repair_attempts=0,
+        language_fields_mode="required",
+        language_fields_max_quote_characters=64,
+    )
+    result = await service.plan(invocation(raw=raw))
+    assert result.decision is PlannerServiceDecision.COMPLETE, result.ledger.diagnostics
+    assert is_trusted_generation_ledger(result.ledger)
+    egg = next(item for item in result.ledger.requirements if item.text == "quả trứng")
+    boundary = next(
+        item for item in result.ledger.requirements if item.kind is RequirementKind.NEGATIVE
+    )
+    assert boundary.negative_target == "predicate"
+    assert boundary.depends_on == (egg.id,)
+    assert not boundary.requested_edit
+    assert boundary.change_kind is None
+
+    # Q2 invariant: out-of-span integer negative_target still blocks and skips repair.
+    bad_body = deepcopy(trusted_body)
+    bad_body["requirements"][-1]["negative_target"] = 0
+    bad_provider = ScriptedProvider(
+        PlannerProviderKind.LOCAL, [json.dumps(bad_body), json.dumps(trusted_body)]
+    )
+    bad_result = await make_requirement_planner_service(
+        qwen=bad_provider,
+        wire_revision="v16",
+        include_source_image=False,
+        max_attempts=2,
+        primary_repair_attempts=0,
+        language_fields_mode="required",
+        language_fields_max_quote_characters=64,
+    ).plan(invocation(raw=raw))
+    assert bad_provider.calls == [PlannerAttemptKind.NORMAL]
+    assert bad_result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert (
+        bad_result.ledger.planner_attempts[0].repair_skip_reason
+        == "planner_repair_skipped_undeclared_negative"
+    )
+
+    # Bare quantifier-only count excerpt fails count_noun_not_in_item and prevents admission.
+    bare_body = deepcopy(trusted_body)
+    bare_body["requirements"][1]["excerpt"] = "Năm"
+    bare_body["requirements"][1]["right_context"] = " quả"
+    bare_provider = ScriptedProvider(PlannerProviderKind.LOCAL, [json.dumps(bare_body)])
+    bare_provider.descriptor = bare_provider.descriptor.model_copy(
+        update={"provider_id": provider_id, "model_id": model_id}
+    )
+    bare_ledger = await plan_generation_prompt(
+        make_requirement_planner_service(
+            qwen=bare_provider,
+            wire_revision="v16",
+            include_source_image=False,
+            max_attempts=1,
+            primary_repair_attempts=0,
+            language_fields_mode="required",
+            language_fields_max_quote_characters=64,
+        ),
+        request_id="test-bare-quantifier",
+        original_prompt=raw,
+        allow_cloud=False,
+    )
+    assert bare_ledger.language_fields is not None
+    assert "count_noun_not_in_item" in bare_ledger.language_fields.items[1].reasons
+    egg = next(item for item in bare_ledger.requirements if item.text == "quả trứng")
+    extraction = extract_generation_keywords(
+        bare_ledger,
+        original=env(raw),
+        planner_settings=RETRIEVAL_SETTINGS,
+        gate=KeywordGate(max_characters=64),
+        max_keywords=8,
+    )
+    assert egg.id not in {item.requirement_id for item in extraction.candidates}
+    assert any(
+        item.requirement_id == egg.id and item.reason == "negation_scope_unproven"
+        for item in extraction.excluded
+    )

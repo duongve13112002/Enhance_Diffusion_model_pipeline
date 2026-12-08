@@ -62,7 +62,7 @@ from image_correction.polarity_authority import (
     unproven_neighbourhood,
     user_span_refusal,
 )
-from image_correction.prompt_segments import PromptSegmentationError
+from image_correction.prompt_segments import PromptSegmentationError, nfc_occurrences
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     LedgerRequirement,
@@ -118,6 +118,56 @@ def _model_field_refusal(
     return user_span_refusal(ledger, entity)
 
 
+def _count_noun_subspan(
+    ledger: RequirementLedger,
+    entity: LedgerRequirement,
+    raw: str,
+    negative: set[str] | frozenset[str],
+    decisions: Mapping[str, AuthorityDecision],
+) -> tuple[str, tuple[int, int]] | None:
+    """Return the unique verified ``count.noun_quote`` subspan inside ``entity.source``."""
+    record = ledger.language_fields
+    start, end = entity.source.start, entity.source.end
+    if record is None or start is None or end is None:
+        return None
+    target_spans = {(start, end)}
+    for requirement in ledger.requirements:
+        left, right = requirement.source.start, requirement.source.end
+        if (
+            requirement.kind is RequirementKind.COUNT
+            and entity.id in requirement.depends_on
+            and requirement.id not in negative
+            and polarity_ok(decisions.get(requirement.id))
+            and left is not None
+            and right is not None
+            and requirement.source.prompt_sha256 == entity.source.prompt_sha256
+        ):
+            target_spans.add((left, right))
+    matching_nouns = {
+        unicodedata.normalize("NFC", item.count.noun_quote)
+        for item in record.items
+        if item.status == "ok"
+        and not item.reasons
+        and item.count is not None
+        and item.count.noun_quote is not None
+        and item.start is not None
+        and item.end is not None
+        and (item.start, item.end) in target_spans
+        and (item.count.start, item.count.end) == (item.start, item.end)
+    }
+    if len(matching_nouns) != 1:
+        return None
+    (noun_quote,) = tuple(matching_nouns)
+    hits = nfc_occurrences(raw[start:end], noun_quote)
+    if len(hits) != 1:
+        return None
+    rel_start, rel_end = hits[0]
+    sub_start, sub_end = start + rel_start, start + rel_end
+    if not 0 <= start <= sub_start < sub_end <= end <= len(raw):
+        return None
+    return unicodedata.normalize("NFC", raw[sub_start:sub_end]), (sub_start, sub_end)
+
+
 def _entity_span_query(
     ledger: RequirementLedger,
     entity: LedgerRequirement,
@@ -128,8 +178,8 @@ def _entity_span_query(
     negative: set[str] | frozenset[str],
     decisions: Mapping[str, AuthorityDecision],
     gate: KeywordGate,
-) -> str | None:
-    """The checked ENTITY itself can be read alongside its composed keyword."""
+) -> tuple[str, tuple[int, int]] | None:
+    """The checked ENTITY itself (or its verified count noun subspan) for the reader."""
     start, end = entity.source.start, entity.source.end
     record = ledger.language_fields
     if (
@@ -140,19 +190,26 @@ def _entity_span_query(
         or entity.source.prompt_sha256 != original.sha256
     ):
         return None
-    span = raw[start:end]
-    query = unicodedata.normalize("NFC", span)
+    full_span = raw[start:end]
+    full_query = unicodedata.normalize("NFC", full_span)
+    if full_query != unicodedata.normalize("NFC", entity.source.excerpt):
+        return None
+    subspan = _count_noun_subspan(ledger, entity, raw, negative, decisions)
+    query, target_span = (full_query, (start, end)) if subspan is None else subspan
+    target_raw = raw[target_span[0] : target_span[1]]
     if (
         query == composed
-        or query != unicodedata.normalize("NFC", entity.source.excerpt)
-        or keyword_refusal((span,), query, gate) is not None
+        or keyword_refusal((target_raw,), query, gate) is not None
         or not generation_subject_is_safe(query)
     ):
         return None
     for requirement in ledger.requirements:
         if entity.id in requirement.depends_on and not polarity_ok(decisions.get(requirement.id)):
             return None
-        if requirement.id in negative and unicodedata.normalize("NFC", requirement.text) == query:
+        if requirement.id in negative and unicodedata.normalize("NFC", requirement.text) in {
+            full_query,
+            query,
+        }:
             return None
         left, right = requirement.source.start, requirement.source.end
         if (
@@ -176,7 +233,7 @@ def _entity_span_query(
             item.image_index is not None or item.polarity == "negative"
         ):
             return None
-    return query
+    return query, target_span
 
 
 def extract_generation_keywords(
@@ -250,7 +307,7 @@ def extract_generation_keywords(
         status: KeywordStatus = (
             "request" if query.supported and refusal is None else "query_unsupported"
         )
-        entity_query = (
+        entity_target = (
             _entity_span_query(
                 ledger,
                 entity,
@@ -265,10 +322,13 @@ def extract_generation_keywords(
             if entity_span_rows and refusal not in {IMAGE_REFERENCE, NOT_PLAIN_NOUN_PHRASE}
             else None
         )
+        entity_query = None if entity_target is None else entity_target[0]
+        entity_span = None if entity_target is None else entity_target[1]
         if status == "request" or entity_query is not None:
             if judge_slots >= max_keywords:
                 status = "keyword_limit_exceeded"
                 entity_query = None
+                entity_span = None
             else:
                 judge_slots += 1
         candidates.append(
@@ -283,6 +343,7 @@ def extract_generation_keywords(
                 if status == "query_unsupported"
                 else None,
                 entity_span_query=entity_query,
+                entity_span=entity_span,
             )
         )
     return KeywordExtraction(
