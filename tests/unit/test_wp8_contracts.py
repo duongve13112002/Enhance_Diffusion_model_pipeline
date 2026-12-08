@@ -127,7 +127,7 @@ def suite() -> EvaluationSuite:
 
 def test_example_profile_binds_the_tracked_fixture_rubric_and_supplement() -> None:
     settings = parse_wp8_settings(EXAMPLE.read_bytes())
-    rubric = parse_wp8_rubric(RUBRIC.read_bytes())
+    rubric = parse_wp8_rubric(RUBRIC.read_bytes(), limits=settings.limits)
     assert settings.qwen_mode.value == "defer_stale"
     assert settings.authority.qwen_selection_decision == "125"
     assert settings.c2.disposition is C2Disposition.ACCEPTED
@@ -941,8 +941,39 @@ def score(**update: Any) -> dict[str, Any]:
     return base
 
 
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("limits", "max_rubric_bytes"),
+        ("limits", "max_supplement_bytes"),
+        ("limits", "max_source_image_bytes"),
+        ("limits", "max_suite_bytes"),
+        ("limits", "max_record_bytes"),
+        ("limits", "max_plan_bundle_bytes"),
+        ("limits", "max_baseline_import_bytes"),
+        ("limits", "max_supplement_cases"),
+        ("limits", "max_owned_services_per_route"),
+        ("limits", "max_dilation_probe_widths"),
+        ("limits", "max_column_label_characters"),
+        ("limits", "max_rubric_anchor_characters"),
+        ("resources", "max_telemetry_bytes"),
+        ("resources", "max_operator_output_bytes"),
+    ],
+)
+def test_wp8_input_limits_are_required_positive_integers(section: str, key: str) -> None:
+    raw = raw_example()
+    for value in (0, "1024"):
+        raw[section][key] = value
+        with pytest.raises(WP8ContractError, match="settings are invalid"):
+            parse_wp8_settings(encode(raw))
+    del raw[section][key]
+    with pytest.raises(WP8ContractError, match="settings are invalid"):
+        parse_wp8_settings(encode(raw))
+
+
 def test_score_record_acceptance_uses_frozen_thresholds() -> None:
-    rubric = parse_wp8_rubric(RUBRIC.read_bytes())
+    settings = parse_wp8_settings(EXAMPLE.read_bytes())
+    rubric = parse_wp8_rubric(RUBRIC.read_bytes(), limits=settings.limits)
     assert ScoreRecord.model_validate(score()).visually_acceptable(rubric)
     assert not ScoreRecord.model_validate(score(naturalness=2)).visually_acceptable(rubric)
     unverifiable = score(
@@ -954,13 +985,60 @@ def test_score_record_acceptance_uses_frozen_thresholds() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "max_supplement_cases",
+        "max_owned_services_per_route",
+        "max_dilation_probe_widths",
+        "max_column_label_characters",
+    ],
+)
+def test_wp8_profile_shape_follows_its_limits(key: str) -> None:
+    raw = raw_example()
+    if key == "max_supplement_cases":
+        width = len(raw["suite"]["supplement_case_ids"])
+    elif key == "max_owned_services_per_route":
+        width = max(len(route["owned_services"]) for route in raw["routes"])
+    elif key == "max_dilation_probe_widths":
+        raw["dilation"]["probe_widths"] = [1, 2, 3, 4, 5]
+        width = len(raw["dilation"]["probe_widths"])
+    else:
+        labels = raw["delivery"]["column_labels"]
+        labels[next(iter(labels))] = "x" * (raw["limits"][key] + 1)
+        width = max(map(len, labels.values()))
+    assert width > 1
+    raw["limits"][key] = width - 1
+    with pytest.raises(ValueError, match=key):
+        WP8Settings.model_validate(raw)
+    raw["limits"][key] = width
+    assert getattr(WP8Settings.model_validate(raw).limits, key) == width
+
+
+def test_wp8_rubric_anchor_width_uses_the_profile_limit() -> None:
+    profile = raw_example()
+    rubric = yaml.safe_load(RUBRIC.read_bytes())
+    width = profile["limits"]["max_rubric_anchor_characters"] + 1
+    rubric["semantic"]["anchors"][0] = "x" * width
+    data = encode(rubric)
+    with pytest.raises(WP8ContractError, match="max_rubric_anchor_characters"):
+        parse_wp8_rubric(data, limits=WP8Settings.model_validate(profile).limits)
+    profile["limits"]["max_rubric_anchor_characters"] = width
+    parsed = parse_wp8_rubric(data, limits=WP8Settings.model_validate(profile).limits)
+    assert len(parsed.semantic.anchors[0]) == width
+
+
 @pytest.mark.parametrize("field", ["semantic", "preservation", "naturalness"])
 def test_non_default_rubric_thresholds_apply(field: str) -> None:
     raw = yaml.safe_load(RUBRIC.read_text(encoding="utf-8"))
+    settings = parse_wp8_settings(EXAMPLE.read_bytes())
 
     def rubric_with(threshold: int) -> Any:
         raw[f"{field}_threshold"] = threshold
-        return parse_wp8_rubric(yaml.safe_dump(raw, sort_keys=False).encode("utf-8"))
+        return parse_wp8_rubric(
+            yaml.safe_dump(raw, sort_keys=False).encode("utf-8"),
+            limits=settings.limits,
+        )
 
     lower = ScoreRecord.model_validate(score(**{field: 2}))
     assert not lower.visually_acceptable(rubric_with(3))

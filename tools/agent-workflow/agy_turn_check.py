@@ -61,7 +61,6 @@ STARTUP_NAME = re.compile(r"(?i)(?:.*\.pth|sitecustomize.*|usercustomize.*)")
 # "<category>:<code>". The fixed receipt key set belongs to the shared 713 review guard (agy_review_guard.py
 # PRE_RECEIPT_KEYS), so the category rides in the reason prefix instead of a new key. `delivery` has no producer in
 # this build (a failed delivery leaves no receipt, which binding reports as "the hook did not run").
-CATEGORIES = ("allow", "policy", "protected", "delivery", "guard_error")
 REASON = re.compile(r"(policy|protected|delivery|guard_error):([a-z][a-z0-9_]{0,39})")
 # Profile-driven display caps for the result head; `configure_head` must run before any text is rendered.
 HEAD: dict[str, int] = {}

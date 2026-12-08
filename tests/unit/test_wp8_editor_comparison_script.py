@@ -37,8 +37,17 @@ from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
 )
 from test_wp8_report import candidate, import_doc, score_doc
 
+from image_correction import correction_production
+from image_correction.config import load_runtime_settings
 from image_correction.wp8_contracts import QWEN_REQUALIFICATION_FAILED, canonical_json
 from image_correction.wp8_evaluation import WP8EvaluationError
+from image_correction.wp8_live import load_live_inputs
+from image_correction.wp8_live_process import production_route_facts
+from image_correction.wp8_live_runtime import (
+    BASELINE_IMPORT_SCHEMA,
+    baseline_identity,
+    load_baseline,
+)
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -529,3 +538,120 @@ def test_log_directory_is_create_only_and_inside_the_project_tmp(
     outside = dataclasses.replace(run, settings=settings)
     with pytest.raises(WP8EvaluationError, match=r"outside the project \.tmp"):
         script._logs_directory(outside, "plan", NOW)
+
+
+def _write_baseline_import(root: Path, run: Any) -> tuple[bytes, str, str]:
+    profile = run.profile(f"{SDXL}-plan")
+    facts = production_route_facts(
+        load_runtime_settings(profile.relative_path, root),
+        run.settings.route(SDXL),
+    )
+    baseline_id, identity = baseline_identity(SDXL, facts.baseline_components)
+    source = {
+        "schema_version": "r2-wp8-step-baseline-v1",
+        "run_id": "test-calibration",
+        "baseline_id": baseline_id,
+        "identity_sha256": identity,
+        "route_id": SDXL,
+        "status": "frozen",
+        "source": "calibration",
+        "reason_code": None,
+        "row_slug": "test-row",
+        "job_id": "test-job",
+        "telemetry_generation": 1,
+        "import_sha256": None,
+        "source_report_path": None,
+        "source_report_sha256": None,
+        "created_at": NOW.isoformat(),
+        "first_step_seconds": 1.0,
+        "max_step_seconds": 0.5,
+        "tail_seconds": 0.8,
+        "total_steps": 4,
+    }
+    stored = run.store.create_json("test-calibration.json", source)
+    data = json.dumps(
+        {
+            "schema_version": BASELINE_IMPORT_SCHEMA,
+            "run_id": run.run_id,
+            "profile_id": profile.profile_id,
+            "identity_sha256": identity,
+            "source_report_path": run.store.project_relative(stored.relative_path),
+            "source_report_sha256": stored.sha256,
+        }
+    ).encode()
+    (root / "runs" / "baseline.json").write_bytes(data)
+    return data, baseline_id, identity
+
+
+def test_import_baseline_uses_configured_max_baseline_import_bytes(
+    script: ModuleType,
+    checkout: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        correction_production,
+        "_load_route_capabilities",
+        lambda *_args: SimpleNamespace(capability_id="labelled-capability-double"),
+    )
+    run1 = prepare(checkout, "t1")
+    probe_bytes, _, _ = _write_baseline_import(checkout, run1)
+
+    write_settings(
+        checkout, lambda raw: raw["limits"].update(max_baseline_import_bytes=len(probe_bytes) - 1)
+    )
+    run2 = prepare(checkout, "t2")
+    short_bytes, _, _ = _write_baseline_import(checkout, run2)
+    assert len(short_bytes) == len(probe_bytes)
+    code, payload = cli(
+        script,
+        capsys,
+        *on_run(
+            "import-baseline",
+            checkout,
+            run2.run_root_relative,
+            "--baseline-file",
+            "runs/baseline.json",
+        ),
+        checkout=checkout,
+    )
+    assert (code, payload["status"], payload["command"]) == (1, "refused", "import-baseline"), (
+        payload
+    )
+    assert "exceeds its byte bound" in payload["error"], payload
+
+    write_settings(
+        checkout, lambda raw: raw["limits"].update(max_baseline_import_bytes=len(probe_bytes))
+    )
+    run3 = prepare(checkout, "t3")
+    exact_bytes, baseline_id, identity = _write_baseline_import(checkout, run3)
+    assert len(exact_bytes) == len(probe_bytes)
+    real_production_context = script.production_context
+    monkeypatch.setattr(
+        script,
+        "load_live_inputs",
+        lambda run, **kw: load_live_inputs(run, require_verified_fixtures=False),
+    )
+    monkeypatch.setattr(
+        script,
+        "production_context",
+        lambda run, inputs, *, logs: real_production_context(
+            dataclasses.replace(run, freeze={**run.freeze, "fixture_bytes_verified": True}),
+            inputs,
+            logs=logs,
+        ),
+    )
+    code, payload = cli(
+        script,
+        capsys,
+        *on_run(
+            "import-baseline",
+            checkout,
+            run3.run_root_relative,
+            "--baseline-file",
+            "runs/baseline.json",
+        ),
+        checkout=checkout,
+    )
+    assert (code, payload["status"], payload["command"]) == (0, "ok", "import-baseline"), payload
+    assert load_baseline(run3, baseline_id, identity).state == "frozen"

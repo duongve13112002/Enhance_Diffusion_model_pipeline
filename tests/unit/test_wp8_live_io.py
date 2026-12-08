@@ -54,16 +54,19 @@ from image_correction.wp8_live_io import (
     JobsClient,
     LoopbackHttpClient,
     LoopbackTransportError,
+    OperatorKind,
+    OperatorOutcome,
+    TelemetrySnapshot,
     WP8LiveError,
     encode_submission_multipart,
     error_code,
     fetch_telemetry,
     loopback_origin,
     parse_job_receipt,
-    parse_operator_output,
-    parse_telemetry,
     submission_metadata,
 )
+from image_correction.wp8_live_io import parse_operator_output as parse_bounded_operator_output
+from image_correction.wp8_live_io import parse_telemetry as parse_bounded_telemetry
 from tests.config_factories import make_correction_api_limits
 
 WORKTREE = Path(__file__).resolve().parents[2]
@@ -72,6 +75,17 @@ JOB = "wp8-t1-0123456789abcdef0123"
 ETAG = "e" * 64
 DIGEST = "d" * 64
 BASE = "http://127.0.0.1:8070"
+TEST_REPLY_BYTES = 65_536
+
+
+def parse_telemetry(data: bytes) -> TelemetrySnapshot:
+    return parse_bounded_telemetry(data, max_bytes=TEST_REPLY_BYTES)
+
+
+def parse_operator_output(data: bytes, *, kind: OperatorKind, exit_code: int) -> OperatorOutcome:
+    return parse_bounded_operator_output(
+        data, kind=kind, exit_code=exit_code, max_bytes=TEST_REPLY_BYTES
+    )
 
 
 def test_suite_imports_this_worktree_source() -> None:
@@ -325,18 +339,25 @@ class _Scripted:
 
 
 def test_fetch_telemetry_targets_the_owned_origin_and_requires_200() -> None:
+    payload = _telemetry(_worker())
     http = _Scripted(
-        HttpResponse(200, _telemetry(_worker()), "application/json"),
+        HttpResponse(200, payload, "application/json"),
+        HttpResponse(200, payload, "application/json"),
         HttpResponse(401, b'{"detail":"unauthorized"}', "application/json"),
     )
-    snapshot = fetch_telemetry(http, "http://127.0.0.1:8100", timeout_seconds=2.5)
+    origin = "http://127.0.0.1:8100"
+    snapshot = fetch_telemetry(http, origin, timeout_seconds=2.5, max_bytes=len(payload))
     assert snapshot.workers[0].phase == "denoising"
     assert http.calls[0]["url"] == "http://127.0.0.1:8100/v1/step-telemetry"
-    assert http.calls[0]["timeout"] == 2.5 and http.calls[0]["max"] == 65_536
+    assert http.calls[0]["timeout"] == 2.5 and http.calls[0]["max"] == len(payload)
+    with pytest.raises(WP8LiveError, match="step telemetry"):
+        fetch_telemetry(http, origin, timeout_seconds=2.5, max_bytes=len(payload) - 1)
     with pytest.raises(WP8LiveError, match="HTTP 401"):
-        fetch_telemetry(http, "http://127.0.0.1:8100", timeout_seconds=2.5)
+        fetch_telemetry(http, origin, timeout_seconds=2.5, max_bytes=len(payload))
     with pytest.raises(WP8LiveError, match="loopback"):
-        fetch_telemetry(http, "http://example.com:8100", timeout_seconds=2.5)
+        fetch_telemetry(
+            http, "http://example.com:8100", timeout_seconds=2.5, max_bytes=len(payload)
+        )
 
 
 @pytest.mark.parametrize(
@@ -992,6 +1013,13 @@ def _fork_line(**changes: object) -> bytes:
 
 
 def test_operator_output_parser_accepts_the_cli_lines() -> None:
+    data = _register_line()
+    exact = parse_bounded_operator_output(data, kind="register", exit_code=0, max_bytes=len(data))
+    short = parse_bounded_operator_output(
+        data, kind="register", exit_code=0, max_bytes=len(data) - 1
+    )
+    assert exact.status == "succeeded"
+    assert short.status == "unresolved"
     register = parse_operator_output(_register_line(), kind="register", exit_code=0)
     assert register.status == "succeeded" and register.payload is not None
     assert register.payload["authorization_id"] == f"{JOB}-authorization"

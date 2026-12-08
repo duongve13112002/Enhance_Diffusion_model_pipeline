@@ -367,11 +367,23 @@ def load_evaluation_suite(
     if not manifest.is_file() or manifest.stat().st_size > MAX_MANIFEST_BYTES:
         raise ValueError("evaluation manifest is missing or exceeds its byte bound")
     try:
+        data = manifest.read_bytes()
+    except OSError as error:
+        raise ValueError("evaluation manifest could not be loaded safely") from error
+    return parse_evaluation_suite(root, data, strict_live=strict_live)
+
+
+def parse_evaluation_suite(
+    root: Path, data: bytes, *, strict_live: bool = False
+) -> EvaluationSuite:
+    """Validate the caller's bounded suite bytes and their fixture paths."""
+
+    try:
         # The profile loader applies the call-limit spelling rule (an empty cap is refused).
         from image_correction.config import UniqueKeySafeLoader
 
-        raw: Any = yaml.load(manifest.read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader)
-    except (OSError, UnicodeError, yaml.YAMLError) as error:
+        raw: Any = yaml.load(data.decode("utf-8"), Loader=UniqueKeySafeLoader)
+    except (UnicodeError, yaml.YAMLError) as error:
         raise ValueError("evaluation manifest could not be loaded safely") from error
     suite = EvaluationSuite.model_validate(raw)
     seen_assets: dict[str, AssetRecord] = {}

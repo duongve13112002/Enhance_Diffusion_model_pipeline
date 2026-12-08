@@ -40,6 +40,8 @@ from image_correction.support_preview import (
 from tests.unit.test_correction_jobs_api import api_limits, authorize
 from tests.unit.test_reviewed_fork import SAM, _decision, _packet, _planned_parent
 
+TEST_OPERATOR_OUTPUT_BYTES = 65_536
+
 
 class SamDouble:
     """Real wire response, synthetic masks, no model or provider."""
@@ -523,7 +525,12 @@ async def test_preview_cli_closes_client_and_runtime_and_preserves_fixed_failure
     code = await asyncio.to_thread(cli._correction_support_preview, args)
     output = capsys.readouterr().out.encode()
     assert calls == ["open", "close", "runtime-close"]
-    parsed = parse_operator_output(output, kind="support-preview", exit_code=code)
+    parsed = parse_operator_output(
+        output,
+        kind="support-preview",
+        exit_code=code,
+        max_bytes=TEST_OPERATOR_OUTPUT_BYTES,
+    )
     if startup_failure:
         assert code == 2 and parsed.status == "refused"
         assert parsed.payload["reason_code"] == "sam_startup_timed_out"
@@ -546,4 +553,12 @@ def test_preview_packet_duplicate_keys_and_untrusted_reason_codes_fail_closed():
             "reason_code": "private detail",
         }
     ).encode()
-    assert parse_operator_output(output, kind="support-preview", exit_code=2).status == "unresolved"
+    assert (
+        parse_operator_output(
+            output,
+            kind="support-preview",
+            exit_code=2,
+            max_bytes=TEST_OPERATOR_OUTPUT_BYTES,
+        ).status
+        == "unresolved"
+    )

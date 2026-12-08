@@ -149,7 +149,7 @@ def _declaration(file: str, scope: str, field: str) -> ast.AnnAssign:
     raise AssertionError(f"{file}: {scope}.{field} is not declared")
 
 
-def _assert_required_keyword_argument(cap: scan.Cap, name: str) -> None:
+def _assert_required_argument(cap: scan.Cap, name: str) -> None:
     source = source_root() / cap.file
     scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef = ast.parse(
         source.read_text(encoding="utf-8")
@@ -162,12 +162,15 @@ def _assert_required_keyword_argument(cap: scan.Cap, name: str) -> None:
             and node.name == part
         ]
     assert isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef)
-    [(argument, default)] = [
-        (arg, default)
+    positional = [*scope.args.posonlyargs, *scope.args.args]
+    required = positional[: len(positional) - len(scope.args.defaults)]
+    required.extend(
+        arg
         for arg, default in zip(scope.args.kwonlyargs, scope.args.kw_defaults, strict=True)
-        if arg.arg == name
-    ]
-    assert default is None and isinstance(argument.annotation, ast.Name)
+        if default is None
+    )
+    [argument] = [arg for arg in required if arg.arg == name]
+    assert isinstance(argument.annotation, ast.Name)
     assert argument.annotation.id == "int"
     assert not any(
         isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load)
@@ -197,7 +200,7 @@ def test_forwarding_calls_use_a_required_profile_value_and_have_full_witnesses(
         assert len(row["reason"]) >= inventory.MIN_REASON_LENGTH
         if "required_argument" in row:
             assert "profile_value" not in row and row["required_argument"] == operand
-            _assert_required_keyword_argument(cap, operand)
+            _assert_required_argument(cap, operand)
             continue
         producer = row["profile_value"]
         owner, field = producer["name"].split(".")

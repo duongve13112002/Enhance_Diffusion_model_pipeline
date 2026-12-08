@@ -983,6 +983,325 @@
       "operand": "max_bytes",
       "reason": "The WP8 object reader forwards the required budget for strict JSON parsing.",
       "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_supplement::data::max_bytes=settings.limits.max_supplement_bytes",
+      "operand": "settings.limits.max_supplement_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_supplement_bytes",
+        "declaration": "max_supplement_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_supplement::raw::max_bytes=settings.limits.max_supplement_bytes",
+      "operand": "settings.limits.max_supplement_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_supplement_bytes",
+        "declaration": "max_supplement_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_supplement::image::max_bytes=settings.limits.max_source_image_bytes",
+      "operand": "settings.limits.max_source_image_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_source_image_bytes",
+        "declaration": "max_source_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::prepare_run::rubric_bytes::max_bytes=settings.limits.max_rubric_bytes",
+      "operand": "settings.limits.max_rubric_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_rubric_bytes",
+        "declaration": "max_rubric_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::FixtureSources.load::data::max_bytes=self._limits.max_source_image_bytes",
+      "operand": "self._limits.max_source_image_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_source_image_bytes",
+        "declaration": "max_source_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::FixtureSources.load::data::max_bytes=self._limits.max_source_image_bytes#2",
+      "operand": "self._limits.max_source_image_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_source_image_bytes",
+        "declaration": "max_source_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_report.py::load_rubric::data::max_bytes=run.settings.limits.max_rubric_bytes",
+      "operand": "run.settings.limits.max_rubric_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_rubric_bytes",
+        "declaration": "max_rubric_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_report.py::_Assets.project::data::max_bytes=self._run.settings.limits.max_source_image_bytes",
+      "operand": "self._run.settings.limits.max_source_image_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_source_image_bytes",
+        "declaration": "max_source_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_report.py::_Assets.read::data::max_bytes=self._run.settings.limits.max_source_image_bytes",
+      "operand": "self._run.settings.limits.max_source_image_bytes",
+      "reason": "The WP8 reader forwards the required byte budget from the validated evaluation profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_source_image_bytes",
+        "declaration": "max_source_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/embedding_gemma2_backend.py::EmbeddingGemma2Backend._encode_sync::encoded::max_length=self._settings.max_length_tokens",
+      "operand": "self._settings.max_length_tokens",
+      "keyword": "max_length",
+      "reason": "The tokenizer uses the required ManagedEmbeddingSettings token budget; the local route resolves and validates it before constructing the backend.",
+      "profile_value": {
+        "file": "image_correction/managed_embeddings.py",
+        "name": "ManagedEmbeddingSettings.max_length_tokens",
+        "declaration": "max_length_tokens: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/qwen3_vl_embedding_backend.py::Qwen3VLEmbeddingBackend._encode_sync::encoded::max_length=self._settings.max_length_tokens",
+      "operand": "self._settings.max_length_tokens",
+      "keyword": "max_length",
+      "reason": "The tokenizer uses the required ManagedEmbeddingSettings token budget; the local route resolves and validates it before constructing the backend.",
+      "profile_value": {
+        "file": "image_correction/managed_embeddings.py",
+        "name": "ManagedEmbeddingSettings.max_length_tokens",
+        "declaration": "max_length_tokens: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/qwen_embedding_backend.py::_TransformersQwenEmbeddingBackend._encode_sync::tokenized::max_length=self._settings.max_length_tokens",
+      "operand": "self._settings.max_length_tokens",
+      "keyword": "max_length",
+      "reason": "The tokenizer uses the required ManagedEmbeddingSettings token budget; the local route resolves and validates it before constructing the backend.",
+      "profile_value": {
+        "file": "image_correction/managed_embeddings.py",
+        "name": "ManagedEmbeddingSettings.max_length_tokens",
+        "declaration": "max_length_tokens: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/images_edit_qualification.py::_read_run_input::data::max_bytes=byte_limit",
+      "operand": "byte_limit",
+      "reason": "The hash-bound file reader requires its caller's explicit byte budget. Both callers forward the smaller of the profile binding and local image limit.",
+      "required_argument": "byte_limit"
+    },
+    {
+      "key": "image_correction/knowledge_curator_manifest.py::prepare_folder_manifest::data::max_bytes=ceiling",
+      "operand": "ceiling",
+      "reason": "Capture uses the smaller of the remaining snapshot budget and the required infor or asset-byte profile budget appropriate to the member type.",
+      "profile_value": {
+        "file": "image_correction/knowledge_curator_import.py",
+        "name": "CuratorImportProfile.manifest_max_snapshot_bytes",
+        "declaration": "manifest_max_snapshot_bytes: StrictInt = Field(gt=0)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_contracts.py::parse_wp8_rubric::raw::max_bytes=limits.max_rubric_bytes",
+      "operand": "limits.max_rubric_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_rubric_bytes",
+        "declaration": "max_rubric_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::RunStore.read_json::data::max_bytes=byte_budget",
+      "operand": "byte_budget",
+      "reason": "RunStore uses the frozen profile record budget unless its caller explicitly supplies a specific artifact budget. The bootstrap store reads only the freeze under its independent envelope.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_record_bytes",
+        "declaration": "max_record_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::RunStore.read_json::value::max_bytes=byte_budget",
+      "operand": "byte_budget",
+      "reason": "RunStore uses the frozen profile record budget unless its caller explicitly supplies a specific artifact budget. The bootstrap store reads only the freeze under its independent envelope.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_record_bytes",
+        "declaration": "max_record_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::load_comparison::suite_bytes::max_bytes=run.settings.limits.max_suite_bytes",
+      "operand": "run.settings.limits.max_suite_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_suite_bytes",
+        "declaration": "max_suite_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_evaluation.py::prepare_run::suite_bytes::max_bytes=settings.limits.max_suite_bytes",
+      "operand": "settings.limits.max_suite_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_suite_bytes",
+        "declaration": "max_suite_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_grounding.py::placement_codes_from_evidence::value::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The bounded operation uses the required caller-supplied byte budget without a default or a source ceiling.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/wp8_live.py::_case_grounding::codes::max_bytes=run.settings.limits.max_plan_bundle_bytes",
+      "operand": "run.settings.limits.max_plan_bundle_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_plan_bundle_bytes",
+        "declaration": "max_plan_bundle_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_case_grounding::data::max_bytes=run.settings.limits.max_plan_bundle_bytes",
+      "operand": "run.settings.limits.max_plan_bundle_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_plan_bundle_bytes",
+        "declaration": "max_plan_bundle_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_operator::-::max_bytes=run.settings.resources.max_operator_output_bytes",
+      "operand": "run.settings.resources.max_operator_output_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "ResourceSettings.max_operator_output_bytes",
+        "declaration": "max_operator_output_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_record_unit_plan::bundle::max_bytes=run.settings.limits.max_plan_bundle_bytes",
+      "operand": "run.settings.limits.max_plan_bundle_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_plan_bundle_bytes",
+        "declaration": "max_plan_bundle_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_record_unit_plan::bundle::max_bytes=run.settings.limits.max_plan_bundle_bytes#2",
+      "operand": "run.settings.limits.max_plan_bundle_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_plan_bundle_bytes",
+        "declaration": "max_plan_bundle_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_record_unit_plan::bundle_copy::max_bytes=run.settings.limits.max_plan_bundle_bytes",
+      "operand": "run.settings.limits.max_plan_bundle_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_plan_bundle_bytes",
+        "declaration": "max_plan_bundle_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_record_unit_plan::evidence_copy::max_bytes=run.settings.limits.max_plan_bundle_bytes",
+      "operand": "run.settings.limits.max_plan_bundle_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_plan_bundle_bytes",
+        "declaration": "max_plan_bundle_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::_revalidate_bundle::raw::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The bounded operation uses the required caller-supplied byte budget without a default or a source ceiling.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/wp8_live.py::_telemetry::-::max_bytes=run.settings.resources.max_telemetry_bytes",
+      "operand": "run.settings.resources.max_telemetry_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "ResourceSettings.max_telemetry_bytes",
+        "declaration": "max_telemetry_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::import_step_baseline::value::max_bytes=run.settings.limits.max_baseline_import_bytes",
+      "operand": "run.settings.limits.max_baseline_import_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_baseline_import_bytes",
+        "declaration": "max_baseline_import_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live.py::load_live_inputs::suite_bytes::max_bytes=settings.limits.max_suite_bytes",
+      "operand": "settings.limits.max_suite_bytes",
+      "reason": "The WP8 operation takes its byte limit from the required field in the validated run profile.",
+      "profile_value": {
+        "file": "image_correction/wp8_contracts.py",
+        "name": "LimitSettings.max_suite_bytes",
+        "declaration": "max_suite_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/wp8_live_io.py::fetch_telemetry::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The bounded operation uses the required caller-supplied byte budget without a default or a source ceiling.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/wp8_live_io.py::parse_operator_output::value::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The bounded operation uses the required caller-supplied byte budget without a default or a source ceiling.",
+      "required_argument": "max_bytes"
+    },
+    {
+      "key": "image_correction/wp8_live_io.py::parse_telemetry::value::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The bounded operation uses the required caller-supplied byte budget without a default or a source ceiling.",
+      "required_argument": "max_bytes"
     }
   ]
 }

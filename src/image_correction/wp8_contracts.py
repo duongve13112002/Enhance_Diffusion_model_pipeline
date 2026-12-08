@@ -100,7 +100,6 @@ QWEN_MAIN_ONLY_REASON = "qwen_main_cases_only_decision_131"
 QWEN_REQUALIFICATION_FAILED = "requalification_failed"
 # Bounded parser limits for WP8 input files (protocol-bound, not deployment choices).
 MAX_SETTINGS_BYTES = 262_144
-MAX_RUBRIC_BYTES = 262_144
 MAX_JSON_DEPTH = 64
 # The generation deadline and the step slowdown factor are required profile values
 # (R3-DAY-CEILING G2): the 900 s and 3x of decision 53 are the committed profile numbers, not
@@ -312,7 +311,7 @@ class SuiteSettings(_Strict):
     reference_variant_case_ids: Annotated[tuple[RegistryId, ...], Field(max_length=14)]
     supplement_path: str
     supplement_sha256: Sha256Digest
-    supplement_case_ids: Annotated[tuple[RegistryId, ...], Field(max_length=16)]
+    supplement_case_ids: tuple[RegistryId, ...]
     # Explicit request policy of the diagnostic appendix; the file carries none.
     supplement_policy: CorrectionPolicy
 
@@ -387,7 +386,7 @@ class RouteSettings(_Strict):
     runtime_profile: str | None
     reference_profile: str | None
     reference_capability: ReferenceCapability
-    owned_services: Annotated[tuple[OwnedServiceSettings, ...], Field(max_length=4)]
+    owned_services: tuple[OwnedServiceSettings, ...]
 
     @field_validator("runtime_profile", "reference_profile")
     @classmethod
@@ -489,6 +488,8 @@ class ResourceSettings(_Strict):
     # Per-request bound of the harness's loopback reads that have no profile deadline of
     # their own: readiness probes and the editor step-telemetry route.
     local_http_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_telemetry_bytes: StrictInt = Field(ge=1)
+    max_operator_output_bytes: StrictInt = Field(ge=1)
     # Decision 636: upper bound of heavy models (editor, SAM 3, Qwen replicas) the owned
     # service trees can hold at once, counted from their frozen profiles under the host GPU
     # lease (wp8_residency). Required, no source ceiling; ``ge=1`` because 0 admits no phase.
@@ -555,9 +556,7 @@ class DilationSettings(_Strict):
     # The baseline route profile must declare exactly this dilation and feather
     # (validate_route_profile); the committed profile keeps both at 0 (decision 30).
     baseline_mask_dilation_px: StrictInt = Field(ge=0)
-    probe_widths: Annotated[
-        tuple[Annotated[int, Field(strict=True, ge=1)], ...], Field(max_length=4)
-    ]
+    probe_widths: tuple[Annotated[int, Field(strict=True, ge=1)], ...]
     max_case_variants_per_editor: StrictInt = Field(ge=0)
     defect_min_score: StrictInt = Field(ge=1, le=4)
     defect_order: Literal["severity_desc_case_variant_asc"]
@@ -638,6 +637,18 @@ class LimitSettings(_Strict):
     max_report_bytes: StrictInt = Field(ge=1_024)
     max_rows: StrictInt = Field(ge=1)
     max_review_text_characters: StrictInt = Field(ge=16)
+    max_rubric_bytes: StrictInt = Field(ge=1)
+    max_supplement_bytes: StrictInt = Field(ge=1)
+    max_source_image_bytes: StrictInt = Field(ge=1)
+    max_suite_bytes: StrictInt = Field(ge=1)
+    max_record_bytes: StrictInt = Field(ge=1)
+    max_plan_bundle_bytes: StrictInt = Field(ge=1)
+    max_baseline_import_bytes: StrictInt = Field(ge=1)
+    max_supplement_cases: StrictInt = Field(ge=1)
+    max_owned_services_per_route: StrictInt = Field(ge=1)
+    max_dilation_probe_widths: StrictInt = Field(ge=1)
+    max_column_label_characters: StrictInt = Field(ge=1)
+    max_rubric_anchor_characters: StrictInt = Field(ge=1)
 
 
 class DeliverySettings(_Strict):
@@ -650,7 +661,7 @@ class DeliverySettings(_Strict):
     # deferred family keeps its column and shows its not_run reason).
     column_labels: Mapping[
         EditorFamily,
-        Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r"^[ -~]+$")],
+        Annotated[str, StringConstraints(min_length=1, pattern=r"^[ -~]+$")],
     ]
 
     @model_validator(mode="after")
@@ -685,6 +696,20 @@ class WP8Settings(_Strict):
 
     @model_validator(mode="after")
     def cross_checks(self) -> Self:
+        if len(self.suite.supplement_case_ids) > self.limits.max_supplement_cases:
+            raise ValueError("supplement case selection exceeds max_supplement_cases")
+        if any(
+            len(route.owned_services) > self.limits.max_owned_services_per_route
+            for route in self.routes
+        ):
+            raise ValueError("route exceeds max_owned_services_per_route")
+        if len(self.dilation.probe_widths) > self.limits.max_dilation_probe_widths:
+            raise ValueError("dilation settings exceed max_dilation_probe_widths")
+        if any(
+            len(label) > self.limits.max_column_label_characters
+            for label in self.delivery.column_labels.values()
+        ):
+            raise ValueError("delivery column label exceeds max_column_label_characters")
         families = [item.family for item in self.routes]
         if len(families) != len(set(families)):
             raise ValueError("each editor family appears once")
@@ -757,7 +782,7 @@ class WP8Settings(_Strict):
 
 class RubricScale(_Strict):
     anchors: Annotated[
-        tuple[Annotated[str, Field(min_length=1, max_length=512)], ...],
+        tuple[Annotated[str, Field(min_length=1)], ...],
         Field(min_length=5, max_length=5),
     ]
 
@@ -894,12 +919,16 @@ def parse_wp8_settings(data: bytes) -> WP8Settings:
         raise WP8ContractError("WP8 settings are invalid") from error
 
 
-def parse_wp8_rubric(data: bytes) -> WP8Rubric:
-    raw = load_strict_yaml(data, max_bytes=MAX_RUBRIC_BYTES)
+def parse_wp8_rubric(data: bytes, *, limits: LimitSettings) -> WP8Rubric:
+    raw = load_strict_yaml(data, max_bytes=limits.max_rubric_bytes)
     try:
-        return WP8Rubric.model_validate(raw)
+        rubric = WP8Rubric.model_validate(raw)
     except ValueError as error:
         raise WP8ContractError("WP8 rubric is invalid") from error
+    for scale in (rubric.semantic, rubric.preservation, rubric.naturalness, rubric.defect_severity):
+        if any(len(anchor) > limits.max_rubric_anchor_characters for anchor in scale.anchors):
+            raise WP8ContractError("WP8 rubric exceeds max_rubric_anchor_characters")
+    return rubric
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -1870,7 +1899,6 @@ __all__ = [
     "KEPT_HOST_DECISION",
     "MANIFEST_SCHEMA",
     "MAX_JSON_DEPTH",
-    "MAX_RUBRIC_BYTES",
     "MAX_SETTINGS_BYTES",
     "NO_VERIFICATION_REPLAY_SEAM",
     "OWNER_SCHEMA",

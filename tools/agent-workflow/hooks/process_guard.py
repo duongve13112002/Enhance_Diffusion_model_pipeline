@@ -26,17 +26,18 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import shared_file as shared
 from agent_names import (  # noqa: E402, RUF100
     PS_DASHES,
     PS_DOUBLE_QUOTES,
     PS_EXE_PREFIXES,
     PS_QUOTE_TRANSLATION,
     PS_SINGLE_QUOTES,
+    SHELL_TOOLS,
 )
 from guard_config import parse_json
 
-GUARDED_TOOLS = {"Bash", "PowerShell"}
+import shared_file as shared
+
 MAX_DEPTH = 4
 RULE = "Footer rule 12: stop only processes you started, by the PID you recorded; never by name, image or command-line match."
 HINT = "Use an explicit numeric PID: `Stop-Process -Id <n>` / `taskkill /PID <n>` / `kill <n>`."
@@ -1304,14 +1305,9 @@ def read_tool_event() -> dict[str, Any]:
     return event
 
 
-def main() -> int:
-    try:
-        event = read_tool_event()
-    except (OSError, ValueError, RecursionError) as exc:
-        sys.stderr.write(f"BLOCKED by process_guard: invalid tool event ({exc})\n")
-        return 2
+def enforce_shell_event(event: dict[str, Any]) -> int:
     tool = event["tool_name"]
-    if tool not in GUARDED_TOOLS:
+    if tool not in SHELL_TOOLS:
         return 0
     tool_input = event.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
@@ -1324,6 +1320,15 @@ def main() -> int:
     _log(tool, command, reason)
     sys.stderr.write(f"BLOCKED by process_guard: {reason}. {RULE} {HINT}\n")
     return 2
+
+
+def main() -> int:
+    try:
+        event = read_tool_event()
+    except (OSError, ValueError, RecursionError) as exc:
+        sys.stderr.write(f"BLOCKED by process_guard: invalid tool event ({exc})\n")
+        return 2
+    return enforce_shell_event(event)
 
 
 if __name__ == "__main__":

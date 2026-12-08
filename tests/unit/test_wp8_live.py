@@ -125,6 +125,7 @@ from image_correction.wp8_live import (
     _dispatch_and_watch,
     _editor_input_refusal,
     _review_outcome,
+    _telemetry,
     advance_rows,
     grounding_file_path,
     import_step_baseline,
@@ -255,6 +256,7 @@ class Sim:
             (CorrectionArtifactKind.FINAL_REPORT, "application/json", b'{"report":"test-owned"}'),
         ]
         self.telemetry: list[TelemetrySnapshot | int] = [snap(idle(0))]
+        self.telemetry_max_bytes: list[int] = []
         self.submit_status: int | None = None
         self.plan_review_response: int | Exception | None = None
         self.ignore_cancel = False
@@ -357,6 +359,7 @@ class Sim:
         if route in {"/health", "/health/live"}:
             return self._json(200, {"status": "ok"})
         if route == "/v1/step-telemetry":
+            self.telemetry_max_bytes.append(max_response_bytes)
             item = self.telemetry.pop(0) if len(self.telemetry) > 1 else self.telemetry[0]
             if isinstance(item, int):
                 return self._json(item, {"error": "test_unavailable"})
@@ -775,7 +778,7 @@ def test_fixture_sources_verify_supplement_digest_media_and_location(
     digest = hashlib.sha256(PNG).hexdigest()
     unit = run.unit("plan--wp9-diagnostic--vi-mug")
 
-    def sources(**changes: Any) -> FixtureSources:
+    def sources(max_bytes: int = len(PNG), **changes: Any) -> FixtureSources:
         case = SupplementCase(
             case_id="vi-mug",
             role="diagnostic",
@@ -786,11 +789,17 @@ def test_fixture_sources_verify_supplement_digest_media_and_location(
             width=8,
             height=8,
         )
+        profile = verified.settings.model_dump(mode="python")
+        profile["limits"]["max_source_image_bytes"] = max_bytes
+        settings = type(verified.settings).model_validate(profile)
         return FixtureSources(
-            verified, LiveInputs(base.suite, (dataclasses.replace(case, **changes),))
+            dataclasses.replace(verified, settings=settings),
+            LiveInputs(base.suite, (dataclasses.replace(case, **changes),)),
         )
 
     assert sources().load(unit) == (PNG, "image/png")
+    with pytest.raises(WP8EvaluationError, match="exceeds its byte bound"):
+        sources(max_bytes=len(PNG) - 1).load(unit)
     with pytest.raises(WP8EvaluationError, match="differ from the freeze"):
         sources(source_sha256="b" * 64).load(unit)
     with pytest.raises(WP8EvaluationError, match="media type differs"):
@@ -805,10 +814,21 @@ def test_fixture_sources_verify_supplement_digest_media_and_location(
 def test_plan_phase_records_scored_and_no_op_units_through_one_light_session(
     wp8_root: Path,  # noqa: F811
 ) -> None:
+    from image_correction.wp8_live import _revalidate_bundle, unit_request
+
     env = live(wp8_root)
     preplan_except(env, "C03", "C08")
     bundle = c03_bundle(env)
-    c03_job = env.run.unit(main_unit("C03")).job_id
+    unit = env.run.unit(main_unit("C03"))
+    cap = env.run.settings.limits.model_copy(update={"max_plan_bundle_bytes": len(bundle)})
+    env.run = dataclasses.replace(
+        env.run, settings=env.run.settings.model_copy(update={"limits": cap})
+    )
+    with pytest.raises(InfrastructureStopError, match="cannot be revalidated"):
+        _revalidate_bundle(
+            bundle, unit_request(env.run, env.inputs, unit), max_bytes=cap.max_plan_bundle_bytes - 1
+        )
+    c03_job = unit.job_id
     env.sim.plans[c03_job] = (
         [("planning", None), ("planning", None), ("awaiting_plan_review", None)],
         [
@@ -2892,6 +2912,55 @@ def test_non_default_live_bounds_reach_the_phases(wp8_root: Path) -> None:  # no
     assert receipts(env.run, C03)[-1].stage == "execute"
 
 
+def _telemetry_payload_bytes(snapshot: TelemetrySnapshot) -> int:
+    return len(
+        json.dumps(
+            {
+                "schema_version": TELEMETRY_SCHEMA,
+                "workers": [dataclasses.asdict(worker) for worker in snapshot.workers],
+            }
+        ).encode()
+    )
+
+
+def test_non_default_telemetry_byte_limit_reaches_telemetry_and_execute(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    idle_bytes = _telemetry_payload_bytes(snap(idle(0)))
+    write_settings(
+        wp8_root, lambda raw: raw["resources"].update(max_telemetry_bytes=idle_bytes - 1)
+    )
+    short = live(wp8_root, "t1")
+    assert _telemetry(short.ctx, short.run, "http://127.0.0.1:8100") is None
+    assert short.sim.telemetry_max_bytes == [idle_bytes - 1]
+    fork_row(short, C03)
+    short.sim.telemetry = calibrating_telemetry()
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_execute_phase(short.run, short.ctx, short.inputs)
+    assert stopped.value.reason_code == STEP_TELEMETRY_UNAVAILABLE
+    assert debit_for_row(short.run, C03) is None
+
+    write_settings(wp8_root, lambda raw: raw["resources"].update(max_telemetry_bytes=idle_bytes))
+    exact = live(wp8_root, "t2")
+    assert _telemetry(exact.ctx, exact.run, "http://127.0.0.1:8100") == snap(idle(0))
+    assert exact.sim.telemetry_max_bytes == [idle_bytes]
+
+    calibrating = calibrating_telemetry()
+    calib_bytes = max(
+        _telemetry_payload_bytes(item)
+        for item in calibrating
+        if isinstance(item, TelemetrySnapshot)
+    )
+    write_settings(wp8_root, lambda raw: raw["resources"].update(max_telemetry_bytes=calib_bytes))
+    env = live(wp8_root, "t3")
+    fork_row(env, C03)
+    env.sim.telemetry = calibrating
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: "candidate_pending_review"
+    }
+    assert set(env.sim.telemetry_max_bytes) == {calib_bytes}
+
+
 def test_an_already_applied_review_is_recorded_without_a_second_post(
     wp8_root: Path,  # noqa: F811
 ) -> None:
@@ -3105,7 +3174,15 @@ def test_baseline_import_binds_the_route_identity_and_refuses_incomplete_values(
     with pytest.raises(WP8EvaluationError, match="strict bounded JSON"):
         import_step_baseline(env.run, env.ctx, b"{", now=NOW)
     assert load_baseline(env.run, baseline_id, identity).state == "absent"
-    import_step_baseline(env.run, env.ctx, json.dumps(body).encode(), now=NOW)
+    data = json.dumps(body).encode()
+    settings = env.run.settings
+    cap = settings.limits.model_copy(update={"max_baseline_import_bytes": len(data) - 1})
+    bounded = dataclasses.replace(env.run, settings=settings.model_copy(update={"limits": cap}))
+    with pytest.raises(WP8EvaluationError, match="strict bounded JSON"):
+        import_step_baseline(bounded, env.ctx, data, now=NOW)
+    cap = cap.model_copy(update={"max_baseline_import_bytes": len(data)})
+    bounded = dataclasses.replace(env.run, settings=settings.model_copy(update={"limits": cap}))
+    import_step_baseline(bounded, env.ctx, data, now=NOW)
     status = load_baseline(env.run, baseline_id, identity)
     assert status.state == "frozen" and status.baseline is not None
     assert status.baseline.first_step_seconds == 2.0

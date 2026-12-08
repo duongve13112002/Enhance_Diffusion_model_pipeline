@@ -352,6 +352,10 @@ for the full boundary and the current anonymous qualification-runner limit.
 
 WP8 no longer accepts `generation.quality_generations_per_row` (unsupported until implemented). `resources.max_resident_heavy_models` (decision 636) is a required integer of at least 1 with no source ceiling: the freeze refuses a route whose plan, support-preview, execute or candidate-review services could hold more heavy models at once, and the harness refuses a session at the cap with `residency_cap_exceeded` before any debit, never waiting or evicting ([docs/gpu-execution.md](../docs/gpu-execution.md)). Its required positive runtime budgets have no source week ceiling; wall runtime must still cover active runtime.
 
+The WP8 evaluation profile requires positive integer values for `limits.max_rubric_bytes`, `limits.max_supplement_bytes`, and `limits.max_source_image_bytes`. Preparation and reporting use the rubric limit for reading and parsing. Supplement loading uses the supplement limit for reading and parsing. Live fixture readers and the report image reader use the source-image limit.
+
+WP8 also requires positive integer byte budgets for the suite, ordinary run records, plan bundles, and baseline imports. The suite parser consumes the bytes checked against the frozen digest. The freeze record and settings have separate bootstrap bounds. The WP8 profile configures supplement case count, owned services per route, dilation probe count, and the character widths of gallery column labels and rubric anchors. The configured telemetry and operator-output limits apply to capture and parsing.
+
 **Listener rules:**
 - A non-loopback bind requires `allow_remote_bind: true`, `tls.mode: service` and a key.
 - Proxy mode keeps a loopback bind and also requires a key.

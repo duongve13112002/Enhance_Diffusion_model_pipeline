@@ -36,7 +36,6 @@ from image_correction.wp8_contracts import ServeCommand
 from image_correction.wp8_evaluation import WP8EvaluationError, owned_listener
 from image_correction.wp8_live import load_live_inputs
 from image_correction.wp8_live_io import (
-    MAX_OPERATOR_OUTPUT_BYTES,
     OPERATOR_COMMAND_UNRESOLVED,
     OWNED_CLEANUP_UNVERIFIED,
     OWNED_SERVICE_LAUNCH_FAILED,
@@ -296,9 +295,8 @@ def test_operator_runner_captures_one_bounded_result_and_stops_its_tree(
     packet.write_bytes(b"{}")
     profile = ROUTE_PROFILES[SDXL]
     fake = FakeClock()
-    runner = ProjectOperatorRunner(
-        wp8_root, wp8_root / ".tmp/logs", example_resources(), fake.clock
-    )
+    resources = example_resources().model_copy(update={"max_operator_output_bytes": 256})
+    runner = ProjectOperatorRunner(wp8_root, wp8_root / ".tmp/logs", resources, fake.clock)
     argv = runner.argv("fork", profile_path=profile, input_path=PACKET)
     assert argv[3] == "correction-review-fork"
     assert argv[-3:] == ["--fork-packet", str(packet.resolve()), "--confirm-reviewed-fork"]
@@ -331,10 +329,10 @@ def test_operator_runner_captures_one_bounded_result_and_stops_its_tree(
     assert Path(spawned[-1]["log_path"]).is_relative_to(wp8_root / ".tmp/logs")
     assert done.calls and done.calls[-1].startswith("stop:")
 
-    flood = Process(stdout=b"x" * (MAX_OPERATOR_OUTPUT_BYTES + 100))
+    flood = Process(stdout=b"x" * (resources.max_operator_output_bytes + 100))
     flood.exit_code = 0
     monkeypatch.setattr(wp8_live_process, "spawn_owned_python", spawn(flood))
-    assert len(run("fork").stdout) == MAX_OPERATOR_OUTPUT_BYTES + 1
+    assert len(run("fork").stdout) == resources.max_operator_output_bytes + 1
 
     hung = Process(stdout=b"")
     monkeypatch.setattr(wp8_live_process, "spawn_owned_python", spawn(hung))
@@ -407,7 +405,7 @@ def test_operator_runner_cleans_up_every_post_spawn_failure(
         """Labelled thread double records startup and bounded join attempts."""
 
         def __init__(self, stream: Any, limit: int) -> None:
-            assert stream is owner.stdout and limit == MAX_OPERATOR_OUTPUT_BYTES
+            assert stream is owner.stdout and limit == resources.max_operator_output_bytes
             if fault == "construct":
                 raise original
 

@@ -49,7 +49,7 @@ from image_correction.correction_review_operator import HumanPlanReview
 from image_correction.evaluation_cases import (
     EvaluationCase,
     EvaluationSuite,
-    load_evaluation_suite,
+    parse_evaluation_suite,
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
@@ -83,9 +83,7 @@ from image_correction.wp8_contracts import (
     outcome_for_state,
 )
 from image_correction.wp8_evaluation import (
-    MAX_SOURCE_IMAGE_BYTES,
     MAX_SOURCE_IMAGE_PIXELS,
-    MAX_SUITE_BYTES,
     PHASES_DIRECTORY,
     PLAN_DIRECTORY,
     REVIEW_DIRECTORY,
@@ -259,7 +257,6 @@ CANDIDATE_REJECTED_BY_REVIEW = "candidate_rejected_by_review"
 CANDIDATE_ROUTES_EXHAUSTED = "candidate_routes_exhausted"
 # Bounded parser limits (protocol-bound): a stored plan bundle or planning evidence copy
 # and one candidate artifact copy (the ArtifactRef byte bound).
-MAX_PLAN_BUNDLE_BYTES = 16_777_216
 MAX_CANDIDATE_ARTIFACT_BYTES = 268_435_456
 MAX_BASELINE_IMPORT_BYTES = 65_536
 MAX_STOP_DETAIL_CHARACTERS = 512
@@ -364,14 +361,15 @@ def load_live_inputs(run: FrozenRun, *, require_verified_fixtures: bool) -> Live
     if require_verified_fixtures and run.freeze.get("fixture_bytes_verified") is not True:
         raise WP8EvaluationError("live phases need a freeze that verified the fixture bytes")
     suite_bytes = read_project_file(
-        root, settings.suite.suite_path, directories={"configs"}, max_bytes=MAX_SUITE_BYTES
+        root,
+        settings.suite.suite_path,
+        directories={"configs"},
+        max_bytes=settings.limits.max_suite_bytes,
     )
     if _sha256(suite_bytes) != settings.suite.suite_sha256:
         raise WP8EvaluationError("Sprint 4 fixture changed after the freeze")
     try:
-        suite = load_evaluation_suite(
-            root, settings.suite.suite_path, strict_live=require_verified_fixtures
-        )
+        suite = parse_evaluation_suite(root, suite_bytes, strict_live=require_verified_fixtures)
     except (ValueError, OSError) as error:
         raise WP8EvaluationError("Sprint 4 fixture is invalid or its bytes differ") from error
     supplement = load_supplement(root, settings, verify_fixture_bytes=require_verified_fixtures)
@@ -403,6 +401,7 @@ class FixtureSources:
             raise WP8EvaluationError("live sources need a freeze that verified fixture bytes")
         self._root = run.store.project_root
         self._inputs = inputs
+        self._limits = run.settings.limits
 
     def load(self, unit: PlanningUnit) -> tuple[bytes, str]:
         expected_sha: str
@@ -410,7 +409,10 @@ class FixtureSources:
         if unit.suite_id == SUITE_ID:
             asset = self._inputs.suite.case(unit.case_id).source
             data = read_project_file(
-                self._root, asset.path, directories={"outputs"}, max_bytes=MAX_SOURCE_IMAGE_BYTES
+                self._root,
+                asset.path,
+                directories={"outputs"},
+                max_bytes=self._limits.max_source_image_bytes,
             )
             expected_sha, expected_type = asset.sha256, asset.media_type
         else:
@@ -421,7 +423,7 @@ class FixtureSources:
                 self._root,
                 case.source_path,
                 directories={"runs", "outputs"},
-                max_bytes=MAX_SOURCE_IMAGE_BYTES,
+                max_bytes=self._limits.max_source_image_bytes,
             )
             expected_sha, expected_type = case.source_sha256, case.media_type
         if _sha256(data) != expected_sha:
@@ -543,7 +545,10 @@ def _try_status(jobs: JobsClient, job_id: str) -> JobReceipt | None:
 def _telemetry(ctx: LiveContext, run: FrozenRun, origin: str) -> TelemetrySnapshot | None:
     try:
         return fetch_telemetry(
-            ctx.http, origin, timeout_seconds=run.settings.resources.local_http_timeout_seconds
+            ctx.http,
+            origin,
+            timeout_seconds=run.settings.resources.local_http_timeout_seconds,
+            max_bytes=run.settings.resources.max_telemetry_bytes,
         )
     except (LoopbackTransportError, WP8LiveError):
         return None
@@ -675,11 +680,13 @@ def _settle_unit(
     return _Observed(unit, receipt, submitted_at, clock.now(), clock.monotonic() - started)
 
 
-def _revalidate_bundle(data: bytes, request: CorrectionRequest | CorrectionRequestV06) -> Any:
+def _revalidate_bundle(
+    data: bytes, request: CorrectionRequest | CorrectionRequestV06, *, max_bytes: int
+) -> Any:
     """Revalidate a stored review bundle exactly as the operator CLI does."""
 
     try:
-        raw = load_strict_json(data, max_bytes=MAX_PLAN_BUNDLE_BYTES)
+        raw = load_strict_json(data, max_bytes=max_bytes)
         if not isinstance(raw, dict):
             raise ValueError("bundle is not an object")
         context = AuditPlanValidationContext(
@@ -726,7 +733,7 @@ def _record_unit_plan(
             reader,
             evidence,
             f"{PLAN_DIRECTORY}/{unit.unit_id}.evidence.json",
-            max_bytes=MAX_PLAN_BUNDLE_BYTES,
+            max_bytes=run.settings.limits.max_plan_bundle_bytes,
             reason=PLAN_BUNDLE_INVALID,
         )
     )
@@ -739,12 +746,15 @@ def _record_unit_plan(
             reader,
             bundle_record,
             f"{PLAN_DIRECTORY}/{unit.unit_id}.bundle.json",
-            max_bytes=MAX_PLAN_BUNDLE_BYTES,
+            max_bytes=run.settings.limits.max_plan_bundle_bytes,
             reason=PLAN_BUNDLE_INVALID,
         )
         bundle = _revalidate_bundle(
-            run.store.read_bytes(bundle_copy.relative_path, max_bytes=MAX_PLAN_BUNDLE_BYTES),
+            run.store.read_bytes(
+                bundle_copy.relative_path, max_bytes=run.settings.limits.max_plan_bundle_bytes
+            ),
             unit_request(run, inputs, unit),
+            max_bytes=run.settings.limits.max_plan_bundle_bytes,
         )
         plan = bundle.audit_plan
         audit_plan_sha = bundle.audit_plan_sha256
@@ -969,7 +979,12 @@ def _operator(
         input_path=input_path,
         timeout_seconds=run.settings.resources.operator_command_timeout_seconds,
     )
-    return parse_operator_output(result.stdout, kind=kind, exit_code=result.exit_code)
+    return parse_operator_output(
+        result.stdout,
+        kind=kind,
+        exit_code=result.exit_code,
+        max_bytes=run.settings.resources.max_operator_output_bytes,
+    )
 
 
 def _open_plan_row(run: FrozenRun, slot: MatrixSlot) -> RowRecord | None:
@@ -2624,10 +2639,14 @@ def _case_grounding(run: FrozenRun, case_id: str) -> wp8_grounding.CaseGrounding
         raise WP8EvaluationError(f"plan placement case {case_id} before the grounding gate")
     codes: tuple[str, ...] = ()
     if record.planning_evidence_path is not None:
-        data = run.store.read_bytes(record.planning_evidence_path, max_bytes=MAX_PLAN_BUNDLE_BYTES)
+        data = run.store.read_bytes(
+            record.planning_evidence_path, max_bytes=run.settings.limits.max_plan_bundle_bytes
+        )
         if _sha256(data) != record.planning_evidence_sha256:
             raise WP8EvaluationError(f"case {case_id} planning evidence copy changed")
-        codes = wp8_grounding.placement_codes_from_evidence(data, max_bytes=MAX_PLAN_BUNDLE_BYTES)
+        codes = wp8_grounding.placement_codes_from_evidence(
+            data, max_bytes=run.settings.limits.max_plan_bundle_bytes
+        )
     annotation = visual = None
     annotation_path = grounding_file_path(case_id, "annotation")
     if run.store.exists(annotation_path):
@@ -2705,7 +2724,7 @@ def import_step_baseline(
 
     require_unsealed(run)
     try:
-        value = load_strict_json(data, max_bytes=MAX_BASELINE_IMPORT_BYTES)
+        value = load_strict_json(data, max_bytes=run.settings.limits.max_baseline_import_bytes)
     except WP8ContractError as error:
         raise WP8EvaluationError("baseline import is not strict bounded JSON") from error
     keys = {
@@ -2870,7 +2889,6 @@ __all__ = [
     "GROUNDING_FILE_PREFIX",
     "GROUND_PHASE",
     "LIVE_PHASES",
-    "MAX_PLAN_BUNDLE_BYTES",
     "PHASE_STOP",
     "WATCHDOG_TRIGGERED",
     "FixtureSources",

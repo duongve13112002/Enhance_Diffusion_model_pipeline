@@ -68,7 +68,6 @@ from image_correction.wp8_live import (
     RouteFacts,
 )
 from image_correction.wp8_live_io import (
-    MAX_OPERATOR_OUTPUT_BYTES,
     OPERATOR_COMMAND_UNRESOLVED,
     OWNED_CLEANUP_UNVERIFIED,
     OWNED_SERVICE_LAUNCH_FAILED,
@@ -602,7 +601,7 @@ class ProjectOperatorRunner:
                 raise InfrastructureStopError(
                     OPERATOR_COMMAND_UNRESOLVED, "no operator output pipe"
                 )
-            reader = _BoundedReader(stream, MAX_OPERATOR_OUTPUT_BYTES)
+            reader = _BoundedReader(stream, resources.max_operator_output_bytes)
             reader.start()
             reader_started = True
             deadline = self._clock.monotonic() + timeout_seconds

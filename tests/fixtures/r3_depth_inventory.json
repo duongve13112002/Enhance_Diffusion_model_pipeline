@@ -1308,10 +1308,10 @@
   },
   {
     "file": "evaluation_cases.py",
-    "function": "load_evaluation_suite",
+    "function": "parse_evaluation_suite",
     "parser": "yaml.load",
     "ordinal": 1,
-    "call": "yaml.load(manifest.read_text(encoding='utf-8'), Loader=UniqueKeySafeLoader)",
+    "call": "yaml.load(data.decode('utf-8'), Loader=UniqueKeySafeLoader)",
     "bounded": false,
     "class": "YAML-separate",
     "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, caps physical/alias container depth at 64 and refuses cycles before construction. Operator-owned evaluation manifest read with the strict profile loader (decisions 457, 461); the JSON scanner is not a YAML composer. yaml.constructor.ConstructorError, mapping/sequence start events and the scalar and mapping node classes are passive types, individually enumerated in SAFE_MEMBERS; unsafe constructors remain inventoried/refused."

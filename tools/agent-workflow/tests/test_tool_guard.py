@@ -103,6 +103,21 @@ def test_d772_claude_duplicate_shell_arguments_deny(monkeypatch: pytest.MonkeyPa
     assert tg.main(["--git-mode", "worker", "--nested-only"]) == 2
 
 
+@pytest.mark.parametrize("args", [["--git-mode", "pm"], ["--git-mode", "worker", "--nested-only"]])
+def test_monitor_reuses_process_policy(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    tool_input = {"command": "Stop-Process -Name worker"}
+    monkeypatch.setattr(
+        pg, "read_tool_event", lambda: {"tool_name": "Monitor", "tool_input": tool_input}
+    )
+    monkeypatch.setattr(pg, "_log", lambda *_args: None)
+    assert tg.main(args) == 2
+    assert "BLOCKED by process_guard" in capsys.readouterr().err
+    tool_input["command"] = "echo healthy"
+    assert tg.main(args) == 0
+
+
 def verdict(
     repo: Path,
     command: str,

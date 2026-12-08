@@ -55,11 +55,7 @@ except BaseException:
         raise SystemExit(2) from None
     raise
 
-SHELL_TOOLS = {
-    "Bash",
-    "PowerShell",
-    "Monitor",
-}  # protocol-bound: tools whose input is a shell `command`
+SHELL_TOOLS = pg.SHELL_TOOLS
 NEVER_BLOCKED = {
     "Read",
     "Edit",
@@ -1358,6 +1354,9 @@ def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
             "is fixed; repair the config or the hook arguments with the Edit tool.\n"
         )
         return 2
+    # Monitor reaches this hook even when the standalone process hook has a shell-only matcher.
+    if tool == "Monitor" and (status := pg.enforce_shell_event(event)):
+        return status
     if args.git_mode != "pm":
         try:
             import nested_agent

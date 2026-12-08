@@ -1151,6 +1151,74 @@ def test_non_default_supplement_case_list_selects_the_diagnostic_units(wp8_root:
     assert diagnostic and set(diagnostic) == {"vi-mug", "zh-mug"}
 
 
+@pytest.mark.parametrize(
+    ("key", "section", "path_key"),
+    [
+        ("max_rubric_bytes", "scoring", "rubric_path"),
+        ("max_supplement_bytes", "suite", "supplement_path"),
+        ("max_suite_bytes", "suite", "suite_path"),
+    ],
+)
+def test_prepare_uses_the_required_input_byte_limit(
+    wp8_root: Path, key: str, section: str, path_key: str
+) -> None:
+    profile = wp8_root / SETTINGS_PATH
+    raw = yaml.safe_load(profile.read_bytes())
+    budget = (wp8_root / raw[section][path_key]).stat().st_size
+    raw["limits"][key] = budget - 1
+    profile.write_bytes(_dump(raw))
+    with pytest.raises(WP8EvaluationError, match="exceeds its byte bound"):
+        prepare(wp8_root)
+    del raw["limits"][key]
+    profile.write_bytes(_dump(raw))
+    with pytest.raises(WP8EvaluationError, match="profile is invalid"):
+        prepare(wp8_root)
+    raw["limits"][key] = budget
+    profile.write_bytes(_dump(raw))
+    assert getattr(prepare(wp8_root).settings.limits, key) == budget
+
+
+def test_load_supplement_uses_the_required_max_supplement_cases_limit(wp8_root: Path) -> None:
+    supplement = yaml.safe_load(
+        (wp8_root / "configs/evaluation/wp9-diagnostic-cases.yaml").read_bytes()
+    )
+    case_count = len(supplement["cases"])
+    assert case_count > 1
+
+    def with_cap(limit: int) -> Callable[[dict[str, Any]], None]:
+        def mutate(raw: dict[str, Any]) -> None:
+            case_id = supplement["cases"][0]["case_id"]
+            raw["suite"]["supplement_case_ids"] = [case_id]
+            raw["generation"]["supplement_seeds"] = {case_id: 20261003}
+            raw["limits"]["max_supplement_cases"] = limit
+
+        return mutate
+
+    write_settings(wp8_root, with_cap(case_count - 1))
+    settings = parse_wp8_settings((wp8_root / SETTINGS_PATH).read_bytes())
+    with pytest.raises(WP8EvaluationError, match="exceeds max_supplement_cases"):
+        load_supplement(wp8_root, settings, verify_fixture_bytes=False)
+    with pytest.raises(WP8EvaluationError, match="exceeds max_supplement_cases"):
+        prepare(wp8_root)
+    write_settings(wp8_root, with_cap(case_count))
+    run = prepare(wp8_root)
+    assert len(load_supplement(wp8_root, run.settings, verify_fixture_bytes=False)) == 1
+    assert run.settings.limits.max_supplement_cases == case_count
+
+
+def test_run_store_uses_the_configured_default_record_budget(wp8_root: Path) -> None:
+    profile = wp8_root / SETTINGS_PATH
+    raw = yaml.safe_load(profile.read_bytes())
+    raw["limits"]["max_record_bytes"] = 32
+    profile.write_bytes(_dump(raw))
+    run = prepare(wp8_root)
+    record = {"payload": "x" * run.settings.limits.max_record_bytes}
+    stored = run.store.create_json("test-limit.json", record)
+    with pytest.raises(WP8EvaluationError, match="exceeds its byte bound"):
+        run.store.read_json(stored.relative_path)
+    assert run.store.read_json(stored.relative_path, max_bytes=stored.byte_count)[0] == record
+
+
 def test_prepare_binds_the_configured_rubric_file_and_refuses_another(wp8_root: Path) -> None:
     raw = yaml.safe_load((wp8_root / "configs/evaluation/wp8-rubric.yaml").read_bytes())
     raw["naturalness_threshold"] = 2
@@ -2403,7 +2471,7 @@ def test_run_store_is_create_only_contained_and_canonical(wp8_root: Path) -> Non
     with pytest.raises(WP8EvaluationError, match="not canonical"):
         store.read_json("notes/spaced.json")
     with pytest.raises(WP8EvaluationError, match="outside runs"):
-        RunStore.open(wp8_root, "configs")
+        RunStore.open(wp8_root, "configs", max_record_bytes=4096)
     target = wp8_root / "runs/elsewhere"
     target.mkdir()
     link = store.run_root / "notes" / "linked"

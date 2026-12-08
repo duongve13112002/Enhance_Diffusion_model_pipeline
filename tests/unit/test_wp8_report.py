@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
+import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
@@ -1420,3 +1421,57 @@ def test_html_has_theme_tokens_and_a_phone_layout(
     )
     assert "@media (max-width:900px)" in html_text
     assert re.search(r"<(script|link|iframe)\b", html_text) is None
+
+
+def test_load_rubric_uses_configured_byte_and_anchor_limits(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    rubric = yaml.safe_load((wp8_root / "configs/evaluation/wp8-rubric.yaml").read_bytes())
+    rubric["semantic"]["anchors"][0] = "x" * 513
+    rubric_bytes = yaml.safe_dump(rubric, sort_keys=False).encode("utf-8")
+    custom_path = "configs/evaluation/wp8-rubric-custom.yaml"
+    (wp8_root / custom_path).write_bytes(rubric_bytes)
+    digest = hashlib.sha256(rubric_bytes).hexdigest()
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["scoring"]["rubric_path"] = custom_path
+        raw["scoring"]["rubric_sha256"] = digest
+        raw["limits"]["max_rubric_bytes"] = len(rubric_bytes)
+        raw["limits"]["max_rubric_anchor_characters"] = 513
+
+    write_settings(wp8_root, mutate)
+    run = prepare(wp8_root)
+    seal_run(run, now=NOW)
+    reloaded = load_frozen_run(wp8_root, run.run_root_relative)
+    loaded = wp8_report.load_rubric(reloaded)
+    assert len(loaded.semantic.anchors[0]) == 513
+    assert wp8_report.render_report(reloaded, now=NOW)["report_version"] == "v001"
+    with pytest.raises(WP8EvaluationError, match="exceeds its byte bound"):
+        wp8_report.load_rubric(with_limits(reloaded, max_rubric_bytes=len(rubric_bytes) - 1))
+    with pytest.raises(WP8EvaluationError, match="rubric is invalid"):
+        wp8_report.load_rubric(with_limits(reloaded, max_rubric_anchor_characters=512))
+
+
+def test_report_assets_use_configured_source_image_byte_limit(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    image_bytes = png("report-source")
+    source_path = "runs/report-source.png"
+    target = wp8_root / source_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(image_bytes)
+    digest = hashlib.sha256(image_bytes).hexdigest()
+
+    write_settings(
+        wp8_root, lambda raw: raw["limits"].update(max_source_image_bytes=len(image_bytes))
+    )
+    run = prepare(wp8_root)
+    assets = wp8_report._Assets(run)
+    loaded = assets.project(source_path, digest)
+    assert loaded.byte_count == len(image_bytes)
+    assert assets.read(loaded) == image_bytes
+    too_small = with_limits(run, max_source_image_bytes=len(image_bytes) - 1)
+    with pytest.raises(WP8EvaluationError, match="exceeds its byte bound"):
+        wp8_report._Assets(too_small).project(source_path, digest)
+    with pytest.raises(WP8EvaluationError, match="exceeds its byte bound"):
+        wp8_report._Assets(too_small).read(loaded)

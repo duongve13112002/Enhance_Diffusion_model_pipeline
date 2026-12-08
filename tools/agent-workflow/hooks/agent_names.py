@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from typing import Any
 
 POLICY_FIELDS = ("nested_agent_programs", "match_scope", "nested_agent_exemptions")
+# Shell tools with a command field in the PreToolUse envelope.
+SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
 LAUNCH = "launch"
 MENTIONS = "launch_and_mentions"
 # Protocol-bound grammar identifiers. Profiles choose which grammars to enable.

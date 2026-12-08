@@ -144,6 +144,8 @@ resources:
   # Per-request bound of loopback reads with no profile deadline (readiness probes and
   # the editor step-telemetry route).
   local_http_timeout_seconds: 5.0
+  max_telemetry_bytes: 65536
+  max_operator_output_bytes: 65536
   # Decision 636: heavy models (editor, SAM 3, Qwen replicas) the owned services can hold at
   # once, counted from their frozen profiles under the host GPU lease; over it a phase refuses.
   max_resident_heavy_models: 1
@@ -232,6 +234,18 @@ limits:
   max_report_bytes: 16777216
   max_rows: 256
   max_review_text_characters: 2048
+  max_rubric_bytes: 262144
+  max_supplement_bytes: 262144
+  max_source_image_bytes: 33554432
+  max_suite_bytes: 1048576
+  max_record_bytes: 4194304
+  max_plan_bundle_bytes: 16777216
+  max_baseline_import_bytes: 65536
+  max_supplement_cases: 16
+  max_owned_services_per_route: 4
+  max_dilation_probe_widths: 4
+  max_column_label_characters: 64
+  max_rubric_anchor_characters: 512
 delivery:
   allowed_asset_formats: [png, jpeg, webp]
   private_delivery_mode: local_html_and_private_claude_artifact

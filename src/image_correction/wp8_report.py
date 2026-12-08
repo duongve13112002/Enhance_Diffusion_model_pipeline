@@ -59,6 +59,7 @@ from image_correction.wp8_contracts import (
     Outcome,
     ReferenceVariant,
     RowRecord,
+    RunId,
     ScoreRecord,
     ScorerIdentity,
     StageMeasurement,
@@ -79,8 +80,6 @@ from image_correction.wp8_evaluation import (
     FORKS_DIRECTORY,
     FREEZE_NAME,
     JOBS_DIRECTORY,
-    MAX_RUBRIC_BYTES,
-    MAX_SOURCE_IMAGE_BYTES,
     MAX_SOURCE_IMAGE_PIXELS,
     OWNER_NAME,
     PHASES_DIRECTORY,
@@ -198,7 +197,7 @@ class AdjudicationRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     schema_version: Literal["r2-wp8-adjudication-v1"]
-    run_id: str = Field(min_length=1, max_length=64)
+    run_id: RunId
     row_slug: str = Field(min_length=1, max_length=256)
     image_role: Literal["raw", "final"]
     candidate_sha256: Sha256Digest
@@ -281,12 +280,12 @@ def load_rubric(run: FrozenRun) -> WP8Rubric:
         run.store.project_root,
         run.settings.scoring.rubric_path,
         directories={"configs"},
-        max_bytes=MAX_RUBRIC_BYTES,
+        max_bytes=run.settings.limits.max_rubric_bytes,
     )
     if hashlib.sha256(data).hexdigest() != run.settings.scoring.rubric_sha256:
         raise WP8EvaluationError("rubric digest differs from the frozen profile")
     try:
-        return parse_wp8_rubric(data)
+        return parse_wp8_rubric(data, limits=run.settings.limits)
     except WP8ContractError as error:
         raise WP8EvaluationError("rubric is invalid") from error
 
@@ -855,7 +854,7 @@ class _Assets:
             self._run.store.project_root,
             path,
             directories={"outputs", "runs"},
-            max_bytes=MAX_SOURCE_IMAGE_BYTES,
+            max_bytes=self._run.settings.limits.max_source_image_bytes,
         )
         return self._add(data, sha256=sha256, origin="project", path=path)
 
@@ -867,7 +866,7 @@ class _Assets:
                 self._run.store.project_root,
                 asset.relative_path,
                 directories={"outputs", "runs"},
-                max_bytes=MAX_SOURCE_IMAGE_BYTES,
+                max_bytes=self._run.settings.limits.max_source_image_bytes,
             )
         if hashlib.sha256(data).hexdigest() != asset.sha256:
             raise WP8EvaluationError(f"image {asset.relative_path} changed while reporting")

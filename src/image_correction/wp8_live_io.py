@@ -69,13 +69,11 @@ MULTIPART_BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 TELEMETRY_SCHEMA = "editor-step-telemetry-v1"
 TELEMETRY_PHASES = frozenset({"idle", "starting", "loaded", "denoising", "decoding", "finishing"})
 # Bounded parser limits (protocol-bound).
-MAX_TELEMETRY_BYTES = 65_536
 MAX_TELEMETRY_WORKERS = 64
 MAX_TELEMETRY_SLOT = 1_023
 MAX_TELEMETRY_STEPS = 65_536
 MAX_TELEMETRY_GENERATION = 2**31
 MAX_CANDIDATE_INDEX = 1_024
-MAX_OPERATOR_OUTPUT_BYTES = 65_536
 MAX_ERROR_BODY_BYTES = 4_096
 MAX_BOUNDARY_ATTEMPTS = 4
 _SOURCE_FILENAMES: Mapping[str, str] = {
@@ -639,10 +637,10 @@ def _optional_step(value: object) -> int | None:
     return step
 
 
-def parse_telemetry(data: bytes) -> TelemetrySnapshot:
+def parse_telemetry(data: bytes, *, max_bytes: int) -> TelemetrySnapshot:
     """Parse the editor step-telemetry route strictly (unique slots, known phases)."""
 
-    value = _strict_object(data, max_bytes=MAX_TELEMETRY_BYTES, label="step telemetry")
+    value = _strict_object(data, max_bytes=max_bytes, label="step telemetry")
     if set(value) != {"schema_version", "workers"} or value["schema_version"] != TELEMETRY_SCHEMA:
         raise WP8LiveError("step telemetry schema differs from the protocol")
     workers = value["workers"]
@@ -688,18 +686,20 @@ def parse_telemetry(data: bytes) -> TelemetrySnapshot:
     return TelemetrySnapshot(tuple(sorted(parsed, key=lambda item: item.slot)))
 
 
-def fetch_telemetry(http: HttpClient, origin: str, *, timeout_seconds: float) -> TelemetrySnapshot:
+def fetch_telemetry(
+    http: HttpClient, origin: str, *, timeout_seconds: float, max_bytes: int
+) -> TelemetrySnapshot:
     response = http.request(
         "GET",
         f"{loopback_origin(origin)}/v1/step-telemetry",
         headers={"Accept": "application/json"},
         body=None,
         timeout_seconds=timeout_seconds,
-        max_response_bytes=MAX_TELEMETRY_BYTES,
+        max_response_bytes=max_bytes,
     )
     if response.status != 200:
         raise WP8LiveError(f"step telemetry returned HTTP {response.status}")
-    return parse_telemetry(response.body)
+    return parse_telemetry(response.body, max_bytes=max_bytes)
 
 
 OperatorKind = Literal["register", "fork", "support-preview"]
@@ -755,8 +755,8 @@ class OperatorOutcome:
     payload: Mapping[str, object] | None
 
 
-def _operator_line(data: bytes) -> bytes | None:
-    if not 0 < len(data) <= MAX_OPERATOR_OUTPUT_BYTES:
+def _operator_line(data: bytes, max_bytes: int) -> bytes | None:
+    if not 0 < len(data) <= max_bytes:
         return None
     for ending in (b"\r\n", b"\n"):
         if data.endswith(ending):
@@ -767,15 +767,17 @@ def _operator_line(data: bytes) -> bytes | None:
     return data
 
 
-def parse_operator_output(data: bytes, *, kind: OperatorKind, exit_code: int) -> OperatorOutcome:
+def parse_operator_output(
+    data: bytes, *, kind: OperatorKind, exit_code: int, max_bytes: int
+) -> OperatorOutcome:
     """Classify one operator CLI run from its exit code and its single JSON line."""
 
     unresolved = OperatorOutcome("unresolved", None)
-    line = _operator_line(data)
+    line = _operator_line(data, max_bytes)
     if line is None:
         return unresolved
     try:
-        value = _strict_object(line, max_bytes=MAX_OPERATOR_OUTPUT_BYTES, label="operator output")
+        value = _strict_object(line, max_bytes=max_bytes, label="operator output")
     except WP8LiveError:
         return unresolved
     if exit_code == 2:

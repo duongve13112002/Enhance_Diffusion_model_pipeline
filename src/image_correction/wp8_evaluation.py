@@ -57,6 +57,7 @@ from pydantic import (
 import image_correction
 from image_correction import wp8_grounding
 from image_correction.config import (
+    MAX_CONFIG_BYTES,
     ConfigurationError,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
@@ -84,7 +85,7 @@ from image_correction.evaluation_cases import (
     EvaluationCase,
     EvaluationSuite,
     build_correction_request,
-    load_evaluation_suite,
+    parse_evaluation_suite,
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
@@ -188,15 +189,10 @@ QWEN_ADMISSION_NOT_REACHED = "qwen_admission_not_reached"
 # Protocol-bound bound of the stored refusal detail (the checker's redacted message).
 MAX_REFUSAL_DETAIL_CHARACTERS = 512
 # Bounded parser limits of WP8-owned inputs (protocol-bound).
-MAX_SUPPLEMENT_BYTES = 262_144
-MAX_SUPPLEMENT_CASES = 16
-MAX_SOURCE_IMAGE_BYTES = 33_554_432
 MAX_SOURCE_IMAGE_PIXELS = 67_108_864
-MAX_PROFILE_BYTES = 262_144
-MAX_SUITE_BYTES = 4_194_304
-MAX_RUBRIC_BYTES = 262_144
 MAX_RECEIPTS_PER_ROW = 8
-MAX_RECORD_BYTES = 4_194_304
+# Only the freeze is read before its WP8 profile can supply the operational read budget.
+MAX_FREEZE_BYTES = 4_194_304
 _DIGEST_CHUNK_BYTES = 1_048_576
 # Implementation closure bound into every freeze (artifact-bound layout): every module
 # of the running image_correction package, the harness entry point and the prompts.
@@ -481,16 +477,17 @@ def _segments(relative: str) -> tuple[str, ...]:
 class RunStore:
     """Create-only files below one contained run root; never follows links or overwrites."""
 
-    def __init__(self, project_root: Path, run_root: Path) -> None:
+    def __init__(self, project_root: Path, run_root: Path, *, max_record_bytes: int) -> None:
         self.project_root = project_root
         self.run_root = run_root
+        self.max_record_bytes = max_record_bytes
         try:
             self.relative_root = run_root.relative_to(project_root).as_posix()
         except ValueError as error:
             raise WP8EvaluationError("WP8 run root escaped the project") from error
 
     @classmethod
-    def open(cls, project_root: Path, run_root_relative: str) -> RunStore:
+    def open(cls, project_root: Path, run_root_relative: str, *, max_record_bytes: int) -> RunStore:
         try:
             resolved = resolve_project_path(
                 project_root, run_root_relative, approved_directories={"runs"}, require_exists=True
@@ -499,7 +496,7 @@ class RunStore:
             raise WP8EvaluationError("WP8 run root is missing or outside runs/") from error
         if not resolved.is_dir() or _is_link(resolved):
             raise WP8EvaluationError("WP8 run root must be a real directory")
-        return cls(project_root, resolved)
+        return cls(project_root, resolved, max_record_bytes=max_record_bytes)
 
     def project_relative(self, relative: str) -> str:
         """The project-relative path of a run-root file (for CLI and packet paths)."""
@@ -551,11 +548,12 @@ class RunStore:
         return data
 
     def read_json(
-        self, relative: str, *, max_bytes: int = MAX_RECORD_BYTES, canonical: bool = True
+        self, relative: str, *, max_bytes: int | None = None, canonical: bool = True
     ) -> tuple[Any, str]:
-        data = self.read_bytes(relative, max_bytes=max_bytes)
+        byte_budget = self.max_record_bytes if max_bytes is None else max_bytes
+        data = self.read_bytes(relative, max_bytes=byte_budget)
         try:
-            value = load_strict_json(data, max_bytes=max_bytes)
+            value = load_strict_json(data, max_bytes=byte_budget)
         except WP8ContractError as error:
             raise WP8EvaluationError(f"WP8 record {relative} is malformed") from error
         if canonical and canonical_json(value) != data:
@@ -638,12 +636,12 @@ def load_supplement(
         root,
         settings.suite.supplement_path,
         directories={"configs"},
-        max_bytes=MAX_SUPPLEMENT_BYTES,
+        max_bytes=settings.limits.max_supplement_bytes,
     )
     if _sha256_bytes(data) != settings.suite.supplement_sha256:
         raise WP8EvaluationError("diagnostic supplement digest differs from the profile")
     try:
-        raw = load_strict_yaml(data, max_bytes=MAX_SUPPLEMENT_BYTES)
+        raw = load_strict_yaml(data, max_bytes=settings.limits.max_supplement_bytes)
     except WP8ContractError as error:
         raise WP8EvaluationError("diagnostic supplement is malformed") from error
     if not isinstance(raw, dict) or set(raw) != {"schema", "cases"}:
@@ -652,7 +650,9 @@ def load_supplement(
         raise WP8EvaluationError("diagnostic supplement schema is unsupported")
     cases: dict[str, dict[str, Any]] = {}
     order: list[str] = []
-    for item in raw["cases"][: MAX_SUPPLEMENT_CASES + 1]:
+    if len(raw["cases"]) > settings.limits.max_supplement_cases:
+        raise WP8EvaluationError("diagnostic supplement exceeds max_supplement_cases")
+    for item in raw["cases"]:
         if (
             not isinstance(item, dict)
             or set(item) != {"case_id", "role", "source", "prompt", "verification"}
@@ -667,8 +667,6 @@ def load_supplement(
             raise WP8EvaluationError("diagnostic supplement repeats a case")
         cases[item["case_id"]] = item
         order.append(item["case_id"])
-    if len(order) > MAX_SUPPLEMENT_CASES:
-        raise WP8EvaluationError("diagnostic supplement exceeds its case bound")
     selected = list(settings.suite.supplement_case_ids)
     if any(item not in cases for item in selected) or selected != [
         item for item in order if item in selected
@@ -682,7 +680,10 @@ def load_supplement(
         width = height = None
         if verify_fixture_bytes:
             image = read_project_file(
-                root, source, directories={"runs", "outputs"}, max_bytes=MAX_SOURCE_IMAGE_BYTES
+                root,
+                source,
+                directories={"runs", "outputs"},
+                max_bytes=settings.limits.max_source_image_bytes,
             )
             try:
                 header = read_encoded_image_header(image, max_image_pixels=MAX_SOURCE_IMAGE_PIXELS)
@@ -1109,12 +1110,12 @@ def generated_profile_path(run_id: str, profile_id: str) -> str:
 def load_profile_source(
     root: Path, relative: str
 ) -> tuple[ResolvedRuntimeSettings, dict[str, Any], bytes]:
-    data = read_project_file(root, relative, directories={"configs"}, max_bytes=MAX_PROFILE_BYTES)
+    data = read_project_file(root, relative, directories={"configs"}, max_bytes=MAX_CONFIG_BYTES)
     try:
         # The raw profile is re-dumped into per-run profiles: the strict loader keeps an empty call
         # limit from becoming "no limit" on the way.
         raw = load_profile_yaml(data.decode("utf-8"))
-        resolved = load_runtime_settings(relative, root)
+        resolved = load_runtime_settings(relative, root, encoded=data)
     except (UnicodeError, yaml.YAMLError, ConfigurationError, ValidationError, ValueError) as error:
         raise WP8EvaluationError(f"runtime profile {relative} is invalid") from error
     if not isinstance(raw, dict):
@@ -1206,7 +1207,7 @@ def load_profile_record(store: RunStore, profile_id: str, root: Path) -> Profile
     if record.profile_id != profile_id:
         raise WP8EvaluationError(f"profile receipt {profile_id} names another profile")
     data = read_project_file(
-        root, record.relative_path, directories={"configs"}, max_bytes=MAX_PROFILE_BYTES
+        root, record.relative_path, directories={"configs"}, max_bytes=MAX_CONFIG_BYTES
     )
     if _sha256_bytes(data) != record.bytes_sha256:
         raise WP8EvaluationError(f"generated profile {profile_id} changed after its receipt")
@@ -1611,24 +1612,28 @@ def prepare_run(
         # claims V09 on code without it is refused, never silently treated as BLOCKED.
         raise WP8EvaluationError("the accepted C2 revision is not the running code's revision")
     suite_bytes = read_project_file(
-        root, settings.suite.suite_path, directories={"configs"}, max_bytes=MAX_SUITE_BYTES
+        root,
+        settings.suite.suite_path,
+        directories={"configs"},
+        max_bytes=settings.limits.max_suite_bytes,
     )
     if _sha256_bytes(suite_bytes) != settings.suite.suite_sha256:
         raise WP8EvaluationError("Sprint 4 fixture digest differs from the profile")
     try:
-        suite = load_evaluation_suite(
-            root, settings.suite.suite_path, strict_live=verify_fixture_bytes
-        )
+        suite = parse_evaluation_suite(root, suite_bytes, strict_live=verify_fixture_bytes)
     except (ValueError, ProjectPathError) as error:
         raise WP8EvaluationError("Sprint 4 fixture is invalid or its bytes differ") from error
     supplement = load_supplement(root, settings, verify_fixture_bytes=verify_fixture_bytes)
     rubric_bytes = read_project_file(
-        root, settings.scoring.rubric_path, directories={"configs"}, max_bytes=MAX_RUBRIC_BYTES
+        root,
+        settings.scoring.rubric_path,
+        directories={"configs"},
+        max_bytes=settings.limits.max_rubric_bytes,
     )
     if _sha256_bytes(rubric_bytes) != settings.scoring.rubric_sha256:
         raise WP8EvaluationError("rubric digest differs from the profile")
     try:
-        parse_wp8_rubric(rubric_bytes)
+        parse_wp8_rubric(rubric_bytes, limits=settings.limits)
     except WP8ContractError as error:
         raise WP8EvaluationError("rubric is invalid") from error
 
@@ -1682,7 +1687,7 @@ def prepare_run(
     if _is_link(run_root.parent):
         raise WP8EvaluationError("WP8 run root parent must not be a link")
     run_root.mkdir()
-    store = RunStore(root, run_root)
+    store = RunStore(root, run_root, max_record_bytes=settings.limits.max_record_bytes)
     created = now()
     store.create_json(
         OWNER_NAME,
@@ -2028,7 +2033,7 @@ def load_frozen_run(project_root: str | Path, run_root_relative: str) -> FrozenR
     """Reload and re-verify a frozen run before any phase or validation uses it."""
 
     root = resolve_project_root(project_root)
-    store = RunStore.open(root, run_root_relative)
+    store = RunStore.open(root, run_root_relative, max_record_bytes=MAX_FREEZE_BYTES)
     freeze, freeze_sha = store.read_json(FREEZE_NAME)
     if not isinstance(freeze, dict) or freeze.get("schema_version") != FREEZE_SCHEMA:
         raise WP8EvaluationError("WP8 freeze record is invalid")
@@ -2046,6 +2051,7 @@ def load_frozen_run(project_root: str | Path, run_root_relative: str) -> FrozenR
         raise WP8EvaluationError("WP8 evaluation profile is invalid") from error
     if settings.paths.run_root_for(str(freeze.get("run_id"))) != run_root_relative:
         raise WP8EvaluationError("WP8 run root does not match its freeze")
+    store = RunStore(root, store.run_root, max_record_bytes=settings.limits.max_record_bytes)
     if freeze.get("implementation") != implementation_closure(root):
         # Drift stops dependent execution; a changed harness needs a new run and freeze.
         raise WP8EvaluationError("WP8 harness implementation changed after its freeze")
@@ -3017,13 +3023,11 @@ def load_comparison(run: FrozenRun, slug: str) -> dict[str, Any]:
             run.store.project_root,
             run.settings.suite.suite_path,
             directories={"configs"},
-            max_bytes=MAX_SUITE_BYTES,
+            max_bytes=run.settings.limits.max_suite_bytes,
         )
         if _sha256_bytes(suite_bytes) != run.settings.suite.suite_sha256:
             raise WP8EvaluationError("comparison fixture changed")
-        case = load_evaluation_suite(run.store.project_root, run.settings.suite.suite_path).case(
-            slot.key.case_id
-        )
+        case = parse_evaluation_suite(run.store.project_root, suite_bytes).case(slot.key.case_id)
         references = [
             item.model_dump(mode="json") for item in case.references if item.send_to_editor
         ]
@@ -3740,7 +3744,6 @@ __all__ = [
     "FREEZE_NAME",
     "HARNESS_SCRIPT",
     "JOBS_DIRECTORY",
-    "MAX_RECORD_BYTES",
     "NO_ELIGIBLE_DEFECT",
     "OWNER_NAME",
     "PHASES_DIRECTORY",

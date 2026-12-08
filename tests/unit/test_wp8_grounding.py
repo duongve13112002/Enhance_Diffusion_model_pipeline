@@ -73,7 +73,6 @@ from image_correction.wp8_grounding import (
     placement_codes_from_evidence,
     union_overlap_area,
 )
-from image_correction.wp8_live import MAX_PLAN_BUNDLE_BYTES
 from tests.config_factories import make_requirement_planner_service
 
 PROPERTY = settings(database=None, derandomize=True, deadline=None, max_examples=200)
@@ -289,7 +288,7 @@ async def test_real_v08_review_evidence_makes_the_accepted_gate_unreachable(
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW
     assert outcome.review_bundle is None
     assert PLACEMENT_NOT_PERMITTED in outcome.reason_codes
-    codes = placement_codes_from_evidence(data, max_bytes=MAX_PLAN_BUNDLE_BYTES)
+    codes = placement_codes_from_evidence(data, max_bytes=len(data))
     assert codes == (PLACEMENT_NOT_PERMITTED,)
     # Decision 638: the accepted V09 is stale on the V10 code (cbebd5be), so the accepted gate
     # refuses it. The gate record of an accepted C2 needs re-qualification (live GPU, not_run).

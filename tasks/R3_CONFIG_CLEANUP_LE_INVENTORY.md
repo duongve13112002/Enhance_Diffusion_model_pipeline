@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **969** in 124 files. Classes: protocol-bound 758, artifact-bound 128, safety-bound 83.
+Total caps: **973** in 124 files. Classes: protocol-bound 758, artifact-bound 128, safety-bound 87.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -988,6 +988,10 @@ Total caps: **969** in 124 files. Classes: protocol-bound 758, artifact-bound 12
 | 967 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.get_bundle` | `bundle` | `max_bytes=self._bundle_file_max_bytes()` | - | protocol-bound | keep | R500 |
 | 968 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.get_curator_bundle` | `operation` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R551 |
 | 969 | `knowledge_production.py` | `ConcreteKnowledgeProductionService.get_curator_bundle` | `owner` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R551 |
+| 970 | `wp8_evaluation.py` | `load_frozen_run` | `settings_bytes` | `max_bytes=MAX_SETTINGS_BYTES` | - | safety-bound | keep | R552 |
+| 971 | `wp8_evaluation.py` | `load_profile_record` | `data` | `max_bytes=MAX_CONFIG_BYTES` | - | safety-bound | keep | R553 |
+| 972 | `wp8_evaluation.py` | `load_profile_source` | `data` | `max_bytes=MAX_CONFIG_BYTES` | - | safety-bound | keep | R553 |
+| 973 | `wp8_evaluation.py` | `prepare_run` | `settings_bytes` | `max_bytes=MAX_SETTINGS_BYTES` | - | safety-bound | keep | R552 |
 
 ## Reasons
 
@@ -1544,6 +1548,8 @@ Total caps: **969** in 124 files. Classes: protocol-bound 758, artifact-bound 12
 | R549 | protocol-bound | 4 | Partition search visits mathematical lower and upper bounds derived from the group sizes and admitted per-pass edit limit. |
 | R550 | protocol-bound | 1 | The retrieval request's wire query width is the same as the published concept retrieval contract. |
 | R551 | safety-bound | 3 | Reads an authenticated Curator owner or frozen-operation sidecar within the bounded parser envelope for service-owned metadata. |
+| R552 | safety-bound | 2 | WP8 reads its settings under the same input envelope as parse_wp8_settings, before any settings-derived budget exists. |
+| R553 | safety-bound | 2 | The receipt and its source are runtime profile YAML documents. WP8 uses the canonical runtime-profile parser's bootstrap envelope before loading or verifying them. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

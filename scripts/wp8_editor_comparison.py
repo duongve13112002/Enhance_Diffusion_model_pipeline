@@ -61,7 +61,6 @@ from image_correction.wp8_evaluation import (
 )
 from image_correction.wp8_live import (
     LIVE_PHASES,
-    MAX_BASELINE_IMPORT_BYTES,
     ReviewerFileInvalidError,
     import_step_baseline,
     load_live_inputs,
@@ -287,7 +286,10 @@ def cmd_import_baseline(
     del checkout
     run = _run(root, args.run_root)
     data = read_project_file(
-        root, args.baseline_file, directories={"runs"}, max_bytes=MAX_BASELINE_IMPORT_BYTES
+        root,
+        args.baseline_file,
+        directories={"runs"},
+        max_bytes=run.settings.limits.max_baseline_import_bytes,
     )
     inputs = load_live_inputs(run, require_verified_fixtures=True)
     ctx = production_context(run, inputs, logs=_logs_directory(run, "import-baseline", _now()))
