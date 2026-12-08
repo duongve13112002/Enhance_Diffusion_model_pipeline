@@ -28,3 +28,7 @@ Verbatim sections moved from `tasks/STATUS.md` to stay within the 20,000-charact
 ## Original standing rulings
 
 - **Standing rulings** Provisional 273, T-AUDIT-GATES and T-LANG-MODEL-FIRST [archive](STATUS-condensed-20261123.md). T-E2d/T-PLANNER-OBS and planner/WF-FIX/smoke 517 [archive](STATUS-condensed-20261108.md). Older pending local profiles, fix-round cap and Demo 2 fold [archive](STATUS-condensed-20261121.md).
+
+## Original Q53 note (archived 2026-12-08)
+
+- **Q53** Profile-scoped read-only access to the probe’s own skill directory. Other protected names and writes stay denied. Two reviews required. A3 inconclusive.
