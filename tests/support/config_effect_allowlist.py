@@ -2218,7 +2218,10 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     *_exempt(
         VALIDATION_GATE,
         "WP8 settings impose the configured limits before preparing the run.",
-        "wp8_contracts.py|WP8Settings.cross_checks|tests/unit/test_wp8_contracts.py::test_wp8_profile_shape_follows_its_limits",
+        (
+            "wp8_contracts.py|WP8Settings.cross_checks|"
+            "tests/unit/test_wp8_contracts.py::test_wp8_profile_shape_follows_its_limits"
+        ),
         (
             "wp8_contracts.LimitSettings.max_column_label_characters",
             "wp8_contracts.LimitSettings.max_dilation_probe_widths",
