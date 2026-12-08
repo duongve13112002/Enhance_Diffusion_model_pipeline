@@ -538,9 +538,8 @@ class EditOperation(AuditModel):
         return self
 
 
+# A review note whose text grants no search, network or credential authority.
 class QueryRequest(AuditModel):
-    """A review note whose text grants no search, network or credential authority."""
-
     query: BoundedText
     reason: BoundedText
 

@@ -34,6 +34,7 @@ from image_correction.knowledge_api import (
 )
 from image_correction.knowledge_runtime import assemble_knowledge_runtime_settings
 from image_correction.paths import ProjectPaths
+from image_correction.process_origin import child_origin_environment
 from image_correction.sam3_process_ownership import linux_process_group_ids
 from image_correction.service_boundary import load_inbound_security
 from image_correction.service_drain import DRAIN_PATH
@@ -767,6 +768,12 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
+def child_environment(root: Path) -> dict[str, str]:
+    """The child environment: project-only temp/site pinned to this process's package root."""
+
+    return {**project_environment(root), **child_origin_environment()}
+
+
 def run(argv: Sequence[str] | None = None) -> int:
     args = _parse(argv)
     cleanup_failures: list[str] = []
@@ -787,7 +794,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                 raise RebuildError("run_log_directory_required")
             logs = base / f"knowledge-index-rebuild-{uuid4().hex}"
             status = _owned_rebuild(
-                RebuildHost(paths.root, project_environment(paths.root)),
+                RebuildHost(paths.root, child_environment(paths.root)),
                 http,
                 listeners,
                 Timeouts(

@@ -177,13 +177,16 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
     expected_capabilities = object()
     calls: list[object] = []
     served: list[object] = []
+    deferred: list[bool] = []
     monkeypatch.setattr(
         server_module, "_load_editor_capabilities", lambda *_args: expected_capabilities
     )
     monkeypatch.setattr(
         server_module,
         "editor_service_from_settings",
-        lambda _resolved, *, capabilities: calls.append(capabilities) or service,
+        lambda _resolved, *, capabilities, defer_time_shared_vram: (
+            deferred.append(defer_time_shared_vram) or calls.append(capabilities) or service
+        ),
     )
     monkeypatch.setattr(
         server_module,
@@ -201,6 +204,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
     )
 
     assert calls[0] is expected_capabilities
+    assert deferred == [True]
     assert calls[1] == {
         "host": "127.0.0.1",
         "port": 8123,

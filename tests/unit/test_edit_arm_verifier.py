@@ -601,8 +601,11 @@ BASE_LEDGER_STACK: Final = {
     ),
     # Decisions 755/760 extend the manifest for the new named rewrite routes.
     # Decisions 869/870 add the standalone-window binding to the manifest.
+    # Decisions 896c/899 (afef2b53) add optional concept_select_max_calls_per_job and
+    # concept_select_model_id to named_primary_manifest_limits (+5/-1 lines); ArmJobManifest,
+    # parse_arm_job_manifest, load_arm_job_manifest and pre-Route-A limits remain unchanged.
     "src/image_correction/claude_arm_manifest.py": (
-        "9974e89db50daf0bf09fbca6ae28878a891cc96e91f5df0cd72f3fcf308fd2ba"
+        "6dab1f8e99be043f7fc62185c93eb30fef37f5c108da6dbe5a18b71699044609"
     ),
     # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): CALL_LIMIT_KEYS gained the two
     # ``gemini_max_calls_per_job`` / ``judge_max_calls_per_job`` entries (the only difference);

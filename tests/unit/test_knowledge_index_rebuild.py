@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from image_correction.knowledge_api import IndexStatus, ReaderBudgetTransition
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.service_drain import DRAIN_PATH
 from scripts.r3_e2e import knowledge_index_rebuild as rebuild
 
@@ -719,3 +720,49 @@ def test_curator_and_embedding_profile_validation(
 def test_rebuild_requires_explicit_profile_and_finite_operator_budgets(argument: list[str]) -> None:
     with pytest.raises(SystemExit, match="2"):
         rebuild._parse(["--project-root", ".", "--config", "foo", *argument])
+
+
+def test_rebuild_pins_child_origin_in_host_environment(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "prefix", str(project_tmp / ".venv"))
+    host = FakeHost(project_tmp)
+    http = FakeHttp(host).client()
+    seen_env: list[dict[str, str]] = []
+
+    def make_host(_root: Path, env: dict[str, str]) -> FakeHost:
+        seen_env.append(env)
+        return host
+
+    monkeypatch.setattr(rebuild, "_profiles", lambda _: (listeners(project_tmp), 19))
+    monkeypatch.setattr(rebuild, "Http", lambda: http)
+    monkeypatch.setattr(rebuild, "RebuildHost", make_host)
+    logs = project_tmp / "runs" / "chosen"
+    logs.mkdir(parents=True)
+    code = rebuild.run(
+        [
+            "--project-root",
+            str(project_tmp),
+            "--config",
+            "configured-knowledge",
+            "--embedding-profile",
+            "configured-embedding",
+            "--log-root",
+            str(logs),
+            "--startup-timeout-seconds",
+            "3",
+            "--poll-seconds",
+            "1",
+            "--shutdown-timeout-seconds",
+            "4",
+        ]
+    )
+    assert code == 0
+    assert len(seen_env) == 1
+    env = seen_env[0]
+    expected_root = str(package_root())
+    assert env["PYTHONPATH"] == expected_root
+    assert env[PARENT_PACKAGE_ROOT] == expected_root
+    assert env["PYTHONNOUSERSITE"] == "1"
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"

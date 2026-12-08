@@ -77,6 +77,7 @@ def test_the_names_of_the_new_role_and_label_are_the_documented_ones() -> None:
 )
 @example(role="sam_concept", trigger="named_sam_concept")
 @example(role="merged_vlm_primary", trigger="named_sam_concept")
+@example(role="concept_select_primary", trigger="named_primary_route")
 def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
     role: str, trigger: str
 ) -> None:
@@ -96,7 +97,10 @@ def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
         expected = (
             trigger == CLAUDE_PRIMARY_VLM_TRIGGER
             or (role == "sam_concept" and trigger == "named_sam_concept")
-            or (role == "reference_verify_primary" and trigger == "named_primary_route")
+            or (
+                role in {"reference_verify_primary", "concept_select_primary"}
+                and trigger == "named_primary_route"
+            )
         )
     else:
         expected = trigger in FALLBACKS

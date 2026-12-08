@@ -206,6 +206,7 @@ def capture_preflight(reader: ClaudeCountReader, seen: list[EscalationBatchCapac
 @example(role="reader", trigger="per_request")
 @example(role="count", trigger="primary_vlm_route")
 @example(role="reader", trigger="primary_count_route")
+@example(role="concept_select_primary", trigger="named_primary_route")
 def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
     role: str, trigger: str
 ) -> None:
@@ -242,11 +243,13 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "model_memory_confirm": "primary_vlm_route",  # T-E2f
         "sam_concept": "primary_vlm_route",  # T-VLM-GAPS-1B
     }
-    # Decision 755 adds the named primary label for exactly its two named primary roles; the
-    # reference verifier keeps its arm label as well (the rewrite role takes no other label).
+    # Decisions 755 and 896c/899 add the named primary label for the named primary roles; the
+    # reference verifier and concept selector keep their arm label as well (the rewrite role
+    # takes no other label).
     named_primary = trigger == "named_primary_route" and role in {
         "prompt_enhancement_primary",
         "reference_verify_primary",
+        "concept_select_primary",
     }
     # The standalone planner also takes the existing fallback labels.
     standalone_planner = (role, trigger) == ("planner", "primary_vlm_route")
