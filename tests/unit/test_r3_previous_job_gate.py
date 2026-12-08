@@ -32,6 +32,7 @@ from scripts.r3_e2e import pm_verdict as writer
 from scripts.r3_e2e import previous_job_gate as gate
 from scripts.r3_e2e.list_zero_reference_jobs import zero_reference_reason
 from scripts.r3_e2e.tool_config import ToolError
+from tests.unit.test_r3_list_zero_reference_jobs import make_r15_route_a_record
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 EXAMPLE = REPOSITORY / "configs" / "evaluation" / "r3-verdict-gate.example.yaml"
@@ -583,6 +584,65 @@ def test_zero_references_with_a_proven_allowed_reason_passes(tmp_path: Path) -> 
     assert (
         check(tmp_path, gate_config(zero_reference_allowed_reasons=[]), references=True)["verdict"]
         == "FAIL"
+    )
+
+
+def test_r15_route_a_picked_none_pool_empty_passes_gate_only_when_allowed(tmp_path: Path) -> None:
+    allowed_cfg = gate_config(zero_reference_allowed_reasons=["no_concept_matched"])
+    disallowed_cfg = gate_config(zero_reference_allowed_reasons=[])
+    r15_record = make_r15_route_a_record(("picked_none", "pool_empty"), job_id="gen-cnt-01")
+    job = zero_job(
+        tmp_path,
+        "gen-cnt-01",
+        job_id="gen-cnt-01",
+        retrieval=r15_record["retrieval"],
+    )
+    document = json.loads((job / "job.json").read_text("utf-8"))
+    document["record"]["concept_selection"] = r15_record["concept_selection"]
+    (job / "job.json").write_text(json.dumps(document), encoding="utf-8")
+    judge(job, allowed_cfg)
+    assert zero_reference_reason(document["record"], job_id="gen-cnt-01") == "no_concept_matched"
+    assert check(tmp_path, allowed_cfg, references=True)["verdict"] == "PASS"
+    disallowed = check(tmp_path, disallowed_cfg, references=True)
+    assert disallowed["verdict"] == "FAIL"
+    assert disallowed["failures"][0]["code"] == "references_zero"
+    assert disallowed["failures"][0]["detail"]["zero_reason"] == "no_concept_matched"
+
+    # Any Route-A failure (e.g. reply_invalid) stays reason_unrecorded and is refused.
+    failed_record = make_r15_route_a_record(("picked_none", "reply_invalid"), job_id="gen-cnt-02")
+    bad_job = zero_job(
+        tmp_path,
+        "gen-cnt-02",
+        job_id="gen-cnt-02",
+        retrieval=failed_record["retrieval"],
+    )
+    bad_doc = json.loads((bad_job / "job.json").read_text("utf-8"))
+    bad_doc["record"]["concept_selection"] = failed_record["concept_selection"]
+    (bad_job / "job.json").write_text(json.dumps(bad_doc), encoding="utf-8")
+    judge(bad_job, allowed_cfg)
+    failed_report = check(tmp_path, allowed_cfg, references=True)
+    assert failed_report["verdict"] == "FAIL"
+    assert [item["job"] for item in failed_report["failures"]] == [f"{SMOKE_ROOT}/run-0/gen-cnt-02"]
+    assert failed_report["failures"][0]["detail"]["zero_reason"] == "reason_unrecorded"
+
+    # A foreign stages.job_id fails closed at the gate even with valid Route-A zero outcomes.
+    foreign_record = make_r15_route_a_record(("picked_none", "pool_empty"), job_id="gen-cnt-99")
+    foreign_job = zero_job(
+        tmp_path,
+        "gen-cnt-03",
+        job_id="gen-cnt-03",
+        retrieval=foreign_record["retrieval"],
+    )
+    foreign_doc = json.loads((foreign_job / "job.json").read_text("utf-8"))
+    foreign_doc["record"]["concept_selection"] = foreign_record["concept_selection"]
+    (foreign_job / "job.json").write_text(json.dumps(foreign_doc), encoding="utf-8")
+    judge(foreign_job, allowed_cfg)
+    foreign_report = check(tmp_path, allowed_cfg, references=True)
+    assert foreign_report["verdict"] == "FAIL"
+    assert any(
+        item["job"] == f"{SMOKE_ROOT}/run-0/gen-cnt-03"
+        and item["detail"]["zero_reason"] == "reason_unrecorded"
+        for item in foreign_report["failures"]
     )
 
 

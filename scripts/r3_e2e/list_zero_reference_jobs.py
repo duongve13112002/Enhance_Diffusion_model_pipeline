@@ -27,6 +27,7 @@ Exit codes: 0 listed, 2 refused (unsafe path, unreadable or malformed record).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -37,6 +38,16 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from pydantic import ValidationError
+
+from image_correction.concept_selection_schema import (
+    PICKED_NONE,
+    POOL_EMPTY,
+    RECORD_VERSION_2,
+    RECORD_VERSION_3,
+    ConceptSelectionRecord,
+    parse_record,
+)
 from image_correction.e2e_job_evidence import KIND_EDIT, PLAN_FILE, kind_markers
 from image_correction.generation_keyword_evidence import (
     NO_REQUESTABLE_KEYWORDS,
@@ -121,6 +132,10 @@ _KEYWORD_RESOLUTION_KEYS: Final = frozenset(
         "above_threshold_counts",
     }
 )
+# Protocol-bound: closed Route-A zero-concept outcomes, versions, and stages schema version.
+_ROUTE_A_NO_CONCEPT_OUTCOMES: Final = frozenset({PICKED_NONE, POOL_EMPTY})
+_ROUTE_A_NO_CONCEPT_VERSIONS: Final = frozenset({RECORD_VERSION_2, RECORD_VERSION_3})
+_STAGES_RECORD_VERSION: Final = "1"
 # Protocol-bound: the closed set of reasons a job record gives for a keyword that was not
 # requested (the ``ExclusionReason`` values plus the two keyword statuses); any other string in
 # a record is reported as ``unknown`` and never echoed.
@@ -205,8 +220,162 @@ def _route_a(block: object) -> dict[str, Any] | None:
     }
 
 
-def _planner_no_concept(record: Mapping[str, Any], retrieval: Mapping[str, Any]) -> bool:
+def _knowledge_no_concept(
+    retrieval: Mapping[str, Any], requested: int, trim: Mapping[str, Any]
+) -> bool:
     """A complete, bound knowledge reply with an empty pool for every judged request."""
+    evidence = _mapping(retrieval.get("keyword_resolution"))
+    if set(evidence) != _KEYWORD_RESOLUTION_KEYS or evidence["record_version"] != "1":
+        return False
+    bundle_sha256 = evidence["bundle_sha256"]
+    if not all(
+        isinstance(digest, str) and _SHA256.fullmatch(digest) is not None
+        for digest in (bundle_sha256, evidence["request_sha256"], evidence["service_bundle_sha256"])
+    ):
+        return False
+    counts = evidence["above_threshold_counts"]
+    return (
+        bundle_sha256 == retrieval.get("bundle_sha256") == trim.get("bundle_sha256")
+        and isinstance(counts, list)
+        and len(counts) == requested
+        and all(type(count) is int and count == 0 for count in counts)
+    )
+
+
+def _route_a_no_concept(
+    record: Mapping[str, Any],
+    retrieval: Mapping[str, Any],
+    requested: int,
+    trim: Mapping[str, Any],
+    *,
+    job_id: object = None,
+) -> bool:
+    """A complete, bound Route-A concept selection proving zero matches across all requests."""
+    if retrieval["failure"] is not None:
+        return False
+    bundle_sha256 = retrieval.get("bundle_sha256")
+    if (
+        not isinstance(bundle_sha256, str)
+        or _SHA256.fullmatch(bundle_sha256) is None
+        or trim.get("bundle_sha256") != bundle_sha256
+        or reference_trim_problem(retrieval) is not None
+    ):
+        return False
+    stages = retrieval.get("stages")
+    if not isinstance(stages, Mapping):
+        return False
+    stage_job_id = stages.get("job_id")
+    stage_sha256 = stages.get("sha256")
+    source_sha256 = stages.get("source_sha256")
+    if (
+        stages.get("record_version") != _STAGES_RECORD_VERSION
+        or stages.get("bundle_sha256") != bundle_sha256
+        or "service_bundle_sha256" not in stages
+        or stages["service_bundle_sha256"] is not None
+        or stages.get("candidates") != []
+        or stages.get("kept") != []
+        or "verification" not in stages
+        or stages["verification"] != []
+        or not isinstance(stage_job_id, str)
+        or not stage_job_id
+        or (job_id is not None and stage_job_id != job_id)
+        or not isinstance(stage_sha256, str)
+        or _SHA256.fullmatch(stage_sha256) is None
+        or not isinstance(source_sha256, str)
+        or _SHA256.fullmatch(source_sha256) is None
+    ):
+        return False
+    stage_body = {key: value for key, value in stages.items() if key != "sha256"}
+    try:
+        stage_bytes = json.dumps(
+            stage_body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        return False
+    if hashlib.sha256(stage_bytes).hexdigest() != stage_sha256:
+        return False
+    stages_requested = stages.get("requested")
+    unselected = stages.get("catalogue_unselected")
+    if (
+        not isinstance(stages_requested, list)
+        or not isinstance(unselected, list)
+        or len(stages_requested) != requested
+        or not all(isinstance(item, str) and bool(item) for item in stages_requested)
+        or len(set(stages_requested)) != len(stages_requested)
+        or unselected != stages_requested
+    ):
+        return False
+    catalogue_selection = retrieval.get("catalogue_selection")
+    if not isinstance(catalogue_selection, Mapping):
+        return False
+    requested_set = set(stages_requested)
+    if set(catalogue_selection) != requested_set or not all(
+        isinstance(outcome, str) and outcome in _ROUTE_A_NO_CONCEPT_OUTCOMES
+        for outcome in catalogue_selection.values()
+    ):
+        return False
+    raw_selection = record.get("concept_selection")
+    if not isinstance(raw_selection, Mapping):
+        return False
+    try:
+        selection = parse_record(raw_selection)
+    except ValidationError:
+        return False
+    if (
+        not isinstance(selection, ConceptSelectionRecord)
+        or selection.record_version not in _ROUTE_A_NO_CONCEPT_VERSIONS
+        or selection.refusal is not None
+        or selection.stage_outcome is not None
+        or type(raw_selection.get("calls_dispatched")) is not int
+        or type(raw_selection.get("calls_ok")) is not int
+        or type(raw_selection.get("ledger_calls")) is not int
+        or selection.calls_ok != selection.calls_dispatched
+        or selection.ledger_calls != selection.calls_ok
+        or len(selection.keywords) != len(stages_requested)
+    ):
+        return False
+    seen_req_ids: set[str] = set()
+    seen_kw_ids: set[str] = set()
+    row_calls_total = 0
+    picked_none_count = 0
+    for row in selection.keywords:
+        if (
+            row.requirement_id in seen_req_ids
+            or row.keyword_id in seen_kw_ids
+            or row.requirement_id not in requested_set
+            or row.outcome not in _ROUTE_A_NO_CONCEPT_OUTCOMES
+            or row.outcome != catalogue_selection[row.requirement_id]
+            or row.pick is not None
+            or row.bound_assets != []
+            or row.bound_records != []
+            or row.reference_outcomes != {}
+            or (row.outcome == POOL_EMPTY and row.calls != 0)
+            or (
+                row.outcome == PICKED_NONE
+                and (
+                    row.calls < 1
+                    or not isinstance(row.reply_sha256, str)
+                    or _SHA256.fullmatch(row.reply_sha256) is None
+                )
+            )
+        ):
+            return False
+        if row.outcome == PICKED_NONE:
+            picked_none_count += 1
+        row_calls_total += row.calls
+        seen_req_ids.add(row.requirement_id)
+        seen_kw_ids.add(row.keyword_id)
+    return (
+        seen_req_ids == requested_set
+        and selection.calls_dispatched == row_calls_total
+        and selection.calls_ok >= picked_none_count
+    )
+
+
+def _planner_no_concept(
+    record: Mapping[str, Any], retrieval: Mapping[str, Any], *, job_id: object = None
+) -> bool:
+    """A complete, bound empty-pool proof: knowledge counts or Route-A all-unselected."""
     if (
         "merged_vlm" in record
         or "untrusted" in retrieval
@@ -228,25 +397,12 @@ def _planner_no_concept(record: Mapping[str, Any], retrieval: Mapping[str, Any])
         or requested < 1
     ):
         return False
-    evidence = _mapping(retrieval.get("keyword_resolution"))
-    if set(evidence) != _KEYWORD_RESOLUTION_KEYS or evidence["record_version"] != "1":
-        return False
-    bundle_sha256 = evidence["bundle_sha256"]
-    if not all(
-        isinstance(digest, str) and _SHA256.fullmatch(digest) is not None
-        for digest in (bundle_sha256, evidence["request_sha256"], evidence["service_bundle_sha256"])
-    ):
-        return False
     trim = _mapping(retrieval.get("reference_trim"))
-    counts = evidence["above_threshold_counts"]
-    return (
-        bundle_sha256 == retrieval.get("bundle_sha256") == trim.get("bundle_sha256")
-        and trim.get("sent") == []
-        and trim.get("dropped") == []
-        and isinstance(counts, list)
-        and len(counts) == requested
-        and all(type(count) is int and count == 0 for count in counts)
-    )
+    if trim.get("sent") != [] or trim.get("dropped") != []:
+        return False
+    if "keyword_resolution" in retrieval:
+        return _knowledge_no_concept(retrieval, requested, trim)
+    return _route_a_no_concept(record, retrieval, requested, trim, job_id=job_id)
 
 
 def zero_reference_reason(record: Mapping[str, Any], *, job_id: object = None) -> str | None:
@@ -254,7 +410,9 @@ def zero_reference_reason(record: Mapping[str, Any], *, job_id: object = None) -
 
     ``None`` for a skipped retrieval (the planner ledger was untrusted or retrieval did not run:
     a pipeline defect under S25, never an allowed reason). ``no_concept_matched`` when the merged
-    retrieval answered with zero concepts or the planner's knowledge reply proves empty pools.
+    retrieval answered with zero concepts, the planner's knowledge reply proves empty pools, or
+    a complete bound Route-A concept selection proves every requested requirement ended in
+    ``picked_none`` or ``pool_empty``.
     ``all_references_dropped`` means the bundle listed drops and sent nothing. Otherwise the
     reason is ``reason_unrecorded``. A recorded ``retrieval.failure`` is
     ``retrieval_failed:<code>`` and wins over both (decision 740; beside no-concept or drop
@@ -270,7 +428,7 @@ def zero_reference_reason(record: Mapping[str, Any], *, job_id: object = None) -
     concepts = merged.get("sent")
     dropped = _mapping(retrieval.get("reference_trim")).get("dropped")
     no_concept = (merged.get("status") == "ok" and type(concepts) is int and concepts == 0) or (
-        _planner_no_concept(record, retrieval)
+        _planner_no_concept(record, retrieval, job_id=job_id)
     )
     all_dropped = isinstance(dropped, list) and bool(dropped)
     if failure is not None:
