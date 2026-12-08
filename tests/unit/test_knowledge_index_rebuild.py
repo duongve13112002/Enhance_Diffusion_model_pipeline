@@ -9,6 +9,7 @@ import subprocess
 import sys
 from argparse import Namespace
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
-from image_correction.knowledge_api import IndexStatus
+from image_correction.knowledge_api import IndexStatus, ReaderBudgetTransition
 from image_correction.service_drain import DRAIN_PATH
 from scripts.r3_e2e import knowledge_index_rebuild as rebuild
 
@@ -24,6 +25,7 @@ BUILD = "build-" + "a" * 32
 ACTIVE = "snapshot-" + "b" * 24
 READY_ETAG = '"' + "c" * 64 + '"'
 KEY = "owned-dummy-curator-key"
+BUILD_REASON = "store_transfer_max_calls_exhausted"
 COVERAGE = {
     "complete": 4,
     "partial": 1,
@@ -60,6 +62,7 @@ class FakeHost(rebuild.RebuildHost):
         self.busy: set[int] = set()
         self.active: set[int] = set()
         self.spawned: list[str] = []
+        self.commands: list[tuple[str, ...]] = []
         self.stopped: list[int] = []
         self.ports: list[int] = []
         self.unowned: set[int] = set()
@@ -84,6 +87,7 @@ class FakeHost(rebuild.RebuildHost):
         record: Callable[[int, str], None],
     ) -> int:
         self.spawned.append(argv[2])
+        self.commands.append(tuple(argv))
         pid = len(self.spawned)
         self.active.add(pid)
         record(pid, f"identity-{pid}")
@@ -160,6 +164,8 @@ class FakeHttp:
         if path == rebuild.INDEX_PATH + "/builds":
             if self.mode == "refused":
                 return httpx.Response(403, json={"error": {"code": KEY, "message": KEY}})
+            if self.mode == "failed_replay":
+                return httpx.Response(200, json=status("failed", failureCode=BUILD_REASON))
             return httpx.Response(200, json=status("building"))
         if path.endswith("/activate"):
             if self.mode == "interrupt_activation":
@@ -178,9 +184,13 @@ class FakeHttp:
                 body["catalogueCoverage"] = COVERAGE
             return httpx.Response(200, json=body)
         if self.mode == "wrong_build":
-            return httpx.Response(200, json=status("ready", buildId="build-" + "d" * 32))
+            return httpx.Response(
+                200, json=status("failed", buildId="build-" + "d" * 32, failureCode=BUILD_REASON)
+            )
         if self.mode == "failed":
-            return httpx.Response(200, json=status("failed"))
+            return httpx.Response(200, json=status("failed", failureCode=BUILD_REASON))
+        if self.mode == "unsafe_failure":
+            return httpx.Response(200, json=status("failed", failureCode=KEY))
         state = "building" if self.mode == "timeout" or self.status_reads == 1 else "ready"
         return httpx.Response(200, json=status(state))
 
@@ -239,6 +249,23 @@ def test_build_then_ready_etag_then_activate_and_report(project_tmp: Path) -> No
     assert all(call.headers["Authorization"] == f"Bearer {KEY}" for call in calls)
     assert host.spawned == ["embedding-serve", "knowledge-serve"]
     assert host.stopped == [2, 1] and not host.active and not failures
+
+
+def test_reader_budget_pin_only_reaches_knowledge_child(project_tmp: Path) -> None:
+    host = FakeHost(project_tmp)
+    embedding, knowledge = listeners(project_tmp)
+    pin = f"{ACTIVE}:1"
+    rebuild._owned_rebuild(
+        host,
+        FakeHttp(host).client(),
+        (embedding, replace(knowledge, reader_budget_transition=ReaderBudgetTransition.parse(pin))),
+        rebuild.Timeouts(3, 1, 3, 4),
+        rebuild.Operation("transition"),
+        project_tmp / "logs",
+        [],
+    )
+    assert "--reader-budget-transition" not in host.commands[0]
+    assert host.commands[1][-2:] == ("--reader-budget-transition", pin)
 
 
 @pytest.mark.parametrize("port", [8092, 8099])
@@ -486,15 +513,51 @@ def test_windows_teardown_verifies_recorded_descendants_after_root_exit(
     assert stopped == [92] and host.tree_exited(child)
 
 
+@pytest.mark.parametrize(
+    ("mode", "error", "reason", "status_reads"),
+    [
+        ("failed", "index_build_failed", BUILD_REASON, 1),
+        ("failed_replay", "index_build_failed", BUILD_REASON, 0),
+        ("unsafe_failure", "index_build_failed", None, 1),
+        ("wrong_build", "index_build_changed", None, 1),
+    ],
+)
+def test_reports_only_the_closed_reason_from_the_same_build(
+    project_tmp: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    error: str,
+    reason: str | None,
+    status_reads: int,
+) -> None:
+    host = FakeHost(project_tmp)
+    fake = FakeHttp(host, mode)
+    operation = rebuild.Operation("failure-key")
+    failures: list[str] = []
+    with pytest.raises(rebuild.RebuildError, match=error):
+        execute(host, fake, operation, failures)
+    rebuild._print_failure(error, operation, None, failures)
+    output = capsys.readouterr().err
+    assert json.loads(output)["service_failure_code"] == reason
+    assert KEY not in output
+    assert fake.status_reads == status_reads
+    assert not host.active and failures == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"), [("ok", None), ("failed", BUILD_REASON), ("unsafe_failure", None)]
+)
 def test_dry_run_only_reads_status(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    mode: str,
+    reason: str | None,
 ) -> None:
     monkeypatch.setattr(sys, "prefix", str(project_tmp / ".venv"))
     host = FakeHost(project_tmp)
-    fake = FakeHttp(host)
-    fake.active = True
+    fake = FakeHttp(host, mode)
+    fake.active = mode == "ok"
     monkeypatch.setattr(rebuild, "_profiles", lambda _: ((listeners(project_tmp)[1],), 4))
     http = fake.client()
     monkeypatch.setattr(rebuild, "Http", lambda: http)
@@ -503,7 +566,9 @@ def test_dry_run_only_reads_status(
     )
     assert code == 0 and fake.calls[0].method == "GET" and len(fake.calls) == 1
     output = capsys.readouterr()
-    assert json.loads(output.out)["snapshot_id"] == ACTIVE
+    payload = json.loads(output.out)
+    assert payload["snapshot_id"] == (ACTIVE if fake.active else None)
+    assert payload["service_failure_code"] == reason
     assert KEY not in output.out + output.err
 
 

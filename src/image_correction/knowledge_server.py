@@ -54,6 +54,7 @@ from image_correction.knowledge_api import (
     KnowledgeAutoBundleService,
     KnowledgeProductionService,
     KnowledgePublicRuntimeConfig,
+    ReaderBudgetTransition,
     RuntimeFeatures,
     TrustedGatewayAuthorizer,
     create_knowledge_app,
@@ -174,6 +175,7 @@ def compose_curator_service(
     concept_retrieval_service: ConceptRetrievalPort | None = None,
     concept_backend_factories: ConceptBackendFactories | None = None,
     concept_pool_service: ConceptPoolPort | None = None,
+    reader_budget_transition: ReaderBudgetTransition | None = None,
 ) -> CuratorServiceComposition:
     """Create the configured store/API and explicitly selected production capabilities.
 
@@ -253,6 +255,10 @@ def compose_curator_service(
         runtime.store_limits,
     )
     production_enabled = api.enable_index and api.enable_retrieval and api.enable_bundles
+    if reader_budget_transition is not None and (
+        not production_enabled or production_service is not None
+    ):
+        raise KnowledgeRuntimeConfigurationError("index_transition_production_required")
     owned_embeddings: object = None
     concrete: ConcreteKnowledgeProductionService | None = None
     declaration: GpuLeaseManager | None = None
@@ -289,6 +295,7 @@ def compose_curator_service(
             pool_bindings=pool_bindings,
             transfer_reader_policy=configured_store_transfer_policy(resolved, index=True),
             transfer_reader_factory=lambda: configured_store_transfer_reader(resolved),
+            reader_budget_transition=reader_budget_transition,
         )
         production_service = concrete
         if auto.enabled and auto_bundle_service is None:
@@ -388,6 +395,7 @@ def compose_curator_service(
         # failed backend close on /health, as ``embed-serve`` does.
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
         catalogue_health=None if concrete is None else concrete.catalogue_coverage,
+        index_maintenance=None if concrete is None else concrete.index_maintenance,
         auto_bundle_service=auto_bundle_service,
         concept_retrieval_service=concept_retrieval_service,
         concept_pool_service=concept_pool_service,
@@ -674,6 +682,7 @@ def serve_curator_service(
     authorizer: TrustedGatewayAuthorizer | None = None,
     run_server: KnowledgeServerRunner | None = None,
     managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None = None,
+    reader_budget_transition: ReaderBudgetTransition | None = None,
 ) -> None:
     """Run the configured single-process asynchronous curator service.
 
@@ -702,6 +711,7 @@ def serve_curator_service(
             authorizer=authorizer,
             run_server=run_server,
             managed_embedding_backend_factory=managed_embedding_backend_factory,
+            reader_budget_transition=reader_budget_transition,
         )
 
 
@@ -711,11 +721,13 @@ def _serve_curator_service(
     authorizer: TrustedGatewayAuthorizer | None,
     run_server: KnowledgeServerRunner | None,
     managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None,
+    reader_budget_transition: ReaderBudgetTransition | None,
 ) -> None:
     composition = compose_curator_service(
         resolved,
         authorizer=authorizer,
         managed_embedding_backend_factory=managed_embedding_backend_factory,
+        reader_budget_transition=reader_budget_transition,
     )
     api = composition.api_settings
     try:

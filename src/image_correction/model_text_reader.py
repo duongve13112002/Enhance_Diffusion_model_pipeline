@@ -404,17 +404,20 @@ class ModelTextReader:
                 raise ModelTextReadingError("store_transfer_reader_deadline")
             if reply.model_identity != self.reader.model_id:
                 raise ModelTextReadingError("store_transfer_reader_identity_mismatch")
-            batch = StoreTransferBatch(
-                contract_version="store-transfer-reading/1",
-                policy=policy,
-                sources=batch_sources,
-                phrase_sha256=keys,
-                request_sha256=request,
-                binding_sha256=binding,
-                response_json=reply.content,
-                response_sha256=reply.sha256,
-            )
-            store_batch_answers(batch)
+            try:
+                batch = StoreTransferBatch(
+                    contract_version="store-transfer-reading/1",
+                    policy=policy,
+                    sources=batch_sources,
+                    phrase_sha256=keys,
+                    request_sha256=request,
+                    binding_sha256=binding,
+                    response_json=reply.content,
+                    response_sha256=reply.sha256,
+                )
+                store_batch_answers(batch)
+            except ValueError:
+                raise ModelTextReadingError("store_transfer_reader_reply_invalid") from None
             if len(canonical_json_bytes(batch.model_dump(mode="python"))) > self.max_envelope_bytes:
                 raise ModelTextReadingError("store_transfer_max_envelope_bytes_exhausted")
             batches.append(batch)

@@ -21,6 +21,7 @@ from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from image_correction.auto_reference_negation_judge import NegationJudgeError
 from image_correction.concept_catalog import (
     SEMANTIC_PROJECTIONS,
     CatalogueCoverage,
@@ -59,9 +60,11 @@ from image_correction.json_depth import (
     validate_json_bounded,
 )
 from image_correction.knowledge_api import (
+    INDEX_BUILD_FAILURE_CODES,
     BundleFreezeRequest,
     IndexStatus,
     KnowledgeApiError,
+    ReaderBudgetTransition,
     RetrievalRequest,
     _run_owned_thread,
 )
@@ -156,6 +159,7 @@ from image_correction.managed_embeddings import (
 from image_correction.model_text_contract import (
     StoreTransferSetupError,
     require_store_reader_policy,
+    store_batch_answers,
 )
 from image_correction.model_text_reader import ModelTextReader, ModelTextReadingError
 from image_correction.openai_embeddings import (
@@ -196,6 +200,8 @@ from image_correction.references import (
     ReferenceBindingCandidate,
     RightsAction,
     StoreReaderPolicy,
+    StoreTransferBatch,
+    StoreTransferSource,
 )
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.resources import wait_non_abandonable_task
@@ -267,6 +273,37 @@ _UNAVAILABLE_EMBEDDING_CODES = frozenset(
         "managed_embedding_cleanup_failed",
     }
 )
+
+
+def _index_build_failure_code(error: Exception) -> str:
+    if isinstance(error, ExceptionGroup):
+        codes = {_index_build_failure_code(item) for item in error.exceptions}
+        return codes.pop() if len(codes) == 1 else "index_build_multiple_failures"
+    if isinstance(error, TimeoutError):
+        return "index_build_timeout"
+    if isinstance(error, StoreTransferSetupError):
+        return "store_transfer_reader_policy_stale"
+    if isinstance(error, KnowledgeIndexError):
+        return "index_projection_invalid"
+    if isinstance(error, OpenAIEmbeddingError):
+        for code in (error.cause, error.remote_code):
+            if code in INDEX_BUILD_FAILURE_CODES and code is not None:
+                return code
+    if (
+        isinstance(
+            error,
+            (
+                KnowledgeApiError,
+                ModelTextReadingError,
+                OpenAIEmbeddingError,
+                ManagedEmbeddingError,
+                NegationJudgeError,
+            ),
+        )
+        and error.code in INDEX_BUILD_FAILURE_CODES
+    ):
+        return error.code
+    return "index_build_failed"
 
 
 def _embedding_refusal(error: Exception) -> KnowledgeApiError | None:
@@ -793,6 +830,47 @@ class _PersistedSnapshot(BaseModel):
     transfer_reader_policy: StoreReaderPolicy | None = None
 
 
+def _validate_transition_proof(snapshot: _PersistedSnapshot, policy: StoreReaderPolicy) -> None:
+    if snapshot.transfer_reader_policy != policy:
+        raise StoreTransferSetupError("store_transfer_reader_policy_stale")
+    batches: tuple[StoreTransferBatch, ...] | None = None
+    expected: set[StoreTransferSource] = set()
+    for record in snapshot.records:
+        candidate = record.candidate
+        proof = candidate.store_transfer_proof
+        if proof is None:
+            raise ValueError("maintenance requires complete store transfer proof")
+        if batches is None:
+            batches = proof.batches
+        elif batches != proof.batches:
+            raise ValueError("store transfer proof batches differ across records")
+        for role, phrases in (
+            ("allowed", candidate.transfer_policy.allowed_properties),
+            ("prohibited", candidate.transfer_policy.prohibited_properties),
+        ):
+            for phrase in phrases:
+                expected.add(
+                    StoreTransferSource(
+                        record_id=proof.record_id,
+                        payload_sha256=proof.payload_sha256,
+                        transfer_role=cast(Literal["allowed", "prohibited"], role),
+                        phrase_sha256=_digest_text(phrase),
+                    )
+                )
+    all_batches = batches or ()
+    if len(all_batches) > policy.max_calls:
+        raise ValueError("store transfer proof exceeds its pinned call cap")
+    sources: set[StoreTransferSource] = set()
+    for batch in all_batches:
+        require_store_reader_policy(batch.policy, policy, has_phrases=True)
+        store_batch_answers(batch)
+        if sources.intersection(batch.sources):
+            raise ValueError("store transfer proof repeats a source across batches")
+        sources.update(batch.sources)
+    if sources != expected:
+        raise ValueError("store transfer proof does not cover the snapshot sources")
+
+
 class _ProductionState(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -929,6 +1007,7 @@ class ConcreteKnowledgeProductionService:
         transfer_reader_policy: StoreReaderPolicy | None = None,
         transfer_reader_factory: Callable[[], ModelTextReader] | None = None,
         curator_context: CuratorContext | None = None,
+        reader_budget_transition: ReaderBudgetTransition | None = None,
     ) -> None:
         """``pool_bindings`` is the record of ok concept-pool results a request-v3 ``concept_id``
         is checked against (None: the route is off and a v3 concept keyword is refused)."""
@@ -940,6 +1019,8 @@ class ConcreteKnowledgeProductionService:
         self._transfer_reader_policy = transfer_reader_policy
         self._transfer_reader_factory = transfer_reader_factory
         self._curator_context = curator_context
+        self._reader_budget_transition = reader_budget_transition
+        self._transition_pointer: _ActiveSnapshotPointer | None = None
         if not embeddings.supports_bounded_cancellation:
             raise KnowledgeRuntimeConfigurationError(
                 "knowledge production requires bounded embedding cancellation"
@@ -1004,6 +1085,23 @@ class ConcreteKnowledgeProductionService:
             if self._active is not active:
                 coverage = None
             return self._status().model_copy(update={"catalogue_coverage": coverage})
+
+    def index_maintenance(self) -> bool:
+        return self._transition_pointer is not None
+
+    def _verify_transition_pointer(self) -> None:
+        if (
+            self._transition_pointer is not None
+            and self._read_owned_model(
+                self._paths.active_manifest,
+                _ActiveSnapshotPointer,
+                max_bytes=_ACTIVE_POINTER_MAX_BYTES,
+            )
+            != self._transition_pointer
+        ):
+            raise KnowledgeApiError(
+                409, "index_transition_pointer_changed", "The pinned active index changed."
+            )
 
     async def catalogue_key(self) -> CatalogueKey | None:
         """Identify the activated index and the current generation of this pinned store."""
@@ -1093,6 +1191,7 @@ class ConcreteKnowledgeProductionService:
         async with self._lock:
             if self._closed:
                 raise KnowledgeApiError(503, "production_service_closed", "Service is closed.")
+            self._verify_transition_pointer()
             if self._state.build_key_sha256 == key_sha256:
                 if self._state.build_actor_id != actor_id:
                     raise KnowledgeApiError(
@@ -1133,6 +1232,7 @@ class ConcreteKnowledgeProductionService:
             if expected_etag != self._status().etag:
                 raise KnowledgeApiError(409, "index_etag_mismatch", "Index status changed.")
             candidate = await _run_owned_index_stage(self._load_candidate_snapshot)
+            self._verify_transition_pointer()
             candidate_database = self._required_candidate_database()
             candidate_manifest = self._state.candidate_manifest_path
             if candidate_manifest is None:
@@ -1163,6 +1263,7 @@ class ConcreteKnowledgeProductionService:
                 skipped_rights_class=candidate.skipped_rights_class,
             )
             self._write_state()
+            self._transition_pointer = None
             return self._status()
 
     async def retrieve_for_curator(
@@ -1208,6 +1309,7 @@ class ConcreteKnowledgeProductionService:
         async with self._lock:
             if self._closed:
                 raise KnowledgeApiError(503, "production_service_closed", "Service is closed.")
+            self._require_serving_policy()
             active = self._active
             if current is not None:
                 self._retrieval_tasks.add(current)
@@ -1305,6 +1407,7 @@ class ConcreteKnowledgeProductionService:
         self, request: CuratorFreezeRequest, *, actor_id: str, idempotency_key: str
     ) -> FrozenReferenceBundle:
         async with self._bundle_lock:
+            self._require_serving_policy()
             receipt, grant = self._require_live_curator_receipt(actor_id, request.retrieval_receipt)
             trusted = RetrievalRequest(
                 **receipt.request.model_dump(by_alias=True),
@@ -1348,6 +1451,7 @@ class ConcreteKnowledgeProductionService:
             )
 
     async def get_bundle(self, bundle_id: str) -> FrozenReferenceBundle | None:
+        self._require_serving_policy()
         if _CURATOR_BUNDLE_ID.fullmatch(bundle_id) is None:
             return None
         bundle = self._read_owned_model(
@@ -1363,6 +1467,7 @@ class ConcreteKnowledgeProductionService:
     async def get_curator_bundle(
         self, bundle_id: str, *, actor_id: str
     ) -> FrozenReferenceBundle | None:
+        self._require_serving_policy()
         if _CURATOR_BUNDLE_ID.fullmatch(bundle_id) is None:
             return None
         owner = self._read_owned_model(
@@ -1402,6 +1507,7 @@ class ConcreteKnowledgeProductionService:
         idempotency_key: str,
         curator_receipt: str | None = None,
     ) -> FrozenReferenceBundle:
+        self._require_serving_policy()
         retrieval_request = request.retrieval_request
         ledger = request.ledger
         if retrieval_request is None or ledger is None:
@@ -1739,6 +1845,7 @@ class ConcreteKnowledgeProductionService:
         owned bundle is 410 ``bundle_expired``; a closed service is 503.
         """
 
+        self._require_serving_policy()
         self._require_auto_bundles_enabled()
         self._require_open()
         return self._owned_auto_bundle(bundle_id, principal_id)
@@ -2363,6 +2470,12 @@ class ConcreteKnowledgeProductionService:
         if self._closed:
             raise KnowledgeApiError(503, "production_service_closed", "Service is closed.")
 
+    def _require_serving_policy(self) -> None:
+        if self.index_maintenance():
+            raise KnowledgeApiError(
+                503, "index_maintenance", "Knowledge index maintenance is active."
+            )
+
     @asynccontextmanager
     async def _admitted_request(self) -> AsyncIterator[ActivatedKnowledgeIndex | None]:
         """Admit one auto-bundle request: refuse a closed service, capture the active
@@ -2371,6 +2484,7 @@ class ConcreteKnowledgeProductionService:
         current = asyncio.current_task()
         async with self._lock:
             self._require_open()
+            self._require_serving_policy()
             active = self._active
             if current is not None:
                 self._retrieval_tasks.add(current)
@@ -2678,10 +2792,6 @@ class ConcreteKnowledgeProductionService:
                 candidate_manifest,
                 "index_build_timeout",
             )
-        except ModelTextReadingError as error:
-            await self._settle_failed_build(
-                build_id, candidate_database, candidate_manifest, error.code
-            )
         except asyncio.CancelledError:
             await self._settle_failed_build(
                 build_id,
@@ -2689,12 +2799,12 @@ class ConcreteKnowledgeProductionService:
                 candidate_manifest,
                 "index_build_cancelled",
             )
-        except Exception:
+        except Exception as error:
             await self._settle_failed_build(
                 build_id,
                 candidate_database,
                 candidate_manifest,
-                "index_build_failed",
+                _index_build_failure_code(error),
             )
 
     async def _build_candidate(
@@ -3098,7 +3208,9 @@ class ConcreteKnowledgeProductionService:
             "skippedRightsClass": state.skipped_rights_class,
             "startedAt": state.started_at,
             "finishedAt": state.finished_at,
-            "failureCode": state.failure_code,
+            "failureCode": state.failure_code
+            if state.failure_code in INDEX_BUILD_FAILURE_CODES
+            else None,
         }
         return IndexStatus.model_validate({**payload, "etag": f'"{_canonical_sha256(payload)}"'})
 
@@ -3132,7 +3244,22 @@ class ConcreteKnowledgeProductionService:
                 max_bytes=_ACTIVE_POINTER_MAX_BYTES,
             )
             if pointer is None:
+                if self._reader_budget_transition is not None:
+                    raise KnowledgeRuntimeConfigurationError("index_transition_source_missing")
                 return None
+            expected_policy = self._transfer_reader_policy
+            transition = self._reader_budget_transition
+            if transition is not None:
+                if (
+                    pointer.snapshot_id != transition.snapshot_id
+                    or self._state.active_revision != pointer.snapshot_id
+                    or expected_policy is None
+                    or not 0 < transition.previous_max_calls < expected_policy.max_calls
+                ):
+                    raise KnowledgeRuntimeConfigurationError("index_transition_source_mismatch")
+                expected_policy = expected_policy.model_copy(
+                    update={"max_calls": transition.previous_max_calls}
+                )
             self._validate_candidate_path(pointer.manifest_path)
             self._validate_candidate_path(pointer.database_path)
             active = self._read_snapshot_manifest(
@@ -3141,11 +3268,18 @@ class ConcreteKnowledgeProductionService:
                 database_size_bytes=pointer.database_size_bytes,
                 manifest_size_bytes=pointer.manifest_size_bytes,
                 manifest_sha256=pointer.manifest_sha256,
+                expected_reader_policy=expected_policy,
+                require_transition_proof=transition is not None,
             )
             if active.snapshot.descriptor.snapshot_id != pointer.snapshot_id:
                 raise ValueError("active pointer snapshot identity mismatch")
+            if transition is not None:
+                self._transition_pointer = pointer
+                return None
             return active
         except KnowledgeStoredJsonError:
+            raise
+        except KnowledgeRuntimeConfigurationError:
             raise
         except StoreTransferSetupError as error:
             raise KnowledgeRuntimeConfigurationError(str(error)) from None
@@ -3176,6 +3310,8 @@ class ConcreteKnowledgeProductionService:
                 database_size_bytes=self._required_candidate_database_size(),
                 manifest_size_bytes=self._required_candidate_manifest_size(),
                 manifest_sha256=self._required_candidate_manifest_sha256(),
+                expected_reader_policy=self._transfer_reader_policy,
+                require_transition_proof=self.index_maintenance(),
             )
         except KnowledgeStoredJsonError:
             raise
@@ -3192,6 +3328,8 @@ class ConcreteKnowledgeProductionService:
         database_size_bytes: int,
         manifest_size_bytes: int,
         manifest_sha256: str,
+        expected_reader_policy: StoreReaderPolicy | None,
+        require_transition_proof: bool,
     ) -> ActivatedKnowledgeIndex:
         try:
             persisted = self._read_owned_model(
@@ -3224,9 +3362,13 @@ class ConcreteKnowledgeProductionService:
             raise
         if persisted is None:
             raise FileNotFoundError(manifest_path)
+        if require_transition_proof:
+            if expected_reader_policy is None:
+                raise StoreTransferSetupError("store_transfer_reader_policy_stale")
+            _validate_transition_proof(persisted, expected_reader_policy)
         require_store_reader_policy(
             persisted.transfer_reader_policy,
-            self._transfer_reader_policy,
+            expected_reader_policy,
             has_phrases=any(
                 record.candidate.transfer_policy.allowed_properties
                 or record.candidate.transfer_policy.prohibited_properties
@@ -3238,7 +3380,7 @@ class ConcreteKnowledgeProductionService:
             if proof is not None:
                 for batch in proof.batches:
                     require_store_reader_policy(
-                        batch.policy, self._transfer_reader_policy, has_phrases=True
+                        batch.policy, expected_reader_policy, has_phrases=True
                     )
         self._require_bound_descriptor(persisted.descriptor)
         if self._uses_mistral():

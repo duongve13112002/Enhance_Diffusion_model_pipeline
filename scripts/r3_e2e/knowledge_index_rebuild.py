@@ -27,7 +27,11 @@ import httpx
 
 from image_correction.config import ResolvedRuntimeSettings, load_service_settings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, validate_json_bounded
-from image_correction.knowledge_api import IndexStatus
+from image_correction.knowledge_api import (
+    INDEX_BUILD_FAILURE_CODES,
+    IndexStatus,
+    ReaderBudgetTransition,
+)
 from image_correction.knowledge_runtime import assemble_knowledge_runtime_settings
 from image_correction.paths import ProjectPaths
 from image_correction.sam3_process_ownership import linux_process_group_ids
@@ -64,6 +68,8 @@ ERROR_CODES = frozenset(
         "index_build_not_ready",
         "index_etag_mismatch",
         "index_candidate_missing",
+        "index_candidate_invalid",
+        "index_transition_pointer_changed",
         "store_transfer_reader_off_or_missing",
     }
 )
@@ -82,6 +88,7 @@ class Listener:
     response_bytes: int
     graceful_seconds: float
     authorization: str | None = field(repr=False)
+    reader_budget_transition: ReaderBudgetTransition | None = None
 
     @property
     def origin(self) -> str:
@@ -112,6 +119,7 @@ class Operation:
     key: str
     build_id: str | None = None
     activated: str | None = None
+    service_failure_code: str | None = None
 
 
 class Http:
@@ -442,6 +450,14 @@ def _start(
         "--config",
         str(listener.profile),
     ]
+    transition = listener.reader_budget_transition
+    if transition is not None:
+        command.extend(
+            (
+                "--reader-budget-transition",
+                f"{transition.snapshot_id}:{transition.previous_max_calls}",
+            )
+        )
     with _defer_interrupt():
         pid = host.spawn(
             command, logs / f"{listener.name}.out.log", logs / f"{listener.name}.err.log", record
@@ -528,6 +544,12 @@ def _stop(host: RebuildHost, http: Http, child: Child, timeouts: Timeouts) -> No
         host.sleep(_remaining(host, deadline, timeouts.poll, f"{listener.name}_cleanup_failed"))
 
 
+def _failure_reason(status: IndexStatus) -> str | None:
+    if status.state == "failed" and status.failure_code in INDEX_BUILD_FAILURE_CODES:
+        return status.failure_code
+    return None
+
+
 def _rebuild(
     host: RebuildHost,
     http: Http,
@@ -556,6 +578,9 @@ def _rebuild(
     operation.build_id = submitted.build_id
     if operation.build_id is None:
         raise RebuildError("index_build_id_invalid")
+    if submitted.state == "failed":
+        operation.service_failure_code = _failure_reason(submitted)
+        raise RebuildError("index_build_failed")
     if submitted.state == "idle" and submitted.active_revision is not None:
         operation.activated = submitted.active_revision
     else:
@@ -567,9 +592,10 @@ def _rebuild(
             if status.state == "ready" and status.candidate_revision is not None:
                 break
             if status.state != "building":
-                raise RebuildError(
-                    "index_build_failed" if status.state == "failed" else "index_not_ready"
-                )
+                if status.state == "failed":
+                    operation.service_failure_code = _failure_reason(status)
+                    raise RebuildError("index_build_failed")
+                raise RebuildError("index_not_ready")
             host.sleep(_remaining(host, deadline, timeouts.poll, "index_wait_timeout"))
         activated = request(
             "POST",
@@ -649,6 +675,7 @@ def _profiles(args: argparse.Namespace) -> tuple[Sequence[Listener], float]:
         api.max_response_bytes,
         api.server_graceful_shutdown_seconds,
         _authorization(resolved, api.inbound_api_key_file, api.tls),
+        getattr(args, "reader_budget_transition", None),
     )
     if args.dry_run:
         return (knowledge,), runtime.build_timeout_seconds
@@ -713,11 +740,18 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--poll-seconds", type=_seconds)
     parser.add_argument("--shutdown-timeout-seconds", type=_seconds)
     parser.add_argument("--idempotency-key")
+    parser.add_argument(
+        "--reader-budget-transition",
+        type=ReaderBudgetTransition.parse,
+        metavar="SNAPSHOT_ID:PREVIOUS_MAX_CALLS",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Read existing status via GET only")
     args = parser.parse_args(argv)
     if args.dry_run:
         if args.idempotency_key is not None:
             parser.error("--idempotency-key requires a rebuild")
+        if args.reader_budget_transition is not None:
+            parser.error("--reader-budget-transition requires a rebuild")
     else:
         for option in (
             "embedding_profile",
@@ -781,6 +815,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         "snapshot_id": status.active_revision,
         "state": status.state,
         "build_id": status.build_id,
+        "service_failure_code": _failure_reason(status),
         "coverage": None
         if status.catalogue_coverage is None
         else status.catalogue_coverage.aggregate(),
@@ -797,6 +832,9 @@ def _print_failure(
             {
                 "error": code,
                 "build_id": None if operation is None else operation.build_id,
+                "service_failure_code": None
+                if operation is None
+                else operation.service_failure_code,
                 "idempotency_key": None if operation is None else operation.key,
                 "activated_snapshot_id": None if operation is None else operation.activated,
                 "log_directory": None if logs is None else logs.name,

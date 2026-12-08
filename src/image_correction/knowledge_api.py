@@ -295,6 +295,148 @@ class TrustedGatewayAuthorizer(Protocol):
         """Return only identity proven by the trusted gateway integration."""
 
 
+# Protocol-bound build diagnostics. Raw backend text never crosses this boundary.
+INDEX_BUILD_FAILURE_CODES = frozenset(
+    {
+        "index_build_failed",
+        "index_build_timeout",
+        "index_build_cancelled",
+        "index_build_interrupted",
+        "index_build_multiple_failures",
+        "index_projection_invalid",
+        "store_transfer_reader_policy_stale",
+        "store_transfer_reader_off_or_missing",
+        "store_transfer_max_calls_exhausted",
+        "store_transfer_max_envelope_bytes_exhausted",
+        "store_transfer_phrase_invalid",
+        "store_transfer_reader_deadline",
+        "store_transfer_reader_identity_mismatch",
+        "store_transfer_reader_provider_mismatch",
+        "store_transfer_reader_reply_invalid",
+        "store_transfer_reader_unavailable",
+        "store_transfer_window_missing",
+        "store_transfer_window_unreadable",
+        "store_transfer_window_spent",
+        "store_transfer_window_raise_pending",
+        "model_text_reader_binding_invalid",
+        "model_text_reader_calls_exhausted",
+        "model_text_reader_cancelled",
+        "model_text_reader_deadline",
+        "model_text_reader_envelope_unconfigured",
+        "model_text_reader_failed",
+        "model_text_reader_inactive",
+        "model_text_reader_job_binding_changed",
+        "model_text_reader_job_unbound",
+        "model_text_reader_payload_oversized",
+        "model_text_reader_policy_changed",
+        "model_text_reader_provider_mismatch",
+        "model_text_reader_replay_refused",
+        "model_text_reader_reply_binding_mismatch",
+        "model_text_reader_reply_invalid",
+        "model_text_reader_reply_oversized",
+        "model_text_reader_reply_unbound",
+        "model_text_reader_unavailable",
+        "reader_cloud_not_allowed",
+        "reader_request_unbound",
+        "reader_reply_missing",
+        "audit_cancelled",
+        "audit_budget_exhausted",
+        "audit_deadline_exceeded",
+        "audit_safety_blocked",
+        "audit_provider_failure",
+        "audit_setup_refused",
+        "audit_internal_error",
+        "audit_job_not_admitted",
+        "audit_cloud_not_allowed",
+        "audit_call_kind_invalid",
+        "audit_reply_unstorable",
+        "audit_reply_response_invalid",
+        "audit_reply_response_too_large",
+        "audit_reply_response_unavailable",
+        "audit_reply_truncated",
+        "audit_reply_stop_reason_unexpected",
+        "audit_reply_content_blocks_invalid",
+        "audit_reply_text_block_invalid",
+        "audit_reply_credential_in_reply",
+        "audit_reply_http200_unreadable",
+        "audit_reply_reasoning_unexpected",
+        "model_mismatch",
+        "response_validation_failed",
+        "response_schema_required",
+        "deadline_exceeded",
+        "request_budget_mismatch",
+        "endpoint_unavailable",
+        "endpoint_http_error",
+        "invalid_response",
+        "service_unavailable",
+        "invalid_completion",
+        "response_too_large",
+        "runtime_response_mismatch",
+        "truncated_response",
+        "unexpected_reasoning_output",
+        "unsupported_finish_state",
+        "evidence_write_failed",
+        "embedding_batch_size_invalid",
+        "embedding_client_closed",
+        "embedding_closed",
+        "embedding_count_mismatch",
+        "embedding_dimension_mismatch",
+        "embedding_extension_forbidden",
+        "embedding_identity_mismatch",
+        "embedding_identity_unavailable",
+        "embedding_image_unsupported",
+        "embedding_index_mismatch",
+        "embedding_input_invalid",
+        "embedding_input_kind_required",
+        "embedding_input_too_large",
+        "embedding_model_mismatch",
+        "embedding_overloaded",
+        "embedding_probe_policy_mismatch",
+        "embedding_request_failed",
+        "embedding_response_invalid",
+        "embedding_response_too_large",
+        "embedding_result_incomplete",
+        "embedding_role_not_acknowledged",
+        "embedding_role_not_processed",
+        "embedding_timeout",
+        "embedding_unavailable",
+        "embedding_vector_invalid",
+        "embedding_vector_non_finite",
+        "managed_embedding_backend_unavailable",
+        "managed_embedding_cleanup_failed",
+        "managed_embedding_closed",
+        "managed_embedding_failed",
+        "managed_embedding_overloaded",
+        "managed_embedding_timeout",
+        "managed_embedding_cancelled",
+        "managed_embedding_invalid_input",
+        "managed_embedding_invalid_response",
+        "managed_embedding_modality_unsupported",
+        "gpu_lease_conflict",
+        "gpu_lease_failed",
+        "gpu_lease_stranded",
+        "gpu_lease_timeout",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderBudgetTransition:
+    """A one-operation pin for raising the Reader 2 build-call ceiling in place."""
+
+    snapshot_id: str
+    previous_max_calls: int
+
+    @classmethod
+    def parse(cls, value: str) -> ReaderBudgetTransition:
+        snapshot_id, separator, cap = value.partition(":")
+        if not separator or not re.fullmatch(r"snapshot-[a-f0-9]{24}", snapshot_id):
+            raise ValueError("expected snapshot ID and previous call limit")
+        if not re.fullmatch(r"[1-9][0-9]*", cap):
+            raise ValueError("expected a positive previous call limit")
+        return cls(snapshot_id, int(cap))
+
+
 class IndexStatus(StrictApiModel):
     build_id: str | None = Field(alias="buildId")
     state: Literal["idle", "building", "ready", "failed"]
@@ -542,9 +684,11 @@ class _KnowledgeBoundaryMiddleware:
         *,
         settings: KnowledgeApiSettings,
         load: ActiveRequests | None = None,
+        index_maintenance: Callable[[], bool] | None = None,
     ) -> None:
         self._app = app
         self._settings = settings
+        self._index_maintenance = index_maintenance
         # The one count of admitted requests: this boundary writes it, the signal source reads it.
         self._load = ActiveRequests() if load is None else load
         self._active_lock = asyncio.Lock()
@@ -560,6 +704,15 @@ class _KnowledgeBoundaryMiddleware:
             await self._app(scope, receive, send)
             return
         request_id = uuid4().hex
+        if (
+            self._index_maintenance is not None
+            and self._index_maintenance()
+            and _uses_serving_index(scope["path"])
+        ):
+            await _send_error(
+                send, 503, "index_maintenance", "Knowledge index maintenance is active.", request_id
+            )
+            return
         if _content_length(scope) > self._settings.max_request_bytes:
             await _send_error(
                 send, 413, "request_too_large", "Request payload is too large.", request_id
@@ -805,6 +958,19 @@ class _KnowledgeSignals:
         )
 
 
+def _uses_serving_index(path: str) -> bool:
+    return any(
+        path == route or path.startswith(f"{route}/")
+        for route in (
+            f"{_API_PREFIX}/retrieval",
+            f"{_API_PREFIX}/bundles",
+            AUTO_BUNDLE_ROUTE_PREFIX,
+            CONCEPT_POOL_ROUTE,
+            CONCEPT_RETRIEVAL_ROUTE,
+        )
+    )
+
+
 def create_knowledge_app(
     *,
     store: KnowledgeStore,
@@ -817,6 +983,7 @@ def create_knowledge_app(
     lease_declaration: GpuLeaseManager | None = None,
     health_reason: Callable[[], str | None] = lambda: None,
     catalogue_health: Callable[[], Awaitable[CatalogueCoverage | None]] | None = None,
+    index_maintenance: Callable[[], bool] | None = None,
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
     concept_retrieval_service: ConceptRetrievalPort | None = None,
     concept_pool_service: ConceptPoolPort | None = None,
@@ -929,7 +1096,12 @@ def create_knowledge_app(
         expose_headers=["ETag", "X-Request-ID"],
     )
     active = ActiveRequests()
-    app.add_middleware(_KnowledgeBoundaryMiddleware, settings=api_settings, load=active)
+    app.add_middleware(
+        _KnowledgeBoundaryMiddleware,
+        settings=api_settings,
+        load=active,
+        index_maintenance=index_maintenance,
+    )
     pools = tuple(
         dict.fromkeys(
             pool

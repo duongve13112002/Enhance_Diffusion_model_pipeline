@@ -80,6 +80,7 @@ from .flux2_service_concurrency_smoke import (
     run_flux2_service_concurrency_qualification,
 )
 from .flux2_smoke import Flux2QualificationError, run_flux2_live_qualification
+from .knowledge_api import ReaderBudgetTransition
 from .knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_embedding_service_settings,
@@ -479,6 +480,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     knowledge_serve.add_argument("--project-root", type=Path, default=Path.cwd())
     knowledge_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    knowledge_serve.add_argument(
+        "--reader-budget-transition",
+        type=ReaderBudgetTransition.parse,
+        metavar="SNAPSHOT_ID:PREVIOUS_MAX_CALLS",
+        help="Pin the active snapshot for an in-place Reader 2 call-cap increase",
+    )
 
     embedding_serve = subparsers.add_parser(
         "embedding-serve",
@@ -1804,7 +1811,11 @@ def _knowledge_serve(args: argparse.Namespace) -> int:
     try:
         resolved = load_service_settings(args.config, args.project_root, "knowledge")
         _require_project_environment(resolved)
-        serve_curator_service(resolved)
+        transition = getattr(args, "reader_budget_transition", None)
+        if transition is None:
+            serve_curator_service(resolved)
+        else:
+            serve_curator_service(resolved, reader_budget_transition=transition)
     except TrustedGatewayIntegrationRequiredError:
         print(
             json.dumps({"status": "unsupported", "reason": "trusted_gateway_integration_required"})
