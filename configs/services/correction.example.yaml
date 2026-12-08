@@ -823,7 +823,7 @@ correction:
     #   max_attempts: 3
     #   retry_backoff_seconds: 0.5
     #   cancel_poll_interval_seconds: 0.05
-    #   max_bundle_bytes: 1048576
+    #   max_bundle_bytes: 8388608
     #   max_blob_bytes: 16777216
     #   max_total_blob_bytes: 67108864
     #   allowed_media_types: ["image/png", "image/jpeg", "image/webp"]
