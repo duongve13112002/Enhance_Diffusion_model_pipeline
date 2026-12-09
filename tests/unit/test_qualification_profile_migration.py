@@ -15,6 +15,7 @@ from image_correction.reviewed_authorizations import (
 from tests.support.profile_identity_history import (
     pre_672_676_arm_overlay_bytes,
     pre_672_verifier_overlay_bytes,
+    pre_3644d8c7_bundle_bound_overlay_bytes,
     pre_candidate_check_profile_payload,
 )
 from tests.support.qualification_migration import without_fixture_plan, without_fixture_plan_bytes
@@ -71,6 +72,9 @@ def test_approved_queue_leaves_alone_change_each_bound_profile_and_composition(t
                 historical = pre_672_676_arm_overlay_bytes(historical)
             elif name == "configs/overlays/claude-haiku-primary-verifier.example.yaml":
                 historical = pre_672_verifier_overlay_bytes(historical)
+            elif name == "configs/overlays/route-a-generation.example.yaml":
+                # 3644d8c7 raised the auto-bundle client bound 1 MiB -> 8 MiB, the one changed line.
+                historical = pre_3644d8c7_bundle_bound_overlay_bytes(historical)
             assert hashlib.sha256(without_fixture_plan_bytes(historical)).hexdigest() == previous, (
                 name
             )

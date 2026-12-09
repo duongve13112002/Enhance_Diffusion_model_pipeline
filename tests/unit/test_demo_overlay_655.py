@@ -37,6 +37,7 @@ from tests.support.profile_identity_history import (
     pre_755_base_profile_bytes,
     pre_760_base_profile_bytes,
     pre_787_base_profile_bytes,
+    pre_b1reader_base_profile_bytes,
     pre_reffix_base_profile_bytes,
     pre_v1g8_base_profile_bytes,
     pre_vnfix804_base_profile_bytes,
@@ -122,8 +123,11 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     declared = planner_header + b"  wire_revision: v15\n  count_verdict:\n    route: none\n"
     assert data.count(declared) == 1
     pre_v16 = data.replace(declared, planner_header)
+    # 0a713f2d (b1reader) added one ``claude.role_response_format_modes`` line; reverse it exactly.
     before_same_intent = pre_787_base_profile_bytes(
-        pre_vnfix804_base_profile_bytes(pre_reffix_base_profile_bytes(pre_v16))
+        pre_vnfix804_base_profile_bytes(
+            pre_reffix_base_profile_bytes(pre_b1reader_base_profile_bytes(pre_v16))
+        )
     )
     with_source_marks = pre_672_base_profile_bytes(
         pre_683_base_profile_bytes(

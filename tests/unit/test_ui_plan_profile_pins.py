@@ -10,7 +10,10 @@ from typing import Any
 import pytest
 
 from image_correction.config import load_runtime_settings, runtime_settings_identity_payload
-from tests.support.profile_identity_history import restore_pre_v16_planner_settings
+from tests.support.profile_identity_history import (
+    restore_pre_3644d8c7_bundle_bound,
+    restore_pre_v16_planner_settings,
+)
 from tests.unit.test_call_limit_null import STACKS
 from tests.unit.test_vlm_provider_neutral import COMPOSITIONS, composition
 
@@ -41,6 +44,10 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     restore_pre_v16_planner_settings(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
+    # 3644d8c7 (STATUS.md 2026-12-08, PM decision pending user review) raised the auto-bundle
+    # client bound of the route-a-generation overlay 1 MiB -> 8 MiB; ``current`` carries it and
+    # ``prior`` (batch 458b7a83) predates it. The six entries that include that overlay move.
+    restore_pre_3644d8c7_bundle_bound(payload)
     admission = payload["generation_pipeline"]["admission"]
     assert admission.pop("verdict_reason_characters") == 1024
     assert admission.pop("verdict_rows_bytes") == 131_072

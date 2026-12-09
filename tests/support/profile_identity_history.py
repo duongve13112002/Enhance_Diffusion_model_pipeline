@@ -333,6 +333,52 @@ def pre_reffix_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+BUNDLE_BOUND_8_MIB_LINE = b"      max_bundle_bytes: 8388608\n"
+BUNDLE_BOUND_1_MIB_LINE = b"      max_bundle_bytes: 1048576\n"
+
+
+def pre_3644d8c7_bundle_bound_overlay_bytes(data: bytes) -> bytes:
+    """Reverse 3644d8c7's one changed line: the auto-bundle client bound 1 MiB -> 8 MiB.
+
+    STATUS.md 2026-12-08 records it as a PM decision pending user review (it resolved
+    ``bundle_exceeds_client_bound`` in gen-vn-01-r15). The line must occur exactly once, so any
+    other byte change of a pinned overlay still moves its pin.
+    """
+    return _replace_overlay_bytes(data, BUNDLE_BOUND_8_MIB_LINE, BUNDLE_BOUND_1_MIB_LINE)
+
+
+def restore_pre_3644d8c7_bundle_bound(payload: dict[str, Any]) -> dict[str, Any]:
+    """Put the pre-3644d8c7 auto-bundle client bound (1 MiB) back where the overlay set 8 MiB.
+
+    Only the value 8 MiB is reverted; the pin that follows proves the payload was otherwise the
+    historical one, so a payload that moved for another reason still fails its digest check.
+    """
+    retrieval = (payload.get("generation_pipeline") or {}).get("retrieval") or {}
+    knowledge = retrieval.get("knowledge")
+    if knowledge is not None and knowledge.get("max_bundle_bytes") == 8_388_608:
+        knowledge["max_bundle_bytes"] = 1_048_576
+    return payload
+
+
+ROLE_RESPONSE_FORMAT_MODES_LINE = b"  role_response_format_modes: {reader: json_schema}\n"
+
+
+def pre_b1reader_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse 0a713f2d's one added line: ``claude.role_response_format_modes`` (b1reader).
+
+    The line must occur exactly once, so any other byte change still moves the pin.
+    """
+    return _replace_overlay_bytes(data, ROLE_RESPONSE_FORMAT_MODES_LINE, b"")
+
+
+def restore_pre_b1reader_role_formats(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove ``claude.role_response_format_modes`` (0a713f2d) from a historical payload."""
+    claude = payload.get("claude")
+    if isinstance(claude, dict):
+        assert claude.pop("role_response_format_modes") == {"reader": "json_schema"}
+    return payload
+
+
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(
         data,
