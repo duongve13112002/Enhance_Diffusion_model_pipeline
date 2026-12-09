@@ -362,6 +362,8 @@ class DataSyntax:
 # The lexical walk uses LF for line boundaries. Proof cannot skip over a line
 # ending it cannot represent, including one that a Windows shell may honor.
 _UNPROVEN_LINE_END = re.compile(r"\r(?!\n)|[\v\f\x85\u2028\u2029]")
+# protocol-bound: the line ends of the PowerShell tokenizer (CRLF, a bare CR or a bare LF).
+PS_LINE_END = re.compile(r"\r\n?|\n")
 _PS_HIDDEN_HERE_CLOSE = re.compile(rf"(?:{_UNPROVEN_LINE_END.pattern})[{PS_SINGLE_QUOTES}]@")
 
 
@@ -564,8 +566,14 @@ def _parse(
             i = j + 1
             continue
         if not in_word and shell in ("bash", "ps") and c == "#":
-            eol = text.find("\n", i)
-            end = n if eol < 0 else eol
+            if (
+                shell == "ps"
+            ):  # a PowerShell comment also ends at a bare CR (same line ends as the tokenizer)
+                line_end = PS_LINE_END.search(text, i)
+                end = n if line_end is None else line_end.start()
+            else:
+                eol = text.find("\n", i)
+                end = n if eol < 0 else eol
             if data is not None and _UNPROVEN_LINE_END.search(text, i, end + 1):
                 data.valid = False
             blank.append((i, end))
@@ -587,17 +595,21 @@ def _parse(
             and (text[i + 1] in single or text[i + 1] in double)
         ):
             quotes = single if text[i + 1] in single else double
-            eol = text.find("\n", i + 2)
+            # PowerShell ends a line at CR, LF or CRLF (measured: a bare CR closes a here-string header and opens
+            # its terminator line), so both the header and the terminator search use the same line ends.
+            header_end = PS_LINE_END.search(text, i + 2)
+            eol = header_end.start() if header_end else -1
             if (
-                eol >= 0 and not text[i + 2 : eol].strip()
+                header_end is not None and not text[i + 2 : eol].strip()
             ):  # here-string header: nothing after the opening quote
-                body_start, pos, end = eol + 1, eol + 1, n
+                body_start = pos = header_end.end()
+                end = n
                 while pos < n:
                     if text[pos] in quotes and text.startswith("@", pos + 1):
                         end = pos
                         break
-                    nl = text.find("\n", pos)
-                    pos = n if nl < 0 else nl + 1
+                    nl = PS_LINE_END.search(text, pos)
+                    pos = n if nl is None else nl.end()
                 close = min(n, end + 2)
                 body = text[body_start:end]
                 if data is not None and (
@@ -659,6 +671,12 @@ def _parse(
                 end_word()
             i += 2 if text[i + 1] == "\n" else 3
             continue
+        if shell == "ps" and escape and c == escape and text.startswith("\r", i + 1):
+            end_word()  # PowerShell: a backtick before a bare CR continues the line too
+            i += 2
+            continue
+        if shell == "ps" and c == "\r" and not text.startswith("\r\n", i):
+            c = "\n"  # PowerShell ends a statement at a bare CR exactly as at LF
         if escape and c == escape and i + 1 < n and text[i + 1] != "\n":
             cur.append(text[i + 1])
             cur_plain = in_word = True
@@ -1153,7 +1171,8 @@ def _stream_scripts(segments: list[Segment], idx: int) -> tuple[list[tuple[str, 
 
 EMBEDDED_SCRIPT = re.compile(
     r"(?:\[scriptblock\]\s*::\s*create|\.\s*invokescript)\s*\(\s*"
-    r"(?:@'\r?\n(?P<h1>.*?)\r?\n'@|@\"\r?\n(?P<h2>.*?)\r?\n\"@|'(?P<s1>(?:[^']|'')*)'|\"(?P<s2>(?:[^\"`]|`.)*)\")",
+    r"(?:@'(?:\r\n?|\n)(?P<h1>.*?)(?:\r\n?|\n)'@|@\"(?:\r\n?|\n)(?P<h2>.*?)(?:\r\n?|\n)\"@"
+    r"|'(?P<s1>(?:[^']|'')*)'|\"(?P<s2>(?:[^\"`]|`.)*)\")",
     re.I | re.S,
 )
 

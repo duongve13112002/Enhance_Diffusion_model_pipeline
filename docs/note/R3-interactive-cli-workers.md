@@ -204,12 +204,58 @@ opt-in path guard that print mode does not use:
   `-EncodedCommand`, `iex`, ANSI-C `$'..'`, concatenation, stdin-fed interpreters) is **refused** (912), and a
   guard error denies. Claude hooks exit 2 on any crash (exit 1 is non-blocking); Codex returns deny JSON; agy
   denies via JSON + exit code.
-- **Evidence:** differential fuzz against real Git Bash 5.3 (task cliint, fix round 5): 18 416 hits, 0 admitted
-  Bash commands (builder, seeds 2-9 x 3000 + biased 11-12); PM rerun with fresh seeds 21/22: 3 772 hits, 0
-  admitted. Hypothesis properties in `test_deny_paths.py` (`--hypothesis-profile=explore` for hunting).
+- **Base changes, joins and recursive mutators (fix rounds 6-7; tables in `hooks/deny_options.py`):**
+  - Invariant (fail closed): the command is judged as written and again with the en dash, em dash and horizontal bar
+    folded to `-` and the `FileSystem::` provider prefix removed; each reading only adds refusals. Within a reading:
+    - a *recognised* base change adds its literal value to the cwd candidates of the whole command, in every
+      spelling: `cd`/`pushd`/`Set-Location`/`Push-Location`; `tar -C`/`-W cd=`/`xCf`; `env -C`; `git -C`/
+      `-c core.worktree=`; `make -C`; `unzip -d`; `7z -o`; `curl --output-dir`; `wget -P`; `mktemp -p/--tmpdir`;
+      `patch -d`; `cpio -D`; npm-family `--prefix`; `Start-Process -WorkingDirectory`; .NET directory setters; a
+      literal TMPDIR/TEMP/TMP. A non-literal value is refused.
+    - a listed program's option outside its own table is refused (allowlist; a missing entry only refuses more).
+    - aliases, functions, filters, `enable`, `trap CMD`, and `shopt`/`set -o` outside a short allowlist are refused,
+      and so is a .NET `[Type]::Member` outside the allowlist.
+    - env names a program reads as options or a base (`TAR_OPTIONS`, `CDPATH`, `HOME`, `GIT_DIR`, `GZIP`, ...)
+      are refused after quote removal (`CD''PATH=`).
+    - paths built from parts (`New-Item -Path -Name`, `Join-Path`, `Rename-Item -NewName`, `Path.Combine`) are
+      judged joined.
+    - recursive or tree-moving mutators (`rm -r`, `Remove-Item`, `cp -r`, `mv`, `chmod -R`, `rsync`, `robocopy`,
+      `xcopy`, `find -exec/-delete`) and archive or patch extraction are refused when the target covers a deny root
+      or cannot be resolved.
+  - Copies also judge each operand's basename inside each directory operand; curl/wget judge a URL's output path.
+  - PowerShell here-strings, comments and statements end at CR, LF or CRLF; VT, FF, NEL and U+2028/2029 are refused.
+  - agy commands are judged as PowerShell on Windows (measured) and under both grammars elsewhere.
+- **Evidence:**
+  - Differential fuzz against real Git Bash 5.3: 18 416 hits, 0 admitted Bash commands (task cliint, fix round 5: builder, seeds 2-9 x 3000 + biased 11-12).
+  - PM rerun with fresh seeds 21/22: 3 772 hits, 0 admitted.
+  - Fix round 6:
+    - denyprobe (717 commands through the real `tool_guard --deny-guard`, admitted ones run for real): 383 admitted with 217 real effects before; 72 admitted with 0 real effects in the hook's grammar after.
+    - The 3 class-2 effects are PowerShell-labelled commands run by bash, which agy off Windows now refuses.
+    - Fuzz seeds 2 and 11: 3 737 hits, 0 admitted.
+  - Fix round 7 (fresh reviewer probe set, 173 commands run for real): 88 admitted with 55 real effects before;
+    13 admitted with 0 real effects after. denyprobe 69/717 admitted, no regression. Fuzz seeds 41/42 (biased):
+    2 416 hits, 0 admitted. Sweep: no new false denies.
+  - "0 real effects" holds for those named probe sets only; it is evidence, not a proof of the invariant.
+  - **Known open bypass classes (fix-7 fresh review, 2026-12-10; 254 probes, 58 real effects, 48 P1 past the
+    whole hook):** N1 cmd builtins glued to a delimiter (`cd,P`, `cd/d`, `chdir\`, `start /dP`); N2 PowerShell
+    `cd..`/`cd\` functions; N3 Rename-Item/ren/move of an ancestor not treated as a mutator; N4 bash nameref and
+    `[0]` subscripts of base-env names; N5 backtick escapes in `FileSystem::` and .NET strings; N6 nested or
+    instance .NET members; N7 `& $var`; N8 `mkdir`/`md -Name` joins; N9 `gzip -r`. The deny guard is therefore a
+    best-effort layer, not a security boundary; `write_guard`/`git_guard` and never placing secrets in a worker's
+    reach remain the real protection. Further rounds wait for the user (fix-round cap, decision 336; Q187).
+  - Hypothesis properties in `test_deny_paths.py` (`--hypothesis-profile=explore` for hunting).
 - **Accepted limits (measured false denies / gaps; not fixed):**
   - A program's own file access is invisible: `python x.py` may open `.secrets` inside the script (U5);
     only deny-path literals in arguments and inline code are refused.
+  - A recursive *reader* started at or above a deny root reaches it: `grep -r`, `rg`, `tar -c`,
+    `Get-ChildItem -Recurse` (names); so do list files (`tar -T`, `wget -i`). Archive members and patch headers
+    are not read: an extraction is refused only by its base (GNU tar, unzip and patch refuse `..` by default).
+  - Recursive-mutator false denies: the checkout or worktree root holds `.secrets`, so `rm -rf .`, `cp -r src .`,
+    `tar -xf a.tar`, `unzip a.zip` and `patch -p1` with no `-d` are refused there; use a subdirectory target.
+  - Allowlist false denies: an option missing from a program's table, any function or alias definition, and a .NET
+    member outside the list are refused until added.
+  - Base-env false denies: any bare mention of a listed name. In PowerShell the match is case-insensitive, so
+    `Write-Output home` is refused. A `find . -exec` started from a checkout root is refused too.
   - Bash dot-matching of `*` depends on `dotglob`/`BASHOPTS` state: `find -path '*/x/*'` stays refused.
   - False denies: sed `s/x/\1` (reads as UNC spelling), `${var:-default}`, PowerShell `$x[0]`,
     awk `'{print $1}'` (the shared tokenizer does not keep the quote kind), `printf $'a\tb\n'`, a leading `@(`

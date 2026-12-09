@@ -63,8 +63,16 @@ POLICY_KEYS = frozenset(
         "receipts",
     )
 )
-# protocol-bound: agy runs a command tool's text in PowerShell (measured, agy_guard COMMAND_SHELL).
+# protocol-bound: agy runs a command tool's text in PowerShell on Windows (measured, agy_guard COMMAND_SHELL). Its
+# POSIX shell is not measured, so there the text is judged under both grammars and refused if either refuses.
 COMMAND_SHELL = "PowerShell"
+
+
+def command_shells(platform: str | None = None) -> tuple[str, ...]:
+    """The tool grammars an agy command is judged under on `platform` (default: this host)."""
+    return (COMMAND_SHELL,) if (platform or sys.platform) == "win32" else ("Bash", "PowerShell")
+
+
 # protocol-bound: the measured hook envelope (agy_review_guard.envelope_fields).
 CALL_KEY, NAME_KEY, ARGS_KEY, CONVERSATION_KEY = "toolCall", "name", "args", "conversationId"
 
@@ -129,7 +137,12 @@ def text_ok(value: str) -> None:
 
 
 def admit_command(
-    command: str, cwd: Path, policy: dict[str, Any], cfg: dict[str, Any], pol: Any
+    command: str,
+    cwd: Path,
+    policy: dict[str, Any],
+    cfg: dict[str, Any],
+    pol: Any,
+    platform: str | None = None,
 ) -> None:
     import nested_agent
     import process_guard as pg
@@ -139,19 +152,20 @@ def admit_command(
         raise RefusalError("empty, binary or oversized command")
     text_ok(command)
     nested_agent.check_worker_shell(command, policy["nested_agent"], cfg)
-    pg.CLASSIFY_CACHE.cache_clear()
-    reason = pg._classify(command, "ps", 0)
-    if reason:
-        raise RefusalError(reason)
-    event = {"tool_name": COMMAND_SHELL, "tool_input": {"command": command}, "cwd": str(cwd)}
-    ctx = tg.Context(
-        event, cfg, argparse.Namespace(git_mode="worker", worktree=None), ROOT, deny=pol
-    )
-    for section, check, _trigger in tg.checks(ctx):
-        if cfg[section]["mode"] == "block":
-            found = check(ctx)
-            if found:
-                raise RefusalError("; ".join(found[:3]))
+    for tool in command_shells(platform):
+        pg.CLASSIFY_CACHE.cache_clear()
+        reason = pg._classify(command, "ps" if tool == "PowerShell" else "bash", 0)
+        if reason:
+            raise RefusalError(reason)
+        event = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(cwd)}
+        ctx = tg.Context(
+            event, cfg, argparse.Namespace(git_mode="worker", worktree=None), ROOT, deny=pol
+        )
+        for section, check, _trigger in tg.checks(ctx):
+            if cfg[section]["mode"] == "block":
+                found = check(ctx)
+                if found:
+                    raise RefusalError("; ".join(found[:3]))
 
 
 def bases(payload: dict[str, Any], policy: dict[str, Any]) -> list[Path]:

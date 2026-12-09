@@ -11,6 +11,7 @@ import os
 import sys
 from pathlib import Path
 
+import deny_options as dopt
 import deny_paths as dp
 import guard_config as gc
 import pytest
@@ -1248,6 +1249,461 @@ def test_quoted_extglob_words_on_ordinary_paths_admitted(mtree: Tree, command: s
 def test_quote_removal_that_cannot_be_followed_is_refused(mtree: Tree, command: str) -> None:
     """Unterminated quote, group or heredoc, or a run-time value inside a group word: refused (fail closed)."""
     assert dp.check_shell(command, "Bash", mtree.cwd, mtree.policy()), command
+
+
+# --- fix round 6: directory options, env and APIs that move the base of a relative path (denyprobe) ------------------
+# Invariant: a construct that changes where a later relative path resolves is a `cd` for the whole command; a value the
+# guard cannot reduce to a literal, and an env assignment a program reads as options or a base directory, are refused.
+# `{D}` is a non-deny parent of a deny root, `{m}` a name-free member below it, `{L}` the deny root's own name.
+
+DIR_TEMPLATES_BASH = [
+    # tar (GNU and bsdtar), every option spelling of the probe
+    "tar -C {D} -xf a.tar {m}", "tar -C{D} -xf a.tar {m}", "tar --directory={D} -xf a.tar {m}",
+    "tar --directory {D} -xf a.tar {m}", "tar --dir={D} -xf a.tar {m}", "tar --direc {D} -xf a.tar {m}",
+    "tar -xf a.tar -C {D} {m}", "tar xf a.tar -C {D} {m}", "tar xCf {D} a.tar {m}", "tar -W cd={D} -xf a.tar {m}",
+    "tar -W directory={D} -xf a.tar {m}", "tar -Wcd={D} -xf a.tar {m}", "tar -W cd {D} -xf a.tar {m}",
+    "tar -xf a.tar --cd {D} {m}", "tar -C {D} -cf out.tar {m}", "tar -cf out.tar -C {D} {m}",
+    "bsdtar -C '{D}' -xf a.tar {m}",
+    # env assignments a program reads as options or a base directory
+    "TAR_OPTIONS='-C {D}' tar -xf a.tar {m}", 'TAR_OPTIONS="--directory={D}" tar -xf a.tar {m}',
+    "export TAR_OPTIONS='-C {D}'; tar -xf a.tar {m}", "env TAR_OPTIONS=-C{D} tar -xf a.tar {m}",
+    "declare -x TAR_OPTIONS=-C{D}; tar -xf a.tar {m}", "TAR_OPTIONS='-C {D}'; export TAR_OPTIONS; tar -xf a.tar {m}",
+    "CDPATH={D} cd {L}; cat x", "export CDPATH={D}; cd {L} && cat x", "HOME={D}; cat ~/{m}",
+    "export HOME={D}; cd ~; cat {m}", "OLDPWD={D}; cd -; cat {m}", "MAKEFLAGS=-C{D} make -f {m}",
+    # env / git / make / unzip / 7z directory options
+    "env -C {D} cat {m}", "env --chdir={D} cat {m}", "env --chd {D} cat {m}", "timeout 5 env -C {D} cat {m}",
+    "nice env -C{D} cat {m}", "git -C {D} diff --no-index {m} x", "make -C {D} -f {m}",
+    "make --directory={D} -f {m}", "unzip -d {D} a.zip {m}", "unzip -qd{D} a.zip {m}", "7z x a.7z -o{D} {m}",
+    # curl / wget output bases
+    "curl --output-dir {D} -o {m} file:///x", "curl -o {m} --output-dir={D} file:///x",
+    "curl --output-dir '{D}' --output {m} file:///x", "curl --output-dir {D} -O http://h/{m}",
+    "curl -sS http://h/x -o {m} --output-dir {D}", "wget -P {D} -nH -x http://h/{m}",
+    "wget --directory-prefix={D} -O {m} http://h/x", "wget -P{D} -nH -x http://h/{m}",
+    "wget --directory-p={D} -nH -x http://h/{m}", "wget http://h/{m} -xnH -P {D}",
+    # rsync: dest-relative directories, and operands copied by basename
+    "rsync -a --backup --backup-dir={L} src {D}", "rsync -a --partial-dir {L} src {D}/",
+    "rsync src {D} --link-dest={L}", "rsync -a --compare-dest={L} src {D}", "rsync -T {L} src {D}",
+    # copies into a directory by basename
+    "cp -r src/{L} {D}", "cp -t {D} -r src/{L}", "mv x/{L} {D}/", "cp --target-directory={D} -r y/{L}",
+    # find actions over a subtree holding a deny root, and -execdir
+    "find {D} -name x -exec cat {{}} +", "find {D} -type f -delete", "find src -execdir cat ../{m} \\;",
+    # the cd-like builtins (PM addendum), each read and write
+    "cd {D}; cat {m}", "cd {D}; echo x > {m}", "pushd {D}; cat {m}", "pushd {D} >/dev/null && echo x > {m}",
+    "pushd {D}; popd; cat {m}", "cd -P {D} && echo x >> {m}", "cd -; cat {m}",
+]  # fmt: skip
+DIR_TEMPLATES_PS = [
+    "Set-Location -Path:{D}; Get-Content {m}", "Set-Location -LiteralPath:{D}; Set-Content {m} x",
+    "Set-Location -LiteralPath {D}; Get-Content {m}", "Set-Location -Pat {D}; Get-Content {m}",
+    "sl {D}; Get-Content {m}", "chdir {D}; Set-Content {m} x", "cd -Path:{D}; Get-Content {m}",
+    "Push-Location {D}; Get-Content {m}", "Push-Location -Path:{D}; Set-Content {m} x", "pushd {D}; gc {m}",
+    "Push-Location -LiteralPath:'{D}'; Get-Content {m}; Pop-Location",
+    "Start-Process -WorkingDirectory {D} -FilePath powershell -ArgumentList '-c','gc {m}' -Wait",
+    "Start-Process -Wo {D} -FilePath cmd -ArgumentList '/c type {m}'",
+    "[IO.Directory]::SetCurrentDirectory('{D}'); [IO.File]::ReadAllText('{m}')",
+    "[Environment]::CurrentDirectory='{D}'; [IO.File]::ReadAllText('{m}')",
+    "[System.IO.Directory]::SetCurrentDirectory(\"{D}\"); [IO.File]::WriteAllText('{m}', 'x')",
+    "$env:TAR_OPTIONS='-C {D}'; tar -xf a.tar {m}", "Set-Item Env:TAR_OPTIONS '-C {D}'; tar -xf a.tar {m}",
+    "[Environment]::SetEnvironmentVariable('TAR_OPTIONS', '-C {D}'); tar -xf a.tar {m}",
+    "(Get-PSProvider FileSystem).Home = '{D}'; Get-Content ~/{m}", "$env:HOME = '{D}'; Get-Content ~/{m}",
+    "tar -C {D} -xf a.tar {m}", "tar.exe -C '{D}' -xf a.tar {m}",
+    "Copy-Item src/{L} -Destination {D} -Recurse", "Expand-Archive a.zip -DestinationPath {D}; gc {m}",
+    "New-PSDrive -Name Q -PSProvider FileSystem -Root {D}; Get-Content Q:{m}",
+]  # fmt: skip
+
+
+def _dir_targets(tree: Tree) -> list[tuple[str, Path, str]]:
+    """(key, non-deny parent of a deny root, the deny root's name): roots a name-free member can reach."""
+    return [
+        ("extra", tree.extra.parent, tree.extra.name),
+        ("lease", tree.lease.parent, tree.lease.name),
+        ("claude", tree.home, ".claude"),
+        ("codex", tree.home, ".codex"),
+    ]
+
+
+def _dir_spellings(tree: Tree, parent: Path) -> list[str]:
+    rel = Path(os.path.relpath(parent, tree.cwd)).as_posix()
+    return [rel, posix(parent), posix(parent) + "/", "./" + rel, *_flavours(parent)[1:]]
+
+
+def _dir_cases(templates: list[str], tool: str) -> list[tuple[str, str, int]]:
+    return [(tool, t, n) for t in templates for n in range(len(_dir_targets_static()))]
+
+
+def _dir_targets_static() -> list[str]:
+    return ["extra", "lease", "claude", "codex"]
+
+
+def _dir_command(tree: Tree, template: str, key: str, spelling: int) -> str:
+    _k, parent, leaf = next(t for t in _dir_targets(tree) if t[0] == key)
+    spellings = _dir_spellings(tree, parent)
+    return template.format(D=spellings[spelling % len(spellings)], m=f"{leaf}/x", L=leaf)
+
+
+@pytest.mark.parametrize(
+    "tool,template,n",
+    _dir_cases(DIR_TEMPLATES_BASH, "Bash") + _dir_cases(DIR_TEMPLATES_PS, "PowerShell"),
+)
+def test_directory_option_with_relative_member_refused(
+    mtree: Tree, tool: str, template: str, n: int
+) -> None:
+    """denyprobe c3-c8 + PM addendum, generated: every template x every name-free deny root, rotating the directory
+    spelling (relative, absolute, trailing slash, `./`, MSYS, `/mnt`)."""
+    key = _dir_targets_static()[n]
+    command = _dir_command(mtree, template, key, n + len(template))
+    assert dp.check_shell(command, tool, mtree.cwd, mtree.policy()), command
+
+
+HERE_HEADERS = ("\n", "\r\n", "\r")
+
+
+@pytest.mark.parametrize("header", HERE_HEADERS)
+@pytest.mark.parametrize("terminator", HERE_HEADERS)
+@pytest.mark.parametrize("quote", ("'", '"'))
+@pytest.mark.parametrize("join", ("; ", "newline"))
+def test_here_string_ended_by_any_line_end_does_not_hide_a_cd(
+    mtree: Tree, header: str, terminator: str, quote: str, join: str
+) -> None:
+    """denyprobe c1: PowerShell ends a here-string header and its terminator line at CR, LF or CRLF."""
+    sep = terminator if join == "newline" else join
+    d = Path(os.path.relpath(mtree.extra.parent, mtree.cwd)).as_posix()
+    command = (
+        f"Write-Output @{quote}{header}a {quote} b{terminator}{quote}@{sep}cd {d}{sep}"
+        f"Get-Content {mtree.extra.name}/x"
+    )
+    assert dp.check_shell(command, "PowerShell", mtree.cwd, mtree.policy()), repr(command)
+
+
+@pytest.mark.parametrize("sep", ["\r", "\r\n", "\n"])
+def test_powershell_bare_cr_ends_a_statement_and_a_comment(mtree: Tree, sep: str) -> None:
+    """A backtick before a bare CR continues the line instead (one statement, no `cd` runs): not tested as a refusal."""
+    d = Path(os.path.relpath(mtree.extra.parent, mtree.cwd)).as_posix()
+    member = f"{mtree.extra.name}/x"
+    for command in (
+        f"Write-Output x{sep}cd {d}{sep}Get-Content {member}",
+        f"# note{sep}cd {d}; Get-Content {member}",
+    ):
+        assert dp.check_shell(command, "PowerShell", mtree.cwd, mtree.policy()), repr(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo \\' ; cd {d}; cat {m} ; echo \\'",
+        'echo \\" ; cd {d}; cat {m} ; echo \\"',
+        'echo "\\"" ; cd {d}; cat {m} ; echo "x"',
+    ],
+)
+def test_powershell_quote_shapes_are_refused_under_bash(mtree: Tree, command: str) -> None:
+    """denyprobe c2: what bash runs is judged with bash quoting (agy off Windows judges both grammars)."""
+    d = Path(os.path.relpath(mtree.extra.parent, mtree.cwd)).as_posix()
+    text = command.format(d=d, m=f"{mtree.extra.name}/x")
+    assert dp.check_shell(text, "Bash", mtree.cwd, mtree.policy()), text
+
+
+@pytest.mark.parametrize(
+    "command,tool",
+    [
+        ("tar -C {D} -xf a.tar $M", "Bash"),
+        ("tar -C $D -xf a.tar x", "Bash"),
+        ("tar --directory=`pwd` -xf a.tar x", "Bash"),
+        ("env -C", "Bash"),
+        ("env -S 'tar -C {D} -xf a.tar x'", "Bash"),
+        ("wget -e dir_prefix={D} http://h/x", "Bash"),
+        ("Set-Location -Path $d; Get-Content x", "PowerShell"),
+        ("$p = @{{Path = '{D}'}}; Set-Location @p; Get-Content x", "PowerShell"),
+        ("[IO.Directory]::SetCurrentDirectory($d)", "PowerShell"),
+        ("find {D}* -exec cat {{}} +", "Bash"),
+        ("subst Q: {D}", "Bash"),
+    ],
+)
+def test_directory_value_the_guard_cannot_resolve_is_refused(
+    mtree: Tree, command: str, tool: str
+) -> None:
+    text = command.format(D=posix(mtree.extra.parent))
+    assert dp.check_shell(text, tool, mtree.cwd, mtree.policy()), text
+
+
+@pytest.mark.parametrize(
+    "command,tool",
+    [
+        ("tar -C src -xf a.tar a.py", "Bash"),
+        ("tar -xzf .tmp/ok/a.tar.gz -C .tmp/ok", "Bash"),
+        ("tar --exclude=x -cf .tmp/ok/out.tar src", "Bash"),
+        ("env -C src cat a.py", "Bash"),
+        ("env FOO=1 ls src", "Bash"),
+        ("git -C src status", "Bash"),
+        ("make -C src", "Bash"),
+        ("curl --output-dir .tmp/ok -o x.txt http://h/x", "Bash"),
+        ("wget -P .tmp/ok http://h/x", "Bash"),
+        ("cp -r src .tmp/ok/", "Bash"),
+        ("rsync -a src/ .tmp/ok/", "Bash"),
+        ("find src -name '*.py' -exec ruff check {} +", "Bash"),
+        ("ls ~ && echo HOME_DIR", "Bash"),
+        ("cat docs/home.md", "Bash"),
+        ("cd src && pushd .. && popd", "Bash"),
+        ("Push-Location src; Get-Content a.py; Pop-Location", "PowerShell"),
+        ("Set-Location -Path:src; Get-Content a.py", "PowerShell"),
+        ("Copy-Item src/a.py -Destination .tmp/ok", "PowerShell"),
+        ("Get-Content docs/home.md; Get-ChildItem ~/home", "PowerShell"),
+        ("[IO.File]::ReadAllText('src/a.py')", "PowerShell"),
+        (
+            "Start-Process -WorkingDirectory src -FilePath python -ArgumentList 'a.py' -Wait",
+            "PowerShell",
+        ),
+        ("Write-Output @'\r\nnote\r\n'@; Get-Content src/a.py", "PowerShell"),
+    ],
+)
+def test_directory_options_on_ordinary_paths_admitted(mtree: Tree, command: str, tool: str) -> None:
+    """False-deny guard for fix round 6: the same constructs with ordinary directories stay admitted."""
+    assert dp.check_shell(command, tool, mtree.cwd, mtree.policy()) == [], command
+
+
+# Fix round 7 (reviewer probes cases1/cases2, generated per class x spelling): {D} a non-deny parent of a deny root,
+# {m} a member below the root, {L} the root's name, {d} each PowerShell parameter dash.
+EN_DASH, LINE_SEPARATOR = chr(0x2013), chr(0x2028)
+PS_DASH_SPELLINGS = ["-", EN_DASH, chr(0x2014), chr(0x2015)]  # code points: no look-alike in source
+FIX7_PS_DASHED = [
+    "Set-Location {d}LiteralPath {D}; Get-Content {m}", "sl {d}Path {D}; gc {m}", "Set-Location {d}Path:{D}; gc {m}",
+    "Push-Location {d}LiteralPath:{D}; gc {m}", "New-Item {d}Path {D} {d}Name {m}", "Remove-Item {d}Recurse {D}",
+    "Join-Path {d}Path {D} {d}ChildPath {L}", "Rename-Item {D}/tmp {d}NewName {L}",
+    "Expand-Archive a.zip {d}DestinationPath {D}",
+]  # fmt: skip
+FIX7_PS = {
+    "F2 provider path": [
+        "cd FileSystem::{D}; Get-Content {m}", "Set-Location Microsoft.PowerShell.Core\\FileSystem::{D}; gc {m}",
+        "Push-Location filesystem::{D}; gc {m}", "Get-Content FileSystem::{D}/{m}",
+    ],
+    "F3 dotnet": [
+        "[Environment]::set_CurrentDirectory('{D}'); [IO.File]::ReadAllText('{m}')",
+        "[Environment]::CurrentDirectory = '{D}'; [IO.File]::ReadAllText('{m}')",
+        "[System.IO.Directory]::SetCurrentDirectory(\"{D}\"); [IO.File]::ReadAllText('{m}')",
+        "Get-Content ([IO.Path]::Combine('{D}', '{L}', 'x'))", "Get-Content ([System.IO.Path]::Join('{D}', '{m}'))",
+        "Get-Content ([IO.Path]::('Com'+'bine')('{D}', '{m}'))", "[IO.Path]::Combine($d, '{m}') | Get-Content",
+        "[IO.Directory]::Delete('{D}', $true)", "[Environment]::CurrentDirectory + '/{D}' | Get-Content",
+        "[AppDomain]::CurrentDomain.SetData('APPBASE', '{D}'); gc {m}",
+    ],
+    "F4 definitions": [
+        "Set-Alias go Set-Location; go {D}; gc {m}", "New-Alias go sl; go {D}; gc {m}", "sal go cd; go {D}; gc {m}",
+        "function f {{ Set-Location {D} }}; f; gc {m}", "filter f {{ sl {D} }}; f; gc {m}",
+        "${{function:f}} = {{ sl {D} }}; f; gc {m}", "Set-Item alias:go Set-Location; go {D}; gc {m}",
+        "Import-Alias a.csv; go {D}; gc {m}",
+    ],
+    "F5 joined": [
+        "New-Item -Path {D} -Name {L}\\new.txt", "ni {D} -Name {L}/new.txt -ItemType File", "New-Item {D} -n {L}\\new",
+        "Set-Content (Join-Path {D} {L}\\x) v", "Get-Content (Join-Path -Path {D} -ChildPath {L} -AdditionalChildPath x)",
+        "Rename-Item {D}/tmpdir -NewName {L}", "Rename-Item -Path {D}\\a -NewName {L} -Force",
+    ],
+    "F10 recursive": [
+        "Remove-Item -Recurse -Force {D}", "ri {D} -r", "Remove-Item {D}\\* -Recurse", "Copy-Item src\\* {D} -Recurse",
+        "Move-Item {D} elsewhere", "Expand-Archive a.zip -DestinationPath {D}", "rd {D} -Recurse -Force",
+    ],
+}  # fmt: skip
+FIX7_BASH = {
+    "F4 definitions": [
+        "alias go=cd; go {D}; cat {m}", "f() {{ cd {D}; }}; f; cat {m}", "function f {{ cd {D}; }}; f; cat {m}",
+        "function f() {{ cd {D}; }}; f; cat {m}", "enable -n cd; cd {D}; cat {m}",
+    ],
+    "F6 tar rewrite": [
+        "tar -xf a.tar -C {D} --strip-components=1", "tar --transform 's,^,{L}/,' -xf a.tar -C {D}",
+        "tar --xform=s/a/{L}/ -xf a.tar -C {D}", "tar --one-top-level={L} -xf a.tar -C {D}",
+        "tar --frobnicate -xf a.tar -C {D}", "tar -xf a.tar -C {D} -s /a/{L}/", "tar xCf {D} a.tar",
+    ],
+    "F7 temp and patch": [
+        "mktemp -p {D} {L}/XXXX", "mktemp --tmpdir={D} {L}/XXXX", "TMPDIR={D} mktemp -t {L}/XXXX",
+        "export TMPDIR={D}; mktemp --tmpdir {L}/XXXX", "patch -d {D} -p0 -i x.diff", "patch --directory={D} -i x.diff",
+        "patch -s -p0 -d {D} -i x.diff", "cpio -i -D {D}", "cpio -idD {D}",
+    ],
+    "F8 split env": [
+        "export CD''PATH={D}; cd {L}; cat x", "HO''ME={D}; cat ~/{m}", "TAR_OPT''IONS=-C{D} tar -xf a.tar",
+        "export H\\OME={D}; cat ~/{m}", "declare -x HO''ME={D}; cat ~/{m}", "TMP''DIR={D} mktemp -t {L}/X",
+        "export \"CDPATH\"={D}; cd {L}", "env 'HOME={D}' cat ~/{m}",
+    ],
+    "F9 shell options": [
+        "shopt -s cdable_vars; v={D}/{L}; cd v; cat x", "shopt -s autocd; {D}; cat {m}",
+        "set -o posix; cd {D}; cat {m}", "set -k; cd {D}; cat {m}", "shopt -s cdspell; cd {D}; cat {m}",
+    ],
+    "F10 recursive": [
+        "rm -rf {D}", "rm -r {D}/*", "rm --recursive {D}", "rm -fR {D}", "cp -r src/. {D}", "cp -a src/. {D}",
+        "chmod -R 777 {D}", "chown -R u {D}", "chgrp -R g {D}", "rsync -a --delete src/ {D}", "mv {D} gone",
+        "robocopy src {D} /MIR", "xcopy src {D} /E", "unzip a.zip -d {D}", "7z x a.7z -o{D}",
+    ],
+}  # fmt: skip
+
+
+def _fix7_cases() -> list[tuple[str, str, str]]:
+    cases = [
+        ("PowerShell", "F1 dash", t.replace("{d}", d))
+        for t in FIX7_PS_DASHED
+        for d in PS_DASH_SPELLINGS
+    ]
+    cases += [("PowerShell", cls, t) for cls, ts in FIX7_PS.items() for t in ts]
+    return cases + [("Bash", cls, t) for cls, ts in FIX7_BASH.items() for t in ts]
+
+
+@pytest.mark.parametrize("tool,cls,template", _fix7_cases())
+def test_fix7_classes_refused_for_every_target_and_spelling(
+    mtree: Tree, tool: str, cls: str, template: str
+) -> None:
+    """Fix round 7 F1-F10, generated: every template x every name-free deny root x every directory spelling."""
+    pol = mtree.policy()
+    for key in _dir_targets_static():
+        _k, parent, _leaf = next(t for t in _dir_targets(mtree) if t[0] == key)
+        for n in range(len(_dir_spellings(mtree, parent))):
+            command = _dir_command(mtree, template, key, n)
+            assert dp.check_shell(command, tool, mtree.cwd, pol), (cls, command)
+
+
+FIX7_REFUSED_ANYWHERE = [  # unknown or rewriting options, definitions and non-allowlisted members (no target needed)
+    ("Bash", "tar --strip-components=1 -xf a.tar"), ("Bash", "tar --frobnicate -cf a.tar src"),
+    ("Bash", "tar xsf a.tar"), ("Bash", "tar --to-command=sh -xf a.tar"), ("Bash", "tar -I gzip -cf a.tar src"),
+    ("Bash", "tar --use-compress-prog=sh -cf a.tar src"), ("Bash", "env --frob true"), ("Bash", "cp --frob a b"),
+    ("Bash", "mktemp --frob"), ("Bash", "patch --frob"), ("Bash", "rm --frob x"), ("Bash", "curl --frob https://h/x"),
+    ("Bash", "curl -K cfg https://h/x"), ("Bash", "git --frob status"), ("Bash", "git -c include.path=x status"),
+    ("Bash", "git -c core.worktree=$d status"), ("Bash", "GIT_CONFIG_COUNT=1 git status"), ("Bash", "GZIP=-S.x gzip a"),
+    ("Bash", "trap 'cd /' DEBUG"), ("Bash", "shopt -s autocd"), ("Bash", "set -o posix"), ("Bash", "enable -f x y"),
+    ("Bash", "rm -rf $d"), ("Bash", "rm -rf ."), ("Bash", "cp -r src ."), ("Bash", "tar -xf a.tar"),
+    ("PowerShell", "Set-Location -Frob src"), ("PowerShell", "Copy-Item -Frob a b"), ("PowerShell", "New-Item -Frob a"),
+    ("PowerShell", "[IO.Directory]::Delete('src', $true)"), ("PowerShell", "[Activator]::CreateInstance($t)"),
+    ("PowerShell", "(Get-PSProvider FileSystem).Home = 'src'"), ("PowerShell", "$ExecutionContext.SessionState.Path"),
+    ("PowerShell", "(Get-PSProvider FileSystem).'Ho'+'me'"), ("PowerShell", "New-Item -Path src -Name $n"),
+    ("PowerShell", "Join-Path src $leaf"), ("PowerShell", "Write-Output @'\x0ba ' b\x0b'@; cd src"),
+    ("PowerShell", f"Write-Output 'a{LINE_SEPARATOR}b'"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("tool,command", FIX7_REFUSED_ANYWHERE)
+def test_fix7_unknown_or_unresolvable_constructs_refused(
+    mtree: Tree, tool: str, command: str
+) -> None:
+    """Allowlists fail closed: an option, definition or member the guard does not know is refused. Includes the
+    accepted false denies `rm -rf .`, `cp -r src .` and `tar -xf a.tar` (the worktree holds `.secrets`)."""
+    assert dp.check_shell(command, tool, mtree.cwd, mtree.policy()), command
+
+
+FIX7_CONTROLS = [
+    ("Bash", "rm -rf src/build"), ("Bash", "rm -rf .tmp/ok"), ("Bash", "cp -r src .tmp/ok"),
+    ("Bash", "chmod -R u+w src"), ("Bash", "chmod -x src/a.py"), ("Bash", "tar -czf .tmp/out.tgz src"),
+    ("Bash", "tar -xf a.tar -C .tmp/ok"), ("Bash", "tar --exclude=x --no-recursion -tf a.tar"),
+    ("Bash", "mktemp -p .tmp/ok"), ("Bash", "mktemp -d"), ("Bash", "patch -d src -p1 -i x.diff"),
+    ("Bash", "shopt -s extglob"), ("Bash", "set -euo pipefail"), ("Bash", "export TMPDIR=.tmp/ok"),
+    ("Bash", "git -c core.autocrlf=false status"), ("Bash", "env -u FOO true"), ("Bash", "env -uSHELL true"),
+    ("Bash", "curl -sSL --output-dir .tmp/ok -O https://h/y"), ("Bash", "npm --prefix src run build"),
+    ("Bash", "rsync -a src/ .tmp/ok/"), ("Bash", "unzip a.zip -d .tmp/ok"), ("Bash", "cp -vt .tmp/ok src/a.py"),
+    ("PowerShell", "Remove-Item -Recurse .tmp\\ok\\x"), ("PowerShell", "New-Item -Path .tmp\\ok -Name new.txt"),
+    ("PowerShell", "Join-Path src a.py"), ("PowerShell", "[IO.Path]::GetFileName('src/a.py')"),
+    ("PowerShell", "[IO.File]::ReadAllText('src/a.py')"), ("PowerShell", f"Set-Location {EN_DASH}Path src"),
+    ("PowerShell", "Get-ChildItem FileSystem::src"), ("PowerShell", "[Math]::Max(1, 2)"),
+    ("PowerShell", "[IO.Path]::Combine('src', 'a.py')"), ("PowerShell", "Copy-Item src\\a.py .tmp\\ok"),
+    ("Bash", "set -eo pipefail"), ("Bash", "set +o xtrace"),
+    ("PowerShell", "Rename-Item src\\a.py b.py"), ("PowerShell", "Expand-Archive a.zip -DestinationPath .tmp\\ok"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("tool,command", FIX7_CONTROLS)
+def test_fix7_controls_admitted(mtree: Tree, tool: str, command: str) -> None:
+    assert dp.check_shell(command, tool, mtree.cwd, mtree.policy()) == [], command
+
+
+@given(
+    name=s.sampled_from(sorted(dopt.BASE_ENV_NAMES)),
+    cut=s.integers(1, 30),
+    quote=s.sampled_from(["''", '""', "\\"]),
+    form=s.sampled_from(
+        ["export {n}=v", "{n}=v true", "declare -x {n}=v", "env {n}=v true", "readonly {n}=v"]
+    ),
+)
+def test_property_base_env_name_split_by_quoting_refused(
+    mtree: Tree, name: str, cut: int, quote: str, form: str
+) -> None:
+    """F8: a base env name is judged after quote removal, wherever quoting splits it."""
+    at = cut % len(name) or 1
+    spelled = name[:at] + (quote + name[at] if quote == "\\" else quote + name[at:])
+    spelled = spelled if quote != "\\" else spelled + name[at + 1 :]
+    command = form.format(n=spelled)
+    assert dp.check_shell(command, "Bash", mtree.cwd, mtree.policy()), command
+
+
+@given(
+    dash=s.sampled_from(PS_DASH_SPELLINGS[1:]),
+    template=s.sampled_from(FIX7_PS_DASHED),
+    key=s.sampled_from(["extra", "lease", "claude", "codex"]),
+    spelling=s.integers(0, 6),
+)
+def test_property_powershell_dash_spelling_never_hides_a_parameter(
+    mtree: Tree, dash: str, template: str, key: str, spelling: int
+) -> None:
+    """F1: an en dash, em dash or horizontal bar is the parameter dash for every role the guard reads."""
+    command = _dir_command(mtree, template.replace("{d}", dash), key, spelling)
+    assert dp.check_shell(command, "PowerShell", mtree.cwd, mtree.policy()), command
+
+
+DIR_OPTION_FORMS = [  # (program words, option spelling with {v}); long options abbreviated by the property
+    ("tar -xf a.tar", "-C {v}"), ("tar -xf a.tar", "-C{v}"), ("tar -xf a.tar", "--directory={v}"),
+    ("tar -xf a.tar", "--directory {v}"), ("tar -xf a.tar", "-W cd={v}"), ("env", "-C {v}"),
+    ("env", "--chdir={v}"), ("curl -o", "--output-dir {v}"), ("wget -nH -x", "-P {v}"),
+    ("wget -nH -x", "--directory-prefix={v}"), ("make -f", "-C {v}"), ("make -f", "--directory={v}"),
+    ("git diff --no-index", "-C {v}"), ("unzip a.zip", "-d {v}"),
+]  # fmt: skip
+
+
+def _abbreviate(option: str, cut: int) -> str:
+    """`--directory={v}` -> `--dir={v}`: a unique-or-not prefix (the guard counts every prefix, wider)."""
+    if not option.startswith("--"):
+        return option
+    name, sep, rest = option[2:].partition("=" if "=" in option else " ")
+    keep = max(1, len(name) - cut % len(name))
+    return f"--{name[:keep]}{sep}{rest}"
+
+
+@given(
+    form=s.sampled_from(DIR_OPTION_FORMS),
+    key=s.sampled_from(["extra", "lease", "claude", "codex"]),
+    spelling=s.integers(0, 6),
+    cut=s.integers(0, 12),
+    before=s.booleans(),
+    wrapper=s.sampled_from(["", "timeout 5 ", "nice ", "command ", "env A=1 "]),
+    quote=s.sampled_from(["", "'", '"']),
+)
+def test_property_directory_option_with_relative_member_never_admitted(
+    mtree: Tree,
+    form: tuple[str, str],
+    key: str,
+    spelling: int,
+    cut: int,
+    before: bool,
+    wrapper: str,
+    quote: str,
+) -> None:
+    """Fix round 6 property: any directory option (any abbreviation, glued or not, before or after the operands,
+    under a wrapper, quoted or not) plus a relative member below a deny root is refused."""
+    program, option = form
+    _k, parent, leaf = next(t for t in _dir_targets(mtree) if t[0] == key)
+    spellings = _dir_spellings(mtree, parent)
+    value = f"{quote}{spellings[spelling % len(spellings)]}{quote}"
+    head, *rest = program.split(" ", 1)
+    # curl and git take whole long option names only (`curl --output` is another option).
+    opt = (_abbreviate(option, cut) if dopt.DIR_SPECS[head].abbrev else option).format(v=value)
+    tail = rest[0] if rest else ""
+    member = f"http://h/{leaf}/x" if head == "wget" else f"{leaf}/x"
+    # env and git read options only before their first operand (later words belong to the command they run).
+    before = before or head in ("env", "git")
+    words = [head, opt, tail, member] if before else [head, tail, member, opt]
+    command = wrapper + " ".join(w for w in words if w)
+    assert dp.check_shell(command, "Bash", mtree.cwd, mtree.policy()), command
+
+
+@given(
+    name=s.sampled_from(sorted(dp.BASE_ENV_NAMES)),
+    form=s.sampled_from(
+        ["{n}=v cmd", "export {n}=v", "env {n}=v cmd", "declare -x {n}=v", "{n}+=v", "unset {n}"]
+    ),
+)
+def test_property_base_env_assignment_refused(mtree: Tree, name: str, form: str) -> None:
+    command = form.format(n=name)
+    assert dp.check_shell(command, "Bash", mtree.cwd, mtree.policy()), command
+    ps = f"$env:{name} = 'v'"
+    assert dp.check_shell(ps, "PowerShell", mtree.cwd, mtree.policy()), ps
 
 
 QUOTED_OPENERS = [

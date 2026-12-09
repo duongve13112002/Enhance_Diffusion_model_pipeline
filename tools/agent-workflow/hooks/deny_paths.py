@@ -13,6 +13,7 @@ Accepted limit (Step 0 Q1, user-approved): the hook reads the command line, not 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import fnmatch
 import itertools
 import os
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import deny_options as do
 import process_guard as pg
 import shell_targets as st
 
@@ -892,8 +894,609 @@ def _extglob_words(raw: str, pol: DenyPolicy, bases: Sequence[Path]) -> list[str
     return reasons
 
 
+# --- base changes, path joins and recursive mutations (fix rounds 6-7) ------------------------------------------------
+# Design goal (fail closed; NOT yet met: the fix-7 review reproduced open bypass classes N1-N9, see
+# docs/note/R3-interactive-cli-workers.md "Known open bypass classes"): the command is judged in every reading the
+# shell may take (as written, and
+# with PowerShell's other parameter dashes and the FileSystem provider prefix normalised). Within a reading:
+# - a construct that moves where a later relative path resolves adds its literal value to the cwd candidates of the
+#   whole command (candidates only widen what is judged); a value that is not a literal is refused;
+# - an option of a program in `deny_options` that is not in that program's own table is refused (allowlist);
+# - an alias, function, trap or shell option that could rename a command or change `cd`, a .NET member outside the
+#   allowlist, and an env assignment a program reads as options or a base (judged after quote removal) are refused;
+# - a path built from parts (New-Item -Path/-Name, Join-Path, Rename-Item, Path.Combine) is judged joined;
+# - a recursive or tree-moving mutator whose target is at or above a deny root, or cannot be resolved, is refused.
+
+# protocol-bound: PowerShell also accepts en dash, em dash and horizontal bar as the parameter dash
+# (code points, so no look-alike character sits in the source).
+_OTHER_DASHES = "".join(map(chr, (0x2013, 0x2014, 0x2015)))
+PS_DASH_CHARS = "-" + _OTHER_DASHES
+PS_DASH = re.compile(r"(?:(?<=[\s;|&({,=])|^)[" + _OTHER_DASHES + "]")
+# protocol-bound: the FileSystem provider qualifier PowerShell accepts before a path.
+FS_PROVIDER = re.compile(r"(?i)(?:Microsoft\.PowerShell\.Core\\)?FileSystem::")
+_ENV_ALL = "|".join(do.BASE_ENV_NAMES + do.DIR_ENV_NAMES)
+ENV_WORD = re.compile(rf"({_ENV_ALL})(?:(\+?=)(.*))?", re.S)
+ENV_WORD_PS = re.compile(ENV_WORD.pattern, re.S | re.I)
+DIR_ENV_PS = re.compile(r"(?i)\$\{?env:(TMPDIR|TEMP|TMP)\}?\s*\+?=\s*")
+DIR_ENV_DRIVE = re.compile(r"(?i)(?<![$\w])env:[/\\]?(?:TMPDIR|TEMP|TMP)\b")
+# protocol-bound: bash builtins that assign a variable from input or declare one.
+ENV_READERS = frozenset(
+    ("read", "mapfile", "readarray", "printf", "getopts", "declare", "typeset", "local")
+)
+# protocol-bound: `[Type]::Member` (a member name that is not an identifier is computed at run time).
+DOTNET_MEMBER = re.compile(r"\[\s*([A-Za-z_][\w.]*)\s*\]\s*::\s*(?:([A-Za-z_]\w*)|(\S))")
+DOTNET_LITERAL_ARGS = re.compile(
+    r"\(\s*((?:'[^'\"$`]*'|\"[^'\"$`]*\")(?:\s*,\s*(?:'[^'\"$`]*'|\"[^'\"$`]*\"))*)\s*\)"
+)
+CWD_READ = re.compile(r"(?i)CurrentDirectory\b(?!\s*(?:=(?!=)|\())")
+# protocol-bound: definitions that rename a command (PowerShell alias/function providers and
+# keywords; bash functions).
+PS_DEFINITION = re.compile(
+    r"(?i)(?<![\w$])(?:alias|function):"
+    r"|(?:^|[;\n{(|&]\s*)(?:function|filter|workflow|configuration)\s+[\w.:-]+"
+)
+BASH_FUNCTION = re.compile(r"(?:^|[\s;&|(){}])(?:function\s+[^\s(;]+|[A-Za-z_][\w:.-]*\s*\(\s*\))")
+ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*\+?=")
+# safety-bound: separators no agent command needs (vertical tab, form feed, NEL, line and paragraph
+# separators), which PowerShell's tokenizer may treat as line ends.
+EXOTIC_BREAK = re.compile("[" + "".join(map(chr, (0x0B, 0x0C, 0x85, 0x2028, 0x2029))) + "]")
+# protocol-bound: PowerShell objects whose members move `~`, a drive root or the location
+# (provider Home, session state path/drive APIs).
+PS_SESSION_STATE = re.compile(
+    r"(?i)\$ExecutionContext\b|\$PSCmdlet\b"
+    r"|(?:Get-PSProvider|Get-PSDrive|gdr)\b[^;|\n]*\)\s*\.|\.Home\s*=(?!=)"
+)
+
+
+BASE_ENV_NAMES = do.BASE_ENV_NAMES
+ENV_NAME = re.compile(r"(?<![\w])(" + "|".join(BASE_ENV_NAMES) + r")(?![\w])")
+ENV_NAME_PS = re.compile(ENV_NAME.pattern, re.I)
+ENV_ASSIGN = re.compile(r"\s*(?:\+|:|\?\?)?=(?!=)")
+ENV_READ = re.compile(r"(?:\$\{?(?:env:)?)$", re.I)
+ENV_DRIVE = re.compile(r"env:[/\\]?$", re.I)
+# protocol-bound: .NET / engine calls that set the process or session directory from PowerShell (setter method,
+# property assignment, `SetCurrentDirectory`, engine `SetLocation`/`PushCurrentLocation`).
+DOTNET_CWD = re.compile(
+    r"(?i)((?:set_)?CurrentDirectory\s*(?:=(?!=)|\()|SetLocation\s*\(|PushCurrentLocation\s*\()\s*"
+)
+DOTNET_LITERAL = re.compile(r"'([^'\"$`]*)'|\"([^'\"$`]*)\"")
+FIND_ACTIONS = do.FIND_ACTIONS
+FIND_DIR_ACTIONS = do.FIND_DIR_ACTIONS
+RUNTIME_VALUE = re.compile(r"[$`%]|^@\w|^\(")
+URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)([^?#]*)")
+
+
+@dataclass
+class Scan:
+    changes: list[str]  # literal directories later relative paths may resolve against
+    # extra words to judge (a copied operand's basename, a URL's output path, a joined path)
+    words: list[str]
+    starts: list[str]  # `find` start points whose whole subtree an action reaches
+    refusals: list[str]
+    # (program, target) of a tree mutator
+    mutations: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+
+
+def _value(scan: Scan, program: str, option: str, value: str | None) -> None:
+    if value is None or value == "":
+        scan.refusals.append(f"`{program} {option}` has no literal directory value")
+    elif RUNTIME_VALUE.search(value):
+        scan.refusals.append(
+            f"`{program} {option} {value[:40]}`: a directory option built at run time"
+        )
+    else:
+        scan.changes.append(value)
+
+
+def _long_matches(name: str, spec: do.DirSpec) -> frozenset[str]:
+    """The long options of THIS program that `--name` may mean (exact, or every completion when it abbreviates)."""
+    known = (
+        spec.known_long | spec.dir_long | spec.refuse_long | spec.value_long | spec.recursive_long
+    )
+    if name in known:
+        return frozenset((name,))
+    if not spec.abbrev or not name:
+        return frozenset()
+    return frozenset(o for o in known if o.startswith(name))
+
+
+def _copied(scan: Scan, operands: Sequence[str]) -> None:
+    """Copies land in a directory operand by basename: every operand is a candidate and every basename is judged."""
+    for op in operands:
+        if not RUNTIME_VALUE.search(op):
+            scan.changes.append(op)
+            base = re.split(r"[\\/]", op.rstrip("/\\"))[-1]
+            if base and base != op:
+                scan.words.append(base)
+
+
+def _extracting(args: Sequence[str], operands: Sequence[str], spec: do.DirSpec) -> bool:
+    """Extract mode of an archiver (a program without extract options always writes names from its input)."""
+    if not (spec.extract_short or spec.extract_long or spec.extract_operands):
+        return True
+    if operands and operands[0] in spec.extract_operands:
+        return True
+    for arg in args:
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            name = arg[2:].partition("=")[0]
+            if name and any(o.startswith(name) for o in spec.extract_long):
+                return True
+        elif arg.startswith("-") or (spec.tar and arg is args[0]):
+            if set(arg.lstrip("-")) & set(spec.extract_short):
+                return True
+    return False
+
+
+def _git_config(program: str, value: str, scan: Scan) -> None:
+    """`git -c key=value`: a work-tree key is a base change, an include reads more configuration (refused)."""
+    key, _eq, setting = value.partition("=")
+    key = key.casefold()
+    if key == "core.worktree":
+        _value(scan, program, "-c core.worktree", setting)
+    elif key.startswith(("include", "alias.")) or RUNTIME_VALUE.search(key):
+        scan.refusals.append(
+            f"`{program} -c {key[:30]}` reads configuration or commands the guard cannot follow"
+        )
+
+
+def _scan_program(program: str, args: list[str], spec: do.DirSpec, scan: Scan) -> None:
+    if spec.refuse:
+        scan.refusals.append(spec.refuse)
+        return
+    operands: list[str] = []
+    recursive = spec.mutator == "always"
+    before = len(scan.changes)
+    options_done = False
+    skip = -1  # index of the word an option consumed as its value
+    for j, arg in enumerate(args):
+        nxt = args[j + 1] if j + 1 < len(args) else None
+        if j == skip:
+            if spec.config_short and args[j - 1].endswith(spec.config_short):
+                _git_config(program, arg, scan)
+            continue
+        if options_done or not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+            if spec.stop_at_operand:
+                break
+            continue
+        if arg == "--":
+            options_done = True
+            continue
+        if arg.startswith("--"):
+            name, eq, glued = arg[2:].partition("=")
+            matches = _long_matches(name, spec)
+            if matches & spec.value_long and not eq:
+                skip = j + 1
+            if not matches and spec.open_options:
+                continue
+            if not matches:
+                scan.refusals.append(
+                    f"`{program} --{name[:30]}` is not an option the guard knows for `{program}` (allowlist)"
+                )
+            elif matches & spec.refuse_long:
+                scan.refusals.append(
+                    f"`{program} --{name}` rewrites member names or runs a command or option string"
+                )
+            elif matches & spec.dir_long:
+                if matches == {"tmpdir"} and not eq:
+                    pass  # `mktemp --tmpdir`: no value, the directory is TMPDIR (a candidate when assigned)
+                else:
+                    _value(scan, program, f"--{name}", glued if eq else nxt)
+            if matches & spec.recursive_long:
+                recursive = True
+            continue
+        letters = arg[1:]
+        for k, ch in enumerate(letters):
+            rest = letters[k + 1 :]
+            if spec.known_short != do.ANY and ch not in spec.known_short:
+                scan.refusals.append(
+                    f"`{program} -{ch}` is not an option the guard knows for `{program}` (allowlist)"
+                )
+                break
+            if ch in spec.refuse_short:
+                scan.refusals.append(
+                    f"`{program} -{ch}` rewrites member names or runs a command or option string"
+                )
+            if ch in spec.recursive_short:
+                recursive = True
+            if ch in spec.dir_short:
+                _value(scan, program, f"-{ch}", rest or nxt)
+            if spec.tar and ch == "W":  # bsdtar `-W cd=D` / `-W cd D` is `--cd=D` / `--cd D`
+                inner = rest or nxt or ""
+                name, eq, glued = inner.partition("=")
+                matches = _long_matches(name, spec)
+                if not matches:
+                    scan.refusals.append(
+                        f"`{program} -W {name[:30]}` is not an option the guard knows"
+                    )
+                elif matches & spec.refuse_long:
+                    scan.refusals.append(
+                        f"`{program} -W {name}` rewrites member names or runs a command"
+                    )
+                elif matches & spec.dir_long:
+                    after = (
+                        args[j + 2] if not rest and j + 2 < len(args) else (nxt if rest else None)
+                    )
+                    _value(scan, program, f"-W {name}", glued if eq else after)
+            if ch in spec.config_short and rest:
+                _git_config(program, rest, scan)
+            if ch in spec.value_short:
+                if not rest:
+                    skip = j + 1
+                break  # the rest of the cluster is this option's value
+    if spec.tar and args and re.fullmatch(r"[A-Za-z]+", args[0]):
+        key = args[0]  # old-style `tar xCf D A`: the key letters take the following words in order
+        if set(key) & set(spec.refuse_short):
+            scan.refusals.append(f"`{program} {key}` rewrites member names or runs a command")
+        if "C" in key:
+            for word in args[1:]:
+                if not word.startswith("-"):
+                    _value(scan, program, key, word)
+    if spec.copies:
+        _copied(scan, operands)
+    if spec.mutator and recursive:
+        scan.mutations += [(program, t) for t in [*operands, *scan.changes[before:]]]
+    if spec.names_from_input and _extracting(args, operands, spec):
+        # writes names read from its input (archive members, patch headers) below its base and operands
+        scan.mutations += [(program, t) for t in [*(scan.changes[before:] or ["."]), *operands]]
+    if spec.urls:
+        for op in operands:
+            m = URL.match(op)
+            if m:
+                path = urllib.parse.unquote(m.group(2)).lstrip("/")
+                scan.words += [
+                    w for w in (path, f"{m.group(1)}/{path}", posixpath.basename(path)) if w
+                ]
+
+
+def _scan_find(args: list[str], scan: Scan) -> None:
+    starts: list[str] = []
+    for arg in args:
+        if arg.startswith(("-", "(", "!")) and arg not in ("-", "--"):
+            break
+        starts.append(arg)
+    if FIND_DIR_ACTIONS.intersection(args):
+        scan.refusals.append("`find -execdir`/`-okdir` runs its command in every found directory")
+    if FIND_ACTIONS.intersection(args):
+        scan.starts += starts or ["."]
+
+
+def _env_refusals(raw: str, shell: str, scan: Scan) -> None:
+    """An assignment or export of a base env name (any spelling: prefix, `export`, `env`, `$env:`, `Env:`, .NET)."""
+    for m in (ENV_NAME_PS if shell != "bash" else ENV_NAME).finditer(raw):
+        before, after = raw[: m.start()], raw[m.end() :]
+        assigns = bool(ENV_ASSIGN.match(after))
+        reads = bool(ENV_READ.search(before)) and not assigns
+        pathish = (
+            before[-1:] in ("/", "\\", ".") or after[:1] in (".", "/", "\\")
+        ) and not ENV_DRIVE.search(before)
+        if assigns or not (reads or pathish):
+            scan.refusals.append(
+                f"`{m.group(1)}` is set or exported: programs read it as options or as a base directory"
+            )
+
+
+def _ps_param(name: str, spec: do.PsSpec) -> str | None:
+    """The canonical parameter `-name` binds to (exact name or alias, else every prefix; None: not a parameter)."""
+    key = name.casefold()
+    aliases = dict(spec.aliases)
+    if key in spec.params:
+        return aliases.get(key, key)
+    found = sorted(p for p in spec.params if key and p.startswith(key))
+    if not found:
+        return None
+    canon = [aliases.get(p, p) for p in found]
+    preferred = [c for c in canon if c in spec.dirs | spec.paths | set(spec.joins)]
+    # an ambiguous prefix errors in PowerShell; judging it as a path role is wider
+    return (preferred or canon)[0]
+
+
+def _joined(scan: Scan, program: str, parts: Sequence[Sequence[str]]) -> None:
+    """Every combination of literal path parts, joined, is judged (a later absolute part restarts the path)."""
+    combos: list[list[str]] = [[]]
+    for options in parts:
+        if not options:
+            continue
+        combos = [[*c, o] for c in combos for o in options][:MAX_BRACE_WORDS]
+    for combo in combos:
+        if any(RUNTIME_VALUE.search(p) for p in combo):
+            scan.refusals.append(f"`{program}` builds a path from a part computed at run time")
+            return
+        for start in range(len(combo)):
+            scan.words.append(
+                "/".join(p.strip("/\\") if i else p for i, p in enumerate(combo[start:]))
+            )
+
+
+def _scan_ps(program: str, args: list[str], spec: do.PsSpec, scan: Scan) -> None:
+    if spec.refuse:
+        scan.refusals.append(spec.refuse)
+        return
+    if any(re.fullmatch(r"@\w+", a) for a in args):
+        scan.refusals.append(f"`{program}` takes splatted parameters (values built at run time)")
+    values: dict[str, list[str]] = {}
+    positional: list[str] = []
+    switches: set[str] = set()
+    j = 0
+    while j < len(args):
+        arg = args[j]
+        if arg[:1] in PS_DASH_CHARS and len(arg) > 1 and not re.fullmatch(r".\d[\d.]*", arg):
+            name, colon, glued = arg[1:].partition(":")
+            canon = _ps_param(name, spec)
+            if canon is None:
+                scan.refusals.append(
+                    f"`{program} -{name[:30]}` is not a parameter the guard knows (allowlist)"
+                )
+                j += 1
+                continue
+            if canon in spec.switches:
+                switches.add(canon)
+                j += 1
+                continue
+            value = glued if colon else (args[j + 1] if j + 1 < len(args) else "")
+            j += 1 if colon else 2
+            parts = [p for p in value.split(",") if p] if value else [""]
+            values.setdefault(canon, []).extend(parts)
+            continue
+        positional.append(arg)
+        j += 1
+    slots = spec.positional
+    for index, arg in enumerate(positional):
+        if slots:
+            slot = slots[min(index, len(slots) - 1)]
+            values.setdefault(slot, []).extend(p for p in arg.split(",") if p)
+    for role in spec.dirs:
+        for value in values.get(role, []):
+            _value(scan, program, f"-{role}", value)
+    if spec.joins:
+        base, *children = spec.joins
+        if children and values.get(children[0]):
+            _joined(
+                scan, program, [values.get(base) or ["."], *[values.get(c, []) for c in children]]
+            )
+    if spec.rename:
+        for path in values.get("path", []) + values.get("literalpath", []):
+            for new in values.get("newname", []):
+                _joined(scan, program, [[posixpath.dirname(path.replace("\\", "/")) or "."], [new]])
+    targets = [v for role in spec.paths for v in values.get(role, [])]
+    if spec.copies:
+        _copied(scan, targets)
+    if spec.mutator == "always" or (spec.mutator == "recursive" and "recurse" in switches):
+        scan.mutations += [(program, t) for t in targets]
+
+
+def _dotnet_refusals(raw: str, scan: Scan) -> None:
+    """`.NET` from PowerShell: directory setters (literal -> candidate), path composition (literal parts -> joined
+    words), a read of the process directory, and any static member outside the allowlist (refused)."""
+    for m in DOTNET_CWD.finditer(raw):
+        lit = DOTNET_LITERAL.match(raw, m.end())
+        if lit is None:
+            scan.refusals.append("a .NET or engine call sets the directory to a run-time value")
+        else:
+            scan.changes.append(lit.group(1) if lit.group(1) is not None else lit.group(2))
+    if CWD_READ.search(raw):
+        scan.refusals.append("the process directory is read to build a path at run time")
+    for m in DOTNET_MEMBER.finditer(raw):
+        type_name = m.group(1).casefold().removeprefix("system.")
+        member = m.group(2)
+        if member is None:
+            scan.refusals.append(f"`[{m.group(1)}]::` calls a member named at run time")
+            continue
+        key = (type_name, member.casefold())
+        if key in do.DOTNET_CWD_SETTERS:
+            continue  # judged by DOTNET_CWD above
+        if key in do.DOTNET_JOINS:
+            args = DOTNET_LITERAL_ARGS.match(raw, m.end())
+            if args is None:
+                scan.refusals.append(
+                    f"`[{m.group(1)}]::{member}` builds a path from run-time parts"
+                )
+            else:
+                parts = [p[1:-1] for p in re.findall(r"'[^']*'|\"[^\"]*\"", args.group(1))]
+                _joined(scan, f"[{m.group(1)}]::{member}", [[p] for p in parts])
+            continue
+        allowed = do.DOTNET_ALLOWED.get(type_name)
+        if allowed is None or (allowed != do.ANY and key[1] not in allowed):
+            scan.refusals.append(
+                f"`[{m.group(1)}]::{member}` is not a .NET member the guard knows to be safe (allowlist)"
+            )
+
+
+def _definition_refusals(raw: str, masked: str, shell: str, scan: Scan) -> None:
+    """Aliases, functions and filters rename what a later word runs; refused (the guard reads names literally)."""
+    if shell == "ps" and PS_DEFINITION.search(raw):
+        scan.refusals.append(
+            "the command defines a function or alias (it can rename a directory-changing cmdlet)"
+        )
+    if shell == "bash":
+        if BASH_FUNCTION.search(masked):
+            scan.refusals.append(
+                "the command defines a shell function (it can rename a directory-changing command)"
+            )
+        if "cdable_vars" in raw:
+            scan.refusals.append("`cdable_vars` lets `cd` read a directory from a variable")
+
+
+def _shell_option_refusals(name: str, args: list[str], scan: Scan) -> None:
+    """bash builtins that rename commands or change what `cd` and names resolve to (allowlist of harmless options)."""
+    if name in ("alias", "enable"):
+        scan.refusals.append(f"`{name}` renames or loads a command the guard cannot follow")
+    elif name == "trap" and args and args[0] not in ("-l", "-p", "", "-"):
+        scan.refusals.append("`trap` runs a command string the guard cannot follow")
+    elif name == "shopt":
+        flags = [a for a in args if a.startswith("-")]
+        names = [a for a in args if not a.startswith("-")]
+        allowed = do.SET_O_ALLOWED if "-o" in flags else do.SHOPT_ALLOWED
+        if any(f not in ("-s", "-u", "-q", "-p", "-o") for f in flags):
+            scan.refusals.append("`shopt` with an option the guard does not know")
+        elif {"-s", "-u"} & set(flags) and any(n not in allowed for n in names):
+            scan.refusals.append(
+                f"`shopt {' '.join(names)[:40]}` changes how bash resolves names or `cd`"
+            )
+    elif name == "set":
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg in ("-", "--") or arg[:1] not in ("-", "+") or len(arg) < 2:
+                break
+            letters = arg[1:]
+            if any(ch not in do.SET_LETTERS_ALLOWED + "o" for ch in letters):
+                scan.refusals.append(f"`set {arg[:20]}` changes how bash resolves names or `cd`")
+            # each `o` in a cluster takes the next word as an option name
+            taken = letters.count("o")
+            for name in args[i + 1 : i + 1 + taken]:
+                if name not in do.SET_O_ALLOWED:
+                    scan.refusals.append(
+                        f"`set -o {name[:30]}` changes how bash resolves names or `cd`"
+                    )
+            i += 1 + taken  # `set -o` with no name only lists the options
+
+
+def _env_words(words: list[str], shell: str, scan: Scan) -> None:
+    """Base env names after quote removal (`CD''PATH=`, `HO\\ME=`): set or read-into is refused; a literal
+    assignment of a plain directory variable (TMPDIR, TEMP, TMP) joins the cwd candidates."""
+    pattern = ENV_WORD if shell == "bash" else ENV_WORD_PS
+    head = pg._head(words[0]) if words else ""
+    for word in words:
+        m = pattern.fullmatch(word)
+        if m is None:
+            continue
+        name = m.group(1)
+        if name.upper() in do.DIR_ENV_NAMES:
+            if m.group(2):
+                _value(scan, name, "=", m.group(3))
+            elif head in ENV_READERS:
+                scan.refusals.append(
+                    f"`{name}` is read from input (a base directory built at run time)"
+                )
+        else:
+            scan.refusals.append(
+                f"`{name}` is set or exported: programs read it as options or as a base directory"
+            )
+
+
+def _scan_programs(walked: st.Walk) -> Scan:
+    scan = Scan([], [], [], [])
+    heads = {c.name for c in walked.cmds} | {w for c in walked.cmds for w in c.wrappers}
+    for raw, masked, shell in walked.texts:
+        _env_refusals(raw, shell, scan)
+        _definition_refusals(raw, masked, shell, scan)
+        if shell == "ps":
+            _dotnet_refusals(raw, scan)
+            if PS_SESSION_STATE.search(raw):
+                scan.refusals.append(
+                    "a provider or session-state member can move `~`, a drive or the location"
+                )
+            for m in DIR_ENV_PS.finditer(raw):
+                lit = DOTNET_LITERAL.match(raw, m.end())
+                if lit is None:
+                    scan.refusals.append("a temp-directory variable is set to a run-time value")
+                else:
+                    scan.changes.append(lit.group(1) if lit.group(1) is not None else lit.group(2))
+            if DIR_ENV_DRIVE.search(raw):
+                scan.refusals.append("a temp-directory variable is set through the Env: drive")
+        for seg in pg._parse(raw, shell, False).segments:
+            words = [str(w) for w in seg.words]
+            _env_words(words, shell, scan)
+            first = next((i for i, w in enumerate(words) if not ASSIGNMENT.match(w)), None)
+            for i, word in enumerate(words):
+                name = pg._head(word)
+                if i != first and name not in heads:
+                    continue
+                rest = words[i + 1 :]
+                ps_spec = do.PS_SPECS.get(name) if shell == "ps" else None
+                cmd_spec = do.CMD_SPECS.get(name) if shell == "cmd" else None
+                spec = cmd_spec or do.DIR_SPECS.get(name)
+                if name == "find":
+                    _scan_find(rest, scan)
+                elif shell == "bash" and name in ("alias", "enable", "trap", "shopt", "set"):
+                    _shell_option_refusals(name, rest, scan)
+                elif ps_spec is not None:
+                    _scan_ps(name, rest, ps_spec, scan)
+                elif spec is not None:
+                    _scan_program(name, rest, spec, scan)
+    return scan
+
+
+def _change_spellings(changes: Sequence[str]) -> list[str]:
+    """Each directory change plus its drive spelling when it is an MSYS/WSL/Cygwin path (`/d/x` -> `d:/x`): bash on
+    Windows resolves those to the drive, so both are candidates (wider, never narrower)."""
+    out: list[str] = []
+    for change in changes:
+        out.append(change)
+        posix = change.replace("\\", "/")
+        for pattern in (
+            r"^/([A-Za-z])(?=/|$)",
+            r"^/mnt/([A-Za-z])(?=/|$)",
+            r"^/cygdrive/([A-Za-z])(?=/|$)",
+        ):
+            m = re.match(pattern, posix)
+            if m:
+                out.append(f"{m.group(1)}:/{posix[m.end() :].lstrip('/')}")
+    return out
+
+
+def _covers(parts: Sequence[str], root: Sequence[str]) -> bool:
+    """The (possibly globbed) path `parts` can name the root or one of its ancestors."""
+    if "**" in parts:
+        return True
+    if len(parts) > len(root):
+        return False
+    return all(
+        fnmatch.fnmatchcase(r, p) if set(p) & set("*?[") else r == p
+        for p, r in zip(parts, root, strict=False)
+    )
+
+
+def _cover_reasons(
+    targets: Sequence[tuple[str, str]], pol: DenyPolicy, bases: Sequence[Path]
+) -> list[str]:
+    """A find action or a recursive/tree-moving mutator changes everything below its target: refused when the
+    target is at or above a deny root, or cannot be resolved to literal paths."""
+    out: list[str] = []
+    for program, target in targets:
+        alternatives = _expand_braces(FS_PROVIDER.sub("", target))
+        if alternatives is None or RUNTIME_VALUE.search(target) or "(" in target:
+            out.append(f"`{program} {target[:40]}`: a recursive target the guard cannot resolve")
+            continue
+        hit = False
+        for alternative in alternatives:
+            for spelled in _change_spellings([alternative]):
+                fulls = [
+                    spelled if _is_absolute(spelled) else str(base / spelled) for base in bases
+                ]
+                forms = {tuple(_components(os.path.normpath(f))) for f in fulls}
+                if not any(set(spelled) & set("*?[")):
+                    forms |= {tuple(_components(os.path.realpath(f))) for f in fulls}
+                hit = hit or any(_covers(f, r) for r in pol.roots for f in forms)
+        if hit:
+            out.append(
+                f"`{program} {target[:40]}` changes every path below it, a deny root included"
+            )
+    return out
+
+
 def check_shell(command: str, tool: str, cwd: Path, pol: DenyPolicy) -> list[str]:
-    """Refusal reasons for one shell command (empty: admitted). Exceptions propagate: callers deny on them."""
+    """Refusal reasons for one shell command (empty: admitted). Exceptions propagate: callers deny on them.
+    The command is judged as written and, when they differ, with PowerShell's other parameter dashes folded to `-`
+    and the FileSystem provider qualifier removed (each reading only adds refusals)."""
+    readings = [command]
+    folded = FS_PROVIDER.sub("", PS_DASH.sub("-", command))
+    if folded != command:
+        readings.append(folded)
+    reasons: list[str] = []
+    if EXOTIC_BREAK.search(command):
+        reasons.append(
+            "a vertical tab, form feed or Unicode line separator (PowerShell may end a line there)"
+        )
+    for reading in readings:
+        reasons += _check_reading(reading, tool, cwd, pol)
+    return list(dict.fromkeys(reasons))
+
+
+def _check_reading(command: str, tool: str, cwd: Path, pol: DenyPolicy) -> list[str]:
     walked = st.walk(command, tool, list(pol.launchers))
     reasons: list[str] = []
     if walked.too_deep:
@@ -904,12 +1507,18 @@ def check_shell(command: str, tool: str, cwd: Path, pol: DenyPolicy) -> list[str
     ]
     reasons += _ps_argument_subexpressions(walked)
     writes = st.write_targets(walked)
-    bases = st.cwd_candidates(cwd, writes.cwd_changes, st.shell_of(tool))
+    scan = _scan_programs(walked)
+    reasons += scan.refusals
+    changes = _change_spellings(writes.cwd_changes + scan.changes)
+    bases = st.cwd_candidates(cwd, changes, st.shell_of(tool))
     if bases is None:
         reasons.append(
             "a `cd` to a run-time directory: relative paths after it cannot be classified"
         )
         bases = [cwd]
+    reasons += _cover_reasons([("find", s) for s in scan.starts] + scan.mutations, pol, bases)
+    for word in scan.words:
+        reasons += check_text(word, pol, bases, word=True)
     for cmd in walked.cmds:
         words = [str(w) for w in cmd.words]
         words += [str(r.target) for r in cmd.redirects if r.target is not None]

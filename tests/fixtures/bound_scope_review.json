@@ -2085,6 +2085,18 @@
       "class": "test-only",
       "reason": "In test_operator_output_parser_accepts_the_cli_lines, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(data) - 1.",
       "call_sha256": "f66bf2f74f166fb2e59b14a3a57737a5e5bf39d3827556b9a7106195375e0e38"
+    },
+    {
+      "key": "scripts-cap::tools/agent-workflow/tests/test_deny_paths.py::test_property_case_sensitive_bracket_spellings_refused::-::low=s.sampled_from(RANGE_ENDS)",
+      "class": "test-only",
+      "reason": "The Hypothesis generator draws the low end of a synthetic bracket range from fixed letters to prove case-sensitive glob spellings of a deny name are refused; never a runtime bound.",
+      "call_sha256": "41430304f8be701b7903208727c836da771dcb6f307c74513754ec1d9fc09704"
+    },
+    {
+      "key": "scripts-cap::tools/agent-workflow/tests/test_deny_paths.py::test_property_case_sensitive_bracket_spellings_refused::-::high=s.sampled_from(RANGE_ENDS)",
+      "class": "test-only",
+      "reason": "The Hypothesis generator draws the high end of a synthetic bracket range from fixed letters to prove case-sensitive glob spellings of a deny name are refused; never a runtime bound.",
+      "call_sha256": "41430304f8be701b7903208727c836da771dcb6f307c74513754ec1d9fc09704"
     }
   ]
 }

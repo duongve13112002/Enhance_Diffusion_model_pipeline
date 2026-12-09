@@ -440,6 +440,33 @@ def test_agy_guard_extra_deny(agy: dict[str, Any]) -> None:
     assert code == 7 and "denied" in out["reason"]
 
 
+def test_agy_command_shells_follow_the_platform() -> None:
+    """Fix round 6 (denyprobe c2): PowerShell is measured only on Windows; elsewhere both grammars judge."""
+    assert aig.command_shells("win32") == ("PowerShell",)
+    assert aig.command_shells("linux") == ("Bash", "PowerShell")
+    assert aig.command_shells("darwin") == ("Bash", "PowerShell")
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "echo \\' ; cd {d}; cat extra-denied/x ; echo \\'",
+        'echo \\" ; cd {d}; cat extra-denied/x ; echo \\"',
+        'echo "\\"" ; cd {d}; cat extra-denied/x ; echo "x"',
+    ],
+)
+def test_agy_bash_command_hidden_by_powershell_quoting_refused_off_windows(
+    agy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str
+) -> None:
+    """denyprobe c2 verbatim shapes: PowerShell reads `\\'` as a quote and hides the `cd`, bash runs it."""
+    command = template.format(d=agy["extra"].parent.as_posix())
+    monkeypatch.setattr(aig, "command_shells", lambda platform=None: ("PowerShell",))
+    assert agy_call(agy, "run_command", {"CommandLine": command}) == ({"decision": "allow"}, 0)
+    monkeypatch.setattr(aig, "command_shells", lambda platform=None: ("Bash", "PowerShell"))
+    out, code = agy_call(agy, "run_command", {"CommandLine": command})
+    assert code == 7 and out["decision"] == "deny", out
+
+
 @pytest.mark.parametrize("problem", ["no-env", "outside", "bad-name", "schema", "launch", "link"])
 def test_agy_guard_policy_selection_fails_closed(
     agy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, problem: str

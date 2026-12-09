@@ -14,11 +14,12 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+# Hooks run with `python -I` (the hook directory is not on sys.path). Bound unconditionally (no try/finally) so the
+# ratchet's binding scan proves the `agent_names` owner of SCHEMA; a failed import ends the hook anyway.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    import agent_names
-finally:
-    sys.path.pop(0)
+import agent_names
+
+sys.path.pop(0)
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PATH = ROOT / "tools" / "agent-workflow" / "guard_config.json"
