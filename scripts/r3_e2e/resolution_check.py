@@ -80,7 +80,12 @@ from pydantic import Field, StrictFloat, StrictInt, StrictStr, field_validator, 
 
 from image_correction.audit_provider_clients import READER_CALL_KIND, READER_ROLE
 from image_correction.claude_requirement_provider import planner_call_id_prefix
-from image_correction.claude_settings import ClaudeSettings
+from image_correction.claude_settings import (
+    CLAUDE_CALL_ROLES,
+    ClaudeCallRole,
+    ClaudeSettings,
+    resolve_response_format_mode,
+)
 from image_correction.concept_mentions import MODEL_READING_MISSING
 from image_correction.concept_selection_schema import POOL_UNAVAILABLE
 from image_correction.config import ConfigurationError, load_service_settings
@@ -256,6 +261,8 @@ CLAUDE_BAD_REQUEST_DETAIL: Final = "BadRequestError:400"
 CLAUDE_DEADLINE_EXCEEDED: Final = "claude_deadline_exceeded"
 CLAUDE_FORMAT_KEY: Final = "claude.response_format_mode"
 CLAUDE_SCHEMA_MODE: Final = "json_schema"
+# The role whose reply format decision 882 changes (the planner's schema compile refusal).
+PLANNER_ROLE: Final[ClaudeCallRole] = "planner"
 CLAUDE_FORMAT_MODES: Final = frozenset(
     get_args(ClaudeSettings.model_fields["response_format_mode"].annotation)
 )
@@ -1291,7 +1298,16 @@ def _profile_format(data: bytes) -> str:
     value = claude.get("response_format_mode") if isinstance(claude, Mapping) else None
     if not isinstance(value, str) or value not in CLAUDE_FORMAT_MODES:
         raise ResolutionRefusal(CODE_CONFIG, error="profile_value_invalid")
-    return value
+    # A profile written before the per-role map existed has no key and so no override.
+    overrides = claude.get("role_response_format_modes", {}) if isinstance(claude, Mapping) else {}
+    if not isinstance(overrides, Mapping) or any(
+        type(role) is not str or role not in CLAUDE_CALL_ROLES or mode not in CLAUDE_FORMAT_MODES
+        for role, mode in overrides.items()
+    ):
+        raise ResolutionRefusal(CODE_CONFIG, error="profile_value_invalid")
+    # The fix targets the planner, so bind the mode the planner call resolves to, by the same rule
+    # the client uses.
+    return resolve_response_format_mode(value, overrides, PLANNER_ROLE)  # type: ignore[arg-type]
 
 
 def _current_profile(root: Path, name: str, limit: int) -> tuple[str, bytes]:
@@ -1678,6 +1694,9 @@ def check_resolution(
             raise ResolutionRefusal(CODE_CONFIG, error="incoming_profile_mismatch")
         # Artifact validation allows only CLAUDE_FORMAT_KEY and an allowlisted new_value.
         claude = runtime_profile.settings.claude
-        if claude is None or claude.response_format_mode != fix["new_value"]:
+        if (
+            claude is None
+            or claude.effective_response_format_mode(PLANNER_ROLE) != fix["new_value"]
+        ):
             raise ResolutionRefusal(CODE_CONFIG, error="incoming_profile_value_mismatch")
     return resolution

@@ -659,7 +659,7 @@ The loopback mocks under `tests/support/` are test doubles only. No profile may 
 
 ## Claude VLM roles and verifier trust
 
-Every Claude stage uses its configured `response_format_mode`. In `prompt_only`, the system asks for one bare JSON object and a separate `REPLY_SCHEMA` data block carries the full local schema. The original stage input remains the final text block. Prompt and request digests bind the added text, and `claude.max_prompt_bytes` includes it. In `json_schema`, Claude receives the projected schema in `output_config.format`. Stage validators run in both modes.
+Every Claude stage uses `claude.effective_response_format_mode(role)`, resolving `claude.role_response_format_modes[role]` when present and otherwise `claude.response_format_mode` (both required explicit keys with no source default; committed profiles set `{reader: json_schema}` so `reader` uses constrained decoding even when `response_format_mode: prompt_only`). In `prompt_only`, the system asks for one bare JSON object and a separate `REPLY_SCHEMA` data block carries the full local schema. The original stage input remains the final text block. Prompt and request digests bind the added text, and `claude.max_prompt_bytes` includes it. In `json_schema`, Claude receives the projected schema in `output_config.format`. Stage validators run in both modes.
 
 Malformed JSON records `json_structure` in the call receipt. When `requirement_planner.schema_failure_capture.enabled` is true, an eligible Claude reply can be saved in its configured `runs/` directory under `claude.max_response_bytes`. The receipt records the capture outcome, and credential-bearing replies are withheld. [Offline verification](../docs/note/R3-planner-v16-binding.md#r11-claude-reply-contract-across-roles)
 

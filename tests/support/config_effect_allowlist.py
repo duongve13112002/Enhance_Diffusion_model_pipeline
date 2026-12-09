@@ -846,6 +846,18 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     ),
     *_mapping(
         "claude_settings.py",
+        "ClaudeSettings.effective_response_format_mode",
+        (
+            "the base mode and the per-role map are resolved only here (one rule); the stage "
+            "client, the capability check and the route identities ask this method for a role"
+        ),
+        (
+            "claude_settings.ClaudeSettings.response_format_mode",
+            "claude_settings.ClaudeSettings.role_response_format_modes",
+        ),
+    ),
+    *_mapping(
+        "claude_settings.py",
         "ClaudeRoleSettings.allows",
         (
             "decision 589: the role switch is read by role name (getattr(self, role)) by "

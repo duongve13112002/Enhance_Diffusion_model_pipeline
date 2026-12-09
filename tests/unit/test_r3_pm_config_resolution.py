@@ -37,6 +37,8 @@ DIAGNOSTIC = "runs/claude-evidence/diagnosis.json"
 BEFORE = b"claude:\n  response_format_mode: json_schema\n"
 SCHEMA_MODE = b"  response_format_mode: json_schema\n"
 PROMPT_MODE = b"  response_format_mode: prompt_only\n"
+READER_MAP = b"  role_response_format_modes: {reader: json_schema}\n"
+PLANNER_MAP = b"  role_response_format_modes: {planner: json_schema}\n"
 REPOSITORY = Path(__file__).resolve().parents[2]
 EXAMPLE_PROFILE = REPOSITORY / "configs/evaluation/r3-gen-8gb.example.yaml"
 CLAUDE_CAPABILITIES = "configs/providers/claude-capabilities-20261008.json"
@@ -178,6 +180,7 @@ def test_configuration_override_lifts_the_gate(tmp_path: Path, timeout: bool) ->
         ("same_profile", None),
         ("incoming_profile_differs", "incoming_profile_mismatch"),
         ("overlay_reverts_value", "incoming_profile_value_mismatch"),
+        ("planner_override_reverts_value", "incoming_profile_value_mismatch"),
     ],
 )
 def test_driver_binds_incoming_effective_profile(
@@ -198,9 +201,15 @@ def test_driver_binds_incoming_effective_profile(
     profile = Path(PROFILE)
     if case == "incoming_profile_differs":
         profile = Path(evidence(tmp_path, "configs/other.yaml", _fixed_profile()))
-    elif case == "overlay_reverts_value":
+    elif case in {"overlay_reverts_value", "planner_override_reverts_value"}:
         # Use the loader's composed-byte input to retain the same profile identity.
-        overlay = (tmp_path / profile).read_bytes().replace(PROMPT_MODE, SCHEMA_MODE)
+        overlay = (tmp_path / profile).read_bytes()
+        if case == "overlay_reverts_value":
+            overlay = overlay.replace(PROMPT_MODE, SCHEMA_MODE)
+        else:
+            # Base stays prompt_only, but the per-role map sends the planner back to json_schema.
+            assert overlay.count(READER_MAP) == 1
+            overlay = overlay.replace(READER_MAP, PLANNER_MAP)
 
         def load_with_overlay(path: Path, root: Path) -> ResolvedRuntimeSettings:
             return load_runtime_settings(path, root, encoded=overlay)
@@ -229,6 +238,54 @@ def _assert_incoming_refusal(report: dict[str, Any], expected_error: str) -> Non
     assert "references_zero" in [finding["code"] for finding in report["failures"]]
     (refusal,) = [finding for finding in report["failures"] if finding["code"] == res.CODE_CONFIG]
     assert refusal["detail"]["error"] == expected_error
+
+
+@pytest.mark.parametrize(
+    ("map_line", "expected"),
+    [
+        (b"", "prompt_only"),
+        (b"  role_response_format_modes: {}\n", "prompt_only"),
+        (b"  role_response_format_modes: {reader: json_schema}\n", "prompt_only"),
+        (b"  role_response_format_modes: {planner: json_schema}\n", "json_schema"),
+        (b"  role_response_format_modes: {planner: prompt_only}\n", "prompt_only"),
+    ],
+)
+def test_profile_format_resolves_the_planners_effective_mode(
+    map_line: bytes, expected: str
+) -> None:
+    assert res._profile_format(b"claude:\n" + PROMPT_MODE + map_line) == expected
+
+
+@pytest.mark.parametrize(
+    "map_line",
+    [
+        b"  role_response_format_modes: json_schema\n",
+        b"  role_response_format_modes: [planner]\n",
+        b"  role_response_format_modes: {invented: json_schema}\n",
+        b"  role_response_format_modes: {planner: invented}\n",
+        b"  role_response_format_modes: {planner: null}\n",
+        b"  role_response_format_modes: {1: json_schema}\n",
+    ],
+)
+def test_profile_format_refuses_an_invalid_per_role_map(map_line: bytes) -> None:
+    with pytest.raises(res.ResolutionRefusal) as caught:
+        res._profile_format(b"claude:\n" + PROMPT_MODE + map_line)
+    assert caught.value.detail["error"] == "profile_value_invalid"
+
+
+def test_config_fix_refuses_a_current_profile_whose_planner_override_reverts_the_fix(
+    tmp_path: Path,
+) -> None:
+    job = _scenario(tmp_path, full_profile=True)
+    evidence(
+        tmp_path,
+        PROFILE,
+        _fixed_profile().replace(READER_MAP, PLANNER_MAP),
+    )
+    with pytest.raises(res.ResolutionRefusal) as caught:
+        _prepare(tmp_path, job)
+    # The planner still resolves to json_schema, so no prompt_only transition exists to authorize.
+    assert caught.value.detail["error"] == "profile_transition_not_allowed"
 
 
 def test_config_resolution_requires_incoming_profile(tmp_path: Path) -> None:

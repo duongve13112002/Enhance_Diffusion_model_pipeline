@@ -198,7 +198,13 @@ def validate_capabilities(model: ClaudeModelCapabilities, settings: ClaudeSettin
         raise ClaudeSetupError("Claude model identity is unavailable")
     if not model.vision:
         raise ClaudeSetupError("Claude model snapshot does not cover vision")
-    if settings.response_format_mode == "json_schema" and not model.structured_output:
+    if (
+        any(
+            settings.effective_response_format_mode(role) == "json_schema"
+            for role in CLAUDE_CALL_ROLES
+        )
+        and not model.structured_output
+    ):
         raise ClaudeSetupError("Claude model snapshot does not cover structured output")
     # Every row of the table is checked, whether or not its role is enabled (decision 540): the
     # profile is one reviewed artifact, and a row for a disabled role must not rot unnoticed.

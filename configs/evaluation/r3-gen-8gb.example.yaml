@@ -2759,6 +2759,7 @@ claude:
     max_bytes_per_call: 32768
   sampling_temperature: null
   response_format_mode: json_schema
+  role_response_format_modes: {reader: json_schema}
   max_images: 20
   max_total_image_bytes: 16000000
   image_transfer:

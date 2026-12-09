@@ -300,6 +300,7 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
     covered = (
         set(OVERRIDES)
         | {"enabled", "sdk_max_retries", "thinking_evidence.enabled"}
+        | {"role_response_format_modes.reader"}
         | {f"role_inference.{role}.thinking_budget_tokens" for role in CLAUDE_CALL_ROLES}
         | {"approved_model_ids"}
         | {"roles.planner_primary.repair_attempts"}
@@ -576,3 +577,91 @@ def test_snapshot_identity_uses_committed_lf_bytes() -> None:
     data = (ROOT / "configs/providers/claude-capabilities-20261008.json").read_bytes()
     assert b"\r" not in data
     assert hashlib.sha256(data).hexdigest() == profile()["capability_snapshot_sha256"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{}, {"reader": "json_schema"}, {"planner": "prompt_only", "reader": "json_schema"}],
+)
+def test_role_response_format_modes_accepts_explicit_role_overrides(
+    value: dict[str, str],
+) -> None:
+    configured = settings(response_format_mode="prompt_only", role_response_format_modes=value)
+    assert configured.role_response_format_modes == value
+    assert configured.effective_response_format_mode("reader") == value.get("reader", "prompt_only")
+    assert configured.effective_response_format_mode("planner") == value.get(
+        "planner", "prompt_only"
+    )
+
+
+def test_role_response_format_modes_has_no_source_default_and_refuses_unknown_role() -> None:
+    raw = profile()
+    del raw["role_response_format_modes"]
+    with pytest.raises(ValidationError, match="declare every setting"):
+        ClaudeSettings.model_validate(raw)
+    with pytest.raises(ValueError, match="unknown Claude role"):
+        settings().effective_response_format_mode("invented")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        [],
+        "json_schema",
+        [("reader", "json_schema")],
+        {"invented": "json_schema"},
+        {1: "json_schema"},
+        {"reader": "invented"},
+        {"reader": None},
+        {"reader": True},
+    ],
+)
+def test_role_response_format_modes_refuses_invalid_values(bad: object) -> None:
+    raw = profile()
+    raw["role_response_format_modes"] = bad
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_capability_check_covers_effective_role_response_format_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_paths = paths(tmp_path)
+    snapshot = tmp_path / "configs/providers/claude-capabilities-20261008.json"
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
+    data["models"][0]["structured_output"] = False
+    snapshot.write_text(json.dumps(data), encoding="utf-8")
+    digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+
+    # Global prompt_only is not enough when any role overrides back to json_schema.
+    mixed = settings(
+        capability_snapshot_sha256=digest,
+        response_format_mode="prompt_only",
+        role_response_format_modes={"reader": "json_schema"},
+    )
+    with pytest.raises(ClaudeSetupError, match="structured output"):
+        load_capabilities(project_paths, mixed)
+
+    # The check resolves through the one helper: a helper answering json_schema is refused even
+    # though the raw fields say prompt_only everywhere.
+    monkeypatch.setattr(
+        ClaudeSettings, "effective_response_format_mode", lambda _self, _role: "json_schema"
+    )
+    with pytest.raises(ClaudeSetupError, match="structured output"):
+        load_capabilities(
+            project_paths,
+            settings(
+                capability_snapshot_sha256=digest,
+                response_format_mode="prompt_only",
+                role_response_format_modes={},
+            ),
+        )
+    monkeypatch.undo()
+
+    all_prompt_only = settings(
+        capability_snapshot_sha256=digest,
+        response_format_mode="prompt_only",
+        role_response_format_modes={},
+    )
+    assert load_capabilities(project_paths, all_prompt_only).structured_output is False

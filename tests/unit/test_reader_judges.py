@@ -539,3 +539,172 @@ def test_a_job_the_gemini_window_does_not_pin_is_refused_and_counts_no_call(
     )
     assert refusal(judge).startswith("vlm_")
     assert rig.calls == []
+
+
+def _reading_schema_and_valid_reply() -> tuple[dict[str, Any], dict[str, Any]]:
+    from image_correction.model_text_contract import ReadingReply
+
+    req_sha = "1" * 64
+    bind_sha = "2" * 64
+    schema = ReadingReply.model_json_schema()
+    schema["properties"]["request_sha256"]["enum"] = [req_sha]
+    schema["properties"]["binding_sha256"]["enum"] = [bind_sha]
+    valid = {
+        "request_sha256": req_sha,
+        "binding_sha256": bind_sha,
+        "fields": [
+            {
+                "field_id": "F1",
+                "presence": "absent",
+                "outside_roster": False,
+                "indexes": [],
+            }
+        ],
+    }
+    return schema, valid
+
+
+@pytest.mark.parametrize(
+    "bad_reply_kind",
+    ["schema_echo", "empty_object", "wrong_digest", "extra_field"],
+)
+@bound_reader_request_policy(True)
+def test_cloud_judge_rejects_echoed_schema_and_contract_invalid_json_fail_closed(
+    tmp_path: Path, bad_reply_kind: str
+) -> None:
+    schema, valid = _reading_schema_and_valid_reply()
+    if bad_reply_kind == "schema_echo":
+        bad_payload: dict[str, Any] = schema
+    elif bad_reply_kind == "empty_object":
+        bad_payload = {}
+    elif bad_reply_kind == "wrong_digest":
+        bad_payload = {**valid, "request_sha256": "0" * 64}
+    else:
+        bad_payload = {**valid, "unexpected": True}
+    bad_text = json.dumps(bad_payload)
+    audit = claude_audit(
+        tmp_path / "claude", [bad_text], configured=reader_settings(), role="reader"
+    )
+    judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
+    with pytest.raises(NegationJudgeError) as caught:
+        judge(
+            system_text="s",
+            user_text=json.dumps({"request_sha256": "1" * 64}),
+            owner_run_id="run",
+            response_schema=schema,
+            timeout_seconds=1.0,
+        )
+    assert caught.value.code == "response_validation_failed"
+    assert len(caught.value.replies) == 1
+    assert caught.value.replies[0].sha256 == hashlib.sha256(bad_text.encode("utf-8")).hexdigest()
+    assert len(audit.sdk_calls()) == 1
+
+
+@bound_reader_request_policy(True)
+def test_cloud_judge_accepts_valid_reading_and_count_augmented_schemas(tmp_path: Path) -> None:
+    schema, valid = _reading_schema_and_valid_reply()
+    count_digest = "3" * 64
+    augmented_schema = {
+        **schema,
+        "required": [*schema["required"], "count_request_sha256", "counts"],
+        "properties": {
+            **schema["properties"],
+            "count_request_sha256": {"type": "string", "enum": [count_digest]},
+            "counts": {
+                "type": "array",
+                "items": {"type": "object", "additionalProperties": False},
+            },
+        },
+    }
+    valid_text = json.dumps({**valid, "count_request_sha256": count_digest, "counts": []})
+    audit = claude_audit(
+        tmp_path / "claude", [valid_text], configured=reader_settings(), role="reader"
+    )
+    judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
+    reply = judge(
+        system_text="s",
+        user_text=json.dumps({"request_sha256": "1" * 64}),
+        owner_run_id="run",
+        response_schema=augmented_schema,
+        timeout_seconds=1.0,
+    )
+    assert reply.content == valid_text
+    assert audit.ledger_rows() == [("reader", "succeeded")]
+
+
+@pytest.mark.parametrize(
+    "unenforced",
+    # The two keywords the Claude schema projection strips, so they reach the reader check.
+    [{"allOf": [{"type": "object"}]}, {"multipleOf": 2}],
+)
+@pytest.mark.parametrize("nested", [False, True])
+@bound_reader_request_policy(True)
+def test_cloud_judge_refuses_a_schema_keyword_it_does_not_enforce(
+    tmp_path: Path, unenforced: dict[str, Any], nested: bool
+) -> None:
+    schema, valid = _reading_schema_and_valid_reply()
+    if nested:
+        child = schema["properties"]["request_sha256"]
+        schema["properties"]["request_sha256"] = {**child, **unenforced}
+    else:
+        schema = {**schema, **unenforced}
+    audit = claude_audit(
+        tmp_path / "claude", [json.dumps(valid)], configured=reader_settings(), role="reader"
+    )
+    judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
+    with pytest.raises(NegationJudgeError) as caught:
+        judge(
+            system_text="s",
+            user_text=json.dumps({"request_sha256": "1" * 64}),
+            owner_run_id="run",
+            response_schema=schema,
+            timeout_seconds=1.0,
+        )
+    assert caught.value.code == "response_validation_failed"
+    assert len(audit.sdk_calls()) == 1
+
+
+@pytest.mark.parametrize(
+    "unenforced",
+    [
+        {"oneOf": [{"type": "object"}]},
+        {"allOf": [{"type": "object"}]},
+        {"not": {"type": "string"}},
+        {"if": {"type": "object"}},
+        {"minProperties": 1},
+        {"multipleOf": 2},
+        {"additionalProperties": {"type": "string"}},
+        {"additionalProperties": 0},
+        {"patternProperties": {"^x": {"type": "string"}}},
+        {"invented": True},
+    ],
+)
+@pytest.mark.parametrize("nested", [False, True])
+def test_reader_check_fails_closed_on_every_keyword_it_does_not_enforce(
+    unenforced: dict[str, Any], nested: bool
+) -> None:
+    from image_correction.reader_judges import _validate_reader_payload
+
+    clean: dict[str, Any] = {
+        "type": "object",
+        "required": ["a"],
+        "properties": {"a": {"type": "string"}},
+    }
+    schema = json.loads(json.dumps(clean))
+    if nested:
+        schema["properties"]["a"].update(unenforced)
+    else:
+        schema.update(unenforced)
+    with pytest.raises(ValueError, match=r"enforce|boolean"):
+        _validate_reader_payload({"a": "x"}, schema)
+    # The same schema without the keyword accepts the reply: the keyword alone is refused.
+    _validate_reader_payload({"a": "x"}, clean)
+
+
+def test_reader_check_closed_object_without_properties_refuses_any_key() -> None:
+    from image_correction.reader_judges import _validate_reader_payload
+
+    schema = {"type": "object", "additionalProperties": False}
+    _validate_reader_payload({}, schema)
+    with pytest.raises(ValueError, match="unexpected property"):
+        _validate_reader_payload({"surprise": 1}, schema)

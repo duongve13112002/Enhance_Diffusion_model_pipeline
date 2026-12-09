@@ -155,7 +155,7 @@ def configured_claude(
         profile.model_id not in base.approved_model_ids
         or base.base_url is not None
         or base.sdk_max_retries
-        or base.response_format_mode != "json_schema"
+        or base.effective_response_format_mode("planner") != "json_schema"
     ):
         raise ToolError("e2_claude_profile_identity_or_transport_refused")
     # Reuse the profile's qualified transport, capability pin and USD guard. Only the

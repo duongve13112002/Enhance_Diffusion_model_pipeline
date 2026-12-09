@@ -72,7 +72,7 @@ def _route_facts(claude: Any) -> dict[str, Any]:
         "max_output_tokens": claude.max_output_tokens,
         "sdk_max_retries": claude.sdk_max_retries,
         "sampling_temperature": claude.sampling_temperature,
-        "response_format_mode": claude.response_format_mode,
+        "response_format_mode": claude.effective_response_format_mode(CLAUDE_ROLE),
         "repair_attempts": claude.escalation.triggers.per_request.repair_attempts,
         "max_calls_per_job": budget.max_calls_per_job,
         "max_calls_per_day": budget.max_calls_per_day,

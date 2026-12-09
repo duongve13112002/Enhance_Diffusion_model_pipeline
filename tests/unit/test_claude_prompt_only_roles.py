@@ -67,7 +67,7 @@ async def test_all_claude_roles_bind_and_validate_replies(
     capture = PlannerSchemaFailureCaptureSettings(enabled=True, directory="runs/reply-refusals")
     transport, ledger, _ = client(
         tmp_path,
-        configured=settings(response_format_mode=mode),
+        configured=settings(response_format_mode=mode, role_response_format_modes={}),
         fake=fake,
         failure_capture=PlannerFailureCapture(ProjectPaths(tmp_path), capture.directory),
     )
@@ -246,3 +246,88 @@ async def test_non_planner_capture_off_and_response_byte_bound(tmp_path: Path, t
 def test_claude_failure_capture_refuses_invalid_configuration(raw: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         PlannerSchemaFailureCaptureSettings.model_validate(raw)
+
+
+async def test_client_resolves_the_response_format_only_through_the_settings_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeClient(message(VALID))
+    configured = settings(
+        response_format_mode="prompt_only",
+        role_response_format_modes={"reader": "json_schema"},
+    )
+    transport, ledger, _ = client(tmp_path, configured=configured, fake=fake)
+    monkeypatch.setattr(claude_client, "CLAUDE_ROLES", CLAUDE_CALL_ROLES)
+    monkeypatch.setattr(type(transport.settings.roles), "allows", lambda _, role: True)
+    monkeypatch.setattr(
+        ledger,
+        "reserve",
+        lambda call, sha, role, *_: ClaudeReservation(call, sha, role, "test-commit-token"),
+    )
+    monkeypatch.setattr(ledger, "adispatch", AsyncMock())
+    monkeypatch.setattr(ledger, "asettle", AsyncMock())
+    asked: list[str] = []
+    original = type(transport.settings).effective_response_format_mode
+
+    def spy(self: Any, role: str) -> str:
+        asked.append(role)
+        return original(self, role)  # type: ignore[no-any-return]
+
+    monkeypatch.setattr(type(transport.settings), "effective_response_format_mode", spy)
+    reader_req = replace(request(role="reader"), schema=Reply.model_json_schema())
+    transport.prepare(reader_req)
+    # prepare asks once for the request's role (the capability check asks for every role)
+    assert asked.count("reader") == 2
+    asked.clear()
+    await transport.complete(reader_req, Reply.model_validate)
+    # complete runs prepare and so asks the helper too; no second source of the mode exists
+    assert asked.count("reader") >= 2
+
+
+async def test_per_role_response_format_mode_keeps_planner_prompt_only_and_reader_json_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeClient(message(VALID))
+    configured = settings(
+        response_format_mode="prompt_only",
+        role_response_format_modes={"reader": "json_schema"},
+    )
+    transport, ledger, _ = client(tmp_path, configured=configured, fake=fake)
+    monkeypatch.setattr(claude_client, "CLAUDE_ROLES", CLAUDE_CALL_ROLES)
+    monkeypatch.setattr(type(transport.settings.roles), "allows", lambda _, role: True)
+    monkeypatch.setattr(
+        ledger,
+        "reserve",
+        lambda call, sha, role, *_: ClaudeReservation(call, sha, role, "test-commit-token"),
+    )
+    monkeypatch.setattr(ledger, "adispatch", AsyncMock())
+    monkeypatch.setattr(ledger, "asettle", AsyncMock())
+
+    planner_req = replace(request(role="planner"), schema=Reply.model_json_schema())
+    planner_kwargs, _ = transport.prepare(planner_req)
+    assert "format" not in planner_kwargs.get("output_config", {})
+    assert any(
+        "REPLY_SCHEMA:" in block.get("text", "")
+        for block in planner_kwargs["messages"][0]["content"]
+    )
+
+    reader_req = replace(request(role="reader"), schema=Reply.model_json_schema())
+    reader_kwargs, _ = transport.prepare(reader_req)
+    assert reader_kwargs["output_config"]["format"]["type"] == "json_schema"
+    assert not any(
+        "REPLY_SCHEMA:" in block.get("text", "")
+        for block in reader_kwargs["messages"][0]["content"]
+    )
+
+    completed = await transport.complete(reader_req, Reply.model_validate)
+    assert completed.value == Reply(answer="ok", evidence="café")
+
+    # Over-budget reader schema is refused in json_schema mode rather than silently embedded.
+    huge_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [],
+        "properties": {f"k{i}": {"type": "string"} for i in range(600)},
+    }
+    with pytest.raises(ClaudeSetupError):
+        transport.prepare(replace(request(role="reader"), schema=huge_schema))

@@ -16354,6 +16354,11 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         block["roles"].pop("reader", None)
         block["ledger"]["role_limits"].pop("reader", None)
         block["role_inference"].pop("reader", None)
+        modes = block.get("role_response_format_modes")
+        if isinstance(modes, dict):
+            modes.pop("reader", None)
+            if not modes:
+                block.pop("role_response_format_modes", None)
     return payload
 
 

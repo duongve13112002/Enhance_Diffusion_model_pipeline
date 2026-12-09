@@ -244,9 +244,22 @@ def test_the_identity_payload_omits_the_reader_rows_while_the_role_is_off() -> N
     assert "reader" not in off["claude"]["roles"]
     assert "reader" not in off["claude"]["ledger"]["role_limits"]
     assert "reader" not in off["claude"]["role_inference"]
+    assert "role_response_format_modes" not in off["claude"]
     assert on["claude"]["roles"]["reader"] == {"enabled": True}
     assert on["claude"]["ledger"]["role_limits"]["reader"] == 6
     assert "reader" in on["claude"]["role_inference"]
+    assert on["claude"]["role_response_format_modes"] == {"reader": "json_schema"}
+
+    # Non-reader overrides remain part of the identity while reader is off.
+    planner_override = dev()
+    planner_override["claude"]["role_response_format_modes"] = {
+        "planner": "prompt_only",
+        "reader": "json_schema",
+    }
+    off_with_planner = runtime_settings_identity_payload(
+        RuntimeSettings.model_validate(planner_override)
+    )
+    assert off_with_planner["claude"]["role_response_format_modes"] == {"planner": "prompt_only"}
 
 
 def test_every_shipped_base_profile_declares_the_reader_rows_off() -> None:
@@ -261,6 +274,7 @@ def test_every_shipped_base_profile_declares_the_reader_rows_off() -> None:
         block = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["claude"]
         assert block["roles"]["reader"] == {"enabled": False}, name
         assert block["ledger"]["role_limits"]["reader"] == 0, name
+        assert block["role_response_format_modes"] == {"reader": "json_schema"}, name
         assert set(block["role_inference"]["reader"]) == {
             "thinking_mode",
             "thinking_budget_tokens",

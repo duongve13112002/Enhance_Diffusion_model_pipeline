@@ -1850,7 +1850,12 @@ def cloud_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "runtime_revision": CLAUDE_RUNTIME_REVISION,
             "label": {"role": CLAUDE_SAM_CONCEPT_ROLE},
             "client": {name: _json_list(getattr(claude, name)) for name in CLAUDE_CONCEPT_FIELDS}
-            | {"inference": claude.role_inference.for_role(CLAUDE_SAM_CONCEPT_ROLE).model_dump()},
+            | {
+                "response_format_mode": claude.effective_response_format_mode(
+                    CLAUDE_SAM_CONCEPT_ROLE
+                ),
+                "inference": claude.role_inference.for_role(CLAUDE_SAM_CONCEPT_ROLE).model_dump(),
+            },
         }
     window = settings.gemini_vlm
     if provider == PROVIDER_GEMINI and window is not None:
@@ -2059,7 +2064,10 @@ def claude_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         "label": {"role": CLAUDE_COUNT_ROLE, "trigger": CLAUDE_COUNT_TRIGGER},
         "client": {name: _json_list(getattr(claude, name)) for name in CLAUDE_ROUTE_FIELDS}
         # Decision 540: thinking and effort are per role; the count role's row is the reading's.
-        | {"inference": claude.role_inference.for_role(CLAUDE_COUNT_ROLE).model_dump()},
+        | {
+            "response_format_mode": claude.effective_response_format_mode(CLAUDE_COUNT_ROLE),
+            "inference": claude.role_inference.for_role(CLAUDE_COUNT_ROLE).model_dump(),
+        },
         "prompts": {
             kind: _prompt_fingerprint(kind, model_id, CLAUDE_PROVIDER_ID)
             for kind in ("total", "relative")

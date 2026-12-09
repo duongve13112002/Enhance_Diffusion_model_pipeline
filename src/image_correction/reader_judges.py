@@ -21,6 +21,7 @@ refused at assembly when the reader's provider and model are one of the planner'
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -241,6 +242,232 @@ def _request_digest(schema: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _thaw_schema(node: object) -> Any:
+    if isinstance(node, Mapping):
+        return {key: _thaw_schema(value) for key, value in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_thaw_schema(item) for item in node]
+    return node
+
+
+def _same_json_value(left: object, right: object) -> bool:
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    return left == right
+
+
+def _json_type_matches(instance: object, declared: object) -> bool:
+    names = declared if isinstance(declared, list) else [declared]
+    for name in names:
+        if name == "string" and isinstance(instance, str):
+            return True
+        if name == "integer" and isinstance(instance, int) and not isinstance(instance, bool):
+            return True
+        if (
+            name == "number"
+            and isinstance(instance, (int, float))
+            and not isinstance(instance, bool)
+        ):
+            return True
+        if name == "boolean" and isinstance(instance, bool):
+            return True
+        if name == "null" and instance is None:
+            return True
+        if name == "object" and isinstance(instance, dict):
+            return True
+        if name == "array" and isinstance(instance, list):
+            return True
+    return False
+
+
+def _compile_schema_pattern(pattern: str) -> re.Pattern[str]:
+    translated: list[str] = []
+    escaped = in_class = False
+    for character in pattern:
+        if escaped:
+            translated.append(character)
+            escaped = False
+        elif character == "\\":
+            translated.append(character)
+            escaped = True
+        elif character == "[":
+            in_class = True
+            translated.append(character)
+        elif character == "]":
+            in_class = False
+            translated.append(character)
+        elif character == "$" and not in_class:
+            translated.append(r"\Z")
+        else:
+            translated.append(character)
+    return re.compile("".join(translated))
+
+
+# Every keyword ``_validate_schema_node`` enforces, plus pure annotations. A schema node using any
+# other keyword would be silently unchecked, so it is refused instead (fail-closed allowlist).
+_ENFORCED_SCHEMA_KEYWORDS = frozenset(
+    {
+        "$ref",
+        "type",
+        "anyOf",
+        "enum",
+        "const",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "required",
+        "properties",
+        "additionalProperties",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+        "prefixItems",
+        "items",
+    }
+)
+_ANNOTATION_SCHEMA_KEYWORDS = frozenset(
+    {"$defs", "$schema", "$id", "$comment", "title", "description", "default", "examples"}
+)
+
+
+def _validate_schema_node(
+    instance: object,
+    node: object,
+    definitions: Mapping[str, Any],
+    active_refs: frozenset[str],
+) -> None:
+    if not isinstance(node, Mapping):
+        return
+    if not set(node) <= _ENFORCED_SCHEMA_KEYWORDS | _ANNOTATION_SCHEMA_KEYWORDS:
+        raise ValueError("reader reply schema uses a keyword the reader check does not enforce")
+    if "additionalProperties" in node and not isinstance(node["additionalProperties"], bool):
+        raise ValueError("reader reply schema additionalProperties must be a boolean")
+    reference = node.get("$ref")
+    if reference is not None:
+        name = reference.removeprefix("#/$defs/") if isinstance(reference, str) else None
+        if name is None or name not in definitions or name in active_refs:
+            raise ValueError("reader reply schema reference is unresolved")
+        _validate_schema_node(instance, definitions[name], definitions, active_refs | {name})
+        return
+    if "type" in node and not _json_type_matches(instance, node["type"]):
+        raise ValueError("reader reply type does not match schema")
+    alternatives = node.get("anyOf")
+    if isinstance(alternatives, list) and alternatives:
+        for branch in alternatives:
+            try:
+                _validate_schema_node(instance, branch, definitions, active_refs)
+                break
+            except ValueError:
+                continue
+        else:
+            raise ValueError("reader reply matches no schema alternative")
+    choices = node.get("enum")
+    if isinstance(choices, list) and not any(_same_json_value(instance, item) for item in choices):
+        raise ValueError("reader reply value is outside schema enum")
+    if "const" in node and not _same_json_value(instance, node["const"]):
+        raise ValueError("reader reply value differs from schema const")
+    if isinstance(instance, str):
+        minimum_len = node.get("minLength")
+        if type(minimum_len) is int and len(instance) < minimum_len:
+            raise ValueError("reader reply string shorter than minLength")
+        maximum_len = node.get("maxLength")
+        if type(maximum_len) is int and len(instance) > maximum_len:
+            raise ValueError("reader reply string longer than maxLength")
+        pattern = node.get("pattern")
+        if pattern is not None:
+            if not isinstance(pattern, str):
+                raise ValueError("reader reply schema pattern is invalid")
+            try:
+                compiled = _compile_schema_pattern(pattern)
+            except re.error as error:
+                raise ValueError("reader reply schema pattern is invalid") from error
+            if compiled.search(instance) is None:
+                raise ValueError("reader reply string does not match schema pattern")
+    elif isinstance(instance, (int, float)) and not isinstance(instance, bool):
+        min_val = node.get("minimum")
+        if (
+            isinstance(min_val, (int, float))
+            and not isinstance(min_val, bool)
+            and instance < min_val
+        ):
+            raise ValueError("reader reply number is below minimum")
+        max_val = node.get("maximum")
+        if (
+            isinstance(max_val, (int, float))
+            and not isinstance(max_val, bool)
+            and instance > max_val
+        ):
+            raise ValueError("reader reply number is above maximum")
+        ex_min = node.get("exclusiveMinimum")
+        if (
+            isinstance(ex_min, (int, float))
+            and not isinstance(ex_min, bool)
+            and not instance > ex_min
+        ):
+            raise ValueError("reader reply number is not above exclusiveMinimum")
+        ex_max = node.get("exclusiveMaximum")
+        if (
+            isinstance(ex_max, (int, float))
+            and not isinstance(ex_max, bool)
+            and not instance < ex_max
+        ):
+            raise ValueError("reader reply number is not below exclusiveMaximum")
+    elif isinstance(instance, dict):
+        required = node.get("required")
+        if isinstance(required, list) and any(name not in instance for name in required):
+            raise ValueError("reader reply is missing a required property")
+        properties = node.get("properties")
+        declared = properties if isinstance(properties, Mapping) else {}
+        if node.get("additionalProperties") is False and any(
+            name not in declared for name in instance
+        ):
+            raise ValueError("reader reply contains an unexpected property")
+        if isinstance(properties, Mapping):
+            for key, child in properties.items():
+                if key in instance:
+                    _validate_schema_node(instance[key], child, definitions, active_refs)
+    elif isinstance(instance, list):
+        min_items = node.get("minItems")
+        if type(min_items) is int and len(instance) < min_items:
+            raise ValueError("reader reply array is shorter than minItems")
+        max_items = node.get("maxItems")
+        if type(max_items) is int and len(instance) > max_items:
+            raise ValueError("reader reply array exceeds maxItems")
+        if node.get("uniqueItems") is True:
+            encoded = [
+                json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                for item in instance
+            ]
+            if len(encoded) != len(set(encoded)):
+                raise ValueError("reader reply array items must be unique")
+        prefix = node.get("prefixItems")
+        prefix_nodes = prefix if isinstance(prefix, list) else []
+        for index, item in enumerate(instance):
+            child = prefix_nodes[index] if index < len(prefix_nodes) else node.get("items")
+            _validate_schema_node(item, child, definitions, active_refs)
+
+
+def _validate_reader_payload(
+    payload: Mapping[str, Any], schema: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    if not isinstance(payload, Mapping):
+        raise ValueError("reader reply must be a JSON object")
+    thawed = _thaw_schema(schema)
+    definitions = thawed.get("$defs", {}) if isinstance(thawed, Mapping) else {}
+    # Fail closed before the provider client treats an echoed schema or malformed JSON as valid.
+    _validate_schema_node(
+        dict(payload),
+        thawed,
+        definitions if isinstance(definitions, Mapping) else {},
+        frozenset(),
+    )
+    return payload
+
+
 def _cloud_negation_judge(
     client_context: Callable[[], AbstractContextManager[Any]], *, profile_allow_cloud: bool
 ) -> NegationJudgeCallable:
@@ -275,9 +502,7 @@ def _cloud_negation_judge(
                     prompt=prompt,
                     images=(),
                     owner_run_id=owner_run_id,
-                    # The judge parses and checks its own reply strictly; the client only needs a
-                    # JSON object.
-                    validator=lambda payload: payload,
+                    validator=lambda payload: _validate_reader_payload(payload, response_schema),
                     expected_schema=response_schema,
                     call_kind=READER_CALL_KIND,
                     original_prompt_sha256=admission_sha256,

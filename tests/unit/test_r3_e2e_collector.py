@@ -700,6 +700,7 @@ def claude_resolved(cfg: EvaluationConfig):
             claude=SimpleNamespace(
                 model_id=cfg.review.model_id,
                 response_format_mode="json_schema",
+                effective_response_format_mode=lambda _role: "json_schema",
                 max_images=20,
                 max_total_image_bytes=16_000_000,
                 attempts_per_call=1,

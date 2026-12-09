@@ -388,6 +388,17 @@ def test_every_claude_route_field_changes_the_route_digest(
     assert identity_digest(route_identity(runtime(document))) != before
 
 
+def test_role_response_format_override_for_count_changes_route_digest_only(
+    project_tmp: Path,
+) -> None:
+    document = claude_document(registered(project_tmp, 1))
+    before = identity_digest(route_identity(runtime(document)))
+    document["claude"]["role_response_format_modes"] = {"reader": "prompt_only"}
+    assert identity_digest(route_identity(runtime(document))) == before
+    document["claude"]["role_response_format_modes"] = {"count": "prompt_only"}
+    assert identity_digest(route_identity(runtime(document))) != before
+
+
 @pytest.mark.parametrize(("row_field", "value"), [("thinking_mode", "disabled"), ("effort", "low")])
 def test_the_count_roles_inference_row_changes_the_route_digest_and_no_other_row_does(
     project_tmp: Path, row_field: str, value: str

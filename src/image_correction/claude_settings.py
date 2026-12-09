@@ -122,6 +122,10 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "prompt_enhancement_primary",
     "reader",
 )
+ClaudeResponseFormatMode = Literal["json_schema", "prompt_only"]
+CLAUDE_RESPONSE_FORMAT_MODES: tuple[ClaudeResponseFormatMode, ...] = get_args(
+    ClaudeResponseFormatMode
+)
 ClaudeEscalationTrigger = Literal[
     "per_request",
     "failure_rate_window",
@@ -1478,6 +1482,23 @@ class ClaudeThinkingEvidenceSettings(ClaudeConfigModel):
     max_bytes_per_call: StrictInt = Field(ge=1)
 
 
+def resolve_response_format_mode(
+    base: ClaudeResponseFormatMode,
+    overrides: Mapping[ClaudeCallRole, ClaudeResponseFormatMode],
+    role: ClaudeCallRole,
+) -> ClaudeResponseFormatMode:
+    """The one rule that turns the base mode and the per-role overrides into a role's mode.
+
+    Every consumer, including a reader of a raw profile, resolves through this function or
+    ``ClaudeSettings.effective_response_format_mode`` so a gate never binds a different value than
+    the one the call sends.
+    """
+
+    if role not in CLAUDE_CALL_ROLES:
+        raise ValueError("unknown Claude role")
+    return overrides.get(role, base)
+
+
 class ClaudeSettings(ClaudeConfigModel):
     enabled: StrictBool = False
     model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
@@ -1497,7 +1518,8 @@ class ClaudeSettings(ClaudeConfigModel):
     role_inference: ClaudeRoleInferenceTable
     thinking_evidence: ClaudeThinkingEvidenceSettings
     sampling_temperature: StrictFloat | None = Field(ge=0, le=1)
-    response_format_mode: Literal["json_schema", "prompt_only"]
+    response_format_mode: ClaudeResponseFormatMode
+    role_response_format_modes: dict[ClaudeCallRole, ClaudeResponseFormatMode]
     max_images: StrictInt = Field(ge=1)
     max_total_image_bytes: StrictInt = Field(ge=1)
     # The bound every image is fitted to before it is sent (run 439); never above the snapshot.
@@ -1520,6 +1542,31 @@ class ClaudeSettings(ClaudeConfigModel):
         if len(set(value)) != len(value):
             raise ValueError("claude.approved_model_ids must not repeat a model")
         return value
+
+    @field_validator("role_response_format_modes", mode="before")
+    @classmethod
+    def validate_role_response_format_modes(
+        cls, value: object
+    ) -> dict[ClaudeCallRole, ClaudeResponseFormatMode]:
+        if not isinstance(value, Mapping):
+            raise ValueError("Claude role_response_format_modes must be a mapping")
+        validated: dict[ClaudeCallRole, ClaudeResponseFormatMode] = {}
+        for role, mode_value in value.items():
+            if type(role) is not str or role not in CLAUDE_CALL_ROLES:
+                raise ValueError("Claude role_response_format_modes keys must be Claude call roles")
+            if type(mode_value) is not str or mode_value not in CLAUDE_RESPONSE_FORMAT_MODES:
+                raise ValueError(
+                    "Claude role_response_format_modes values must be json_schema or prompt_only"
+                )
+            validated[role] = mode_value
+        return validated
+
+    def effective_response_format_mode(self, role: ClaudeCallRole) -> ClaudeResponseFormatMode:
+        """Return the configured response format mode for ``role``."""
+
+        return resolve_response_format_mode(
+            self.response_format_mode, self.role_response_format_modes, role
+        )
 
     @property
     def attempts_per_call(self) -> int:

@@ -616,7 +616,7 @@ async def review(
         if (
             settings is None
             or settings.model_id != config.review.model_id
-            or settings.response_format_mode != "json_schema"
+            or settings.effective_response_format_mode("verification") != "json_schema"
             or not settings.roles.allows("verification")
             or settings.ledger.max_successful_calls is None
             or settings.ledger.max_successful_calls > config.review.max_ledger_successful_calls

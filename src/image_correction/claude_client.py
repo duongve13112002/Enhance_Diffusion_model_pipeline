@@ -1086,7 +1086,7 @@ class ClaudeStageClient:
             raise ClaudeSetupError("Claude stage inputs are invalid")
         system_text = request.system_text
         projected = project_claude_response_schema(request.schema)
-        prompt_only = self.settings.response_format_mode == "prompt_only"
+        prompt_only = self.settings.effective_response_format_mode(request.role) == "prompt_only"
         prompt_parts = [request.prompt_revision]
         if prompt_only:
             # The provider projection strips local bounds and can simplify planner branches.
@@ -1494,7 +1494,7 @@ class ClaudeStageClient:
                     system = kwargs["system"]
                     transmitted_system = system if isinstance(system, str) else system[0]["text"]
                     redactions = [request.system_text, request.user_text, transmitted_system]
-                    if self.settings.response_format_mode == "prompt_only":
+                    if self.settings.effective_response_format_mode(request.role) == "prompt_only":
                         schema_block = kwargs["messages"][0]["content"][-2]["text"]
                         redactions.append(schema_block[len(_REPLY_SCHEMA_LABEL) :])
                     client.bind_diagnostic_redactions(*redactions)

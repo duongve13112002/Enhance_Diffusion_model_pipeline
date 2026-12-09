@@ -250,3 +250,127 @@ def test_off_factory_is_inert_and_cannot_substitute_image_reader_or_writer():
         max_envelope_bytes=12345,
     )
     assert configured is None and client.opened == 0
+
+
+def test_claude_reader_uses_json_schema_when_planner_is_prompt_only_and_rejects_schema_echo(
+    tmp_path,
+):
+    from image_correction.claude_settings import ClaudeSettings
+    from image_correction.model_text_contract import ReadingReply, binding_payload, digest
+    from image_correction.model_text_reader import MODEL_TEXT_TEMPLATE_SHA256
+    from tests.unit.audit_provider_rig import claude_audit
+    from tests.unit.claude_fixtures import profile
+
+    fields = [field()]
+    raw = profile()
+    raw["response_format_mode"] = "prompt_only"
+    raw["role_response_format_modes"] = {"reader": "json_schema"}
+    raw["roles"]["reader"]["enabled"] = True
+    raw["ledger"]["role_limits"]["reader"] = 5
+    configured = ClaudeSettings.model_validate(raw)
+    reader_identity = ReaderIdentity("claude", configured.model_id)
+    reader_cfg_one = reader(None, provider_id="claude", max_calls=1).settings
+    binding_sha = digest(
+        binding_payload(
+            fields=fields,
+            roster=(),
+            settings=reader_cfg_one,
+            reader=reader_identity,
+            request_sha256=REQUEST,
+            template_sha256=MODEL_TEXT_TEMPLATE_SHA256,
+            allow_cloud=True,
+            max_envelope_bytes=65536,
+        )
+    )
+    echoed = ReadingReply.model_json_schema()
+    echoed["properties"]["request_sha256"]["enum"] = [REQUEST]
+    echoed["properties"]["binding_sha256"]["enum"] = [binding_sha]
+
+    # max_calls=1 rejects schema echo inside claude_client as vlm_response_validation_failed.
+    audit_fail = claude_audit(
+        tmp_path / "fail",
+        [json.dumps(echoed)],
+        configured=configured,
+        role="reader",
+    )
+    reader_one = ModelTextReader(
+        reader_cfg_one,
+        reader_identity,
+        reader_judge("claude", audit_fail.client_context, profile_allow_cloud=True),
+        65536,
+    )
+    with (
+        bound_model_text_job(
+            request_id="job-fail",
+            request_sha256=REQUEST,
+            allow_cloud=True,
+            cancelled=lambda: False,
+            remaining_seconds=lambda: 5.0,
+            replay=False,
+        ),
+        pytest.raises(ModelTextReadingError) as caught,
+    ):
+        reader_one.read(fields, ())
+    assert caught.value.code == "vlm_response_validation_failed"
+    sdk_calls = audit_fail.sdk_calls()
+    assert len(sdk_calls) == 1
+    assert sdk_calls[0]["output_config"]["format"]["type"] == "json_schema"
+    assert not any(
+        "REPLY_SCHEMA:" in block.get("text", "") for block in sdk_calls[0]["messages"][0]["content"]
+    )
+    assert audit_fail.ledger_rows() == [("reader", "succeeded")]
+
+    # max_calls=2 retries a fresh attempt after schema echo rejection and succeeds.
+    reader_cfg_two = reader(None, provider_id="claude", max_calls=2).settings
+    binding_sha_two = digest(
+        binding_payload(
+            fields=fields,
+            roster=(),
+            settings=reader_cfg_two,
+            reader=reader_identity,
+            request_sha256=REQUEST,
+            template_sha256=MODEL_TEXT_TEMPLATE_SHA256,
+            allow_cloud=True,
+            max_envelope_bytes=65536,
+        )
+    )
+    echoed_two = ReadingReply.model_json_schema()
+    echoed_two["properties"]["request_sha256"]["enum"] = [REQUEST]
+    echoed_two["properties"]["binding_sha256"]["enum"] = [binding_sha_two]
+    valid = json.dumps(
+        {
+            "request_sha256": REQUEST,
+            "binding_sha256": binding_sha_two,
+            "fields": [
+                {
+                    "field_id": "F1",
+                    "presence": "absent",
+                    "outside_roster": False,
+                    "indexes": [],
+                }
+            ],
+        }
+    )
+    audit_retry = claude_audit(
+        tmp_path / "retry",
+        [json.dumps(echoed_two), valid],
+        configured=configured,
+        role="reader",
+    )
+    reader_two = ModelTextReader(
+        reader_cfg_two,
+        reader_identity,
+        reader_judge("claude", audit_retry.client_context, profile_allow_cloud=True),
+        65536,
+    )
+    with bound_model_text_job(
+        request_id="job-retry",
+        request_sha256=REQUEST,
+        allow_cloud=True,
+        cancelled=lambda: False,
+        remaining_seconds=lambda: 5.0,
+        replay=False,
+    ):
+        receipt = reader_two.read(fields, ())
+    assert receipt.reader_provider_id == "claude"
+    assert len(audit_retry.sdk_calls()) == 2

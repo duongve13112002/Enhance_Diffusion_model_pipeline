@@ -15,6 +15,7 @@ provider clients over SDK doubles); no key is read and nothing is sent.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
@@ -254,8 +255,38 @@ def test_a_claude_reader_is_one_ledger_row_and_the_request_veto_withdraws_it(
         "vlm_reader_cloud_not_allowed"
     )
     assert (len(audit.sdk_calls()), len(audit.ledger_rows())) == (0, 0)
-    # The veto only withdraws: an allowed request makes the one counted call (the reply is not a
-    # judgement, so the trusted judge keeps nothing).
+    # The veto only withdraws: an allowed request makes the one counted call; the client rejects
+    # malformed schema-invalid replies before returning a stage completion.
+    runtime, context, keywords = trusted_with(reader, allow_cloud=True)
+    assert (
+        run_trusted(runtime, context, keywords)["judge"]["failure"]
+        == "vlm_response_validation_failed"
+    )
+    assert (len(audit.sdk_calls()), [role for role, _ in audit.ledger_rows()]) == (1, ["reader"])
+
+
+def test_a_claude_reader_schema_valid_duplicate_id_fails_as_judge_reply_invalid(
+    tmp_path: Path,
+) -> None:
+    # Build the exact request digest the trusted stage emits so schema validation accepts the
+    # envelope while the stage semantic parser catches duplicate wire ids.
+    prompt, _ = _two_keywords()
+    semantic_duplicate = json.dumps(
+        {
+            "request_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            "verdicts": [
+                {"id": "N1", "verdict": "affirmed"},
+                {"id": "N1", "verdict": "affirmed"},
+            ],
+        }
+    )
+    audit = claude_audit(
+        tmp_path / "claude-semantic",
+        [semantic_duplicate],
+        configured=reader_settings(),
+        role="reader",
+    )
+    reader = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
     runtime, context, keywords = trusted_with(reader, allow_cloud=True)
     assert run_trusted(runtime, context, keywords)["judge"]["failure"] == "judge_reply_invalid"
     assert (len(audit.sdk_calls()), [role for role, _ in audit.ledger_rows()]) == (1, ["reader"])
