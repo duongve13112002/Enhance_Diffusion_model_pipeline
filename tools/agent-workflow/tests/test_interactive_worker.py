@@ -454,7 +454,7 @@ def test_claude_plan_hooks_and_flags(
     cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     profile = {"autocompact_window": 300000, "ctx_nudge": "off", "cache_ttl": "1h", "loop_warning": 0,
-               "timeout_minutes": 240, "advisor": None}  # fmt: skip
+               "timeout_minutes": 240, "advisor": "off"}  # fmt: skip  (committed profiles say "off")
     monkeypatch.setattr(cw, "resolve_profile", lambda role: profile)
     monkeypatch.setattr(cw, "claude_runtime", lambda: {"command": "claude", "install_dirs": []})
     monkeypatch.setattr(
@@ -468,6 +468,7 @@ def test_claude_plan_hooks_and_flags(
     )
     argv = plan["argv"]
     assert argv[argv.index("--permission-mode") + 1] == "auto"
+    assert "--advisor" not in argv  # CLI 2.1.340 reads "--advisor off" as a model id and exits 1
     assert argv[argv.index("--disallowedTools") + 1] == ",".join(
         cfg["claude"]["safety_denied_tools"]
     )

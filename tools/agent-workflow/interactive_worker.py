@@ -659,7 +659,8 @@ def claude_plan(
         mcp_file = job / "mcp-minimal.json"
         mcp_file.write_text(cw.MINIMAL_MCP_CONFIG, encoding="utf-8")
         argv += ["--strict-mcp-config", "--mcp-config", str(mcp_file)]
-    if profile.get("advisor") is not None:
+    # Profile "off" means no advisor (as in cli_worker.claude_entry); the CLI would read "off" as a model id.
+    if profile.get("advisor") not in (None, "off"):
         argv += ["--advisor", profile["advisor"]]
     return {
         "argv": argv,
