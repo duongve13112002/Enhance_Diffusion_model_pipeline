@@ -667,7 +667,8 @@ def verify_turn(
             result_conversation = result["conversation_id"]
     if conversation is not None and result_conversation != conversation:
         out["reasons"].append("the result names another conversation than the one resumed")
-    if "partial output" in stderr_text.casefold():
+    # a whole-token match, never a substring of an identifier (PM addendum 3 to cliint fix round 4)
+    if re.search(r"(?<![0-9A-Za-z])partial output(?![0-9A-Za-z])", stderr_text, re.IGNORECASE):
         out["reasons"].append("partial output reported")
     loaded = guarded("receipts", lambda: rg.load_receipts(receipts))
     records, receipt_problems = ([], []) if loaded is None else loaded

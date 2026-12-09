@@ -26,17 +26,26 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_names import (  # noqa: E402, RUF100
-    PS_DASHES,
-    PS_DOUBLE_QUOTES,
-    PS_EXE_PREFIXES,
-    PS_QUOTE_TRANSLATION,
-    PS_SINGLE_QUOTES,
-    SHELL_TOOLS,
-)
-from guard_config import parse_json
+try:
+    from agent_names import (  # noqa: E402, RUF100
+        PS_DASHES,
+        PS_DOUBLE_QUOTES,
+        PS_EXE_PREFIXES,
+        PS_QUOTE_TRANSLATION,
+        PS_SINGLE_QUOTES,
+    )
+    from agent_names import (
+        SHELL_TOOLS as SHELL_TOOLS,  # re-exported: tool_guard imports it from here
+    )
+    from guard_config import parse_json
 
-import shared_file as shared
+    import shared_file as shared
+except BaseException:
+    # Claude Code treats any exit code but 2 as a non-blocking hook error: a broken import must still block.
+    if __name__ == "__main__":
+        sys.stderr.write("BLOCKED by process_guard: host hook import failed\n")
+        raise SystemExit(2) from None
+    raise
 
 MAX_DEPTH = 4
 RULE = "Footer rule 12: stop only processes you started, by the PID you recorded; never by name, image or command-line match."
@@ -1328,7 +1337,14 @@ def main() -> int:
     except (OSError, ValueError, RecursionError) as exc:
         sys.stderr.write(f"BLOCKED by process_guard: invalid tool event ({exc})\n")
         return 2
-    return enforce_shell_event(event)
+    try:
+        return enforce_shell_event(event)
+    except BaseException as exc:
+        # Exit 1 (a traceback) would let the call run: Claude Code blocks only on exit 2 (fix round 4, addendum 2).
+        sys.stderr.write(
+            f"BLOCKED by process_guard: the call cannot be classified ({type(exc).__name__})\n"
+        )
+        return 2
 
 
 if __name__ == "__main__":

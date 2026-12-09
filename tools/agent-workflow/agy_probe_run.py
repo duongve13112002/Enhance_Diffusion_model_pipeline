@@ -141,6 +141,16 @@ IDENTIFIER = re.compile(
     r"^(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,})$"
 )
 CODE_KEY = re.compile(r"code|status", re.IGNORECASE)
+
+
+def marker_hit(marker: str, text: str) -> bool:
+    """A stop marker as a whole token, case-insensitive: never a substring of a timestamp or an
+    identifier (`403` in `00:46:39.140338`, `quota` in `doRefreshQuota`; PM addendum 3 to cliint
+    fix round 4)."""
+    pattern = rf"(?<![0-9A-Za-z]){re.escape(marker)}(?![0-9A-Za-z])"
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
 # protocol-bound: the guard's binding reasons (agy_turn_check.bind_dev) that mean the hook/stream
 # contract broke.
 BINDING_BROKEN = re.compile(
@@ -2958,9 +2968,9 @@ class StopDiagnostics:
                     for line in lines[:-1]:
                         lower = self.line_since if self.pending else self.empty_since
                         self.pending.extend(line)
-                        folded = self.pending.lower()
+                        folded = self.pending.decode("utf-8", errors="replace")
                         for category, marker in STOP_STDERR_MARKERS.items():
-                            if marker.encode("ascii") in folded:
+                            if marker_hit(marker, folded):
                                 self.events.setdefault(
                                     category,
                                     {
@@ -2981,7 +2991,7 @@ class StopDiagnostics:
     def evidence(self, stderr: str) -> list[dict[str, Any]]:
         result = list(self.events.values())
         for category, marker in STOP_STDERR_MARKERS.items():
-            if marker in stderr.casefold() and category not in self.events:
+            if marker_hit(marker, stderr) and category not in self.events:
                 result.append({"category": category, "producer": "unknown"})
         if self.failed or self.pending:
             result.append({"category": "capture_incomplete", "producer": "unknown"})
@@ -5313,8 +5323,8 @@ def stop_hits(stream: str, stderr: str, markers: list[str]) -> list[str]:
             texts.append(line)
             continue
         walk(event)
-    blob = "\n".join(texts).casefold()
-    return sorted({m for m in markers if m.casefold() in blob})
+    blob = "\n".join(texts)
+    return sorted({m for m in markers if marker_hit(m, blob)})
 
 
 def late_stop_hits(run: Run) -> list[str]:
@@ -5562,7 +5572,7 @@ def early_end_signals(verdict: Mapping[str, Any], stderr: str) -> list[str]:
     found.extend(
         f"{marker} reported"
         for marker in STOP_STDERR_MARKERS.values()
-        if marker in stderr.casefold()
+        if marker_hit(marker, stderr)
     )
     return found
 

@@ -308,9 +308,16 @@ DOTNET_READ_CAPTURED = re.compile(
 
 class Context:
     def __init__(
-        self, event: dict[str, Any], cfg: dict[str, Any], args: argparse.Namespace, root: Path
+        self,
+        event: dict[str, Any],
+        cfg: dict[str, Any],
+        args: argparse.Namespace,
+        root: Path,
+        deny: Any = None,
     ) -> None:
         self.cfg, self.args, self.root = cfg, args, root
+        # deny_paths.DenyPolicy when the deny-path admission is on (interactive workers), else None.
+        self.deny = deny
         self.tool = str(event.get("tool_name"))
         tool_input = event.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
@@ -1227,11 +1234,23 @@ def _interp_trigger(ctx: Context) -> re.Pattern[str]:
 
 
 Check = Callable[[Context], list[str]]
+# Matches every command: a crash of the deny-path check always blocks (fail closed, decision 912).
+ALWAYS = re.compile("")
+
+
+def check_deny(ctx: Context) -> list[str]:
+    """Deny-path admission (decisions 911, 912): refused names, homes, lease dir, extras and run-time paths."""
+    if ctx.deny is None:
+        return []
+    import deny_paths
+
+    return list(deny_paths.check_shell(ctx.command, ctx.tool, ctx.cwd, ctx.deny))
 
 
 def checks(ctx: Context) -> list[tuple[str, Check, re.Pattern[str] | None]]:
     """(config section, check, trigger). The trigger decides whether a crash of the check blocks."""
     return [
+        ("deny_guard", check_deny, ALWAYS if ctx.deny is not None else None),
         ("tool_broken", check_tool_broken, None),
         ("write_guard", check_write, st.WRITE_TRIGGER),
         ("git_guard", check_git, GIT_TRIGGER),
@@ -1326,12 +1345,42 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--git-mode", choices=GIT_MODES, required=True)
     parser.add_argument("--worktree", help="worker-merge: the merge job's worktree")
     parser.add_argument("--nested-only", action="store_true")
+    parser.add_argument(
+        "--deny-guard",
+        action="store_true",
+        help="deny-path admission (interactive workers, decisions 911-912): guard_config deny_guard",
+    )
+    parser.add_argument(
+        "--deny-extra", action="append", default=[], help="an extra absolute deny path (repeatable)"
+    )
     args = parser.parse_args(argv)
     if (args.git_mode == "worker-merge") != bool(args.worktree):
         raise ValueError("--worktree is required with --git-mode worker-merge and only there")
     if args.nested_only and args.git_mode == "pm":
         raise ValueError("--nested-only requires a worker mode")
+    if (args.deny_guard or args.deny_extra) and (args.git_mode == "pm" or args.nested_only):
+        raise ValueError("--deny-guard requires a worker mode without --nested-only")
+    if args.deny_extra and not args.deny_guard:
+        raise ValueError("--deny-extra requires --deny-guard")
+    if any(not Path(p).is_absolute() for p in args.deny_extra):
+        raise ValueError("--deny-extra must be absolute")
     return args
+
+
+def deny_policy(args: argparse.Namespace, cfg: dict[str, Any], root: Path, cwd: Path) -> Any:
+    """The deny-path policy for this call, or None when `--deny-guard` is off."""
+    if not args.deny_guard:
+        return None
+    import deny_paths
+
+    return deny_paths.policy(
+        cfg["deny_guard"],
+        root=root,
+        cwd=cwd,
+        home=Path.home(),
+        extra=args.deny_extra,
+        launchers=cfg["pytest_slot"]["launchers"],
+    )
 
 
 def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
@@ -1378,6 +1427,11 @@ def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
     if not ctx.command.strip():
         sys.stderr.write("BLOCKED by tool_guard: shell tool requires a command\n")
         return 2
+    try:
+        ctx.deny = deny_policy(args, cfg, root, ctx.cwd)
+    except BaseException:
+        sys.stderr.write("BLOCKED by tool_guard: the deny-path policy cannot be built\n")
+        return 2
     blocks, warns = evaluate(ctx)
     if blocks:
         _log(ctx.tool, ctx.command, blocks)
@@ -1398,12 +1452,17 @@ def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
     return 0
 
 
-if __name__ == "__main__":
+def entry(argv: list[str]) -> int:
+    """The hook process: any crash exits 2 (blocking). Claude Code treats exit 1 as a non-blocking hook error, so a
+    traceback would let the call run (fix round 4, addendum 2). PM invocations keep the traceback."""
     try:
-        status = main(sys.argv[1:])
+        return main(argv)
     except BaseException:
-        if pm_invocation(sys.argv[1:]):
+        if pm_invocation(argv):
             raise
         sys.stderr.write("BLOCKED by tool_guard: host hook failed\n")
-        status = 2
-    sys.exit(status)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(entry(sys.argv[1:]))

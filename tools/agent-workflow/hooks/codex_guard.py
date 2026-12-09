@@ -270,6 +270,36 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
         raise ValueError("invalid assistant message metadata")
 
 
+def deny_policy(policy: dict[str, Any], cwd: Path) -> Any:
+    """The deny-path policy of an interactive worker (decision 911: the stored deny table, enforced here because no
+    sandbox runs), or None for a print-mode worker."""
+    if not policy.get("deny_guard"):
+        return None
+    import deny_paths
+    import guard_config as gc
+
+    root = Path(policy["root"])
+    cfg = gc.load(root / policy["options"]["guard_config"])
+    return deny_paths.policy(
+        cfg["deny_guard"],
+        root=root,
+        cwd=cwd,
+        home=Path.home(),
+        extra=policy["deny"],
+        launchers=cfg["pytest_slot"]["launchers"],
+    )
+
+
+def deny_target(raw: str, cwd: Path, policy: dict[str, Any]) -> None:
+    pol = deny_policy(policy, cwd)
+    if pol is None:
+        return
+    import deny_paths
+
+    if deny_paths.check_path(raw, pol, [cwd]):
+        raise ValueError("denied path")
+
+
 def admit(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
     try:
         return check_tool(event, policy)
@@ -317,6 +347,7 @@ def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
             cfg,
             argparse.Namespace(git_mode="worker", worktree=None),
             root,
+            deny=deny_policy(policy, cwd),
         )
         warnings: list[str] = []
         for section, check, _trigger in tg.checks(ctx):
@@ -344,11 +375,13 @@ def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
             args["command"], opts["max_patch_bytes"], opts["max_patch_targets"]
         ):
             target(path, cwd, root)
+            deny_target(path, cwd, policy)
     elif name == "view_image":
         shape(args, {"path"}, {"detail"})
         if "detail" in args and args["detail"] not in ("high", "original"):
             raise ValueError("invalid image detail")
         target(args["path"], cwd, root)
+        deny_target(args["path"], cwd, policy)
     else:
         shape(
             args,
@@ -364,14 +397,57 @@ def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("invalid image references")
             for path in refs:
                 target(path, cwd, root)
+                deny_target(path, cwd, policy)
         if count is not None and (type(count) is not int or not 1 <= count <= 5):
             raise ValueError("invalid image history count")
     return {}
 
 
-def stop(event: dict[str, Any], policy: dict[str, Any], directory: Path) -> dict[str, Any]:
+def chat_message(policy: dict[str, Any]) -> str:
+    """Claim a queued PM chat message for an interactive worker (same claim-by-rename protocol as ctx_nudge)."""
+    mailbox = policy.get("mailbox")
+    if not policy.get("interactive") or mailbox is None:
+        return ""
+    import ctx_nudge
+
+    import shared_file
+
+    cfg = ctx_nudge.settings()
+    text = ctx_nudge.claim_message(Path(mailbox), shared_file.lock_timing(cfg))
+    limit = cfg.int_("worker_inbox_max_chars")
+    return text[:limit] + " [truncated by the hook]" if len(text) > limit else text
+
+
+def stop(
+    event: dict[str, Any],
+    policy: dict[str, Any],
+    directory: Path,
+    *,
+    deadline: float | None = None,
+) -> dict[str, Any]:
     if type(event["stop_hook_active"]) is not bool:
         raise ValueError("invalid stop flag")
+    message = chat_message(policy)
+    if message:
+        # A PM chat message turns the stop into a continuation (Codex Stop `decision: block`, measured).
+        return {
+            "decision": "block",
+            "reason": "[pm-message] The PM sent this message; it replaces your brief where the two conflict. "
+            "Apply it now, then continue:\n" + message,
+        }
+    output = _stop_checks(event, policy, directory)
+    if not output and policy.get("interactive"):
+        import codex_hooks as host
+
+        host.append_receipt(
+            directory / (policy["launch_id"] + ".jsonl"),
+            {"type": "idle", "session_id": event["session_id"], "turn_id": event["turn_id"]},
+            deadline=deadline,
+        )
+    return output
+
+
+def _stop_checks(event: dict[str, Any], policy: dict[str, Any], directory: Path) -> dict[str, Any]:
     if event["stop_hook_active"]:
         return {}
     opts, complete = policy["options"], False
@@ -501,7 +577,38 @@ def load_policy(
     launch_id = text(policy["launch_id"])
     if len(launch_id) != 32 or any(c not in "0123456789abcdef" for c in launch_id):
         raise ValueError("invalid host launch identity")
+    interactive_policy(policy, root)
     return path, policy
+
+
+INTERACTIVE_KEYS = frozenset(("interactive", "deny_guard", "deny", "mailbox"))
+
+
+def interactive_policy(policy: dict[str, Any], root: Path) -> None:
+    """Interactive fields are all present or all absent; a partial or malformed set refuses (fail closed)."""
+    present = INTERACTIVE_KEYS & policy.keys()
+    if not present:
+        return
+    if (
+        present != INTERACTIVE_KEYS
+        or policy["interactive"] is not True
+        or policy["deny_guard"] is not True
+    ):
+        raise ValueError("partial interactive host policy")
+    deny = policy["deny"]
+    if (
+        not isinstance(deny, list)
+        or not deny
+        or any(not isinstance(p, str) or not Path(p).is_absolute() for p in deny)
+    ):
+        raise ValueError("interactive deny list must hold absolute paths")
+    mailbox = policy["mailbox"]
+    if mailbox is not None:
+        if not isinstance(mailbox, str) or not Path(mailbox).is_absolute():
+            raise ValueError("interactive mailbox must be absolute")
+        resolved = Path(mailbox).resolve()
+        if resolved == root.resolve() or not resolved.is_relative_to(root.resolve()):
+            raise ValueError("interactive mailbox outside the project root")
 
 
 def run(
@@ -543,7 +650,7 @@ def run(
             )
         return output
     if args.event == "Stop":
-        return stop(event, policy, path.parent)
+        return stop(event, policy, path.parent, deadline=deadline)
     observe(event, policy, path.parent, args.event, deadline=deadline)
     return {}
 

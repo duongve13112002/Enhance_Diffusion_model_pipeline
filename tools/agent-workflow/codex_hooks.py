@@ -122,6 +122,8 @@ TRUST_FILES = (
     "hooks/agent_names.py",
     "hooks/nested_agent.py",
     "hooks/tool_health.py",
+    "hooks/deny_paths.py",
+    "hooks/ctx_nudge.py",
 )
 
 
@@ -367,6 +369,24 @@ def toml(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
+def interactive_fields(worker: Mapping[str, Any], root: Path) -> dict[str, Any]:
+    """Policy fields of an interactive worker (task cliint): the stored deny list enforced by the hook (decision 911,
+    no sandbox), the chat mailbox the Stop hook delivers, and idle receipts. Print-mode workers get none of them."""
+    spec = worker.get("interactive")
+    if spec is None:
+        return {}
+    if not isinstance(spec, Mapping) or set(spec) != {"mailbox"}:
+        raise ValueError("interactive worker spec must hold exactly `mailbox`")
+    mailbox = spec["mailbox"]
+    if mailbox is not None:
+        inside(root, Path(mailbox))
+        no_links(Path(mailbox))
+    deny = worker["codex"]["deny"]
+    if not isinstance(deny, list) or not deny or any(not Path(p).is_absolute() for p in deny):
+        raise ValueError("interactive Codex worker needs the absolute stored deny list")
+    return {"interactive": True, "deny_guard": True, "deny": list(deny), "mailbox": mailbox}
+
+
 def prepare(worker: Mapping[str, Any]) -> Path:
     cx = worker["codex"]
     root, cwd, opts = Path(cx["project_root"]), Path(worker["cwd"]), cx["hooks"]
@@ -386,6 +406,7 @@ def prepare(worker: Mapping[str, Any]) -> Path:
         "home": cx["home"],
         "thread_id": worker.get("thread_id"),
         "digest": fingerprint(root, opts, cx["nested_agent"]),
+        **interactive_fields(worker, root),
     }
     no_links(policy)
     policy.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")

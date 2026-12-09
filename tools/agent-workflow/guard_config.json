@@ -7,6 +7,20 @@
   "native_git": {"windows": {"installation": "program_files", "path": "Git/mingw64/libexec/git-core/git.exe"}, "posix": "/usr/bin/git"},
   "native_state_dir": "tools/agent-workflow/.tmp/native-authority",
   "native_taskkill": {"command": {"installation": "system_root", "path": "System32/taskkill.exe"}, "timeout_seconds": 10},
+  "deny_guard": {
+    "mode": "block",
+    "deny_names": [".secrets"],
+    "home_dirs": [".claude", ".codex", ".gemini"],
+    "root_paths": [".tmp/pm-state/worktree-turns"],
+    "extra_deny_paths": [],
+    "checkout_container": ".tmp/worktrees",
+    "content_keys": ["content", "new_string", "old_string", "new_source", "prompt", "description", "query", "Grep.pattern", "TodoWrite.todos"],
+    "automatic_variables": ["?", "true", "false", "null", "LASTEXITCODE"],
+    "pipe_filters": ["select-object", "select", "where-object", "where", "sort-object", "sort", "measure-object", "measure", "group-object", "format-table", "ft", "format-list", "fl", "format-wide", "out-string", "out-host", "out-null", "out-file", "set-content", "add-content", "tee-object", "convertto-json", "convertfrom-json", "foreach-object", "%", "findstr", "more"],
+    "stdin_interpreters": ["node", "perl", "ruby", "irb", "php", "lua", "deno", "bun", "Rscript"],
+    "max_tokens": 4096,
+    "max_depth": 32
+  },
   "tool_broken": {
     "mode": "block",
     "streak_length": 2,

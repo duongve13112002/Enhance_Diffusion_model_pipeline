@@ -4441,6 +4441,24 @@ def test_f3_model_text_tool_arguments_and_identifiers_never_raise_a_stop():
     assert pr.stop_hits(text, "", MARKERS) == []
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "I1210 00:46:39.140338 12345 server.go:88] refreshed",  # `403` inside a timestamp
+        "debug: doRefreshQuota finished in 12ms",  # `quota` inside an identifier
+        'step 2 {"elapsed": "1.4031s", "fn": "getQuotaInfo"}',
+        "warnings_total=0 unwarningly",
+    ],
+)
+def test_addendum3_markers_match_whole_tokens_only(line):
+    """PM addendum 3 to cliint fix round 4: a marker substring of a timestamp or identifier is no stop."""
+    assert pr.stop_hits(line + "\n", line, MARKERS) == []
+    notice = "HTTP 403 Forbidden; Quota exceeded; Rate-limit? no: rate limit hit"
+    assert pr.stop_hits("", notice, MARKERS) == ["403", "quota", "rate limit"]
+    assert pr.marker_hit("partial output", "Partial Output written")
+    assert not pr.marker_hit("auto-denied", "xauto-denied")
+
+
 def test_f3_a_driver_error_still_evaluates_the_stop_markers(pw, monkeypatch):
     def scenario(w, work, receipts, install):
         steps, _ = a1(w, work, receipts, install)

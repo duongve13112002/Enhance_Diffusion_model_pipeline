@@ -1,0 +1,1258 @@
+"""interactive_worker.py (task cliint) CPU contract tests. No console, CLI, watcher or kill runs: `spawn`,
+`spawn_watcher`, `kill_console`, `codex_queue`, memory and admission are labelled test doubles."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import json
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import cli_worker as cw  # noqa: E402
+import interactive_worker as iw  # noqa: E402
+
+SHIPPED = json.loads(iw.CONFIG.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def area() -> Iterator[Path]:
+    """A scratch folder inside the project root (registry and jobs must be root-relative under .tmp/)."""
+    path = iw.ROOT / ".tmp" / "cliint" / "tmp" / f"iw-{uuid.uuid4().hex[:8]}"
+    path.mkdir(parents=True)
+    yield path
+    shutil.rmtree(path)
+
+
+def rel(path: Path) -> str:
+    return path.relative_to(iw.ROOT).as_posix()
+
+
+@pytest.fixture
+def cfg(area: Path) -> dict[str, Any]:
+    raw = copy.deepcopy(SHIPPED)
+    raw["registry"] = rel(area / "iworkers.json")
+    raw["jobs_dir"] = rel(area / "jobs")
+    path = area / "interactive_workers.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return iw.load_config(path)
+
+
+@pytest.fixture
+def doubles(monkeypatch: pytest.MonkeyPatch, area: Path) -> dict[str, Any]:
+    """Labelled doubles for every side effect of start/chat/watch."""
+    calls: dict[str, Any] = {"spawn": [], "killed": [], "queue": []}
+
+    def spawn(command: list[str], cwd: Path, env: dict[str, str], flags: int) -> tuple[int, float]:
+        calls["spawn"].append({"command": command, "cwd": cwd, "env": env, "flags": flags})
+        return 4000 + len(calls["spawn"]), 1000.0 + len(calls["spawn"])
+
+    monkeypatch.setattr(iw, "spawn", spawn)
+    monkeypatch.setattr(iw, "spawn_watcher", lambda name: 99)
+    monkeypatch.setattr(
+        cw, "venv_python", lambda: "C:/venv/python.exe"
+    )  # worktrees have no own .venv
+    monkeypatch.setattr(cw, "own_start", lambda pid: 5.0)
+    monkeypatch.setattr(iw, "free_memory_gib", lambda: (64.0, 64.0))
+    monkeypatch.setattr(cw, "lint_gate", lambda *a: None)
+    monkeypatch.setattr(cw, "load", lambda: {})
+    monkeypatch.setattr(
+        iw, "kill_console", lambda row: calls["killed"].append(row["console_pid"]) or True
+    )
+    monkeypatch.setattr(iw, "mailbox_dir", lambda: area / "mailboxes")
+    state = {"console": cw.ALIVE}
+    monkeypatch.setattr(iw, "console_state", lambda row: state["console"])
+    calls["state"] = state
+    return calls
+
+
+def fake_plan(backend: str) -> Any:
+    def plan(cfg: dict[str, Any], a: Any, job: Path, cwd: Path) -> dict[str, Any]:
+        row: dict[str, Any] = {"binary": {"path": "C:/x/cli.exe", "sha256": "0" * 64}}
+        if backend == "claude":
+            row.update(session="sess-0001", state_file=str(job / "state.json"), cache_ttl="5m")
+        if backend == "codex":
+            row.update(
+                receipts=str(job / "r.jsonl"), mailbox=None, thread=None, policy=str(job / "p.json")
+            )
+        if backend == "agy":
+            row.update(
+                receipts=str(job / "r.jsonl"),
+                conversation=None,
+                policy=str(job / "p.json"),
+                env_allow=[],
+            )
+        return {
+            "argv": ["C:/x/cli.exe", "--model", a.model or "m1"],
+            "env": {"PATH": "x"},
+            "launch_cwd": cwd,
+            "model": a.model or "m1",
+            "effort": "high",
+            "timeout_minutes": 30,
+            "row": row,
+        }
+
+    return plan
+
+
+def start_args(area: Path, backend: str = "claude", name: str = "w1", **extra: Any) -> Any:
+    brief = area / "brief.md"
+    brief.write_text("[NEW TASK] brief", encoding="utf-8")
+    base = {
+        "backend": backend,
+        "name": name,
+        "role": "dev",
+        "cwd": str(iw.ROOT),
+        "brief": str(brief),
+        "result": str(area / f"{name}.result.md"),
+        "model": None,
+        "effort": None,
+        "task_file": None,
+        "git_guard": "readonly",
+        "mcp": "default",
+        "codex_config": None,
+        "codex_go": None,
+        "agy_config": None,
+        "lint_waive": None,
+    }
+    return argparse.Namespace(**{**base, **extra})
+
+
+def registry(cfg: dict[str, Any]) -> dict[str, Any]:
+    return iw.read_registry(iw.registry_path(cfg))
+
+
+# --- configuration -------------------------------------------------------------------------------------------------
+
+
+def test_shipped_config_validates() -> None:
+    cfg = iw.load_config()
+    assert cfg["max_busy"] == 4 and cfg["codex"]["sandbox"] == "danger-full-access"
+    assert cfg["agy"]["trusted_cwd"] == ".tmp/cli-workers" and cfg["console"]["posix"] is None
+
+
+def test_config_non_default_overrides(area: Path) -> None:
+    raw = copy.deepcopy(SHIPPED)
+    raw.update(max_busy=2, min_free_ram_gib=2.5, window_title_prefix="Other proj")
+    raw["console"]["posix"] = ["xterm", "-e", "{script}"]
+    raw["codex"]["chat"] = "mailbox"
+    raw["claude"]["allowed_models"] = ["claude-sonnet-5-5"]
+    raw["claude"]["permission_prompt_slack_seconds"] = 9
+    raw["agy"].update(git_context_max_bytes=4096, git_context_timeout_seconds=2.5)
+    path = area / "c.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    cfg = iw.load_config(path)
+    assert cfg["claude"]["permission_prompt_slack_seconds"] == 9
+    assert (
+        cfg["agy"]["git_context_max_bytes"] == 4096
+        and cfg["agy"]["git_context_timeout_seconds"] == 2.5
+    )
+    assert (
+        cfg["max_busy"] == 2
+        and cfg["console"]["posix"][2] == "{script}"
+        and cfg["codex"]["chat"] == "mailbox"
+    )
+    with pytest.raises(iw.Refused, match="not allowed"):
+        iw.check_model(cfg, "claude", "claude-opus-5-5")
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        (("registry",), "/abs/reg.json"),
+        (("registry",), "state/reg.json"),
+        (("jobs_dir",), ".tmp/../x"),
+        (("max_busy",), 0),
+        (("max_busy",), True),
+        (("min_free_ram_gib",), -1),
+        (("window_title_prefix",), "bad'quote"),
+        (("protected_paths",), []),
+        (("protected_paths",), ["C:/abs"]),
+        (("console", "windows"), "C:/Windows/powershell.exe"),
+        (("console", "posix"), ["xterm", "-e"]),
+        (("claude", "permission_mode"), "bypassPermissions"),
+        (("claude", "safety_denied_tools"), ["Agent", "Agent"]),
+        (("claude", "chat"), "queue"),
+        (("claude", "permission_prompt_slack_seconds"), 0),
+        (("claude", "permission_prompt_slack_seconds"), "5"),
+        (("agy", "git_context_max_bytes"), 0),
+        (("agy", "git_context_max_bytes"), 1.5),
+        (("agy", "git_context_timeout_seconds"), -1),
+        (("codex", "sandbox"), "dangerously-bypass"),
+        (("codex", "approval"), "always"),
+        (("codex", "allowed_models"), []),
+        (("agy", "chat"), "mailbox"),
+        (("agy", "idle_close_minutes"), 0),
+        (("agy", "trusted_cwd"), "../outside"),
+    ],
+)
+def test_config_refusals(area: Path, path: tuple[str, ...], value: object) -> None:
+    raw = copy.deepcopy(SHIPPED)
+    target = raw
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    file = area / "bad.json"
+    file.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(iw.Refused):
+        iw.load_config(file)
+
+
+@pytest.mark.parametrize(
+    "missing", ["registry", "max_busy", "console", "claude", "protected_paths"]
+)
+def test_config_missing_or_unknown_field_refused(area: Path, missing: str) -> None:
+    raw = copy.deepcopy(SHIPPED)
+    del raw[missing]
+    file = area / "bad.json"
+    file.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(iw.Refused):
+        iw.load_config(file)
+    raw = {**copy.deepcopy(SHIPPED), "unknown": 1}
+    file.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(iw.Refused):
+        iw.load_config(file)
+    raw = copy.deepcopy(SHIPPED)
+    del raw["codex"]["approval"]
+    file.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(iw.Refused):
+        iw.load_config(file)
+    for section, key in (
+        ("claude", "permission_prompt_slack_seconds"),
+        ("agy", "git_context_max_bytes"),
+    ):
+        raw = copy.deepcopy(SHIPPED)
+        del raw[section][key]
+        file.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(iw.Refused, match=key):
+            iw.load_config(file)
+
+
+# --- console scripts -----------------------------------------------------------------------------------------------
+
+
+def test_windows_script_contract(tmp_path: Path) -> None:
+    argv = ["C:/x/codex.exe", "-c", 'hooks={"a"="b c"}', "prompt with 'quote'"]
+    text = iw.windows_script(
+        "Enhance_Diffusion:w1", argv, tmp_path, 1_800_000, tmp_path / "exit.json"
+    )
+    assert iw.ps_quote(subprocess.list2cmdline(argv[1:])) in text
+    assert "WaitForExit(1800000)" in text and "taskkill.exe" in text and "/T /F /PID $p.Id" in text
+    assert "WindowTitle = 'Enhance_Diffusion:w1'" in text and "UseShellExecute = $false" in text
+    assert str(tmp_path / "exit.json") in text
+
+
+def test_posix_script_contract(tmp_path: Path) -> None:
+    text = iw.posix_script(
+        ["/opt/claude", "--model", "m", "a b"], tmp_path, 1800, tmp_path / "exit.json"
+    )
+    assert "timeout --kill-after=30 1800 /opt/claude --model m 'a b'" in text
+    assert text.startswith("#!/bin/sh")
+
+
+def test_console_command_posix(
+    cfg: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(iw.Refused, match="unsupported"):
+        iw.console_command(cfg, tmp_path, "t", ["/bin/true"], tmp_path, 1)
+    cfg["console"]["posix"] = ["xterm", "-T", "t", "-e", "{script}"]
+    command, flags = iw.console_command(cfg, tmp_path, "t", ["/bin/true"], tmp_path, 1)
+    assert command == ["xterm", "-T", "t", "-e", str(tmp_path / "start.sh")] and flags == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows console shell lookup")
+def test_console_command_windows(cfg: dict[str, Any], tmp_path: Path) -> None:
+    command, flags = iw.console_command(cfg, tmp_path, "t", ["C:/x.exe", "a"], tmp_path, 2)
+    assert command[0].lower().endswith("powershell.exe") and command[-1] == str(
+        tmp_path / "start.ps1"
+    )
+    assert flags == iw.CREATE_NEW_CONSOLE
+
+
+# --- argv builders -------------------------------------------------------------------------------------------------
+
+
+def test_turn_argv_shapes(tmp_path: Path) -> None:
+    assert iw.claude_turn(["c", "--model", "m"], "s1", False, "go") == [
+        "c",
+        "--model",
+        "m",
+        "--session-id",
+        "s1",
+        "--",
+        "go",
+    ]
+    assert iw.claude_turn(["c"], "s1", True, "msg")[-4:] == ["--resume", "s1", "--", "msg"]
+    assert iw.codex_turn(["x", "-m", "g"], tmp_path, None, "go") == [
+        "x",
+        "-m",
+        "g",
+        "-C",
+        str(tmp_path),
+        "go",
+    ]
+    assert iw.codex_turn(["x", "-m", "g"], tmp_path, "th-123456789", "msg") == [
+        "x",
+        "resume",
+        "-m",
+        "g",
+        "th-123456789",
+        "msg",
+    ]
+    assert iw.agy_turn(["a", "--mode", "auto"], None, "go") == ["a", "-i", "go", "--mode", "auto"]
+    assert iw.agy_turn(["a"], "conv-1234567", "m")[-2:] == ["--conversation", "conv-1234567"]
+
+
+def test_resume_needs_captured_identity() -> None:
+    with pytest.raises(iw.Refused, match="thread"):
+        iw.turn_argv(
+            {"backend": "codex", "argv": ["x"], "cwd": "C:/w", "thread": None}, "m", resume=True
+        )
+    with pytest.raises(iw.Refused, match="conversation"):
+        iw.turn_argv({"backend": "agy", "argv": ["x"], "conversation": None}, "m", resume=True)
+
+
+# --- binaries ------------------------------------------------------------------------------------------------------
+
+
+def test_native_binary_rules(tmp_path: Path) -> None:
+    install = tmp_path / "install"
+    install.mkdir()
+    exe = install / ("tool.exe" if sys.platform == "win32" else "tool")
+    exe.write_bytes(b"MZ\x90\x00")
+    exe.chmod(0o755)
+    found = iw.native_binary("tool", [str(install)], [tmp_path / "work"])
+    assert Path(found["path"]) == exe and len(found["sha256"]) == 64
+    (install / "shim.cmd").write_text("@echo off", encoding="utf-8")
+    with pytest.raises(iw.Refused):
+        iw.native_binary(str(install / "shim.cmd"), [str(install)], [])
+    with pytest.raises(iw.Refused):
+        iw.native_binary(str(exe), [str(tmp_path / "elsewhere")], [])
+    script = install / "script"
+    script.write_bytes(b"#!/bin/sh\n")
+    with pytest.raises(iw.Refused):
+        iw.native_binary(str(script), [str(install)], [])
+    with pytest.raises(iw.Refused):
+        iw.native_binary(str(exe), [str(install)], [install])  # overlaps a writable area
+    nested = install / "node_modules" / "pkg" / "bin"
+    nested.mkdir(parents=True)
+    deep = nested / ("deep.exe" if sys.platform == "win32" else "deep")
+    deep.write_bytes(b"MZ")
+    deep.chmod(0o755)
+    assert iw.native_binary("absent", [str(install)], [], ["node_modules/*/bin/deep*"])[
+        "path"
+    ] == str(deep)
+
+
+def test_free_memory_reads_host() -> None:
+    ram, commit = iw.free_memory_gib()
+    assert ram > 0 and commit > 0
+
+
+# --- start ---------------------------------------------------------------------------------------------------------
+
+
+def test_start_registers_and_launches(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(iw.PLANS, "claude", fake_plan("claude"))
+    assert iw.start(cfg, start_args(area, model="claude-sonnet-5-5")) == 0
+    row = registry(cfg)["w1"]
+    assert row["state"] == "running" and row["console_pid"] == 4001 and row["watcher_pid"] == 99
+    assert (
+        row["chat"] == "mailbox"
+        and row["idle_close_minutes"] == 60
+        and row["title"] == "Enhance_Diffusion:w1"
+    )
+    spawned = doubles["spawn"][0]
+    assert spawned["env"] == {"PATH": "x"}
+    env_names = json.loads((Path(row["job"]) / "env.json").read_text(encoding="utf-8"))
+    assert env_names == ["PATH"]  # names only, never values
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["result-exists", "cwd-outside", "relative", "duplicate", "capacity", "memory", "name"],
+)
+def test_start_refusals(
+    cfg: dict[str, Any],
+    area: Path,
+    doubles: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    problem: str,
+) -> None:
+    monkeypatch.setitem(iw.PLANS, "claude", fake_plan("claude"))
+    args = start_args(area)
+    if problem == "result-exists":
+        Path(args.result).write_text("stale", encoding="utf-8")
+    elif problem == "cwd-outside":
+        args.cwd = str(tmp_path.parent.parent.parent.parent)
+        if Path(args.cwd).resolve().is_relative_to(iw.ROOT.resolve()):
+            args.cwd = str(Path(iw.ROOT.anchor))
+    elif problem == "relative":
+        args.brief = "brief.md"
+    elif problem == "duplicate":
+        iw.start(cfg, start_args(area))
+        args = start_args(area, name="w1")
+        args.result = str(area / "other.result.md")
+    elif problem == "capacity":
+        monkeypatch.setattr(iw, "occupied", lambda cfg, data: 4)
+    elif problem == "memory":
+        monkeypatch.setattr(iw, "free_memory_gib", lambda: (2.0, 64.0))
+    else:
+        args.name = "bad name!"
+    with pytest.raises(iw.Refused):
+        iw.start(cfg, args)
+
+
+def test_occupied_counts_both_registries(
+    cfg: dict[str, Any], doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = {
+        k: {"state": v, "console_pid": 10 + i}
+        for i, (k, v) in enumerate((("a", "running"), ("b", "idle"), ("c", "closed")))
+    }
+    entry = {"status": "busy", "backend": "claude", "launcher_pid": 1, "worker_pid": 2}
+    monkeypatch.setattr(cw, "load", lambda: {"p": entry, "r": {"status": "retired"}})
+    monkeypatch.setattr(cw, "entry_process_state", lambda e, role: (1, cw.ALIVE))
+    assert iw.occupied(cfg, data) == 3
+    monkeypatch.setattr(cw, "entry_process_state", lambda e, role: (1, cw.UNKNOWN))
+    with pytest.raises(iw.Refused, match="identity unknown"):
+        iw.occupied(cfg, data)
+    monkeypatch.setattr(cw, "entry_process_state", lambda e, role: (1, cw.ALIVE))
+    doubles["state"]["console"] = cw.UNKNOWN
+    with pytest.raises(iw.Refused, match="console identity unknown"):
+        iw.occupied(cfg, data)
+
+
+def test_codex_needs_go_and_config(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any]
+) -> None:
+    with pytest.raises(iw.Refused, match="user go"):
+        iw.codex_plan(cfg, start_args(area, "codex"), area, iw.ROOT)
+    with pytest.raises(iw.Refused, match="codex-config"):
+        iw.codex_plan(cfg, start_args(area, "codex", codex_go="go ahead"), area, iw.ROOT)
+
+
+# --- Claude plan ---------------------------------------------------------------------------------------------------
+
+
+def test_claude_plan_hooks_and_flags(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = {"autocompact_window": 300000, "ctx_nudge": "off", "cache_ttl": "1h", "loop_warning": 0,
+               "timeout_minutes": 240, "advisor": None}  # fmt: skip
+    monkeypatch.setattr(cw, "resolve_profile", lambda role: profile)
+    monkeypatch.setattr(cw, "claude_runtime", lambda: {"command": "claude", "install_dirs": []})
+    monkeypatch.setattr(
+        iw, "native_binary", lambda *a, **k: {"path": "C:/c/claude.exe", "sha256": "1" * 64}
+    )
+    monkeypatch.setattr(cw, "claude_env", lambda cli, ttl, window: {"TTL": ttl, "W": str(window)})
+    job = area / "job"
+    job.mkdir()
+    plan = iw.claude_plan(
+        cfg, start_args(area, model="claude-sonnet-5-5", effort="high"), job, iw.ROOT
+    )
+    argv = plan["argv"]
+    assert argv[argv.index("--permission-mode") + 1] == "auto"
+    assert argv[argv.index("--disallowedTools") + 1] == ",".join(
+        cfg["claude"]["safety_denied_tools"]
+    )
+    assert not any(a.startswith("--dangerously") for a in argv)
+    settings = json.loads((job / "settings.json").read_text(encoding="utf-8"))
+    flat = json.dumps(settings["hooks"])
+    tool_guard = next(
+        h
+        for g in settings["hooks"]["PreToolUse"]
+        for h in g["hooks"]
+        if "tool_guard.py" in json.dumps(h)
+    )
+    assert "--deny-guard" in tool_guard["args"] and tool_guard["args"].count("--deny-extra") == len(
+        cfg["protected_paths"]
+    )
+    assert any(
+        g["matcher"] == "*" and "deny_guard.py" in json.dumps(g)
+        for g in settings["hooks"]["PreToolUse"]
+    )
+    assert "ctx_nudge.py" in json.dumps(
+        settings["hooks"]["PostToolUse"]
+    )  # inbox hook even with ctx_nudge off
+    assert (
+        "worker_chat.py" in json.dumps(settings["hooks"]["Stop"])
+        and "UserPromptSubmit" in settings["hooks"]
+    )
+    assert "process_guard.py" in flat
+    assert any(".secrets" in d for d in settings["permissions"]["deny"])
+    notification = settings["hooks"]["Notification"]
+    assert notification[0]["matcher"] == "permission_prompt" and "--event" in json.dumps(
+        notification
+    )
+    tools_rule = f"{cw.permission_path(iw.ROOT / 'tools/agent-workflow')}/**"
+    venv_rule = f"{cw.permission_path(iw.ROOT / '.venv')}/**"
+    for tool in (
+        "Edit",
+        "Write",
+        "NotebookEdit",
+    ):  # PM addendum 1 item 6: no worker rewrites its guard
+        assert f"{tool}({tools_rule})" in settings["permissions"]["deny"]
+        assert f"{tool}({venv_rule})" in settings["permissions"]["deny"]
+    assert plan["env"] == {"TTL": "1h", "W": "300000"} and plan["timeout_minutes"] == 240
+    with pytest.raises(iw.Refused):
+        iw.claude_plan(cfg, start_args(area, model="m", effort="extreme"), job, iw.ROOT)
+
+
+# --- agy plan pieces -----------------------------------------------------------------------------------------------
+
+
+def agy_rt() -> dict[str, Any]:
+    return {
+        "hooks": {"deny_exit_code": 7, "timeout_seconds": 20, "hook_name": "project-worker", "max_input_bytes": 1024,
+                  "policy_dir": ".tmp/pm-state/agy-hooks", "guard_config": "tools/agent-workflow/guard_config.json"},
+        "acl": {"worktrees_dir": ".tmp/worktrees", "lease_dir": ".tmp/pm-state/worktree-turns"},
+        "external_deny_paths": [], "extra_deny_paths": [], "read_only_paths": [], "venv_dir": ".venv",
+        "qualification_file": "tools/agent-workflow/agy_qualification.json",
+    }  # fmt: skip
+
+
+def test_agy_hooks_file_shared_and_exact(
+    cfg: dict[str, Any], area: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(iw, "venv_python", lambda: "C:/venv/python.exe")
+    trusted = area / "trusted"
+    target = iw.install_agy_hooks(cfg, agy_rt(), trusted)
+    body = json.loads(target.read_text(encoding="utf-8"))
+    command = body["project-worker"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert (
+        "agy_interactive_guard.py" in command and "--deny-exit 7" in command and "w1" not in command
+    )
+    assert (
+        iw.install_agy_hooks(cfg, agy_rt(), trusted) == target
+    )  # second worker: same bytes accepted
+    target.write_text("{}", encoding="utf-8")
+    with pytest.raises(iw.Refused, match="reconcile"):
+        iw.install_agy_hooks(cfg, agy_rt(), trusted)
+
+
+def test_agy_settings_no_sandbox_and_protected(cfg: dict[str, Any]) -> None:
+    settings = iw.agy_settings(agy_rt(), iw.ROOT, [iw.ROOT], iw.protected_paths(cfg))
+    assert settings["enableTerminalSandbox"] is False
+    deny = settings["permissions"]["deny"]
+    assert any(".secrets" in d for d in deny) and any("iworkers" in d for d in deny)
+
+
+def test_agy_env_selects_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "p")
+    monkeypatch.setenv("SECRET_TOKEN_DOUBLE", "x")
+    env = iw.agy_env(["PATH"], "C:/p/abc.json")
+    assert env[iw.AGY_POLICY_ENV] == "C:/p/abc.json" and "SECRET_TOKEN_DOUBLE" not in env
+
+
+# --- chat ----------------------------------------------------------------------------------------------------------
+
+
+def started(
+    cfg: dict[str, Any], area: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> dict[str, Any]:
+    monkeypatch.setitem(iw.PLANS, backend, fake_plan(backend))
+    real = iw.write_git_context
+    answers = {"status": (0, b" M a.py\n"), "log": (0, b"abc123 one\n"), "diff": (0, b"")}
+    monkeypatch.setattr(  # labelled double: no real git in unit tests
+        iw, "write_git_context", lambda cwd, name, agy: real(cwd, name, agy, run=FakeGit(answers))
+    )
+    iw.start(cfg, start_args(area, backend, codex_go="go" if backend == "codex" else None))
+    return dict(registry(cfg)["w1"])
+
+
+def chat_args(message: str = "also check docs", interrupt: bool = False) -> Any:
+    return argparse.Namespace(name="w1", message=message, interrupt=interrupt)
+
+
+def test_chat_busy_claude_uses_mailbox(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(cfg, area, monkeypatch, "claude")
+    assert iw.chat(cfg, chat_args("first")) == 0
+    assert iw.chat(cfg, chat_args("second")) == 0
+    text = (area / "mailboxes" / "sess-0001.md").read_text(encoding="utf-8")
+    assert "first" in text and "second" in text and "---" in text
+    assert len(doubles["spawn"]) == 1
+
+
+def test_chat_idle_claude_resumes(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    Path(row["state_file"]).write_text(
+        json.dumps({"state": "idle", "at": iw.stamp()}), encoding="utf-8"
+    )
+    monkeypatch.setattr(iw, "resume_env", lambda row: ({"PATH": "y"}, {}))
+    assert iw.chat(cfg, chat_args("next step")) == 0
+    assert doubles["killed"] == [4001]
+    resumed = doubles["spawn"][1]
+    script = Path(row["job"]) / ("start.ps1" if sys.platform == "win32" else "start.sh")
+    if sys.platform == "win32":
+        assert "--resume sess-0001 -- " in script.read_text(encoding="utf-8-sig")
+    assert resumed["env"] == {"PATH": "y"}
+    assert registry(cfg)["w1"]["console_pid"] == 4002 and not Path(row["state_file"]).exists()
+
+
+def test_chat_codex_queue_after_thread_capture(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "codex")
+    with pytest.raises(iw.Refused, match="thread"):
+        iw.chat(cfg, chat_args())
+    Path(row["receipts"]).write_text(
+        json.dumps({"type": "context", "thread_id": "019a-thread-0001"}) + "\n", encoding="utf-8"
+    )
+    seen: list[Any] = []
+
+    def queue(row: dict[str, Any], message: str) -> Any:
+        seen.append((row["thread"], message))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(iw, "codex_queue", queue)
+    assert iw.chat(cfg, chat_args("hi")) == 0
+    assert (
+        seen == [("019a-thread-0001", "hi")] and registry(cfg)["w1"]["thread"] == "019a-thread-0001"
+    )
+    monkeypatch.setattr(
+        iw, "codex_queue", lambda row, m: subprocess.CompletedProcess([], 2, "", "unknown thread")
+    )
+    with pytest.raises(iw.Refused, match="rc=2"):
+        iw.chat(cfg, chat_args("hi"))
+
+
+def test_codex_queue_argv(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def run(argv: list[str], **kw: Any) -> Any:
+        captured.update(argv=argv, **kw)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    iw.codex_queue(
+        {"binary": {"path": "C:/c/codex.exe"}, "thread": "th-12345678", "cwd": "C:/w"}, "msg"
+    )
+    assert captured["argv"] == [
+        "C:/c/codex.exe",
+        "queue",
+        "--thread",
+        "th-12345678",
+        "--message",
+        "msg",
+    ]
+    assert captured["timeout"] == iw.QUEUE_TIMEOUT_SECONDS and "-c" not in captured["argv"]
+    if sys.platform == "win32":
+        assert captured["creationflags"] & iw.CREATE_NO_WINDOW  # no helper console from the watcher
+
+
+def test_chat_busy_agy_needs_interrupt(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "agy")
+    context = iw.git_context_path(Path(row["cwd"]), "w1")
+    assert " M a.py" in context.read_text(encoding="utf-8")  # addendum 4: written before the launch
+    context.unlink()
+    with pytest.raises(iw.Refused, match="interrupt"):
+        iw.chat(cfg, chat_args())
+    with pytest.raises(iw.Refused, match="conversation"):
+        iw.chat(cfg, chat_args(interrupt=True))
+    Path(row["receipts"]).write_text(
+        json.dumps({"event": "pre", "conversation_id": "conv-12345678"}) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(iw, "resume_env", lambda row: ({}, {}))
+    assert iw.chat(cfg, chat_args(interrupt=True)) == 0
+    assert registry(cfg)["w1"]["conversation"] == "conv-12345678"
+    assert context.is_file()  # refreshed before the resume
+
+
+def test_chat_refusals(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(cfg, area, monkeypatch, "claude")
+    with pytest.raises(iw.Refused, match="empty"):
+        iw.chat(cfg, chat_args("  "))
+    doubles["state"]["console"] = cw.UNKNOWN
+    with pytest.raises(iw.Refused, match="identity unknown"):
+        iw.chat(cfg, chat_args())
+    with pytest.raises(iw.Refused, match="not registered"):
+        iw.chat(cfg, argparse.Namespace(name="nobody", message="x", interrupt=False))
+
+
+# --- stop / retire / watch ----------------------------------------------------------------------------------------
+
+
+def test_stop_and_retire(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "agy")
+    Path(row["policy"]).write_text("{}", encoding="utf-8")
+    assert iw.stop(cfg, argparse.Namespace(name="w1")) == 0
+    assert registry(cfg)["w1"]["state"] == "closed" and doubles["killed"] == [4001]
+    assert iw.retire(cfg, argparse.Namespace(name="w1")) == 0
+    assert registry(cfg)["w1"]["state"] == "retired" and not Path(row["policy"]).exists()
+
+
+def test_stop_refuses_unknown_identity(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(cfg, area, monkeypatch, "claude")
+    doubles["state"]["console"] = cw.UNKNOWN
+    with pytest.raises(iw.Refused, match="nothing was killed"):
+        iw.stop(cfg, argparse.Namespace(name="w1"))
+    assert doubles["killed"] == []
+
+
+def test_watch_marks_exit(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    assert iw.watch_once(cfg, "w1") is True
+    doubles["state"]["console"] = cw.GONE
+    (Path(row["job"]) / "exit.json").write_text(
+        json.dumps({"reason": "deadline", "exit_code": 1}), encoding="utf-8"
+    )
+    assert iw.watch_once(cfg, "w1") is False
+    after = registry(cfg)["w1"]
+    assert after["state"] == "closed" and after["exit"]["reason"] == "deadline"
+
+
+def test_watch_closes_idle_console(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    recent = iw.stamp()
+    Path(row["state_file"]).write_text(
+        json.dumps({"state": "idle", "at": recent}), encoding="utf-8"
+    )
+    assert iw.watch_once(cfg, "w1") is True and registry(cfg)["w1"]["state"] == "idle"
+    old = iw.stamp(iw.now() - dt.timedelta(minutes=61))
+    Path(row["state_file"]).write_text(json.dumps({"state": "idle", "at": old}), encoding="utf-8")
+    assert iw.watch_once(cfg, "w1") is False
+    assert registry(cfg)["w1"]["close_reason"] == "idle" and doubles["killed"] == [4001]
+
+
+def test_idle_detection_per_backend(area: Path) -> None:
+    receipts = area / "r.jsonl"
+    result = area / "res.md"
+    codex = {"backend": "codex", "receipts": str(receipts), "result": str(result)}
+    assert iw.idle_since(codex) is None
+    receipts.write_text(
+        json.dumps({"type": "context"}) + "\n" + json.dumps({"type": "idle"}) + "\n",
+        encoding="utf-8",
+    )
+    assert iw.idle_since(codex) is not None
+    agy = {"backend": "agy", "receipts": str(area / "none.jsonl"), "result": str(result)}
+    assert iw.idle_since(agy) is None
+    result.write_text("done", encoding="utf-8")
+    assert iw.idle_since(agy) is not None
+
+
+def test_status_prints_rows(
+    cfg: dict[str, Any],
+    area: Path,
+    doubles: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started(cfg, area, monkeypatch, "claude")
+    assert iw.status(cfg, argparse.Namespace(name=None)) == 0
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["name"] == "w1" and line["console"] == cw.ALIVE and line["thread"] == "sess-0001"
+    assert "permission_prompt" in line and line["permission_prompt"] is None
+    with pytest.raises(iw.Refused):
+        iw.status(cfg, argparse.Namespace(name="nobody"))
+
+
+def test_brief_prompt_names_the_delete_helper_and_literal_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix round 4: scratch only through delete_scratch.py; results never through a variable path (addendum 1)."""
+    monkeypatch.setattr(iw, "venv_python", lambda: "C:/venv/python.exe")
+    text = iw.brief_prompt(Path("C:/b.md"), Path("C:/wt"), Path("C:/r.md"), "claude")
+    assert "C:/venv/python.exe -B " in text and "/tools/agent-workflow/delete_scratch.py" in text
+    assert "never with `rm -rf` or `Remove-Item -Recurse`" in text
+    assert "never a path held in a shell variable" in text and text.endswith("C:/r.md.")
+    assert (iw.TOOLS / "delete_scratch.py").is_file()
+    # addendum 3: only agy workers are told that git is unavailable in their shell
+    assert "do not run git" not in text
+    assert "do not run git" not in iw.brief_prompt(
+        Path("C:/b.md"), Path("C:/wt"), Path("C:/r.md"), "codex"
+    )
+    context = Path("C:/wt/.tmp/git-context-w1.md")
+    agy = iw.brief_prompt(Path("C:/b.md"), Path("C:/wt"), Path("C:/r.md"), "agy", context)
+    assert (
+        "do not run git" in agy
+        and "leave every git step to the PM" in agy
+        and agy.endswith("C:/r.md.")
+    )
+    assert "C:/wt/.tmp/git-context-w1.md" in agy
+    with pytest.raises(ValueError, match="git-context"):
+        iw.brief_prompt(Path("C:/b.md"), Path("C:/wt"), Path("C:/r.md"), "agy")
+
+
+class FakeGit:
+    """Labelled test double for subprocess.run: records each git argv, answers per subcommand."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+        self.calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def __call__(self, argv: list[str], **kw: Any) -> Any:
+        self.calls.append((argv, kw))
+        answer = self.answers[argv[4]]  # git -C <cwd> --no-pager <subcommand> ...
+        if isinstance(answer, BaseException):
+            raise answer
+        code, out = answer
+        return subprocess.CompletedProcess(argv, code, out, b"")
+
+
+def test_git_context_snapshot_is_bounded_read_only_and_excludes_secrets(area: Path) -> None:
+    """Addendum 4: the launcher writes the agy worker's git state; each section is cut at the profile cap."""
+    wt = area / "wt"
+    wt.mkdir()
+    fake = FakeGit({"status": (0, b" M src/a.py\n?? new.txt\n"), "log": (128, b""),
+                    "diff": (0, b"+" * 50)})  # fmt: skip
+    agy = {"git_context_max_bytes": 20, "git_context_timeout_seconds": 3}
+    target = iw.write_git_context(wt, "w1", agy, run=fake)
+    assert target == wt / ".tmp" / "git-context-w1.md"
+    text = target.read_text(encoding="utf-8")
+    assert " M src/a.py" in text and "(git failed: exit 128)" in text
+    assert "+" * 20 in text and "+" * 21 not in text and "[cut at 20 of 50 bytes" in text
+    for argv, kw in fake.calls:
+        assert argv[:4] == ["git", "-C", str(wt), "--no-pager"] and kw["timeout"] == 3
+        assert kw["env"]["GIT_OPTIONAL_LOCKS"] == "0" and kw["check"] is False
+    status, _log, diff = (argv for argv, _kw in fake.calls)
+    assert all(x in status and x in diff for x in iw.GIT_EXCLUDES)
+    assert any(".secrets" in x and "exclude" in x for x in status)
+
+
+def test_git_context_reports_a_missing_git_and_refuses_a_planted_link(area: Path) -> None:
+    wt = area / "wt2"
+    wt.mkdir()
+    agy = {"git_context_max_bytes": 100, "git_context_timeout_seconds": 1}
+    fake = FakeGit({"status": FileNotFoundError(), "log": subprocess.TimeoutExpired("git", 1),
+                    "diff": (0, b"")})  # fmt: skip
+    text = iw.write_git_context(wt, "w2", agy, run=fake).read_text(encoding="utf-8")
+    assert (
+        "git could not run: FileNotFoundError" in text
+        and "TimeoutExpired" in text
+        and "(empty)" in text
+    )
+    outside = area / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    link = iw.git_context_path(wt, "w3")
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation not permitted on this host")
+    with pytest.raises(iw.Refused, match="cannot write the git context"):
+        iw.write_git_context(
+            wt, "w3", agy, run=FakeGit({"status": (0, b""), "log": (0, b""), "diff": (0, b"")})
+        )
+    assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def permission_world(area: Path, *, transcript_after: float | None) -> dict[str, Any]:
+    job = area / "jobp"
+    job.mkdir(exist_ok=True)
+    transcript = area / "t.jsonl"
+    transcript.write_text("{}", encoding="utf-8")
+    at = dt.datetime.now().astimezone() - dt.timedelta(minutes=2)
+    record = {"state": "permission_prompt", "at": at.isoformat(timespec="seconds"),
+              "message": "Claude needs your permission to use Bash", "transcript": str(transcript)}  # fmt: skip
+    (job / "permission.json").write_text(json.dumps(record), encoding="utf-8")
+    stamp_at = (at + dt.timedelta(seconds=transcript_after or -60)).timestamp()
+    os.utime(transcript, (stamp_at, stamp_at))
+    return {"backend": "claude", "state_file": str(job / "state.json")}
+
+
+@pytest.mark.parametrize(
+    "transcript_after,alive,idle,waiting",
+    [
+        (None, cw.ALIVE, False, True),  # transcript older than the prompt: still waiting
+        (3, cw.ALIVE, False, True),  # written within the 5 s slack (the tool_use line)
+        (30, cw.ALIVE, False, False),  # written later: the prompt was answered or auto-denied
+        (None, cw.GONE, False, False),
+        (None, cw.ALIVE, True, False),
+    ],
+)
+def test_permission_prompt_waiting_detection(
+    area: Path, transcript_after: float | None, alive: str, idle: bool, waiting: bool
+) -> None:
+    row = permission_world(area, transcript_after=transcript_after)
+    since = dt.datetime.now().astimezone() if idle else None
+    found = iw.permission_prompt(row, 5, alive, since)
+    assert found is not None and found["waiting"] is waiting and "Bash" in found["message"]
+
+
+def test_permission_prompt_absent_or_other_backend(area: Path) -> None:
+    job = area / "jobq"
+    job.mkdir()
+    assert (
+        iw.permission_prompt(
+            {"backend": "claude", "state_file": str(job / "s.json")}, 5, cw.ALIVE, None
+        )
+        is None
+    )
+    row = permission_world(area, transcript_after=None)
+    assert iw.permission_prompt({**row, "backend": "codex"}, 5, cw.ALIVE, None) is None
+    (Path(row["state_file"]).with_name("permission.json")).write_text("not json", encoding="utf-8")
+    assert iw.permission_prompt(row, 5, cw.ALIVE, None) is None
+
+
+def test_usage_per_backend(area: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    receipts = area / "r.jsonl"
+    receipts.write_text(
+        "\n".join(
+            json.dumps(r)
+            for r in (
+                {"type": "context", "input_tokens": 1200},
+                {"type": "context", "input_tokens": 5400},
+                {"event": "pre", "decision": "allow"},
+                {"event": "pre", "decision": "deny"},
+            )
+        ),
+        encoding="utf-8",
+    )
+    assert iw.usage({"backend": "codex", "receipts": str(receipts)}) == {
+        "context_tokens": 5400,
+        "model_requests": 2,
+    }
+    assert iw.usage({"backend": "agy", "receipts": str(receipts)}) == {
+        "allowed_calls": 1,
+        "denied_calls": 1,
+        "tokens": "unmeasured",
+    }
+    projects = area / "projects"
+    monkeypatch.setattr(cw, "claude_projects", lambda: projects)
+    row = {"backend": "claude", "cwd": str(iw.ROOT), "session": "sess-1"}
+    assert iw.usage(row) == {"context_tokens": None}
+    folder = projects / cw.project_slug(iw.ROOT)
+    folder.mkdir(parents=True)
+    line = {
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "usage": {"input_tokens": 10, "cache_read_input_tokens": 90},
+        },
+    }
+    (folder / "sess-1.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+    assert iw.usage(row)["context_tokens"] == 100
+
+
+def test_failed_render_leaves_no_stale_script(
+    cfg: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("start.ps1", "start.sh"):
+        (tmp_path / name).write_text("old unguarded script", encoding="utf-8")
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(iw.Refused, match="unsupported"):
+        iw.console_command(cfg, tmp_path, "t", ["/bin/true"], tmp_path, 1)
+    assert not (tmp_path / "start.ps1").exists() and not (tmp_path / "start.sh").exists()
+
+
+def test_agy_conversation_from_log(area: Path) -> None:
+    uuid_text = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    (area / "agy.log").write_text(
+        f"... user message to conversation {uuid_text} ...\n", encoding="utf-8"
+    )
+    row = {
+        "backend": "agy",
+        "conversation": None,
+        "receipts": str(area / "none.jsonl"),
+        "job": str(area),
+    }
+    assert iw.capture_identity(row) == {"conversation": uuid_text}
+
+
+def test_main_requires_absolute_config() -> None:
+    with pytest.raises(iw.Refused, match="absolute"):
+        iw.main(["--config", "relative.json", "status"])
+
+
+# --- review fix round 1: F3 draft rows, F4 resume order, F5 CAS/deadline/mailbox, F6 deny mode, F7 cap, F9 recovery -
+
+
+def write_registry(cfg: dict[str, Any], data: dict[str, Any]) -> None:
+    iw.write_registry(iw.registry_path(cfg), data)
+
+
+def draft_row() -> dict[str, Any]:
+    """A row of the earlier prototype launcher (`pid`, no `console_pid`)."""
+    return {"pid": 4242, "state": "running", "backend": "claude", "result": "x"}
+
+
+def test_unmanaged_draft_rows_are_ignored(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    write_registry(cfg, {"old": draft_row(), "w0": {**draft_row(), "state": "exited_no_result"}})
+    doubles["state"]["console"] = (
+        cw.UNKNOWN
+    )  # judging a draft row would refuse: it must never be judged
+    assert iw.occupied(cfg, registry(cfg)) == 0
+    assert iw.registry_slots(area / "interactive_workers.json") == 0
+    iw.status(cfg, argparse.Namespace(name="old"))
+    assert json.loads(capsys.readouterr().out)["managed"] is False
+    for verb in (iw.stop, iw.retire):
+        with pytest.raises(iw.Refused, match="no console_pid"):
+            verb(cfg, argparse.Namespace(name="old", force_unknown=True))
+    with pytest.raises(iw.Refused, match="no console_pid"):
+        iw.chat(cfg, argparse.Namespace(name="old", message="x", interrupt=False))
+    assert iw.watch_once(cfg, "old") is False
+    assert registry(cfg)["old"] == draft_row()  # never rewritten
+    monkeypatch.setitem(iw.PLANS, "claude", fake_plan("claude"))
+    with pytest.raises(iw.Refused, match="no console_pid"):
+        iw.start(cfg, start_args(area, "claude", name="old"))
+    doubles["state"]["console"] = cw.ALIVE
+    assert iw.start(cfg, start_args(area, "claude", name="fresh")) == 0
+
+
+def idle_claude(cfg: dict[str, Any], area: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    row = started(cfg, area, monkeypatch, "claude")
+    Path(row["state_file"]).write_text(
+        json.dumps({"state": "idle", "at": iw.stamp()}), encoding="utf-8"
+    )
+    return row
+
+
+@pytest.mark.parametrize("failure", ["resume_env", "render", "deadline"])
+def test_resume_validates_before_stopping(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:  # fmt: skip
+    idle_claude(cfg, area, monkeypatch)
+    before = registry(cfg)["w1"]
+    if failure == "resume_env":
+        monkeypatch.setattr(iw, "resume_env", lambda row: iw.refuse("profile gone"))
+    else:
+        monkeypatch.setattr(iw, "resume_env", lambda row: ({"PATH": "y"}, {}))
+    if failure == "render":
+        monkeypatch.setattr(iw, "render_launch", lambda *a: iw.refuse("console.posix is null"))
+    if failure == "deadline":
+        past = iw.stamp(iw.now() - dt.timedelta(minutes=1))
+        write_registry(cfg, {"w1": {**before, "job_deadline": past}})
+        before = registry(cfg)["w1"]
+    with pytest.raises(iw.Refused):
+        iw.chat(cfg, chat_args("next"))
+    assert (
+        doubles["killed"] == [] and len(doubles["spawn"]) == 1
+    )  # old console alive, nothing spawned
+    assert registry(cfg)["w1"] == before
+
+
+def test_resume_refuses_when_the_row_changed_meanwhile(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    idle_claude(cfg, area, monkeypatch)
+    monkeypatch.setattr(iw, "resume_env", lambda row: ({"PATH": "y"}, {}))
+
+    def other_chat_resumed(row: dict[str, Any]) -> dict[str, Any]:
+        data = registry(cfg)
+        data["w1"].update(console_pid=9999, console_created=99.0)
+        write_registry(cfg, data)
+        return {}
+
+    monkeypatch.setattr(iw, "capture_identity", other_chat_resumed)
+    with pytest.raises(iw.Refused, match="changed while chat ran"):
+        iw.chat(cfg, chat_args("next"))
+    assert doubles["killed"] == [] and len(doubles["spawn"]) == 1
+
+
+def test_resume_keeps_job_deadline_and_folds_pending_mail(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    assert iw.chat(cfg, chat_args("early note")) == 0  # busy: mailbox
+    Path(row["state_file"]).write_text(
+        json.dumps({"state": "idle", "at": iw.stamp()}), encoding="utf-8"
+    )
+    seen: dict[str, Any] = {}
+    real_turn = iw.turn_argv
+
+    def turn(row: dict[str, Any], message: str, *, resume: bool) -> list[str]:
+        seen["message"] = message
+        return real_turn(row, message, resume=resume)
+
+    monkeypatch.setattr(iw, "turn_argv", turn)
+    monkeypatch.setattr(iw, "resume_env", lambda row: ({"PATH": "y"}, {}))
+    assert iw.chat(cfg, chat_args("next step")) == 0
+    assert "early note" in seen["message"] and seen["message"].endswith("next step")
+    assert not (area / "mailboxes" / "sess-0001.md").exists()  # nothing stale is delivered later
+    after = registry(cfg)["w1"]
+    assert after["job_deadline"] == row["job_deadline"] == row["deadline"]
+    slack = dt.timedelta(seconds=2)
+    assert (
+        dt.datetime.fromisoformat(after["deadline"])
+        <= dt.datetime.fromisoformat(row["job_deadline"]) + slack
+    )
+
+
+def test_resume_spawn_failure_closes_the_row_and_keeps_mail(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review P3: the old console is stopped before the spawn; a failed spawn must not leave a `running` row."""
+    row = started(cfg, area, monkeypatch, "claude")
+    assert iw.chat(cfg, chat_args("early note")) == 0  # busy: mailbox
+    Path(row["state_file"]).write_text(
+        json.dumps({"state": "idle", "at": iw.stamp()}), encoding="utf-8"
+    )
+    monkeypatch.setattr(iw, "resume_env", lambda row: ({"PATH": "y"}, {}))
+
+    def no_console(*args: Any) -> tuple[int, float]:
+        raise FileNotFoundError("terminal missing")
+
+    monkeypatch.setattr(iw, "spawn", no_console)
+    with pytest.raises(iw.Refused, match="could not start"):
+        iw.chat(cfg, chat_args("next step"))
+    after = registry(cfg)["w1"]
+    assert after["state"] == "closed" and after["close_reason"] == "resume spawn failed"
+    assert after["console_pid"] == row["console_pid"] and doubles["killed"] == [row["console_pid"]]
+    assert "early note" in (area / "mailboxes" / "sess-0001.md").read_text(encoding="utf-8")
+
+
+def test_consume_mail_keeps_text_appended_after_the_peek(area: Path) -> None:
+    target = area / "m.md"
+    iw.publish(target, "one")
+    found = iw.peek_mail([target])
+    iw.publish(target, "two")
+    iw.consume_mail(found)
+    assert target.read_text(encoding="utf-8").strip() == "two"
+
+
+def test_stale_watcher_never_closes_a_resumed_console(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    old = {k: row[k] for k in iw.IDENTITY_KEYS}
+    data = registry(cfg)
+    data["w1"].update(console_pid=5555, console_created=55.0)
+    write_registry(cfg, data)
+    doubles["state"]["console"] = cw.GONE  # the OLD console is gone
+    assert iw.watch_once(cfg, "w1", old) is False
+    assert registry(cfg)["w1"]["state"] == "running"
+    assert iw.update_row(cfg, "w1", {"state": "closed"}, expect=old) is None
+    assert registry(cfg)["w1"]["state"] == "running"
+
+
+def test_retire_clears_mailboxes_and_start_drops_stale_mail(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    iw.publish(iw.mailbox_file(row["session"]), "late")
+    assert iw.retire(cfg, argparse.Namespace(name="w1")) == 0
+    assert not iw.mailbox_file(row["session"]).exists()
+    stale = area / "mailboxes" / "iw-cx-w2.md"
+    iw.publish(stale, "for the previous w2")
+    plan = fake_plan("codex")
+
+    def mailbox_plan(cfg: dict[str, Any], a: Any, job: Path, cwd: Path) -> dict[str, Any]:
+        out = plan(cfg, a, job, cwd)
+        out["row"]["mailbox"] = str(stale)
+        return dict(out)
+
+    monkeypatch.setitem(iw.PLANS, "codex", mailbox_plan)
+    iw.start(cfg, start_args(area, "codex", name="w2", codex_go="go"))
+    assert not stale.exists()
+
+
+def test_deny_mode_must_block(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    idle_claude(cfg, area, monkeypatch)
+    monkeypatch.setattr(iw, "resume_env", lambda row: ({"PATH": "y"}, {}))
+    for mode in ("warn", "off"):
+        monkeypatch.setattr(cw, "guard_config", lambda mode=mode: {"deny_guard": {"mode": mode}})
+        with pytest.raises(iw.Refused, match="require 'block'"):
+            iw.start(cfg, start_args(area, "claude", name="w9"))
+        with pytest.raises(iw.Refused, match="require 'block'"):
+            iw.chat(cfg, chat_args("next"))
+    assert doubles["killed"] == [] and len(doubles["spawn"]) == 1
+
+
+def test_shipped_guard_config_blocks() -> None:
+    iw.require_deny_block()  # the committed guard_config.json admits interactive workers
+
+
+def test_print_mode_admission_counts_interactive_consoles(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(cfg, area, monkeypatch, "claude")
+    monkeypatch.setattr(iw, "CONFIG", area / "interactive_workers.json")
+    with pytest.raises(SystemExit, match="capacity reached \\(1/1\\)"):
+        cw.require_admission({}, 1)
+    cw.require_admission({}, 2)
+    doubles["state"]["console"] = cw.UNKNOWN
+    with pytest.raises(SystemExit, match="identity unknown"):
+        cw.require_admission({}, 5)
+
+
+@pytest.mark.parametrize(
+    "probe,clears",
+    [
+        ("no-pid", True),
+        ("no-process", True),
+        ("newer-process", True),
+        ("older-process", False),
+        ("unreadable", False),
+    ],
+)
+def test_retire_force_unknown_verifies_before_clearing(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    probe: str, clears: bool, capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    row = started(cfg, area, monkeypatch, "claude")
+    doubles["state"]["console"] = cw.UNKNOWN
+    console_start = dt.datetime.fromisoformat(row["started"]).timestamp()
+    if probe == "no-pid":
+        data = registry(cfg)
+        data["w1"]["console_pid"] = None
+        write_registry(cfg, data)
+    starts = {
+        "no-process": None,
+        "newer-process": console_start + 60,
+        "older-process": console_start - 60,
+    }
+
+    def process_start(pid: int) -> float | None:
+        if probe == "unreadable":
+            raise cw.IdentityUnavailable()
+        return starts.get(probe)
+
+    monkeypatch.setattr(cw, "process_start", process_start)
+    with pytest.raises(iw.Refused, match="force-unknown"):
+        iw.retire(cfg, argparse.Namespace(name="w1", force_unknown=False))
+    with pytest.raises(iw.Refused, match="force-unknown"):
+        iw.stop(cfg, argparse.Namespace(name="w1", force_unknown=True))  # only retire may force
+    if clears:
+        assert iw.retire(cfg, argparse.Namespace(name="w1", force_unknown=True)) == 0
+        after = registry(cfg)["w1"]
+        assert after["state"] == "retired" and after["close_reason"].startswith("forced")
+        printed = capsys.readouterr().out
+        assert after["close_reason"] in printed and "already gone" not in printed
+    else:
+        with pytest.raises(iw.Refused, match="by hand"):
+            iw.retire(cfg, argparse.Namespace(name="w1", force_unknown=True))
+        assert registry(cfg)["w1"]["state"] == "running"
+    assert doubles["killed"] == []
+
+
+def test_parser_force_unknown_only_on_retire() -> None:
+    assert iw.parse_args(["retire", "--name", "w1", "--force-unknown"]).force_unknown is True
+    with pytest.raises(SystemExit):
+        iw.parse_args(["stop", "--name", "w1", "--force-unknown"])

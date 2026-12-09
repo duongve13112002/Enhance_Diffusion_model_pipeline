@@ -113,6 +113,27 @@ Flags are stored in the registry entry (`.tmp/pm-state/cli-workers.json`) and ap
 Developers who want a hand-run worker use the same commands; the registry, logs (`.tmp/cli-jobs/<name>/NNN.jsonl`) and results (`NNN.result.md`) are shared with the PM.
 Run tests through the limiter: `python -B tools/agent-workflow/test_slot.py -- <interpreter> -m pytest ...` (footer rule 10).
 
+## Interactive workers (decisions 904-920)
+
+Interactive console sessions for Claude Code, Codex and agy, with the print-mode admission rules; details and limits: [note](../../docs/note/R3-interactive-cli-workers.md).
+
+| File | Purpose |
+|---|---|
+| `interactive_worker.py` | `start`, `status`, `chat`, `stop`, `retire`, `watch`; registry `.tmp/pm-state/iworkers.json` |
+| `interactive_workers.json` | launcher profile, every field required |
+| `hooks/deny_paths.py`, `hooks/deny_guard.py`, `hooks/agy_interactive_guard.py` | opt-in deny guard (`tool_guard.py --deny-guard`, `guard_config.json` `deny_guard`) |
+| `hooks/worker_chat.py` | Claude Stop/UserPromptSubmit/Notification hook for chat and idle state |
+| `delete_scratch.py` | safe removal of `<wt>/.tmp/<name>` (absolute path, no links followed) |
+
+```text
+<root .venv python> -B tools/agent-workflow/interactive_worker.py start --backend claude --name w1 --role dev-small \
+    --cwd <worktree> --brief <brief.md> --result <abs result.md>     # Codex also needs --codex-go <user go>
+<root .venv python> -B tools/agent-workflow/interactive_worker.py status|watch|stop|retire --name w1
+<root .venv python> -B tools/agent-workflow/interactive_worker.py chat --name w1 --message "text"
+```
+
+Tests: `tests/test_interactive_worker.py`, `test_interactive_hooks.py`, `test_deny_paths.py`, `test_delete_scratch.py`. Live probes are `not_run`.
+
 ## Codex workers
 
 Decision 596 (R-261). `cli_worker.py start --backend codex` runs a Codex CLI session as a worker with the same commands, registry, logs, task file, brief lint, footer, timeout, stop and supervisor events as a Claude worker. Roles cover code and tests, review, live-web research and documents. Code: [codex_backend.py](codex_backend.py) (config, command, startup check, log parsing, purge), [usage_snapshot.py](usage_snapshot.py). Tests: `tests/test_cli_worker_codex.py` with the labelled test double `tests/fake_codex.py` (live Codex runs are not part of the suite).

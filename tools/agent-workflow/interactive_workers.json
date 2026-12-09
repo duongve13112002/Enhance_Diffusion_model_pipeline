@@ -1,0 +1,44 @@
+{
+  "_comment": "Interactive CLI workers (interactive_worker.py, decisions 904-915, task cliint). Every field is required; paths are root-relative. Print-mode settings stay in worker_profiles.json, codex_profiles.json and agy_profiles.json and are read from there.",
+  "registry": ".tmp/pm-state/iworkers.json",
+  "jobs_dir": ".tmp/iworkers",
+  "window_title_prefix": "Enhance_Diffusion",
+  "max_busy": 4,
+  "min_free_ram_gib": 8,
+  "min_free_commit_gib": 8,
+  "watch_poll_seconds": 30,
+  "protected_paths": [
+    ".tmp/pm-state/codex-hooks",
+    ".tmp/pm-state/agy-hooks",
+    ".tmp/pm-state/iworkers.json",
+    ".tmp/pm-state/cli-workers.json",
+    ".tmp/pm-state/mailboxes",
+    ".tmp/iworkers",
+    ".tmp/cli-workers/.agents"
+  ],
+  "console": {"windows": "powershell.exe", "posix": null},
+  "claude": {
+    "permission_mode": "auto",
+    "safety_denied_tools": ["Agent", "Task", "Workflow", "SendMessage", "CronCreate", "CronDelete", "RemoteTrigger", "ScheduleWakeup"],
+    "permission_prompt_slack_seconds": 5,
+    "allowed_models": null,
+    "chat": "mailbox",
+    "idle_close_minutes": 60
+  },
+  "codex": {
+    "sandbox": "danger-full-access",
+    "approval": "never",
+    "allowed_models": ["gpt-6-luna"],
+    "chat": "queue",
+    "idle_close_minutes": 30
+  },
+  "agy": {
+    "mode": "auto",
+    "trusted_cwd": ".tmp/cli-workers",
+    "git_context_max_bytes": 24000,
+    "git_context_timeout_seconds": 20,
+    "allowed_models": ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"],
+    "chat": "resume",
+    "idle_close_minutes": 30
+  }
+}

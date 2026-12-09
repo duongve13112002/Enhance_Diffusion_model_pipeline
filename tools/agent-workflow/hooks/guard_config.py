@@ -315,9 +315,56 @@ def _native_state(value: Any, where: str) -> str:
     return text
 
 
+def _deny_name(value: Any, where: str) -> str:
+    """One path component denied anywhere (`.secrets`): no separator, no wildcard, NFKC form."""
+    text = _text(value, where)
+    if (
+        any(c in text for c in "/\\*?[:")
+        or text in (".", "..")
+        or unicodedata.normalize("NFKC", text) != text
+        or text.rstrip(" .") != text
+    ):
+        raise ConfigError(f"{where} must be one literal path component, got {value!r}")
+    return text
+
+
+def _deny_path(value: Any, where: str) -> str:
+    """An extra deny path: absolute, `~`-relative or project-relative; never a drive or filesystem root."""
+    text = _text(value, where)
+    parts = [p for p in re.split(r"[\\/]", text) if p]
+    if is_unc(text) or any(p in (".", "..") for p in parts) or len(parts) < 1:
+        raise ConfigError(f"{where} must name a concrete path without `.`/`..`, got {value!r}")
+    if re.fullmatch(r"[A-Za-z]:[\\/]?", text) or text in ("/", "~", "~/"):
+        raise ConfigError(f"{where} may not be a drive or filesystem root, got {value!r}")
+    return text
+
+
+def _content_key(value: Any, where: str) -> str:
+    text = _text(value, where)
+    if not re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*", text):
+        raise ConfigError(f"{where} must be `key` or `Tool.key`, got {value!r}")
+    return text
+
+
 SCHEMA = _section(
     {
         "schema_version": _version,
+        "deny_guard": _section(
+            {
+                "mode": _mode(MODES),
+                "deny_names": _list(_deny_name),
+                "home_dirs": _list(_deny_name),
+                "root_paths": _list(_relative_dir),
+                "extra_deny_paths": _list(_deny_path, allow_empty=True),
+                "checkout_container": _relative_dir,
+                "content_keys": _list(_content_key),
+                "automatic_variables": _list(_text),
+                "pipe_filters": _list(_text),
+                "stdin_interpreters": _list(_text, allow_empty=True),
+                "max_tokens": _positive_int,
+                "max_depth": _positive_int,
+            }
+        ),
         "max_command_chars": _positive_int,
         "git_timeout_seconds": _positive_int,
         "native_git": _section({"windows": _windows_installation_path, "posix": _native_path}),

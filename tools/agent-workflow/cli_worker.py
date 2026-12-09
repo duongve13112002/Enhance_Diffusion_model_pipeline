@@ -797,6 +797,12 @@ def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
         proc.kill()
 
 
+def interactive_slots() -> int:
+    """Live consoles of interactive_worker.py: the project busy cap is shared both ways (task cliint, review F7).
+    Its refusal on an unknown console identity refuses this admission too."""
+    return int(sibling("interactive_worker").registry_slots())
+
+
 def require_admission(data: dict[str, Any], cap: int) -> None:
     """Called only under RegistryLock, immediately before the shared reservation.
 
@@ -829,6 +835,7 @@ def require_admission(data: dict[str, Any], cap: int) -> None:
             raise SystemExit(f"worker {name}: process identity unknown; admission refused")
         if ALIVE in states:
             occupied += 1
+    occupied += interactive_slots()
     if occupied >= cap:
         raise SystemExit(f"project worker capacity reached ({occupied}/{cap}); admission refused")
 

@@ -2,7 +2,8 @@
 
 Status: measured on the maintainer laptop (Windows 11) on 2026-12-08 with Claude Code 2.1.339, agy 1.5.24 and
 codex-cli 0.174.0. These were small read/write probes in `.tmp/`. No project task ran this way yet.
-Decisions: 900, 902, 903, 904, 905, 906 (`tasks/DECISIONS_INDEX.md`).
+The tracked launcher (sections 4, 7.1, 7.2) was accepted on CPU tests only (task cliint); live probes P1-P5 are `not_run` (section 10).
+Decisions: 900, 902-906, 904-920 for the launcher (`tasks/DECISIONS_INDEX.md`).
 
 ## 1. What this replaces and why
 
@@ -46,31 +47,67 @@ Why the user must press them:
 
 ## 4. Launching a worker
 
-Start every worker from the PM's PowerShell tool with `Start-Process`. It opens its own console window and
-the PM records the PID. Do **not** use the Claude app's Terminal-panel tool (`run_in_terminal`): it shows the
-user an "Allow Claude to run a command in your terminal?" card on every launch, because the repo settings
-have shell rules. Measured on 2026-12-08.
+Use the tracked launcher `tools/agent-workflow/interactive_worker.py` (decisions 904-920; the draft
+`.tmp/pm-scripts/iworker.py` is retired). Do **not** use the Claude app's Terminal-panel tool
+(`run_in_terminal`): it shows the user an "Allow Claude to run a command in your terminal?" card on every
+launch (measured 2026-12-08).
 
-```powershell
-$p = Start-Process powershell.exe -ArgumentList '-NoProfile','-File','<abs>\.tmp\<job>\start.ps1' `
-    -WorkingDirectory '<cwd>' -PassThru
-"pid=$($p.Id)"
+```text
+<root .venv python> -B tools/agent-workflow/interactive_worker.py start --backend claude|codex|agy --name N --role R \
+    --cwd <worktree> --brief <brief.md> --result <abs result.md> [--model M] [--effort E] [--task-file F] \
+    [--git-guard readonly|merge] [--mcp default|minimal] [--codex-config F --codex-go <text>] [--agy-config F] [--lint-waive W]
+... status [--name N] | chat --name N --message T | stop --name N | retire --name N [--force-unknown] | watch --name N
 ```
 
-`start.ps1` holds one command. Templates:
+- `start` opens a console window (Windows: `console.windows` shell, title `<window_title_prefix>:<name>`) that
+  runs a generated `start.ps1` (POSIX: `start.sh` from `console.posix`; `null` = refused as unsupported). The
+  script passes the argv through `subprocess.list2cmdline` into `ProcessStartInfo.Arguments` (Windows PowerShell
+  5.1 splits native arguments that contain double quotes; measured), holds the child handle, enforces the
+  deadline (`taskkill /T` of the held handle) and writes `exit.json`. Only native `.exe` binaries inside the
+  runtime `install_dirs` are used: npm `.ps1`/`.cmd` shims re-parse arguments (measured) and are refused.
+  No `--version` run, no version pin (913).
+- `status` shows PID + creation time, state, result file, idle state, usage (Claude: last transcript usage;
+  Codex: context receipts; agy: hook counters, no per-job tokens), Claude `permission_prompt`.
+  `watch` is a foreground poll (`watch_poll_seconds`): it records the exit receipt, marks idle and closes an
+  idle console after `<backend>.idle_close_minutes`. `stop` and `retire` kill by PID + creation time (never by
+  name); an unknown identity refuses, `retire --force-unknown` clears the row only when the console is provably
+  not ours. Rows without `console_pid` (old draft rows) are ignored.
+- **State machine:** `running` -> `idle` (result file or Stop receipt) -> `closed` (`close_reason`: exit,
+  idle, stop, gone, forced) -> `retired`. The deadline applies only while `running`; `job_deadline` is set at
+  start and no resume console runs past it. Row schema: TASK file of cliint, section "Registry row schema".
+- **`interactive_workers.json`:** every field required, unknown keys refused: `registry`, `jobs_dir`,
+  `window_title_prefix`, `max_busy` (4, decision 818), `min_free_ram_gib`, `min_free_commit_gib`,
+  `watch_poll_seconds`, `protected_paths`, `console`, and per backend the allowed models (decision 914: Codex
+  `gpt-6-luna`, agy `gemini-4-hydrogen-*`; Claude any), `chat` route and `idle_close_minutes`; Claude
+  `permission_mode` (`auto`, bypass forms refused, 909), `safety_denied_tools`,
+  `permission_prompt_slack_seconds`; Codex `sandbox`/`approval` (`danger-full-access`/`never`, any
+  `--dangerously-*` refused); agy `mode`, `trusted_cwd` (`.tmp/cli-workers`, 905), `git_context_max_bytes`,
+  `git_context_timeout_seconds`. Role, model, effort, timeout, hooks and env come from the print-mode profiles
+  (`worker_profiles.json`, codex/agy profiles, `cli_runtime.json`) with their validators.
+- **Roles and gates:** `start` refuses on a brief-lint failure (`--lint-waive`), a model outside
+  `allowed_models`, a missing Codex go (`--codex-go`, per task, user decision 905), `deny_guard.mode != block`,
+  too little free RAM/commit, or a full busy cap. `max_busy` counts print-mode and interactive rows together
+  (both directions); an unknown process identity refuses admission. Decision 920: every print-mode rule
+  (admission, stop only own PIDs, secrets, worktree rules, no version-based gating exceptions) applies unchanged.
+- **Safety flags:** no OS sandbox on any CLI (908): Codex `-s danger-full-access -a never`, agy without
+  `--sandbox` (`enableTerminalSandbox: false`), Claude `auto` plus safety denies only, no tool allow-list (909).
+  Never any `--dangerously-*` flag.
+- agy: cwd is always the trusted `.tmp/cli-workers`; the worktree comes in with `--add-dir`. One static
+  `.tmp/cli-workers/.agents/hooks.json` (exact bytes) runs `agy_interactive_guard.py`; the per-worker policy is
+  selected by the env var `AGENT_WORKFLOW_AGY_POLICY`. No or invalid policy denies every call. agy has no git
+  (AppContainer), so before each start/resume the launcher writes `<worktree>/.tmp/git-context-<name>.md`
+  (`git status --short`, `git log --oneline -5`, `git diff`, each cut and time-bounded, `.secrets*` excluded).
+- Scratch cleanup: `tools/agent-workflow/delete_scratch.py` (absolute paths under `<wt>/.tmp/<name>` only, no
+  link followed, refuses when cwd is inside); worker prompts forbid `rm -rf` / `Remove-Item -Recurse`.
+- Tests: `tools/agent-workflow/tests/test_interactive_worker.py`, `test_interactive_hooks.py`,
+  `test_deny_paths.py`, `test_delete_scratch.py` (labelled doubles; no live CLI).
+
+Manual template for reference (the launcher builds the same argv; the flags below were measured):
 
 ```powershell
-# Claude Code (repo already trusted). Code Mode is optional, see section 8.
-Remove-Item Env:ANTHROPIC_BASE_URL -ErrorAction SilentlyContinue
-claude --model sonnet --effort high --add-dir '<abs job dir>' -- (Get-Content -Raw '<abs>\brief.md')
-
-# Antigravity: cwd MUST be the trusted folder .tmp/cli-workers; the job folder or worktree comes in with --add-dir.
+# agy: cwd MUST be the trusted folder .tmp/cli-workers; the worktree comes in with --add-dir.
 agy -i (Get-Content -Raw '<abs>\brief.md') --mode auto --model gemini-4-neon-high `
     --add-dir '<abs worktree>' --log-file '<abs>\.tmp\<job>\agy.log'
-
-# Codex (only with a user go). No sandbox per decision 906.
-codex -m gpt-6-luna -c 'model_reasoning_effort="medium"' -s danger-full-access -a never -C '<abs worktree>' `
-    (Get-Content -Raw '<abs>\brief.md')
 ```
 
 Flags that work in interactive mode (each confirmed on the banner or footer of the session):
@@ -132,6 +169,56 @@ of these flags.
   not supported on consumer plans, and one account got HTTP 403. The user accepted the risk (710). Use agy
   sparingly, one purpose per job. On any warning or 403, stop all agy use and ask the user.
 
+### 7.1 Chat with a running worker
+
+`interactive_worker.py chat --name N --message T`; route per backend from `<backend>.chat`:
+
+| Backend | Busy worker | Idle or closed worker |
+|---|---|---|
+| Claude (`mailbox`) | text goes to the session mailbox; `ctx_nudge` PostToolUse injects it as `additionalContext` mid-turn; the Stop hook `hooks/worker_chat.py` delivers it at turn end (`decision: block`); UserPromptSubmit marks busy | resume console (`--resume <session>`) |
+| Codex (`queue`) | `codex queue --thread <id> --message <text>` (grammar measured on 0.174.0; **live delivery to a running TUI unmeasured**); `mailbox` route via the codex_guard Stop hook is the config alternative | resume console (`resume <thread> <message>`) |
+| agy (`resume`) | `--interrupt` only (no other mid-run path found) | resume console (`--conversation <id>`, id from guard receipts or `agy.log`) |
+
+Resume validates first, then stops the old console and starts the new one under the registry lock; pending
+mailbox text is folded into the resume message; a spawn failure closes the row and keeps the mail queued.
+
+### 7.2 Deny guard (no OS sandbox)
+
+Without a sandbox the hooks are the only enforcement. Codex without the sandbox ignored the filesystem deny
+table (measured canary: a write into `.tmp/pm-state/worktree-turns` was allowed), so interactive workers get an
+opt-in path guard that print mode does not use:
+
+- `hooks/deny_paths.py` (matcher) + `hooks/deny_guard.py` (Claude file tools `Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob`)
+  + `tool_guard.py --deny-guard [--deny-extra P]` (Claude shells and Codex Bash through `codex_guard`)
+  + `hooks/agy_interactive_guard.py` (agy; allow-list of tools, `run_command` checked, other args scanned
+  key-agnostically). Config: `guard_config.json` `deny_guard` block (`mode` block/warn/off, `deny_names`,
+  `home_dirs`, `root_paths`, `extra_deny_paths`, `checkout_container`, `content_keys`, `automatic_variables`,
+  `pipe_filters`, `stdin_interpreters`, `max_tokens`, `max_depth`); the launcher requires `mode == block`.
+  Deny roots: `.secrets` in every protected checkout, CLI homes, the worktree lease dir, the launcher's
+  `protected_paths` (job dir, policies, mailboxes, registries), profile `extra_deny_paths`.
+  Claude settings also deny `Edit`/`Write`/`NotebookEdit` on `tools/agent-workflow/**` and `.venv/**`.
+- **Invariant, fail closed:** a call is admitted only if every value that can name a path is a literal whose
+  every spelling (case, NFKC, trailing dot/space, ADS, 8.3, `\\?\`, UNC, MSYS `/d/`, `/mnt/d/`, `~`, env vars,
+  globs, extglob, brace, `%XX`, glue such as `-F<path>`, `@<path>`, `--opt=<path>`, links) lies outside every
+  deny root. A path built at run time (`$x` not bound to a literal in the same command, `$(...)`, backticks,
+  `-EncodedCommand`, `iex`, ANSI-C `$'..'`, concatenation, stdin-fed interpreters) is **refused** (912), and a
+  guard error denies. Claude hooks exit 2 on any crash (exit 1 is non-blocking); Codex returns deny JSON; agy
+  denies via JSON + exit code.
+- **Evidence:** differential fuzz against real Git Bash 5.3 (task cliint, fix round 5): 18 416 hits, 0 admitted
+  Bash commands (builder, seeds 2-9 x 3000 + biased 11-12); PM rerun with fresh seeds 21/22: 3 772 hits, 0
+  admitted. Hypothesis properties in `test_deny_paths.py` (`--hypothesis-profile=explore` for hunting).
+- **Accepted limits (measured false denies / gaps; not fixed):**
+  - A program's own file access is invisible: `python x.py` may open `.secrets` inside the script (U5);
+    only deny-path literals in arguments and inline code are refused.
+  - Bash dot-matching of `*` depends on `dotglob`/`BASHOPTS` state: `find -path '*/x/*'` stays refused.
+  - False denies: sed `s/x/\1` (reads as UNC spelling), `${var:-default}`, PowerShell `$x[0]`,
+    awk `'{print $1}'` (the shared tokenizer does not keep the quote kind), `printf $'a\tb\n'`, a leading `@(`
+    word, `[!a-z]*`, `[A-Z.]*`, `[[:punct:]]*` (may match a dot). Workers put variable-heavy logic in script files.
+  - Busy cap has a cross-lock race at cap-1 (two registry locks); agy denial limits (`max_denied_calls` etc.)
+    are counted in `status`, not enforced; no `retire --purge-transcript`; no ledger rows.
+- **Claude hooks fail closed** (exit 2): process_guard, tool_guard, deny_guard. Stop-marker scans in the agy
+  probe tools match **whole tokens** (case-insensitive), not substrings.
+
 ## 8. Claude Code Mode
 
 - Turn it on with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`. Claude then writes one JavaScript block that runs many
@@ -172,3 +259,16 @@ only after both lead agents and the user agree.
 - Why Code Mode is unavailable in a `Start-Process` console (unmeasured).
 - What the Codex "1 warning" says (needs F2).
 - agy behaviour on a real worktree job (tests, git read) with `--add-dir` from `.tmp/cli-workers` (not run).
+- Live probes after acceptance, all `not_run`:
+  - P1 Claude: Stop-hook `decision: block` delivers a mailbox message; PostToolUse `additionalContext` reaches
+    the model; SessionStart/PreCompact fire. **Blocked:** the launcher refuses admission while a stale
+    print-mode row `x-cired2` has unknown identity (user question Q186).
+  - P2 Codex: `codex queue` delivery to a running interactive thread. Blocked (same reason).
+  - P3 agy: the hook child sees `AGENT_WORKFLOW_AGY_POLICY`; hook payload field with the conversation id; agy
+    may load hooks only from `<first --add-dir>/.agents/hooks.json`, in which case the shared file is never
+    loaded and rows are `hooks_unenforced` (PM picks per-worktree hooks or the shared file). Blocked.
+  - P4 deny canaries on all three CLIs (`.secrets/README.md` read, lease-dir write, CLI-home read). Blocked.
+  - P5 POSIX launch template (`console.posix`): needs a Linux host.
+- Moving the agy launch cwd to the worktree (the trust prompt) is a PM design decision, not changed.
+- Whether the 909 safety-deny list should add the print-mode extras (ListAgents, PushNotification, Artifact*,
+  DesignSync, EnterWorktree/ExitWorktree).
