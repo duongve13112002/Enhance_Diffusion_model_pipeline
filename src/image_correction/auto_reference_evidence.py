@@ -56,8 +56,6 @@ AUTO_REFERENCE_OVERLAY_VERSION: Literal["auto-reference-overlay-v1"] = "auto-ref
 AUTO_REFERENCE_RECORD_VERSION: Literal["auto-reference-record-v1"] = "auto-reference-record-v1"
 # Protocol-bound bound: the knowledge contract's per-request keyword cap.
 MAX_AUTO_KEYWORDS = 256
-# Protocol-bound bound on recorded allocations: 256 keywords x 16 references each.
-MAX_AUTO_ALLOCATIONS = 4_096
 _KEYWORD_ID = re.compile(r"^K[1-9][0-9]{0,3}$")
 
 KeywordResolution = Literal["matched", "no_match_above_threshold", "retrieval_unavailable"]
@@ -767,7 +765,9 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     # Every received audit reply, including one carried by a failed call (T9); each
     # digest names a stored ``auto_reference_reply`` job artifact.
     audit_calls: StrictInt = Field(ge=0)
-    audit_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
+    # No source ceiling (decisions 315, 889): one reply per judged group, and the groups follow
+    # the profile's references per audit call and extra-call limit.
+    audit_response_sha256s: tuple[Sha256Digest, ...] = ()
     # Enabled multi-pass binds the planning debit; legacy/off evidence omits this field.
     execution_extra_vlm_calls_remaining: StrictInt | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
@@ -818,8 +818,9 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     catalogue_selection: dict[RegistryId, RegistryId] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Bounded by the allocations, which have no source ceiling (see ``AutoReferenceOverlay``).
     catalogue_references: tuple[AutoCatalogueReference, ...] | None = Field(
-        default=None, max_length=MAX_AUTO_ALLOCATIONS, exclude_if=lambda value: value is None
+        default=None, exclude_if=lambda value: value is None
     )
     frozen_candidate_count: StrictInt | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
@@ -1225,7 +1226,9 @@ class AutoReferenceOverlay(AutoEvidenceModel):
     route_max_reference_images: StrictInt = Field(ge=0)
     cap: StrictInt = Field(ge=0)
     assignments: tuple[AutoEditAssignment, ...] = Field(max_length=512)
-    allocations: tuple[AutoReferenceAllocation, ...] = Field(max_length=MAX_AUTO_ALLOCATIONS)
+    # No source ceiling (decisions 315, 889): the keywords times the profile's
+    # ``per_keyword_max_references``, both limited first by ``cap`` and the route budget.
+    allocations: tuple[AutoReferenceAllocation, ...]
     identity_targets: tuple[AutoIdentityTarget, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
 
     @model_validator(mode="after")
@@ -1270,14 +1273,15 @@ class AutoReferenceRecord(AutoEvidenceModel):
     overlay: AutoReferenceOverlay
     identity_template_sha256: Sha256Digest | None = None
     identity_calls: StrictInt = Field(ge=0)
-    identity_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
+    # No source ceiling (decisions 315, 889): as ``audit_response_sha256s``, with the profile's
+    # references per identity call.
+    identity_response_sha256s: tuple[Sha256Digest, ...] = ()
     identity: tuple[AutoIdentityJudgement, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
     cap_reasons: tuple[RegistryId, ...] = Field(max_length=32)
     # R-238: the duty-carrying references this attempt sent to the editor, from the frozen
     # bundle's rights. Absent while empty, so an attempt without one keeps its record bytes.
-    licence: tuple[LicenceEntry, ...] = Field(
-        default=(), max_length=MAX_AUTO_ALLOCATIONS, exclude_if=lambda value: not value
-    )
+    # Bounded by the sent references, so by the allocations (no source ceiling, decision 889).
+    licence: tuple[LicenceEntry, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_record(self) -> AutoReferenceRecord:

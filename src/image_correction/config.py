@@ -68,7 +68,6 @@ from .claude_settings import (
 from .concept_pool_contracts import MAX_WIRE_POOL_CONCEPTS
 from .concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
 from .contracts import (
-    CONCEPT_SELECTION_REPAIR_CALLS,
     ENHANCER_LEDGER_CALLS,
     ENHANCER_REWRITE_CALLS,
     LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
@@ -9284,7 +9283,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     (``prompt_id`` with its pinned ``prompt_sha256``; the parser derives the pick from
     ``pick_relations``) and freezes the pick on the auto-bundle request (v3 ``concept_id``).
     Every value is a profile value: a missing field is refused, and nothing here is clamped in
-    source except what the stage physically implements (``repair_attempts``: no repair path).
+    source. The stage has no repair call, so the block declares no repair count (a stale
+    ``repair_attempts`` key is refused as an unknown field; c13le fix 1, ruling S9).
 
     ``label`` names the evidence class written to the job record and the report and must equal the
     class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
@@ -9326,14 +9326,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     pick_relations: tuple[str, ...] = Field(max_length=2)
     # ``null`` is no per-job cap (decisions 315, 457): at most one call per keyword is made
-    # (``repair_attempts`` is 0), and the ledger still counts every call.
+    # (the stage has no repair call), and the ledger still counts every call.
     max_calls_per_job: CallLimit
-    # Capability-bound (protocol-bound in the le= inventory): the stage implements no repair call,
-    # so a value above 0 would be ignored. The bound is the constant the stage checks
-    # (``contracts.CONCEPT_SELECTION_REPAIR_CALLS``).
-    repair_attempts: StrictInt = Field(
-        ge=CONCEPT_SELECTION_REPAIR_CALLS, le=CONCEPT_SELECTION_REPAIR_CALLS
-    )
     # A reply-length budget of the chosen model, no source ceiling (decision 315): it becomes the
     # reply schema's ``maxLength`` and the parser's bound, like the merged-VLM reason budget.
     max_reason_characters: StrictInt = Field(ge=1)

@@ -38,6 +38,7 @@ from tests.support.profile_identity_history import (
     pre_760_base_profile_bytes,
     pre_787_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
+    pre_c13le_concept_repair_profile_bytes,
     pre_reffix_base_profile_bytes,
     pre_v1g8_base_profile_bytes,
     pre_vnfix804_base_profile_bytes,
@@ -101,7 +102,9 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
 ) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
-    data = path.read_bytes()
+    # c13le fix 1 (ruling S9, PM decision pending user review) deleted the route-A
+    # ``repair_attempts: 0`` line, the newest change; re-add it exactly before the older reversals.
+    data = pre_c13le_concept_repair_profile_bytes(path.read_bytes())
     # AUD-005 declared the disabled Curator context in the base profiles.
     curator_context = b"\n    curator_context: null\n"
     assert data.count(curator_context) == 1

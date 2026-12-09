@@ -42,8 +42,10 @@ from image_correction.merged_concept_evidence import (
 
 _CONCEPT_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 BoundRecord = Annotated[str, Field(min_length=1, max_length=256)]
-# Protocol-bound parser limits of a stored row (the pool wire carries at most 256 concepts and the
-# bundle at most as many records as it has allocations; both stay far below these).
+# Parser limits of a stored row, refused by name when exceeded (fail-closed). ``asset_ids`` come
+# from one pooled concept; ``bound`` holds the keyword's records, which follow the bundle's
+# allocations. Those have no source ceiling (c13le): the profile's ``per_keyword_max_references``
+# bounds them (committed profiles: 1-2), so a profile above 4,096 per keyword would be refused here.
 MAX_ROUTE_A_ASSETS: Final = 4_096
 MAX_ROUTE_A_RECORDS: Final = 4_096
 

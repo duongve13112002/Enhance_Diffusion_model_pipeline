@@ -45,7 +45,6 @@ from image_correction.config import (
     PlannerChainMember,
     RuntimeSettings,
 )
-from image_correction.contracts import CONCEPT_SELECTION_REPAIR_CALLS
 from image_correction.editor_contracts import EditRequest
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
@@ -390,9 +389,9 @@ def test_a_planner_chain_member_keeps_the_ledger_limit_of_two_local_attempts() -
         PlannerChainMember.model_validate({"member": "local_vlm"})
 
 
-def test_the_repair_pin_of_the_concept_selection_block_is_the_constant_the_stage_checks() -> None:
-    bounds = _bounds(GenerationConceptSelectionSettings.model_fields["repair_attempts"])
-    assert bounds == {"ge": CONCEPT_SELECTION_REPAIR_CALLS, "le": CONCEPT_SELECTION_REPAIR_CALLS}
+def test_the_concept_selection_block_pins_no_repair_count() -> None:
+    # c13le fix 1 (ruling S9): a single-value pin was a defect; the field is gone.
+    assert "repair_attempts" not in GenerationConceptSelectionSettings.model_fields
 
 
 def test_the_bounded_share_of_the_job_deadline_is_a_fraction_not_a_ceiling_choice() -> None:

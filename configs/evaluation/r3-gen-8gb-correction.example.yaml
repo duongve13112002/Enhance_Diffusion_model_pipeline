@@ -2238,7 +2238,6 @@ generation_pipeline:
       prompt_sha256: 8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2
       pick_relations: [same]
       max_calls_per_job: 3
-      repair_attempts: 0
       max_reason_characters: 200
       max_pool_candidates: 8
       call_timeout_seconds: 50.0

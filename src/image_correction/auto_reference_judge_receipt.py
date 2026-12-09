@@ -48,10 +48,6 @@ JUDGE_CALL_KINDS: Final[tuple[str, ...]] = (KIND_AUDIT, KIND_NEGATION)
 # Protocol-bound: how a call ended. ``answered`` reached the strict parser with a verified model;
 # ``rejected`` kept a received reply as evidence but supports no verdict; ``failed`` has no reply.
 JudgeOutcome = Literal["answered", "rejected", "failed"]
-# Protocol-bound: the longest call list one receipt carries. The audit evidence list is at most 64
-# digests (plus failed calls that kept none), the negation call and the split re-judge; the call
-# budget itself is the profile's.
-JUDGE_RECEIPT_MAX_CALLS: Final = 160
 _CONTROL_CHARACTERS = "\r\n\x00"
 _REVISION = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
@@ -116,7 +112,9 @@ class JudgeExecutionReceipt(BaseModel):
     ledger_sha256: Sha256Digest
     original_prompt_sha256: Sha256Digest
     model_id: StrictStr = Field(min_length=1, max_length=256)
-    calls: tuple[JudgeCallRecord, ...] = Field(max_length=JUDGE_RECEIPT_MAX_CALLS)
+    # No source ceiling (decisions 315, 889): the audit calls follow the profile's references per
+    # call and extra-call limit, and ``finish`` binds every entry to a booked ledger row.
+    calls: tuple[JudgeCallRecord, ...]
 
     @field_validator("model_id")
     @classmethod
@@ -254,7 +252,6 @@ def verify_judge_receipt(
 __all__ = [
     "JUDGE_CALL_KINDS",
     "JUDGE_EVIDENCE_SOURCES",
-    "JUDGE_RECEIPT_MAX_CALLS",
     "JUDGE_RECEIPT_VERSION",
     "KIND_AUDIT",
     "KIND_NEGATION",

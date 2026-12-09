@@ -18,11 +18,11 @@
     ],
     "configs/evaluation/r3-gen-8gb.example.yaml": [
       "42faf3b21dab2d9c7a98fca81e864a2c432281c85c3159703855d64e8655fb9d",
-      "d1fb1a28c1c6ab8de40b03c42e15488ca9bec8ea4d2680b32b5e2f0dd81781fa"
+      "db386423022a7a21451799cbd65fba34e010678d1aac9d34f560118bb5e2140e"
     ],
     "configs/evaluation/r3-gen-8gb-correction.example.yaml": [
       "48f65a40be21c55ba8e3be0df37ce56eb3222ef6c4d256a7f2a1a99f0edc3c6e",
-      "8beac38877553030df1573bb8cec2a3db0fbd99c4f4b4f28a15610eda765a924"
+      "eb4140f99256da5402b131fabe83e832fb79ef7f6f657e8a3c0eda02418cbc39"
     ]
   },
   "stacks": {
@@ -40,7 +40,7 @@
     ],
     "451": [
       "f332aa6147a9224a7fe9462310d861f24a142c0d9a5ca295ab391a0883041130",
-      "e49a92d74a8397f6015de385057cb0a3eaa5c29bce26c34bf0deadf347a95793"
+      "f5e84839fe74ec52ae043e0674569f84cb5bf7b19a32838ee96818d24c90abd8"
     ],
     "claude-escalation": [
       "1ff157ce0f7e8b3da3556244ea3291408189c95cf22a3cfbafc5da8b7f9b68e8",
@@ -52,7 +52,7 @@
     ],
     "451-attest": [
       "d367e957d5038263cd80bfb1ab67ab86d84550c885fa4c7c2b668b04c19e721d",
-      "cead807d3781899bf305d889252c4f08f4ecd4ef142fc0dc9a1041646d944b77"
+      "68ea4ad672dbe07aa210cca1313ffc4692a9fbe129df91265732c79310eba9de"
     ],
     "dev": [
       "3cc4c362c359ccf65f9710569e76cb7a2e9c20566b4207838b5800fb5f8bc30c",
@@ -74,19 +74,19 @@
     ],
     "dev+base439": [
       "2167b127be7c70a93c3c0111cd433c04e5e11e118abb696d9798d4b1336870d2",
-      "d0c0f269efcf14d40cdbc8f3a2d91df0d7dcb65228b7d3b4167914e64e6702fb"
+      "6dae37a926d4104ec9aae9e88180aea6f60bc84aa869d61c276904f87eb3f5aa"
     ],
     "dev+pc_r1": [
       "d367e957d5038263cd80bfb1ab67ab86d84550c885fa4c7c2b668b04c19e721d",
-      "cead807d3781899bf305d889252c4f08f4ecd4ef142fc0dc9a1041646d944b77"
+      "68ea4ad672dbe07aa210cca1313ffc4692a9fbe129df91265732c79310eba9de"
     ],
     "dev+pc_r2": [
       "8ab5c28ba2a165de6eba3817d18bc17035f3193537fb96e3642d6a88042bd73e",
-      "cec9180aad0c14d6a7f654dac51a92c56d0c0f70c54384abfdf8e8535272d140"
+      "3b98dde35dc1293c94b25854c833f108a652e7501afa9ddcc8176f5e63191ea8"
     ],
     "dev+local": [
       "3ae1e058220ce1fafcb5e81b7ea8a84be0d60d1e648a20c2b8c67cc3cf1b5fec",
-      "c837bf60c07d5fa3d89c952430715f1480b6bf4678403865d950aef732b6a5e7"
+      "3379c4ca698de08b153f591ee21a165f89828f5ae4402a6b76c31bd613e2fe81"
     ],
     "linux-h200+bare": [
       "cf019766569232236d7c6a551d6415c1048c8c6a35e6557d467000a9f89b1d55",

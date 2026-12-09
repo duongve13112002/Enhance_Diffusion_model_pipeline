@@ -77,12 +77,14 @@ from tests.support.profile_identity_history import (
     pre_672_676_arm_overlay_bytes,
     pre_672_verifier_overlay_bytes,
     pre_3644d8c7_bundle_bound_overlay_bytes,
+    pre_c13le_concept_repair_overlay_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
     restore_pre_755,
     restore_pre_760,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1reader_role_formats,
+    restore_pre_c13le_concept_repair,
     restore_pre_v1g8_source_marks,
 )
 from tests.support.repin_638 import pre_638_stack, stack_row
@@ -900,11 +902,13 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
     elif name == "configs/overlays/route-a-generation.example.yaml":
         # 3644d8c7 (STATUS.md 2026-12-08, PM decision pending user review) raised the auto-bundle
         # client bound 1 MiB -> 8 MiB, the one changed line; reversing it gives the pinned bytes.
+        # c13le fix 1 (ruling S9, PM decision pending user review) then deleted the two
+        # concept-selection repair-pin lines; both reversals are exact.
         assert actual != PINNED_FILES[name]
-        assert (
-            hashlib.sha256(pre_3644d8c7_bundle_bound_overlay_bytes(data)).hexdigest()
-            == PINNED_FILES[name]
+        historical = pre_3644d8c7_bundle_bound_overlay_bytes(
+            pre_c13le_concept_repair_overlay_bytes(data)
         )
+        assert hashlib.sha256(historical).hexdigest() == PINNED_FILES[name]
     else:
         assert actual == PINNED_FILES[name]
 
@@ -1436,6 +1440,9 @@ def restore_pinned_stack_payload(
     # 3644d8c7 raised the auto-bundle client bound 1 MiB -> 8 MiB in the route-a-generation overlay
     # (STATUS.md 2026-12-08, PM decision pending user review); only the stacks that apply it moved.
     restore_pre_3644d8c7_bundle_bound(payload)
+    # c13le fix 1 (ruling S9) deleted the concept-selection ``repair_attempts`` pin (always 0);
+    # it is put back in its place, and only the stacks with a route-A block move.
+    restore_pre_c13le_concept_repair(payload)
     previous_cap = {"412": 3, "429": 3, "439": 4, "439-attest": 4}.get(name)
     current = restore_pre_672_candidate_check(
         restore_pre_755(restore_pre_760(payload)), previous_claude_cap=previous_cap

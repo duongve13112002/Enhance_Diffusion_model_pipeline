@@ -328,6 +328,26 @@ def test_a_dropped_swapped_duplicated_or_extra_call_is_refused(cloud: Made) -> N
         cloud.verify(rebuilt(cloud.receipt, [first, second, replace_call(second, "placement")]))
 
 
+def test_the_call_list_follows_the_profile_budget_not_a_source_ceiling(cloud: Made) -> None:
+    # Decision 889: one record per received reply, repairs included, so the former 64-call
+    # ceiling could refuse an audit that the profile's call and repair budgets admitted.
+    first, second = cloud.receipt.calls
+    placements = []
+    for index in range(63):
+        raw = second.model_dump(mode="json")
+        raw.update(
+            stage="placement",
+            call_id_sha256=f"{index:064x}",
+            response_artifact_relative_path=f"{raw['response_artifact_relative_path']}.{index}",
+        )
+        placements.append(type(second).model_validate(raw))
+    receipt = rebuilt(cloud.receipt, [first, second, *placements])
+    assert len(receipt.calls) == 65
+    assert stage_sequence_valid(receipt.protocol, tuple(item.stage for item in receipt.calls))
+    with pytest.raises(ValueError):
+        rebuilt(cloud.receipt, [first, second, *placements, placements[-1]])
+
+
 def replace_call(call: Any, stage: str) -> Any:
     raw = call.model_dump(mode="json")
     raw.update(

@@ -78,11 +78,13 @@ from tests.support.profile_identity_history import (
     pre_672_676_arm_overlay_bytes,
     pre_672_verifier_overlay_bytes,
     pre_3644d8c7_bundle_bound_overlay_bytes,
+    pre_c13le_concept_repair_overlay_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
     restore_pre_755,
     restore_pre_760,
     restore_pre_3644d8c7_bundle_bound,
+    restore_pre_c13le_concept_repair,
 )
 from tests.support.qualification_migration import (
     without_fixture_plan,
@@ -484,7 +486,10 @@ def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: s
         elif name == "route-a-generation":
             # 3644d8c7 raised the auto-bundle client bound 1 MiB -> 8 MiB, the one changed line.
             assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
-            data = pre_3644d8c7_bundle_bound_overlay_bytes(data)
+            # c13le fix 1 (ruling S9) deleted the concept-selection repair pin, two lines.
+            data = pre_3644d8c7_bundle_bound_overlay_bytes(
+                pre_c13le_concept_repair_overlay_bytes(data)
+            )
         assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
 
 
@@ -980,6 +985,9 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
     if generation_override:
         # 3644d8c7 raised the route-a-generation auto-bundle client bound 1 MiB -> 8 MiB.
         restore_pre_3644d8c7_bundle_bound(payload)
+    # c13le fix 1 (ruling S9) deleted the concept-selection ``repair_attempts`` pin (always 0);
+    # a composition without route A has no selection block and is unchanged.
+    restore_pre_c13le_concept_repair(payload)
     return payload
 
 

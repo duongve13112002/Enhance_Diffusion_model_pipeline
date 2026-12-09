@@ -97,7 +97,6 @@ from image_correction.concept_selection_schema import (
     record_version_of,
     route_of,
 )
-from image_correction.contracts import CONCEPT_SELECTION_REPAIR_CALLS
 from image_correction.prompt_segments import PromptSegment
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
@@ -349,9 +348,6 @@ class ConceptSelectionStage:
             raise ClaudeSetupError("the route-A stage takes a provider or an arm, not both")
         if settings.provider_id != provider.provider_id or settings.model_id != provider.model_id:
             raise ClaudeSetupError("the route-A settings name another provider or model")
-        if settings.repair_attempts != CONCEPT_SELECTION_REPAIR_CALLS:
-            # Capability-bound: the stage has no repair call, so a value above 0 would be ignored.
-            raise ClaudeSetupError("the route-A stage implements no repair call")
         self._prompt, self._pick_relations = resolve_prompt(
             settings.prompt_id, settings.prompt_sha256, settings.pick_relations
         )

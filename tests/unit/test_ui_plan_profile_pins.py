@@ -12,6 +12,7 @@ import pytest
 from image_correction.config import load_runtime_settings, runtime_settings_identity_payload
 from tests.support.profile_identity_history import (
     restore_pre_3644d8c7_bundle_bound,
+    restore_pre_c13le_concept_repair,
     restore_pre_v16_planner_settings,
 )
 from tests.unit.test_call_limit_null import STACKS
@@ -48,6 +49,10 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     # client bound of the route-a-generation overlay 1 MiB -> 8 MiB; ``current`` carries it and
     # ``prior`` (batch 458b7a83) predates it. The six entries that include that overlay move.
     restore_pre_3644d8c7_bundle_bound(payload)
+    # c13le fix 1 (ruling S9, PM decision pending user review) deleted the concept-selection
+    # ``repair_attempts`` pin (always 0); ``current`` lacks it, ``prior`` carries it. Only the
+    # entries with a route-A block move.
+    restore_pre_c13le_concept_repair(payload)
     admission = payload["generation_pipeline"]["admission"]
     assert admission.pop("verdict_reason_characters") == 1024
     assert admission.pop("verdict_rows_bytes") == 131_072

@@ -132,7 +132,7 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
 from image_correction.requirement_ledger import LANGUAGE_TAG_PATTERN
 from image_correction.safe_artifact_io import read_at_most
-from image_correction.sam3_contracts import SamThresholds
+from image_correction.sam3_contracts import SAM_QUERY_MAX_TEXT_CHARACTERS, SamThresholds
 from image_correction.sam_count_route import (
     SAM_CONCEPT_REVISION,
     SAM_COUNT_RULE,
@@ -586,7 +586,9 @@ class CountCase(_Model):
 
     case_id: CaseId
     language: StrictStr
-    entity: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+    # A verbatim entity is itself the SAM concept phrase, so it shares the SamQuery text width
+    # (``sam_count_route.CONCEPT_MAX_CHARACTERS`` is this constant).
+    entity: Annotated[StrictStr, Field(min_length=1, max_length=SAM_QUERY_MAX_TEXT_CHARACTERS)]
     source_image: ImagePath
     source_sha256: Sha256Digest
     source_count: StrictInt = Field(ge=0, le=COUNT_VALUE_MAX)
@@ -951,7 +953,8 @@ class SamTrialReading(_Model):
 
     concept_sha256: Sha256Digest
     concept_source: ConceptSource
-    phrase: StrictStr | None = Field(max_length=64)
+    # The SamQuery text width, which ``concept_phrase`` admits (``CONCEPT_MAX_CHARACTERS``).
+    phrase: StrictStr | None = Field(max_length=SAM_QUERY_MAX_TEXT_CHARACTERS)
     concept_refusal: ConceptRefusal | None
     candidate: SamCountReading | None
     source: SamCountReading | None

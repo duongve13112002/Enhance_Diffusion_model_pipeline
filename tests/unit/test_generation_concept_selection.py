@@ -29,7 +29,6 @@ from hypothesis import strategies as st
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE, ClaudeSettings
-from image_correction.contracts import CONCEPT_SELECTION_REPAIR_CALLS
 from image_correction.generation_concept_selection import (
     BINDING_REFUSED,
     BUDGET_EXHAUSTED,
@@ -783,20 +782,10 @@ async def test_a_stage_cut_off_after_a_pick_leaves_no_row_claiming_that_pick(
     assert record.calls_dispatched == 2 and record.ledger_calls == len(rows(store)) == 2
 
 
-def test_a_stage_built_with_a_repair_count_it_cannot_honour_is_refused(
-    project_tmp: Path,
-) -> None:
+def test_the_stage_settings_carry_no_repair_count(project_tmp: Path) -> None:
+    # c13le fix 1 (ruling S9): the stage has no repair call and the block declares no count.
     stage, _, _, _ = stage_for(project_tmp, same("C1", of=1))
-    unvalidated = stage._settings.model_copy(
-        update={"repair_attempts": CONCEPT_SELECTION_REPAIR_CALLS + 1}
-    )
-
-    with pytest.raises(ClaudeSetupError, match="no repair"):
-        ConceptSelectionStage(
-            settings=unvalidated,
-            provider=stage._provider,
-            pool_client=stage._pool_client,
-        )
+    assert "repair_attempts" not in stage._settings.model_dump()
 
 
 @pytest.mark.asyncio

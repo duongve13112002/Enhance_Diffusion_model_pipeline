@@ -105,7 +105,7 @@ def test_the_overlay_stack_loads_with_the_block_the_overlay_declares() -> None:
         "concept_select_guard_pc_r1",
         ("same",),
     )
-    assert (selection.max_calls_per_job, selection.repair_attempts) == (3, 0)
+    assert selection.max_calls_per_job == 3
 
 
 def test_without_the_route_a_overlay_the_stack_has_no_block() -> None:
@@ -194,7 +194,6 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     ),
     # ``None`` is no per-job cap (decisions 315, 457): see the null test below, not a refusal.
     "max_calls_per_job": (7, (0, -1, 1.5, "3", True, 2**63)),
-    "repair_attempts": (0, (1, 2, -1, 0.5, "0", None)),
     # No source ceiling (decision 315, A4): see the above-the-old-cap test below.
     "max_reason_characters": (50, (0, -1, 1.5, "200", None)),
     "max_pool_candidates": (64, (0, -1, 257, 1.5, "32", None)),
@@ -243,6 +242,17 @@ def test_a_missing_field_is_refused_never_defaulted(field: str) -> None:
 def test_an_unknown_field_is_refused() -> None:
     with pytest.raises(ValidationError):
         GenerationConceptSelectionSettings.model_validate({**overlay_values(), "extra": 1})
+
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_a_stale_repair_count_is_refused_since_the_stage_has_no_repair_call(value: int) -> None:
+    # c13le fix 1 (ruling S9): the stage implements no repair call, so the block declares no
+    # repair count; a profile still carrying the retired key fails to load, even with 0.
+    assert "repair_attempts" not in GenerationConceptSelectionSettings.model_fields
+    with pytest.raises(ValidationError, match="repair_attempts"):
+        GenerationConceptSelectionSettings.model_validate(
+            {**overlay_values(), "repair_attempts": value}
+        )
 
 
 @pytest.mark.parametrize("field", sorted(ROWS))

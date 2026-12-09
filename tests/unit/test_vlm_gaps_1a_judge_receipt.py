@@ -254,10 +254,17 @@ def test_model_identity_with_control_characters_is_refused(model: str) -> None:
         JudgeExecutionReceipt.model_validate(payload)
 
 
-def test_call_list_is_bounded() -> None:
+def test_call_list_follows_the_booked_ledger_rows_not_a_source_ceiling() -> None:
+    # Decision 889: the former 160-call ceiling could refuse a run the profile's references per
+    # call and extra-call limit admit; the bound is the booked ledger rows, both ways.
     calls = [call(KIND_AUDIT, index) for index in range(161)]
-    with pytest.raises(ValidationError):
-        build(calls)
+    receipt = build(calls)
+    rows = {item.call_id_sha256 for item in receipt.calls}
+    replies = {KIND_AUDIT: [item["response_sha256"] for item in calls], KIND_NEGATION: []}
+    assert verify(receipt, reply_digests=replies, ledger_call_hashes=rows) is receipt
+    unbooked = rows - {calls[-1]["call_id_sha256"]}
+    with pytest.raises(JudgeReceiptError):
+        verify(receipt, reply_digests=replies, ledger_call_hashes=unbooked)
 
 
 def test_ledger_row_binding_when_a_row_list_is_given() -> None:

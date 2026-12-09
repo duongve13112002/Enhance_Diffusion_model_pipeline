@@ -7,15 +7,12 @@ does. Run 439 and every other profile keep their own. CPU only; configuration te
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 
-from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.config import RuntimeSettings
-from image_correction.generation_concept_selection import ConceptSelectionStage
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import C11_SECOND_WINDOW_OVERLAY, C11_THIRD_WINDOW_OVERLAY
 from tests.unit.claude_fixtures import ROOT
@@ -137,12 +134,5 @@ def test_a_missing_measurement_day_cap_is_refused(field: str) -> None:
 def test_route_a_has_no_repair_call_so_a_repair_cannot_outrun_the_plan() -> None:
     pipeline = _settings(PC_R1).generation_pipeline
     selection = pipeline.retrieval.concept_selection  # type: ignore[union-attr]
-    assert selection.repair_attempts == 0
-    provider = SimpleNamespace(provider_id=selection.provider_id, model_id=selection.model_id)
-
-    with pytest.raises(ClaudeSetupError, match="no repair call"):
-        ConceptSelectionStage(
-            settings=selection.model_copy(update={"repair_attempts": 1}),
-            provider=provider,  # type: ignore[arg-type]
-            pool_client=lambda: None,  # type: ignore[arg-type, return-value]
-        )
+    # c13le fix 1 (ruling S9): the block declares no repair count, so none can be planned.
+    assert "repair_attempts" not in selection.model_dump()

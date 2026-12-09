@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.editor_contracts import MAX_BINDINGS
 from image_correction.evaluation_replay import HISTORICAL_LUNA_MODEL_ID, PlannerEvidenceSource
 from image_correction.reviewed_plan_lineage import (
     MAX_LINEAGE_BYTES,
@@ -298,6 +299,18 @@ def test_lineage_references_are_sorted_unique_and_complete() -> None:
             **corrected,
             references=(_reference(reference_asset_id="b"), _reference(reference_asset_id="a")),
         )
+
+
+@pytest.mark.parametrize("field", ["binding_ids", "requirement_ids"])
+def test_lineage_reference_lists_share_the_edit_request_bound(field: str) -> None:
+    # c13le fix 1 (F3): the lists are subsets of the request's binding and requirement lists,
+    # bounded at MAX_BINDINGS; the former 64 cap refused 65 admitted ids.
+    ids = tuple(sorted(f"id-{index:04d}" for index in range(65)))
+    assert getattr(_reference(**{field: ids}), field) == ids
+    widest = tuple(sorted(f"id-{index:04d}" for index in range(MAX_BINDINGS)))
+    assert len(getattr(_reference(**{field: widest}), field)) == MAX_BINDINGS
+    with pytest.raises(ValidationError, match="at most"):
+        _reference(**{field: tuple(sorted(f"id-{index:04d}" for index in range(MAX_BINDINGS + 1)))})
 
 
 def test_require_aware_refuses_naive_times() -> None:

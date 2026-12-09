@@ -113,7 +113,6 @@ RUN_439_BLOCK = {
     "prompt_sha256": "f9e0d77664933467b515e638baf7ba630520274bcabc11f734bde644c2ee6f0c",
     "pick_relations": ["same"],
     "max_calls_per_job": 3,
-    "repair_attempts": 0,
     "max_reason_characters": 200,
     "max_pool_candidates": 32,
     "call_timeout_seconds": 60.0,

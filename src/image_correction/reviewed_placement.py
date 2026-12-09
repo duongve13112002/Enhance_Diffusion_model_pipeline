@@ -43,7 +43,6 @@ from image_correction.audit_plan import (
     PlacementPlanData,
     RequirementStatus,
 )
-from image_correction.audit_receipt import AUDIT_RECEIPT_MAX_CALLS
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.config import (
     PlacementPlanningSettings,
@@ -281,12 +280,10 @@ class PlacementProposal(_PlacementData):
     planner_model_id: RegistryId
     prompt_revision: RegistryId
     prompt_sha256: Sha256Digest
-    response_sha256s: Annotated[
-        tuple[Sha256Digest, ...], Field(min_length=1, max_length=AUDIT_RECEIPT_MAX_CALLS)
-    ]
-    response_artifact_ids: Annotated[
-        tuple[RegistryId, ...], Field(min_length=1, max_length=AUDIT_RECEIPT_MAX_CALLS)
-    ]
+    # The placement replies of the audit receipt, which has no source ceiling (decision 889):
+    # the profile's audit call and repair budgets bound both lists.
+    response_sha256s: Annotated[tuple[Sha256Digest, ...], Field(min_length=1)]
+    response_artifact_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1)]
     source_media_type: Literal["image/png", "image/jpeg", "image/webp"]
     max_metadata_bytes: int = Field(ge=1)
     max_placement_proposal_bytes: StrictInt | None = Field(

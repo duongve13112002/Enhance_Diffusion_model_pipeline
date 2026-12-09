@@ -95,8 +95,6 @@ generation_pipeline:
       pick_relations: [same]
       # One call per keyword; the ledger enforces the cap again as a per-job role cap.
       max_calls_per_job: 3
-      # The stage has no repair call (capability-bound): only 0 is accepted.
-      repair_attempts: 0
       max_reason_characters: 200
       max_pool_candidates: 32
       call_timeout_seconds: 60.0

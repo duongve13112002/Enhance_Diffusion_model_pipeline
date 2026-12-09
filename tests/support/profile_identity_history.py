@@ -379,6 +379,62 @@ def restore_pre_b1reader_role_formats(payload: dict[str, Any]) -> dict[str, Any]
     return payload
 
 
+# c13le fix 1 (ruling S9, PM decision pending user review) deleted the concept-selection
+# ``repair_attempts`` pin (always 0: the route-A stage has no repair call). The reversals re-add
+# exactly the removed bytes / leaf, so any other change still moves the pins.
+CONCEPT_REPAIR_ANCHOR = b"      max_calls_per_job: 3\n      max_reason_characters: 200\n"
+CONCEPT_REPAIR_LINE = b"      repair_attempts: 0\n"
+CONCEPT_REPAIR_OVERLAY_COMMENT = (
+    b"      # The stage has no repair call (capability-bound): only 0 is accepted.\n"
+)
+
+
+def _with_concept_repair(data: bytes, removed: bytes) -> bytes:
+    head, tail = CONCEPT_REPAIR_ANCHOR.split(b"\n", 1)
+    return _replace_overlay_bytes(data, CONCEPT_REPAIR_ANCHOR, head + b"\n" + removed + tail)
+
+
+def pre_c13le_concept_repair_profile_bytes(data: bytes) -> bytes:
+    """Re-add the one ``repair_attempts: 0`` line c13le removed from a route-A profile block."""
+    return _with_concept_repair(data, CONCEPT_REPAIR_LINE)
+
+
+def pre_c13le_concept_repair_overlay_bytes(data: bytes) -> bytes:
+    """Re-add the comment and ``repair_attempts: 0`` lines c13le removed from route-a-generation."""
+    return _with_concept_repair(data, CONCEPT_REPAIR_OVERLAY_COMMENT + CONCEPT_REPAIR_LINE)
+
+
+def _route_a_selections(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every ``GenerationConceptSelectionSettings`` dump: the generation stage and the correction
+    catalogue's selection (the 8 GB bases alias one YAML block into both)."""
+    retrieval = (payload.get("generation_pipeline") or {}).get("retrieval") or {}
+    references = (payload.get("correction") or {}).get("references") or {}
+    catalogue = references.get("catalogue") or {}
+    return [
+        block
+        for block in (retrieval.get("concept_selection"), catalogue.get("selection"))
+        if isinstance(block, dict)
+    ]
+
+
+def restore_pre_c13le_concept_repair(payload: dict[str, Any]) -> dict[str, Any]:
+    """Put ``repair_attempts: 0`` back after ``max_calls_per_job`` in each route-A selection dump.
+
+    The key order is kept, so an ordered dump reproduces the historical bytes; a payload without a
+    selection block is unchanged (the stacks that never enabled route A did not move).
+    """
+    for selection in _route_a_selections(payload):
+        assert "repair_attempts" not in selection
+        items = list(selection.items())
+        assert [key for key, _ in items].count("max_calls_per_job") == 1
+        selection.clear()
+        for key, value in items:
+            selection[key] = value
+            if key == "max_calls_per_job":
+                selection["repair_attempts"] = 0
+    return payload
+
+
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(
         data,

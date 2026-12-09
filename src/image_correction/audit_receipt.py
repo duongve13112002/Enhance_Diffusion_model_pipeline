@@ -54,10 +54,6 @@ _PLANNER_SOURCES: Final[Mapping[str, PlannerEvidenceSource]] = MappingProxyType(
         "gemini_live": PlannerEvidenceSource.GEMINI_LIVE,
     }
 )
-# Protocol-bound: the longest call sequence one receipt can carry. A count-reading placement
-# session is the widest audit (kinds batched by context, D4 chunks); the bound only keeps the
-# stored receipt finite, the call budget itself is the profile's.
-AUDIT_RECEIPT_MAX_CALLS: Final = 64
 # Protocol-bound: the call kinds of a cloud audit, and the order each protocol may spend them in.
 STAGE_FULL_AUDIT: Final = "full_audit"
 STAGE_OBSERVATIONS: Final = "observations"
@@ -160,7 +156,9 @@ class AuditExecutionReceiptV2(BaseModel):
     plan_sha256: Sha256Digest
     model_id: StrictStr = Field(min_length=1, max_length=256)
     protocol: AuditProtocolName
-    calls: tuple[AuditCallRecord, ...] = Field(min_length=1, max_length=AUDIT_RECEIPT_MAX_CALLS)
+    # No source ceiling (decisions 315, 889): one record per received reply, repairs included,
+    # so the length follows the profile's audit call and repair budgets that the ledger enforces.
+    calls: tuple[AuditCallRecord, ...] = Field(min_length=1)
 
     @field_validator("model_id")
     @classmethod

@@ -51,10 +51,9 @@ CLOUD_LOGICAL_CALLS_SUPPORTED = 1
 # Capability-bound (protocol-bound in the le= inventory): the calls the code issues, used by the
 # call site and by the schema bound of the profile field that declares the budget, so the two
 # cannot drift. The prompt enhancer makes one rewrite call and at most one ledger-extraction
-# call and has no repair loop; the route-A concept-selection stage has no repair call.
+# call and has no repair loop.
 ENHANCER_REWRITE_CALLS = 1
 ENHANCER_LEDGER_CALLS = 1
-CONCEPT_SELECTION_REPAIR_CALLS = 0
 
 
 class CloudLogicalCallCapabilityError(ValueError):

@@ -27,6 +27,7 @@ from image_correction.audit_receipt import (
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.editor_contracts import MAX_BINDINGS
 from image_correction.evaluation_replay import HISTORICAL_LUNA_MODEL_ID, PlannerEvidenceSource
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.requirement_ledger import PlannerAttemptEvidence
@@ -173,8 +174,10 @@ class LineageReference(_LineageModel):
     reference_asset_id: RegistryId
     reference_version_id: RegistryId
     reference_sha256: Sha256Digest
-    binding_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=64)]
-    requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=64)]
+    # Subsets of the edit request's binding and requirement lists, so they share the request's
+    # bound (``editor_contracts.MAX_BINDINGS``); a narrower cap refused admitted requests.
+    binding_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
 
     @model_validator(mode="after")
     def require_sorted_unique(self) -> Self:
