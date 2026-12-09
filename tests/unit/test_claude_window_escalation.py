@@ -52,6 +52,7 @@ ESCALATION_LIMITS = "named_escalation_role_limits"
 NAMED_755_ZERO: dict[str, object] = {
     "prompt_enhancement_primary": 0,
     "reference_verify_primary": 0,
+    "concept_select_primary": 0,
     "role_ceilings_partition": False,
 }
 Role = Literal["reader", "merged_vlm", "sam_concept"]

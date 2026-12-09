@@ -395,6 +395,7 @@ def profiles() -> dict[str, Any]:
             # Decision 755: the added named primary ceilings and the partition flag are required.
             "prompt_enhancement_primary": 0,
             "reference_verify_primary": 0,
+            "concept_select_primary": 0,
             "role_ceilings_partition": False,
         },
         "named_sam": {

@@ -21,7 +21,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The WP8 authority block records which user decision included or excluded Qwen in a sealed evaluation manifest; the literals validate stored manifests and do not choose a route.",
-      "source_sha256": "5188d3bf8bddfd279480073b8a35144c0fc09742301093f7657d359b3d1101d9"
+      "source_sha256": "7f613af2ed9f95e64cd6a2e48c9b99bd8bbe9d9b765a467e69cec3cb3b9a2f7d"
     },
     {
       "key": "image_correction/concept_selection_schema.py::<module>::name-table::claude-api",
@@ -781,7 +781,7 @@
       "action": "keep",
       "owner": "",
       "reason": "host literal of ScorerIdentity (codex, claude-code, human): which scorer host produced a stored WP8 score; evidence labelling in a sealed record, no route or model is derived from it.",
-      "source_sha256": "5188d3bf8bddfd279480073b8a35144c0fc09742301093f7657d359b3d1101d9"
+      "source_sha256": "7f613af2ed9f95e64cd6a2e48c9b99bd8bbe9d9b765a467e69cec3cb3b9a2f7d"
     },
     {
       "key": "image_correction/route_a_credential_shape.py::<module>::name-table::anthropic",

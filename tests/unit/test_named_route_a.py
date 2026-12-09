@@ -115,9 +115,9 @@ def test_named_selection_refuses_missing_capacity(missing: str, message: str) ->
     if missing == "grant":
         named["granted_roles"].remove(ROLE)
         named.pop("concept_select_max_calls_per_job")
-        limits.pop(ROLE)
+        limits[ROLE] = 0
     elif missing == "lifetime ceiling":
-        limits.pop(ROLE)
+        limits[ROLE] = 0
     elif missing == "job cap":
         named.pop("concept_select_max_calls_per_job")
     elif missing == "retrieval room":

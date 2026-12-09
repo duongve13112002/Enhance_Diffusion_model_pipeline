@@ -78,6 +78,7 @@ claude:
       # Decision 755 (C2): required; 0/false stay out of the window hash and the 687 digest.
       prompt_enhancement_primary: 0
       reference_verify_primary: 0
+      concept_select_primary: 0
       role_ceilings_partition: false
     role_ceiling_raise:
       authorizing_decision: "687"
@@ -94,6 +95,7 @@ claude:
           sam_concept: 4
           prompt_enhancement_primary: 0
           reference_verify_primary: 0
+          concept_select_primary: 0
           role_ceilings_partition: false
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     sqlite_driver: pysqlite3

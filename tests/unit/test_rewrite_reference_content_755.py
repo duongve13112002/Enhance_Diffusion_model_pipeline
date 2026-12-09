@@ -302,6 +302,8 @@ R6E_APPROVED_DIFF = frozenset(
 OVERLAY_ONLY = frozenset(
     {
         "/claude/escalation/budget/max_calls_per_job",
+        # Decisions 315, 755 C2: the overlay declares the required, unused route-A ceiling.
+        "/claude/ledger/named_escalation_role_limits/concept_select_primary",
         "/knowledge/index/transfer_reader/mode",
         "/knowledge/index/transfer_reader/provider_id",
         "/vlm/enhancement/rewrite_max_output_tokens",

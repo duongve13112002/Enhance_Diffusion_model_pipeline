@@ -1333,9 +1333,6 @@
           "MAX_CASES_FILE_BYTES=262144",
           "MAX_CASE_IMAGE_BYTES=33554432"
         ],
-        "image_correction/wp8_live_io.py": [
-          "MAX_OPERATOR_OUTPUT_BYTES=65536"
-        ],
         "image_correction/wp8_live_process.py": [
           "_LOG_LIMIT=9999"
         ],
@@ -1499,8 +1496,7 @@
         ],
         "image_correction/wp8_evaluation.py": [
           "MAX_CLOSURE_FILES=2048",
-          "MAX_RECEIPTS_PER_ROW=8",
-          "MAX_SUPPLEMENT_CASES=16"
+          "MAX_RECEIPTS_PER_ROW=8"
         ],
         "image_correction/wp8_live_io.py": [
           "MAX_TELEMETRY_WORKERS=64"

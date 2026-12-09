@@ -8,7 +8,8 @@ from .qwen21_editor import QWEN21_FINITE_FAILURE_CODES
 # Protocol-bound. Backend output and setup faults are distinct from request refusals.
 EDITOR_FAILURE_STATUS = MappingProxyType(
     {
-        **dict.fromkeys(FLUX2_FINITE_FAILURE_CODES | QWEN21_FINITE_FAILURE_CODES, 500),
+        # Sorted: a frozenset iterates in hash-seed order, and the mapping order feeds test ids.
+        **dict.fromkeys(sorted(FLUX2_FINITE_FAILURE_CODES | QWEN21_FINITE_FAILURE_CODES), 500),
         "invalid_request": 422,
         "invalid_image": 422,
         "invalid_mask": 422,

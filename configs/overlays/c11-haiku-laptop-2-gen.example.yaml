@@ -79,6 +79,7 @@ claude:
       sam_concept: 0
       prompt_enhancement_primary: 40
       reference_verify_primary: 40
+      concept_select_primary: 0
       role_ceilings_partition: true
     predecessor_window:
       window: c11-haiku-laptop

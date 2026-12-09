@@ -443,7 +443,7 @@ class ClaudeRoleLimits(ClaudeConfigModel):
 class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
     """Weighted lifetime grants for the escalation roles of a shared named window.
 
-    Decision 755 (C2, C6): the two named primary ceilings and ``role_ceilings_partition`` are
+    Decision 755 (C2, C6): the three named primary ceilings and ``role_ceilings_partition`` are
     required in every profile (``0``/``false`` where unused); a ``0`` ceiling and a ``false``
     partition stay out of every hashed dump (``named_limits_dump``), so each window declared before
     them keeps its budget hash and its decision-687 raise digests. With ``role_ceilings_partition``
@@ -454,16 +454,15 @@ class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
     sam_concept: StrictInt = Field(ge=0)
     prompt_enhancement_primary: StrictInt = Field(ge=0)
     reference_verify_primary: StrictInt = Field(ge=0)
-    # Omission preserves historical window digests. An explicit grant requires a positive ceiling.
-    concept_select_primary: StrictInt = Field(default=0, ge=0)
+    # Required like its siblings (decisions 315, 755 C2): ``0`` stays out of every hashed dump, so
+    # declaring it leaves each window's budget hash unchanged. A grant needs a positive ceiling.
+    concept_select_primary: StrictInt = Field(ge=0)
     role_ceilings_partition: StrictBool
 
     @model_validator(mode="before")
     @classmethod
     def explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(
-            value, {CLAUDE_CONCEPT_SELECT_ROLE}
-        ):
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("Claude profile must declare every setting explicitly")
         return value
 

@@ -111,6 +111,7 @@ def r6e_raw(
             "sam_concept": 0,
             REWRITE: rewrite,
             VERIFY: verify,
+            "concept_select_primary": 0,
             "role_ceilings_partition": partition,
         },
     )
@@ -420,6 +421,40 @@ def test_partition_flag_is_required_and_strict() -> None:
             limits["role_ceilings_partition"] = value
         with pytest.raises(ValidationError):
             ClaudeSettings.model_validate(raw)
+
+
+def test_concept_select_ceiling_is_a_required_profile_value() -> None:
+    # Decisions 315, 755 C2: a call ceiling has no source default; 0 is a declared value.
+    raw = r6e_raw()
+    del raw["ledger"]["named_escalation_role_limits"]["concept_select_primary"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
+    complete = {"merged_vlm": 0, "sam_concept": 0, **NAMED_755_ZERO}
+    for field in complete:
+        partial = {key: value for key, value in complete.items() if key != field}
+        with pytest.raises(ValidationError):
+            ClaudeNamedEscalationRoleLimits.model_validate(partial)
+    for value in (-1, True, "3", 1.5, None):
+        invalid = {**complete, "concept_select_primary": value}
+        with pytest.raises(ValidationError):
+            ClaudeNamedEscalationRoleLimits.model_validate(invalid)
+
+
+def test_concept_select_ceiling_override_is_honoured_and_a_new_window_identity() -> None:
+    complete = {"merged_vlm": 0, "sam_concept": 0, **NAMED_755_ZERO}
+    explicit = {**complete, "concept_select_primary": 7}
+    limits = ClaudeNamedEscalationRoleLimits.model_validate(explicit)
+    assert limits.ceiling("concept_select_primary") == 7
+    assert limits.ceilings()["concept_select_primary"] == 7
+    zero = ClaudeLedgerSettings.model_validate(r6e_raw(partition=False)["ledger"])
+    raised = r6e_raw(partition=False)["ledger"]
+    raised["named_escalation_role_limits"]["concept_select_primary"] = 7
+    other = ClaudeLedgerSettings.model_validate(raised)
+    assert claude_window_identity_sha256(other) != claude_window_identity_sha256(zero)
+    named_other = claude_ledger_ceilings(other)["named_escalation_role_limits"]
+    named_zero = claude_ledger_ceilings(zero)["named_escalation_role_limits"]
+    assert named_other["concept_select_primary"] == 7
+    assert "concept_select_primary" not in named_zero
 
 
 # Hash identity (C2)

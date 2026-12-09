@@ -1,5 +1,9 @@
 """CPU contracts for the served qualifier's error reporting boundary."""
 
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx2
@@ -130,6 +134,44 @@ def test_qualifier_keeps_the_served_code_and_status(code: str, status: int) -> N
     with _openai_client(probe, _inner_transport=transport) as client:
         observed = _call_edit(client, probe, model=probe.model, mask=None, extension={})
     assert observed[:3] == (status, code, None)
+
+
+def test_failure_status_order_is_stable_across_hash_seeds() -> None:
+    """Every xdist worker collects the parametrization above, so its ids must agree."""
+
+    root = Path(__file__).resolve().parents[2]
+    orders = []
+    for seed in ("1", "2"):
+        env = {
+            **os.environ,
+            "PYTHONHASHSEED": seed,
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": (root / "src").as_posix(),
+        }
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json; from image_correction.editor_failure import EDITOR_FAILURE_STATUS; "
+                "print(json.dumps(list(EDITOR_FAILURE_STATUS.items())))",
+            ],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr[-2000:]
+        orders.append(json.loads(done.stdout.strip().splitlines()[-1]))
+    assert orders[0] == orders[1]
+    backend = []
+    for code, status in orders[0]:
+        if status != 500:
+            break
+        backend.append(code)
+    assert len(backend) > 1 and backend == sorted(backend)
 
 
 def test_batch_telemetry_keeps_known_backend_failures() -> None:

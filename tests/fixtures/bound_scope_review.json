@@ -374,10 +374,17 @@
       }
     },
     {
-      "key": "scripts-cap::scripts/wp8_editor_comparison.py::cmd_import_baseline::data::max_bytes=MAX_BASELINE_IMPORT_BYTES",
-      "class": "protocol-bound",
-      "reason": "The closed WP8 baseline import path bounds both its artifact read and its schema decoder with the same fixed frame size.",
-      "call_sha256": "688bbd3e699986ca363bf512fc009e1082ff10f76ca54bf0c96b78b3983e0ff5"
+      "key": "scripts-cap::scripts/wp8_editor_comparison.py::cmd_import_baseline::data::max_bytes=run.settings.limits.max_baseline_import_bytes",
+      "class": "configurable",
+      "reason": "read_project_file bounds the baseline import with the required validated LimitSettings.max_baseline_import_bytes value forwarded as run.settings.limits.max_baseline_import_bytes.",
+      "call_sha256": "da427a15baaf810ad221f59be662417c7264c34da9b1ccd7af381aa7f8265017",
+      "profile_value": {
+        "name": "LimitSettings.max_baseline_import_bytes",
+        "producer": "src/image_correction/wp8_contracts.py",
+        "anchors": [
+          "max_baseline_import_bytes: StrictInt = Field(ge=1)"
+        ]
+      }
     },
     {
       "key": "scripts-cap::scripts/wp8_editor_comparison.py::cmd_import_scores::data::max_bytes=run.settings.limits.max_manifest_bytes",
@@ -1827,10 +1834,10 @@
       "call_sha256": "961e3d4462e0e0b3da4f3c7d4e88b1e612004adb570356b00f96e0040dcb2f19"
     },
     {
-      "key": "scripts-cap::tests/unit/test_wp8_grounding.py::test_real_v08_review_evidence_makes_the_accepted_gate_unreachable::codes::max_bytes=MAX_PLAN_BUNDLE_BYTES",
+      "key": "scripts-cap::tests/unit/test_wp8_grounding.py::test_real_v08_review_evidence_makes_the_accepted_gate_unreachable::codes::max_bytes=len(data)",
       "class": "test-only",
-      "reason": "In test_real_v08_review_evidence_makes_the_accepted_gate_unreachable, placement_codes_from_evidence limits synthetic evidence documents used to check grounding reason-code extraction and parser refusal; reviewed input max_bytes=MAX_PLAN_BUNDLE_BYTES.",
-      "call_sha256": "0c38e94de012409171a4495396a1b8ef522bb015f567cffe29d6a90184f779d0"
+      "reason": "In test_real_v08_review_evidence_makes_the_accepted_gate_unreachable, placement_codes_from_evidence reads the real review evidence with a byte budget equal to its own length so the extraction runs on the whole document; reviewed input max_bytes=len(data).",
+      "call_sha256": "42daa907f6d1f3c9a68cea83641e1c1c1004b28b62989ece2eb8bce51e9ed34d"
     },
     {
       "key": "scripts-cap::tests/unit/test_wp8_grounding.py::test_placement_codes_are_ordered_unique_and_refuse_drift::-::max_bytes=4096",
@@ -2000,6 +2007,84 @@
       "class": "test-only",
       "reason": "The test supplies its own byte limit while exercising legacy and non-default placement encoding and refusal.",
       "call_sha256": "8c5f326b0a9fc99013349f8bb8cf4c3c05f5a6c4e258c91cc84439564d55033e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_operator.py::test_preview_cli_closes_client_and_runtime_and_preserves_fixed_failure_code::parsed::max_bytes=TEST_OPERATOR_OUTPUT_BYTES",
+      "class": "test-only",
+      "reason": "In test_preview_cli_closes_client_and_runtime_and_preserves_fixed_failure_code, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=TEST_OPERATOR_OUTPUT_BYTES.",
+      "call_sha256": "6455305d45994489f79fe0b00132754e203079accee66079a87b61125b6f979e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_operator.py::test_preview_packet_duplicate_keys_and_untrusted_reason_codes_fail_closed::-::max_bytes=TEST_OPERATOR_OUTPUT_BYTES",
+      "class": "test-only",
+      "reason": "In test_preview_packet_duplicate_keys_and_untrusted_reason_codes_fail_closed, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=TEST_OPERATOR_OUTPUT_BYTES.",
+      "call_sha256": "831c52b4d8ef9681d40de2ca9cc7228d6e6b86cda0245053e5605dff72812f86"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_run_store_uses_the_configured_default_record_budget::-::max_bytes=stored.byte_count",
+      "class": "test-only",
+      "reason": "In test_run_store_uses_the_configured_default_record_budget, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=stored.byte_count.",
+      "call_sha256": "d1a3ab212302bd4342912e717221a6f481c5a5c960ade8c40e2442cad7313cf2"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live.py::test_fixture_sources_verify_supplement_digest_media_and_location::-::max_bytes=len(PNG) - 1",
+      "class": "test-only",
+      "reason": "In test_fixture_sources_verify_supplement_digest_media_and_location, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(PNG) - 1.",
+      "call_sha256": "e363df968994be250a239ced4ca5fd0f9f9f97163be111ce0c3670f8ba29944c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live.py::test_plan_phase_records_scored_and_no_op_units_through_one_light_session::-::max_bytes=cap.max_plan_bundle_bytes - 1",
+      "class": "test-only",
+      "reason": "In test_plan_phase_records_scored_and_no_op_units_through_one_light_session, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=cap.max_plan_bundle_bytes - 1.",
+      "call_sha256": "853e031622be50e194c59a4c22a607343ccc207dc9c234232b18742a5bb7be38"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::parse_operator_output::-::max_bytes=TEST_REPLY_BYTES",
+      "class": "test-only",
+      "reason": "In parse_operator_output, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=TEST_REPLY_BYTES.",
+      "call_sha256": "ab6b4739ae2bc9c41c159cdda4bd636bb9d9c8a49886bd36601d1f95811cfe63"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::parse_telemetry::-::max_bytes=TEST_REPLY_BYTES",
+      "class": "test-only",
+      "reason": "In parse_telemetry, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=TEST_REPLY_BYTES.",
+      "call_sha256": "b470a0aaa6bae6d6adbf48574764515de11dd8bfd9ab76e10e01209e49ec8939"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_fetch_telemetry_targets_the_owned_origin_and_requires_200::-::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_fetch_telemetry_targets_the_owned_origin_and_requires_200, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(payload).",
+      "call_sha256": "b58e1fe34ac1aa8c28eb83e7d31a915c7bf32608e86009d6a5abd24937f7a373"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_fetch_telemetry_targets_the_owned_origin_and_requires_200::-::max_bytes=len(payload) - 1",
+      "class": "test-only",
+      "reason": "In test_fetch_telemetry_targets_the_owned_origin_and_requires_200, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(payload) - 1.",
+      "call_sha256": "3694cdce2b53da33784932a91ad71dd603dc429db5ec2ea9ab9091217b583151"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_fetch_telemetry_targets_the_owned_origin_and_requires_200::-::max_bytes=len(payload)#2",
+      "class": "test-only",
+      "reason": "In test_fetch_telemetry_targets_the_owned_origin_and_requires_200, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(payload).",
+      "call_sha256": "29212745ab08b87fc917af017f7ebd1a20198b81f864a135e6b7f6b07c515aaa"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_fetch_telemetry_targets_the_owned_origin_and_requires_200::snapshot::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_fetch_telemetry_targets_the_owned_origin_and_requires_200, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(payload).",
+      "call_sha256": "b58e1fe34ac1aa8c28eb83e7d31a915c7bf32608e86009d6a5abd24937f7a373"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_operator_output_parser_accepts_the_cli_lines::exact::max_bytes=len(data)",
+      "class": "test-only",
+      "reason": "In test_operator_output_parser_accepts_the_cli_lines, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(data).",
+      "call_sha256": "8cecdbd0009d781d0fa72e8524a724ac1833f36230c9309c6301c2e7c6d2aa09"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_operator_output_parser_accepts_the_cli_lines::short::max_bytes=len(data) - 1",
+      "class": "test-only",
+      "reason": "In test_operator_output_parser_accepts_the_cli_lines, a unit test passes a byte budget derived from its synthetic input or a test-sized constant so the accept/refuse boundary of the bounded reader is exercised; no runtime caller uses it; reviewed input max_bytes=len(data) - 1.",
+      "call_sha256": "f66bf2f74f166fb2e59b14a3a57737a5e5bf39d3827556b9a7106195375e0e38"
     }
   ]
 }
