@@ -14,7 +14,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.concept_selection_schema import POOL_UNAVAILABLE
+from image_correction.concept_pool_contracts import POOL_FAILURES, POOL_RETRIEVAL_TIMEOUT
+from image_correction.concept_selection_schema import POOL_FAILED, POOL_UNAVAILABLE
 from image_correction.generation_references import reference_trim_record
 from scripts.r3_e2e import pm_resolution as writer
 from scripts.r3_e2e import previous_job_gate as gate
@@ -329,3 +330,175 @@ def test_property_a_pool_resolution_cannot_lift_with_a_changed_job_binding(
     git = FakeFix()
     assert resolution_codes(run(root, config, fix=git)) == [res.CODE_MISMATCH]
     assert not git.tracked_asked and not git.calls
+
+
+def _deadline_record(
+    outcomes: Sequence[str] = (POOL_FAILED, POOL_FAILED),
+    details: Sequence[object] = (POOL_RETRIEVAL_TIMEOUT, POOL_RETRIEVAL_TIMEOUT),
+) -> dict[str, Any]:
+    """A job whose per-keyword records (the home of the detail) agree with the catalogue map."""
+
+    record = _job_record()
+    record["retrieval"]["catalogue_selection"] = dict(zip(REQUESTED, outcomes, strict=True))
+    record["concept_selection"] = {
+        "keywords": [
+            {"keyword_id": f"G{i}", "requirement_id": req, "outcome": outcome, "detail": detail}
+            for i, (req, outcome, detail) in enumerate(
+                zip(REQUESTED, outcomes, details, strict=True), start=1
+            )
+        ]
+    }
+    return record
+
+
+def test_the_deadline_detail_is_the_services_closed_failure_code() -> None:
+    assert POOL_RETRIEVAL_TIMEOUT == "retrieval_timeout"
+    assert POOL_RETRIEVAL_TIMEOUT in POOL_FAILURES
+    assert POOL_FAILED != POOL_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [(POOL_FAILED, POOL_FAILED), (POOL_FAILED, POOL_UNAVAILABLE), (POOL_UNAVAILABLE, POOL_FAILED)],
+)
+def test_service_side_pool_deadline_is_resolvable_through_the_writer_and_gate(
+    tmp_path: Path, outcomes: Sequence[str]
+) -> None:
+    details = [
+        POOL_RETRIEVAL_TIMEOUT if code == POOL_FAILED else "knowledge_timeout" for code in outcomes
+    ]
+    job, config = _job(tmp_path, record=_deadline_record(outcomes, details)), cfg()
+    _profile(tmp_path)
+    evidence(tmp_path)
+    judge(job, config)
+    assert [code for code, _ in codes(run(tmp_path, config))] == ["references_zero"]
+    document = _prepare(tmp_path, job, config)
+    assert document["kind"] == res.CONCEPT_POOL_UNAVAILABLE
+    assert document["failure_code"] == POOL_UNAVAILABLE
+    _write(job, config, document)
+    report = run(tmp_path, config, fix=FakeFix())
+    assert report["verdict"] == "PASS"
+    (applied,) = report["resolutions_applied"]
+    assert applied["kind"] == res.CONCEPT_POOL_UNAVAILABLE
+    assert applied["failure_code"] == POOL_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "details"),
+    [
+        # one keyword picked: not every request ended at the pool
+        ((POOL_FAILED, "picked"), (POOL_RETRIEVAL_TIMEOUT, None)),
+        # a different closed pool failure, alone and mixed with the deadline
+        ((POOL_FAILED, POOL_FAILED), ("retrieval_busy", "retrieval_busy")),
+        ((POOL_FAILED, POOL_FAILED), (POOL_RETRIEVAL_TIMEOUT, "internal_error")),
+        ((POOL_FAILED, POOL_UNAVAILABLE), ("embedder_failed", "knowledge_timeout")),
+        # the detail is missing, null, not a string, or not the exact code
+        ((POOL_FAILED, POOL_FAILED), (MISSING, POOL_RETRIEVAL_TIMEOUT)),
+        ((POOL_FAILED, POOL_FAILED), (None, None)),
+        ((POOL_FAILED, POOL_FAILED), (POOL_RETRIEVAL_TIMEOUT, ["retrieval_timeout"])),
+        ((POOL_FAILED, POOL_FAILED), (POOL_RETRIEVAL_TIMEOUT, 504)),
+        ((POOL_FAILED, POOL_FAILED), ("Retrieval_Timeout", POOL_RETRIEVAL_TIMEOUT)),
+        ((POOL_FAILED, POOL_FAILED), (POOL_RETRIEVAL_TIMEOUT, "retrieval_timeout ")),
+        ((POOL_FAILED, POOL_FAILED), (POOL_RETRIEVAL_TIMEOUT, "")),
+    ],
+)
+def test_other_pool_failures_stay_ineligible(
+    tmp_path: Path, outcomes: Sequence[str], details: Sequence[object]
+) -> None:
+    record = _deadline_record(outcomes, [None if item is MISSING else item for item in details])
+    for index, item in enumerate(details):
+        if item is MISSING:
+            del record["concept_selection"]["keywords"][index]["detail"]
+    job, config = _job(tmp_path, record=record), cfg()
+    _profile(tmp_path)
+    evidence(tmp_path)
+    with pytest.raises(res.ResolutionRefusal, match=res.CODE_INELIGIBLE):
+        _prepare(tmp_path, job, config)
+    assert not (job / config.pm_resolution.file_name).exists()
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda record: record.pop("concept_selection"),
+        lambda record: record.__setitem__("concept_selection", []),
+        lambda record: record["concept_selection"].__setitem__("keywords", {}),
+        lambda record: record["concept_selection"].__setitem__("keywords", [1, 2]),
+        lambda record: record["concept_selection"]["keywords"].pop(),
+        # two rows for one requirement, even when both carry the deadline
+        lambda record: record["concept_selection"]["keywords"].append(
+            dict(record["concept_selection"]["keywords"][0])
+        ),
+        # a row bound to another requirement, so the requirement has none
+        lambda record: record["concept_selection"]["keywords"][1].__setitem__(
+            "requirement_id", "req_foreign"
+        ),
+        # the row disagrees with the catalogue outcome
+        lambda record: record["concept_selection"]["keywords"][1].__setitem__(
+            "outcome", POOL_UNAVAILABLE
+        ),
+    ],
+)
+def test_pool_failed_needs_one_agreeing_stored_keyword_row(tmp_path: Path, mutate: Any) -> None:
+    record = _deadline_record()
+    mutate(record)
+    job, config = _job(tmp_path, record=record), cfg()
+    _profile(tmp_path)
+    evidence(tmp_path)
+    with pytest.raises(res.ResolutionRefusal, match=res.CODE_INELIGIBLE):
+        _prepare(tmp_path, job, config)
+
+
+def test_a_stored_detail_cannot_be_replaced_by_the_operator_text(tmp_path: Path) -> None:
+    record = _deadline_record(details=("retrieval_busy", POOL_RETRIEVAL_TIMEOUT))
+    job, config = _job(tmp_path, record=record), cfg()
+    _profile(tmp_path)
+    evidence(tmp_path)
+    with pytest.raises(res.ResolutionRefusal, match=res.CODE_INELIGIBLE):
+        writer.prepare(
+            tmp_path,
+            job,
+            config.pm_resolution,
+            record_limit=config.max_record_bytes,
+            knowledge_profile=PROFILE,
+            evidence=EVIDENCE,
+            reason=f"the service answered {POOL_RETRIEVAL_TIMEOUT}",
+            decided_at=DECIDED,
+            git=FakeFix(error=AssertionError("no commit lookup")),
+        )
+
+
+def test_unavailable_only_jobs_need_no_stored_keyword_rows() -> None:
+    selection = dict.fromkeys(REQUESTED, POOL_UNAVAILABLE)
+    assert res.pool_outcomes_resolvable(selection, {})
+    assert res.pool_outcomes_resolvable(selection, {"concept_selection": 3})
+
+
+_OUTCOMES = st.sampled_from(
+    [POOL_UNAVAILABLE, POOL_FAILED, "picked", "pool_empty", "stage_timeout", "claude_timeout"]
+)
+_DETAILS = st.sampled_from(
+    [POOL_RETRIEVAL_TIMEOUT, *POOL_FAILURES, "knowledge_timeout", "RETRIEVAL_TIMEOUT", "", None, 7]
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(rows=st.lists(st.tuples(_OUTCOMES, _DETAILS), min_size=1, max_size=5))
+def test_property_only_the_closed_outcome_detail_pairs_are_resolvable(
+    rows: list[tuple[str, object]],
+) -> None:
+    requirements = [f"req_{index}" for index in range(len(rows))]
+    selection = {req: outcome for req, (outcome, _) in zip(requirements, rows, strict=True)}
+    record = {
+        "concept_selection": {
+            "keywords": [
+                {"requirement_id": req, "outcome": outcome, "detail": detail}
+                for req, (outcome, detail) in zip(requirements, rows, strict=True)
+            ]
+        }
+    }
+    expected = all(
+        outcome == POOL_UNAVAILABLE or (outcome == POOL_FAILED and detail == POOL_RETRIEVAL_TIMEOUT)
+        for outcome, detail in rows
+    )
+    assert res.pool_outcomes_resolvable(selection, record) is expected

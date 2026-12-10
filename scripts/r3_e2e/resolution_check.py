@@ -29,7 +29,8 @@ Decision 885 accepts a failed Claude planner reply through the provider fix-comm
 successful, identity-verified call receipt must bind to the deciding attempt before any Git check.
 Decision 886 uses those fix paths for a job-bound Claude keyword-judge reply refusal.
 Decision 893 binds a fixed knowledge profile for a zero-reference job whose entire requested
-catalogue selection recorded ``pool_unavailable`` and whose trim and payload show no sends or
+catalogue selection recorded ``pool_unavailable`` (or the service-side deadline ``pool_failed``
+with stored detail ``retrieval_timeout``, decision 927) and whose trim and payload show no sends or
 drops. The gate rechecks the admitted profile's bytes and validates its non-null concept pool.
 
 Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
@@ -87,7 +88,8 @@ from image_correction.claude_settings import (
     resolve_response_format_mode,
 )
 from image_correction.concept_mentions import MODEL_READING_MISSING
-from image_correction.concept_selection_schema import POOL_UNAVAILABLE
+from image_correction.concept_pool_contracts import POOL_RETRIEVAL_TIMEOUT
+from image_correction.concept_selection_schema import POOL_FAILED, POOL_UNAVAILABLE
 from image_correction.config import ConfigurationError, load_service_settings
 from image_correction.e2e_job_evidence import (
     HASH as HASH,
@@ -1030,6 +1032,38 @@ def _keyword_judge_reply_failed(
     )
 
 
+def pool_outcomes_resolvable(selection: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """Every requirement ended with the pool unavailable or the service's own pool deadline.
+
+    ``pool_unavailable`` (the client could not obtain a pool) is accepted as recorded.
+    ``pool_failed`` is accepted only for the deadline detail, read from the job's own stored
+    per-keyword record (one row per requirement, outcome agreeing with the catalogue map); any
+    other detail, a missing or non-string one, or a missing/duplicate row is a different defect.
+    """
+
+    failed = [req for req, outcome in selection.items() if outcome == POOL_FAILED]
+    if any(outcome not in (POOL_UNAVAILABLE, POOL_FAILED) for outcome in selection.values()):
+        return False
+    if not failed:
+        return True
+    stored = record.get("concept_selection")
+    rows = stored.get("keywords") if isinstance(stored, Mapping) else None
+    if not isinstance(rows, list) or not all(isinstance(item, Mapping) for item in rows):
+        return False
+    for req in failed:
+        mine = [item for item in rows if item.get("requirement_id") == req]
+        if len(mine) != 1:
+            return False
+        detail = mine[0].get("detail")
+        if (
+            mine[0].get("outcome") != POOL_FAILED
+            or type(detail) is not str
+            or detail != POOL_RETRIEVAL_TIMEOUT
+        ):
+            return False
+    return True
+
+
 def _concept_pool_unavailable(
     record: Mapping[str, Any], retrieval: Mapping[str, Any], row: Mapping[str, Any], job_id: str
 ) -> bool:
@@ -1064,7 +1098,7 @@ def _concept_pool_unavailable(
         and all(isinstance(item, str) and re.fullmatch(REGISTRY_ID, item) for item in requested)
         and len(requested) == len(selection)
         and set(requested) == set(selection)
-        and all(outcome == POOL_UNAVAILABLE for outcome in selection.values())
+        and pool_outcomes_resolvable(selection, record)
         and trim.get("sent") == []
         and trim.get("dropped") == []
         and reference_trim_problem(retrieval) is None
