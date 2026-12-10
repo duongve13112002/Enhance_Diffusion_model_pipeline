@@ -2,7 +2,9 @@
 
 ## Concept-pool headroom and reader empty roster (decision 927, R-261)
 
-Live job `lr779-gen-cnt-04-r15` lost every keyword to the knowledge `pool_seconds` 60 deadline (restorer then embedder per request under one 8 GB lease; 12-08 four-keyword pools took 28-38 s). 8 GB profiles now give the service 100 s, the client 105 s and the two-round correction catalogue 400 s. A refused reader answer's enumerated values now go to `reason_detail`; `require_complete_answers` stays fail-closed. A prompt sentence for the empty roster was reverted: it moved `MODEL_TEXT_TEMPLATE_SHA256`, which every stamped knowledge store binds (`StoreReaderPolicy.template_sha256`), and knowledge-serve refused `store_transfer_reader_policy_stale`. The prompt fix waits for the next live job's recorded values and a re-stamp within the decision-928 budget. Diagnosis: `.tmp/retrto/TASK.md` (not tracked).
+Live job `lr779-gen-cnt-04-r15` lost every keyword to the knowledge `pool_seconds` 60 deadline (restorer then embedder per request under one 8 GB lease; 12-08 four-keyword pools took 28-38 s). 8 GB profiles now give the service 100 s, the client 105 s and the two-round correction catalogue 400 s. A refused reader answer's enumerated values now go to `reason_detail`; `require_complete_answers` stays fail-closed. A prompt sentence for the empty roster was reverted: it moved `MODEL_TEXT_TEMPLATE_SHA256`, which every stamped knowledge store binds (`StoreReaderPolicy.template_sha256`), and knowledge-serve refused `store_transfer_reader_policy_stale`. Diagnosis: `.tmp/retrto/TASK.md` (not tracked).
+
+rdrfix (decision 928): the sentence is restored byte for byte (an empty `image_indexes` list means `outside_roster` is a boolean, never null); `require_complete_answers` is unchanged. `MODEL_TEXT_TEMPLATE_SHA256` is now `81540e33...cb37` (was `631e1f5e...ca4a`); the only literal pin is `tests/unit/test_model_text_reader.py`, the other uses import the constant. The active knowledge index is stale until one re-stamp (measured 2 paid reader calls, `.tmp/restamp928/RESULT.md`, not tracked); not run here.
 
 ## r13 planner repair lineage (R-261)
 

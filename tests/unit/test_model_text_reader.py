@@ -818,18 +818,28 @@ EMPTY_ROSTER_ANSWER = {
     "outside_roster": False,
     "indexes": [],
 }
-# Every stamped knowledge store binds this reader template digest (StoreReaderPolicy); a prompt
-# change makes the stores stale and needs a paid re-stamp, so the digest is pinned here.
-STORED_STORE_TEMPLATE_SHA256 = "631e1f5ef1ed5cc884a0631df1a967490d8d27b51cac9c21559a9a573b9bca4a"
+# Every stamped knowledge store binds the reader template digest (StoreReaderPolicy), so a prompt
+# change makes the stores stale and needs a paid re-stamp (decision 928): both digests are pinned.
+# The digest of the reader prompt before the empty-roster sentence was added (decision 927).
+PRE_RETFIX_TEMPLATE_SHA256 = "631e1f5ef1ed5cc884a0631df1a967490d8d27b51cac9c21559a9a573b9bca4a"
+# The digest of the reader prompt with the empty-roster sentence (rdrfix); the re-stamp binds it.
+EMPTY_ROSTER_TEMPLATE_SHA256 = "81540e33fa8c55337c2755bd6806477fa0c68c6160b88f75280185e72749cb37"
 
 
-def test_the_reader_template_digest_matches_the_stamped_stores_and_the_prompt_bytes():
+def test_the_reader_prompt_states_the_empty_roster_rule_and_the_template_digest_follows_it():
     double = ScriptedReader()
     with job():
         reader(double).read([field()], ())
     system = double.calls[0]["system_text"]
+    assert "With listed images, unknown alignment is null." in system
+    assert (
+        "With an empty image_indexes list there is no\n"
+        "alignment to be unknown: outside_roster is true when the text refers to any image, "
+        "otherwise\nfalse, and never null."
+    ) in system
     assert hashlib.sha256(system.encode("utf-8")).hexdigest() == MODEL_TEXT_TEMPLATE_SHA256
-    assert MODEL_TEXT_TEMPLATE_SHA256 == STORED_STORE_TEMPLATE_SHA256
+    assert MODEL_TEXT_TEMPLATE_SHA256 == EMPTY_ROSTER_TEMPLATE_SHA256
+    assert MODEL_TEXT_TEMPLATE_SHA256 != PRE_RETFIX_TEMPLATE_SHA256
 
 
 def test_an_empty_roster_answer_of_false_is_accepted():
