@@ -248,17 +248,23 @@ async def test_explicit_expected_text_never_not_checked(tmp_path: Path) -> None:
 
 def test_profile_required_fields_and_refusals_for_source_marks() -> None:
     raw = yaml.safe_load(Path("configs/dev.yaml").read_text(encoding="utf-8"))
-    assert raw["correction"].pop("source_marks") == {"mode": "off"}
+    off = {"enabled": False}
+    assert raw["correction"].pop("source_marks") == {"mode": "off", "mark_inventory": off}
     with pytest.raises(ValidationError, match="source_marks"):
         RuntimeSettings.model_validate(raw)
     raw["correction"]["source_marks"] = {}
     with pytest.raises(ValidationError, match=r"source_marks\.mode"):
         RuntimeSettings.model_validate(raw)
     raw["correction"]["source_marks"] = {"mode": "enforce"}
+    with pytest.raises(ValidationError, match="mark_inventory must be declared explicitly"):
+        RuntimeSettings.model_validate(raw)
+    # Decision 840: enforce loads only with an enabled mark inventory (test_mark_inventory.py
+    # loads the enabled overlay); a disabled one keeps the refusal.
+    raw["correction"]["source_marks"] = {"mode": "enforce", "max_marks": 8, "mark_inventory": off}
     with pytest.raises(ValidationError, match="source_marks_inventory_authority_required"):
         RuntimeSettings.model_validate(raw)
     with pytest.raises(ValidationError, match="shadow requires max_marks"):
-        raw["correction"]["source_marks"] = {"mode": "shadow"}
+        raw["correction"]["source_marks"] = {"mode": "shadow", "mark_inventory": off}
         RuntimeSettings.model_validate(raw)
     raw["correction"]["source_marks"]["max_marks"] = 0
     with pytest.raises(ValidationError, match=r"source_marks\.max_marks"):

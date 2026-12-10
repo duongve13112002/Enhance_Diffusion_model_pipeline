@@ -9,6 +9,8 @@ scaling:
 correction:
   source_marks:
     mode: "off"
+    mark_inventory:
+      enabled: false
   service:
     candidate_timeout_seconds: 2500.0
   candidate_policy:

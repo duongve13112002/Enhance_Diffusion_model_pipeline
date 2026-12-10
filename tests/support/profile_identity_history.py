@@ -174,6 +174,26 @@ def _replace_overlay_bytes(data: bytes, current: bytes, historical: bytes) -> by
     return data.replace(current, historical)
 
 
+AUD009_MARK_INVENTORY_LINES = (
+    b'    mode: "off"\n'
+    b"    # Decision 840: the non-text mark inventory, off by default.\n"
+    b"    mark_inventory:\n"
+    b"      enabled: false\n"
+)
+
+
+def restore_pre_aud009_mark_inventory(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the disabled ``mark_inventory`` leaf aud009 (decision 840) added to a dump."""
+    marks = payload["correction"]["source_marks"]
+    assert marks.pop("mark_inventory") == {"enabled": False}
+    return payload
+
+
+def pre_aud009_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the exact three lines aud009 added beneath ``source_marks.mode``."""
+    return _replace_overlay_bytes(data, AUD009_MARK_INVENTORY_LINES, b'    mode: "off"\n')
+
+
 def restore_pre_v1g8_source_marks(payload: dict[str, Any]) -> dict[str, Any]:
     """Remove the single off leaf added by 4007e6a0 from an ordered profile dump."""
     correction = payload["correction"]

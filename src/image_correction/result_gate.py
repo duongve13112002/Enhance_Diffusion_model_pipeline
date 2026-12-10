@@ -15,6 +15,14 @@ from image_correction.editor_placed_exterior import (
     EditorPlacedExteriorRecord,
     ExteriorVerdict,
 )
+from image_correction.source_mark_evidence import (
+    SOURCE_MARK_MISBOUND_REASON,
+    SOURCE_MARK_MISSING_REASON,
+    SOURCE_MARK_SCHEMA,
+    SourceMarkGateInput,
+    SourceMarkOutcome,
+    SourceMarkRecord,
+)
 from image_correction.structural_verification import (
     GlobalStructurePixelInput,
     StructuralDecision,
@@ -136,6 +144,10 @@ class ResultGateInput(VerificationModel):
     editor_placed: EditorPlacedGateInput | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 840: present exactly under ``source_marks.mode: enforce``.
+    source_marks: SourceMarkGateInput | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_input_shape(self) -> Self:
@@ -184,6 +196,11 @@ class FinalResultDecision(VerificationModel):
     advisory_check_ids: tuple[RegistryId, ...] = Field(
         default=(), max_length=MAX_GATE_ADVISORY_CHECK_IDS, exclude_if=lambda value: not value
     )
+    # Decision 840: the enforced source-mark record the decision was made with (its
+    # ``in_scope_changed`` is the labelled T4 cost of a pass); omitted when not enforced.
+    source_marks: SourceMarkRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_unique_reasons(self) -> Self:
@@ -221,6 +238,67 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
     input decides (``structure_verified``); otherwise it is recorded in the receipt and changes
     no status.
     """
+    decision = _structural_decision(gate_input)
+    if gate_input.source_marks is not None:
+        decision = _source_mark_decision(gate_input, gate_input.source_marks, decision)
+    return decision
+
+
+def _source_mark_decision(
+    gate_input: ResultGateInput,
+    marks: SourceMarkGateInput,
+    decision: FinalResultDecision,
+) -> FinalResultDecision:
+    """Decision 840 (R-262): settle the enforced source marks after every other check.
+
+    Fail-closed allowlist: a pass survives only with a ``passed`` record bound to the gated
+    source and candidate. A ``failed`` record (a mark outside the permitted change lost or
+    altered) is a preservation defect: a pass or a review becomes NOT_COMPLETED. Any other
+    record (unverified, absent, misbound) turns a pass into review and adds its reason to a
+    review. Every other status is kept.
+    """
+
+    record = marks.record
+    technical = gate_input.technical_report
+    if record is None:
+        outcome, reason = SourceMarkOutcome.UNVERIFIED, SOURCE_MARK_MISSING_REASON
+    elif (
+        type(record) is not SourceMarkRecord
+        or record.schema_id != SOURCE_MARK_SCHEMA
+        or technical is None
+        or record.source_sha256 != technical.source_sha256
+        or record.candidate_sha256 != technical.candidate_sha256
+    ):
+        outcome, reason = SourceMarkOutcome.UNVERIFIED, SOURCE_MARK_MISBOUND_REASON
+    else:
+        outcome, reason = record.outcome, record.gate_reason
+    status, reasons = decision.status, decision.reason_codes
+    if outcome is SourceMarkOutcome.FAILED and status in {
+        FinalResultStatus.PASSED_AUTOMATED_CHECKS,
+        FinalResultStatus.NEEDS_REVIEW,
+    }:
+        status = FinalResultStatus.NOT_COMPLETED
+        reasons = (
+            (reason,)
+            if decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+            else tuple(dict.fromkeys((*reasons, reason)))
+        )
+    elif outcome is not SourceMarkOutcome.PASSED:
+        if status is FinalResultStatus.PASSED_AUTOMATED_CHECKS:
+            status, reasons = FinalResultStatus.NEEDS_REVIEW, (reason,)
+        elif status is FinalResultStatus.NEEDS_REVIEW:
+            reasons = tuple(dict.fromkeys((*reasons, reason)))
+    values = decision.model_dump()
+    values.update(
+        status=status,
+        reason_codes=reasons,
+        advisory_check_ids=decision.advisory_check_ids if status is decision.status else (),
+        source_marks=record if type(record) is SourceMarkRecord else None,
+    )
+    return FinalResultDecision.model_validate(values)
+
+
+def _structural_decision(gate_input: ResultGateInput) -> FinalResultDecision:
     decision = _apply_result_gate(gate_input)
     if gate_input.editor_placed is not None:
         decision = _editor_placed_decision(gate_input, gate_input.editor_placed, decision)

@@ -83,6 +83,7 @@ from tests.support.profile_identity_history import (
     restore_pre_755,
     restore_pre_760,
     restore_pre_3644d8c7_bundle_bound,
+    restore_pre_aud009_mark_inventory,
     restore_pre_b1reader_role_formats,
     restore_pre_c13le_concept_repair,
     restore_pre_v1g8_source_marks,
@@ -1443,6 +1444,8 @@ def restore_pinned_stack_payload(
     # c13le fix 1 (ruling S9) deleted the concept-selection ``repair_attempts`` pin (always 0);
     # it is put back in its place, and only the stacks with a route-A block move.
     restore_pre_c13le_concept_repair(payload)
+    # aud009 (decision 840) added the disabled ``source_marks.mark_inventory`` leaf.
+    restore_pre_aud009_mark_inventory(payload)
     previous_cap = {"412": 3, "429": 3, "439": 4, "439-attest": 4}.get(name)
     current = restore_pre_672_candidate_check(
         restore_pre_755(restore_pre_760(payload)), previous_claude_cap=previous_cap

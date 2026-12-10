@@ -2283,6 +2283,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "mark_inventory.py",
+    "function": "_strict_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "merged_vlm_repair.py",
     "function": "render_merged_repair",
     "parser": "json.loads",

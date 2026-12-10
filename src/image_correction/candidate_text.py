@@ -14,12 +14,12 @@ import time
 import unicodedata
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Mapping, Sequence
-from concurrent.futures import Future
+from concurrent.futures import CancelledError, Future
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, StrictInt
@@ -37,6 +37,11 @@ from image_correction.ocr_contracts import (
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.resources import wait_non_abandonable_task
+from image_correction.source_mark_evidence import (
+    SourceMarkOutcome,
+    SourceMarkRecord,
+    combine_outcomes,
+)
 from image_correction.text_check import (
     TEXT_READERS_DISAGREE,
     ReaderReading,
@@ -46,6 +51,15 @@ from image_correction.text_check import (
     strict_key,
 )
 from image_correction.text_expectations import plan_text_expectations
+
+if TYPE_CHECKING:
+    # ``mark_inventory`` imports this module (``box_scopes``); its names load lazily here.
+    from image_correction.mark_inventory import (
+        MarkInventoryCapability,
+        MarkJudge,
+        MarkSourceReading,
+        NonTextVerdict,
+    )
 
 type Box = tuple[int, int, int, int]
 type Size = tuple[int, int]
@@ -654,6 +668,29 @@ class TextInventory:
     marks: tuple[tuple[TextMark, MarkScope], ...] = ()
 
 
+def box_scopes(boxes: Sequence[Box], mask_png: bytes, size: Size) -> tuple[MarkScope, ...]:
+    """Each box's place against the support mask: wholly outside, wholly inside or overlapping.
+
+    Shared by the text and the non-text inventory (decision 840), so both halves classify a mark
+    with the same pixel test. ``ValueError``/``OSError`` for a mask that is not this frame's.
+    """
+
+    mask = validate_mask_png(mask_png, width=size[0], height=size[1])
+    with Image.open(io.BytesIO(mask.png)) as decoded:
+        pixels = decoded.convert("L")
+        scopes = []
+        for box in boxes:
+            extrema = pixels.crop(box).getextrema()
+            scopes.append(
+                MarkScope.OUTSIDE
+                if extrema == (0, 0)
+                else MarkScope.INSIDE
+                if extrema == (255, 255)
+                else MarkScope.OVERLAP
+            )
+    return tuple(scopes)
+
+
 def freeze_inventory(
     reads: TextReads, *, source_sha256: str, mask_png: bytes | None, quorum: int, max_marks: int
 ) -> TextInventory:
@@ -679,21 +716,8 @@ def freeze_inventory(
         problems.add("text_inventory_over_bound")
     else:
         try:
-            mask = validate_mask_png(mask_png, width=reads.size[0], height=reads.size[1])
-            with Image.open(io.BytesIO(mask.png)) as decoded:
-                pixels = decoded.convert("L")
-                marks = []
-                for mark in reads.rows[0].marks:
-                    extrema = pixels.crop(mark.box).getextrema()
-                    scope = (
-                        MarkScope.OUTSIDE
-                        if extrema == (0, 0)
-                        else MarkScope.INSIDE
-                        if extrema == (255, 255)
-                        else MarkScope.OVERLAP
-                    )
-                    marks.append((mark, scope))
-                rows = tuple(marks)
+            scopes = box_scopes([mark.box for mark in reads.rows[0].marks], mask_png, reads.size)
+            rows = tuple(zip(reads.rows[0].marks, scopes, strict=True))
             status = "complete"
         except (ValueError, OSError):
             problems.add("text_frame_unverified")
@@ -832,12 +856,40 @@ class ShadowSource:
     reads: Future[TextReads]
     source_sha256: str
     mask: bytes | None
+    # Decision 840: the non-text inventory of the same source bytes (an enabled inventory only).
+    marks: Future[MarkSourceReading] | None = None
+    source: ImagePayload | None = None
+
+
+_TEXT_TO_MARK = {
+    TextOutcome.PASSED: SourceMarkOutcome.PASSED,
+    TextOutcome.FAILED: SourceMarkOutcome.FAILED,
+    TextOutcome.UNVERIFIED: SourceMarkOutcome.UNVERIFIED,
+}
+
+
+def _wait[T](future: Future[T], timeout: float) -> T | None:
+    """A thread-side wait on a job-owned future: None when it failed, was cancelled or expired."""
+
+    try:
+        return future.result(timeout=max(0.0, timeout))
+    except (Exception, CancelledError):
+        return None
 
 
 @dataclass(frozen=True, slots=True)
 class TextMarkShadow:
+    """Source-mark evidence of one route: report-only (``shadow``) or gating (``enforce``).
+
+    The text half reads the OCR readers; the non-text half is the ``mark_inventory`` capability
+    (decision 840) when it is enabled. Under ``enforce`` nothing is logged after the decision:
+    ``enforce_record`` builds the record the result gate reads, in the pipeline's worker thread.
+    """
+
     checker: CandidateTextChecker | None
     max_marks: int
+    inventory: MarkInventoryCapability | None = None
+    enforce: bool = False
 
     @property
     def quorum(self) -> int:
@@ -871,6 +923,37 @@ class TextMarkShadow:
             owner.submit(lambda: self._read(source)), source.descriptor.sha256, mask
         )
 
+    def with_marks(
+        self,
+        job_id: str,
+        source: ShadowSource,
+        image: ImagePayload,
+        *,
+        deadline_monotonic: float | None,
+    ) -> ShadowSource:
+        """Start the non-text inventory of ``image`` beside the editor call (once per source).
+
+        Without an enabled inventory, a job owner or bytes equal to the text read, nothing starts
+        (the enforce record then runs the inventory itself or stays unverified).
+        """
+
+        inventory = self.inventory
+        owner = _shadow_owner.get()
+        if (
+            inventory is None
+            or owner is None
+            or source.source_sha256 != image.descriptor.sha256
+            or (source.marks is not None and source.source is not None)
+        ):
+            return source
+
+        async def run() -> MarkSourceReading:
+            return await asyncio.to_thread(
+                inventory.inventory, job_id, image, deadline_monotonic=deadline_monotonic
+            )
+
+        return replace(source, marks=owner.submit(run), source=image)
+
     def observe(
         self,
         job_id: str,
@@ -880,11 +963,14 @@ class TextMarkShadow:
         candidate_sha256: str | None,
     ) -> None:
         owner = _shadow_owner.get()
-        if owner is None:
+        if owner is None or self.enforce:
+            # Under enforce the gate reads ``enforce_record``; nothing is observed afterwards.
             return
         owner.submit(
             lambda: self._observe(job_id, source, candidate, source_sha256, candidate_sha256),
-            observation_budget=self.read_budget,
+            # The non-text compare follows the candidate read (one call deadline more).
+            observation_budget=self.read_budget
+            + (0.0 if self.inventory is None else self.inventory.timeout_seconds),
         )
 
     async def _observe(
@@ -915,7 +1001,149 @@ class TextMarkShadow:
         except asyncio.CancelledError:
             self._log(job_id, inventory, None, source_sha256, candidate_sha256)
             raise
-        self._log(job_id, inventory, reads, source_sha256, candidate_sha256)
+        non_text = None
+        capability = self.inventory
+        if capability is not None and source.marks is not None and source.source is not None:
+            # Report-only (decision 840): the non-text half is measured, never gating here.
+            try:
+                reading = await asyncio.wrap_future(source.marks)
+                non_text = await asyncio.to_thread(
+                    capability.judge_candidate,
+                    job_id,
+                    reading,
+                    source=source.source,
+                    mask_png=source.mask,
+                    candidate=candidate,
+                    deadline_monotonic=time.monotonic() + capability.timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                self._log(job_id, inventory, reads, source_sha256, candidate_sha256)
+                raise
+            except Exception:
+                non_text = None
+        self._log(job_id, inventory, reads, source_sha256, candidate_sha256, non_text)
+
+    def enforce_record(
+        self,
+        job_id: str,
+        source: ShadowSource | None,
+        candidate: ImagePayload | None,
+        *,
+        source_sha256: str,
+        candidate_sha256: str,
+        deadline_monotonic: float | None,
+    ) -> SourceMarkRecord:
+        """The ``source-marks/1`` record of one gated candidate (decision 840; worker thread).
+
+        Every wait is bounded by the job deadline and the half's own budget; any gap is that
+        half's ``unverified`` and never raises. Called only from the pipeline's worker thread,
+        never from the owner's event loop (it blocks on job-owned futures).
+        """
+
+        from image_correction.mark_inventory import MarkSourceReading, NonTextVerdict
+
+        owner = _shadow_owner.get()
+
+        def remaining(budget: float) -> float:
+            left = budget if deadline_monotonic is None else deadline_monotonic - time.monotonic()
+            return min(budget, left)
+
+        bound = (
+            source is not None
+            and source.source_sha256 == source_sha256
+            and candidate is not None
+            and candidate.descriptor.sha256 == candidate_sha256
+            and owner is not None
+            and owner.thread_id != threading.get_ident()
+        )
+        # Text half: the source read started before dispatch, then one candidate read.
+        text_inventory: TextInventory | None = None
+        text_outcome, text_reason, text_advisory = (
+            TextOutcome.UNVERIFIED,
+            "text_source_unavailable",
+            0,
+        )
+        if bound:
+            assert source is not None and candidate is not None and owner is not None
+            source_reads = _wait(source.reads, remaining(self.read_budget))
+            if source_reads is None:
+                source_reads = TextReads(source_sha256, None, (), ("text_source_read_failed",))
+            text_inventory = freeze_inventory(
+                source_reads,
+                source_sha256=source_sha256,
+                mask_png=source.mask,
+                quorum=self.quorum,
+                max_marks=self.max_marks,
+            )
+            text_reason = "text_inventory_unverified"
+            if text_inventory.status == "complete":
+                image = candidate
+                reads = _wait(owner.submit(lambda: self._read(image)), remaining(self.read_budget))
+                if reads is not None:
+                    text_outcome, text_reason, text_advisory = judge_inventory(
+                        text_inventory,
+                        reads,
+                        source_sha256=source_sha256,
+                        mask_sha256=text_inventory.mask_sha256,
+                        candidate_sha256=candidate_sha256,
+                        quorum=self.quorum,
+                    )
+            else:
+                text_reason = next(iter(text_inventory.problems), text_reason)
+        # Non-text half: the inventory started beside the editor (or now), then one compare.
+        non_text = NonTextVerdict(
+            SourceMarkOutcome.UNVERIFIED, "mark_inventory_not_configured", 0, None, 0
+        )
+        capability = self.inventory
+        if capability is not None:
+            non_text = NonTextVerdict(
+                SourceMarkOutcome.UNVERIFIED, "mark_source_unavailable", 0, None, 0
+            )
+            image_source = None if source is None else source.source
+            if bound and image_source is not None:
+                assert source is not None
+                if source.marks is None:
+                    reading = capability.inventory(
+                        job_id, image_source, deadline_monotonic=deadline_monotonic
+                    )
+                else:
+                    # Never a second inventory call: an unfinished one is this half's expiry.
+                    waited = _wait(source.marks, remaining(capability.timeout_seconds))
+                    reading = waited or MarkSourceReading(
+                        source_sha256,
+                        (image_source.descriptor.size.width, image_source.descriptor.size.height),
+                        "failed",
+                        "mark_inventory_deadline_expired",
+                    )
+                non_text = capability.judge_candidate(
+                    job_id,
+                    reading,
+                    source=image_source,
+                    mask_png=source.mask,
+                    candidate=candidate,
+                    deadline_monotonic=deadline_monotonic,
+                )
+        text_mark = _TEXT_TO_MARK[text_outcome]
+        record = SourceMarkRecord(
+            outcome=combine_outcomes(text_mark, non_text.outcome),
+            source_sha256=source_sha256,
+            candidate_sha256=candidate_sha256,
+            text_outcome=text_mark,
+            text_reason=text_reason,
+            non_text_outcome=non_text.outcome,
+            non_text_reason=non_text.reason,
+            in_scope_changed=text_advisory + non_text.advisory,
+            text_inventory_sha256=None
+            if text_inventory is None
+            else text_inventory.inventory_sha256,
+            non_text_inventory_sha256=non_text.inventory_sha256,
+            non_text_calls=non_text.calls,
+        )
+        _LOGGER.info(
+            "source_mark_enforce %s",
+            json.dumps({"job_id": job_id, **record.model_dump(mode="json")}, sort_keys=True),
+        )
+        return record
 
     def _log(
         self,
@@ -924,6 +1152,7 @@ class TextMarkShadow:
         reads: TextReads | None,
         source_sha256: str | None,
         candidate_sha256: str | None,
+        non_text: NonTextVerdict | None = None,
     ) -> None:
         if reads is None or source_sha256 is None or candidate_sha256 is None:
             outcome, reason, advisory = TextOutcome.UNVERIFIED, "text_candidate_unavailable", 0
@@ -959,17 +1188,44 @@ class TextMarkShadow:
                     "source_problems": inventory.problems,
                     "candidate_problems": () if reads is None else reads.problems,
                     "advisory_count": advisory,
-                    "non_text_authority": "unverified",
+                    "non_text_authority": "unverified" if non_text is None else "shadow",
+                    **(
+                        {}
+                        if non_text is None
+                        else {
+                            "non_text_outcome": non_text.outcome.value,
+                            "non_text_reason": non_text.reason,
+                            "non_text_advisory_count": non_text.advisory,
+                            "non_text_inventory_sha256": non_text.inventory_sha256,
+                            "non_text_calls": non_text.calls,
+                        }
+                    ),
                 },
                 sort_keys=True,
             ),
         )
 
 
-def text_shadow_from_settings(resolved: ResolvedRuntimeSettings) -> TextMarkShadow | None:
+def text_shadow_from_settings(
+    resolved: ResolvedRuntimeSettings, *, mark_judge: MarkJudge | None = None
+) -> TextMarkShadow | None:
+    """The route's source-mark evidence: ``None`` under ``off``; report-only or gating else.
+
+    ``mark_judge`` replaces the configured local VLM of an enabled inventory only in labelled
+    tests.
+    """
+
+    from image_correction.mark_inventory import mark_inventory_from_settings
+
     correction = resolved.settings.correction
-    if correction is None or correction.source_marks.mode != "shadow":
+    if correction is None or correction.source_marks.mode == "off":
         return None
-    bound = correction.source_marks.max_marks
+    marks = correction.source_marks
+    bound = marks.max_marks
     assert bound is not None
-    return TextMarkShadow(candidate_text_from_settings(resolved), bound)
+    return TextMarkShadow(
+        candidate_text_from_settings(resolved),
+        bound,
+        inventory=mark_inventory_from_settings(resolved, judge=mark_judge),
+        enforce=marks.mode == "enforce",
+    )

@@ -6,6 +6,8 @@
 correction:
   source_marks:
     mode: "off"
+    mark_inventory:
+      enabled: false
   review:
     automatic_add:
       placement_mode: editor_placed

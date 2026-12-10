@@ -66,6 +66,8 @@ requirement_planner:
 correction:
   source_marks:
     mode: "off"
+    mark_inventory:
+      enabled: false
   references:
     mode: auto
     # A keyword the reader did not affirm is never requested, so frozen reuse stays refused.

@@ -14,7 +14,7 @@ from test_support_assembly import _capabilities
 import image_correction.correction_production as production_module
 import image_correction.managed_service_server as managed_server_module
 from image_correction.candidate_coordinator import CandidateRouteCallbacks
-from image_correction.config import SourceMarkSettings
+from image_correction.config import MarkInventorySettings, SourceMarkSettings
 from image_correction.correction_production import (
     EDITOR_BACKEND_ADAPTER_MISSING,
     EDITOR_BACKEND_ADAPTERS,
@@ -39,6 +39,10 @@ from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 from tests.support.signal_doubles import signal_settings
 
 ROOT = Path(__file__).resolve().parents[2]
+# Decision 840: the committed off state of the source-mark block (test-only literal).
+SOURCE_MARKS_OFF = SourceMarkSettings(
+    mode="off", mark_inventory=MarkInventorySettings(enabled=False)
+)
 
 
 class Closeable:
@@ -348,7 +352,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
                 review=SimpleNamespace(automatic_add=None),
                 service=service,
                 region_replan_max_attempts=2,
-                source_marks=SourceMarkSettings(mode="off"),
+                source_marks=SOURCE_MARKS_OFF,
                 candidate_policy=SimpleNamespace(
                     ordered_service_ids=("sdxl",), route_chain=("sdxl",)
                 ),
@@ -1029,7 +1033,7 @@ def _pre_review_budget_check(
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 region_replan_max_attempts=1,
-                source_marks=SourceMarkSettings(mode="off"),
+                source_marks=SOURCE_MARKS_OFF,
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),

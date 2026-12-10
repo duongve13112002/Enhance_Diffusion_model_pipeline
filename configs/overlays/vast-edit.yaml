@@ -7,6 +7,8 @@
 correction:
   source_marks:
     mode: "off"
+    mark_inventory:
+      enabled: false
   references:
     mode: auto
     # allow reuses only a bound frozen bundle when negation scope is unproven.

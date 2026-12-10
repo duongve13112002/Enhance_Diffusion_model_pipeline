@@ -1429,6 +1429,21 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|PolicySettings.refuse_pixel_integrity_bypass",
         _PIXEL_GATE_TEST,
     ),
+    # Decision 840/837: the inventory's provider and local model id are checked against the vision
+    # connection and the 537 listing at load, like ``count_verification.local_vlm``; the call uses
+    # that connection (cloud providers are refused until their budgets exist, 837 Q132).
+    *_gates(
+        "config.MarkInventorySettings",
+        "provider_id",
+        "config.py|RuntimeSettings.validate_source_marks",
+        _TESTS + "test_mark_inventory.py::test_only_the_local_provider_loads",
+    ),
+    *_gates(
+        "config.MarkInventorySettings",
+        "model_id",
+        "config.py|RuntimeSettings.validate_source_marks",
+        _TESTS + "test_mark_inventory.py::test_the_local_identity_and_deadlines_are_checked",
+    ),
     *_gates(
         "contracts.CorrectionPolicy",
         "generated_region_reinsert reference_asset_paste",

@@ -150,6 +150,7 @@ from image_correction.result_gate import (
     ResultGateInput,
     apply_result_gate,
 )
+from image_correction.source_mark_evidence import SourceMarkGateInput
 from image_correction.structural_verification import GlobalStructurePixelInput
 from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
 from image_correction.technical_verifier import (
@@ -265,6 +266,9 @@ class CorrectionPipelineInput(PipelineModel):
     _reference_pass: ReferencePassExecution | None = PrivateAttr(None)
     _edit_reference_plan: EditReferencePlan | None = PrivateAttr(None)
     _text_shadow_source: ShadowSource | None = PrivateAttr(None)
+    # Decision 840: the edit-time source-mark source (exact editor bytes and support mask) the
+    # enforced gate reads; never serialized.
+    _source_mark_source: ShadowSource | None = PrivateAttr(None)
     _text_plan_sha256: str | None = PrivateAttr(None)
     _text_regions: dict[str, Box] = PrivateAttr(default_factory=dict)
 
@@ -1502,8 +1506,17 @@ class CorrectionPipeline:
                     source = shadow.start(edit_request.source, mask)
                 else:
                     source = replace(source, mask=mask)
+                if source is not None:
+                    # Decision 840: the non-text inventory runs beside the editor call.
+                    source = shadow.with_marks(
+                        work.job_id,
+                        source,
+                        edit_request.source,
+                        deadline_monotonic=work.deadline_monotonic,
+                    )
             except Exception:
                 source = None
+        work._source_mark_source = source if shadow is not None else None
         shadow_submitted = False
 
         def shadow_candidate(
@@ -2048,6 +2061,7 @@ class CorrectionPipeline:
                 ),
                 request,
                 editor_result,
+                composite.final if composite is not None else editor_result.candidate,
             )
         except AutoReferenceRevokedError as error:
             return _revoked(
@@ -2251,6 +2265,7 @@ class CorrectionPipeline:
                 ),
                 request,
                 editor,
+                result.final_candidate,
             )
         except AutoReferenceRevokedError:
             raise
@@ -2397,36 +2412,59 @@ class CorrectionPipeline:
         gate_input: ResultGateInput,
         request: EditRequest,
         editor_result: EditorResult,
+        candidate: ImagePayload | None = None,
     ) -> FinalResultDecision:
         """Gate the candidate, running the single exterior judgement the gate asks for.
 
         The gate alone decides that the reading is needed (``visual`` policy, every
-        mandatory requirement SATISFIED); a second request for it is not honoured.
+        mandatory requirement SATISFIED); a second request for it is not honoured. Under
+        ``source_marks.mode: enforce`` (decision 840) a pass or a review is gated once more with
+        the source-mark record of ``candidate`` (the gated bytes); other statuses make no call.
         """
 
         decision = self._result_gate(gate_input)
         if (
-            not isinstance(decision, FinalResultDecision)
-            or gate_input.editor_placed is None
-            or EDITOR_PLACED_EXTERIOR_MISSING_REASON not in decision.reason_codes
+            isinstance(decision, FinalResultDecision)
+            and gate_input.editor_placed is not None
+            and EDITOR_PLACED_EXTERIOR_MISSING_REASON in decision.reason_codes
         ):
-            return decision
-        assert self._editor_placed is not None and editor_result.candidate is not None
-        exterior = self._use(
-            work,
-            judge_exterior,
-            self._editor_placed,
-            request,
-            editor_result.candidate,
-            deadline_monotonic=work.deadline_monotonic,
-            monotonic=self._monotonic,
-        )
-        technical = gate_input.technical_report
-        assert technical is not None
-        return self._result_gate(
-            gate_input.model_copy(
+            assert self._editor_placed is not None and editor_result.candidate is not None
+            exterior = self._use(
+                work,
+                judge_exterior,
+                self._editor_placed,
+                request,
+                editor_result.candidate,
+                deadline_monotonic=work.deadline_monotonic,
+                monotonic=self._monotonic,
+            )
+            technical = gate_input.technical_report
+            assert technical is not None
+            gate_input = gate_input.model_copy(
                 update={"editor_placed": self._editor_placed_gate(technical, exterior)}
             )
+            decision = self._result_gate(gate_input)
+        shadow = self._text_mark_shadow
+        technical = gate_input.technical_report
+        if (
+            shadow is None
+            or not shadow.enforce
+            or technical is None
+            or not isinstance(decision, FinalResultDecision)
+            or decision.status
+            not in {FinalResultStatus.PASSED_AUTOMATED_CHECKS, FinalResultStatus.NEEDS_REVIEW}
+        ):
+            return decision
+        record = shadow.enforce_record(
+            work.job_id,
+            work._source_mark_source,
+            candidate,
+            source_sha256=technical.source_sha256,
+            candidate_sha256=technical.candidate_sha256,
+            deadline_monotonic=work.deadline_monotonic,
+        )
+        return self._result_gate(
+            gate_input.model_copy(update={"source_marks": SourceMarkGateInput(record=record)})
         )
 
     def _preservation_binding_problem(

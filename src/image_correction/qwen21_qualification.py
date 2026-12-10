@@ -548,6 +548,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "text_carriers.py",
     "text_check.py",
     "candidate_text.py",
+    "mark_inventory.py",
+    "source_mark_evidence.py",
     "text_expectations.py",
     # Shared Claude admission and its prepared OCR image dependency.
     "ocr_call_window.py",

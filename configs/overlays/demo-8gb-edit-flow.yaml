@@ -11,6 +11,8 @@
 correction:
   source_marks:
     mode: "off"
+    mark_inventory:
+      enabled: false
   # Automatic references: the client block is configs/overlays/vast-edit.yaml:7-24 (loopback 8092,
   # the correction principal's key file); trigger, limits and judge stay the base values.
   references:

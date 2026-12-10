@@ -1,9 +1,12 @@
 # Merge into a correction runtime profile. The OCR service must be configured separately.
-# Collect text-only measurements. Decision 821 keeps enforcement unavailable pending Q133.
+# Collect text-only measurements. Non-text marks need the opt-in mark inventory (decision 840):
+# see source-marks-enforce.example.yaml for an enabled block.
 correction:
   source_marks:
     mode: shadow
     max_marks: 32
+    mark_inventory:
+      enabled: false
 
 text_verification:
   default_mode: "off"

@@ -5,6 +5,8 @@
 correction:
   source_marks:
     mode: "off"
+    mark_inventory:
+      enabled: false
   candidate_policy:
     ordered_service_ids: [sdxl-images-edit]
     fallback_service_ids: []

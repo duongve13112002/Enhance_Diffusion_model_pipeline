@@ -1046,6 +1046,9 @@ count_verification:
 correction:
   source_marks:
     mode: "off"
+    # Decision 840: the non-text mark inventory, off by default.
+    mark_inventory:
+      enabled: false
   # Decision 378: a job with no trusted plan may still try one best-effort editor call.
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
   best_effort_edit:

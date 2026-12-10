@@ -564,7 +564,7 @@ The optional `text_verification` block enables generation text checks when the c
 
 A profile without readers must say `default_mode: off`, `min_agreeing_readers: null` and `readers: []`; the two expected-text keys are still required.
 
-Correction profiles explicitly set `correction.source_marks.mode`. Use `off` for ordinary runs or apply [the source-marks shadow overlay](overlays/source-marks-shadow.example.yaml) for advisory collection. Shadow requires a positive `max_marks` and uses the configured OCR deadlines. The `enforce` mode fails validation pending inventory authority.
+Correction profiles explicitly set `correction.source_marks.mode`. Use `off` for ordinary runs or apply [the source-marks shadow overlay](overlays/source-marks-shadow.example.yaml) for advisory collection. Shadow requires a positive `max_marks` and uses the configured OCR deadlines. Every profile also declares `correction.source_marks.mark_inventory` (committed profiles: `enabled: false`). `enforce` loads only with an enabled local inventory and a text reader quorum; see [the source-marks enforce overlay](overlays/source-marks-enforce.example.yaml) and [R3 text check](../docs/note/R3-text-check.md) for the keys and refusals (decision 840).
 
 ## Model-memory pass keys (T-E2f, decisions 347, 352, 514)
 

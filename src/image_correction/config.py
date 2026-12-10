@@ -9821,18 +9821,129 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
         return self
 
 
+# Protocol-bound refusal codes of the mark inventory (decisions 837 Q132, 840).
+MARK_INVENTORY_AUTHORITY_CODE: Final = "source_marks_inventory_authority_required"
+MARK_INVENTORY_CLOUD_CODE: Final = "mark_inventory_cloud_budget_pending"
+_MARK_INVENTORY_ENABLED_KEYS: Final = (
+    "provider_id",
+    "model_id",
+    "timeout_seconds",
+    "max_calls_per_job",
+    "max_marks",
+    "authority",
+    "max_response_bytes",
+)
+
+
+class MarkInventorySettings(FrozenConfigModel):
+    """Decision 840: the separate, opt-in VLM capability that attests non-text source marks.
+
+    Off (``enabled: false``, every committed profile) it holds nothing else and makes no call.
+    Enabled it names the VLM (``provider_id``; ``local`` with a per-role ``model_id``, decision
+    837), the outer deadline of one call, the calls one job may make (``null`` is no per-role cap
+    but every call is still counted, decision 457), the source-inventory bound and the grant:
+    ``block_only`` may only lower a result; ``attest`` may also attest that the non-text marks are
+    kept, and then the provider must also be in ``verification.attesting_providers`` (537,
+    checked in ``RuntimeSettings``). A cloud provider is refused until the user sets per-role
+    budgets (decision 837 Q132). Every enabled value is required; none has a source default.
+    """
+
+    enabled: StrictBool
+    provider_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Same lowercase identity grammar as ``VerificationSettings.model_id`` (protocol-bound).
+    model_id: str | None = Field(
+        default=None, pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$", exclude_if=lambda value: value is None
+    )
+    timeout_seconds: StrictFloat | None = Field(
+        default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+    max_calls_per_job: CallLimit = None
+    max_marks: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    authority: Literal["block_only", "attest"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    max_response_bytes: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_local_provider(cls, value: object) -> object:
+        if value is None:
+            return None
+        provider = profile_provider_id(
+            value, field="correction.source_marks.mark_inventory.provider_id"
+        )
+        if provider != PROVIDER_LOCAL:
+            raise ValueError(
+                f"{MARK_INVENTORY_CLOUD_CODE}: correction.source_marks.mark_inventory.provider_id "
+                f"{provider} is a new paid cloud role; it waits for the user's per-role budget "
+                "(decision 837 Q132)"
+            )
+        return provider
+
+    @model_validator(mode="after")
+    def validate_enabled_keys(self) -> Self:
+        stated = [key for key in _MARK_INVENTORY_ENABLED_KEYS if key in self.model_fields_set]
+        if self.enabled:
+            missing = [key for key in _MARK_INVENTORY_ENABLED_KEYS if key not in stated]
+            absent = [
+                key
+                for key in _MARK_INVENTORY_ENABLED_KEYS
+                if key != "max_calls_per_job" and getattr(self, key) is None
+            ]
+            if missing or absent:
+                raise ValueError(
+                    "correction.source_marks.mark_inventory enabled must state "
+                    f"{', '.join(sorted({*missing, *absent}))}"
+                )
+        elif stated:
+            raise ValueError(
+                "correction.source_marks.mark_inventory disabled takes no other key "
+                f"(ignored: {', '.join(stated)})"
+            )
+        return self
+
+    @model_serializer(mode="wrap")
+    def keep_stated_call_limit(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # An explicit ``null`` cap of an enabled block is a stated value and stays in the dump;
+        # a disabled block has no cap to state.
+        data = handler(self)
+        if isinstance(data, dict) and not self.enabled:
+            data.pop("max_calls_per_job", None)
+        return data
+
+
 class SourceMarkSettings(FrozenConfigModel):
-    """R-262 rollout state for source-mark evidence."""
+    """R-262 rollout state for source-mark evidence (decision 840).
+
+    ``shadow`` logs text and, with an enabled ``mark_inventory``, non-text mark evidence and
+    changes no verdict. ``enforce`` feeds both halves to the result gate; it loads only with an
+    enabled ``mark_inventory`` (else ``source_marks_inventory_authority_required``) and a text
+    reader quorum (``RuntimeSettings``). ``max_marks`` bounds the text inventory in both modes.
+    """
 
     mode: Literal["off", "shadow", "enforce"]
     max_marks: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    mark_inventory: MarkInventorySettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_mark_inventory(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "mode" in value and "mark_inventory" not in value:
+            raise ValueError("correction.source_marks.mark_inventory must be declared explicitly")
+        return value
 
     @model_validator(mode="after")
     def require_mark_authority(self) -> Self:
-        if self.mode == "enforce":
-            raise ValueError("source_marks_inventory_authority_required")
-        if (self.mode == "shadow") != (self.max_marks is not None):
-            raise ValueError("source_marks shadow requires max_marks only in shadow mode")
+        if (self.mode != "off") != (self.max_marks is not None):
+            raise ValueError(
+                "source_marks shadow requires max_marks only in shadow or enforce mode"
+            )
+        if self.mode == "enforce" and not self.mark_inventory.enabled:
+            raise ValueError(MARK_INVENTORY_AUTHORITY_CODE)
+        if self.mode == "off" and self.mark_inventory.enabled:
+            raise ValueError("source_marks mark_inventory is ignored while mode is off")
         return self
 
 
@@ -14243,6 +14354,56 @@ class RuntimeSettings(FrozenConfigModel):
         self._validate_generation_pipeline_enabled()
         return self
 
+    @model_validator(mode="after")
+    def validate_source_marks(self, info: ValidationInfo) -> RuntimeSettings:
+        """Decision 840: enforce has both halves, and an enabled inventory is a real VLM role.
+
+        ``enforce`` needs a text reader quorum (the text half) beside the enabled inventory. An
+        enabled inventory is the local VLM on the vision connection with its own identity check
+        (decision 837), its deadline fits one candidate window, and ``attest`` additionally needs
+        its provider in ``verification.attesting_providers`` (decision 537): both grants, fail
+        closed.
+        """
+
+        correction = self.correction
+        if correction is None:
+            return self
+        marks = correction.source_marks
+        if marks.mode == "enforce":
+            text = self.text_verification
+            if text is None or not text.readers or text.min_agreeing_readers is None:
+                raise ValueError(
+                    "source_marks enforce needs text_verification readers with "
+                    "min_agreeing_readers (the text half of the mark inventory)"
+                )
+        inventory = marks.mark_inventory
+        if not inventory.enabled:
+            return self
+        subject = "correction.source_marks.mark_inventory"
+        if self.vision is None:
+            raise ValueError(f"{subject} needs the vision profile (its local VLM connection)")
+        assert inventory.model_id is not None and inventory.timeout_seconds is not None
+        self._require_local_vlm_identity(
+            subject=subject,
+            model_id=inventory.model_id,
+            timeout_seconds=inventory.timeout_seconds,
+            derived=(info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True,
+        )
+        if inventory.timeout_seconds > correction.service.candidate_timeout_seconds:
+            raise ValueError(
+                f"{subject}.timeout_seconds cannot exceed "
+                "correction.service.candidate_timeout_seconds"
+            )
+        if (
+            inventory.authority == "attest"
+            and inventory.provider_id not in self.verification.attesting_providers
+        ):
+            raise ValueError(
+                f"{subject}.authority attest needs provider {inventory.provider_id} in "
+                "verification.attesting_providers (decision 537)"
+            )
+        return self
+
     # Defined after require_configured_qwen_profile so a missing vision profile is
     # reported by its general check first; this one names only count-route gaps.
     @model_validator(mode="after")
@@ -16307,6 +16468,9 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             payload["correction"]["service"].pop("max_stopped_placement_evidence_bytes")
         if settings.correction.source_marks.mode == "off":
             payload["correction"].pop("source_marks", None)
+        elif not settings.correction.source_marks.mark_inventory.enabled:
+            # Decision 840: a disabled inventory is inert, so a shadow identity stays unchanged.
+            payload["correction"]["source_marks"].pop("mark_inventory", None)
         references = settings.correction.references
         if references is not None and not references.multipass.enabled:
             block = payload["correction"].get("references")

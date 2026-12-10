@@ -405,7 +405,8 @@ def correction_production_from_settings(
         routes=candidate_routes_from_runtime(resolved, callbacks),
         settings=candidate_settings_from_runtime(resolved),
         count_reader=_count_route_reader(resolved),
-        observe_source_marks=correction.source_marks.mode == "shadow",
+        # Shadow and enforce (decision 840) both need the job-owned reader lifecycle.
+        observe_source_marks=correction.source_marks.mode != "off",
     )
 
     def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
