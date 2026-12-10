@@ -764,6 +764,9 @@ def _claude_runtime(*, role_enabled: bool) -> Any:
             max_response_bytes=2_000_000,
             max_prompt_bytes=300_000,
             max_images=7,
+            # b1fix B: the required ``verification.output_failure_capture`` block, committed off
+            # (an off capture is read for ``enabled`` only).
+            output_failure_capture=SimpleNamespace(enabled=False),
         ),
         claude=SimpleNamespace(
             enabled=True,

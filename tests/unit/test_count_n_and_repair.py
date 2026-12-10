@@ -63,6 +63,7 @@ from tests.unit.test_count_routes import _fielded, _generation_route
 from tests.unit.test_generation_correction_stage import StubCorrector, run_job
 from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
 from tests.unit.test_observation_audit import policy
+from tests.unit.test_r3_e2e_generation_driver import drv
 
 State = GenerationJobState
 
@@ -576,8 +577,6 @@ def test_relation_rows_carry_their_entities_in_the_observe_call_only() -> None:
 
 
 def test_the_count_n_plan_leaves_n_unset_only_for_the_count_cases() -> None:
-    from tests.unit.test_r3_e2e_generation_driver import drv
-
     evaluation = ROOT / "configs" / "evaluation"
     raw = json.loads((evaluation / "r3-vast-generation-count-n-plan.json").read_bytes())
     base = json.loads((evaluation / "r3-vast-generation-plan.json").read_bytes())

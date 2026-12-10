@@ -179,8 +179,8 @@ def test_retag_uses_its_own_prompt_pins_and_the_same_wire_schema(required: bool)
     assert (
         retag.sha256
         == {
-            False: "b1a45e8e524d3ce5e0871794d00d4357bd1c12118a81540f229a735e663093da",
-            True: "844661c49552186fa9560df8fbb56fd1f8a3988884aaebca6cf1c8a7bfa0dc55",
+            False: "9a0d1a3de81c4d4a907babb9a0728223c6bc853bf0b23bb44bfe43a7cb986928",
+            True: "06b22ace8a0455a0e887b9cf3cf69b4fdd5252eba3b243c8cd94dfd1882c9731",
         }[required]
     )
     assert MERGED_VLM_RETAG_REPAIR_TEMPLATE_SHA256 == (

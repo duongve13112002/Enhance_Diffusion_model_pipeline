@@ -386,6 +386,11 @@ def test_v15_schema_preserves_the_v14_shape_and_adds_source_selectors() -> None:
 
         del schema["properties"]["source_selectors"]
         schema["required"].remove("source_selectors")
+        # b1fix C1 (28c304fb) added ``minLength: 1`` to the clarification question after the v14
+        # digests were frozen; invert exactly that one keyword to recover the historical bytes.
+        question = schema["properties"]["clarification"]["properties"]["question"]
+        assert question == {"type": "string", "minLength": 1}
+        del question["minLength"]
         schema["properties"]["contract_version"]["const"] = "4"
         recovered = requirement_planner_wire_schema_sha256(
             schema, revision=PLANNER_WIRE_SCHEMA_REVISION_V14

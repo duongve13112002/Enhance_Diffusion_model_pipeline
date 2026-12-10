@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 
 import pytest
@@ -83,18 +84,28 @@ def test_prompt_illustrations_state_their_own_indexes() -> None:
     )
     text = prompt.system_text
     assert '""' not in text
-    for _segment, _sentence, items in PLANNER_ILLUSTRATIONS:
-        for position, (excerpt, kind, depends) in enumerate(items):
+    # b1fix (V34) paid for its clauses by no longer repeating an entity's own position: the items
+    # are listed "in order", so an entity's index is its place in the list, and a dependent states
+    # the indexes it describes. Pin both halves: the listed order is the index order, and every
+    # dependent target is an entity at that index.
+    assert "Illustrations, not to copy (in order):" in text
+    for segment, _sentence, items in PLANNER_ILLUSTRATIONS:
+        listing = "; ".join(
+            f'"{excerpt}" {kind}'
+            + ("" if depends is None else " [" + ",".join(map(str, depends)) + "]")
+            + (f" target {depends[-1]}" if kind == "negative" and depends else "")
+            for excerpt, kind, depends in items
+        )
+        assert f" gives {listing}." in text, segment
+        for excerpt, kind, depends in items:
             if depends is None:
-                assert f'"{excerpt}" {kind} {position};' in text or (
-                    f'"{excerpt}" {kind} {position}.' in text
-                )
+                assert not re.search(rf'"{re.escape(excerpt)}" {kind} \d', text)
                 continue
-            targets = ",".join(map(str, depends))
-            assert f'"{excerpt}" {kind} [{targets}]' in text
             assert all(items[target][1] == "entity" for target in depends)
-    # The shelf is entity 5 and the relation names it, the defect of the first attempt.
-    assert '"a stone shelf" entity 5; "on a stone shelf" relation [0,5]' in text
+    # The shelf is entity 5 (its place in the list) and the relation names it, the defect of the
+    # first attempt.
+    assert PLANNER_ILLUSTRATIONS[0][2][5][:2] == ("a stone shelf", "entity")
+    assert '"a stone shelf" entity; "on a stone shelf" relation [0,5]' in text
 
 
 def test_illustration_sentences_are_not_registered_probe_prompts() -> None:

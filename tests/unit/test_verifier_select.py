@@ -593,7 +593,10 @@ def test_all_committed_profiles_declare_selection_and_budget_keys_without_legacy
             "max_response_bytes",
             "max_prompt_bytes",
             "max_images",
+            "output_failure_capture",
         }, path
+        # b1fix B: the raw verifier reply capture is a required block and committed off.
+        assert block["output_failure_capture"]["enabled"] is False, path
         # Decision 456: the committed profiles name the local provider and let only it attest.
         assert block["provider_id"] == "local", path
         assert block["attesting_providers"] == ["local"], path
@@ -882,6 +885,9 @@ def test_builder_and_factory_refuse_an_unallowlisted_provider(provider: object) 
         protocol="observation_first_v1",
         timeout_seconds=10.0,
         independence_scope="trust_all",
+        # b1fix B: the required ``verification.output_failure_capture`` block, committed off
+        # (an off capture is read for ``enabled`` only).
+        output_failure_capture=SimpleNamespace(enabled=False),
     )
     with pytest.raises(ValueError, match="not allowlisted"):
         visual_verifier_settings_from_runtime(_selection_only(selection))
