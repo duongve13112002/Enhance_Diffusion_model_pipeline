@@ -3,9 +3,12 @@
 ## Payload v6, wire v16
 
 `requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16`
-and `REQUIREMENT_LEDGER_V39` (superseding `REQUIREMENT_LEDGER_V37`) for the
+and `REQUIREMENT_LEDGER_V40` (superseding `REQUIREMENT_LEDGER_V39`) for the
 standalone Claude, Gemini and local Qwen planner. Operation-retag repair uses
-`REQUIREMENT_LEDGER_RETAG_REPAIR_V38`.
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V39`. V40 changes only the role guidance, to follow the
+validator's row rule: an entity with change kind `object_add` (every depicted entity of a
+generation) is `final`; `retained` is for an entity whose change kind is not add, remove or
+replace. The validator is unchanged.
 They share one validator. Committed base profiles pin v15. Profile
 load refuses merged/nested v16 with `planner_wire_revision_unsupported`.
 See [profile setup](../configs/README.md#requirement-planner-wire-and-count-verdict).
@@ -244,7 +247,7 @@ This example assumes segment 0 contains `red cup`. Exact copying, multilingual s
 | `planner_binding_fan_out` | An attribute, count or identity binds more entities than its excerpt contains, or any target when the excerpt contains none and more than one is named. Blocks the ledger's requirements. |
 | `planner_binding_entity_in_identity` | An entity span lies strictly inside an identity span of the same segment (for example `SMOKING` inside `"NO SMOKING"`). Blocks the ledger's requirements. |
 
-Schema failures use redacted fixed labels. The bounded Qwen repair receives the previous attempt's labels in `schema_validation_codes`, including the precise `planner_binding_*` code for each binding refusal. Domain binding failures are blocking repair feedback and produce `needs_review`, untrusted coverage and no executable requirements. They never drop or reattach an invalid binding. The bounded Qwen-first call sequence and edit-permission gates are unchanged.
+Schema failures use redacted fixed labels. The bounded Qwen repair receives the previous attempt's labels in `schema_validation_codes`, including the precise `planner_binding_*` code for each binding refusal. The repair also receives `schema_validation_problems` naming the row: a v6 role refusal gives the list position, the observed role, the item's kind and change kind and the roles allowed for them (for example an entity with change kind `object_add` allows only `final`); a source-selector refusal names the selector and its carrier position; a dependency cycle names the closing edge. The lines come from the same rule function as the validator and carry only positions, enum members and role names, never reply text; acceptance is unchanged. Domain binding failures are blocking repair feedback and produce `needs_review`, untrusted coverage and no executable requirements. They never drop or reattach an invalid binding. The bounded Qwen-first call sequence and edit-permission gates are unchanged.
 
 Optional ledger `planner_payload_version: "3"` labels v3 replies, including omitted bindings. Per-item `binding_evidence` records `explicit_agrees` or `explicit_no_inference`. Absent fields are omitted from v2/structured dumps, preserving historical ledger shapes and hashes. Durable decoding rechecks the evidence version, dependent kind, same-segment entity targets, exact offsets and inference agreement. V1 upgrade refuses the new fields and remains review-only.
 

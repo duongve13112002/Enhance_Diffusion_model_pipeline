@@ -117,7 +117,7 @@ def test_the_binding_labels_are_repairable_except_the_version_gate() -> None:
                 _item("count", "x", depends_on=[1]),
             ],
             "binding_cycle",
-            "requirements: depends_on positions form a cycle",
+            "requirements[2]: depends_on lists a position that closes a cycle (position 1)",
         ),
         (
             [_item("entity", "fox"), _item("entity", "cat", depends_on=[0])],

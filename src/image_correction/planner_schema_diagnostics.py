@@ -14,6 +14,7 @@ from image_correction.qwen_client import (
     parse_single_json_object,
 )
 from image_correction.requirement_ledger import (
+    CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     NEGATIVE_TARGET_ERRORS,
     TYPED_NEGATIVE_PAYLOAD_VERSIONS,
     PlannerCaptureLabel,
@@ -22,7 +23,10 @@ from image_correction.requirement_ledger import (
     PlannerSchemaCode,
     PlannerSourceSelector,
     RequirementPlannerPayload,
+    contextual_role_conflict_facts,
     planner_binding_failures,
+    selector_carrier_conflicts,
+    selector_carrier_roles,
 )
 
 PlannerSchemaCategory = Literal["json_structure", "payload_validation"]
@@ -318,7 +322,7 @@ _PROBLEM_PHRASES: dict[str, str] = {
     "planner_binding_duplicate": "depends_on lists a position more than once",
     "planner_binding_self": "depends_on lists the item's own position",
     "planner_binding_range": "depends_on lists a position outside the requirements list",
-    "planner_binding_cycle": "depends_on positions form a cycle",
+    "planner_binding_cycle": "depends_on lists a position that closes a cycle",
     "planner_binding_kind": "depends_on is not allowed on this kind of item",
     "planner_binding_target_kind": "depends_on lists an item that is not an entity",
     "planner_binding_segment": "depends_on lists an item of another segment",
@@ -399,6 +403,59 @@ def planner_binding_problems(
     return tuple(problems)
 
 
+# Fixed wording of the field a role rule also needs: (field, phrase), keyed by the rule's need.
+_ROLE_NEED_PHRASES: dict[str, tuple[str, str]] = {
+    "covered_by": ("covered_by", "a non-empty covered_by"),
+    "count_basis_removed": ("count_basis", "count_basis removed"),
+}
+
+
+def planner_role_problems(
+    requirements: Sequence[PlannerRequirementItem],
+    carriers: Sequence[int] = (),
+    *,
+    limit: int = MAX_REFUSAL_PROBLEMS,
+) -> tuple[str, ...]:
+    """``requirements[1].role: retained does not fit kind entity with change_kind object_add``.
+
+    The v6 role refusal has no location of its own (a model validator). The row, the observed
+    role and the allowed set come from the one rule function the validator uses, so a line exists
+    exactly when the validator refuses that row. Only list positions, enum members and role
+    literals appear, never a reply string.
+    """
+
+    problems: list[str] = []
+    for conflict in contextual_role_conflict_facts(requirements):
+        where = f"requirements[{conflict.position}]"
+        need_field, need_phrase = _ROLE_NEED_PHRASES.get(conflict.need or "", ("", ""))
+        if conflict.role in conflict.allowed:
+            # The role fits; the field it also needs is the broken part.
+            problems.append(f"{where}.{need_field}: role {conflict.role} needs {need_phrase}")
+        else:
+            fit = f"kind {conflict.kind.value}"
+            if conflict.change_kind is not None:
+                fit += f" with change_kind {conflict.change_kind.value}"
+            if conflict.requested_edit:
+                fit += " and requested_edit true"
+            observed = "absent" if conflict.role is None else conflict.role
+            allowed = " or ".join(conflict.allowed)
+            if conflict.need is not None:
+                allowed += f" (needs {need_phrase})"
+            problems.append(f"{where}.role: {observed} does not fit {fit}; allowed role: {allowed}")
+    for carrier in selector_carrier_conflicts(requirements, carriers):
+        where = f"source_selectors[{carrier.selector}].edit_carrier"
+        if not carrier.in_range:
+            problems.append(f"{where}: position {carrier.carrier} is outside the requirements list")
+        else:
+            seen = "no role" if carrier.carrier_role is None else f"role {carrier.carrier_role}"
+            carrier_roles = " or ".join(selector_carrier_roles())
+            problems.append(
+                f"{where}: position {carrier.carrier} has {seen}; "
+                f"a carrier row has role {carrier_roles}"
+            )
+    return tuple(problems[:limit])
+
+
 def planner_field_problems(
     error: ValidationError, *, limit: int = MAX_REFUSAL_PROBLEMS
 ) -> tuple[str, ...]:
@@ -458,8 +515,15 @@ def planner_field_problems_of_text(content: str, max_response_bytes: int) -> tup
             # A binding rule only runs after every field was valid, so the items parse alone.
             items = _valid_items(parsed)
             if items is not None:
+                # The validator checks a v6 role before any binding rule, so its rows come first.
+                role_problems = (
+                    planner_role_problems(items, _selector_carriers(parsed))
+                    if parsed.get("contract_version") == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+                    else ()
+                )
                 problems = (
                     *problems,
+                    *role_problems,
                     *planner_binding_problems(
                         items,
                         typed_negatives=parsed.get("contract_version")
@@ -468,6 +532,21 @@ def planner_field_problems_of_text(content: str, max_response_bytes: int) -> tup
                 )
         return problems[:MAX_REFUSAL_PROBLEMS]
     return ()
+
+
+def _selector_carriers(parsed: Any) -> tuple[int, ...]:
+    """The ``edit_carrier`` positions of the reply's selectors; none when any is not a position."""
+    raw = parsed.get("source_selectors") if isinstance(parsed, dict) else None
+    if not isinstance(raw, list):
+        return ()
+    carriers: list[int] = []
+    for item in raw:
+        value = item.get("edit_carrier") if isinstance(item, dict) else None
+        # A binding refusal only exists once every field validated, so a position is bounded.
+        if type(value) is not int or value < 0:
+            return ()
+        carriers.append(value)
+    return tuple(carriers)
 
 
 def _valid_items(parsed: Any) -> tuple[PlannerRequirementItem, ...] | None:

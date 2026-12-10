@@ -54,7 +54,7 @@ CASES = [
             _item("attribute", depends_on=[2]),
             _item("attribute", depends_on=[1]),
         ],
-        None,
+        2,  # the edge that closes the cycle: row 2 lists position 1
     ),
     ("planner_binding_kind", [_item("entity"), _item("global", depends_on=[0])], 1),
     (

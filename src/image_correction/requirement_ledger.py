@@ -2034,13 +2034,10 @@ class RequirementPlannerPayload(LedgerModel):
                 and _role_conflict_is_repairable(self.requirements[position])
             ):
                 raise PydanticCustomError("planner_binding_kind", "v6 role conflicts with row")
-        for selector in self.source_selectors or ():
-            if selector.edit_carrier >= len(self.requirements) or self.requirements[
-                selector.edit_carrier
-            ].role not in {"negative", "counted_removal"}:
-                raise PydanticCustomError(
-                    "planner_binding_kind", "v6 selector carrier role invalid"
-                )
+        if selector_carrier_conflicts(
+            self.requirements, [item.edit_carrier for item in self.source_selectors or ()]
+        ):
+            raise PydanticCustomError("planner_binding_kind", "v6 selector carrier role invalid")
 
 
 def decode_planner_reply(
@@ -2077,35 +2074,124 @@ def decode_contextual_repair_baseline(raw: object) -> RequirementPlannerPayload 
         return None
 
 
+RoleNeed = Literal["covered_by", "count_basis_removed"]
+
+
+@dataclass(frozen=True, slots=True)
+class ContextualRoleConflict:
+    """One v6 row whose role its kind and change kind do not allow (validator facts only).
+
+    Every field is a closed value of the wire model (list position, enum member, role literal,
+    flag), never prompt or reply text, so a feedback line built from it echoes nothing free-form.
+    """
+
+    position: int
+    kind: RequirementKind
+    change_kind: ChangeKind | None
+    requested_edit: bool
+    role: PlannerRole | None
+    allowed: tuple[PlannerRole, ...]
+    # The field the one allowed role also needs (an unmet or merely stated precondition).
+    need: RoleNeed | None
+    need_unmet: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SelectorCarrierConflict:
+    """One v6 source selector whose ``edit_carrier`` row is absent or has a role it cannot use."""
+
+    selector: int
+    carrier: int
+    carrier_role: PlannerRole | None
+    in_range: bool
+
+
+def selector_carrier_roles() -> tuple[PlannerRole, ...]:
+    """Protocol-bound: the roles a source selector's ``edit_carrier`` row may carry."""
+    return ("negative", "counted_removal")
+
+
+def contextual_role_rule(
+    row: PlannerRequirementItem,
+) -> tuple[tuple[PlannerRole, ...], RoleNeed | None]:
+    """The roles a v6 row may carry, and the field the sole allowed role also needs.
+
+    The one rule of the role/kind/change-kind contract: the validator, the repair baseline and
+    the refusal feedback all read it, so what is refused is exactly what is explained.
+    """
+    kind = row.kind
+    if kind is RequirementKind.NEGATIVE:
+        return (("negative",) if row.requested_edit else ("negative", "preservation")), None
+    if kind is RequirementKind.EVENT and row.requested_edit:
+        return ("command",), "covered_by"
+    if kind is RequirementKind.COUNT and row.change_kind is ChangeKind.OBJECT_REMOVE:
+        return ("counted_removal",), "count_basis_removed"
+    if kind in {RequirementKind.EVENT, RequirementKind.RELATION} and (
+        row.change_kind is ChangeKind.OBJECT_REPLACE
+    ):
+        return ("swap",), None
+    if kind is RequirementKind.ENTITY and row.change_kind not in {
+        ChangeKind.OBJECT_ADD,
+        ChangeKind.OBJECT_REMOVE,
+        ChangeKind.OBJECT_REPLACE,
+    }:
+        return ("final", "retained"), None
+    return ("final",), None
+
+
+def _role_need_met(row: PlannerRequirementItem, need: RoleNeed | None) -> bool:
+    if need == "covered_by":
+        return bool(row.covered_by)
+    if need == "count_basis_removed":
+        return row.count_basis == "removed"
+    return True
+
+
+def contextual_role_conflict_facts(
+    requirements: Sequence[PlannerRequirementItem],
+) -> tuple[ContextualRoleConflict, ...]:
+    """The v6 rows whose ``role`` the kind and change kind do not allow, with the allowed set."""
+    conflicts: list[ContextualRoleConflict] = []
+    for position, row in enumerate(requirements):
+        allowed, need = contextual_role_rule(row)
+        need_met = _role_need_met(row, need)
+        if row.role in allowed and need_met:
+            continue
+        conflicts.append(
+            ContextualRoleConflict(
+                position=position,
+                kind=row.kind,
+                change_kind=row.change_kind,
+                requested_edit=row.requested_edit,
+                role=row.role,
+                allowed=allowed,
+                need=need,
+                need_unmet=not need_met,
+            )
+        )
+    return tuple(conflicts)
+
+
 def contextual_role_conflicts(requirements: Sequence[PlannerRequirementItem]) -> tuple[int, ...]:
     """Positions of the v6 rows whose ``role`` the kind and change kind do not allow."""
-    conflicts: list[int] = []
-    for position, row in enumerate(requirements):
-        role = row.role
-        kind = row.kind
-        if kind is RequirementKind.NEGATIVE:
-            valid = role == "negative" or (role == "preservation" and not row.requested_edit)
-        elif kind is RequirementKind.EVENT and row.requested_edit:
-            valid = role == "command" and bool(row.covered_by)
-        elif kind is RequirementKind.COUNT and row.change_kind is ChangeKind.OBJECT_REMOVE:
-            valid = role == "counted_removal" and row.count_basis == "removed"
-        elif kind in {RequirementKind.EVENT, RequirementKind.RELATION} and (
-            row.change_kind is ChangeKind.OBJECT_REPLACE
-        ):
-            valid = role == "swap"
-        else:
-            valid = role == "final" or (
-                role == "retained"
-                and kind is RequirementKind.ENTITY
-                and row.change_kind
-                not in {
-                    ChangeKind.OBJECT_ADD,
-                    ChangeKind.OBJECT_REMOVE,
-                    ChangeKind.OBJECT_REPLACE,
-                }
+    return tuple(item.position for item in contextual_role_conflict_facts(requirements))
+
+
+def selector_carrier_conflicts(
+    requirements: Sequence[PlannerRequirementItem],
+    carriers: Sequence[int],
+) -> tuple[SelectorCarrierConflict, ...]:
+    """The v6 selectors (by ``edit_carrier`` position) whose carrier row cannot carry a selector."""
+    conflicts: list[SelectorCarrierConflict] = []
+    for index, carrier in enumerate(carriers):
+        in_range = carrier < len(requirements)
+        role = requirements[carrier].role if in_range else None
+        if not in_range or role not in selector_carrier_roles():
+            conflicts.append(
+                SelectorCarrierConflict(
+                    selector=index, carrier=carrier, carrier_role=role, in_range=in_range
+                )
             )
-        if not valid:
-            conflicts.append(position)
     return tuple(conflicts)
 
 
@@ -2220,6 +2306,33 @@ def _check_planner_edges(
     )
 
 
+def _cycle_back_edge(graph: Mapping[str, tuple[str, ...]]) -> tuple[int, int] | None:
+    """One ``(position, position it depends on)`` edge that closes a cycle, or ``None``.
+
+    Iterative depth-first search over the same dependency graph ``_require_acyclic`` refuses, so the
+    row is a fact of the graph; it never decides whether the reply is refused.
+    """
+    state: dict[str, bool] = {}  # True while on the current path, False once finished
+    for start in graph:
+        if start in state:
+            continue
+        state[start] = True
+        stack = [(start, iter(graph[start]))]
+        while stack:
+            node, edges = stack[-1]
+            for dependency in edges:
+                if state.get(dependency) is True:
+                    return int(node), int(dependency)
+                if dependency not in state:
+                    state[dependency] = True
+                    stack.append((dependency, iter(graph[dependency])))
+                    break
+            else:
+                state[node] = False
+                stack.pop()
+    return None
+
+
 def planner_binding_failures(
     requirements: Sequence[PlannerRequirementItem],
     *,
@@ -2233,7 +2346,8 @@ def planner_binding_failures(
     The single source of the binding rules: ``RequirementPlannerPayload.validate_bindings`` raises
     the first entry (rule order: per-item duplicate/self/range, the cycle, then per-item kind,
     target kind), and the repair of a refused reply names all of them by position
-    because a model validator has no item location of its own. ``None`` marks "no single item".
+    because a model validator has no item location of its own. A cycle names the edge that closes
+    it (the item and the position it lists); ``None`` marks "no single item".
     """
 
     found: list[tuple[str, int | None, int | None]] = []
@@ -2251,7 +2365,9 @@ def planner_binding_failures(
         try:
             _require_acyclic(graph)
         except ValueError:
-            found.append(("planner_binding_cycle", None, None))
+            # Name the edge that closes a cycle (row and the position it depends on) when found.
+            edge = _cycle_back_edge(graph)
+            found.append(("planner_binding_cycle", *(edge or (None, None))))
     for index, check in enumerate(dependencies):
         if check.source_failure is not None:
             found.append((check.source_failure, index, None))

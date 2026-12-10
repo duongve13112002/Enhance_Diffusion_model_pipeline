@@ -2520,9 +2520,11 @@ _CONTEXTUAL_PLANNER_TEXT = (
     " right_context. Copy those adjacent strings verbatim from the same segment. Use empty"
     " strings when unnecessary. If the focal excerpt occurs more than once, supply enough"
     " adjacent context to identify one occurrence. Only the focal excerpt states an obligation."
-    " On each requirement declare role: final for a depicted or resulting fact; retained for"
-    " a context entity; negative for an exclusion; preservation for a separate constraint"
-    " against changing or adding content; command for a requested edit event with covered_by;"
+    " On each requirement declare role: final for a depicted or resulting fact, including every"
+    " entity with change_kind object_add; retained only for an entity whose change_kind is not"
+    " object_add, object_remove or object_replace; negative for an exclusion; preservation for"
+    " a separate constraint against changing or adding content; command for a requested edit"
+    " event with covered_by;"
     " counted_removal for a removed count with its count and noun quotations; swap for a"
     " replacement relation linking its separately tagged source and destination. A depicted"
     " count uses role final; counted_removal only with change_kind object_remove and"
@@ -2622,6 +2624,13 @@ _PLANNER_FIELD_REPAIR_TEXT = (
     "across source segments (never the item itself, never a position past the end of the list); "
     "use "
     "[] on a dependent item with no participant, and omit it on entity/global items."
+)
+# Wire v16 only: v15 has no role field, so its repair prompt bytes stay unchanged.
+_PLANNER_V16_FIELD_REPAIR_TEXT = (
+    " A role problem names the item's list position, its kind and change_kind and the roles the "
+    "application allows for them: set role to one of those and keep the item's other fields. "
+    "A source_selectors problem names the selector: point edit_carrier at a requirements row "
+    "whose role is negative or counted_removal."
 )
 
 
@@ -2834,6 +2843,8 @@ def render_requirement_planner_prompt_for_envelopes(
         system_text += _PLANNER_REPAIR_TEXT
         if schema_field_problems:
             system_text += _PLANNER_FIELD_REPAIR_TEXT
+            if wire_revision == "v16":
+                system_text += _PLANNER_V16_FIELD_REPAIR_TEXT
         if edit_instruction:
             system_text += (
                 OPERATION_RETAG_REPAIR_TEXT
@@ -2850,9 +2861,9 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = PLANNER_RETAG_REPAIR_REVISION
     if wire_revision == "v16":
         prompt_revision = (
-            "REQUIREMENT_LEDGER_RETAG_REPAIR_V38"
+            "REQUIREMENT_LEDGER_RETAG_REPAIR_V39"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V39"
+            else "REQUIREMENT_LEDGER_V40"
         )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
