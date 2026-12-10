@@ -128,7 +128,8 @@ def test_committed_profiles_load_with_the_inventory_off(path: str) -> None:
     assert loaded.correction is not None
     assert loaded.correction.source_marks.mode == "off"
     assert loaded.correction.source_marks.mark_inventory.enabled is False
-    assert mark_inventory_from_settings(SimpleNamespace(settings=loaded)) is None  # type: ignore[arg-type]
+    resolved = SimpleNamespace(settings=loaded)
+    assert mark_inventory_from_settings(resolved) is None  # type: ignore[arg-type]
     assert "source_marks" not in runtime_settings_identity_payload(loaded)["correction"]
 
 
