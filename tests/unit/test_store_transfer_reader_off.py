@@ -48,7 +48,7 @@ from tests.unit.test_r3_e2e_preflight import (
     run,
     trimmed,
 )
-from tests.unit.test_store_transfer_config import labelled_vast_window_payload
+from tests.unit.test_store_transfer_config import labelled_haiku_window_payload
 
 
 def _generation(**kwargs):
@@ -235,7 +235,7 @@ def test_a_malformed_window_row_is_the_named_unreadable_error(failure, tmp_path,
     from image_correction.config import RuntimeSettings
     from image_correction.paths import ProjectPaths
 
-    payload = labelled_vast_window_payload("labelled-malformed")
+    payload = labelled_haiku_window_payload("labelled-malformed")
     paths = ProjectPaths(tmp_path)
     ledger = RuntimeSettings.model_validate(payload).claude.ledger
     ClaudeCallLedger(paths, ledger)  # creates the real ledger file
@@ -272,9 +272,9 @@ def test_the_committed_zero_credit_refuses_a_reader_call_and_names_the_window_fi
         worst_case_cost,
     )
     from image_correction.config import RuntimeSettings
-    from tests.unit.test_store_transfer_config import vast_knowledge_payload
+    from tests.unit.test_store_transfer_config import haiku_reader_payload
 
-    claude = RuntimeSettings.model_validate(vast_knowledge_payload()).claude
+    claude = RuntimeSettings.model_validate(haiku_reader_payload()).claude
     usd = claude.escalation.budget.usd
     assert usd.monthly_credit_usd["2026-11"] == 0.0
     zone = ZoneInfo(usd.time_zone)

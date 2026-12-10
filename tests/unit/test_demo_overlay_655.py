@@ -39,6 +39,7 @@ from tests.support.profile_identity_history import (
     pre_787_base_profile_bytes,
     pre_929_930_base_profile_bytes,
     pre_aud009_base_profile_bytes,
+    pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
     pre_c13le_concept_repair_profile_bytes,
     pre_reffix_base_profile_bytes,
@@ -110,10 +111,13 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # aud009 (decision 840) added the disabled ``mark_inventory`` lines, the newest change; before
     # it retfix raised the route-A client ``pool_timeout_seconds`` 65.0 -> 105.0 (two comment lines
     # and one leaf). Reverse them newest first.
-    # Decisions 929, 930 added three commented leaves, the newest change: removed first.
+    # Decisions 929, 930 added three commented leaves, the newest change: removed first. b1fix
+    # added two single-line leaves (both off) before them: removed second.
     data = pre_c13le_concept_repair_profile_bytes(
         pre_retfix_base_profile_bytes(
-            pre_aud009_base_profile_bytes(pre_929_930_base_profile_bytes(path.read_bytes()))
+            pre_aud009_base_profile_bytes(
+                pre_b1fix_base_profile_bytes(pre_929_930_base_profile_bytes(path.read_bytes()))
+            )
         )
     )
     # AUD-005 declared the disabled Curator context in the base profiles.

@@ -13,6 +13,7 @@ from image_correction.config import load_runtime_settings, runtime_settings_iden
 from tests.support.profile_identity_history import (
     restore_pre_929_930_count_leaves,
     restore_pre_3644d8c7_bundle_bound,
+    restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
     restore_pre_retfix_pool_timeout,
     restore_pre_v16_planner_settings,
@@ -47,6 +48,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     restore_pre_v16_planner_settings(payload)
     # It also predates the three required leaves of decisions 929 and 930 (values checked).
     restore_pre_929_930_count_leaves(payload)
+    # And the two opt-in leaves b1fix added (both committed off; values checked).
+    restore_pre_b1fix_capture_leaves(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     # retfix raised the route-A client ``pool_timeout_seconds`` 65.0 -> 105.0 in the two 8 GB

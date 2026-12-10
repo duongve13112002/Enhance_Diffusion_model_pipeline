@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -15,7 +16,7 @@ from image_correction.requirement_runtime import (
     configured_store_transfer_policy,
     configured_store_transfer_reader,
 )
-from image_correction.vast_flow_profile import build_document, load_spec
+from image_correction.vast_flow_profile import merge_overlay
 from tests.support.generation_polarity import with_test_authority
 from tests.unit.claude_fixtures import legacy_budget_sha, reserve_evaluation
 from tests.unit.test_store_transfer_stamp import StoreReaderDouble, source, stamp
@@ -23,13 +24,26 @@ from tests.unit.test_store_transfer_stamp import StoreReaderDouble, source, stam
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def vast_knowledge_payload():
-    spec = load_spec(ROOT)
-    return build_document(ROOT, spec.documents["knowledge-service"], base_config="configs/dev.yaml")
+def haiku_reader_payload():
+    """The decision-649 Haiku store reader as composed on the 8 GB laptop profile.
+
+    AUD-042 (decision 924) removed the Claude block and window from the hosted Vast documents
+    (local reader, no cloud policy), so the 649 window now lives only in the local-machine
+    demo overlay, merged over the 8 GB generation base exactly as its own tests compose it.
+    """
+
+    document = yaml.safe_load(
+        (ROOT / "configs/evaluation/r3-gen-8gb.example.yaml").read_text(encoding="utf-8")
+    )
+    overlay = yaml.safe_load(
+        (ROOT / "configs/overlays/demo-8gb-store-reader.yaml").read_text(encoding="utf-8")
+    )
+    merge_overlay(document, overlay)
+    return document
 
 
-def labelled_vast_window_payload(window: str, *, reader_limit: int | None = None):
-    payload = vast_knowledge_payload()
+def labelled_haiku_window_payload(window: str, *, reader_limit: int | None = None):
+    payload = haiku_reader_payload()
     ledger = payload["claude"]["ledger"]
     ledger.update(path=f"runs/{window}.sqlite3", reader_window=window)
     ceiling_raise = ledger.pop("role_ceiling_raise", None)
@@ -98,15 +112,20 @@ def test_active_consumer_requires_matching_store_policy_and_off_stamping_is_refu
 def test_vast_haiku_refuses_missing_or_invalid_reader_window_and_ceiling():
     from copy import deepcopy
 
-    payload = vast_knowledge_payload()
+    payload = haiku_reader_payload()
     for path, invalid, message in (
         (("knowledge", "index", "transfer_reader"), {"mode": "judge"}, "transfer_reader"),
-        (("knowledge", "index", "transfer_reader", "mode"), "off", "reader_window"),
+        # On a full runtime profile the planner's judge consumer makes the parity check refuse an
+        # index reader that is off before the window check can (the old hosted document had no
+        # consumer, so only the window named it).
+        (("knowledge", "index", "transfer_reader", "mode"), "off", "must match the active"),
         (("knowledge", "index", "transfer_reader", "provider_id"), "invalid", "provider"),
         (("claude", "ledger", "reader_window"), "", "reader_window"),
         (("claude", "ledger", "path"), "runs/another.sqlite3", "reader_window"),
         (("claude", "ledger", "max_successful_calls"), 0, "max_successful_calls"),
-        (("claude", "ledger", "role_limits", "reader"), None, "reader"),
+        # A named window needs a finite reader ceiling (decision 658); the full runtime profile
+        # names it through the global-ceiling check.
+        (("claude", "ledger", "role_limits", "reader"), None, "role limits"),
     ):
         for remove in (False, True):
             varied = deepcopy(payload)
@@ -126,7 +145,7 @@ def test_vast_haiku_preflight_uses_overridden_window_and_refuses_missing_or_spen
 ):
     import image_correction.gpu_preflight as preflight
 
-    payload = labelled_vast_window_payload("labelled-store-reader", reader_limit=2)
+    payload = labelled_haiku_window_payload("labelled-store-reader", reader_limit=2)
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     paths = ProjectPaths(tmp_path)
     selected = replace(

@@ -20,27 +20,29 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
 
 # AUD-040 (1b16bf20) retired these profiles' embedded listener. The current pins
 # hash the full resolved settings. The older A1/A2 witnesses use the block below.
-# Decision 930 re-pinned all six: the required ``requirement_planner.audit_not_applicable_kinds``
-# (the only change to these profiles) moved each digest; the old pins were e983d491, 8c1bd51a,
-# 4dcf89d6, c97918ca, c611dc7d and cea86ce2 in this order.
+# Decisions 929/930 and b1fix re-pinned all six: the required leaves the two restore helpers below
+# remove (``audit_not_applicable_kinds``, ``n.when_count_requirement``, ``count_repair``,
+# ``output_failure_capture``, ``prompt_text_record``; the only changes to these profiles) moved each
+# digest. Removing them from the current payload gives back the earlier pins e983d491, 8c1bd51a,
+# 4dcf89d6, c97918ca, c611dc7d and cea86ce2 in this order (ratchet3 probe, checked per profile).
 EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "cb4c70e8d40fbbed28e9129518bf800c47ac76be6fd6bb2bb2b72057c3ed1d6e"
+        "74e6c7a90398170e83c769a5ccdfb416f3bd01b3fd81b0eb671f392abd8f6cdc"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "a08c2fa7f371c8aaa268a44043453a804f0e5810456c097ec3fc85665818d2ba"
+        "035fa5074cab31ed5d8009a39f7910b89ac8f7607f1b58fa744523bfe1a41a25"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "bb4d39ecd6128d85c9bb87d1744d5ccfc192113abad1c6c6fc32b0dad4181637"
+        "2c9ca1ad55d8633325f85e78e09ec361a679234d9d067343df71a4baaabb6c12"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "c540e26e39e77955edcdcab09d233fef9d344f7892dae5c26697e384de25a54c"
+        "3176b11490fb402df1c2de3c6d4f361eb7a18ac52a4334886c88a5b30ed7ba75"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "6fe4baf7940fc90a93c514ee4606a97c0d19de52ad4ee162c830a9e88062f4f1"
+        "7504468b90bd5fd3ad63d9b37f3bcc8d0740aac7a8300c5677de522a32587857"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "552221edcbd0a493423c352ae1626e47701b9c2a61955073b5d621304d7b04cf"
+        "ce928d1fd1c2dc5a4720d6f9a67efc35a1ffa18fa86907eec61445adc33d9eb0"
     ),
 }
 
@@ -133,6 +135,7 @@ def pre_candidate_check_profile_payload(settings: RuntimeSettings, profile: str)
     payload = runtime_settings_identity_payload(settings)
     _restore_pre_embedding_listener_retirement(payload, profile)
     restore_pre_929_930_count_leaves(payload)
+    restore_pre_b1fix_capture_leaves(payload)
     return restore_pre_672_candidate_check(restore_pre_755(restore_pre_760(payload)))
 
 
@@ -215,6 +218,26 @@ def restore_pre_929_930_count_leaves(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def restore_pre_b1fix_capture_leaves(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the two required opt-in leaves b1fix added to a dump, checking each is off.
+
+    ``verification.output_failure_capture`` (and the same block of
+    ``generation_pipeline.named_claude_verification`` when a profile has one) and
+    ``generation_pipeline.prompt_text_record``: every committed profile declares them
+    ``enabled: false``, so a pin that predates b1fix omits only their presence.
+    """
+    verification = payload.get("verification")
+    if verification is not None:
+        assert verification.pop("output_failure_capture")["enabled"] is False
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None:
+        assert pipeline.pop("prompt_text_record")["enabled"] is False
+        named = pipeline.get("named_claude_verification")
+        if named is not None:
+            assert named.pop("output_failure_capture")["enabled"] is False
+    return payload
+
+
 _COUNT_LEAF_LINES_929_930 = (
     b'  # Decision 930: kinds whose audit row may be answered "not applicable to an image" '
     b"(entity,\n"
@@ -252,6 +275,20 @@ def pre_929_930_base_profile_bytes(data: bytes) -> bytes:
     present = [block for block in blocks if data.count(block) == 1]
     assert len(present) == 1, "exactly one count_repair block"
     return _replace_overlay_bytes(data, present[0], b"")
+
+
+_B1FIX_LEAF_LINES = (
+    b"  output_failure_capture: {enabled: false, directory: ./runs/verifier-output-failures, "
+    b"max_bytes: 262144}\n",
+    b"  prompt_text_record: {enabled: false, max_bytes: 16384}\n",
+)
+
+
+def pre_b1fix_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the two exact lines b1fix added to an 8 GB base profile (each occurs once)."""
+    for line in _B1FIX_LEAF_LINES:
+        data = _replace_overlay_bytes(data, line, b"")
+    return data
 
 
 def pre_aud009_base_profile_bytes(data: bytes) -> bytes:

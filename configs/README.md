@@ -172,6 +172,20 @@ Standalone v16 can use `none`, which holds quantitative edit requests for
 review. The route uses the existing reader consent, deadline and budgets.
 See the [planner contract](../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
 
+## Count n, count repair, audit N/A and capture keys (decisions 929, 930, b1fix)
+
+Each key is required; a missing or invalid value is refused at load (decision 315), and every committed profile declares it.
+
+| Required key | Allowed values | Committed value | Effect |
+|---|---|---|---|
+| `generation_pipeline.n.when_count_requirement` | integer >= 1, at most the request-parser bound (the bound `n.default` carries) | `2` | The `n` of a job that left `n` unset when its trusted ledger has a COUNT requirement; it only raises (effective `n` = `max(default, this)`). An explicit request `n` is never raised. Admission, the planning reservation and `named_claude_verification_max_n` use the larger of the two. A job record written before this key has no `candidate_count`; resuming such an in-flight job past planning is refused (`PLAN_UNAVAILABLE`, fail closed). |
+| `generation_pipeline.correction.count_repair.enabled` | `true` or `false`; `true` needs `correction.mode: after_generation` | `true` in `evaluation/r3-gen-8gb-correction.example.yaml` and the `vast-generate-edit` overlay, else `false` (correction off) | Switches the edit-based repair of a verified wrong object count. |
+| `generation_pipeline.correction.count_repair.max_rounds` | integer >= 1 and <= `correction.max_edit_rounds` | `1` | Edit rounds of one count repair. |
+| `generation_pipeline.correction.count_repair.trigger` | `count_only`, `count_any` | `count_only` | `count_only` fires when every unsatisfied check of the selected candidate is an attested typed count reading (surplus or deficit) on a trusted report with no cap; `count_any` fires when at least one such count is wrong and other misses join the same edit. An unattested count never fires. The job record carries a `count_repair` block (trigger, whether it fired, rounds, counts); the correction's own verdict sits beside it. |
+| `requirement_planner.audit_not_applicable_kinds` | unique requirement kinds, never `entity`, `count`, `relation` or `negative` (they always name something a picture shows) | `[attribute, identity, event, global]` | Kinds whose observation-first audit row may be answered "not applicable to an image"; every other row is always judged against the image. `[]` offers the answer for no kind. |
+| `verification.output_failure_capture` (also inside `generation_pipeline.named_claude_verification`) | `enabled`, `directory` (a project-local `runs/` subdirectory apart from every owned store and from the planner and audit captures), `max_bytes` >= 1 | `enabled: false`, `./runs/verifier-output-failures`, `262144` | Opt-in copy of a verifier reply the strict validator refused, written once per reply digest as `<sha256>.json`, never read back; a reply larger than `max_bytes` is labelled `too_large`. The failure entry names a closed reason either way. The disjointness from other stores is a load-time lexical check (a link planted inside the operator's own `runs/` tree is not re-checked at write time). The count routes classify but have no capture setting. |
+| `generation_pipeline.prompt_text_record` | `enabled`, `max_bytes` >= 1 | `enabled: false`, `16384` | Opt-in copy of the generator and enhanced prompt texts beside their digests in the job record (decision 567 keeps them in service memory otherwise). A text above `max_bytes` is recorded as omitted. It never changes the generation. |
+
 ## Explicit settings in every profile (R-255, R3-EXPLICIT-CONFIG)
 
 The active settings below require explicit profile values. Applicable committed profiles (including `configs/evaluation/*.example.yaml`) carry today's values; ignored `*.local.yaml` profiles must add missing declarations. Partial overlays inherit explicit base values and are validated after merging; they must not inject replacement defaults for undeclared fields. Remaining audit dependencies are recorded in `tasks/R3_AUDIT_FIX_C34_TASK.md`.

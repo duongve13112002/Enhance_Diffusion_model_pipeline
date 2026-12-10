@@ -85,6 +85,7 @@ from tests.support.profile_identity_history import (
     restore_pre_760,
     restore_pre_929_930_count_leaves,
     restore_pre_3644d8c7_bundle_bound,
+    restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
 )
 from tests.support.qualification_migration import (
@@ -991,6 +992,8 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
     restore_pre_c13le_concept_repair(payload)
     # Decisions 929, 930 added three required leaves; their values are checked as they go.
     restore_pre_929_930_count_leaves(payload)
+    # b1fix added the opt-in verifier capture and prompt text record leaves (both off).
+    restore_pre_b1fix_capture_leaves(payload)
     return payload
 
 
