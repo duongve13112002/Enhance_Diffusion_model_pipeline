@@ -40,6 +40,17 @@ final decoding, source-binding, coverage and trust checks. Decisions 795 and
 856 retain their specific repair exceptions. Evidence binds the wire and the
 checked spans.
 
+A first reply refused only for a role that its kind or change kind does not
+allow is still a readable repair baseline when the row is neither a negative nor
+a flagged command (for example a depicted count labelled `counted_removal`, a
+role only for `object_remove` with `count_basis` removed). Its negative
+declarations stay protected and the single repair runs. The digest ignores the
+role of those rows on both sides, and the repaired reply must pass full v6
+validation; a conflicting negative row, flagged command or negative selector
+carrier still refuses repair. A tolerated row whose fix would need a different
+`count_basis` or a carrier role spends the repair and ends NEEDS_REVIEW, because
+those fields stay in the digest.
+
 A v6 quantitative edit needs a matching prompt-count verdict. The opt-in
 `count_verdict.route: reader` asks the configured Claude `reviewed_second_reader`
 for an integer, unit and exact quantity and noun quotes. The request withholds

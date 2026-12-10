@@ -1962,7 +1962,9 @@ class RequirementPlannerPayload(LedgerModel):
             raise PydanticCustomError(
                 "planner_binding_version", "payload v5 and v6 require a source_selectors array"
             )
-        self._validate_contextual_roles()
+        self._validate_contextual_roles(
+            tolerate_row_role_conflicts=info.context is _V6_REPAIR_BASELINE
+        )
         if self.contract_version == "2" and (
             "coverage_complete" in self.model_fields_set
             or any("atomic" in item.model_fields_set for item in self.requirements)
@@ -2000,7 +2002,14 @@ class RequirementPlannerPayload(LedgerModel):
             raise PydanticCustomError(error_type, message)
         return self
 
-    def _validate_contextual_roles(self) -> None:
+    def _validate_contextual_roles(self, *, tolerate_row_role_conflicts: bool = False) -> None:
+        """Check the v6 role of every row against its kind and change kind.
+
+        ``tolerate_row_role_conflicts`` is set only while reading a refused reply as a repair
+        baseline: a role conflict on a row that is neither a negative nor a flagged edit command
+        leaves the negative declarations readable, and the repair exists to fix exactly that
+        row. The repaired reply is always decoded strictly (``decode_planner_reply``).
+        """
         rows = (*self.requirements, *self.non_visual, *(self.source_selectors or ()))
         if self.contract_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
             if any(
@@ -2019,31 +2028,11 @@ class RequirementPlannerPayload(LedgerModel):
             or any(row.atomic is None or row.change_kind is None for row in self.requirements)
         ):
             raise PydanticCustomError("planner_binding_version", "v6 requires explicit wire fields")
-        for row in self.requirements:
-            role = row.role
-            kind = row.kind
-            if kind is RequirementKind.NEGATIVE:
-                valid = role == "negative" or (role == "preservation" and not row.requested_edit)
-            elif kind is RequirementKind.EVENT and row.requested_edit:
-                valid = role == "command" and bool(row.covered_by)
-            elif kind is RequirementKind.COUNT and row.change_kind is ChangeKind.OBJECT_REMOVE:
-                valid = role == "counted_removal" and row.count_basis == "removed"
-            elif kind in {RequirementKind.EVENT, RequirementKind.RELATION} and (
-                row.change_kind is ChangeKind.OBJECT_REPLACE
+        for position in contextual_role_conflicts(self.requirements):
+            if not (
+                tolerate_row_role_conflicts
+                and _role_conflict_is_repairable(self.requirements[position])
             ):
-                valid = role == "swap"
-            else:
-                valid = role == "final" or (
-                    role == "retained"
-                    and kind is RequirementKind.ENTITY
-                    and row.change_kind
-                    not in {
-                        ChangeKind.OBJECT_ADD,
-                        ChangeKind.OBJECT_REMOVE,
-                        ChangeKind.OBJECT_REPLACE,
-                    }
-                )
-            if not valid:
                 raise PydanticCustomError("planner_binding_kind", "v6 role conflicts with row")
         for selector in self.source_selectors or ():
             if selector.edit_carrier >= len(self.requirements) or self.requirements[
@@ -2076,7 +2065,7 @@ def decode_planner_reply(
 
 
 def decode_contextual_repair_baseline(raw: object) -> RequirementPlannerPayload | None:
-    """Read a v6 baseline, allowing only decision 795's absent negative type."""
+    """Read a v6 baseline, allowing decision 795's absent negative type and a repairable role."""
     if (
         not isinstance(raw, dict)
         or raw.get("contract_version") != CONTEXTUAL_PLANNER_PAYLOAD_VERSION
@@ -2086,6 +2075,43 @@ def decode_contextual_repair_baseline(raw: object) -> RequirementPlannerPayload 
         return RequirementPlannerPayload.model_validate(raw, context=_V6_REPAIR_BASELINE)
     except ValidationError:
         return None
+
+
+def contextual_role_conflicts(requirements: Sequence[PlannerRequirementItem]) -> tuple[int, ...]:
+    """Positions of the v6 rows whose ``role`` the kind and change kind do not allow."""
+    conflicts: list[int] = []
+    for position, row in enumerate(requirements):
+        role = row.role
+        kind = row.kind
+        if kind is RequirementKind.NEGATIVE:
+            valid = role == "negative" or (role == "preservation" and not row.requested_edit)
+        elif kind is RequirementKind.EVENT and row.requested_edit:
+            valid = role == "command" and bool(row.covered_by)
+        elif kind is RequirementKind.COUNT and row.change_kind is ChangeKind.OBJECT_REMOVE:
+            valid = role == "counted_removal" and row.count_basis == "removed"
+        elif kind in {RequirementKind.EVENT, RequirementKind.RELATION} and (
+            row.change_kind is ChangeKind.OBJECT_REPLACE
+        ):
+            valid = role == "swap"
+        else:
+            valid = role == "final" or (
+                role == "retained"
+                and kind is RequirementKind.ENTITY
+                and row.change_kind
+                not in {
+                    ChangeKind.OBJECT_ADD,
+                    ChangeKind.OBJECT_REMOVE,
+                    ChangeKind.OBJECT_REPLACE,
+                }
+            )
+        if not valid:
+            conflicts.append(position)
+    return tuple(conflicts)
+
+
+def _role_conflict_is_repairable(row: PlannerRequirementItem) -> bool:
+    """A role conflict on a negative or a flagged command leaves the edit scope in doubt."""
+    return row.kind is not RequirementKind.NEGATIVE and not row.requested_edit
 
 
 # The covered_by rules, each reported by ``planner_binding_failures`` under its own code (so the
@@ -2527,6 +2553,9 @@ class NegativeScopeBaseline:
     state: Literal["absent", "recoverable", "unsafe"] = "recoverable"
     selectors: SelectorBaseline = ABSENT_SELECTORS
     scope_unreadable: bool = False
+    # Spans of the first reply's rows whose v6 role the baseline decode tolerated; the repair is
+    # asked to fix them, so the declaration digest leaves their role out on both sides.
+    role_conflict_spans: frozenset[Span] = frozenset()
 
     @property
     def repair_evidence(self) -> Literal["absent", "recoverable"] | None:
@@ -2554,6 +2583,7 @@ def selector_baseline(
     payload: RequirementPlannerPayload,
     *,
     missing_negative_spans: frozenset[Span] = frozenset(),
+    role_conflict_spans: frozenset[Span] = frozenset(),
 ) -> SelectorBaseline:
     if payload.source_selectors is None:
         return ABSENT_SELECTORS
@@ -2586,6 +2616,7 @@ def selector_baseline(
         trace.item_spans,
         non_visual_spans=trace.non_visual_spans,
         missing_negative_spans=missing_negative_spans,
+        role_conflict_spans=role_conflict_spans,
     )
     if digest is None:
         return UNREADABLE_SELECTORS
@@ -2599,10 +2630,16 @@ def _planner_declarations_sha256(
     retagged_item: int | None = None,
     non_visual_spans: tuple[Span, ...] = (),
     missing_negative_spans: frozenset[Span] = frozenset(),
+    role_conflict_spans: frozenset[Span] = frozenset(),
 ) -> str | None:
     if payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
         return _contextual_declarations_sha256(
-            payload, spans, non_visual_spans, retagged_item, missing_negative_spans
+            payload,
+            spans,
+            non_visual_spans,
+            retagged_item,
+            missing_negative_spans,
+            role_conflict_spans,
         )
     keys = [(span, row.kind.value) for span, row in zip(spans, payload.requirements, strict=True)]
     declarations = []
@@ -2681,6 +2718,7 @@ def _contextual_declarations_sha256(
     non_visual_spans: tuple[Span, ...],
     retagged_item: int | None,
     missing_negative_spans: frozenset[Span],
+    role_conflict_spans: frozenset[Span] = frozenset(),
 ) -> str | None:
     if any(span is None for span in spans):
         return None
@@ -2709,7 +2747,9 @@ def _contextual_declarations_sha256(
             if type(target) is int and not 0 <= target < len(keys):
                 return None
             item[name] = keys[target] if isinstance(target, int) else target
-        if row.role == "swap":
+        if spans[index] in role_conflict_spans and _role_conflict_is_repairable(row):
+            item["role"] = None
+        elif row.role == "swap":
             parties = row.depends_on or ()
             for role, change in (
                 ("swap_source", ChangeKind.OBJECT_REPLACE),
@@ -3114,7 +3154,14 @@ def repair_changes_selectors(
         if baseline is not None and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
         else frozenset()
     )
-    after = selector_baseline(original, repaired, missing_negative_spans=missing)
+    role_conflicts = (
+        baseline.role_conflict_spans
+        if baseline is not None and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        else frozenset()
+    )
+    after = selector_baseline(
+        original, repaired, missing_negative_spans=missing, role_conflict_spans=role_conflicts
+    )
     if after.protected_declarations is not None:
         return True
     if first.protected_declarations is not None:
@@ -3198,10 +3245,24 @@ def negative_scope_baseline(
             # A text exclusion is the only type that can bind with no participants.
             return None
         missing.append((index if reply_indices is None else reply_indices[index], scope))
-    selectors = selector_baseline(original, payload)
+    role_conflict_spans = (
+        frozenset(
+            span
+            for position in contextual_role_conflicts(payload.requirements)
+            if (span := trace.item_spans[position]) is not None
+        )
+        if payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        else frozenset()
+    )
+    selectors = selector_baseline(original, payload, role_conflict_spans=role_conflict_spans)
     if selectors.state == "unreadable":
         return None
-    return NegativeScopeBaseline(frozenset(declared), tuple(missing), selectors=selectors)
+    return NegativeScopeBaseline(
+        frozenset(declared),
+        tuple(missing),
+        selectors=selectors,
+        role_conflict_spans=role_conflict_spans,
+    )
 
 
 def raw_negative_scope_baseline(
