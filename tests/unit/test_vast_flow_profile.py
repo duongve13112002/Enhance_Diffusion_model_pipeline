@@ -131,6 +131,12 @@ BOUND_PLANS = {
     ),
 }
 HOST_JSON = ROOT / "configs/vast/l40s-host.json"
+VLM_PROFILE = "configs/services/vlm-l40s.example.yaml"
+VLM_COMMITTED_BUDGET = 45_000_000_000
+# 46_073_741_824 (VLM phase) + 1 GiB (DINO idle context) + 2 GiB (restorer and reranker idle
+# contexts) - 48_305_799_168 (the card in configs/hosts/l40s.example.yaml); a figure from the
+# committed files, recomputed by the tripwire test from the refusal's own numbers.
+VLM_ROSTER_SHORTFALL_BYTES = 989_168_128
 
 
 def _spec(raw: dict[str, Any] | None = None) -> vfp.FlowProfileSpec:
@@ -170,6 +176,16 @@ def project(tmp_path: Path) -> Path:
     edit_overlay.write_text(
         yaml.safe_dump(reused, sort_keys=False, allow_unicode=True), encoding="utf-8"
     )
+    # Labelled test double (AUD-042 PERF-002): the committed rosters of the flows that run DINO
+    # exceed the card by VLM_ROSTER_SHORTFALL_BYTES (``test_the_committed_dino_flow_rosters_...``
+    # pins the refusal), so this SCRATCH copy of the VLM profile lowers its VRAM budget by exactly
+    # that figure. The renderer tests below are about rendering, not about which budget to lower.
+    vlm_profile = root / VLM_PROFILE
+    lowered = vlm_profile.read_text("utf-8").replace(
+        f"0: {VLM_COMMITTED_BUDGET}", f"0: {VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES}"
+    )
+    assert lowered != vlm_profile.read_text("utf-8")
+    vlm_profile.write_text(lowered, encoding="utf-8")
     (root / "configs/evaluation/vast-l40s-embedding.local.yaml").write_text(
         render_vast_embedding_profile(
             (ROOT / "configs/services/embedding.example.yaml").read_text("utf-8"), rendered, host
@@ -661,7 +677,12 @@ def test_every_flow_renders_a_profile_the_real_loader_accepts(project: Path) -> 
         assert node[vfp.sha_key(leaf)] == digests[row.report]
 
 
-def test_vast_store_transfer_profiles_share_the_named_haiku_window(project: Path) -> None:
+def test_hosted_profiles_read_with_the_local_vlm_and_carry_no_cloud_window(project: Path) -> None:
+    """AUD-042 (decisions 262, 649): a rented host holds no cloud credential, so the hosted
+    profiles carry no Claude block or window 649; the consumer's configured reader is the local
+    L40S VLM (role ``audit``), and the decision-649 Haiku reader stays in the local-machine
+    overlay ``configs/overlays/demo-8gb-store-reader.yaml``."""
+
     from image_correction.config import load_runtime_settings
     from image_correction.requirement_runtime import configured_store_transfer_policy
 
@@ -670,20 +691,48 @@ def test_vast_store_transfer_profiles_share_the_named_haiku_window(project: Path
     vfp.render_all(
         project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit", "generation"]
     )
-    index = load_runtime_settings(spec.documents["knowledge-service"].output, project)
-    expected = configured_store_transfer_policy(index, index=True)
-    assert expected is not None
-    assert expected.provider_id == "claude"
-    assert expected.reader_model_id == "claude-haiku-5-5"
-    assert index.settings.claude is not None
-    ledger = index.settings.claude.ledger
-    assert ledger.reader_window == "store-transfer-649"
-    assert ledger.role_limits.reader == 5000
+    knowledge = load_runtime_settings(spec.documents["knowledge-service"].output, project)
+    assert knowledge.settings.policy.allow_cloud is False
+    assert knowledge.settings.claude is None
     for name in ("edit-config", "generation-config"):
         consumer = load_runtime_settings(spec.documents[name].output, project)
-        assert consumer.settings.claude is not None
-        assert consumer.settings.claude.ledger == ledger
-        assert configured_store_transfer_policy(consumer, index=False) == expected
+        assert consumer.settings.policy.allow_cloud is False
+        # The base profile's disabled Claude section stays; no window 649 or reader role is set.
+        assert consumer.settings.claude is not None and not consumer.settings.claude.enabled
+        assert consumer.settings.claude.ledger.reader_window is None
+        planner = consumer.settings.requirement_planner.language_fields.model_text_reader
+        assert (planner.mode, planner.provider_id, planner.role) == ("judge", "local", "audit")
+        reader = configured_store_transfer_policy(consumer, index=False)
+        assert reader is not None and reader.provider_id == "local"
+        # The configured VLM is the L40S one: the reader identity is read, not hard-wired.
+        assert reader.reader_model_id == consumer.settings.vlm.descriptor("audit").model_id
+    committed = (ROOT / "configs/overlays/demo-8gb-store-reader.yaml").read_text("utf-8")
+    assert "store-transfer-649" in committed
+
+
+def test_the_hosted_knowledge_service_names_no_reader_until_the_contract_gap_is_decided(
+    project: Path,
+) -> None:
+    """Tripwire for blocker B1 (PM decision pending user review), not a goal.
+
+    The knowledge service profile refuses a ``vlm`` section, so a hosted knowledge service cannot
+    name the local reader the flow profile uses: its index transfer reader is ``off`` and its
+    store receipts are not stamped for the consumer's reader policy. Hosted store references need
+    a contract decision (a reader identity in the knowledge profile, or a local re-stamp step).
+    The test fails, and goes, the day that decision lands.
+    """
+
+    from image_correction.config import load_runtime_settings
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    spec = _spec()
+    _reports(project, spec)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    knowledge = load_runtime_settings(spec.documents["knowledge-service"].output, project)
+    consumer = load_runtime_settings(spec.documents["edit-config"].output, project)
+    assert knowledge.settings.knowledge.index.transfer_reader.mode == "off"
+    assert configured_store_transfer_policy(knowledge, index=True) is None
+    assert configured_store_transfer_policy(consumer, index=False) is not None
 
 
 def test_a_missing_same_rental_report_makes_the_flow_not_run_and_writes_nothing(
@@ -1057,9 +1106,15 @@ def test_only_generated_service_keys_are_listed_and_never_a_cloud_key(project: P
 
 
 @pytest.mark.parametrize("flow_id", ["generation", "edit"])
-def test_hosted_preflight_refuses_the_committed_cloud_setting_on_a_clean_host(
-    project: Path, capsys: pytest.CaptureFixture[str], flow_id: str
+def test_hosted_preflight_passes_the_committed_flow_with_cloud_disabled_on_a_clean_host(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    flow_id: str,
 ) -> None:
+    """AUD-042: the committed hosted flow reads with the local VLM, so decision-262 preflight
+    (cloud off, no provider credential on the host) passes instead of refusing the profile."""
+
     from image_correction.vast_host import foreign_credential_findings
 
     spec = _spec()
@@ -1069,16 +1124,20 @@ def test_hosted_preflight_refuses_the_committed_cloud_setting_on_a_clean_host(
     )
     assert report["stages_verified"]
     assert foreign_credential_findings(project, {}, ()) == []
-    assert (
-        vfp.main(
-            ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
-        )
-        == 2
-    )
+    # A clean rented host: the developer machine's own environment is not the host's.
+    monkeypatch.setattr(vfp, "os", SimpleNamespace(environ={}))
+    argv = ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
+    assert vfp.main(argv) == 0
     captured = capsys.readouterr()
-    assert f"{flow_id}-config: a hosted Vast flow requires" in captured.err
-    assert "provider credentials belong to the local orchestrator" in captured.err
-    assert not captured.out
+    assert captured.err == ""
+    assert captured.out
+    # The check is live: the same rendered document with the cloud policy on is refused.
+    target = project / spec.documents[spec.flows[flow_id].config_doc].output
+    document = yaml.safe_load(target.read_text("utf-8"))
+    document["policy"]["allow_cloud"] = True
+    target.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    assert vfp.main(argv) == 2
+    assert f"{flow_id}-config: a hosted Vast flow requires" in capsys.readouterr().err
 
 
 def test_hosted_preflight_accepts_a_clean_config_and_refuses_a_foreign_environment(
@@ -1102,8 +1161,11 @@ def test_hosted_preflight_accepts_a_clean_config_and_refuses_a_foreign_environme
 
 
 @pytest.mark.parametrize("flow_id", ["generation", "edit"])
-def test_hosted_preflight_checks_the_knowledge_service_cloud_policy(
-    project: Path, capsys: pytest.CaptureFixture[str], flow_id: str
+def test_hosted_preflight_passes_and_checks_the_knowledge_service_cloud_policy(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    flow_id: str,
 ) -> None:
     spec = _spec()
     flow = spec.flows[flow_id]
@@ -1112,13 +1174,232 @@ def test_hosted_preflight_checks_the_knowledge_service_cloud_policy(
     vfp.render_services(
         vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {}), flow.service_docs
     )
-    assert (
-        vfp.main(
-            ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
-        )
-        == 2
-    )
+    monkeypatch.setattr(vfp, "os", SimpleNamespace(environ={}))
+    argv = ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
+    assert vfp.main(argv) == 0
+    assert capsys.readouterr().err == ""
+    # The check is live: a knowledge service document with the cloud policy on is refused.
+    service = project / spec.documents["knowledge-service"].output
+    document = yaml.safe_load(service.read_text("utf-8"))
+    document["policy"]["allow_cloud"] = True
+    service.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    assert vfp.main(argv) == 2
     assert "knowledge-service: a hosted Vast flow requires" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------------------
+# GPU roster (AUD-PERF-002): the members that share the rented card are admitted against it
+# ---------------------------------------------------------------------------------------
+
+DINO_FLOWS = (
+    "generation",
+    "generate-edit",
+    "followups",
+    "set-340-generation",
+    "set-extra-generation",
+)
+CARD_BYTES = 48_305_799_168  # configs/hosts/l40s.example.yaml, GPU 0 vram_total_bytes
+
+
+def _roster(project: Path, flow_id: str, spec: vfp.FlowProfileSpec | None = None) -> dict[str, Any]:
+    """The admitted roster of one flow over the fixture's rendered base (no files written)."""
+
+    spec = spec or _spec()
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    built = vfp.build_document(
+        project, spec.documents[spec.flows[flow_id].config_doc], base_config=BASE_CONFIG
+    )
+    return vfp.check_gpu_roster(ctx, flow_id, built)
+
+
+def test_every_flow_names_its_gpu_members_and_the_vlm_is_in_every_roster() -> None:
+    spec = _spec()
+    assert set(spec.gpu_roster.members) >= {"vlm", "concept-pool", "dino", "flux"}
+    for flow in spec.flows.values():
+        assert "vlm" in flow.gpu_members, flow.flow_id
+        assert ("dino" in flow.gpu_members) == (flow.flow_id in DINO_FLOWS), flow.flow_id
+    # A time-shared member names its handoff; no member is co-resident without a budget.
+    assert all(
+        (member.handoff is not None) == (member.share == "time_shared")
+        for member in spec.gpu_roster.members.values()
+    )
+
+
+@pytest.mark.parametrize("flow_id", sorted(FLOWS - set(DINO_FLOWS)))
+def test_a_flow_without_dino_fits_the_card_with_the_idle_contexts_counted(
+    project: Path, flow_id: str
+) -> None:
+    admitted = _roster(project, flow_id)
+    assert admitted["vram_total_bytes"] == CARD_BYTES
+    # The VLM phase (budget + reserve, from its profile) plus what the idle members keep resident.
+    reserve = 1_073_741_824  # gpu_reserve_bytes of vlm-l40s.example.yaml
+    assert admitted["members"]["vlm"]["need_bytes"] == (
+        VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES + reserve
+    )
+    assert admitted["time_shared_peak_bytes"] <= CARD_BYTES
+
+
+def test_the_committed_dino_flow_rosters_are_refused_by_the_card_figure(project: Path) -> None:
+    """Tripwire for the current state (AUD-PERF-002), not a goal.
+
+    The VLM phase (45 GB budget + 1 GiB reserve) plus the idle CUDA contexts of the restorer,
+    reranker and DINO (1 GiB reserve each, ``allocator_zero`` release proofs) exceed the L40S by
+    ``VLM_ROSTER_SHORTFALL_BYTES``. Every figure is unmeasured until the L40S run; lowering the VLM
+    budget, a DINO reserve or DINO's placement is the user's deployment choice (PM decision
+    pending user review). The test fails, and goes, the day the committed figures fit.
+    """
+
+    (project / VLM_PROFILE).write_bytes((ROOT / VLM_PROFILE).read_bytes())
+    for flow_id in DINO_FLOWS:
+        with pytest.raises(FlowProfileError, match=rf"does not fit GPU 0 \({CARD_BYTES} B\)"):
+            _roster(project, flow_id)
+    # The shortfall is exactly the lowered fixture's figure: it fits with zero headroom.
+    (project / VLM_PROFILE).write_text(
+        (project / VLM_PROFILE)
+        .read_text("utf-8")
+        .replace(
+            f"0: {VLM_COMMITTED_BUDGET}", f"0: {VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES}"
+        ),
+        encoding="utf-8",
+    )
+    assert _roster(project, "generation")["time_shared_peak_bytes"] == CARD_BYTES
+    (project / VLM_PROFILE).write_text(
+        (project / VLM_PROFILE)
+        .read_text("utf-8")
+        .replace(
+            f"0: {VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES}",
+            f"0: {VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES + 1}",
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FlowProfileError, match="does not fit GPU 0"):
+        _roster(project, "generation")
+
+
+def test_a_non_default_vlm_budget_changes_the_admitted_roster(project: Path) -> None:
+    # Override: the figure is read from the profile, not copied into the spec.
+    before = _roster(project, "edit")["members"]["vlm"]["need_bytes"]
+    profile = project / VLM_PROFILE
+    profile.write_text(
+        profile.read_text("utf-8").replace(
+            f"0: {VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES}", "0: 30000000000"
+        ),
+        encoding="utf-8",
+    )
+    after = _roster(project, "edit")["members"]["vlm"]["need_bytes"]
+    reserve = 1_073_741_824  # gpu_reserve_bytes of vlm-l40s.example.yaml
+    assert (before, after) == (
+        VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES + reserve,
+        30_000_000_000 + reserve,
+    )
+
+
+@pytest.mark.parametrize("flow_id", ["edit", "generation"])
+def test_an_over_budget_roster_is_refused_at_render_and_writes_no_document(
+    project: Path, flow_id: str
+) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    profile = project / VLM_PROFILE
+    profile.write_text(
+        profile.read_text("utf-8").replace(
+            f"0: {VLM_COMMITTED_BUDGET - VLM_ROSTER_SHORTFALL_BYTES}", "0: 48000000000"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FlowProfileError, match="does not fit GPU 0"):
+        vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=[flow_id])
+    assert not (project / spec.documents[spec.flows[flow_id].preflight_doc].output).exists()
+
+
+def test_a_roster_with_co_resident_budgets_over_the_card_is_refused(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    members = raw["gpu_roster"]["members"]
+    # Both resident together, as the audit found them: 45 GB VLM + the pool's 12 GiB = 53.9 GiB
+    # against 48.3 GB (the VLM budget is read from the spec's own ``vlm_members`` row).
+    members["concept-pool"].update(share="budgeted", handoff=None, host_kinds=[], idle="model")
+    members["vlm"].update(
+        share="budgeted",
+        handoff=None,
+        host_kinds=[],
+        form="bytes",
+        idle="model",
+        reserve_bytes=0,
+        source={
+            "doc": None,
+            "file": "configs/vast/flow-profiles.json",
+            "path": "vlm_members.l40s.vram_budget_bytes",
+        },
+    )
+    spec = vfp.parse_spec(raw)
+    with pytest.raises(FlowProfileError, match="does not fit GPU 0"):
+        _roster(project, "edit", spec)
+    # The same two members time-shared under a declared handoff fit: that is the committed form.
+    assert _roster(project, "edit")["time_shared_peak_bytes"] <= CARD_BYTES
+
+
+def test_a_roster_row_that_contradicts_its_profile_is_refused(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["gpu_roster"]["members"]["vlm"]["share"] = "budgeted"
+    raw["gpu_roster"]["members"]["vlm"]["handoff"] = None
+    raw["gpu_roster"]["members"]["vlm"]["host_kinds"] = []
+    with pytest.raises(FlowProfileError, match="declares share budgeted but its profile says"):
+        _roster(project, "edit", vfp.parse_spec(raw))
+
+
+def test_a_host_lease_handoff_needs_the_member_in_the_host_file(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["gpu_roster"]["members"]["reranker"]["host_kinds"] = ["not-in-the-host-file"]
+    with pytest.raises(FlowProfileError, match="handoff host_lease needs"):
+        _roster(project, "edit", vfp.parse_spec(raw))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda raw: raw["gpu_roster"]["members"].clear(),
+        lambda raw: raw["gpu_roster"].update(gpu=-1),
+        lambda raw: raw["gpu_roster"].update(gpu=True),
+        lambda raw: raw["gpu_roster"].update(extra=1),
+        lambda raw: raw["gpu_roster"]["members"]["vlm"].update(share="exclusive"),
+        lambda raw: raw["gpu_roster"]["members"]["vlm"].update(handoff=None),
+        lambda raw: raw["gpu_roster"]["members"]["vlm"].update(host_kinds=[]),
+        lambda raw: raw["gpu_roster"]["members"]["vlm"].update(form="other"),
+        lambda raw: raw["gpu_roster"]["members"]["vlm"].update(idle="none"),
+        lambda raw: raw["gpu_roster"]["members"]["concept-pool"].update(idle="always"),
+        lambda raw: raw["gpu_roster"]["members"]["concept-pool"].update(reserve_bytes=-1),
+        lambda raw: raw["gpu_roster"]["members"]["concept-pool"].update(idle=None),
+        lambda raw: raw["gpu_roster"]["members"]["vlm"]["source"].update(doc="dino-service"),
+        lambda raw: raw["gpu_roster"]["members"]["vlm"]["source"].update(file="/etc/passwd"),
+        lambda raw: raw["gpu_roster"]["members"]["dino"]["source"].update(doc="no-such-document"),
+        lambda raw: raw["flows"]["edit"].update(gpu_members=["no-such-member"]),
+        lambda raw: raw["flows"]["edit"].update(gpu_members=["vlm", "vlm"]),
+        lambda raw: raw["flows"]["edit"].pop("gpu_members"),
+        lambda raw: raw["gpu_roster"].pop("host_file"),
+    ],
+)
+def test_a_malformed_gpu_roster_is_refused(mutate: Any) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    mutate(raw)
+    with pytest.raises(FlowProfileError):
+        vfp.parse_spec(raw)
+
+
+@pytest.mark.parametrize("flow_id", ["generation", "edit"])
+def test_a_hosted_document_that_asks_for_the_cloud_is_refused_at_render(
+    project: Path, flow_id: str
+) -> None:
+    """Decision 262: the render refuses a hosted runtime document with ``allow_cloud`` true."""
+
+    spec = _spec()
+    _reports(project, spec)
+    overlay = project / f"configs/overlays/vast-{flow_id}.yaml"
+    document = yaml.safe_load(overlay.read_text("utf-8"))
+    document["policy"]["allow_cloud"] = True
+    overlay.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    with pytest.raises(FlowProfileError, match=f"document {flow_id}-config was refused") as caught:
+        vfp.render_flow(vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {}), flow_id)
+    assert any("allow_cloud=false" in text for text in _causes(caught.value))
 
 
 # ---------------------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 ## Concept-pool headroom and reader empty roster (decision 927, R-261)
 
-Live job `lr779-gen-cnt-04-r15` lost every keyword to the knowledge `pool_seconds` 60 deadline (restorer then embedder per request under one 8 GB lease; 12-08 four-keyword pools took 28-38 s). 8 GB profiles now give the service 100 s, the client 105 s and the two-round correction catalogue 400 s. The reader prompt states that an empty roster means `outside_roster` false, never null; `require_complete_answers` stays fail-closed, and a refused answer's enumerated values go to `reason_detail`. The real 12-10 reply was not stored, so fix B is hypothesis-backed until the next live job. Diagnosis: `.tmp/retrto/TASK.md` (not tracked).
+Live job `lr779-gen-cnt-04-r15` lost every keyword to the knowledge `pool_seconds` 60 deadline (restorer then embedder per request under one 8 GB lease; 12-08 four-keyword pools took 28-38 s). 8 GB profiles now give the service 100 s, the client 105 s and the two-round correction catalogue 400 s. A refused reader answer's enumerated values now go to `reason_detail`; `require_complete_answers` stays fail-closed. A prompt sentence for the empty roster was reverted: it moved `MODEL_TEXT_TEMPLATE_SHA256`, which every stamped knowledge store binds (`StoreReaderPolicy.template_sha256`), and knowledge-serve refused `store_transfer_reader_policy_stale`. The prompt fix waits for the next live job's recorded values and a re-stamp within the decision-928 budget. Diagnosis: `.tmp/retrto/TASK.md` (not tracked).
 
 ## r13 planner repair lineage (R-261)
 
@@ -4393,3 +4393,8 @@ T-VL-EMBED fix round 1, CPU part (reviews A F-1..F-9, B B-1..B-9; GPU part `not_
 - Decisions 869/870 (`5b740b39`) govern the standalone planner and reader labels. The count pairing test covers their primary-arm pairings and retains fallback and cross-role refusals. [Label tests](tests/unit/test_claude_count_route.py)
 
 - C13/C25 runtime-config slice 1 derives collection caps from the existing closed vocabularies. Keep the bound at tuple parsing so oversize input fails there, before the uniqueness and other profile checks. [Collection bounds and verification](docs/note/R3-CEILING-SWEEP.md#runtime-configuration-collection-bounds-c13-slice-1-r-261)
+
+### AUD-042 hosted reader and AUD-PERF-002 GPU roster (R-261, R-118)
+
+- Decision 262 outranks the decision-649 cloud reader on a rented host: the hosted Vast overlays carry no `claude` block, read with the configured local VLM, and the renderer refuses a hosted document with `allow_cloud` true. Open B1 (PM decision pending user review): the knowledge service profile cannot name a local reader, so hosted store receipts stay uncertified. Rejected: keeping the Claude reader with `allow_cloud` false (the loader refuses it). [Plan note, section 11](docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649)
+- The flow roster is admitted with `resource_admission.admit_static` against the L40S host file. The committed DINO flows exceed the card by 989,168,128 B on unmeasured figures and are refused, not lowered to fit. [Plan note, section 9](docs/note/R3-vast-round-plan.md#9-warm-pool-step-0-analysis-items-1-3-built-in-batch-f-the-measurement-is-not)

@@ -203,7 +203,10 @@ def test_every_named_window_overlay_declares_the_649_target_and_source() -> None
         raw = _load(ROOT / base)
         for overlay in spec["overlays"]:
             merge_overlay(raw, _load(ROOT / overlay))
-        ledgers.append(raw["claude"]["ledger"])
+        # AUD-042 (decision 262): a hosted Vast document composes no 649 window and no cloud
+        # policy; the decision-649 reader is a local-machine overlay (the demo overlay above).
+        assert raw.get("claude", {}).get("ledger", {}).get("reader_window") is None, name
+        assert raw["policy"]["allow_cloud"] is False, name
 
     effective_digests = set()
     for raw_ledger in ledgers:
@@ -239,9 +242,11 @@ def test_the_window_matches_the_vast_overlays_and_the_predicate_follows_the_read
     name: str,
 ) -> None:
     for path in VAST_OVERLAYS:
-        window = _load(path)["claude"]["ledger"]
-        ledger = _load(OVERLAY)["claude"]["ledger"]
-        assert {key: ledger[key] for key in window} == window
+        # AUD-042: the hosted overlays state no Claude window; the local reader is their consumer.
+        hosted = _load(path)
+        assert "claude" not in hosted, path
+        consumer = hosted["requirement_planner"]["language_fields"]["model_text_reader"]
+        assert (consumer["mode"], consumer["provider_id"]) == ("judge", "local"), path
 
     bare = RuntimeSettings.model_validate(_base(name))
     composed = RuntimeSettings.model_validate(_composed(name))

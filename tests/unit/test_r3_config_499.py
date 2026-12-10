@@ -102,11 +102,8 @@ CLOUD_OPT_IN_FILES = frozenset(
         # 135-call window `c11-edit712`; the inventory grants no runtime cloud access.
         "configs/overlays/c11-haiku-laptop-edit.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
-        # Decision 649 (584d3031): the store-transfer overlays state the judge policy the
-        # knowledge index binds; the inventory grants no runtime cloud access.
-        "configs/overlays/vast-edit.yaml",
-        "configs/overlays/vast-generation.yaml",
-        "configs/overlays/vast-knowledge-service.yaml",
+        # AUD-042: the hosted Vast overlays (vast-edit, vast-generation, vast-knowledge-service)
+        # left this list; decision 262 keeps cloud credentials off a rented host.
         "configs/r1-c06-three-route-evaluation.example.yaml",
         "configs/r1-gemini-planner-e2e.example.yaml",
     }

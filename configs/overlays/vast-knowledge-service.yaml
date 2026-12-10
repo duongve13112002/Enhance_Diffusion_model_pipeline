@@ -8,9 +8,14 @@
 # and concepts:pool (route A, decision 446). The auto-bundle lifetimes equal the flows' (the longest
 # protected deadline of a client plus knowledge.auto_bundle.deadline_margin_seconds).
 # The embedding provider is the host's own embedding service (decision 364(3)): loopback, no TLS.
-# Decision 649. The store builds receipts with the same Haiku window as the consumers.
+# Decisions 262, 649: hosted Vast keeps every cloud credential on the local machine, so this profile
+# has no Claude block and no cloud policy; the decision-649 Claude Haiku window stays in the
+# local-machine overlay. The knowledge profile refuses a vlm section ("unrelated sections"), so it
+# cannot name a local reader identity: transfer_reader stays "off" here and index stamping is a
+# local-machine step. Consumer receipts under the hosted local reader therefore have no matching
+# service policy yet (PM decision pending: tasks/STATUS.md; docs/note/R3-vast-round-plan.md s11).
 policy:
-  allow_cloud: true
+  allow_cloud: false
   allow_pose_change: false
   allow_layout_change: false
   allow_global_edit: false
@@ -21,179 +26,12 @@ policy:
   reference_asset_paste: false
   generated_region_reinsert: false
   change_kind_ceiling: []
-claude:
-  enabled: true
-  model_id: claude-haiku-5-5
-  approved_model_ids: [claude-haiku-5-5]
-  api_key_file: ./.secrets/claude.api-key
-  base_url: null
-  request_timeout_seconds: 120.0
-  sdk_max_retries: 0
-  max_response_bytes: 1048576
-  max_prompt_bytes: 294912
-  max_output_tokens: 16384
-  role_inference:
-    planner: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    audit: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    verification: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    prompt_enhancement: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    count: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    concept_card: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    merged_vlm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    merged_vlm_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    verification_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    concept_select_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    prompt_enhancement_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-    reader: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
-  thinking_evidence:
-    enabled: false
-    max_bytes_per_call: 32768
-  sampling_temperature: null
-  response_format_mode: json_schema
-  role_response_format_modes: {reader: json_schema}
-  max_images: 20
-  max_total_image_bytes: 16000000
-  image_transfer:
-    max_transfer_bytes: 7500000
-    max_edge_px: 8000
-    min_edge_px: 512
-    max_aspect_error: 0.01
-  inference_geo: null
-  prompt_cache: 'off'
-  prompt_cache_ttl: null
-  capability_snapshot_path: ./configs/providers/claude-capabilities-20261008.json
-  capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
-  ledger:
-    reader_window: store-transfer-649
-    budget_binding_migration_from_sha256: 75ba40e13e13f8f70ec558a898e9d2d5278f3c5aa16cea0c8da9acc0b87bcbf7
-    # Decision 687: merged_vlm rises 6 -> 48 inside the same window (24 demo jobs x 2 weighted
-    # calls each); the window's identity ceilings stay in role_ceiling_raise.base, so its budget
-    # hash is unchanged. scripts/raise_window_ceilings.py --apply appends the raise to the ledger.
-    named_escalation_role_limits:
-      merged_vlm: 48
-      sam_concept: 4
-      # Decision 755 (C2): required; 0/false stay out of the window hash and the 687 digest.
-      prompt_enhancement_primary: 0
-      reference_verify_primary: 0
-      concept_select_primary: 0
-      role_ceilings_partition: false
-    role_ceiling_raise:
-      authorizing_decision: "687"
-      window_budget_sha256: 8f67411d94d680c3b3df168f1c2a7b92e5987910455a4d48b7413ca2de903e4b
-      previous_raise_sha256: null
-      base:
-        role_limits:
-          planner: 0
-          audit: 0
-          verification: 5
-          reader: 5000
-        named_escalation_role_limits:
-          merged_vlm: 6
-          sam_concept: 4
-          prompt_enhancement_primary: 0
-          reference_verify_primary: 0
-          concept_select_primary: 0
-          role_ceilings_partition: false
-    path: ./runs/claude-provider/store-transfer-649.sqlite3
-    sqlite_driver: pysqlite3
-    sqlite_minimum_version: 3.51.3
-    sqlite_accepted_risk: null
-    busy_timeout_ms: 5000
-    max_successful_calls: 5000
-    max_api_errors: 20
-    escalation_window_seconds: 86400
-    role_limits:
-      planner: 0
-      audit: 0
-      verification: 5
-      reader: 5000
-  roles:
-    planner_primary:
-      enabled: false
-      repair_attempts: 0
-    planner_fallback:
-      enabled: false
-    audit:
-      enabled: false
-    verification:
-      enabled: false
-    reader:
-      enabled: true
-  evidence_directory: ./runs/claude-provider/evidence
-  escalation:
-    enabled: false
-    model_id: claude-haiku-5-5
-    roles:
-      planner:
-        enabled: false
-      prompt_enhancement:
-        enabled: false
-      verification:
-        enabled: false
-      count:
-        enabled: false
-      concept_card:
-        enabled: false
-      merged_vlm:
-        enabled: false
-      merged_vlm_primary:
-        enabled: false
-      audit:
-        enabled: false
-    triggers:
-      per_request:
-        enabled: false
-        repair_attempts: 0
-      failure_rate_window:
-        enabled: false
-        window_jobs: 10
-        failure_threshold: 0.5
-        cooldown_jobs: 10
-    budget:
-      max_calls_per_job: 3
-      max_calls_per_key_per_day: 25
-      max_calls_per_day: 10
-      max_api_errors: 20
-      usd:
-        time_zone: Asia/Ho_Chi_Minh
-        pacing: even_daily
-        monthly_credit_usd:
-          '2026-10': 0.0
-          '2026-11': 0.0
-        prices_usd_per_mtok:
-          claude-haiku-5-5:
-            standard:
-              input: 0.1
-              cache_write_5m: 0.125
-              cache_write_1h: 0.2
-              cache_read: 0.01
-              output: 0.5
-            long_prompt:
-              over_prompt_tokens: 100000
-              input: 0.5
-              cache_write_5m: 0.625
-              cache_write_1h: 1.0
-              cache_read: 0.05
-              output: 2.5
-            us_inference_multiplier: 1.1
-    primary_vlm_arm:
-      authorizing_decision: null
-      arm_id: null
-      max_window_calls: null
-      repair_attempts: null
-      job_manifest_path: null
-      job_manifest_sha256: null
-      granted_roles: null
-    disagreement_directory: ./runs/claude-provider/escalation-disagreements
 knowledge:
   index:
     transfer_reader:
-      mode: judge
+      mode: "off"
       role: audit
-      provider_id: claude
+      provider_id: local
       require_different_model: false
       timeout_seconds: 30.0
       max_calls: 1

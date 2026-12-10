@@ -179,6 +179,8 @@ class FlowSpec:
     service_docs: tuple[str, ...]
     services: tuple[str, ...]
     evidence: tuple[str, ...]
+    # The GPU members that share the card while this flow runs (``FlowProfileSpec.gpu_roster``).
+    gpu_members: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +246,37 @@ class VlmMember:
 
 
 @dataclass(frozen=True, slots=True)
+class GpuRosterMember:
+    """One GPU member of the rented card and how it holds it (PERF-002).
+
+    ``form`` ``resources``: ``source`` points at a profile ``resources`` block and the declared
+    ``share`` must equal that block's; ``bytes``: ``source`` points at a byte budget and ``idle``
+    and ``reserve_bytes`` state what the profile has no block for. ``source_doc`` is a document id
+    of the spec, ``@flow`` (the flow's runtime document) or ``None`` with ``source_file`` set.
+    """
+
+    member_id: str
+    share: str
+    handoff: str | None
+    host_kinds: tuple[str, ...]
+    form: str
+    source_doc: str | None
+    source_file: str | None
+    path: str
+    idle: str | None
+    reserve_bytes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class GpuRoster:
+    host_file: str
+    gpu: int
+    members: Mapping[str, GpuRosterMember]
+
+
+@dataclass(frozen=True, slots=True)
 class FlowProfileSpec:
+    gpu_roster: GpuRoster
     documents: Mapping[str, DocumentSpec]
     services: Mapping[str, ServiceSpec]
     evidence: Mapping[str, tuple[EvidenceRow, ...]]
@@ -500,6 +532,7 @@ def _parse_flows(raw: object) -> dict[str, FlowSpec]:
                 "service_documents",
                 "services",
                 "evidence",
+                "gpu_members",
             },
         )
         digest = body["plan_sha256"]
@@ -531,8 +564,79 @@ def _parse_flows(raw: object) -> dict[str, FlowSpec]:
             service_docs=_strings(body["service_documents"], f"{label}.service_documents"),
             services=_strings(body["services"], f"{label}.services"),
             evidence=_strings(body["evidence"], f"{label}.evidence"),
+            gpu_members=_strings(body["gpu_members"], f"{label}.gpu_members"),
         )
     return flows
+
+
+# Protocol-bound vocabulary of the roster rows (``resource_admission`` shares and idle residency).
+_ROSTER_SHARES: Final = ("time_shared", "budgeted")
+_ROSTER_IDLE: Final = ("none", "context", "model")
+_ROSTER_HANDOFFS: Final = ("host_lease", "service_lease")
+
+
+def _parse_gpu_roster(raw: object) -> GpuRoster:
+    body = _closed(raw, "gpu_roster", {"host_file", "gpu", "members"})
+    gpu = body["gpu"]
+    if type(gpu) is not int or gpu < 0:
+        raise FlowProfileError("gpu_roster.gpu must be a non-negative integer")
+    members_raw = body["members"]
+    if not isinstance(members_raw, dict) or not members_raw:
+        raise FlowProfileError("gpu_roster.members must be a non-empty mapping")
+    members: dict[str, GpuRosterMember] = {}
+    for member_id, item in members_raw.items():
+        label = f"gpu_roster.members.{member_id}"
+        row = _closed(
+            item,
+            label,
+            {"share", "handoff", "host_kinds", "form", "source", "idle", "reserve_bytes"},
+        )
+        source = _closed(row["source"], f"{label}.source", {"doc", "file", "path"})
+        if (source["doc"] is None) == (source["file"] is None):
+            raise FlowProfileError(f"{label}.source needs exactly one of doc and file")
+        share = row["share"]
+        if share not in _ROSTER_SHARES:
+            raise FlowProfileError(f"{label}.share must be one of {_ROSTER_SHARES}")
+        handoff = row["handoff"]
+        if (share == "time_shared") != (handoff in _ROSTER_HANDOFFS):
+            raise FlowProfileError(
+                f"{label}.handoff must be one of {_ROSTER_HANDOFFS} for a time_shared member "
+                "and null for a budgeted one"
+            )
+        host_kinds = _strings(row["host_kinds"], f"{label}.host_kinds")
+        if bool(host_kinds) != (handoff == "host_lease"):
+            raise FlowProfileError(f"{label}.host_kinds are required for, and only for, host_lease")
+        form = row["form"]
+        idle, reserve = row["idle"], row["reserve_bytes"]
+        if form == "resources":
+            if idle is not None or reserve is not None:
+                raise FlowProfileError(f"{label}: a resources form takes its figures from the file")
+        elif form == "bytes":
+            if idle not in _ROSTER_IDLE or type(reserve) is not int or reserve < 0:
+                raise FlowProfileError(
+                    f"{label}: a bytes form needs idle {_ROSTER_IDLE} and a reserve_bytes integer"
+                )
+        else:
+            raise FlowProfileError(f"{label}.form must be resources or bytes")
+        members[member_id] = GpuRosterMember(
+            member_id=member_id,
+            share=share,
+            handoff=handoff,
+            host_kinds=host_kinds,
+            form=form,
+            source_doc=None if source["doc"] is None else _text(source["doc"], f"{label}.doc"),
+            source_file=None
+            if source["file"] is None
+            else relative_path(source["file"], f"{label}.file", prefixes=("configs",)),
+            path=_text(source["path"], f"{label}.path"),
+            idle=idle,
+            reserve_bytes=reserve,
+        )
+    return GpuRoster(
+        host_file=relative_path(body["host_file"], "gpu_roster.host_file", prefixes=("configs",)),
+        gpu=gpu,
+        members=members,
+    )
 
 
 def _parse_arms(raw: object) -> dict[str, ArmSpec]:
@@ -776,6 +880,7 @@ def parse_spec(raw: object) -> FlowProfileSpec:
         {
             "schema",
             "notes",
+            "gpu_roster",
             "documents",
             "services",
             "evidence",
@@ -800,6 +905,7 @@ def parse_spec(raw: object) -> FlowProfileSpec:
     require_percentile(comparison["target_percentile"], "comparison.target_percentile")
     _positive_int(comparison["small_n_threshold"], "comparison.small_n_threshold")
     spec = FlowProfileSpec(
+        gpu_roster=_parse_gpu_roster(top["gpu_roster"]),
         documents=_parse_documents(top["documents"]),
         services=_parse_services(top["services"]),
         evidence=_parse_evidence(top["evidence"]),
@@ -841,6 +947,18 @@ def _cross_check(spec: FlowProfileSpec) -> None:
                 raise FlowProfileError(f"flow {flow.flow_id} needs {name} as a {kind} document")
         _known(spec.services, flow.services, f"flow {flow.flow_id} service")
         _known(spec.evidence, flow.evidence, f"flow {flow.flow_id} evidence")
+        _known(spec.gpu_roster.members, flow.gpu_members, f"flow {flow.flow_id} GPU member")
+        if len(set(flow.gpu_members)) != len(flow.gpu_members):
+            raise FlowProfileError(f"flow {flow.flow_id} lists a GPU member twice")
+    for member in spec.gpu_roster.members.values():
+        if (
+            member.source_doc is not None
+            and member.source_doc != FLOW_CONFIG_REFERENCE
+            and member.source_doc not in spec.documents
+        ):
+            raise FlowProfileError(
+                f"GPU member {member.member_id} reads the unknown document {member.source_doc}"
+            )
     for service in spec.services.values():
         if service.config != FLOW_CONFIG_REFERENCE and service.config not in spec.documents:
             relative_path(
@@ -1093,6 +1211,17 @@ def bind_evidence(
     return missing, unbound
 
 
+def _refuse_hosted_cloud(settings: Any) -> None:
+    """Decision 262: a rented host holds no cloud credential, so a hosted runtime or knowledge
+    document that asks for the cloud policy is refused at render, not at launch."""
+
+    if settings.policy.allow_cloud is not False:
+        raise ValueError(
+            "a hosted Vast document requires policy.allow_cloud=false; "
+            "provider credentials belong to the local orchestrator (decision 262)"
+        )
+
+
 def _validate(root: Path, doc: DocumentSpec, output: str) -> None:
     """Load the written file with the real loader of its kind."""
 
@@ -1100,10 +1229,12 @@ def _validate(root: Path, doc: DocumentSpec, output: str) -> None:
     from .paths import ProjectPaths
 
     if doc.kind == "runtime":
-        load_runtime_settings(output, root)
+        _refuse_hosted_cloud(load_runtime_settings(output, root).settings)
     elif doc.kind == "service":
         assert doc.service_kind is not None
-        load_service_settings(output, root, doc.service_kind)  # type: ignore[arg-type]
+        loaded = load_service_settings(output, root, doc.service_kind)  # type: ignore[arg-type]
+        if doc.service_kind == "knowledge":
+            _refuse_hosted_cloud(loaded.settings)
     elif doc.kind == "client":
         from .generation_http_client import load_generation_http_client_settings
 
@@ -1192,6 +1323,44 @@ def check_stages(
             "stage table disagrees with the rendered documents: " + "; ".join(failures)
         )
     return report
+
+
+def check_gpu_roster(
+    ctx: RenderContext, flow_id: str, flow_document: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Admit the flow's GPU members against the card (PERF-002) and report the admitted figures.
+
+    Each byte figure is read from the document or file its roster row points at (a service
+    document that is not rendered yet is built in memory); the declared residency must equal the
+    profile's. A roster over the card, or a member the host file does not declare for its
+    ``host_lease`` handoff, raises ``FlowProfileError``.
+    """
+
+    from .vast_gpu_roster import GpuRosterError, admit_roster
+
+    spec = ctx.spec
+    flow = spec.flows[flow_id]
+    values: dict[str, object] = {}
+    for member_id in flow.gpu_members:
+        member = spec.gpu_roster.members[member_id]
+        document: Mapping[str, Any]
+        if member.source_doc == FLOW_CONFIG_REFERENCE:
+            document = flow_document
+        elif member.source_doc is not None:
+            document = ctx.built.get(member.source_doc) or build_document(
+                ctx.root, spec.documents[member.source_doc], base_config=ctx.base_config
+            )
+        else:
+            assert member.source_file is not None
+            document = _read_yaml(ctx.root, member.source_file)
+        try:
+            values[member_id] = lookup(document, member.path)
+        except FlowProfileError as error:
+            raise FlowProfileError(f"GPU member {member_id}: {error}") from error
+    try:
+        return admit_roster(ctx.root, spec.gpu_roster, flow_id, flow.gpu_members, values)
+    except GpuRosterError as error:
+        raise FlowProfileError(str(error)) from error
 
 
 # ---------------------------------------------------------------------------------------
@@ -1363,6 +1532,9 @@ def render_flow(
         plan_path = variant.output
     documents = {"config": config_out}
     write_document(ctx.root, config_doc, built, config_out)
+    # PERF-002: a roster over the card is a configuration error, refused once the profile itself
+    # loads; the admitted figures go into the report.
+    result["gpu_roster"] = check_gpu_roster(ctx, flow_id, built)
     if flow.client_doc:
         client_doc = spec.documents[flow.client_doc]
         client_out = arm_output(tag, "client") if tag else client_doc.output

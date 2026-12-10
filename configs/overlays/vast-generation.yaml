@@ -57,9 +57,12 @@ vlm:
     # Decision 755 (D4): required beside the rewrite; a loop guard, not a prompt limit (the
     # generator's prompt-length handling stays the authority). 1024 = the decided r6e value.
     rewrite_max_output_tokens: 1024
-# Decision 649. Consumer receipts bind the same judge policy as the knowledge index.
+# Decisions 262, 649: hosted Vast keeps every cloud credential on the local machine, so the
+# model-text reader (and the knowledge index receipts it binds) read through the configured local
+# provider, role audit = the L40S VLM of the rendered profile. The decision-649 Claude Haiku
+# reader and its window stay in the local-machine overlay (demo-8gb-store-reader.yaml).
 policy:
-  allow_cloud: true
+  allow_cloud: false
 requirement_planner:
   language_fields:
     mode: required
@@ -71,60 +74,16 @@ requirement_planner:
     model_text_reader:
       mode: judge
       role: audit
-      provider_id: claude
+      provider_id: local
       require_different_model: false
       timeout_seconds: 30.0
       max_calls: 1
-claude:
-  enabled: true
-  model_id: claude-haiku-5-5
-  roles:
-    reader:
-      enabled: true
-  ledger:
-    reader_window: store-transfer-649
-    budget_binding_migration_from_sha256: 75ba40e13e13f8f70ec558a898e9d2d5278f3c5aa16cea0c8da9acc0b87bcbf7
-    # Decision 687: merged_vlm rises 6 -> 48 inside the same window (24 demo jobs x 2 weighted
-    # calls each); the window's identity ceilings stay in role_ceiling_raise.base, so its budget
-    # hash is unchanged. scripts/raise_window_ceilings.py --apply appends the raise to the ledger.
-    named_escalation_role_limits:
-      merged_vlm: 48
-      sam_concept: 4
-      # Decision 755 (C2): required; 0/false stay out of the window hash and the 687 digest.
-      prompt_enhancement_primary: 0
-      reference_verify_primary: 0
-      concept_select_primary: 0
-      role_ceilings_partition: false
-    role_ceiling_raise:
-      authorizing_decision: "687"
-      window_budget_sha256: 8f67411d94d680c3b3df168f1c2a7b92e5987910455a4d48b7413ca2de903e4b
-      previous_raise_sha256: null
-      base:
-        role_limits:
-          planner: 0
-          audit: 0
-          verification: 5
-          reader: 5000
-        named_escalation_role_limits:
-          merged_vlm: 6
-          sam_concept: 4
-          prompt_enhancement_primary: 0
-          reference_verify_primary: 0
-          concept_select_primary: 0
-          role_ceilings_partition: false
-    path: ./runs/claude-provider/store-transfer-649.sqlite3
-    max_successful_calls: 5000
-    role_limits:
-      planner: 0
-      audit: 0
-      verification: 5
-      reader: 5000
 knowledge:
   index:
     transfer_reader:
       mode: judge
       role: audit
-      provider_id: claude
+      provider_id: local
       require_different_model: false
       timeout_seconds: 30.0
       max_calls: 1

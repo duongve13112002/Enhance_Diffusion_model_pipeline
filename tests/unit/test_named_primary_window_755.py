@@ -66,12 +66,9 @@ NEW = "c11-haiku-laptop-2"
 OLD = "c11-haiku-laptop"
 # Tracked overlays carrying named limits and their stored (decision 649/687) window hash.
 STORED_649 = "8f67411d94d680c3b3df168f1c2a7b92e5987910455a4d48b7413ca2de903e4b"
-NAMED_OVERLAYS = (
-    "configs/overlays/vast-generation.yaml",
-    "configs/overlays/vast-edit.yaml",
-    "configs/overlays/vast-knowledge-service.yaml",
-    "configs/overlays/demo-8gb-store-reader.yaml",
-)
+# AUD-042: the hosted Vast overlays no longer carry the 649 window (decision 262); the local
+# demo overlay is the one tracked home of the decision-649 reader.
+NAMED_OVERLAYS = ("configs/overlays/demo-8gb-store-reader.yaml",)
 
 
 class Clock:
