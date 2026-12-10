@@ -14,12 +14,13 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.concept_pool_contracts import POOL_FAILURES, POOL_RETRIEVAL_TIMEOUT
+from image_correction.concept_pool_contracts import POOL_FAILURES
 from image_correction.concept_selection_schema import POOL_FAILED, POOL_UNAVAILABLE
 from image_correction.generation_references import reference_trim_record
 from scripts.r3_e2e import pm_resolution as writer
 from scripts.r3_e2e import previous_job_gate as gate
 from scripts.r3_e2e import resolution_check as res
+from scripts.r3_e2e.resolution_check import POOL_RETRIEVAL_TIMEOUT
 from tests.unit.test_concept_pool_config import KNOWLEDGE_PROFILE, _payload, _raw
 from tests.unit.test_r3_pm_resolution import (
     DECIDED,

@@ -55,9 +55,6 @@ POOL_FAILURES: Final[tuple[str, ...]] = (
     "retrieval_busy",
     "internal_error",
 )
-# Protocol-bound: the failure code a pool request that reached its service-side deadline carries
-# (a member of ``POOL_FAILURES``; the PM pool resolution names it, so it is not re-typed there).
-POOL_RETRIEVAL_TIMEOUT: Final = "retrieval_timeout"
 PoolFailure = Literal[
     "text_unusable",
     "prompt_too_long",
@@ -281,7 +278,6 @@ __all__ = [
     "CONCEPT_POOL_CONTRACT_VERSION",
     "MAX_WIRE_POOL_CONCEPTS",
     "POOL_FAILURES",
-    "POOL_RETRIEVAL_TIMEOUT",
     "RESTORATION_NOT_ELIGIBLE",
     "RESTORATION_OFF",
     "RESTORATION_RESTORED",

@@ -88,7 +88,6 @@ from image_correction.claude_settings import (
     resolve_response_format_mode,
 )
 from image_correction.concept_mentions import MODEL_READING_MISSING
-from image_correction.concept_pool_contracts import POOL_RETRIEVAL_TIMEOUT
 from image_correction.concept_selection_schema import POOL_FAILED, POOL_UNAVAILABLE
 from image_correction.config import ConfigurationError, load_service_settings
 from image_correction.e2e_job_evidence import (
@@ -162,6 +161,10 @@ else:
 # Protocol-bound: the resolution record schema, its exact key sets and its writer.
 RESOLUTION_SCHEMA: Final = "pm-resolution/1"
 RESOLVES: Final = "references_zero"
+# Protocol-bound: the concept-pool service failure code of a request that hit its service-side
+# deadline (a member of ``concept_pool_contracts.POOL_FAILURES``, pinned by a test). Kept here, not
+# in ``src``, because ``concept_pool_contracts.py`` is a qualification-bound implementation file.
+POOL_RETRIEVAL_TIMEOUT: Final = "retrieval_timeout"
 WRITER: Final = "pm"
 PLANNER_FAILURE: Final = "planner_failure"
 KEYWORD_JUDGE_FAILURE: Final = "keyword_judge_failure"
