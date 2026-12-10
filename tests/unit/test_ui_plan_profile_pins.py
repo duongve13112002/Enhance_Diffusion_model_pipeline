@@ -13,6 +13,7 @@ from image_correction.config import load_runtime_settings, runtime_settings_iden
 from tests.support.profile_identity_history import (
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_c13le_concept_repair,
+    restore_pre_retfix_pool_timeout,
     restore_pre_v16_planner_settings,
 )
 from tests.unit.test_call_limit_null import STACKS
@@ -45,6 +46,10 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     restore_pre_v16_planner_settings(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
+    # retfix raised the route-A client ``pool_timeout_seconds`` 65.0 -> 105.0 in the two 8 GB
+    # profiles (the knowledge pool deadline rose 60.0 -> 100.0); ``current`` carries it and
+    # ``prior`` predates it.
+    restore_pre_retfix_pool_timeout(payload)
     # 3644d8c7 (STATUS.md 2026-12-08, PM decision pending user review) raised the auto-bundle
     # client bound of the route-a-generation overlay 1 MiB -> 8 MiB; ``current`` carries it and
     # ``prior`` (batch 458b7a83) predates it. The six entries that include that overlay move.

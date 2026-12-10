@@ -48,7 +48,10 @@ knowledge:
     model_pool_profile: configs/services/concept-models.dev-8gb.example.yaml
     # Equals the wire ceiling of concept-pool-v1 at most and one embedding input.
     max_prompt_characters: 2000
-    pool_seconds: 60.0
+    # One pool request loads the restorer and the embedder in turn under the one GPU lease on the
+    # 8 GB board; 60.0 left no headroom for a slow start (see demo-8gb-generation-flow.yaml). Below
+    # the base api.request_timeout_seconds (120.0).
+    pool_seconds: 100.0
     catalogue_build_seconds: 900.0
     max_concurrent_requests: 2
     max_queue_requests: 8

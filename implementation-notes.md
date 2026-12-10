@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Concept-pool headroom and reader empty roster (decision 927, R-261)
+
+Live job `lr779-gen-cnt-04-r15` lost every keyword to the knowledge `pool_seconds` 60 deadline (restorer then embedder per request under one 8 GB lease; 12-08 four-keyword pools took 28-38 s). 8 GB profiles now give the service 100 s, the client 105 s and the two-round correction catalogue 400 s. The reader prompt states that an empty roster means `outside_roster` false, never null; `require_complete_answers` stays fail-closed, and a refused answer's enumerated values go to `reason_detail`. The real 12-10 reply was not stored, so fix B is hypothesis-backed until the next live job. Diagnosis: `.tmp/retrto/TASK.md` (not tracked).
+
 ## r13 planner repair lineage (R-261)
 
 The partial v6 projection uses the validator's edge checks before protecting source-bound dependencies, relation anchors or command coverage. Duplicate pointers preserve one legal occurrence. [Hash-matched replay](docs/note/R3-planner-v16-binding.md#r13-entity-target-refusal-and-repair)

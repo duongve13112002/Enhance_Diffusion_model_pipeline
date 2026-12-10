@@ -48,7 +48,9 @@ referring to an image: decide from the whole field, without stripping quoted tex
 The text view is normalized once with Unicode NFKC; original bytes are separately hash-bound.
 For every field answer the whole-text presence question even when no images are attached.
 Also answer outside_roster: does any reference name an absent/out-of-range/unaligned image?
-Unknown alignment is null. Answer every listed image index, in order: affirmed (positively
+With listed images, unknown alignment is null. With an empty image_indexes list there is no
+alignment to be unknown: outside_roster is true when the text refers to any image, otherwise
+false, and never null. Answer every listed image index, in order: affirmed (positively
 referenced), negated (mentioned but excluded), absent (not mentioned), or unknown.
 Never infer an empty reference set from the writer's stated indexes. Read independently.
 Copy request_sha256 and binding_sha256 exactly and return only the complete requested JSON.
@@ -550,8 +552,10 @@ class ModelTextReader:
         except Exception as error:
             if isinstance(error, ReadingAnswerError):
                 code = "model_text_reader_" + error.code
-                session.invalidate(code)
-                raise ModelTextReadingError(code, error.confirmed, error.unknown) from None
+                session.invalidate(code, error.detail)
+                raise ModelTextReadingError(
+                    code, error.confirmed, error.unknown, error.detail
+                ) from None
             if isinstance(error, ModelTextReadingError):
                 session.invalidate(error.code, error.detail)
                 raise error from None

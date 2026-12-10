@@ -2241,7 +2241,9 @@ generation_pipeline:
       max_reason_characters: 200
       max_pool_candidates: 8
       call_timeout_seconds: 50.0
-      pool_timeout_seconds: 65.0
+      # Above the knowledge service's concept_pool.pool_seconds (100.0 in the 8 GB overlays), so the
+      # service's own retrieval_timeout answer arrives before this client deadline.
+      pool_timeout_seconds: 105.0
       stage_seconds: 300
       max_pool_response_bytes: 1048576
       order_policy: score_desc
@@ -2708,7 +2710,11 @@ correction:
       timeout_seconds: null
     knowledge: null
     catalogue:
-      selection: *laptop_concept_selection
+      selection:
+        <<: *laptop_concept_selection
+        # The correction catalogue searches 8 keywords (2 pool rounds of 105.0 s plus 3 calls of
+        # 50.0 s), more than the generation stage's 4, whose job deadline has no slack for it.
+        stage_seconds: 400
       reserve_per_keyword: 1
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.

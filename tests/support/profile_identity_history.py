@@ -404,6 +404,54 @@ def pre_c13le_concept_repair_overlay_bytes(data: bytes) -> bytes:
     return _with_concept_repair(data, CONCEPT_REPAIR_OVERLAY_COMMENT + CONCEPT_REPAIR_LINE)
 
 
+POOL_TIMEOUT_65_LINE = b"      pool_timeout_seconds: 65.0\n"
+POOL_TIMEOUT_105_BLOCK = (
+    b"      # Above the knowledge service's concept_pool.pool_seconds (100.0 in the 8 GB overlays),"
+    b" so the\n"
+    b"      # service's own retrieval_timeout answer arrives before this client deadline.\n"
+    b"      pool_timeout_seconds: 105.0\n"
+)
+CATALOGUE_ALIAS = (
+    b"    catalogue:\n      selection: *laptop_concept_selection\n      reserve_per_keyword: 1\n"
+)
+CATALOGUE_STAGE_400 = (
+    b"    catalogue:\n"
+    b"      selection:\n"
+    b"        <<: *laptop_concept_selection\n"
+    b"        # The correction catalogue searches 8 keywords (2 pool rounds of 105.0 s plus 3 calls"
+    b" of\n"
+    b"        # 50.0 s), more than the generation stage's 4, whose job deadline has no slack for"
+    b" it.\n"
+    b"        stage_seconds: 400\n"
+    b"      reserve_per_keyword: 1\n"
+)
+
+
+def pre_retfix_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse retfix's edited leaves of the route-A selection block of an 8 GB base profile.
+
+    The knowledge service's pool deadline rose 60.0 -> 100.0 on the 8 GB board, so the client
+    ``pool_timeout_seconds`` moved 65.0 -> 105.0 (with a two-line comment) and the correction
+    catalogue's own selection (8 keywords, two pool rounds) got ``stage_seconds`` 400 instead of
+    sharing the generation stage's 300. Each block must occur exactly once, so any other byte
+    change still moves the pin.
+    """
+    data = _replace_overlay_bytes(data, POOL_TIMEOUT_105_BLOCK, POOL_TIMEOUT_65_LINE)
+    if CATALOGUE_STAGE_400 in data:
+        data = _replace_overlay_bytes(data, CATALOGUE_STAGE_400, CATALOGUE_ALIAS)
+    return data
+
+
+def restore_pre_retfix_pool_timeout(payload: dict[str, Any]) -> dict[str, Any]:
+    """Put the pre-retfix client pool deadline (65.0) and the shared stage deadline (300) back."""
+    for selection in _route_a_selections(payload):
+        if selection.get("pool_timeout_seconds") == 105.0:
+            selection["pool_timeout_seconds"] = 65.0
+        if selection.get("stage_seconds") == 400:
+            selection["stage_seconds"] = 300
+    return payload
+
+
 def _route_a_selections(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Every ``GenerationConceptSelectionSettings`` dump: the generation stage and the correction
     catalogue's selection (the 8 GB bases alias one YAML block into both)."""

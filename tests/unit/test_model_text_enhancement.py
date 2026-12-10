@@ -132,6 +132,23 @@ async def test_invalid_reader_reply_records_safe_diagnostic_in_enhancement_linea
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [False, True])
+async def test_null_outside_roster_on_an_empty_roster_falls_back_and_shows_the_values(structured):
+    # retfix: live job lr779-gen-cnt-04-r15 kept only the code; the lineage now names the values.
+    answers = [{"field_id": "F1", "presence": "absent", "outside_roster": None, "indexes": []}]
+    with job():
+        answer, lineage = await call(
+            enhancer(reader(ScriptedReader(answers))), "PRIVATE-CANDIDATE", structured=structured
+        )
+    assert answer == (None, "model_text_reader_unbound")
+    assert lineage["reason_detail"] == (
+        "field=F1 presence=absent outside_roster=null unknown_indexes=-"
+    )
+    assert "PRIVATE-CANDIDATE" not in json.dumps(lineage)
+    assert "model_text_reading" not in lineage and not lineage["verified"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("control", ["\u200b", "\u200c", "\u2060", "\ufeff"])
 async def test_invisible_candidate_refuses_before_reader_or_ledger_call(control):
     scripted = ScriptedReader()

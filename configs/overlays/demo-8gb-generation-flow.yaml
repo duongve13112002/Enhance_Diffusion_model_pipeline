@@ -69,7 +69,12 @@ knowledge:
     model_pool_profile: configs/services/concept-models.dev-8gb.example.yaml
     # Equals the wire ceiling of concept-pool-v1 at most and one embedding input.
     max_prompt_characters: 2000
-    pool_seconds: 60.0
+    # Deadline of one pool request: slot wait, restorer load, embedder load, rank. On the 8 GB board
+    # each request loads both models in turn under the one GPU lease; measured 4-keyword stages took
+    # 28.2 s and 38.3 s, and a slow start of about 27 s made 60.0 fail every keyword with
+    # retrieval_timeout (job lr779-gen-cnt-04-r15). Below the base api.request_timeout_seconds
+    # (120.0); the generation client's pool_timeout_seconds must stay above this value.
+    pool_seconds: 100.0
     catalogue_build_seconds: 900.0
     max_concurrent_requests: 2
     max_queue_requests: 8

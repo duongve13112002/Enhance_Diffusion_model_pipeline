@@ -807,3 +807,122 @@ def test_failure_and_detail_come_from_one_stored_pair():
         assert (session.failure, session.failure_detail) == (None, None)
         session.invalidate("model_text_reader_failed", "KeyError")
         assert session._first_failure == ("model_text_reader_failed", "KeyError")
+
+
+# retfix (R-261): live job lr779-gen-cnt-04-r15 refused the `enhancer.candidate` read with an empty
+# roster as `model_text_reader_unbound` and kept no value. The doubles below are labelled test
+# replies; none is reader evidence.
+EMPTY_ROSTER_ANSWER = {
+    "field_id": "F1",
+    "presence": "absent",
+    "outside_roster": False,
+    "indexes": [],
+}
+# The digest of the reader prompt before the empty-roster sentence was added.
+PRE_RETFIX_TEMPLATE_SHA256 = "631e1f5ef1ed5cc884a0631df1a967490d8d27b51cac9c21559a9a573b9bca4a"
+
+
+def test_the_reader_prompt_states_the_empty_roster_rule_and_the_template_digest_follows_it():
+    double = ScriptedReader()
+    with job():
+        reader(double).read([field()], ())
+    system = double.calls[0]["system_text"]
+    assert "empty image_indexes list" in system and "never null" in system
+    assert "With listed images, unknown alignment is null" in system
+    assert hashlib.sha256(system.encode("utf-8")).hexdigest() == MODEL_TEXT_TEMPLATE_SHA256
+    assert MODEL_TEXT_TEMPLATE_SHA256 != PRE_RETFIX_TEMPLATE_SHA256
+
+
+def test_an_empty_roster_answer_of_false_is_accepted():
+    with job():
+        receipt = reader(ScriptedReader([EMPTY_ROSTER_ANSWER])).read([field()], ())
+    assert receipt.fields[0].outside_roster is False and receipt.fields[0].presence == "absent"
+
+
+@pytest.mark.parametrize(
+    ("answer", "detail"),
+    [
+        (
+            {**EMPTY_ROSTER_ANSWER, "outside_roster": None},
+            "field=F1 presence=absent outside_roster=null unknown_indexes=-",
+        ),
+        (
+            {**EMPTY_ROSTER_ANSWER, "outside_roster": True},
+            "field=F1 presence=absent outside_roster=true unknown_indexes=-",
+        ),
+        (
+            {**EMPTY_ROSTER_ANSWER, "presence": "unknown"},
+            "field=F1 presence=unknown outside_roster=false unknown_indexes=-",
+        ),
+    ],
+)
+def test_an_unresolved_empty_roster_answer_stays_refused_and_records_its_values(answer, detail):
+    secret = "PRIVATE-FIELD-TEXT"
+    with job() as session, pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader([answer])).read([field(secret)], ())
+    assert caught.value.code == "model_text_reader_unbound"
+    assert caught.value.detail == detail == session.failure_detail
+    assert session.failure == "model_text_reader_unbound"
+    assert secret not in str(caught.value.detail)
+
+
+def test_an_unknown_index_is_refused_and_its_position_recorded():
+    answer = {
+        "field_id": "F1",
+        "presence": "absent",
+        "outside_roster": False,
+        "indexes": [{"index": 1, "verdict": "absent"}, {"index": 2, "verdict": "unknown"}],
+    }
+    with job(), pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader([answer])).read([field()], ROSTER)
+    assert caught.value.code == "model_text_reader_unknown"
+    assert caught.value.unknown == (2,)
+    assert caught.value.detail == "field=F1 presence=absent outside_roster=false unknown_indexes=2"
+
+
+def test_a_mismatch_keeps_its_code_and_records_no_detail():
+    answer = {
+        "field_id": "F1",
+        "presence": "present",
+        "outside_roster": False,
+        "indexes": [{"index": 1, "verdict": "affirmed"}, {"index": 2, "verdict": "absent"}],
+    }
+    with job(), pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader([answer])).read([field()], ROSTER)
+    assert (caught.value.code, caught.value.detail) == ("model_text_reader_mismatch", None)
+
+
+@given(
+    st.integers(min_value=0, max_value=3).flatmap(
+        lambda size: st.tuples(
+            st.just(size),
+            st.sampled_from(["present", "absent", "unknown"]),
+            st.sampled_from([True, False, None]),
+            st.lists(
+                st.sampled_from(["affirmed", "negated", "absent", "unknown"]),
+                min_size=size,
+                max_size=size,
+            ),
+        )
+    )
+)
+def test_no_reply_ever_turns_an_unknown_into_a_pass(case):
+    # Invariant: a read returns only when presence is known, outside_roster is false and no
+    # listed image is unknown, for an empty roster and for any listed one.
+    size, presence, outside, verdicts = case
+    answer = {
+        "field_id": "F1",
+        "presence": presence,
+        "outside_roster": outside,
+        "indexes": [{"index": n, "verdict": v} for n, v in enumerate(verdicts, 1)],
+    }
+    roster = tuple(chr(ord("a") + n) * 64 for n in range(size))
+    with job():
+        try:
+            receipt = reader(ScriptedReader([answer])).read([field()], roster)
+        except ModelTextReadingError as error:
+            assert error.code.startswith("model_text_reader_")
+            return
+    stored = receipt.fields[0]
+    assert stored.presence != "unknown" and stored.outside_roster is False
+    assert all(item.verdict != "unknown" for item in stored.indexes)

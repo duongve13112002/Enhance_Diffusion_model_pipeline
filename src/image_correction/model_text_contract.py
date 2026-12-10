@@ -268,11 +268,32 @@ def parse_reply(content: str) -> ReadingReply:
 
 
 class ReadingAnswerError(ValueError):
-    """Validated diagnostic sets only; a refused answer is never a receipt."""
+    """Validated diagnostic sets only; a refused answer is never a receipt.
 
-    def __init__(self, code: str, confirmed: tuple[int, ...], unknown: tuple[int, ...]) -> None:
-        self.code, self.confirmed, self.unknown = code, confirmed, unknown
+    ``detail`` (set for an unresolved answer) lists the refused answer's enumerated values, never
+    field text, so a failed job record shows which value the reader gave.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        confirmed: tuple[int, ...],
+        unknown: tuple[int, ...],
+        detail: str | None = None,
+    ) -> None:
+        self.code, self.confirmed, self.unknown, self.detail = code, confirmed, unknown, detail
         super().__init__(code)
+
+
+def _unresolved_detail(position: int, answer: FieldAnswer, unknown: tuple[int, ...]) -> str:
+    """Only closed vocabularies and integers: presence, outside_roster, unknown indexes."""
+
+    outside = "null" if answer.outside_roster is None else str(answer.outside_roster).lower()
+    listed = ",".join(str(index) for index in unknown) or "-"
+    return (
+        f"field=F{position + 1} presence={answer.presence} outside_roster={outside} "
+        f"unknown_indexes={listed}"
+    )
 
 
 def require_complete_answers(
@@ -295,7 +316,12 @@ def require_complete_answers(
             or answer.outside_roster is not False
             or any(item.verdict == "unknown" for item in answer.indexes)
         ):
-            raise ReadingAnswerError("unknown" if unknown else "unbound", mentioned, unknown)
+            raise ReadingAnswerError(
+                "unknown" if unknown else "unbound",
+                mentioned,
+                unknown,
+                _unresolved_detail(position, answer, unknown),
+            )
         if (answer.presence == "present") != bool(mentioned):
             raise ReplyValidationError(f"fields.{position}.presence_consistency")
         if mentioned != tuple(sorted(field.stated_indexes)):
