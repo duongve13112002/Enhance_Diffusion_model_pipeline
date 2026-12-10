@@ -85,6 +85,7 @@ from image_correction.vlm_diagnostic import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.module_view import ModuleView
 from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_requirement_planner import invocation
@@ -1205,13 +1206,18 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
 
     source = attachment("SOURCE", "fox-source", (200, 10, 10))
     audit, audit_validator = audit_stage(
-        value.ledger, original_prompt=invocation().original_prompt.raw_content, source=source
+        value.ledger,
+        original_prompt=invocation().original_prompt.raw_content,
+        source=source,
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
     )
     assert audit.stage_role == "audit" and audit.images == (source,)
     # The diagnostic records the verdict call under its own revision (V02), not the edit call's V01.
     assert audit.prompt_revision == OBSERVATION_AUDIT_OBSERVE_REVISION
     assert audit.prompt_revision != OBSERVATION_AUDIT_REVISION
-    assert audit.response_schema() == observation_schema(value.ledger)
+    assert audit.response_schema() == observation_schema(
+        value.ledger, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
+    )
     answers = {
         key: {
             "requirement": item["properties"]["requirement"]["const"],
@@ -1490,7 +1496,10 @@ def audit_fixture() -> tuple[VlmStageRequest, Callable[[Any], Any], dict[str, An
     ledger = validator_for("qwen_thinking_off")(json.loads(valid_payload())).ledger
     source = attachment("SOURCE", "fox-source", (200, 10, 10))
     audit, audit_validator = audit_stage(
-        ledger, original_prompt=invocation().original_prompt.raw_content, source=source
+        ledger,
+        original_prompt=invocation().original_prompt.raw_content,
+        source=source,
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
     )
     answers = {
         key: {
@@ -1777,8 +1786,8 @@ def test_deployed_diagnostic_coverage_requires_the_model_declaration() -> None:
     assert omitted.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     assert covered.coverage_verdict is CoverageVerdict.TRUSTED
     with pytest.raises(ObservationAuditError):
-        observation_schema(omitted)
-    observation_schema(covered)
+        observation_schema(omitted, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
+    observation_schema(covered, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
 
 
 @pytest.mark.parametrize("driver_name", ["stdlib", "pysqlite3"])

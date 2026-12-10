@@ -826,7 +826,12 @@ def _run_case(
         record["stages"]["audit"] = {"status": "not_run", "reason": "no_complete_ledger"}
         record["stages"]["verification"] = {"status": "not_run", "reason": "no_complete_ledger"}
         return record
-    request, validator = audit_stage(ledger, original_prompt=item.case.prompt, source=item.source)
+    request, validator = audit_stage(
+        ledger,
+        original_prompt=item.case.prompt,
+        source=item.source,
+        not_applicable_kinds=context.planner.audit_not_applicable_kinds,
+    )
     record["stages"]["audit"] = _summaries(root, run_arms("audit", request, lambda _arm: validator))
     if item.candidate is None or item.case.verification is None:
         record["stages"]["verification"] = {"status": "not_run", "reason": "no_candidate"}

@@ -548,6 +548,11 @@ def requirement_audit_runtime_from_settings(
             resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
         ),
         protocol=planner_settings.audit_protocol,
+        not_applicable_kinds=(
+            planner_settings.audit_not_applicable_kinds
+            if planner_settings.audit_protocol == "observation_first_v1"
+            else None
+        ),
         # R3 S8: without a semantic guard no proposal can ever be attested, so the
         # placement call is not spent; the stop keeps ``placement_not_configured``.
         # Editor-placed ADD (289a) sends no boxes, so no placement call is made.

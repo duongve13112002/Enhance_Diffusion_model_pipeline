@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import pytest
@@ -19,12 +20,9 @@ from image_correction.generation_acceptance import (
     build_generation_verification_request,
     judge_candidate,
 )
-from image_correction.observation_audit import (
-    assemble_audit_plan,
-    observation_schema,
-    parse_observations,
-    preservation_goals,
-)
+from image_correction.observation_audit import assemble_audit_plan, preservation_goals
+from image_correction.observation_audit import observation_schema as _observation_schema
+from image_correction.observation_audit import parse_observations as _parse_observations
 from image_correction.requirement_ledger import (
     CarrierRow,
     RequirementLedger,
@@ -39,6 +37,7 @@ from image_correction.requirement_reconciliation import (
 )
 from image_correction.support_assembly import frozen_requirements
 from image_correction.vlm_diagnostic import verification_requirements
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.planner_payload import model_item, model_ledger
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
@@ -46,6 +45,10 @@ from tests.unit.generation_acceptance_doubles import (
     generation_candidate,
     report_for_request,
 )
+
+# Decision 930: the verdict call names the committed N/A kinds.
+observation_schema = partial(_observation_schema, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
+parse_observations = partial(_parse_observations, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
 
 _VIETNAMESE = "Cô gái mặc áo dài đỏ, không đội nón lá"
 

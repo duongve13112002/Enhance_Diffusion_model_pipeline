@@ -36,7 +36,7 @@ from image_correction.gpu_lease import (
     GpuLeasePolicy,
     GpuLeaseTimeoutError,
 )
-from image_correction.observation_audit import observation_schema
+from image_correction.observation_audit import AUDIT_ALWAYS_VISUAL_KINDS, observation_schema
 from image_correction.observation_verify import verification_schema
 from image_correction.qwen_service import (
     QwenLeaseStrandedError,
@@ -1319,7 +1319,12 @@ def test_gateway_example_caps_admit_the_real_client_worst_case(project_root: Pat
         max_json_schema_bytes=service.max_json_schema_bytes,
         max_json_schema_depth=service.max_json_schema_depth,
     )
-    for schema in (observation_schema(ledger), largest):  # type: ignore[arg-type]
+    # The widest N/A offer: every kind the loader admits (the always-visual kinds never get it).
+    widest = tuple(
+        kind.value for kind in RequirementKind if kind.value not in AUDIT_ALWAYS_VISUAL_KINDS
+    )
+    observed = observation_schema(ledger, not_applicable_kinds=widest)  # type: ignore[arg-type]
+    for schema in (observed, largest):
         body = schema_chat(schema)
         assert len(body) <= service.max_request_bytes
         assert validate_gateway_request(body, policy)

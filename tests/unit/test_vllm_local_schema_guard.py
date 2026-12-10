@@ -320,9 +320,10 @@ def _audit_plan() -> dict[str, Any]:
 
 def _observation() -> dict[str, Any]:
     from image_correction.observation_audit import observation_schema
+    from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
     from tests.unit.test_observation_audit import ledger
 
-    return observation_schema(ledger())
+    return observation_schema(ledger(), not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
 
 
 def _edit(count_removal: bool) -> Callable[[], dict[str, Any]]:
@@ -658,7 +659,8 @@ PINNED_DIGESTS: dict[str, str] = {
     "merged-plan": "a39d7281975155a5ceb5b86d8b4e088481a16ce62e9ff19889cdd74556eceddf",
     "model-memory": "7c22f2d71ee747c1b363dc721d7a137b0c3b3406c357f7df78fc17c55e20ecb8",
     "model-text-reading": "6e50f95eb6975bcb9b165679bb00f9b68bd52264ff220357cdc76abb80579e76",
-    "observation-verdicts": "8b51ae45c7ab11c352870dfaee03802d0f295acf5f275ae6c4ea3af280683592",
+    # Decision 930 re-pin: N/A is offered only to the listed kinds, not entity or negative rows.
+    "observation-verdicts": "a527a701e3daf4350f5b26e531818382daffd25924951b07386f8adbf5c74cc8",
     "placement-batch": "67d7c6131c5aa3e6634a9c08ee3f1d4f6fe955e63ad846fc2d75ddc1a48b0c0f",
     "planner-all-fields": "e31f3a1d3442f150f208584d32d44703bacfa0764c902949ef1b8f8ee5825b22",
     "planner-candidate-language": (

@@ -58,6 +58,10 @@ GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
 # product maximum (decision 278).
 # Protocol-bound parser bound of ``n.default`` (the same parser bound).
 PRODUCT_N_SANITY_BOUND = MAX_CANDIDATES_PER_JOB
+# Protocol-bound record codes of why a job runs with its n (decision 929).
+CANDIDATE_COUNT_EXPLICIT = "explicit_n"
+CANDIDATE_COUNT_DEFAULT = "profile_default"
+CANDIDATE_COUNT_REQUIREMENT = "count_requirement"
 # Protocol-bound parser bound of a generator's dispatch window (``batch.parallel_calls``),
 # the same bound as the client's ``max_concurrent_requests``.
 # Protocol-bound prompt-budget rule ids (R-245): each names one encoder template and one
@@ -179,6 +183,9 @@ class ProductCountSettings(GenerationModel):
     """Profile default of images per generation request; there is no product maximum."""
 
     default: StrictInt = Field(ge=1, le=PRODUCT_N_SANITY_BOUND)
+    # Decision 929: the n of a job that left n unset and whose trusted ledger has a COUNT
+    # requirement; it only raises (the effective n is ``max(default, this)``). Required.
+    when_count_requirement: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -186,6 +193,20 @@ class ProductCountSettings(GenerationModel):
         if isinstance(value, Mapping) and "max" in value:
             raise ValueError(REMOVED_N_MAX_MESSAGE)
         return value
+
+    @model_validator(mode="after")
+    def refuse_an_unservable_count_n(self) -> ProductCountSettings:
+        # Protocol-bound, not a product cap: the request parser serves at most
+        # PRODUCT_N_SANITY_BOUND candidates (the bound ``default`` carries), so a larger count n
+        # could never run and is refused at load instead of failing every count job.
+        if self.when_count_requirement > PRODUCT_N_SANITY_BOUND:
+            raise ValueError("n.when_count_requirement exceeds the request parser bound")
+        return self
+
+    def upper_bound(self) -> int:
+        """The largest n a job that left n unset can receive (admission checks this one)."""
+
+        return max(self.default, self.when_count_requirement)
 
 
 # Protocol-bound schema id of the measurement binding digest.
@@ -648,6 +669,27 @@ class GenerationPipelineSettings(GenerationModel):
         if n > MAX_CANDIDATES_PER_JOB:
             raise RequestParserBoundError(n, MAX_CANDIDATES_PER_JOB)
         return n
+
+    def resolve_count_bound(self, n: object = None) -> int:
+        """The largest n the job may run with: an explicit n as sent, else the profile's
+        count-conditional upper bound (decision 929). Refusals as :meth:`resolve_count`."""
+
+        if n is not None:
+            return self.resolve_count(n)
+        return self.resolve_count(self.n.upper_bound())
+
+    def candidate_count(self, n: object, *, count_requirement: bool) -> tuple[int, str]:
+        """The effective n after the trusted ledger and its reason (decision 929).
+
+        An explicit n is never raised; an unset n takes ``when_count_requirement`` only when it
+        is larger than the default and the ledger has a COUNT requirement.
+        """
+
+        if n is not None:
+            return self.resolve_count(n), CANDIDATE_COUNT_EXPLICIT
+        if count_requirement and self.n.when_count_requirement > self.n.default:
+            return self.resolve_count(self.n.when_count_requirement), CANDIDATE_COUNT_REQUIREMENT
+        return self.resolve_count(None), CANDIDATE_COUNT_DEFAULT
 
 
 def check_deadline_feasible(

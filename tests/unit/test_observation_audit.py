@@ -7,6 +7,7 @@ import re
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -56,10 +57,14 @@ from image_correction.requirement_reconciliation import (
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source, response
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.model_ledger_fixtures import declare_standalone_exclusions
 from tests.support.planner_payload import model_item, model_ledger
 
 PROMPT = "a red fox, no hat, twilight"
+# Decision 930: the verdict call always names the profile's N/A kinds (committed value).
+_schema = partial(observation_schema, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
+_parse = partial(parse_observations, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
 
 
 def ledger(raw: str = PROMPT, *, coverage_complete: bool = True) -> RequirementLedger:
@@ -133,7 +138,7 @@ def validate(plan: dict[str, Any], trusted: RequirementLedger, **policy_changes:
 
 
 def test_observation_schema_restates_each_requirement_and_enumerates_legal_answers() -> None:
-    schema = observation_schema(ledger())
+    schema = _schema(ledger())
 
     assert schema["required"] == ["r0", "r1", "r2", "r3"]
     first = schema["properties"]["r0"]
@@ -166,7 +171,7 @@ def test_action_kinds_keep_the_inferred_relation_answers() -> None:
     )
     assert trusted.status is LedgerStatus.COMPLETE
     kinds = {item.text: index for index, item in enumerate(trusted.requirements)}
-    schema = observation_schema(trusted)["properties"]
+    schema = _schema(trusted)["properties"]
     event_answers = schema[f"r{kinds['fox jumping']}"]["properties"]["answer"]["enum"]
     entity_answers = schema[f"r{kinds['a fox']}"]["properties"]["answer"]["enum"]
     for answer in ("no - not happening", "yes - implied by the scene"):
@@ -176,7 +181,7 @@ def test_action_kinds_keep_the_inferred_relation_answers() -> None:
 
 def test_parsing_maps_plain_answers_to_contract_pairs_and_rejects_drift() -> None:
     trusted = ledger()
-    verdicts = parse_observations(
+    verdicts = _parse(
         trusted,
         observations(
             "yes - clearly shown",
@@ -195,15 +200,15 @@ def test_parsing_maps_plain_answers_to_contract_pairs_and_rejects_drift() -> Non
         "yes - clearly shown", "yes - clearly shown", "yes - clearly shown", "no - missing"
     )
     with pytest.raises(ObservationAuditError, match="not allowed"):
-        parse_observations(trusted, wrong_answer)
+        _parse(trusted, wrong_answer)
     drifted = observations(
         "yes - clearly shown", "yes - clearly shown", "yes - it is absent", "no - missing"
     )
     drifted["r3"]["requirement"] = "daylight"
     with pytest.raises(ObservationAuditError, match="restate"):
-        parse_observations(trusted, drifted)
+        _parse(trusted, drifted)
     with pytest.raises(ObservationAuditError, match="keys"):
-        parse_observations(trusted, {"r0": drifted["r0"]})
+        _parse(trusted, {"r0": drifted["r0"]})
 
 
 def _verdicts(*pairs: tuple[RequirementStatus, ObservationType]) -> tuple[ObservationVerdict, ...]:
@@ -377,6 +382,9 @@ def _service(root: Path, transport: ScriptedTransport, protocol: str) -> QwenAud
         renderer=VlmPromptRenderer(Path(__file__).resolve().parents[2]),
         client_context=client_context,
         protocol=protocol,  # type: ignore[arg-type]
+        not_applicable_kinds=(
+            COMMITTED_AUDIT_NA_KINDS if protocol == "observation_first_v1" else None
+        ),
     )
 
 
@@ -423,7 +431,7 @@ def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path
     )
 
     assert len(transport.calls) == 2
-    assert transport.calls[0]["response_schema"] == observation_schema(trusted)
+    assert transport.calls[0]["response_schema"] == _schema(trusted)
     assert transport.calls[1]["response_schema"]["required"] == ["r3"]
     # Qwen route label: the verdict call says V02, the edit call keeps V01 (the wire text).
     verdict_wire, edit_wire = (str(call["messages"]) for call in transport.calls)
@@ -515,13 +523,13 @@ def test_an_item_the_model_does_not_declare_atomic_is_refused_by_the_schema() ->
         model_item(prompt, "a fox", "entity"),
         model_item(prompt, "fox jumping", "event", depends_on=[0]),
     ]
-    assert observation_schema(model_ledger(prompt, items))["required"] == ["r0", "r1"]
+    assert _schema(model_ledger(prompt, items))["required"] == ["r0", "r1"]
     items[1]["atomic"] = False
     refused = model_ledger(prompt, items)
     assert refused.status is not LedgerStatus.COMPLETE
     assert [item.code for item in refused.diagnostics] == ["planner_segment_not_atomic"]
     with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
-        observation_schema(refused)
+        _schema(refused)
 
 
 def test_deployed_threshold_refuses_uncovered_prompt_unit() -> None:
@@ -535,4 +543,4 @@ def test_deployed_threshold_refuses_uncovered_prompt_unit() -> None:
     assert omitted.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     assert [item.code for item in omitted.diagnostics] == ["planner_segment_uncovered"]
     with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
-        observation_schema(omitted)
+        _schema(omitted)

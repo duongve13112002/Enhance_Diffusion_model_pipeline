@@ -55,6 +55,7 @@ from image_correction.sam3_contracts import PixelBox, SamCandidate
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.count_model_context import (  # noqa: F401
     explicit_count_models,
     remember_model_ledger,
@@ -958,6 +959,7 @@ def _service(root: Path, transport: ScriptedTransport, limits: CountRemovalLimit
         renderer=VlmPromptRenderer(ROOT),
         client_context=client_context,
         protocol="observation_first_v1",
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
         count_removal=limits,
     )
 

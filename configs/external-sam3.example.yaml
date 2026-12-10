@@ -243,6 +243,9 @@ requirement_planner:
   max_response_bytes: 1048576
   include_source_image: false
   audit_protocol: observation_first_v1
+  # Decision 930: kinds whose audit row may be answered "not applicable to an image" (entity,
+  # count, relation and negative are always judged against the image and are refused here).
+  audit_not_applicable_kinds: [attribute, identity, event, global]
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6

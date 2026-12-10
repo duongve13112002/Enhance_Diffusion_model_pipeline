@@ -38,7 +38,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import IntEnum
-from typing import TYPE_CHECKING, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from image_correction.admitted_threads import run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
@@ -50,6 +50,7 @@ from image_correction.auto_reference_audit import (
 )
 from image_correction.config import GenerationAcceptanceSettings
 from image_correction.count_observation import (
+    CountBound,
     CountDirection,
     CountObservation,
     count_participant_scope,
@@ -66,6 +67,7 @@ from image_correction.language_fields import ledger_count_readings
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.requirement_ledger import (
     ExtractionMethod,
+    LedgerRequirement,
     PlannerEscalationFailureCode,
     RequirementLedger,
     negative_requirement_label,
@@ -321,7 +323,30 @@ def _count_row_attested(
     """
 
     from image_correction.count_observation import attested_match
-    from image_correction.count_qualification import CountReading
+
+    scope = _count_attestation_scope(gate, ledger, requirement_id, provenance)
+    if scope is None:
+        return False
+    requirement, bound, reading = scope
+    if observation is None or not attested_match(
+        requirement.text,
+        observation,
+        bound,
+        fields=ledger.language_fields is not None,
+        reading=reading,
+    ):
+        return False
+    return _qualification_admits(gate, ledger, requirement, bound, observation, provenance)
+
+
+def _count_attestation_scope(
+    gate: GenerationCountGate,
+    ledger: RequirementLedger,
+    requirement_id: str,
+    provenance: GenerationVerificationProvenance,
+) -> tuple[LedgerRequirement, tuple[str, ...], Any] | None:
+    """The COUNT row, its bound entity texts and checked reading when the gate's qualified
+    route may attest this report at all (shared by a match and a wrong count); else None."""
 
     qualification = gate.qualification
     if (
@@ -334,32 +359,78 @@ def _count_row_attested(
         or qualification is None
         or qualification.route_kind != gate.route
     ):
-        return False
+        return None
     items = {item.id: item for item in ledger.requirements}
     requirement = items.get(requirement_id)
     if requirement is None or requirement.kind is not RequirementKind.COUNT:
-        return False
+        return None
     entity_texts = {
         item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     }
     if not requirement.depends_on or not all(
         target in entity_texts for target in requirement.depends_on
     ):
-        return False
+        return None
     # T-LANG-MODEL-FIRST G2: a ledger that carries the checked fields attests only the total its
     # position-bound reading states; a ledger without them keeps the grammar until the cutover.
     reading = ledger_count_readings(ledger).get(requirement_id)
     bound = count_participant_scope(
         reading, tuple(entity_texts[target] for target in requirement.depends_on)
     )
-    if observation is None or not attested_match(
-        requirement.text,
-        observation,
-        bound,
-        fields=ledger.language_fields is not None,
-        reading=reading,
+    return requirement, bound, reading
+
+
+def _count_row_wrong(
+    gate: GenerationCountGate,
+    ledger: RequirementLedger,
+    requirement_id: str,
+    observation: CountObservation | None,
+    provenance: GenerationVerificationProvenance,
+) -> tuple[int, int] | None:
+    """Decision 930: ``(observed, required)`` when the qualified route attests that one violated
+    generation COUNT row shows a wrong exact total; else None (never inferred from the reply
+    alone). The required total is the application's own reading of the ledger text, the reply
+    must be a typed exact surplus or deficit reading of that total, and the qualification must
+    admit the observed number exactly as it would admit a match."""
+
+    from image_correction.count_observation import attested_total
+
+    scope = _count_attestation_scope(gate, ledger, requirement_id, provenance)
+    if scope is None or observation is None:
+        return None
+    requirement, bound, reading = scope
+    total = attested_total(
+        requirement.text, bound, fields=ledger.language_fields is not None, reading=reading
+    )
+    observed = observation.observed
+    if (
+        total is None
+        or not observation.typed
+        or observation.form is not CountBound.EXACT
+        or observation.requested != total
+        or observed is None
+        or observed == total
+        or observation.direction
+        is not (CountDirection.SURPLUS if observed > total else CountDirection.DEFICIT)
     ):
-        return False
+        return None
+    if not _qualification_admits(gate, ledger, requirement, bound, observation, provenance):
+        return None
+    return observed, total
+
+
+def _qualification_admits(
+    gate: GenerationCountGate,
+    ledger: RequirementLedger,
+    requirement: LedgerRequirement,
+    bound: tuple[str, ...],
+    observation: CountObservation,
+    provenance: GenerationVerificationProvenance,
+) -> bool:
+    from image_correction.count_qualification import CountReading
+
+    qualification = gate.qualification
+    assert qualification is not None
     return qualification.admits(
         provenance,
         (
@@ -523,10 +594,30 @@ class CandidateVerdict:
     # verdict without it never passes, and ``judge_candidate`` is its only producer.
     verifier_listed: bool = False
     count_unattested_ids: tuple[str, ...] = ()
+    # Decision 930: ``(requirement_id, observed, required)`` of each violated COUNT row whose
+    # wrong total the qualified route attested; only these may start a count repair.
+    count_wrong: tuple[tuple[str, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.verifier_listed) is not bool:
             raise GenerationAcceptanceError("verdict_identity_invalid")
+        wrong = self.count_wrong
+        if (
+            type(wrong) is not tuple
+            or len(wrong) > self.violated_count
+            or not all(
+                type(item) is tuple
+                and len(item) == 3
+                and type(item[0]) is str
+                and type(item[1]) is int
+                and type(item[2]) is int
+                and item[1] != item[2]
+                for item in wrong
+            )
+            or len({item[0] for item in wrong}) != len(wrong)
+            or (wrong and self.verification is None)
+        ):
+            raise GenerationAcceptanceError("verdict_count_wrong_invalid")
         if type(self.primary_verifier) is not bool or (
             self.primary_verifier
             and (self.verification is None or not _unescalated_claude(self.verification.provenance))
@@ -790,6 +881,13 @@ def _requirement_label(text: str, depends_on: Sequence[str], texts: dict[str, st
         return text
     connector = SUBJECT_CONNECTOR.format(subjects=_SUBJECT_SEPARATOR.join(subjects))
     return f"{text} {connector}"
+
+
+def has_count_requirement(ledger: RequirementLedger) -> bool:
+    """Whether the ledger has a judged COUNT row (the acceptance ``count_basis`` rule; a count
+    folded into a negative is no count obligation of its own). Decision 929 reads it."""
+
+    return any(kind is RequirementKind.COUNT for _, kind, _ in _ledger_rows(ledger))
 
 
 def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind, str], ...]:
@@ -1228,6 +1326,7 @@ def judge_candidate(
         else "verifier_status_unqualified"
     )
     count_unattested_ids: tuple[str, ...] = ()
+    count_wrong: tuple[tuple[str, int, int], ...] = ()
     # Byte binding first: nothing else is trusted if the bytes are not the verified bytes.
     digest = hashlib.sha256(candidate.image.data).hexdigest()
     if digest != candidate.image.descriptor.sha256 or digest != candidate.expected_sha256:
@@ -1317,6 +1416,19 @@ def judge_candidate(
                 satisfied -= len(count_unattested_ids)
                 unverifiable += len(count_unattested_ids)
                 absent.extend(gate.unattested_reasons())
+            # Decision 930: violated COUNT rows whose wrong total the qualified route attests.
+            count_wrong = tuple(
+                (item.requirement_id, *wrong)
+                for item in checks
+                if item.requirement_id in count_ids
+                and item.status is RequirementStatus.VIOLATED
+                and (
+                    wrong := _count_row_wrong(
+                        gate, ledger, item.requirement_id, item.count, provenance
+                    )
+                )
+                is not None
+            )
         issues = report_used.payload.new_issues
         if any(item.severity is NewIssueSeverity.BLOCKING for item in issues):
             hard.append("blocking_new_issue")
@@ -1408,6 +1520,7 @@ def judge_candidate(
         count_unattested_ids=count_unattested_ids,
         primary_verifier=primary_verifier,
         verifier_listed=verifier_listed,
+        count_wrong=count_wrong,
     )
 
 
@@ -1573,6 +1686,45 @@ def count_shortfall_only(result: GenerationAcceptanceResult) -> bool:
     if not isinstance(result, GenerationAcceptanceResult):
         raise TypeError("result must be a GenerationAcceptanceResult")
     return not result.automatic_passes and any(_count_only_miss(item) for item in result.ranked)
+
+
+def count_repair_counts(
+    verdict: CandidateVerdict, trigger: Literal["count_only", "count_any"]
+) -> tuple[tuple[str, int, int], ...]:
+    """Decision 930: the attested wrong counts that start a count repair of ``verdict``, else ().
+
+    Only a trusted, listed report's attested wrong totals (``count_wrong``) qualify; an
+    unattested count never does. ``count_only`` also needs that nothing else is unsatisfied,
+    uncertain or capped; ``count_any`` lets other misses ride in the same correction.
+    """
+
+    if trigger not in ("count_only", "count_any"):
+        raise ValueError("count repair trigger is unknown")
+    wrong = verdict.count_wrong
+    report = verdict.verification
+    if (
+        not wrong
+        or report is None
+        or not report.provenance.is_trusted_verifier
+        or not verdict.verifier_listed
+    ):
+        return ()
+    if trigger == "count_any":
+        return wrong
+    measured = {item[0] for item in wrong}
+    if (
+        verdict.cap_reasons
+        or verdict.unverifiable_count
+        or verdict.identity_matches != verdict.identity_total
+        or report.payload.new_issues
+        or report.payload.uncertainties
+        or any(
+            item.status is not RequirementStatus.SATISFIED and item.requirement_id not in measured
+            for item in report.payload.checks
+        )
+    ):
+        return ()
+    return wrong
 
 
 def _count_only_miss(verdict: CandidateVerdict) -> bool:

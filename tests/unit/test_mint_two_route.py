@@ -52,6 +52,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.support_preview import FrozenSupportPreview
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.count_model_context import (  # noqa: F401
     explicit_count_models,
     remember_model_ledger,
@@ -213,6 +214,7 @@ async def counted_harness(
                 project_root=root, config=config, transport=transport
             ),
             protocol="observation_first_v1",
+            not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
             count_removal=LIMITS,
         )
 

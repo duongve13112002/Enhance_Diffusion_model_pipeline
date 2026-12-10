@@ -853,6 +853,8 @@ def generation_correction_payload(**overrides: object) -> dict[str, object]:
             "partial_result": False,
             "change_kind_ceiling": change_kind_ceiling_payload(),
         },
+        # Decision 930: off with correction off (the validator refuses enabled with mode off).
+        "count_repair": {"enabled": False, "max_rounds": 1, "trigger": "count_only"},
     }
     block.update(overrides)
     return block
@@ -924,6 +926,7 @@ def generation_pipeline_payload(
     *,
     generator_id: str = "qwen-image-2.1",
     default: int = 2,
+    when_count_requirement: int | None = None,
     enabled: bool = False,
     host_class: str = "local",
     host_scope: str = "any",
@@ -957,7 +960,13 @@ def generation_pipeline_payload(
         "enabled": enabled,
         "host_class": host_class,
         "default_generator": generator_id,
-        "n": {"default": default},
+        # Decision 929: ``when_count_requirement`` defaults to ``default`` (no raise) in tests.
+        "n": {
+            "default": default,
+            "when_count_requirement": (
+                default if when_count_requirement is None else when_count_requirement
+            ),
+        },
         "generators": {generator_id: entry},
     }
 

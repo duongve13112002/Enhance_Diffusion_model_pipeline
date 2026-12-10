@@ -18,6 +18,7 @@ from image_correction.requirement_planner import (
 from image_correction.verification_contracts import VerificationProvenance
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierSettings
 from tests.config_factories import make_requirement_planner_service
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
@@ -553,6 +554,7 @@ def test_claude_full_audit_role_uses_existing_strict_audit_plan_schema(tmp_path:
             "yes - it is absent",
             "yes - clearly shown",
         ),
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
     )
     payload = assemble_audit_plan(ledger=ledger, verdicts=observed, proposals=None)
     audit = claude_audit(tmp_path, [json.dumps(payload)], "full_audit_plan_v06")

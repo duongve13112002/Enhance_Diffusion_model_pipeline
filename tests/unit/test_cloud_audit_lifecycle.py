@@ -20,6 +20,7 @@ import pytest
 from image_correction.audit_reply_failure import AuditReplyCapture
 from image_correction.audit_service import AuditExecutionError, AuditInvocation
 from image_correction.paths import ProjectPaths
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.audit_provider_rig import (
     PROVIDERS,
@@ -302,6 +303,7 @@ def _second_job(first: CloudAudit, configured: Any, root: Path) -> Any:
         protocol="observation_first_v1",
         provider_id="claude",
         configured_model_id=configured.model_id,
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
     )
 
 

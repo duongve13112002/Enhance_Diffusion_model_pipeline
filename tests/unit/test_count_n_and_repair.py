@@ -1,0 +1,593 @@
+"""Decisions 929 and 930: the count-conditional n and the verified count repair (R-249, R-261).
+
+Labelled doubles only: ``ScriptedStages`` makes tiny synthetic PNGs, the verifier transport is
+scripted, the corrector is ``StubCorrector`` and the qualified count route is the labelled
+``_generation_route`` double of ``test_count_routes``. Acceptance, ranking, the count gate, the
+audit prompt rendering and the profile loader are the real code. Nothing here is live inference.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+import image_correction.generation_pipeline as pipeline_module
+from image_correction.audit_plan import ObservationType, RequirementKind, RequirementStatus
+from image_correction.config import (
+    GenerationCorrectionSettings,
+    GenerationCountRepairSettings,
+    RequirementPlannerSettings,
+)
+from image_correction.generation_acceptance import (
+    GenerationCountGate,
+    count_repair_counts,
+    has_count_requirement,
+)
+from image_correction.generation_jobs import GenerationJobState
+from image_correction.generation_pipeline import GenerationSubmission, PlanOutcome
+from image_correction.generation_registry import ProductCountSettings
+from image_correction.generation_resume import PLAN_UNAVAILABLE
+from image_correction.observation_audit import (
+    COUNT_REPAIR_EDIT_REVISION,
+    OBSERVATION_AUDIT_REVISION,
+    CountRepairFact,
+    ObservationAuditError,
+    ObservationVerdict,
+    apply_count_repair,
+    check_count_repair_facts,
+    render_edit_prompt,
+    render_observation_prompt,
+)
+from image_correction.vlm_prompts import ImageManifestEntry
+from tests.config_factories import generation_correction_payload
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
+from tests.unit.generation_acceptance_doubles import (
+    DIFFERENT,
+    JOB_ID,
+    MISSING,
+    ScriptedTransport,
+    count_ledger,
+    generation_candidate,
+    make_report,
+)
+from tests.unit.generation_pipeline_doubles import ROOT, ScriptedStages, make_service
+from tests.unit.generation_pipeline_doubles import pipeline_settings as base_settings
+from tests.unit.test_count_routes import _fielded, _generation_route
+from tests.unit.test_generation_correction_stage import StubCorrector, run_job
+from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
+from tests.unit.test_observation_audit import policy
+
+State = GenerationJobState
+
+
+def no_count_ledger() -> tuple[str, Any]:
+    """A trusted ledger with no COUNT row (the planner reply is scripted as these items)."""
+
+    items = (("entity", "horses"), ("attribute", "horses with black fur"))
+    return count_ledger("Brown horses with black fur.", items, readings=None, tags=("en",))
+
+
+def source_entry() -> ImageManifestEntry:
+    return ImageManifestEntry(
+        label="SOURCE", image_id="source-1", sha256="a" * 64, width=8, height=8
+    )
+
+
+def settings_with(default: int, when: int, **updates: Any) -> Any:
+    n = ProductCountSettings.model_validate({"default": default, "when_count_requirement": when})
+    return base_settings(n=n, **updates)
+
+
+def with_count_plan(stages: ScriptedStages, *, counted: bool = True) -> ScriptedStages:
+    if counted:
+        prompt, ledger = count_ledger(readings=None, tags=("en",))
+    else:
+        prompt, ledger = no_count_ledger()
+    # The submitted prompt is the ledger's own original prompt (acceptance binds the two).
+    stages.plan_text = prompt
+    stages.plan_override = PlanOutcome(ledger, None, "qwen", "qwen-planner")
+    return stages
+
+
+def generated(stages: ScriptedStages) -> int:
+    return sum(call.n for call, _prompt, _refs in stages.calls.get("generate_args", []))
+
+
+async def run_n(tmp_path: Path, settings: Any, *, n: int | None, counted: bool) -> tuple[Any, Any]:
+    stages = with_count_plan(ScriptedStages(settings), counted=counted)
+    service, _, _ = make_service(tmp_path, stages, settings=settings)
+    job = await run_job(service, prompt=stages.plan_text, n=n)
+    await service.aclose()
+    return job, stages
+
+
+# --- decision 929: effective n after the trusted ledger ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_unset_n_on_a_count_ledger_takes_when_count_requirement(tmp_path: Path) -> None:
+    job, stages = await run_n(tmp_path, settings_with(1, 3), n=None, counted=True)
+    assert generated(stages) == 3
+    assert job.record["candidate_count"] == {"n": 3, "reason": "count_requirement"}
+    assert job.record["generation"]["requested"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_without_a_count_row_keeps_the_default(tmp_path: Path) -> None:
+    job, stages = await run_n(tmp_path, settings_with(1, 3), n=None, counted=False)
+    assert generated(stages) == 1
+    assert job.record["candidate_count"] == {"n": 1, "reason": "profile_default"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [1, 2])
+async def test_an_explicit_n_is_never_raised(tmp_path: Path, explicit: int) -> None:
+    job, stages = await run_n(tmp_path, settings_with(1, 3), n=explicit, counted=True)
+    assert generated(stages) == explicit
+    assert job.record["candidate_count"] == {"n": explicit, "reason": "explicit_n"}
+
+
+def test_has_count_requirement_reads_the_ledgers_typed_rows() -> None:
+    assert has_count_requirement(count_ledger(readings=None, tags=("en",))[1])
+    assert not has_count_requirement(no_count_ledger()[1])
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_job_replays_its_stored_n(tmp_path: Path) -> None:
+    settings = settings_with(1, 3)
+    first = with_count_plan(ScriptedStages(settings))
+    submission = GenerationSubmission(prompt=first.plan_text, n=None, seed=0)
+    crashed = await crash(
+        tmp_path, at="generate2", settings=settings, stages=first, submission=submission
+    )
+    assert job_of(crashed).record["candidate_count"] == {"n": 3, "reason": "count_requirement"}
+    service, _second, _ = await restart(crashed, tmp_path)
+    final = job_of(crashed)
+    assert final.record["candidate_count"] == {"n": 3, "reason": "count_requirement"}
+    assert final.record["generation"]["requested"] == 3
+    assert final.record["generation"]["produced"] == 3
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_resume_that_would_choose_another_n_is_refused(tmp_path: Path) -> None:
+    settings = settings_with(1, 3)
+    first = with_count_plan(ScriptedStages(settings))
+    submission = GenerationSubmission(prompt=first.plan_text, n=None, seed=0)
+    crashed = await crash(
+        tmp_path, at="generate2", settings=settings, stages=first, submission=submission
+    )
+    # The profile changed under the job (labelled: the config digest is held fixed on purpose).
+    changed = replace(crashed, settings=settings_with(1, 2))
+    service, second, recovered = await restart(changed, tmp_path)
+    assert recovered == ((crashed.job_id, State.FAILED, PLAN_UNAVAILABLE),)
+    assert second.names() == []
+    await service.aclose()
+
+
+# --- configuration: override and refusal per key -------------------------------------------
+
+
+def _dev() -> dict[str, Any]:
+    raw: dict[str, Any] = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text("utf-8"))
+    return raw
+
+
+def test_count_repair_override_takes_effect_and_every_key_is_required() -> None:
+    values = generation_correction_payload(
+        mode="after_generation",
+        provider_profile_id="profile-1",
+        max_edit_rounds=2,
+        count_repair={"enabled": True, "max_rounds": 2, "trigger": "count_any"},
+    )
+    loaded = GenerationCorrectionSettings.model_validate(values)
+    assert loaded.count_repair == GenerationCountRepairSettings(
+        enabled=True, max_rounds=2, trigger="count_any"
+    )
+    for key in ("enabled", "max_rounds", "trigger"):
+        missing = copy.deepcopy(values)
+        del missing["count_repair"][key]
+        with pytest.raises(ValidationError):
+            GenerationCorrectionSettings.model_validate(missing)
+    without = copy.deepcopy(values)
+    del without["count_repair"]
+    with pytest.raises(ValidationError):
+        GenerationCorrectionSettings.model_validate(without)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"enabled": 1}, "count_repair"),
+        ({"max_rounds": 0}, "max_rounds"),
+        ({"max_rounds": True}, "max_rounds"),
+        ({"max_rounds": 3}, "exceeds max_edit_rounds"),
+        ({"trigger": "count"}, "trigger"),
+        ({"extra": True}, "extra"),
+    ],
+)
+def test_an_invalid_count_repair_is_refused(changes: dict[str, Any], message: str) -> None:
+    values = generation_correction_payload(
+        mode="after_generation",
+        provider_profile_id="profile-1",
+        max_edit_rounds=2,
+        count_repair={"enabled": True, "max_rounds": 1, "trigger": "count_only"} | changes,
+    )
+    with pytest.raises(ValidationError, match=message):
+        GenerationCorrectionSettings.model_validate(values)
+
+
+def test_an_enabled_count_repair_needs_the_correction_stage() -> None:
+    values = generation_correction_payload(
+        count_repair={"enabled": True, "max_rounds": 1, "trigger": "count_only"}
+    )
+    with pytest.raises(ValidationError, match="needs mode after_generation"):
+        GenerationCorrectionSettings.model_validate(values)
+
+
+def test_audit_not_applicable_kinds_override_takes_effect_and_is_required() -> None:
+    raw = _dev()["requirement_planner"]
+    assert tuple(raw["audit_not_applicable_kinds"]) == COMMITTED_AUDIT_NA_KINDS
+    raw["audit_not_applicable_kinds"] = ["global"]
+    assert RequirementPlannerSettings.model_validate(raw).audit_not_applicable_kinds == ("global",)
+    raw["audit_not_applicable_kinds"] = []
+    assert RequirementPlannerSettings.model_validate(raw).audit_not_applicable_kinds == ()
+    del raw["audit_not_applicable_kinds"]
+    with pytest.raises(ValidationError):
+        RequirementPlannerSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("kinds", "message"),
+    [
+        (["entity"], "cannot list entity, count, relation or negative"),
+        (["count"], "cannot list entity, count, relation or negative"),
+        (["relation", "global"], "cannot list entity, count, relation or negative"),
+        (["negative"], "cannot list entity, count, relation or negative"),
+        (["global", "global"], "unique requirement kinds"),
+        (["colour"], "unique requirement kinds"),
+        (["Global"], "unique requirement kinds"),
+        ("global", "audit_not_applicable_kinds"),
+        (None, "audit_not_applicable_kinds"),
+    ],
+)
+def test_an_invalid_audit_not_applicable_kinds_is_refused(kinds: Any, message: str) -> None:
+    raw = _dev()["requirement_planner"]
+    raw["audit_not_applicable_kinds"] = kinds
+    with pytest.raises(ValidationError, match=message):
+        RequirementPlannerSettings.model_validate(raw)
+
+
+# --- decision 930: the count-repair trigger matrix -----------------------------------------
+
+
+def _count_key(ledger: Any) -> tuple[str, str]:
+    (pair,) = (
+        (f"r{index}", item.id)
+        for index, item in enumerate(ledger.requirements)
+        if item.kind is RequirementKind.COUNT
+    )
+    return pair
+
+
+def _judged(*, counted: int, statuses: dict[str, str] | None = None, attesting: bool = True) -> Any:
+    from image_correction.generation_acceptance import judge_candidate
+
+    prompt, ledger = count_ledger(readings=None, tags=("en",))
+    ledger = _fielded(ledger)
+    key, _ = _count_key(ledger)
+    candidate = generation_candidate()
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        statuses=({key: DIFFERENT} if counted != 2 else {}) | (statuses or {}),
+        counts={key: {"requested_form": "exactly", "requested_number": 2, "counted": counted}},
+    )
+    route = _generation_route(report) if attesting else None
+    gate = GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",))
+    verdict = judge_candidate(
+        job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
+    )
+    return verdict, ledger
+
+
+@pytest.mark.parametrize("counted", [1, 3, 5])
+def test_an_attested_wrong_count_starts_the_repair_with_typed_numbers(counted: int) -> None:
+    verdict, ledger = _judged(counted=counted)
+    _, requirement_id = _count_key(ledger)
+    assert not verdict.passed
+    assert verdict.count_wrong == ((requirement_id, counted, 2),)
+    for trigger in ("count_only", "count_any"):
+        assert count_repair_counts(verdict, trigger) == ((requirement_id, counted, 2),)
+
+
+def test_an_unattested_count_never_starts_a_repair_and_never_passes() -> None:
+    verdict, _ = _judged(counted=3, attesting=False)
+    assert not verdict.passed and verdict.count_wrong == ()
+    assert count_repair_counts(verdict, "count_only") == ()
+    assert count_repair_counts(verdict, "count_any") == ()
+
+
+def test_a_wrong_count_outside_the_qualification_starts_no_repair_and_never_passes() -> None:
+    # The route double qualifies totals 1..9: a reading of 10 is not attested, so no repair.
+    verdict, _ = _judged(counted=10)
+    assert not verdict.passed and verdict.count_wrong == ()
+    assert count_repair_counts(verdict, "count_any") == ()
+
+
+def test_count_repair_refuses_a_wrong_count_from_an_untrusted_or_unlisted_report() -> None:
+    # Defence in depth: even a verdict that carries count_wrong starts no repair unless its
+    # report comes from a trusted verifier that verification.attesting_providers lists.
+    from image_correction.generation_acceptance import GenerationAcceptanceError
+
+    verdict, _ = _judged(counted=3)
+    assert count_repair_counts(verdict, "count_any")
+    report = verdict.verification
+    # A same-provider verifier is not trusted under the "provider" independence scope.
+    assert report.provenance.relation == "same_provider_different_model"
+    provenance = report.provenance.model_copy(update={"independence_scope": "provider"})
+    untrusted = report.model_copy(update={"provenance": provenance})
+    assert not untrusted.provenance.is_trusted_verifier
+    for changed in (
+        replace(verdict, verification=untrusted),
+        replace(verdict, verifier_listed=False),
+    ):
+        assert changed.count_wrong == verdict.count_wrong
+        for trigger in ("count_only", "count_any"):
+            assert count_repair_counts(changed, trigger) == ()
+    # A wrong count with no report at all is refused when the verdict is built.
+    with pytest.raises(GenerationAcceptanceError, match="verdict_count_wrong_invalid"):
+        replace(verdict, verification=None)
+
+
+def test_a_right_count_starts_no_repair() -> None:
+    verdict, _ = _judged(counted=2)
+    assert verdict.count_wrong == () and count_repair_counts(verdict, "count_any") == ()
+
+
+def test_another_miss_blocks_count_only_but_rides_along_with_count_any() -> None:
+    _, ledger = count_ledger(readings=None, tags=("en",))
+    other = next(
+        f"r{index}"
+        for index, item in enumerate(ledger.requirements)
+        if item.kind is RequirementKind.ATTRIBUTE
+    )
+    verdict, ledger = _judged(counted=3, statuses={other: MISSING})
+    _, requirement_id = _count_key(ledger)
+    assert count_repair_counts(verdict, "count_only") == ()
+    assert count_repair_counts(verdict, "count_any") == ((requirement_id, 3, 2),)
+
+
+def test_an_unknown_trigger_is_refused() -> None:
+    verdict, _ = _judged(counted=3)
+    with pytest.raises(ValueError, match="trigger"):
+        count_repair_counts(verdict, "always")  # type: ignore[arg-type]
+
+
+def _repair_settings(**repair: Any) -> Any:
+    values = generation_correction_payload(
+        mode="after_generation",
+        provider_profile_id="profile-1",
+        count_repair={"enabled": True, "max_rounds": 1, "trigger": "count_only"} | repair,
+    )
+    return base_settings(correction=GenerationCorrectionSettings.model_validate(values))
+
+
+async def _corrected_job(
+    tmp_path: Path, settings: Any, monkeypatch: pytest.MonkeyPatch, counts: Any
+) -> tuple[Any, StubCorrector, str]:
+    _, ledger = count_ledger(readings=None, tags=("en",))
+    key, requirement_id = _count_key(ledger)
+    stages = with_count_plan(
+        ScriptedStages(settings, transport=ScriptedTransport({key: DIFFERENT}))
+    )
+    seen: list[str] = []
+
+    def scripted(verdict: Any, trigger: str) -> Any:
+        # Labelled double of the attested route: the matrix above covers the real function.
+        seen.append(trigger)
+        return tuple((requirement_id, *pair) for pair in counts)
+
+    monkeypatch.setattr(pipeline_module, "count_repair_counts", scripted)
+    corrector = StubCorrector(state="not_completed")
+    service, _, _ = make_service(tmp_path, stages, settings=settings, corrector=corrector)
+    job = await run_job(service, prompt=stages.plan_text, n=1)
+    await service.aclose()
+    assert seen == [settings.correction.count_repair.trigger]
+    return job, corrector, requirement_id
+
+
+@pytest.mark.asyncio
+async def test_a_verified_wrong_count_hands_typed_counts_to_the_correction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job, corrector, requirement_id = await _corrected_job(
+        tmp_path, _repair_settings(), monkeypatch, [(3, 2)]
+    )
+    (handoff,) = corrector.calls
+    assert handoff.count_repair == (CountRepairFact(requirement_id, 3, 2),)
+    assert job.record["correction"]["count_repair"] == {
+        "trigger": "count_only",
+        "triggered": True,
+        "max_rounds": 1,
+        "counts": [{"requirement_id": requirement_id, "observed_count": 3, "required_count": 2}],
+    }
+    # Re-verification decides: a correction that did not pass never completes the job.
+    assert job.state is not State.COMPLETED and job.record["result"]["passed"] is False
+
+
+@pytest.mark.asyncio
+async def test_no_attested_count_keeps_the_generic_correction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job, corrector, _ = await _corrected_job(tmp_path, _repair_settings(), monkeypatch, [])
+    (handoff,) = corrector.calls
+    assert handoff.count_repair == ()
+    assert job.record["correction"]["count_repair"] == {
+        "trigger": "count_only",
+        "triggered": False,
+        "max_rounds": None,
+        "counts": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_count_repair_is_inert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _repair_settings(enabled=False)
+    _, ledger = count_ledger(readings=None, tags=("en",))
+    key, _ = _count_key(ledger)
+    stages = with_count_plan(
+        ScriptedStages(settings, transport=ScriptedTransport({key: DIFFERENT}))
+    )
+
+    def never(*_args: Any) -> Any:
+        raise AssertionError("a disabled count repair must not be evaluated")
+
+    monkeypatch.setattr(pipeline_module, "count_repair_counts", never)
+    corrector = StubCorrector(state="not_completed")
+    service, _, _ = make_service(tmp_path, stages, settings=settings, corrector=corrector)
+    job = await run_job(service, prompt=stages.plan_text, n=1)
+    await service.aclose()
+    (handoff,) = corrector.calls
+    assert handoff.count_repair == () and "count_repair" not in job.record["correction"]
+
+
+# --- decision 930: audit prompt bytes, the verified-count override and typed relations ----
+
+
+def _verdicts(ledger: Any, status: RequirementStatus) -> tuple[ObservationVerdict, ...]:
+    return tuple(
+        ObservationVerdict(status, ObservationType.VISIBLE, "Seen.") for _ in ledger.requirements
+    )
+
+
+def test_a_measured_count_row_is_violated_with_its_numbers_and_others_are_kept() -> None:
+    _, ledger = count_ledger(readings=None, tags=("en",))
+    index = next(
+        i for i, item in enumerate(ledger.requirements) if item.kind is RequirementKind.COUNT
+    )
+    kept = _verdicts(ledger, RequirementStatus.SATISFIED)
+    fact = CountRepairFact(ledger.requirements[index].id, 3, 2)
+    applied = apply_count_repair(ledger, kept, (fact,))
+    assert applied[index] == ObservationVerdict(
+        RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Verified count: 3 seen, 2 required."
+    )
+    assert [item for i, item in enumerate(applied) if i != index] == [
+        item for i, item in enumerate(kept) if i != index
+    ]
+    assert apply_count_repair(ledger, kept, ()) is kept
+
+
+def test_count_repair_facts_must_name_distinct_count_rows() -> None:
+    _, ledger = count_ledger(readings=None, tags=("en",))
+    count = next(item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    entity = next(item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY)
+    for facts in (
+        (CountRepairFact(entity, 3, 2),),
+        (CountRepairFact(count, 3, 2), CountRepairFact(count, 1, 2)),
+        (CountRepairFact("missing-id", 3, 2),),
+    ):
+        with pytest.raises(ObservationAuditError, match="do not match"):
+            check_count_repair_facts(ledger, facts)
+    for bad in (("", 3, 2), (count, 2, 2), (count, -1, 2), (count, True, 2), (count, 3, 2.0)):
+        with pytest.raises(ValueError, match="invalid"):
+            CountRepairFact(*bad)  # type: ignore[arg-type]
+
+
+def _edit(ledger: Any, facts: tuple[CountRepairFact, ...]) -> tuple[Any, Any]:
+    verdicts = _verdicts(ledger, RequirementStatus.VIOLATED)
+    return render_edit_prompt(
+        ledger=ledger,
+        verdicts=verdicts,
+        violated_indices=tuple(range(len(verdicts))),
+        original_prompt="Two horses with black fur.",
+        policy=policy(),
+        source=source_entry(),
+        count_repair=facts,
+    )
+
+
+def test_the_edit_call_keeps_its_bytes_without_a_count_and_pins_v14_with_one() -> None:
+    _, ledger = count_ledger(readings=None, tags=("en",))
+    count = next(item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    plain, plain_schema = _edit(ledger, ())
+    default, default_schema = render_edit_prompt(
+        ledger=ledger,
+        verdicts=_verdicts(ledger, RequirementStatus.VIOLATED),
+        violated_indices=tuple(range(len(ledger.requirements))),
+        original_prompt="Two horses with black fur.",
+        policy=policy(),
+        source=source_entry(),
+    )
+    assert (plain.system_text, plain.user_text, plain_schema) == (
+        default.system_text,
+        default.user_text,
+        default_schema,
+    )
+    assert json.loads(plain.user_text)["protocol_revision"] != COUNT_REPAIR_EDIT_REVISION
+    assert "observed_count" not in plain.system_text + plain.user_text
+
+    repaired, repaired_schema = _edit(ledger, (CountRepairFact(count, 3, 2),))
+    document = json.loads(repaired.user_text)
+    assert COUNT_REPAIR_EDIT_REVISION == "OBSERVATION_AUDIT_EDIT_V14" != OBSERVATION_AUDIT_REVISION
+    assert document["protocol_revision"] == COUNT_REPAIR_EDIT_REVISION
+    rows = [row for row in document["violated_requirements"] if "observed_count" in row]
+    assert [(row["observed_count"], row["required_count"]) for row in rows] == [(3, 2)]
+    assert repaired.system_text == plain.system_text + (
+        " observed_count and required_count, where present, are the verified number of the "
+        "counted object in SOURCE and the number the requirement needs: add the missing ones "
+        "with add_missing_object, or remove only the extra ones with existing_object:remove, "
+        "and change nothing else."
+    )
+    assert repaired_schema == plain_schema
+
+
+def test_relation_rows_carry_their_entities_in_the_observe_call_only() -> None:
+    prompt = "A cat on a red mat."
+    items = (("entity", "cat"), ("entity", "mat"), ("relation", "cat on a red mat"))
+    _, ledger = count_ledger(prompt, items, readings=None, tags=("en",))
+    rendered, _ = render_observation_prompt(
+        ledger=ledger,
+        original_prompt=prompt,
+        source=source_entry(),
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
+    )
+    rows = json.loads(rendered.user_text)["requirements"]
+    for row, item in zip(rows, ledger.requirements, strict=True):
+        if item.kind is RequirementKind.RELATION:
+            labels = {entity.text for entity in ledger.requirements if entity.id in item.depends_on}
+            assert set(row["related_entities"]) == labels and labels
+        else:
+            assert "related_entities" not in row
+    assert "related_entities" not in json.dumps(_edit(ledger, ())[0].user_text)
+
+
+# --- the driver plan for count cases with n omitted (decision 929) -------------------------
+
+
+def test_the_count_n_plan_leaves_n_unset_only_for_the_count_cases() -> None:
+    from tests.unit.test_r3_e2e_generation_driver import drv
+
+    evaluation = ROOT / "configs" / "evaluation"
+    raw = json.loads((evaluation / "r3-vast-generation-count-n-plan.json").read_bytes())
+    base = json.loads((evaluation / "r3-vast-generation-plan.json").read_bytes())
+    plan = drv.parse_plan(raw)
+    unset = {case.case_id for case in plan.cases if case.n is None}
+    assert unset == {"gen-cnt-01", "gen-cnt-02", "gen-cnt-03", "gen-cnt-04"}
+    assert {case.n for case in plan.cases if case.case_id not in unset} == {1}
+    # The same 30 registered prompts in the same order; only n and the output root differ.
+    strip = ("n",)
+    assert [{k: v for k, v in c.items() if k not in strip} for c in raw["cases"]] == [
+        {k: v for k, v in c.items() if k not in strip} for c in base["cases"]
+    ]
+    assert raw["output_root"] != base["output_root"]

@@ -22,14 +22,17 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     ObservationType,
     Recommendation,
+    RequirementKind,
     RequirementStatus,
 )
 from image_correction.observation_audit import (
+    AUDIT_ALWAYS_VISUAL_KINDS,
     OBSERVATION_AUDIT_OBSERVE_REVISION,
     OBSERVATION_AUDIT_REVISION,
     EditProposal,
     ObservationAuditError,
     ObservationVerdict,
+    _answers_for,
     assemble_audit_plan,
     observation_schema,
     parse_edit_proposals,
@@ -45,11 +48,21 @@ from image_correction.requirement_reconciliation import (
     reconcile_audit_plan,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.planner_payload import model_item, model_ledger
 from tests.unit.test_observation_audit import ledger as fox_ledger
 from tests.unit.test_observation_audit import policy
 
 NOT_APPLICABLE = "not applicable to an image"
+KINDS = COMMITTED_AUDIT_NA_KINDS
+
+
+def parse_observations_committed(
+    ledger: RequirementLedger, payload: dict[str, Any]
+) -> tuple[ObservationVerdict, ...]:
+    return parse_observations(ledger, payload, not_applicable_kinds=KINDS)
+
+
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "observation_8gb_replays.json"
 SOURCE = ImageManifestEntry(
     label="SOURCE", image_id="source-1", sha256="0" * 64, width=64, height=64
@@ -107,7 +120,7 @@ def _plan(
     """Replay a stored job; rows in ``not_applicable`` carry a SIMULATED model answer."""
 
     trusted = _job_ledger(job)
-    verdicts = list(parse_observations(trusted, job["observations"]))
+    verdicts = list(parse_observations_committed(trusted, job["observations"]))
     for index in not_applicable:
         verdicts[index] = ObservationVerdict(
             RequirementStatus.NOT_APPLICABLE, ObservationType.NOT_APPLICABLE, "Simulated answer."
@@ -130,21 +143,32 @@ def _plan(
 
 
 def test_observe_text_teaches_the_not_applicable_answer_once_and_without_a_word_list() -> None:
+    trusted = fox_ledger()
     prompt, schema = render_observation_prompt(
-        ledger=fox_ledger(), original_prompt="a red fox, no hat, twilight", source=SOURCE
+        ledger=trusted,
+        original_prompt="a red fox, no hat, twilight",
+        source=SOURCE,
+        not_applicable_kinds=KINDS,
     )
     assert prompt.system_text.count(f'"{NOT_APPLICABLE}"') == 1
     assert "names no visible thing" in prompt.system_text
-    assert OBSERVATION_AUDIT_OBSERVE_REVISION == "OBSERVATION_AUDIT_OBSERVE_V05"
+    # Decision 930 (M2): the typed kinds that always name something visible are named.
+    assert "A row of kind entity, count or relation always names something visible" in (
+        prompt.system_text
+    )
+    assert OBSERVATION_AUDIT_OBSERVE_REVISION == "OBSERVATION_AUDIT_OBSERVE_V07"
     assert OBSERVATION_AUDIT_OBSERVE_REVISION in prompt.user_text
     assert OBSERVATION_AUDIT_REVISION not in prompt.user_text
-    for index in range(4):
-        assert NOT_APPLICABLE in schema["properties"][f"r{index}"]["properties"]["answer"]["enum"]
+    for index, item in enumerate(trusted.requirements):
+        offered = (
+            NOT_APPLICABLE in schema["properties"][f"r{index}"]["properties"]["answer"]["enum"]
+        )
+        assert offered == (item.kind.value in KINDS)
 
 
 def test_edit_call_keeps_its_bytes_and_its_revision() -> None:
     trusted = fox_ledger()
-    verdicts = parse_observations(
+    verdicts = parse_observations_committed(
         trusted,
         {
             f"r{index}": {"requirement": label, "evidence": "Seen.", "answer": answer}
@@ -171,17 +195,58 @@ def test_edit_call_keeps_its_bytes_and_its_revision() -> None:
     assert NOT_APPLICABLE not in prompt.system_text
 
 
-def test_not_applicable_answer_maps_to_the_contract_pair_for_every_kind() -> None:
+def test_not_applicable_answer_maps_to_the_contract_pair_only_for_listed_kinds() -> None:
     trusted = fox_ledger()
+    labels = ["a red fox", "fox", "must NOT appear: no hat", "twilight"]
+    allowed = [item.kind.value in KINDS for item in trusted.requirements]
+    assert any(allowed) and not all(allowed)
     answers = {
-        f"r{index}": {"requirement": label, "evidence": "Not a picture.", "answer": NOT_APPLICABLE}
-        for index, label in enumerate(["a red fox", "fox", "must NOT appear: no hat", "twilight"])
+        f"r{index}": {
+            "requirement": label,
+            "evidence": "Not a picture.",
+            "answer": NOT_APPLICABLE if allowed[index] else "yes - clearly shown",
+        }
+        for index, label in enumerate(labels)
     }
-    verdicts = parse_observations(trusted, answers)
-    assert {(item.status, item.observation_type) for item in verdicts} == {
-        (RequirementStatus.NOT_APPLICABLE, ObservationType.NOT_APPLICABLE)
-    }
-    assert observation_schema(trusted)["required"] == ["r0", "r1", "r2", "r3"]
+    # A negative row has its own answer set; keep it satisfied with its own wording.
+    answers["r2"]["answer"] = "yes - it is absent"
+    verdicts = parse_observations_committed(trusted, answers)
+    for index, item in enumerate(verdicts):
+        if allowed[index]:
+            assert (item.status, item.observation_type) == (
+                RequirementStatus.NOT_APPLICABLE,
+                ObservationType.NOT_APPLICABLE,
+            )
+    assert observation_schema(trusted, not_applicable_kinds=KINDS)["required"] == [
+        "r0",
+        "r1",
+        "r2",
+        "r3",
+    ]
+    # An always-visual row (entity, negative) answered not applicable is refused (fail closed).
+    for index, item in enumerate(trusted.requirements):
+        if item.kind.value in AUDIT_ALWAYS_VISUAL_KINDS:
+            refused = {key: dict(value) for key, value in answers.items()}
+            refused[f"r{index}"]["answer"] = NOT_APPLICABLE
+            with pytest.raises(ObservationAuditError, match="not allowed"):
+                parse_observations_committed(trusted, refused)
+    # The same kind answered N/A is refused when the profile lists no kind at all.
+    with pytest.raises(ObservationAuditError, match="not allowed"):
+        parse_observations(trusted, answers, not_applicable_kinds=())
+
+
+@given(
+    kind=st.sampled_from(list(RequirementKind)),
+    listed=st.sets(st.sampled_from([item.value for item in RequirementKind])),
+)
+def test_not_applicable_is_offered_only_to_a_listed_kind_that_can_be_non_visual(
+    kind: RequirementKind, listed: set[str]
+) -> None:
+    # Invariant (decision 930, M2): offered iff listed and not always visual, for every kind
+    # and every list, even a list that names an always-visual kind the loader refuses.
+    offered = NOT_APPLICABLE in _answers_for(kind, tuple(sorted(listed)))
+    assert offered == (kind.value in listed and kind.value not in AUDIT_ALWAYS_VISUAL_KINDS)
+    assert {"entity", "count", "relation", "negative"} == set(AUDIT_ALWAYS_VISUAL_KINDS)
 
 
 def test_c3_fragment_row_not_applicable_ends_in_review_with_no_edit() -> None:
@@ -227,9 +292,9 @@ def test_a_replay_ledger_with_a_non_atomic_item_is_refused_by_the_observation_sc
     codes = {item.code for item in refused.diagnostics}
     assert "planner_segment_not_atomic" in codes
     assert codes <= {"planner_segment_not_atomic", "planner_segment_uncovered"}
-    assert observation_schema(_job_ledger(job))["required"]
+    assert observation_schema(_job_ledger(job), not_applicable_kinds=KINDS)["required"]
     with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
-        observation_schema(refused)
+        observation_schema(refused, not_applicable_kinds=KINDS)
 
 
 def test_replayed_replies_never_carry_the_not_applicable_answer() -> None:
@@ -306,4 +371,4 @@ def test_near_miss_spellings_of_the_answer_are_refused(answer: str) -> None:
         for index, label in enumerate(["a red fox", "fox", "must NOT appear: no hat", "twilight"])
     }
     with pytest.raises(ObservationAuditError, match="not allowed"):
-        parse_observations(trusted, reply)
+        parse_observations_committed(trusted, reply)

@@ -7315,7 +7315,7 @@
       ["tests/unit/test_vl_embed_extension.py::CONFIRM",1,23,2,"103ca3eb7ad4cfe2cc2a25e333423b898d67143cb649d4e076ae13eac9b5edef","unchanged",2306],
       ["tests/unit/test_vl_embed_scoring.py::ASSETS",1,24,3,"46c928cde2d0d4e9d6459f3d3a175d4e228e7610c0115977b22955d61e4fddc9","unchanged",2307],
       ["tests/unit/test_vllm_local_schema_guard.py::LOCAL_PROFILES",1,60,3,"104ae2eb5999ff9b5da0765e17f913cc65ddc28d614e7bc31e56bdf49a250e9e","unchanged",2308],
-      ["tests/unit/test_vllm_local_schema_guard.py::PRODUCERS",1,583,4,"722c0fdb2c6caff8367a7a1ef8a419b8f542d1f9b075a1b96581388355be2cab","unchanged",2556],
+      ["tests/unit/test_vllm_local_schema_guard.py::PRODUCERS",1,584,4,"2fad96630529084753fbb0dff4f86d62b52d11eafac9028c4c06b9baef9c2ea2","unchanged",3075],
       ["tests/unit/test_vllm_local_schema_guard.py::_LIST_KEYWORDS",1,70,4,"29b8212514bc1bcc9eaff8b305faa1f8228a435133fc9372743b5e58e9afa295","unchanged",2309],
       ["tests/unit/test_vllm_local_schema_guard.py::_MAP_KEYWORDS",1,71,3,"97cc6091a4bb516cc5cc3fd7511a35da992ced8237f3e2b93d9064aa77ff81cb","unchanged",2310],
       ["tests/unit/test_vllm_local_schema_guard.py::_NODE_KEYWORDS",1,69,7,"a2f72a230add4c29159fbb601aed2fe7a5c67be6f3d05a41379c9b3a996a9b02","unchanged",2311],

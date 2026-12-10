@@ -83,6 +83,7 @@ from tests.support.profile_identity_history import (
     restore_pre_676_attesters,
     restore_pre_755,
     restore_pre_760,
+    restore_pre_929_930_count_leaves,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_c13le_concept_repair,
 )
@@ -988,6 +989,8 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
     # c13le fix 1 (ruling S9) deleted the concept-selection ``repair_attempts`` pin (always 0);
     # a composition without route A has no selection block and is unchanged.
     restore_pre_c13le_concept_repair(payload)
+    # Decisions 929, 930 added three required leaves; their values are checked as they go.
+    restore_pre_929_930_count_leaves(payload)
     return payload
 
 

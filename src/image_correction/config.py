@@ -5541,6 +5541,9 @@ class RequirementPlannerSettings(SqliteSettings):
     include_source_image: StrictBool
     # Qwen audit protocol used after a complete ledger.
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
+    # Decision 930 (M2): requirement kinds whose observation-first audit row may be answered
+    # "not applicable to an image"; every other kind is always judged against the image.
+    audit_not_applicable_kinds: tuple[str, ...]
     gemini_call_ledger_path: str
     gemini_ledger_busy_timeout_ms: StrictInt = Field(ge=1)
     # Paid-call limits (decisions 315, 457): an integer, or an explicit ``null`` for no limit.
@@ -5575,6 +5578,22 @@ class RequirementPlannerSettings(SqliteSettings):
     @classmethod
     def require_current_audit_provider_id(cls, value: object) -> str:
         return profile_provider_id(value, field="requirement_planner.audit_provider_id")
+
+    @field_validator("audit_not_applicable_kinds")
+    @classmethod
+    def validate_audit_not_applicable_kinds(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from image_correction.audit_plan import RequirementKind
+        from image_correction.observation_audit import AUDIT_ALWAYS_VISUAL_KINDS
+
+        known = {item.value for item in RequirementKind}
+        if len(set(value)) != len(value) or any(item not in known for item in value):
+            raise ValueError("audit_not_applicable_kinds must be unique requirement kinds")
+        # Safety-bound: these kinds always name something a picture shows (decision 930).
+        if AUDIT_ALWAYS_VISUAL_KINDS & set(value):
+            raise ValueError(
+                "audit_not_applicable_kinds cannot list entity, count, relation or negative"
+            )
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -7944,6 +7963,9 @@ class PostEditVerificationSettings(FrozenConfigModel):
         # by the qualified count route (decisions 309, 316), whatever a profile lists.
         if {"negative", "count"} & set(value):
             raise ValueError("not_applicable_kinds cannot list negative or count")
+        # Decision 930 class sweep: an entity or relation always names something visible.
+        if {"entity", "relation"} & set(value):
+            raise ValueError("not_applicable_kinds cannot list entity or relation")
         return value
 
     @model_validator(mode="after")
@@ -10896,6 +10918,29 @@ class GenerationCorrectionPermissions(FrozenConfigModel):
         return self
 
 
+class GenerationCountRepairSettings(FrozenConfigModel):
+    """Decision 930: after generation, an attested wrong object count is repaired by the
+    configured correction editor and re-verified by the correction's own verification.
+
+    ``trigger`` ``count_only`` fires when every unsatisfied check of the selected candidate is
+    an attested typed count reading (surplus or deficit) on a trusted report with no cap;
+    ``count_any`` fires when at least one such count is wrong, other misses joining the same
+    edit. An unattested count never fires. ``max_rounds`` caps the correction's edit rounds of
+    a count repair (at most ``max_edit_rounds``). ``enabled`` false keeps the generic path.
+    """
+
+    enabled: StrictBool
+    max_rounds: StrictInt = Field(ge=1)
+    trigger: Literal["count_only", "count_any"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation correction count_repair must declare every setting")
+        return value
+
+
 class GenerationCorrectionSettings(FrozenConfigModel):
     """Optional generate-then-correct stage (GEN-CORRECT, R-008, R-165).
 
@@ -10926,6 +10971,8 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     # ``null`` asks for unlimited (still counted), which the correction deployment must allow.
     max_extra_vlm_calls: CallLimitOrZero
     permissions: GenerationCorrectionPermissions
+    # Decision 930: the edit-based repair of an attested wrong count (required).
+    count_repair: GenerationCountRepairSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -10938,6 +10985,13 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     def validate_correction(self) -> Self:
         if self.mode == "after_generation" and self.provider_profile_id is None:
             raise ValueError("generation correction after_generation needs provider_profile_id")
+        repair = self.count_repair
+        if repair.enabled and self.mode != "after_generation":
+            raise ValueError("generation correction count_repair needs mode after_generation")
+        if repair.max_rounds > self.max_edit_rounds:
+            raise ValueError(
+                "generation correction count_repair.max_rounds exceeds max_edit_rounds"
+            )
         return self
 
 
@@ -11333,8 +11387,11 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         if self.named_claude_verification is None:
             raise ValueError("named_claude_verification_max_n requires named_claude_verification")
         super().resolve_count(ceiling)
-        if self.n.default > ceiling:
-            raise ValueError("named_claude_verification_max_n must admit n.default")
+        # Decision 929: a count prompt's n is admitted too, so the ceiling bounds the larger one.
+        if self.n.upper_bound() > ceiling:
+            raise ValueError(
+                "named_claude_verification_max_n must admit n.default and n.when_count_requirement"
+            )
         return self
 
     def resolve_count(self, n: object = None) -> int:
@@ -14759,7 +14816,8 @@ class RuntimeSettings(FrozenConfigModel):
             return 0, 0
         pipeline = self.generation_pipeline
         if pipeline is not None and pipeline.enabled:
-            return 0, pipeline.n.default
+            # Decision 929: a count prompt may raise an unset n, so demand uses the bound.
+            return 0, pipeline.n.upper_bound()
         arm = claude.escalation.primary_vlm_arm
         return int(arm.grants_explicitly("verification_primary")), 0
 
@@ -14786,7 +14844,7 @@ class RuntimeSettings(FrozenConfigModel):
             roles["verification_primary"] = edit_verifier
         pipeline = self.generation_pipeline
         if mode == "generate" and pipeline is not None and pipeline.enabled:
-            n = pipeline.n.default if candidates is None else candidates
+            n = pipeline.n.upper_bound() if candidates is None else candidates
             if generation_verifier:
                 roles["verification_primary"] = pipeline.verification_candidates(n)
             retrieval = pipeline.retrieval
@@ -14981,7 +15039,8 @@ class RuntimeSettings(FrozenConfigModel):
             demand["evaluation", "verification"] = (
                 pipeline.max_verification_candidates()
                 if max_candidates
-                else pipeline.verification_candidates(pipeline.resolve_count(candidates))
+                # Decision 929: an unset n is priced at its count-conditional bound.
+                else pipeline.verification_candidates(pipeline.resolve_count_bound(candidates))
             )
         grant = claude.escalation.named_primary_roles
         if grant is not None and grant.grants(CLAUDE_PRIMARY_REWRITE_ROLE):

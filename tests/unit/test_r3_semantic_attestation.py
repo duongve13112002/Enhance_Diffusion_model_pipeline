@@ -91,6 +91,7 @@ from image_correction.reviewed_placement import (
     validate_source_attestation,
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.unit import test_missing_object_placement as c2
 from tests.unit.reviewed_placement_fixtures import (
     TEST_GUARD,
@@ -754,6 +755,7 @@ def _sentinel_service(limits: PlacementLimits) -> QwenAuditService:
         renderer=VlmPromptRenderer(ROOT),
         client_context=cast(Any, _NoClient()),
         protocol="observation_first_v1",
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
         placement=limits,
     )
 
@@ -1121,7 +1123,7 @@ def test_historical_holdout_without_current_model_declarations_stops_before_audi
         assert ledger.coverage_verdict.value == "needs_review"
         assert not ledger.folded_fragments
         with pytest.raises(ObservationAuditError, match="complete ledger"):
-            observation_schema(ledger)
+            observation_schema(ledger, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
     record_property("historical_cases_reviewed", len(cases))
     record_property("placement_calls", 0)
 

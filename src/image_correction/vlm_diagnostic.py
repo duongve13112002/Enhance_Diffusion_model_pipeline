@@ -1677,8 +1677,10 @@ def audit_stage(
     *,
     original_prompt: str,
     source: InlineImageAttachment,
+    not_applicable_kinds: tuple[str, ...],
 ) -> tuple[VlmStageRequest, StageValidator]:
-    """Render the observation-first audit verdict call (OBSERVATION_AUDIT_OBSERVE_V02)."""
+    """Render the observation-first audit verdict call; ``not_applicable_kinds`` is the
+    profile's ``requirement_planner.audit_not_applicable_kinds`` (decision 930)."""
 
     manifest = ImageManifestEntry(
         label=source.label,
@@ -1688,7 +1690,10 @@ def audit_stage(
         height=source.height,
     )
     prompt, schema = render_observation_prompt(
-        ledger=ledger, original_prompt=original_prompt, source=manifest
+        ledger=ledger,
+        original_prompt=original_prompt,
+        source=manifest,
+        not_applicable_kinds=not_applicable_kinds,
     )
     request = VlmStageRequest.build(
         stage_role="audit",
@@ -1701,7 +1706,7 @@ def audit_stage(
     )
 
     def validate(payload: Mapping[str, Any]) -> object:
-        return parse_observations(ledger, payload)
+        return parse_observations(ledger, payload, not_applicable_kinds=not_applicable_kinds)
 
     return request, validate
 

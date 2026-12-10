@@ -123,7 +123,9 @@ from image_correction.generation_acceptance import (
     GenerationCandidate,
     GenerationReferenceItem,
     GenerationSelection,
+    count_repair_counts,
     count_shortfall_only,
+    has_count_requirement,
     rank_candidates,
     references_sha256,
     resolve_selection,
@@ -320,6 +322,7 @@ from image_correction.model_memory_pass import (
 from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_pass import record_is_intact as model_memory_record_is_intact
 from image_correction.model_memory_stage import CandidateImage as ModelMemoryCandidate
+from image_correction.observation_audit import CountRepairFact
 from image_correction.prompts import PromptRole
 from image_correction.reference_dispatch import (
     GENERATION_DISPATCH,
@@ -363,6 +366,8 @@ _CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
 _CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 # Protocol-bound: the job-record key of reader 2's image-number evidence (``ImageReadingEvidence``).
 IMAGE_READING_RECORD_KEY: Final = "image_reading"
+# Protocol-bound: the job-record key of the effective n and its reason (decision 929).
+CANDIDATE_COUNT_RECORD_KEY: Final = "candidate_count"
 # Protocol-bound: the priority of a stage queued for a heavy slot (lower is admitted first).
 # The enhancer (a managed VLM that the generator cannot share a small GPU with) is admitted
 # before every queued stage and never waits behind a generation, which may hold the slot for
@@ -657,6 +662,9 @@ class ResolvedSubmission:
     input_image: RequestImage | None
     user_references: tuple[RequestImage, ...] | None
     expected_text: tuple[str, ...] | None
+    # Decision 929: the largest n this job may run with (an explicit n, else the profile's
+    # count-conditional bound); checked at admission, never part of the request digest.
+    n_bound: int
     requested: GenerationSubmission
 
     def document(self) -> dict[str, Any]:
@@ -1116,6 +1124,9 @@ class CorrectionHandoff:
     edit_reference_plan: EditReferencePlan | None = None
     text_plan_sha256: str | None = None
     count_receipt: CountReaderReceipt | None = None
+    # Decision 930: the attested wrong counts of the selected candidate when the count repair
+    # fired (empty for a generic correction); the corrector caps its rounds and binds them.
+    count_repair: tuple[CountRepairFact, ...] = ()
 
     @property
     def frozen_service_ids(self) -> tuple[str | None, str | None]:
@@ -2159,6 +2170,13 @@ class _Run:
     edit_reference_plan: EditReferencePlan | None = None
     text_plan: FrozenTextPlan | None = None
     count_receipt: CountReaderReceipt | None = None
+    # Decision 929: the n the job generates with once its trusted ledger is known (None until
+    # then); ``submission.n`` stays the admitted value bound into the request digest.
+    candidate_n: int | None = None
+
+    @property
+    def n(self) -> int:
+        return self.submission.n if self.candidate_n is None else self.candidate_n
 
     def context(self) -> StageContext:
         return StageContext(
@@ -2650,8 +2668,14 @@ class GenerationPipelineService:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
             aspect_ratio, size = _resolve_geometry(generator, submission)
             n = pipeline.resolve_count(submission.n)
-            calls = self._stages.plan_calls(generator_id, n, submission.seed)
-            check_deadline_feasible(generator, n, len(calls), pipeline.deadlines.generation_seconds)
+            # Decision 929: a count prompt may raise an unset n after planning, so the largest
+            # n it may receive must already fit the seeds and the deadline here. An input-image
+            # edit generates nothing, so it is never raised.
+            n_bound = n if input_image is not None else pipeline.resolve_count_bound(submission.n)
+            calls = self._stages.plan_calls(generator_id, n_bound, submission.seed)
+            check_deadline_feasible(
+                generator, n_bound, len(calls), pipeline.deadlines.generation_seconds
+            )
             # A hosted generator is cloud work: the request must opt in (policy.allow_cloud is
             # the profile-level switch, this is the per-job one); refused before any job exists.
             # Only an explicit true opts in: the profile default never buys a paid generator.
@@ -2684,6 +2708,7 @@ class GenerationPipelineService:
             input_image=input_image,
             user_references=user_references,
             expected_text=expected_text,
+            n_bound=n_bound,
             requested=submission,
         )
 
@@ -3256,6 +3281,45 @@ class GenerationPipelineService:
         names = run.record.setdefault("resume_artifacts", {})
         names[kind] = {"ordinal": run.resumes, "sha256": artifact.sha256}
 
+    def _apply_candidate_count(self, run: _Run, plan: PlanOutcome, *, resumed: bool) -> None:
+        """Decision 929: the n the job generates with, once its trusted ledger is known.
+
+        An unset n takes ``n.when_count_requirement`` when the trusted ledger has a COUNT row
+        (an input-image edit never does); an explicit n is never raised. The result and its
+        reason go into the record; a resume recomputes them from the re-verified plan and must
+        find the stored ones. A raised n is checked against the deadline again (admission
+        already checked the bound, so a refusal here means the profile changed under the job).
+        """
+
+        submission = run.submission
+        count_requirement = (
+            plan.ledger_trusted
+            and submission.input_image is None
+            and has_count_requirement(plan.ledger)
+        )
+        settings = self._settings
+        try:
+            n, reason = settings.candidate_count(
+                submission.requested.n, count_requirement=count_requirement
+            )
+            if n > submission.n_bound:
+                raise GenerationError("inference_setting_out_of_bounds", 400)
+            if n != submission.n:
+                generator = settings.select_generator(submission.generator_id)[1]
+                calls = self._stages.plan_calls(submission.generator_id, n, submission.seed)
+                check_deadline_feasible(
+                    generator, n, len(calls), settings.deadlines.generation_seconds
+                )
+        except (GenerationError, ValueError) as error:
+            if resumed:
+                raise ResumeRefusedError(PLAN_UNAVAILABLE) from None
+            raise StageFailureError(str(getattr(error, "code", "request_invalid"))) from None
+        document = {"n": n, "reason": reason}
+        if resumed and run.record.get(CANDIDATE_COUNT_RECORD_KEY) != document:
+            raise ResumeRefusedError(PLAN_UNAVAILABLE)
+        run.record[CANDIDATE_COUNT_RECORD_KEY] = document
+        run.candidate_n = n
+
     async def _store_plan(self, run: _Run, plan: PlanOutcome) -> None:
         reply = None if plan.merged is None else plan.merged.call.reply
         intent = (
@@ -3553,6 +3617,8 @@ class GenerationPipelineService:
                     raise ResumeRefusedError(RETRIEVAL_PARTIAL)
             return _ResumePoint("planning")
         plan, stored_ledger_digest = await self._restore_plan(job, run)
+        # Decision 929: replay the stored n before the progress check reads the planned seeds.
+        self._apply_candidate_count(run, plan, resumed=True)
         bundle, images = await self._restore_bundle(job, plan, stored_ledger_digest)
         caps = _stored_caps(record.get("caps_progress"))
         if state is GenerationJobState.ENHANCING:
@@ -3772,9 +3838,7 @@ class GenerationPipelineService:
         submission = run.submission
         planned = {
             seed
-            for call in self._stages.plan_calls(
-                submission.generator_id, submission.n, submission.seed
-            )
+            for call in self._stages.plan_calls(submission.generator_id, run.n, submission.seed)
             for seed in range(call.seed, call.seed + call.n)
         }
         accounted = {item.seed for item in progress.candidates} | set(progress.failed_seeds)
@@ -4133,6 +4197,7 @@ class GenerationPipelineService:
                 run.caps.add("ledger_untrusted")
             if plan.keyword_set is not None:
                 run.caps.update(plan.keyword_set.cap_reasons)
+            self._apply_candidate_count(run, plan, resumed=False)
             if self._resume:
                 await self._store_plan(run, plan)
             run.count_receipt = plan.count_receipt
@@ -5046,7 +5111,7 @@ class GenerationPipelineService:
         run.record["count_reseed"] = document
         round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
         share_seconds = reseed.deadline_share * deadlines.job_seconds
-        planned = stages.plan_calls(submission.generator_id, submission.n, submission.seed)
+        planned = stages.plan_calls(submission.generator_id, run.n, submission.seed)
         used = [(call.seed, call.n) for call in planned]
         stopped: str | None = None
         for _ in range(reseed.max_rounds):
@@ -5725,7 +5790,7 @@ class GenerationPipelineService:
         submission = run.submission
         admission = self._settings.admission
         calls = (
-            stages.plan_calls(submission.generator_id, submission.n, submission.seed)
+            stages.plan_calls(submission.generator_id, run.n, submission.seed)
             if reseed is None
             else reseed
         )
@@ -5926,7 +5991,7 @@ class GenerationPipelineService:
         run.record["generation"] = _generation_document(run, failed_seeds, last_failure)
         if not run.candidates:
             raise StageFailureError(last_failure or "generator_failed")
-        if len(run.candidates) < submission.n:
+        if len(run.candidates) < run.n:
             run.caps.add(CAP_N_INCOMPLETE)
         return failed_seeds, last_failure
 
@@ -6367,11 +6432,25 @@ class GenerationPipelineService:
             return {"status": "skipped", "reason": reason, "policy": policy}, None
         if config.correct_when == "not_passed" and decision.passed:
             return {"status": "skipped", "reason": "candidate_passed", "policy": policy}, None
+        # Decision 930: an attested wrong count of the selected candidate starts the count repair
+        # (the same correction, with the verified counts and its own round cap); an unattested
+        # count never does, and any other miss keeps the generic path below.
+        repair = config.count_repair
+        repair_counts = (
+            count_repair_counts(verdict, repair.trigger)
+            if repair.enabled and not decision.passed
+            else ()
+        )
+        repair_facts = tuple(
+            CountRepairFact(requirement_id, observed, required)
+            for requirement_id, observed, required in repair_counts
+        )
         # Decision 410: nothing but limits a correction cannot lift remains, so it only spends
-        # time. ``always`` is the deployment's way to correct such a candidate anyway.
+        # time. ``always`` is the deployment's way to correct such a candidate anyway. An
+        # attested wrong count is an edit target, so a count repair is never skipped here.
         limits = (
             correction_limits(verdict.status, run.caps, verdict.reason_codes)
-            if config.correct_when == "not_passed"
+            if config.correct_when == "not_passed" and not repair_facts
             else None
         )
         if limits is not None:
@@ -6451,6 +6530,7 @@ class GenerationPipelineService:
                 if run.text_plan is not None and run.text_plan.problem == "text_scope_unverified"
                 else None
             ),
+            count_repair=repair_facts,
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
@@ -6467,6 +6547,14 @@ class GenerationPipelineService:
         }
         if withheld is not None:
             record["frozen_bundle_withheld"] = withheld
+        if repair.enabled:
+            # The correction's own re-verification decides the result (never this record).
+            record["count_repair"] = {
+                "trigger": repair.trigger,
+                "triggered": bool(repair_facts),
+                "max_rounds": repair.max_rounds if repair_facts else None,
+                "counts": [item.document() for item in repair_facts],
+            }
         if run.shutdown:
             return {**record, "status": "interrupted", "reason": "service_closing"}, None
         if run.cancel.is_set():
@@ -7448,7 +7536,7 @@ def _generation_document(
     run: _Run, failed_seeds: Sequence[int], last_failure: str | None
 ) -> dict[str, Any]:
     return {
-        "requested": run.submission.n,
+        "requested": run.n,
         "produced": len(run.candidates),
         "candidates": [
             {"index": item.index, "seed": item.seed, "sha256": item.sha256}

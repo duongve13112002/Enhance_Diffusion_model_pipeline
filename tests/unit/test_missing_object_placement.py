@@ -115,6 +115,7 @@ from image_correction.support_preview import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.generation_polarity import carry, with_fields
 from tests.support.model_ledger_fixtures import declare_standalone_exclusions
 from tests.unit import test_correction_gate as gate_tests
@@ -1248,6 +1249,7 @@ def _service(root: Path, transport: ScriptedTransport, limits: PlacementLimits |
         renderer=VlmPromptRenderer(ROOT),
         client_context=client_context,
         protocol="observation_first_v1",
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
         placement=limits,
     )
 

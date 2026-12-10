@@ -82,6 +82,7 @@ from tests.support.profile_identity_history import (
     restore_pre_676_attesters,
     restore_pre_755,
     restore_pre_760,
+    restore_pre_929_930_count_leaves,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_aud009_mark_inventory,
     restore_pre_b1reader_role_formats,
@@ -1406,6 +1407,8 @@ def restore_pinned_stack_payload(
     record_property: Callable[[str, str], None],
 ) -> dict[str, Any]:
     """Project an ordered stack dump onto the input pinned by the decision-638 witness."""
+    # Decisions 929, 930 added three required leaves (values checked; pinned per stack below).
+    restore_pre_929_930_count_leaves(payload)
     # AUD-005 made the disabled Curator context explicit in these stacks.
     assert payload["knowledge"]["api"].pop("curator_context") is None
 
@@ -1756,6 +1759,22 @@ def test_only_retired_a1_fields_moved_the_historical_stack_identity(
     dump = json.dumps(retired_a1_payload(branch), ensure_ascii=False, separators=(",", ":"))
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_count_leaves_of_every_shipped_stack(name: str) -> None:
+    # Decisions 929, 930: the leaves the historical pins exclude carry today's committed values.
+    settings = STACKS[name]()
+    pipeline = settings.generation_pipeline
+    assert pipeline is not None and pipeline.n.when_count_requirement == 2
+    correction = pipeline.correction
+    assert correction is not None
+    repair = correction.count_repair
+    assert (repair.max_rounds, repair.trigger) == (1, "count_only")
+    assert repair.enabled is (correction.mode == "after_generation")
+    planner = settings.requirement_planner
+    assert planner is not None
+    assert planner.audit_not_applicable_kinds == ("attribute", "identity", "event", "global")
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

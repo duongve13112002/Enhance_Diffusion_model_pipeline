@@ -11,6 +11,7 @@ import pytest
 
 from image_correction.config import load_runtime_settings, runtime_settings_identity_payload
 from tests.support.profile_identity_history import (
+    restore_pre_929_930_count_leaves,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_c13le_concept_repair,
     restore_pre_retfix_pool_timeout,
@@ -44,6 +45,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     # This table predates trusted entity-span rows and the explicit planner revision and route.
     assert payload["generation_pipeline"]["retrieval"].pop("entity_span_rows") is True
     restore_pre_v16_planner_settings(payload)
+    # It also predates the three required leaves of decisions 929 and 930 (values checked).
+    restore_pre_929_930_count_leaves(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     # retfix raised the route-A client ``pool_timeout_seconds`` 65.0 -> 105.0 in the two 8 GB

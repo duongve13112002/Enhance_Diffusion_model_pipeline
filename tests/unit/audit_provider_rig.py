@@ -33,6 +33,7 @@ from image_correction.claude_settings import ClaudeSettings
 from image_correction.paths import ProjectPaths
 from image_correction.route_a_reply_capture import capturing_client_factory
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.audit_kinds import audit_kinds_for
 from tests.unit.claude_fixtures import (
     ROOT,
     DummySecretLoader,
@@ -51,6 +52,11 @@ from tests.unit.test_observation_audit import ledger as trusted_ledger
 
 PROVIDERS = ("claude", "gemini")
 PROTOCOLS = ("observation_first_v1", "full_audit_plan_v06")
+
+
+def _with_audit_kinds(protocol: str, service_kwargs: dict[str, Any]) -> dict[str, Any]:
+    # Decision 930: the observation-first service needs the profile's N/A kinds.
+    return {"not_applicable_kinds": audit_kinds_for(protocol), **service_kwargs}
 
 
 def cloud_invocation(
@@ -157,7 +163,7 @@ def claude_audit(
         provider_id="claude",
         configured_model_id=configured.model_id,
         failure_capture=capture,
-        **service_kwargs,
+        **_with_audit_kinds(protocol, service_kwargs),
     )
 
     def rows() -> list[tuple[str, str]]:
@@ -221,7 +227,7 @@ def gemini_audit(
         provider_id="gemini",
         configured_model_id=rig.settings.model,
         failure_capture=capture,
-        **service_kwargs,
+        **_with_audit_kinds(protocol, service_kwargs),
     )
     return CloudAudit(
         service,

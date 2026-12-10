@@ -28,6 +28,7 @@ from image_correction.audit_service import (
 )
 from image_correction.observation_audit import assemble_audit_plan, parse_observations
 from image_correction.paths import ProjectPaths
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.audit_provider_rig import (
     PROVIDERS,
@@ -174,7 +175,9 @@ def test_the_full_plan_protocol_spends_one_full_audit_call(provider: str, tmp_pa
     ledger = trusted_ledger()
     payload = assemble_audit_plan(
         ledger=ledger,
-        verdicts=parse_observations(ledger, observations(*ALL_MET)),
+        verdicts=parse_observations(
+            ledger, observations(*ALL_MET), not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
+        ),
         proposals=None,
     )
     audit, invoked, execution = run(provider, tmp_path, [payload], "full_audit_plan_v06")

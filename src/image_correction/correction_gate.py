@@ -111,7 +111,12 @@ from image_correction.merged_vlm_edit import (
 )
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.model_text_reader import bound_model_text_job
-from image_correction.observation_audit import EditProposal
+from image_correction.observation_audit import (
+    CountRepairFact,
+    EditProposal,
+    ObservationAuditError,
+    check_count_repair_facts,
+)
 from image_correction.planner_attribution import (
     MAX_EDIT_PROVIDER_FAILURES,
     EditProviderFailure,
@@ -436,12 +441,20 @@ class PriorGenerationMaterial:
     frozen_bundle: FrozenBundleInput
     edit_reference_plan: EditReferencePlan | None = None
     count_receipt: CountReaderReceipt | None = None
+    # Decision 930: the verified wrong counts of a count repair (empty for a generic correction).
+    count_repair: tuple[CountRepairFact, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.ledger, RequirementLedger):
             raise TypeError("prior generation ledger is invalid")
         if self.ledger.sha256 != self.ledger_sha256:
             raise ValueError("prior generation ledger digest does not match")
+        if type(self.count_repair) is not tuple:
+            raise TypeError("prior generation count repair is invalid")
+        try:
+            check_count_repair_facts(self.ledger, self.count_repair)
+        except ObservationAuditError:
+            raise ValueError("prior generation count repair does not match") from None
         if not isinstance(self.frozen_bundle, FrozenBundleInput):
             raise TypeError("prior generation bundle is invalid")
         receipt = self.count_receipt
@@ -954,6 +967,7 @@ class RequirementAuditCoordinator:
         bound_audit = replace(
             invocation.audit,
             trusted_requirement_ledger=ledger,
+            count_repair=() if invocation.prior is None else invocation.prior.count_repair,
             read_prompt_counts=lambda violated, proposals, placement_quantitative: (
                 self._read_edit_counts(
                     invocation, ledger, violated, proposals, placement_quantitative

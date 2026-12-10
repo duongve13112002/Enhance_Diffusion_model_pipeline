@@ -9,6 +9,9 @@ generation_pipeline:
   correction:
     mode: after_generation
     provider_profile_id: flux2-klein-images-edit
+    # Decision 930: an attested wrong count after generation is repaired by one edit round.
+    count_repair:
+      enabled: true
 knowledge:
   auto_bundle:
     max_age_seconds: 13200

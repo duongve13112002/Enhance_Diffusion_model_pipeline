@@ -113,7 +113,9 @@ def test_n_default_is_two_and_profiles_carry_no_product_maximum() -> None:
     for name in ("dev.yaml", "linux-h200.yaml", "qwen-image-2-1.example.yaml"):
         pipeline = pipeline_of(profile(name))
         assert pipeline.n.default == 2
-        assert set(type(pipeline.n).model_fields) == {"default"}
+        # Decision 929 adds the count-conditional n, still no maximum.
+        assert set(type(pipeline.n).model_fields) == {"default", "when_count_requirement"}
+        assert pipeline.n.when_count_requirement == 2
 
 
 def test_committed_profiles_declare_a_provisional_batch_per_defined_client() -> None:
@@ -390,7 +392,7 @@ def test_registry_entries_and_the_block_are_strict() -> None:
 
 def test_n_default_override_takes_effect_and_large_n_is_admitted() -> None:
     raw = profile("dev.yaml")
-    raw["generation_pipeline"]["n"] = {"default": 3}
+    raw["generation_pipeline"]["n"] = {"default": 3, "when_count_requirement": 3}
     pipeline = pipeline_of(raw)
     assert pipeline.resolve_count() == 3 and pipeline.resolve_count(None) == 3
     # No product maximum (decision 278): the former dev limit 4 no longer refuses.
@@ -424,23 +426,55 @@ def test_n_must_be_a_positive_int(n: Any) -> None:
 def test_n_block_refusals() -> None:
     base = profile("dev.yaml")["generation_pipeline"]
     for n in (
-        {"default": 0},
-        {"default": PRODUCT_N_SANITY_BOUND + 1},
-        {"default": True},
-        {"default": 2.0},
+        {"default": 0, "when_count_requirement": 2},
+        {"default": PRODUCT_N_SANITY_BOUND + 1, "when_count_requirement": 2},
+        {"default": True, "when_count_requirement": 2},
+        {"default": 2.0, "when_count_requirement": 2},
         {},
-        {"default": 2, "unlimited": True},
+        {"default": 2, "when_count_requirement": 2, "unlimited": True},
+        # Decision 929: the count-conditional n is required and validated like the default.
+        {"default": 2},
+        {"default": 2, "when_count_requirement": 0},
+        {"default": 2, "when_count_requirement": True},
+        {"default": 2, "when_count_requirement": "3"},
+        {"default": 2, "when_count_requirement": None},
+        {"default": 2, "when_count_requirement": PRODUCT_N_SANITY_BOUND + 1},
     ):
         changed = copy.deepcopy(base)
         changed["n"] = n
         with pytest.raises(ValidationError):
             GenerationPipelineSettings.model_validate(changed)
     changed = copy.deepcopy(base)
-    changed["n"] = {"default": PRODUCT_N_SANITY_BOUND}
+    changed["n"] = {"default": PRODUCT_N_SANITY_BOUND, "when_count_requirement": 1}
     assert GenerationPipelineSettings.model_validate(changed).resolve_count() == 10_000
 
 
-@pytest.mark.parametrize("n", [{"default": 2, "max": 4}, {"default": 2, "max": None}, {"max": 4}])
+def test_when_count_requirement_override_raises_only_an_unset_n_on_a_count_ledger() -> None:
+    # Decision 929: a non-default profile value (3) takes effect only for an unset n on a
+    # count ledger; an explicit n (even 1) is never raised; a no-count ledger keeps the default.
+    changed = copy.deepcopy(profile("dev.yaml")["generation_pipeline"])
+    changed["n"] = {"default": 1, "when_count_requirement": 3}
+    pipeline = GenerationPipelineSettings.model_validate(changed)
+    assert pipeline.n.upper_bound() == 3 and pipeline.resolve_count_bound(None) == 3
+    assert pipeline.candidate_count(None, count_requirement=True) == (3, "count_requirement")
+    assert pipeline.candidate_count(None, count_requirement=False) == (1, "profile_default")
+    assert pipeline.candidate_count(1, count_requirement=True) == (1, "explicit_n")
+    assert pipeline.resolve_count_bound(1) == 1
+    # A value at or below the default never raises (max(default, when_count_requirement)).
+    changed["n"] = {"default": 4, "when_count_requirement": 2}
+    pipeline = GenerationPipelineSettings.model_validate(changed)
+    assert pipeline.candidate_count(None, count_requirement=True) == (4, "profile_default")
+    assert pipeline.n.upper_bound() == 4
+
+
+@pytest.mark.parametrize(
+    "n",
+    [
+        {"default": 2, "when_count_requirement": 2, "max": 4},
+        {"default": 2, "when_count_requirement": 2, "max": None},
+        {"max": 4},
+    ],
+)
 def test_removed_n_max_is_refused_with_the_migration_message(n: dict[str, Any]) -> None:
     changed = copy.deepcopy(profile("dev.yaml")["generation_pipeline"])
     changed["n"] = n

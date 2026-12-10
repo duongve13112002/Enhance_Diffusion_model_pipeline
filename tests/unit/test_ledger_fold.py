@@ -58,6 +58,7 @@ from image_correction.requirement_reconciliation import (
     reconcile_audit_plan,
     reconcile_qwen_observations,
 )
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.unit import ledger_fold_shapes as shapes
 
 # Digests of the ledgers the code before this task built for the same replies (fold off).
@@ -228,7 +229,7 @@ def test_without_the_fold_the_stored_edit10_audit_still_ends_in_review() -> None
     assert ledger.has_untyped_model_negative
     assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
-        parse_observations(ledger, payload)
+        parse_observations(ledger, payload, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
 
 
 GRANTS = grants_from_pairs(

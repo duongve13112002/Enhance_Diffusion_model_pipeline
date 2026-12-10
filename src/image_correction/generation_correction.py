@@ -84,6 +84,8 @@ _CAP_RECORD_UNREADABLE: Final = "cap_record_unreadable"
 # (the reserved in-process namespace of ``correction_jobs_api.IN_PROCESS_JOB_ID``).
 _JOB_SUFFIX: Final = "-correction"
 _KEY_SUFFIX: Final = "-correction-key"
+# Protocol-bound upstream metadata key: digest of a count repair's verified counts (decision 930).
+COUNT_REPAIR_FACTS_SHA256: Final = "count_repair_facts_sha256"
 _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 # Protocol-bound: the artifact kinds that hold a correction job's corrected image.
 _RESULT_KINDS: Final = frozenset(
@@ -230,6 +232,14 @@ class InProcessGenerationCorrector:
             metadata[EDIT_REFERENCE_PLAN_SHA256] = plan.sha256
         if handoff.frozen_bundle_withheld is not None:
             metadata["frozen_bundle_withheld"] = handoff.frozen_bundle_withheld
+        repair = handoff.count_repair
+        if repair:
+            # Decision 930: the request digest binds the verified counts the repair acts on.
+            metadata[COUNT_REPAIR_FACTS_SHA256] = hashlib.sha256(
+                json.dumps(
+                    [item.document() for item in repair], sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+            ).hexdigest()
         try:
             # E1c: the request digest binds the user references' order, digests and subjects.
             metadata.update(declare_user_references(handoff.user_references))
@@ -255,7 +265,10 @@ class InProcessGenerationCorrector:
                 allow_partial_result=settings.permissions.partial_result,
                 change_kinds=settings.permissions.change_kind_ceiling,
                 preservation_mode=settings.preservation_mode,
-                max_edit_rounds=settings.max_edit_rounds,
+                # Decision 930: a count repair runs its own (smaller or equal) round cap.
+                max_edit_rounds=(
+                    settings.count_repair.max_rounds if repair else settings.max_edit_rounds
+                ),
                 max_reference_images=settings.max_reference_images,
                 # An explicit null asks for unlimited; the unset policy value would instead
                 # follow the deployment cap.
@@ -278,6 +291,7 @@ class InProcessGenerationCorrector:
             frozen_bundle=self._frozen(handoff),
             edit_reference_plan=plan,
             count_receipt=handoff.count_receipt,
+            count_repair=repair,
         )
         return envelope, prior
 

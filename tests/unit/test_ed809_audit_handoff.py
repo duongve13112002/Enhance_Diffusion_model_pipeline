@@ -17,6 +17,7 @@ from image_correction.observation_audit import (
 )
 from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.unit.test_observation_audit import ledger, policy
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -33,7 +34,10 @@ def test_audit_renders_typed_intent_and_binding(tmp_path: Path) -> None:
     trusted = typed_add()
     _, source = request_and_source(tmp_path)
     prompt, _ = render_observation_prompt(
-        ledger=trusted, original_prompt="a red fox, no hat, twilight", source=source.manifest
+        ledger=trusted,
+        original_prompt="a red fox, no hat, twilight",
+        source=source.manifest,
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
     )
     rows = {row["key"]: row for row in json.loads(prompt.user_text)["requirements"]}
     assert rows["r1"]["change_kind"] == "object_add"
@@ -66,7 +70,10 @@ def test_untrusted_ledger_refuses_before_rendering(tmp_path: Path) -> None:
     _, source = request_and_source(tmp_path)
     with pytest.raises(ObservationAuditError, match="complete ledger"):
         render_observation_prompt(
-            ledger=trusted, original_prompt="a red fox, no hat, twilight", source=source.manifest
+            ledger=trusted,
+            original_prompt="a red fox, no hat, twilight",
+            source=source.manifest,
+            not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
         )
 
 
@@ -74,7 +81,7 @@ def test_recorded_qwen_replies_cannot_retarget_the_trusted_add(tmp_path: Path) -
     trusted = RequirementLedger.model_validate_json((FIXTURES / "ed809-ledger.json").read_bytes())
     observed = json.loads((FIXTURES / "ed809-audit-01.json").read_bytes())
     original_reply = json.loads((FIXTURES / "ed809-audit-02.json").read_bytes())
-    verdicts = parse_observations(trusted, observed)
+    verdicts = parse_observations(trusted, observed, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
     assert verdicts[1].status is RequirementStatus.VIOLATED
     violated = (0, 1, 2)
     with pytest.raises(ObservationAuditError, match="shape"):

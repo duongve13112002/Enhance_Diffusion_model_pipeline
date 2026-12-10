@@ -20,24 +20,27 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
 
 # AUD-040 (1b16bf20) retired these profiles' embedded listener. The current pins
 # hash the full resolved settings. The older A1/A2 witnesses use the block below.
+# Decision 930 re-pinned all six: the required ``requirement_planner.audit_not_applicable_kinds``
+# (the only change to these profiles) moved each digest; the old pins were e983d491, 8c1bd51a,
+# 4dcf89d6, c97918ca, c611dc7d and cea86ce2 in this order.
 EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "e983d4917786c70ffaad85af04b51a01742f150ba5c7a647ffa4fa0c8832db50"
+        "cb4c70e8d40fbbed28e9129518bf800c47ac76be6fd6bb2bb2b72057c3ed1d6e"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "8c1bd51a745a44182a43adb1ac49d0ee47db73adcde9e3469d6627fb0eef06e6"
+        "a08c2fa7f371c8aaa268a44043453a804f0e5810456c097ec3fc85665818d2ba"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "4dcf89d6da649216d79261987d7e010f7c024403530529971d75fe201b778b66"
+        "bb4d39ecd6128d85c9bb87d1744d5ccfc192113abad1c6c6fc32b0dad4181637"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "c97918caf6f0f61b887d5db74fb8db3890f878c158415f779e46e5a0bc9765c1"
+        "c540e26e39e77955edcdcab09d233fef9d344f7892dae5c26697e384de25a54c"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "c611dc7d8bd7a4ec5d5431a87dcd7c351ead442e3f2f85bed15a97bdf0d9b124"
+        "6fe4baf7940fc90a93c514ee4606a97c0d19de52ad4ee162c830a9e88062f4f1"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "cea86ce2d026fd00ad7d7744a1f195dfd6c97643b2bc239f9e8ce8a7767f7e18"
+        "552221edcbd0a493423c352ae1626e47701b9c2a61955073b5d621304d7b04cf"
     ),
 }
 
@@ -129,6 +132,7 @@ def pre_candidate_check_profile_payload(settings: RuntimeSettings, profile: str)
     """Project a standalone profile onto the identity before the candidate-check edit."""
     payload = runtime_settings_identity_payload(settings)
     _restore_pre_embedding_listener_retirement(payload, profile)
+    restore_pre_929_930_count_leaves(payload)
     return restore_pre_672_candidate_check(restore_pre_755(restore_pre_760(payload)))
 
 
@@ -187,6 +191,67 @@ def restore_pre_aud009_mark_inventory(payload: dict[str, Any]) -> dict[str, Any]
     marks = payload["correction"]["source_marks"]
     assert marks.pop("mark_inventory") == {"enabled": False}
     return payload
+
+
+def restore_pre_929_930_count_leaves(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the required leaves decisions 929 and 930 added to a dump, checking each value.
+
+    ``generation_pipeline.n.when_count_requirement`` (2), ``generation_pipeline.correction.
+    count_repair`` (on exactly where the correction stage is on, one round, ``count_only``) and
+    ``requirement_planner.audit_not_applicable_kinds`` (the four kinds that can be non-visual).
+    """
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None:
+        assert pipeline["n"].pop("when_count_requirement") == 2
+        correction = pipeline.get("correction")
+        if correction is not None:
+            repair = correction.pop("count_repair")
+            assert (repair["max_rounds"], repair["trigger"]) == (1, "count_only")
+            assert repair["enabled"] is (correction["mode"] == "after_generation")
+    planner = payload.get("requirement_planner")
+    if planner is not None:
+        kinds = planner.pop("audit_not_applicable_kinds")
+        assert kinds == ["attribute", "identity", "event", "global"]
+    return payload
+
+
+_COUNT_LEAF_LINES_929_930 = (
+    b'  # Decision 930: kinds whose audit row may be answered "not applicable to an image" '
+    b"(entity,\n"
+    b"  # count, relation and negative are always judged against the image and are refused "
+    b"here).\n"
+    b"  audit_not_applicable_kinds: [attribute, identity, event, global]\n",
+    b"    # Decision 929: n of a job that left n unset when its trusted ledger has a COUNT row "
+    b"(only\n"
+    b"    # raises: max(default, this)); an explicit request n is never raised.\n"
+    b"    when_count_requirement: 2\n",
+)
+_COUNT_REPAIR_HEAD_930 = (
+    b"    # Decision 930: edit-based repair of an attested wrong count, re-verified by the "
+    b"correction\n"
+    b"    # (needs mode after_generation; max_rounds <= max_edit_rounds; trigger "
+    b"count_only|count_any).\n"
+    b"    count_repair:\n"
+)
+_COUNT_REPAIR_ENABLED_930 = (
+    b"      enabled: true\n",
+    b"      enabled: false  # correction is off in this profile; the correction example enables "
+    b"it\n",
+)
+_COUNT_REPAIR_TAIL_930 = b"      max_rounds: 1\n      trigger: count_only\n"
+
+
+def pre_929_930_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the exact lines decisions 929 and 930 added to an 8 GB base profile."""
+    for lines in _COUNT_LEAF_LINES_929_930:
+        data = _replace_overlay_bytes(data, lines, b"")
+    blocks = [
+        _COUNT_REPAIR_HEAD_930 + enabled + _COUNT_REPAIR_TAIL_930
+        for enabled in _COUNT_REPAIR_ENABLED_930
+    ]
+    present = [block for block in blocks if data.count(block) == 1]
+    assert len(present) == 1, "exactly one count_repair block"
+    return _replace_overlay_bytes(data, present[0], b"")
 
 
 def pre_aud009_base_profile_bytes(data: bytes) -> bytes:

@@ -70,6 +70,7 @@ from image_correction.count_removal import (
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
 from image_correction.observation_audit import (
+    CountRepairFact,
     EditProposal,
     ObservationAuditError,
     ObservationVerdict,
@@ -81,6 +82,7 @@ from image_correction.observation_audit import (
     PlacementProposalEvidence,
     PlacementReply,
     PlacementSession,
+    apply_count_repair,
     assemble_audit_plan,
     parse_edit_proposals,
     parse_observations,
@@ -200,6 +202,9 @@ class AuditInvocation:
         Callable[[tuple[int, ...], Mapping[int, EditProposal], bool], StagedCountReview | None]
         | None
     ) = None
+    # Decision 930: verified wrong counts a generation job hands to its count repair (none for
+    # every other audit).
+    count_repair: tuple[CountRepairFact, ...] = ()
 
     def __post_init__(self) -> None:
         ceiling = self.change_kind_ceiling
@@ -423,9 +428,19 @@ class QwenAuditService:
         provider_id: str = PROVIDER_LOCAL,
         configured_model_id: str | None = None,
         failure_capture: AuditReplyCapture | None = None,
+        not_applicable_kinds: tuple[str, ...] | None = None,
     ) -> None:
         if provider_id not in AUDIT_EVIDENCE_SOURCES:
             raise ValueError("audit provider is unsupported")
+        # Decision 930 (M2): the observation-first verdict call needs the profile's
+        # ``requirement_planner.audit_not_applicable_kinds``; it is never assumed.
+        if (protocol == "observation_first_v1") != (not_applicable_kinds is not None):
+            raise ValueError("audit not_applicable_kinds goes with the observation-first protocol")
+        if not_applicable_kinds is not None and (
+            type(not_applicable_kinds) is not tuple
+            or not all(type(item) is str for item in not_applicable_kinds)
+        ):
+            raise ValueError("audit not_applicable_kinds must be a tuple of kinds")
         if (provider_id == PROVIDER_LOCAL) != (configured_model_id is None):
             # A cloud receipt names the configured model; the local one reads the answering alias.
             raise ValueError("a cloud audit names its configured model, a local audit does not")
@@ -461,6 +476,7 @@ class QwenAuditService:
         self._placement = placement
         self._editor_placed = editor_placed
         self._count_removal = count_removal
+        self._not_applicable_kinds: tuple[str, ...] = not_applicable_kinds or ()
         self._paths = paths
         self._renderer = renderer
         self._client_context = client_context
@@ -604,10 +620,12 @@ class QwenAuditService:
                         raise AuditExecutionError("duplicate-active-audit")
                     self._active_clients[request.request_id] = client
                 try:
+                    kinds = self._not_applicable_kinds
                     prompt, schema = render_observation_prompt(
                         ledger=ledger,
                         original_prompt=request.original_prompt,
                         source=source,
+                        not_applicable_kinds=kinds,
                     )
                     observed = self._ask(
                         client,
@@ -615,11 +633,14 @@ class QwenAuditService:
                         prompt=prompt,
                         images=(invocation.source_image,),
                         owner_run_id=request.request_id,
-                        validator=lambda payload: parse_observations(ledger, payload),
+                        validator=lambda payload: parse_observations(
+                            ledger, payload, not_applicable_kinds=kinds
+                        ),
                         expected_schema=schema,
                     )
                     responses.extend(observed.raw_responses)
-                    verdicts = observed.value
+                    # Decision 930: a COUNT row the qualified route measured wrong is violated.
+                    verdicts = apply_count_repair(ledger, observed.value, invocation.count_repair)
                     violated = violated_indices(verdicts)
                     count_removal = self._count_removal is not None
                     if violated:
@@ -631,6 +652,7 @@ class QwenAuditService:
                             policy=request.policy,
                             source=source,
                             count_removal=count_removal,
+                            count_repair=invocation.count_repair,
                         )
                         planned = self._ask(
                             client,
@@ -792,6 +814,7 @@ class QwenAuditService:
                         policy=request.policy,
                         source=source,
                         region_hint=hint,
+                        count_repair=invocation.count_repair,
                     )
                     planned = self._ask(
                         client,
@@ -880,6 +903,7 @@ class QwenAuditService:
             original_prompt=request.original_prompt,
             policy=request.policy,
             source=invocation.source_image.manifest,
+            count_repair=invocation.count_repair,
         )
         try:
             with self._service_context(), self._client_context() as client:

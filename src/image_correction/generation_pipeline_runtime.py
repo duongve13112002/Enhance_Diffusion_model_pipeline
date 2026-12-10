@@ -1825,7 +1825,9 @@ class ProductionGenerationStages:
                                 self._merged.candidate_session,
                                 plan.merged,
                                 job_id=context.job_id,
-                                generation_candidates=context.submission.n,
+                                # Decision 929: planning precedes the ledger, so the check
+                                # reserves the largest n the job may run with.
+                                generation_candidates=context.submission.n_bound,
                             )
                             if merged_rewrite
                             and plan.merged is not None

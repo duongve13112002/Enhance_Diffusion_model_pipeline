@@ -53,6 +53,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientError
 from image_correction.reviewed_placement import PendingPlacementEvidence, revalidate_proposal
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.unit import test_missing_object_placement as c2
 from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
 from tests.unit.test_automatic_add_record import automatic_job, stored_record
@@ -218,6 +219,7 @@ def _service(limits: PlacementLimits) -> QwenAuditService:
         renderer=VlmPromptRenderer(c2.ROOT),
         client_context=cast(Any, None),
         protocol="observation_first_v1",
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
         placement=limits,
     )
 

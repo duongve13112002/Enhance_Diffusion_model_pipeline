@@ -564,7 +564,10 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
         height=8,
     )
     observation, _ = render_observation_prompt(
-        ledger=ledger, original_prompt=ATTR_02, source=attachment
+        ledger=ledger,
+        original_prompt=ATTR_02,
+        source=attachment,
+        not_applicable_kinds=("attribute", "identity", "event", "global"),
     )
     proposal_prompt, _ = render_edit_prompt(
         ledger=ledger,
@@ -574,7 +577,7 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
         policy=request.policy,
         source=attachment,
     )
-    assert json.loads(observation.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_OBSERVE_V06"
+    assert json.loads(observation.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_OBSERVE_V08"
     assert (
         json.loads(proposal_prompt.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_EDIT_V13"
     )
