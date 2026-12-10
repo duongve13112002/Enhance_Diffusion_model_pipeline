@@ -2097,6 +2097,12 @@
       "class": "test-only",
       "reason": "The Hypothesis generator draws the high end of a synthetic bracket range from fixed letters to prove case-sensitive glob spellings of a deny name are refused; never a runtime bound.",
       "call_sha256": "41430304f8be701b7903208727c836da771dcb6f307c74513754ec1d9fc09704"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_mark_inventory.py::test_a_compare_reply_must_answer_each_index_exactly_once::parsed::max_bytes=4096",
+      "class": "test-only",
+      "reason": "The reply-parser test passes a fixed 4096-byte read budget so its tiny synthetic compare reply fits; the runtime reader takes the validated profile budget.",
+      "call_sha256": "83e23e9c178556e808491de3ac6b41ae1f655213cdc340b653a9f0bdda37fa0a"
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1080** in 128 files. Classes: protocol-bound 799, artifact-bound 140, safety-bound 141.
+Total caps: **1082** in 129 files. Classes: protocol-bound 799, artifact-bound 140, safety-bound 143.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1099,6 +1099,8 @@ Total caps: **1080** in 128 files. Classes: protocol-bound 799, artifact-bound 1
 | 1078 | `wp8_grounding.py` | `GroundingAnnotation` | `kept_objects` | `max_length=MAX_ANNOTATION_BOXES` | - | safety-bound | keep | R555 |
 | 1079 | `wp8_grounding.py` | `VisualGroundingReview` | `rationale` | `max_length=2048` | - | safety-bound | keep | R555 |
 | 1080 | `wp8_report.py` | `AdjudicationRecord` | `rationale` | `max_length=4096` | - | safety-bound | keep | R555 |
+| 1081 | `mark_inventory.py` | `MarkInventoryCapability.inventory` | `parsed` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R575 |
+| 1082 | `mark_inventory.py` | `MarkInventoryCapability.judge_candidate` | `states` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R575 |
 
 ## Reasons
 
@@ -1678,6 +1680,7 @@ Total caps: **1080** in 128 files. Classes: protocol-bound 799, artifact-bound 1
 | R572 | protocol-bound | 1 | V06 verifier reply uncertainty text width (MAX_UNCERTAINTY_TEXT), shared by the reply schema and its parser. |
 | R573 | protocol-bound | 5 | Verifier request text carries plan text already bounded by the planner ledger width (MAX_LEDGER_TEXT 4,096). |
 | R574 | protocol-bound | 1 | Verifier request list of ledger items, within the planner ledger's 512-item domain (MAX_LEDGER_REQUIREMENTS). |
+| R575 | safety-bound | 2 | The mark-inventory reply reader receives the validated response budget of the capability (correction.source_marks.mark_inventory.max_response_bytes, required and at least 1 when enabled, no source ceiling), so an oversized reply is refused instead of parsed; the budget is a profile value, not a source constant. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

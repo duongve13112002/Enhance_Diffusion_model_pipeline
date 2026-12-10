@@ -9877,7 +9877,22 @@
   {"file": "tools/agent-workflow/tests/test_deny_paths.py", "name": "FIX7_REFUSED_ANYWHERE", "class": "test-only", "entries": 38, "reason": "cliint-deny-tests"},
   {"file": "tools/agent-workflow/tests/test_deny_paths.py", "name": "FIX7_CONTROLS", "class": "test-only", "entries": 37, "reason": "cliint-deny-tests"},
   {"file": "tools/agent-workflow/tests/test_deny_paths.py", "name": "DIR_OPTION_FORMS", "class": "test-only", "entries": 2, "reason": "cliint-deny-tests"},
-  {"file": "tools/agent-workflow/tests/test_deny_paths.py", "name": "QUOTED_OPENERS", "class": "test-only", "entries": 6, "reason": "cliint-deny-tests"}
+  {"file": "tools/agent-workflow/tests/test_deny_paths.py", "name": "QUOTED_OPENERS", "class": "test-only", "entries": 6, "reason": "cliint-deny-tests"},
+  {"file": "src/image_correction/config.py", "name": "_MARK_INVENTORY_ENABLED_KEYS", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/mark_inventory.py", "name": "MarkState.CHANGED", "class": "protocol-bound", "entries": 1, "reason": "String enum member is a closed machine discriminator in its declaring interface."},
+  {"file": "src/image_correction/mark_inventory.py", "name": "MarkState.MISSING", "class": "protocol-bound", "entries": 1, "reason": "String enum member is a closed machine discriminator in its declaring interface."},
+  {"file": "src/image_correction/mark_inventory.py", "name": "MarkState.UNCHANGED", "class": "protocol-bound", "entries": 1, "reason": "String enum member is a closed machine discriminator in its declaring interface."},
+  {"file": "src/image_correction/mark_inventory.py", "name": "MarkState.UNREADABLE", "class": "protocol-bound", "entries": 1, "reason": "String enum member is a closed machine discriminator in its declaring interface."},
+  {"file": "src/image_correction/source_mark_evidence.py", "name": "SourceMarkOutcome.FAILED", "class": "protocol-bound", "entries": 1, "reason": "String enum member is a closed machine discriminator in its declaring interface."},
+  {"file": "src/image_correction/source_mark_evidence.py", "name": "SourceMarkOutcome.PASSED", "class": "protocol-bound", "entries": 1, "reason": "String enum member is a closed machine discriminator in its declaring interface."},
+  {"file": "src/image_correction/source_mark_evidence.py", "name": "SourceMarkOutcome.UNVERIFIED", "class": "protocol-bound", "entries": 1, "reason": "String enum member is a closed machine discriminator in its declaring interface."},
+  {"file": "src/image_correction/vast_flow_profile.py", "name": "_ROSTER_IDLE", "class": "protocol-bound", "entries": 3, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/vast_flow_profile.py", "name": "_ROSTER_SHARES", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
+  {"file": "tests/unit/test_correction_production.py", "name": "SOURCE_MARKS_OFF", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_mark_inventory.py", "name": "THREE", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_model_text_reader.py", "name": "EMPTY_ROSTER_ANSWER", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_r3_pm_pool_resolution.py", "name": "_OUTCOMES", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_vast_flow_profile.py", "name": "DINO_FLOWS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
  ],
  "data_files": [],
  "reasons": {
