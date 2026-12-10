@@ -213,7 +213,7 @@ async def test_qwen_v15_inline_request_preserves_the_v15_wire_bytes() -> None:
         ensure_ascii=False,
     ).encode()
     assert hashlib.sha256(wire_bytes).hexdigest() == (
-        "f451f830ff2b373be18ee87357978cafe167eaa28183ce2fc6ae78e5e8edc1e6"
+        "ef1cccaa73797994ce98b9c5096fe3a98113f94e4afaaa4b3de765402cf1b24f"
     )
 
 

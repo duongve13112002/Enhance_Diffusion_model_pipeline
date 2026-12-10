@@ -107,7 +107,9 @@ class VerifierJobRecord:
     ledger_calls: int | None = None
     refusal: str | None = None
     # One closed entry per call that ended in a ``VisualVerifierError`` (request id, code and the
-    # closed reason behind it); never the exception message or any image bytes.
+    # closed reason behind it; on an invalid reply also ``output_reason``, ``output_field`` and,
+    # when capture is on, ``capture`` and ``capture_sha256``); never the exception message, reply
+    # text or any image bytes.
     failures: list[dict[str, str]] = field(default_factory=list)
     # The per-image transfer entries of both routes (stage, call id, original and transfer size
     # and sha256), read lazily from ``transfers`` for each request the job verified; the cloud
@@ -184,6 +186,16 @@ class _CountingVerifier:
             entry = {"request_id": request.request_id, "code": error.code}
             if error.reason is not None:
                 entry["reason"] = error.reason
+            # b1fix B: the closed validation reason, its wire path, and the opt-in capture
+            # label and reply digest of a refused reply (never the reply text).
+            for key, value in (
+                ("output_reason", error.output_reason),
+                ("output_field", error.output_field),
+                ("capture", error.capture_label),
+                ("capture_sha256", error.capture_sha256),
+            ):
+                if value is not None:
+                    entry[key] = value
             self._record.failures.append(entry)
             raise
         self._record.calls_ok += 1

@@ -352,6 +352,11 @@ _BOUND_LABELS: dict[str, str] = {
     "tuple_type": "has the wrong type",
 }
 MAX_REFUSAL_PROBLEMS = 8
+# Protocol-bound repair phrase of an empty ``clarification.question`` (fixed text, no value).
+_EMPTY_QUESTION_LABEL = (
+    "is empty; omit the whole clarification object when the prompt is clear, or write the "
+    "one question that a truly unclear prompt needs"
+)
 
 
 def planner_refusal_repairable(category: str | None, codes: Sequence[str]) -> bool:
@@ -420,6 +425,10 @@ def planner_field_problems(
             else:
                 name = part if isinstance(part, str) and part in _LOCATION_FIELDS else "unknown"
                 path += f".{name}" if path else name
+        if path == "clarification.question" and error_type == "string_too_short":
+            # b1fix C1: an empty question is a clear prompt that still wrote the optional
+            # object; the repair is to omit the object, never to invent a question.
+            label = _EMPTY_QUESTION_LABEL
         text = f"{path or 'root'}: {label}"
         if text not in seen:
             seen.add(text)

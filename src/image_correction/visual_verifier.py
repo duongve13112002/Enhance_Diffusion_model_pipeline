@@ -10,9 +10,10 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Literal, NamedTuple, Self, cast
+from typing import Annotated, Any, Final, Literal, NamedTuple, Self, cast, get_args
 
 from pydantic import (
+    BaseModel,
     BeforeValidator,
     Field,
     InstanceOf,
@@ -21,6 +22,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -51,6 +53,7 @@ from image_correction.observation_verify import (
     GEN_VERIFY_SYSTEM_TEXT,
     NOT_APPLICABLE_SYSTEM_TEXT,
     SOURCE_COUNT_SYSTEM_TEXT,
+    VERIFY_FAILURE_CODES,
     VERIFY_SYSTEM_TEXT,
     EditRevision,
     GenerationRevision,
@@ -65,8 +68,12 @@ from image_correction.observation_verify import (
     render_verification_user_text,
     verification_schema,
 )
-from image_correction.paths import resolve_project_root
-from image_correction.qwen_client import QwenClientError, parse_single_json_object
+from image_correction.paths import ProjectPaths, resolve_project_root
+from image_correction.qwen_client import (
+    JsonStructureError,
+    QwenClientError,
+    parse_single_json_object,
+)
 from image_correction.requirement_ledger import (
     MAX_FIELD_COUNT_VALUE,
     CountBasisName,
@@ -97,6 +104,7 @@ from image_correction.verifier_attestation import (
     configured_verifier_rule,
     verifier_provider_rule,
 )
+from image_correction.verifier_failure_capture import FailedVerifierReply, VerifierFailureCapture
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
@@ -134,10 +142,25 @@ class VisualVerifierError(RuntimeError):
     a Claude request that was never sent); it is ``None`` when there is none.
     """
 
-    def __init__(self, code: str, message: str, *, reason: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        reason: str | None = None,
+        output_reason: str | None = None,
+        output_field: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.reason = reason
+        # b1fix B, on ``visual_verifier_output_invalid`` only: the closed validation reason
+        # (``OUTPUT_FAILURE_REASONS``) and the wire path that broke (never reply text), plus the
+        # label and reply digest of the opt-in capture (``None`` when capture is off).
+        self.output_reason = output_reason
+        self.output_field = output_field
+        self.capture_label: str | None = None
+        self.capture_sha256: str | None = None
 
 
 class VisualVerificationUnverifiedError(RuntimeError):
@@ -746,6 +769,16 @@ class VisualVerifierSettings(VerificationModel):
     # No original-byte budget lives here: the bytes that count are the fitted transfer bytes,
     # bounded by the provider client after the transfer fit (``image_transfer``).
     max_images: StrictInt = Field(ge=2)
+    # b1fix B: the profile's ``output_failure_capture`` when enabled (directory and record cap),
+    # both ``None`` when off or when a caller composes no capture (a count-route verifier).
+    failure_capture_directory: str | None = None
+    failure_capture_max_bytes: StrictInt | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def require_whole_capture(self) -> Self:
+        if (self.failure_capture_directory is None) != (self.failure_capture_max_bytes is None):
+            raise ValueError("verifier failure capture needs both directory and max_bytes")
+        return self
 
     @field_validator("verifier_provider_id", mode="before")
     @classmethod
@@ -907,6 +940,39 @@ class VisualVerifier:
         )
         self._verify_system = verify_blocks[0]
         self._verify_user = verify_blocks[1]
+        self._capture: VerifierFailureCapture | None = None
+        if settings.failure_capture_directory is not None:
+            assert settings.failure_capture_max_bytes is not None  # require_whole_capture
+            self._capture = VerifierFailureCapture(
+                ProjectPaths(self._root),
+                settings.failure_capture_directory,
+                settings.failure_capture_max_bytes,
+            )
+
+    def _record_output_failure(
+        self, error: VisualVerifierError, raw: object, call: VisualVerifierCall
+    ) -> None:
+        """Attach the opt-in capture of a refused reply to ``error`` (b1fix B); never raises."""
+
+        if self._capture is None or error.code != "visual_verifier_output_invalid":
+            return
+        content = _reply_text(raw)
+        if content is None:
+            error.capture_label = "failed"
+            return
+        result = self._capture.save(
+            FailedVerifierReply(
+                content=content,
+                provider_id=self._settings.verifier_provider_id,
+                model_id=self._settings.verifier_model_id,
+                prompt_revision=call.prompt_revision,
+                prompt_sha256=call.prompt_sha256,
+                output_reason=error.output_reason or OUTPUT_UNCLASSIFIED,
+                output_field=error.output_field,
+            )
+        )
+        error.capture_label = result.label
+        error.capture_sha256 = result.response_sha256
 
     async def verify_live(
         self, request: VisualVerificationRequest, *, deadline_monotonic: float | None = None
@@ -929,16 +995,20 @@ class VisualVerifier:
             self.build_observation_call(request) if observation_first else self.build_call(request)
         )
         call, raw = await self._dispatch(call, deadline_monotonic)
-        if observation_first:
-            payload = _validate_observation_output(
-                raw, request=request, max_response_bytes=self._settings.max_response_bytes
-            )
-        else:
-            payload = _validate_output(
-                raw,
-                context=request.validation_context(),
-                max_response_bytes=self._settings.max_response_bytes,
-            )
+        try:
+            if observation_first:
+                payload = _validate_observation_output(
+                    raw, request=request, max_response_bytes=self._settings.max_response_bytes
+                )
+            else:
+                payload = _validate_output(
+                    raw,
+                    context=request.validation_context(),
+                    max_response_bytes=self._settings.max_response_bytes,
+                )
+        except VisualVerifierError as error:
+            self._record_output_failure(error, raw, call)
+            raise
         return VerificationReport(
             payload=payload,
             provenance=VerificationProvenance(
@@ -970,9 +1040,13 @@ class VisualVerifier:
 
         call = self.build_generation_call(request)
         call, raw = await self._dispatch(call, deadline_monotonic)
-        payload = _validate_generation_output(
-            raw, request=request, max_response_bytes=self._settings.max_response_bytes
-        )
+        try:
+            payload = _validate_generation_output(
+                raw, request=request, max_response_bytes=self._settings.max_response_bytes
+            )
+        except VisualVerifierError as error:
+            self._record_output_failure(error, raw, call)
+            raise
         return GenerationVerificationReport(
             payload=payload,
             provenance=GenerationVerificationProvenance(
@@ -1395,6 +1469,112 @@ def import_reviewed_luna_replay(
     )
 
 
+# Protocol-bound closed reasons of ``visual_verifier_output_invalid`` (b1fix B): the defects of
+# the reply text, then the observation contract codes, then a payload-model refusal.
+OUTPUT_UNCLASSIFIED: Final = "unclassified"
+OUTPUT_FAILURE_REASONS: Final = (
+    "not_text",
+    "not_json",
+    "reply_too_large",
+    *VERIFY_FAILURE_CODES,
+    "payload_invalid",
+    OUTPUT_UNCLASSIFIED,
+)
+# Protocol-bound shape of a recorded wire path: identifiers and list positions only.
+_OUTPUT_FIELD = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}|\[\d{1,4}\]){0,8}"
+)
+
+
+class _ReplyByteBudgetError(ValueError):
+    """A mapping reply larger than the configured byte budget."""
+
+
+def _declared_field_names(model: type[BaseModel], seen: set[type[BaseModel]]) -> set[str]:
+    """Every field name a verification payload model (and its nested models) declares."""
+
+    if model in seen:
+        return set()
+    seen.add(model)
+    names: set[str] = set()
+    for name, info in model.model_fields.items():
+        names.add(name)
+        if info.alias:
+            names.add(info.alias)
+        stack: list[object] = [info.annotation]
+        while stack:
+            annotation = stack.pop()
+            if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+                names |= _declared_field_names(annotation, seen)
+            stack.extend(get_args(annotation))
+    return names
+
+
+def _payload_error_field(error: ValidationError) -> str | None:
+    """The first refused location of a payload model, masking any key it does not declare."""
+
+    declared = _declared_field_names(VerificationPayload, set())
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        path = ""
+        for part in item["loc"]:
+            if isinstance(part, int):
+                path += f"[{part}]"
+            else:
+                name = part if isinstance(part, str) and part in declared else "unknown"
+                path += f".{name}" if path else name
+        return _safe_field(path)
+    return None
+
+
+def _safe_field(path: str | None) -> str | None:
+    return path if path is not None and _OUTPUT_FIELD.fullmatch(path) else None
+
+
+def output_failure(error: BaseException) -> tuple[str, str | None]:
+    """The closed reason and wire path of a refused reply; fail-closed to ``unclassified``.
+
+    Allowlist invariant: the reason is one of ``OUTPUT_FAILURE_REASONS`` and the path is built
+    only from application keys or declared model field names, so no reply text reaches a record.
+    """
+
+    if isinstance(error, ObservationVerifyError):
+        return error.code, _safe_field(error.field)
+    if isinstance(error, ValidationError):
+        return "payload_invalid", _payload_error_field(error)
+    if isinstance(error, _ReplyByteBudgetError) or (
+        isinstance(error, QwenClientError) and error.code == "response_too_large"
+    ):
+        return "reply_too_large", None
+    if isinstance(error, JsonStructureError):
+        return "not_json", None
+    if isinstance(error, TypeError):
+        return "not_text", None
+    return OUTPUT_UNCLASSIFIED, None
+
+
+def _output_invalid(error: BaseException) -> VisualVerifierError:
+    reason, field = output_failure(error)
+    return VisualVerifierError(
+        "visual_verifier_output_invalid",
+        "Visual verification output failed strict validation.",
+        output_reason=reason,
+        output_field=field,
+    )
+
+
+def _reply_text(raw: object) -> str | None:
+    """The reply as the capture stores it: the text, or the canonical JSON of a mapping."""
+
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, Mapping):
+        try:
+            return _canonical_json(raw)
+        except Exception:
+            return None
+    return None
+
+
 def _validate_output(
     raw: object,
     *,
@@ -1407,16 +1587,13 @@ def _validate_output(
         elif isinstance(raw, Mapping):
             serialized = _canonical_json(raw)
             if len(serialized.encode("utf-8")) > max_response_bytes:
-                raise ValueError("response exceeds byte budget")
+                raise _ReplyByteBudgetError("response exceeds byte budget")
             value = dict(raw)
         else:
             raise TypeError("response must be a JSON object")
         return VerificationPayload.validate_payload(value, context=context)
     except Exception as error:
-        raise VisualVerifierError(
-            "visual_verifier_output_invalid",
-            "Visual verification output failed strict validation.",
-        ) from error
+        raise _output_invalid(error) from error
 
 
 def _validate_observation_output(
@@ -1463,10 +1640,7 @@ def _validate_observation_output(
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
-        raise VisualVerifierError(
-            "visual_verifier_output_invalid",
-            "Visual verification output failed strict validation.",
-        ) from error
+        raise _output_invalid(error) from error
 
 
 def _edit_prompt_revision(call: VisualVerifierCall) -> LegacyVisualRevision | EditRevision:
@@ -1545,10 +1719,7 @@ def _validate_generation_output(
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
-        raise VisualVerifierError(
-            "visual_verifier_output_invalid",
-            "Visual verification output failed strict validation.",
-        ) from error
+        raise _output_invalid(error) from error
 
 
 def _generation_attachments(

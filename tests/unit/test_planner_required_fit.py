@@ -29,15 +29,17 @@ from tests.unit.test_planner_wf_fix import PROFILES
 from tests.unit.test_requirement_planner import invocation
 
 GOLDENS = {
+    # b1fix (V34): condensed system text with the list and clarification clauses; the schema's
+    # clarification.question gained minLength 1.
     False: (
-        2804,
-        "8ec8b1043509b65034d669901ab84a6ffaf319a646fd8cc90d9cb1b7d5cc6f84",
-        "f451f830ff2b373be18ee87357978cafe167eaa28183ce2fc6ae78e5e8edc1e6",
+        2789,
+        "ea8ebae3abae5063af7cc3bea58d5a29eb3d48d4f26682fc4288cc11e8ab6a4a",
+        "ef1cccaa73797994ce98b9c5096fe3a98113f94e4afaaa4b3de765402cf1b24f",
     ),
     True: (
-        4384,
-        "ed2e50157b9c69f03bd72eb99ba5f2de14b16e88dc19e6e2b77f7e9a7c4f089e",
-        "e9748235e56ea00b354713e8ce7df98473acf637aa01ea6e21e5afd4855d0358",
+        4369,
+        "f3079903686475692e5a538519f1147a5c9e26037b2c29a8636777d2ba67766f",
+        "98fb1b1cfc07a11bccfb08a17f21e4cd9533c4cfa487572f78fc71d57d0c9b6d",
     ),
 }
 PROBES = ("red cup plate", "蓝色杯子", "cốc xanh")
@@ -113,22 +115,22 @@ def test_planner_prompt_and_v15_schema_goldens(required, record_property):
     )
     record_property("golden", actual)
     record_property("versioned_wire_sha256", versioned_hash)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V33"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V34"
     assert request["output_schema_revision"] == "requirement-planner-wire-v15"
     assert request["output_schema_sha256"] == versioned_hash
     assert (
         rendered.sha256
         == {
-            False: "380a91d91434a22833522789abf246910df0ef7a47c19bf96a4f0acbad4910c6",
-            True: "d368e629b91bcedd454b902fc01f6a1b804b9d0a24a086e0553fd5cc00198ebc",
+            False: "a7b0efe7e76ac969b21b846f640385a6eb155b28c06d7dce4df1e99117b116d1",
+            True: "57ce9d9f3284ab705d85a7242cd5b8ac251ff6b889d79bc73c3041489e3bd51d",
         }[required]
     )
     assert actual == (size, prompt_hash, wire_hash)
     assert (
         versioned_hash
         == {
-            False: "c42c04b027a890b9426f2303376f6c7a5a70e5962def96d25c7da711361aea45",
-            True: "fd2046a5cd9c047f6db5769a576f0b55f46ea8e3d01f968be605701bdb015d30",
+            False: "3a5aaa050aaed97fb22e6903b46e7d4c1cf41bd6e1fc146121b1a00d29edbe80",
+            True: "018e3916fbb4fc36d327caafac8e8bd130f16df1688d97fa9760ed3cc98eb297",
         }[required]
     )
 

@@ -544,6 +544,7 @@ IMPLEMENTATION_FILES = (
     "visual_composition.py",
     "visual_verifier.py",
     "verifier_attestation.py",
+    "verifier_failure_capture.py",
     "vlm_provider_ids.py",
     "vlm_served_identity.py",
     "vlm_evidence.py",

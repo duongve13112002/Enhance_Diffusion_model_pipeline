@@ -53,7 +53,7 @@ and existing consent, deadline and budget gates. See the
 
 ## Payload v5, wire v15 and shared graph rules
 
-v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V33`
+v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V34`
 in both language-field modes.
 The model can mark a common or proper name of a thing to depict as
 `plain_noun_phrase: true`. Writing the image must show, input image pointers and

@@ -64,6 +64,7 @@ verification:
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
   max_images: 66
+  output_failure_capture: {enabled: false, directory: ./runs/verifier-output-failures, max_bytes: 262144}
 service_profile: null
 scaling:
   max_replicas: 1
@@ -1977,6 +1978,7 @@ generation_pipeline:
   variant_selection: {mode: "off", tie_rule: highest_ranked}
   # T-E2f (decisions 347, 352, 514), declared explicitly, off (see dev.yaml).
   model_memory_pass: {mode: "off", confirmers: [], min_confirmers: null, require_distinct_providers: false, max_calls_per_job: 8, stage_seconds: 180, max_image_pixels: 16777216, max_image_bytes: 16777216}
+  prompt_text_record: {enabled: false, max_bytes: 16384}
   # GEN-CORRECT (R-008, R-165): optional correction of the selected candidate after
   # generation, with the job's own ledger and frozen reference bundle (no second plan or
   # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also

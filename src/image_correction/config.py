@@ -5499,6 +5499,16 @@ class AuditFailureCaptureSettings(PlannerSchemaFailureCaptureSettings):
     max_bytes: StrictInt = Field(ge=1)
 
 
+class VerifierOutputFailureCaptureSettings(AuditFailureCaptureSettings):
+    """Opt-in saved copy of a visual verifier reply the strict validator refused (b1fix B).
+
+    Same rules as the audit capture: a project-local ``runs/`` subdirectory apart from every
+    owned store and other capture, written once per response digest, never read back, its record
+    bounded by ``max_bytes``. Required in every ``verification`` block (``enabled: false`` in the
+    committed profiles); the job record names the closed reason either way.
+    """
+
+
 class PlannerCountVerdictSettings(FrozenConfigModel):
     """Select the configured prompt reader for contextual edit quantities."""
 
@@ -10420,6 +10430,8 @@ class VerificationSettings(FrozenConfigModel):
     max_response_bytes: StrictInt = Field(ge=1)
     max_prompt_bytes: StrictInt = Field(ge=1)
     max_images: StrictInt = Field(ge=2)
+    # b1fix B: required; the copy of a reply the strict validator refused (off when committed).
+    output_failure_capture: VerifierOutputFailureCaptureSettings
 
     @field_validator("provider_id", mode="before")
     @classmethod
@@ -11124,6 +11136,27 @@ class ModelMemoryConfirmerSettings(FrozenConfigModel):
         return self
 
 
+class GenerationPromptTextRecordSettings(FrozenConfigModel):
+    """Opt-in copy of the generator and enhanced prompt texts in the job record (b1fix A4).
+
+    Decision 567 (user) keeps the rewritten prompt text in service memory only, so every
+    committed profile carries ``enabled: false``; an evaluation profile turns it on to show
+    whether a count or a name survived enhancement. When on, each text is stored next to its
+    digest only if its UTF-8 size is at most ``max_bytes`` (otherwise the record names the
+    omission), and a reader re-checks the digest. It never changes the generation itself.
+    """
+
+    enabled: StrictBool
+    max_bytes: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("prompt_text_record must declare every setting explicitly")
+        return value
+
+
 class GenerationModelMemoryPassSettings(FrozenConfigModel):
     """The optional model-memory pass (decisions 347, 352, 514): labelled.
 
@@ -11247,6 +11280,9 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     # T-E2f (decisions 315, 347, 352, 514): the optional model-memory pass, required in every
     # profile (committed `mode: off`); an absent block is refused, never read as off.
     model_memory_pass: GenerationModelMemoryPassSettings
+    # b1fix A4: the opt-in copy of the prompt texts sent to the generator in the job record;
+    # required, ``enabled: false`` committed (decision 567 keeps the text in memory only).
+    prompt_text_record: GenerationPromptTextRecordSettings
     # Decision 788: an explicit generation-only verifier in a named Claude evaluation window.
     # Omission never enables this paid route or alters the existing verifier selection.
     named_claude_verification: VerificationSettings | None = Field(
@@ -15904,19 +15940,47 @@ class RuntimeSettings(FrozenConfigModel):
         """
 
         planner = self.requirement_planner
-        if planner is None:
-            return self
-        neighbours = self.capture_neighbours()
-        for key, capture in (
+        captures: list[tuple[str, str]] = [
             (
-                "requirement_planner.schema_failure_capture.directory",
-                planner.schema_failure_capture,
-            ),
-            ("requirement_planner.audit_failure_capture.directory", planner.audit_failure_capture),
-        ):
-            other = neighbours.lexical_overlap(capture.directory)
+                "verification.output_failure_capture.directory",
+                self.verification.output_failure_capture.directory,
+            )
+        ]
+        pipeline = self.generation_pipeline
+        if pipeline is not None and pipeline.named_claude_verification is not None:
+            captures.append(
+                (
+                    "generation_pipeline.named_claude_verification.output_failure_capture"
+                    ".directory",
+                    pipeline.named_claude_verification.output_failure_capture.directory,
+                )
+            )
+        if planner is not None:
+            captures.extend(
+                (
+                    (
+                        "requirement_planner.schema_failure_capture.directory",
+                        planner.schema_failure_capture.directory,
+                    ),
+                    (
+                        "requirement_planner.audit_failure_capture.directory",
+                        planner.audit_failure_capture.directory,
+                    ),
+                )
+            )
+        neighbours = self.capture_neighbours()
+        for key, directory in captures:
+            other = neighbours.lexical_overlap(directory)
             if other is not None:
                 raise ValueError(f"{key} must not overlap {other}")
+        # b1fix B: a verifier capture shares no directory with a planner or audit capture (other
+        # record schemas); verifier captures may share one directory (same schema, digest names).
+        verifier = [item for item in captures if not item[0].startswith("requirement_planner.")]
+        planner_side = [item for item in captures if item[0].startswith("requirement_planner.")]
+        for key, directory in verifier:
+            for other_key, other_directory in planner_side:
+                if parts_overlap(_directory_parts(directory), _directory_parts(other_directory)):
+                    raise ValueError(f"{key} and {other_key} must not be equal or nested")
         return self
 
     def capture_neighbours(self) -> CaptureNeighbours:

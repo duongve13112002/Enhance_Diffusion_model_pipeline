@@ -87,7 +87,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     effective_count_edit,
     ledger_carrier_row,
-    negative_requirement_label,
+    negative_requirement_plain_label,
     operation_facts,
     replacement_bindings,
     replacement_sources,
@@ -358,7 +358,8 @@ def _requirement_label(ledger: RequirementLedger, item: LedgerRequirement) -> st
         return item.text
     if item.negative_target is None:
         return f"must NOT appear: {item.text}"
-    return negative_requirement_label(
+    # b1fix A3: the audit reader gets texts only; ids stay in the row's structured fields.
+    return negative_requirement_plain_label(
         item.text,
         item.negative_target,
         item.depends_on,

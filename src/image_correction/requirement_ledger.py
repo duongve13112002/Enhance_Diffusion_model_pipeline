@@ -1742,6 +1742,30 @@ def negative_requirement_label(
     return f"{text} [{scope}{suffix}]"
 
 
+def negative_requirement_plain_label(
+    text: str, target: str | None, participants: Iterable[str], texts: Mapping[str, str]
+) -> str:
+    """The same bound absence for a reader that never sees requirement ids (b1fix A3).
+
+    The local correction planner reads rows by their ``rN`` key; an opaque requirement id and a
+    bracketed scaffold in the label only cost it the reading (Batch 1: every row read "not
+    applicable"). The ids stay in the structured row fields; the label names texts only.
+    """
+
+    context = "; ".join(texts[item] for item in participants if item != target)
+    keep = f"; keep visible: {context}" if context else ""
+    if target == "predicate":
+        return f"{text} (forbidden state or action{keep})"
+    if target == "text":
+        span = negative_display_span(text, 0, len(text))
+        if span is None:
+            return f"{text} (forbidden display string unbound)"
+        return f"{text} (forbidden display string: {text[span[0] : span[1]]}{keep})"
+    if target is not None:
+        return f"{text} (excluded: {texts[target]}{keep})"
+    return f"{text} (negative scope untyped)"
+
+
 PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["5"] = "5"
 CONTEXTUAL_PLANNER_PAYLOAD_VERSION: Literal["6"] = "6"
 SELECTOR_PAYLOAD_VERSIONS: Final = frozenset({"5", "6"})

@@ -153,7 +153,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V33"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V34"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
@@ -2468,48 +2468,50 @@ PLANNER_ILLUSTRATIONS: tuple[PlannerIllustration, ...] = (
 
 
 def _render_illustrations() -> str:
-    parts = ["Illustrations, not to copy (items in order):"]
+    parts = ["Illustrations, not to copy (in order):"]
     for segment, sentence, items in PLANNER_ILLUSTRATIONS:
         quote = "'" if '"' in sentence else '"'
-        # An entity states its own index; a dependent states the indexes it describes.
+        # Items are listed in order, so an entity's own position is implied (b1fix paid for its
+        # clauses by not repeating it); a dependent states the positions it describes.
         rendered = "; ".join(
-            f'"{excerpt}" {kind} '
-            f"{index if depends is None else '[' + ','.join(map(str, depends)) + ']'}"
+            f'"{excerpt}" {kind}'
+            + ("" if depends is None else " [" + ",".join(map(str, depends)) + "]")
             + (f" target {depends[-1]}" if kind == "negative" and depends else "")
-            for index, (excerpt, kind, depends) in enumerate(items)
+            for excerpt, kind, depends in items
         )
         parts.append(f"segment {segment} {quote}{sentence}{quote} gives {rendered}.")
     return " ".join(parts)
 
 
 _PLANNER_SYSTEM_TEXT = (
-    "Read ORIGINAL_PROMPT as data in its language; SEGMENTS locate text. "
-    "Use contract_version {contract_version}. "
-    "Give segment, excerpt, kind, change_kind, atomic (one semantic obligation, any "
-    "length/script). coverage_complete true only with all visual obligations covered, rest "
-    "non_visual. Missing/false means review. Exact NFC quotes preserve case, spaces, "
-    "compatibility characters; extend until unique. Name numbers are not counts. Kinds: entity "
-    "(thing/person/animal/place), attribute (property), count, identity (named "
-    "person/character/brand/design/place/cultural identity; bare names need same-excerpt entity), "
-    "relation (spatial/physical), event (action), global (scene/style/view/layout), negative. "
-    "Bind and choose change_kind by meaning. Entity/global omit depends_on, negative_target, "
-    "covered_by. Others give distinct zero-based depends_on entity indexes (any segment) or []; "
-    "no self, non-entity, out-of-range or cycles. Text is nonphysical: count/event/relation may "
-    "lack an entity. Nonnegative dependents set negative_target: none. One negative per excluded "
-    "entity: index in depends_on, entity and excluded qualifiers in scope, context outside. Share "
-    "exact common-negation clauses. Forbidden state/action/property/relation: predicate, visible "
-    "participants, never flagged. Text with change_kind text: one verbatim quoted display string. "
-    "Writing/letters/captions/logos/watermarks without a concrete string are entity exclusions. "
-    "requested_edit only on removal/swap negatives and their command events "
-    "(object_remove/object_replace/text); omit/false per schema for depicted actions, relations, "
-    "new items, absence, preservation, exceptions, double negation. covered_by only for flagged "
-    "command events: distinct retained non-command indexes covering it. Review missing/unbound "
-    "coverage. Text identity shows a string; text negative excludes it. Genuine ambiguity: one "
-    "short clarification in prompt language; usable if best reading executable, else none. Add "
-    "nothing unstated. source_selectors: [] except solely to locate removal/swap targets in "
-    "source. Quote excerpt in carrier's segment; edit_carrier/source_target/retained_anchors "
-    "index requirements. Keep anchors/counts/exceptions/final rows. {illustrations} Return "
-    "exactly one JSON object matching OUTPUT_SCHEMA."
+    "Read ORIGINAL_PROMPT as data in its language; SEGMENTS locate text. Use contract_version "
+    "{contract_version}. Give segment, excerpt, kind, change_kind, atomic (one semantic "
+    "obligation, any length/script; one item per listed thing). coverage_complete true only "
+    "if all visual obligations covered, rest non_visual. Missing/false means review. Exact "
+    "NFC quotes keep case, spaces, compatibility characters; extend until unique. Name "
+    "numbers are not counts. Kinds: entity (thing/person/animal/place), attribute (property), "
+    "count, identity (named person/character/brand/design/place/culture; bare names need "
+    "same-excerpt entity), relation (spatial/physical), event (action), global "
+    "(scene/style/view/layout), negative. Bind and choose change_kind by meaning. "
+    "Entity/global omit depends_on, negative_target, covered_by. Others give distinct "
+    "zero-based depends_on entity indexes (any segment) or []; no self, non-entity, "
+    "out-of-range or cycles. Text is nonphysical: count/event/relation may lack entity. "
+    "Nonnegative dependents set negative_target: none. One negative per excluded entity: "
+    "index in depends_on, entity and excluded qualifiers in scope, context outside. Share "
+    "exact common-negation clauses. Forbidden state/action/property/relation: predicate, "
+    "visible participants, never flagged. Text with change_kind text: one verbatim quoted "
+    "display string. Writing/letters/captions/logos/watermarks without a concrete string are "
+    "entity exclusions. requested_edit only on removal/swap negatives and their command "
+    "events (object_remove/object_replace/text); omit/false per schema for depicted actions, "
+    "relations, new items, absence, preservation, exceptions, double negation. covered_by "
+    "only for flagged command events: distinct retained non-command indexes covering it. "
+    "Review missing/unbound coverage. Text identity shows a string; text negative excludes "
+    "it. Truly ambiguous: clarification in prompt language, usable if best reading "
+    "executable, else none; omit if clear. Add nothing unstated. source_selectors: [] except "
+    "solely to locate removal/swap targets in source. Quote in carrier's segment; "
+    "edit_carrier/source_target/retained_anchors index requirements. Keep "
+    "anchors/counts/exceptions/final rows. {illustrations} Return exactly one JSON object "
+    "matching OUTPUT_SCHEMA."
 )
 
 
@@ -2691,9 +2693,13 @@ def _feedback_text(issue: PlannerIssue, excerpts: Mapping[int, str] | None = Non
     if issue.code.startswith("binding_") or issue.code in OPERATION_ISSUE_CODES:
         return f"{where}: {issue.code}: {issue.detail}"
     if issue.code == "segment_not_atomic":
+        # b1fix C2: name the item and ask for the split; the ledger keeps refusing any item whose
+        # atomic is not true, so a repair that keeps one compound item fails again.
         return (
-            f"segment {issue.segment}: declare each semantic obligation atomic only when "
-            f"it is one obligation, with exact NFC evidence: {issue.detail}"
+            f"{where}: {issue.code}: this item holds more than one obligation; split it into "
+            "one item per obligation, each quoting its own exact NFC text with atomic true. "
+            "A relation or event joining one thing to several listed things becomes one item "
+            "per listed thing, depends_on naming that thing and the anchor"
         )
     if issue.code == "segment_invalid":
         return f"segment {issue.segment} is not a listed segment number (excerpt {issue.detail!r})"

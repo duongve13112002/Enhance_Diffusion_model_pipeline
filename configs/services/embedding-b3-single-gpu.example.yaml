@@ -20,6 +20,7 @@ verification:
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
   max_images: 66
+  output_failure_capture: {enabled: false, directory: ./runs/verifier-output-failures, max_bytes: 262144}
 service_profile: embedding
 scaling:
   max_replicas: 1

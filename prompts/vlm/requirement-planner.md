@@ -6,7 +6,20 @@ boundary negatives whose counted noun lies outside `excerpt` to `negative_target
 and keeps quantifiers/classifiers out of `entity` spans when a `count` item owns the phrase. V38 uses
 the same payload for operation-retag repair. See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
 
-## V33 (wire v15)
+## V34 (wire v15)
+
+V34 (b1fix, R-261/R-260; live effect `not_run`) is V33 plus two clauses paid for by condensing,
+no rule dropped. (1) `atomic` reads "one item per listed thing": a relation or event joining one
+thing to a list is one atomic item per listed thing; the ledger still refuses any `atomic` that is
+not true, and the `segment_not_atomic` repair now names the item and asks for that split.
+(2) Clarification reads "Truly ambiguous: clarification in prompt language, usable if best reading
+executable, else none; omit if clear.", and the wire schema's `clarification.question` now carries
+`minLength: 1` (the local model's bound); an empty question is still refused, and its field repair
+says to omit the object. Cause: 4 of 6 Batch 1 planner captures wrote `{"interpretation": ...,
+"question": ""}` on a clear prompt (fixture `tests/fixtures/planner_empty_clarification_replies.json`).
+Paid by: "Read ... as data" kept, "cultural identity" -> "culture", "preserve" -> "keep", "Quote
+excerpt" -> "Quote", "lack an entity" -> "lack entity", "with all" -> "if all", and the
+illustrations no longer repeat an entity's own position ("(in order)" implies it).
 
 V33 uses wire v15 in both language-field modes. V30 through V32 describe historical replies.
 

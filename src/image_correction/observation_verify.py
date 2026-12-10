@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind, RequirementStatus
@@ -109,7 +109,9 @@ NOT_APPLICABLE_ANSWER = "not applicable - nothing an image can show"
 def _answers_for(kind: RequirementKind, offered: bool = False) -> Mapping[str, RequirementStatus]:
     if kind is RequirementKind.NEGATIVE:
         if offered:
-            raise ObservationVerifyError("not_applicable is never offered on a negative row")
+            raise ObservationVerifyError(
+                "not_applicable is never offered on a negative row", "request_invalid"
+            )
         return _NEGATIVE_ANSWERS
     if offered:
         return {**_REQUIREMENT_ANSWERS, NOT_APPLICABLE_ANSWER: RequirementStatus.NOT_APPLICABLE}
@@ -201,8 +203,36 @@ GEN_COUNT_SYSTEM_TEXT = (
 )
 
 
+# Protocol-bound closed reasons of a refused verification (b1fix B): what broke, never a value.
+# ``request_invalid`` is a defect of the application's own request (never of the reply).
+VERIFY_FAILURE_CODES: Final = (
+    "request_invalid",
+    "keys_mismatch",
+    "item_malformed",
+    "restatement_mismatch",
+    "answer_not_allowed",
+    "evidence_invalid",
+    "count_malformed",
+    "count_form_not_allowed",
+    "damage_malformed",
+    "damage_answer_not_allowed",
+)
+
+
 class ObservationVerifyError(ValueError):
-    """A reply did not satisfy the observation-first verification contract."""
+    """A reply did not satisfy the observation-first verification contract.
+
+    ``code`` is one of ``VERIFY_FAILURE_CODES``; ``field`` is the wire path that broke it
+    (``r3``, ``r3.requirement``, ``other.answer``; application-built keys only, never reply
+    text), or ``None`` for the whole reply or the request.
+    """
+
+    def __init__(self, message: str, code: str, field: str | None = None) -> None:
+        super().__init__(message)
+        if code not in VERIFY_FAILURE_CODES:
+            raise ValueError("observation verify failure code is not in the closed set")
+        self.code = code
+        self.field = field
 
 
 def asks_count(
@@ -341,7 +371,9 @@ def verification_schema(
     """
 
     if not requirements:
-        raise ObservationVerifyError("verification requires at least one requirement")
+        raise ObservationVerifyError(
+            "verification requires at least one requirement", "request_invalid"
+        )
     _check_sources(requirements, sources, generation=generation)
     _check_offered(requirements, offered, sources, generation=generation)
     properties: dict[str, Any] = {}
@@ -398,7 +430,9 @@ def _check_sources(
             for index in sources
         )
     ):
-        raise ObservationVerifyError("a SOURCE count belongs to a non-negative edit row")
+        raise ObservationVerifyError(
+            "a SOURCE count belongs to a non-negative edit row", "request_invalid"
+        )
 
 
 def _check_offered(
@@ -421,7 +455,9 @@ def _check_offered(
             for index in offered
         )
     ):
-        raise ObservationVerifyError("a not_applicable offer belongs to an applicable plain row")
+        raise ObservationVerifyError(
+            "a not_applicable offer belongs to an applicable plain row", "request_invalid"
+        )
 
 
 def render_verification_user_text(
@@ -485,10 +521,14 @@ def render_generation_verification_user_text(
     )
 
 
-def _evidence(item: Mapping[str, Any]) -> str:
+def _evidence(item: Mapping[str, Any], key: str) -> str:
     value = item.get("evidence")
     if not isinstance(value, str) or not value.strip() or len(value) > MAX_EVIDENCE_CHARACTERS:
-        raise ObservationVerifyError("verification evidence must be non-blank bounded text")
+        raise ObservationVerifyError(
+            "verification evidence must be non-blank bounded text",
+            "evidence_invalid",
+            f"{key}.evidence",
+        )
     return " ".join(value.split())
 
 
@@ -512,26 +552,35 @@ def _answered(
 ) -> tuple[Any, str]:
     item = payload.get(key)
     if not isinstance(item, Mapping) or set(item) != {"requirement", "evidence", "answer"}:
-        raise ObservationVerifyError(f"verification item {key} is malformed")
+        raise ObservationVerifyError(f"verification item {key} is malformed", "item_malformed", key)
     if not _restated(item["requirement"], label, canonical=canonical_restatement):
-        raise ObservationVerifyError(f"verification item {key} did not restate its text")
+        raise ObservationVerifyError(
+            f"verification item {key} did not restate its text",
+            "restatement_mismatch",
+            f"{key}.requirement",
+        )
     answer = item["answer"]
     if not isinstance(answer, str) or answer not in answers:
-        raise ObservationVerifyError(f"verification answer for {key} is not allowed")
-    return answers[answer], _evidence(item)
+        raise ObservationVerifyError(
+            f"verification answer for {key} is not allowed", "answer_not_allowed", f"{key}.answer"
+        )
+    return answers[answer], _evidence(item, key)
 
 
-def _wire_count(value: object, token: str, key: str) -> int | None:
+def _wire_count(value: object, token: str, field: str) -> int | None:
     """An integer, or ``None`` for the token or an integer outside ``0..COUNT_VALUE_MAX``.
 
     The Claude projection drops the integer bounds, so an out-of-range number is read as
-    no number (the check cannot pass); any other type refuses the reply.
+    no number (the check cannot pass); any other type refuses the reply. ``field`` is the
+    wire path of the value (``r3.counted``).
     """
 
     if isinstance(value, str) and value == token:
         return None
     if type(value) is not int:
-        raise ObservationVerifyError(f"verification count for {key} is malformed")
+        raise ObservationVerifyError(
+            f"verification count for {field} is malformed", "count_malformed", field
+        )
     return value if 0 <= value <= COUNT_VALUE_MAX else None
 
 
@@ -552,23 +601,37 @@ def _counted(
     item = payload.get(key)
     keys = _SOURCE_COUNT_KEYS if source else _COUNT_KEYS
     if not isinstance(item, Mapping) or set(item) != set(keys):
-        raise ObservationVerifyError(f"verification item {key} is malformed")
+        raise ObservationVerifyError(f"verification item {key} is malformed", "item_malformed", key)
     if not _restated(item["requirement"], label, canonical=canonical_restatement):
-        raise ObservationVerifyError(f"verification item {key} did not restate its text")
+        raise ObservationVerifyError(
+            f"verification item {key} did not restate its text",
+            "restatement_mismatch",
+            f"{key}.requirement",
+        )
     answer = item["answer"]
     if not isinstance(answer, str) or answer not in _REQUIREMENT_ANSWERS:
-        raise ObservationVerifyError(f"verification answer for {key} is not allowed")
+        raise ObservationVerifyError(
+            f"verification answer for {key} is not allowed", "answer_not_allowed", f"{key}.answer"
+        )
     forms = GENERATION_FORMS if generation else EDIT_FORMS
     form = item["requested_form"]
     if not isinstance(form, str) or form not in forms:
-        raise ObservationVerifyError(f"verification count form for {key} is not allowed")
+        raise ObservationVerifyError(
+            f"verification count form for {key} is not allowed",
+            "count_form_not_allowed",
+            f"{key}.requested_form",
+        )
     observation = observe_count(
         count_text,
         forms[form],
-        _wire_count(item["requested_number"], NO_NUMBER, key),
-        _wire_count(item["counted"], UNKNOWN_COUNT, key),
+        _wire_count(item["requested_number"], NO_NUMBER, f"{key}.requested_number"),
+        _wire_count(item["counted"], UNKNOWN_COUNT, f"{key}.counted"),
         count_entities,
-        _wire_count(item["source_counted"], UNKNOWN_COUNT, key) if source else None,
+        (
+            _wire_count(item["source_counted"], UNKNOWN_COUNT, f"{key}.source_counted")
+            if source
+            else None
+        ),
         merged_change,
         fields=fields,
         reading=reading,
@@ -582,7 +645,7 @@ def _counted(
         fields=fields,
         reading=reading,
     )
-    return status, _evidence(item), observation
+    return status, _evidence(item, key), observation
 
 
 def assemble_verification_payload(
@@ -625,15 +688,21 @@ def assemble_verification_payload(
 
     sources = frozenset(index for index, row in enumerate(requirements) if row[0] in count_sources)
     if len(sources) != len(count_sources):
-        raise ObservationVerifyError("a SOURCE count names an unknown requirement")
+        raise ObservationVerifyError(
+            "a SOURCE count names an unknown requirement", "request_invalid"
+        )
     offered = frozenset(index for index, row in enumerate(requirements) if row[0] in offered_ids)
     if len(offered) != len(offered_ids) or not placer_not_applicable_ids <= {
         row[0] for row in requirements
     }:
-        raise ObservationVerifyError("a not_applicable offer names an unknown requirement")
+        raise ObservationVerifyError(
+            "a not_applicable offer names an unknown requirement", "request_invalid"
+        )
     merged_changes = dict(count_merged_changes or {})
     if not merged_changes.keys() <= count_sources:
-        raise ObservationVerifyError("a merged change names a requirement without SOURCE count")
+        raise ObservationVerifyError(
+            "a merged change names a requirement without SOURCE count", "request_invalid"
+        )
     references = dict(count_source_references or {})
     relative_ids = {
         row[0]
@@ -641,7 +710,9 @@ def assemble_verification_payload(
         if index in sources and row[4] is RequirementKind.COUNT
     }
     if not references.keys() <= relative_ids - merged_changes.keys():
-        raise ObservationVerifyError("a SAM source count names no relative COUNT requirement")
+        raise ObservationVerifyError(
+            "a SAM source count names no relative COUNT requirement", "request_invalid"
+        )
     schema = verification_schema(
         tuple((text, applicable, kind) for _, text, _, applicable, kind in requirements),
         tuple(text for _, text, _ in preservation_goals),
@@ -660,7 +731,9 @@ def assemble_verification_payload(
     if require_global_structure:
         actual.discard("structural_comparison")
     if not isinstance(payload, Mapping) or actual != allowed:
-        raise ObservationVerifyError("verification keys do not match the frozen registries")
+        raise ObservationVerifyError(
+            "verification keys do not match the frozen registries", "keys_mismatch"
+        )
     checks: list[dict[str, Any]] = []
     uncertainties: list[str] = []
     blocking = False
@@ -749,16 +822,22 @@ def assemble_verification_payload(
                 blocking = True
     other = payload[OTHER_KEY]
     if not isinstance(other, Mapping) or set(other) != {"evidence", "answer"}:
-        raise ObservationVerifyError("verification damage item is malformed")
+        raise ObservationVerifyError(
+            "verification damage item is malformed", "damage_malformed", OTHER_KEY
+        )
     if other["answer"] not in {_NO_DAMAGE, _DAMAGE}:
-        raise ObservationVerifyError("verification damage answer is not allowed")
+        raise ObservationVerifyError(
+            "verification damage answer is not allowed",
+            "damage_answer_not_allowed",
+            f"{OTHER_KEY}.answer",
+        )
     new_issues: list[dict[str, Any]] = []
     if other["answer"] == _DAMAGE:
         complete = False
         # The small checker cannot rank severity reliably, so damage routes to review.
         new_issues.append(
             {
-                "description": _evidence(other),
+                "description": _evidence(other, OTHER_KEY),
                 "affected_requirement_ids": [],
                 "severity": NewIssueSeverity.UNCERTAIN.value,
             }

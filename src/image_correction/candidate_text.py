@@ -51,6 +51,7 @@ from image_correction.text_check import (
     strict_key,
 )
 from image_correction.text_expectations import plan_text_expectations
+from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     # ``mark_inventory`` imports this module (``box_scopes``); its names load lazily here.
@@ -872,7 +873,7 @@ def _wait[T](future: Future[T], timeout: float) -> T | None:
     """A thread-side wait on a job-owned future: None when it failed, was cancelled or expired."""
 
     try:
-        return future.result(timeout=max(0.0, timeout))
+        return future.result(timeout=bounded_wait(max(0.0, timeout)))
     except (Exception, CancelledError):
         return None
 

@@ -86,6 +86,12 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
         "max_response_bytes": 1048576,
         "max_prompt_bytes": 294912,
         "max_images": 66,
+        # Test-owned b1fix values: the committed profiles carry the same off block.
+        "output_failure_capture": {
+            "enabled": False,
+            "directory": "./runs/verifier-output-failures",
+            "max_bytes": 262144,
+        },
     }
     block.update(overrides)
     return block

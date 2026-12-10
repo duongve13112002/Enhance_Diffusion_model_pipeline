@@ -299,12 +299,12 @@ def test_the_current_prompt_carries_both_instructions_in_the_agreed_order() -> N
     instructions = (
         "requested_edit only on removal/swap negatives and their command events",
         "covered_by only for flagged command events: distinct retained non-command indexes",
-        "Genuine ambiguity: one short clarification in prompt language",
-        "usable if best reading executable, else none",
+        "Truly ambiguous: clarification in prompt language",
+        "usable if best reading executable, else none; omit if clear",
     )
     offsets = [text.index(instruction) for instruction in instructions]
     assert offsets == sorted(offsets)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V33"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V34"
     assert (
         json.loads(rendered.user_text)["output_schema_revision"] == "requirement-planner-wire-v15"
     )
@@ -317,7 +317,8 @@ def test_the_current_prompt_carries_both_instructions_in_the_agreed_order() -> N
         "type": "string",
         "enum": ["usable", "none"],
     }
-    assert clarification["properties"]["question"] == {"type": "string"}
+    # b1fix C1: the wire bound now matches PlannerClarification.question (min_length 1).
+    assert clarification["properties"]["question"] == {"type": "string", "minLength": 1}
     independent, dependent = schema["properties"]["requirements"]["items"]["anyOf"]
     assert {"requested_edit", "covered_by"}.isdisjoint(independent["properties"])
     assert dependent["properties"]["requested_edit"] == {"type": "boolean"}

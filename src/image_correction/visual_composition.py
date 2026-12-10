@@ -1022,6 +1022,7 @@ def visual_verifier_settings_from_runtime(
 
     selection = settings.verification if selection is None else selection
     selected_protocol = selection.protocol if protocol is None else protocol
+    capture_directory, capture_max_bytes = _failure_capture_fields(selection)
     if selection.provider_id == PROVIDER_CLAUDE:
         claude = settings.claude
         if (
@@ -1042,6 +1043,8 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            failure_capture_directory=capture_directory,
+            failure_capture_max_bytes=capture_max_bytes,
         )
     if selection.provider_id == PROVIDER_LOCAL:
         settings.require_vision()
@@ -1054,6 +1057,8 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            failure_capture_directory=capture_directory,
+            failure_capture_max_bytes=capture_max_bytes,
         )
     if selection.provider_id == PROVIDER_GEMINI:
         block = settings.gemini_vlm
@@ -1073,8 +1078,23 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            failure_capture_directory=capture_directory,
+            failure_capture_max_bytes=capture_max_bytes,
         )
     raise ValueError("verification provider is not allowlisted")
+
+
+def _failure_capture_fields(selection: VerificationSettings) -> tuple[str | None, int | None]:
+    """The verifier's capture directory and byte bound from ``output_failure_capture``.
+
+    ``(None, None)`` when the capture is off: the verifier then classifies the refused reply
+    but writes nothing.
+    """
+
+    capture = selection.output_failure_capture
+    if not capture.enabled:
+        return None, None
+    return capture.directory, capture.max_bytes
 
 
 def qwen_visual_verifier_from_settings(
@@ -1289,6 +1309,7 @@ def claude_verifier_settings_from_runtime(
     if claude is None:
         raise ValueError("Claude escalation needs the Claude profile")
     selection = resolved.settings.verification
+    capture_directory, capture_max_bytes = _failure_capture_fields(selection)
     return VisualVerifierSettings(
         independence_scope=selection.independence_scope,
         verifier_provider_id=PROVIDER_CLAUDE,
@@ -1299,6 +1320,8 @@ def claude_verifier_settings_from_runtime(
         max_response_bytes=claude.max_response_bytes,
         max_prompt_bytes=claude.max_prompt_bytes,
         max_images=claude.max_images,
+        failure_capture_directory=capture_directory,
+        failure_capture_max_bytes=capture_max_bytes,
     )
 
 

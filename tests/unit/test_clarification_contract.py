@@ -225,11 +225,11 @@ def test_the_prompt_text_asks_for_a_question_only_when_truly_unclear() -> None:
     prompt = (Path(__file__).resolve().parents[2] / "prompts/vlm/requirement-planner.md").read_text(
         encoding="utf-8"
     )
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V33"
-    assert "## V33 (wire v15)" in prompt.splitlines()
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V34"
+    assert "## V34 (wire v15)" in prompt.splitlines()
     assert (
-        "Genuine ambiguity: one short clarification in prompt language; "
-        "usable if best reading executable, else none."
+        "Truly ambiguous: clarification in prompt language, "
+        "usable if best reading executable, else none; omit if clear."
     ) in _PLANNER_SYSTEM_TEXT
 
 

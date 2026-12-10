@@ -99,6 +99,7 @@ from image_correction.concept_selection_schema import (
 from image_correction.concept_selection_schema import selection_outcome_available
 from image_correction.config import (
     GenerationPipelineSettings,
+    GenerationPromptTextRecordSettings,
 )
 from image_correction.count_reader import CountReaderReceipt
 from image_correction.deliverable_label import (
@@ -1842,6 +1843,59 @@ class GenerationDeliverableImage:
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+# Protocol-bound job-record keys of the opt-in prompt texts (b1fix A4): the text key beside each
+# digest key, and the closed omission label of a text above ``prompt_text_record.max_bytes``.
+PROMPT_TEXT_KEYS: Final = (
+    ("generator_prompt_text", "generator_prompt_sha256"),
+    ("enhanced_prompt_text", "enhanced_prompt_sha256"),
+)
+PROMPT_TEXT_TOO_LARGE: Final = "too_large"
+
+
+def prompt_text_record(
+    generator_prompt: str,
+    enhanced_prompt: str | None,
+    settings: GenerationPromptTextRecordSettings,
+) -> dict[str, Any]:
+    """The prompt texts the job record keeps next to their digests (empty when off).
+
+    A text whose UTF-8 size exceeds ``settings.max_bytes`` is never cut: the record names it
+    under ``prompt_text_omitted`` instead. An absent enhanced prompt stores nothing.
+    """
+
+    if not settings.enabled:
+        return {}
+    record: dict[str, Any] = {}
+    omitted: list[str] = []
+    for (key, _digest_key), text in zip(
+        PROMPT_TEXT_KEYS, (generator_prompt, enhanced_prompt), strict=True
+    ):
+        if text is None:
+            continue
+        if len(text.encode("utf-8", "surrogatepass")) > settings.max_bytes:
+            omitted.append(key)
+        else:
+            record[key] = text
+    if omitted:
+        record["prompt_text_omitted"] = dict.fromkeys(omitted, PROMPT_TEXT_TOO_LARGE)
+    return record
+
+
+def recorded_prompt_texts(block: Mapping[str, Any]) -> dict[str, str]:
+    """The stored prompt texts of a job record ``prompt`` block, each re-checked against its
+    digest; a text that is not a string or does not hash to its digest is refused."""
+
+    texts: dict[str, str] = {}
+    for key, digest_key in PROMPT_TEXT_KEYS:
+        if key not in block:
+            continue
+        text = block[key]
+        if not isinstance(text, str) or block.get(digest_key) != _sha256_text(text):
+            raise GenerationPipelineError("prompt_text_digest_mismatch")
+        texts[key] = text
+    return texts
 
 
 def _not_requested_of(bundle: GenerationReferenceBundle) -> list[dict[str, str]]:
@@ -3689,6 +3743,13 @@ class GenerationPipelineService:
             or stored.get("lineage") != dict(prompt.lineage)
         ):
             raise ResumeRefusedError(PROMPT_UNAVAILABLE)
+        # b1fix A4: a stored text must hash to its digest and equal the restored prompt.
+        try:
+            texts = recorded_prompt_texts(stored)
+        except GenerationPipelineError:
+            raise ResumeRefusedError(PROMPT_UNAVAILABLE) from None
+        if texts.get("generator_prompt_text", prompt.generator_prompt) != prompt.generator_prompt:
+            raise ResumeRefusedError(PROMPT_UNAVAILABLE)
         return prompt
 
     async def _restore_progress(
@@ -4232,6 +4293,9 @@ class GenerationPipelineService:
                 "generator_prompt_sha256": _sha256_text(prompt.generator_prompt),
                 "send_references": send,
                 "lineage": dict(prompt.lineage),
+                **prompt_text_record(
+                    prompt.generator_prompt, prompt.enhanced_prompt, settings.prompt_text_record
+                ),
             }
             # Every reference goes through the one classifier (fail-closed): a user's own
             # reference carries no rights policy, so it adds nothing unless it states a duty.
@@ -4947,6 +5011,8 @@ class GenerationPipelineService:
             "generator_prompt_sha256": _sha256_text(prompt),
             "send_references": False,
             "lineage": {"reason": PLANNER_UNAVAILABLE},
+            # b1fix A4: the same opt-in text beside its digest as the planned path.
+            **prompt_text_record(prompt, None, self._settings.prompt_text_record),
         }
         await self._advance(run, GenerationJobState.GENERATING)
         await self._generate(run, limits, prompt, ())

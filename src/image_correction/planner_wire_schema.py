@@ -317,8 +317,11 @@ def project_requirement_planner_wire_schema(
                 "required": ["interpretation", "question"],
                 "properties": {
                     "interpretation": {"type": "string", "enum": ["usable", "none"]},
-                    # Length and character classes stay enforced locally, like the excerpt.
-                    "question": {"type": "string"},
+                    # ``minLength`` mirrors ``PlannerClarification.question`` (min_length 1): an
+                    # empty question is unrepresentable for a grammar that reads it and visible
+                    # in a prompt-only schema (b1fix C1); a clear prompt omits the object. The
+                    # upper bound and character classes stay enforced locally.
+                    "question": {"type": "string", "minLength": 1},
                 },
             },
         },
