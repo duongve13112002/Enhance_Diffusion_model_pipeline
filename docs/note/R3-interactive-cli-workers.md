@@ -99,6 +99,15 @@ launch (measured 2026-12-08).
   (`git status --short`, `git log --oneline -5`, `git diff`, each cut and time-bounded, `.secrets*` excluded).
 - Scratch cleanup: `tools/agent-workflow/delete_scratch.py` (absolute paths under `<wt>/.tmp/<name>` only, no
   link followed, refuses when cwd is inside); worker prompts forbid `rm -rf` / `Remove-Item -Recurse`.
+- **Smoke after every launcher or CLI change:** one Haiku worker whose brief writes one line to an absolute path
+  (first passed 2026-12-10, `launcher-smoke2`). A console that closes within seconds without a result: read the
+  argv in `<jobs_dir>/<name>/start.ps1` and run the same flags once with `-p "reply OK"` to see the CLI error.
+  Measured: Claude Code 2.1.340 exits 1 on `--advisor off`; the launcher maps profile `advisor: off` to no flag
+  (19d1f00d).
+- **Brief lint pitfalls:** comma lists without spaces (`Test sets: config_profiles,test_config_key_effect,...`);
+  `Run preconditions: none` unless `Kind: run`; `Approach note:` names a path other than the task file;
+  `Change: fix` needs `Root cause:` and `Class sweep:`; the `Task file:` line holds only the path, and the file
+  must exist inside the worker's checkout before `start`.
 - Tests: `tools/agent-workflow/tests/test_interactive_worker.py`, `test_interactive_hooks.py`,
   `test_deny_paths.py`, `test_delete_scratch.py` (labelled doubles; no live CLI).
 
@@ -297,6 +306,11 @@ and the same CLI accounts and global CLI folders. To avoid collisions:
 | GPU and RAM | two heavy jobs at once | unchanged peer rules: `nvidia-smi` first, "starting GPU job" / "GPU free" notices, free RAM >= 8 GB before a new worker |
 | Codex without a sandbox | a Codex job edits another project | Codex `-C` and `--add-dir` point only inside the own project; the brief names the allowed folder; the PM checks `git status` of its own repo after the job |
 
+**Parallel work (user, 2026-12-10):** run independent tasks in parallel - encouraged - but inside the same
+print-mode rules (decision 920): busy cap and RAM check per new worker, no two workers on one hotspot file, test
+slots, one fresh reviewer per task, GPU jobs serial with peer notices. A plan shown to the user groups work as
+"running now in parallel" and "waits for X" (name the dependency); deadlines assume parallel work.
+
 `docs/shared/AGENT_PEER_RULES.md` is byte-identical in two repositories, so a rule from this table joins it
 only after both lead agents and the user agree.
 
@@ -307,9 +321,9 @@ only after both lead agents and the user agree.
 - agy behaviour on a real worktree job (tests, git read) with `--add-dir` from `.tmp/cli-workers` (not run).
 - Live probes after acceptance, all `not_run`:
   - P1 Claude: Stop-hook `decision: block` delivers a mailbox message; PostToolUse `additionalContext` reaches
-    the model; SessionStart/PreCompact fire. **Blocked:** the launcher refuses admission while a stale
-    print-mode row `x-cired2` has unknown identity (user question Q186).
-  - P2 Codex: `codex queue` delivery to a running interactive thread. Blocked (same reason).
+    the model; SessionStart/PreCompact fire. Unblocked 2026-12-10 (stale row `x-cired2` retired, decision 921);
+    Claude start + result file measured working (smoke), mailbox delivery still `not_run`.
+  - P2 Codex: `codex queue` delivery to a running interactive thread. `not_run` (Codex needs a per-task go).
   - P3 agy: the hook child sees `AGENT_WORKFLOW_AGY_POLICY`; hook payload field with the conversation id; agy
     may load hooks only from `<first --add-dir>/.agents/hooks.json`, in which case the shared file is never
     loaded and rows are `hooks_unenforced` (PM picks per-worktree hooks or the shared file). Blocked.
