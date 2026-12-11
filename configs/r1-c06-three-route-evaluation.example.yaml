@@ -1029,6 +1029,7 @@ count_verification:
     set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     min_cases: 60
     max_false_attestations: 1
+    min_attested_positive_rate: 0.8
     confidence: 0.95
   enforcement:
     generation: qualified_route

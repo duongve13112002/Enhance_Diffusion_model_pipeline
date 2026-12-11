@@ -8119,8 +8119,11 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     not registered, so the runner refuses). Pass rule (decisions 308b, 309), run-wide over
     all tested totals: at least ``min_cases`` distinct labelled CANDIDATE images (one per
     case), at most ``max_false_attestations`` false attestations over all the probes (N,
-    N-1, N+1), an absolute count with no rounding, no failed call and at least one negative
-    probe. The per-kind breakdown and the one-sided Clopper-Pearson bound at ``confidence``
+    N-1, N+1), an absolute count with no rounding, no failed call, at least one negative
+    probe and ``min_attested_positive_rate``: the share of the probes whose total equals the
+    true count that the route attested, run-wide. The rate is above zero, so a run that
+    attests nothing (every reading unverifiable) can never pass. The per-kind breakdown and
+    the one-sided Clopper-Pearson bound at ``confidence``
     are reported beside it, not gated. ``use: attest`` (R-256) also needs ``report_path``
     and ``report_sha256``, which load verifies (``count_qualification.verified_route``).
     """
@@ -8128,6 +8131,8 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     set_sha256: Sha256Digest
     min_cases: StrictInt = Field(ge=1)
     max_false_attestations: StrictInt = Field(ge=0)
+    # No upper bound in source (decision 315): a value above 1 only makes every run fail.
+    min_attested_positive_rate: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     # Required nullable profile value; only the identity projection omits null.
     # POSIX project-relative under runs/ (no backslash, drive, dot segment or hidden name),

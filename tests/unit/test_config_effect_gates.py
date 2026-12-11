@@ -133,6 +133,12 @@ def test_a_drifted_max_false_attestations_is_refused_by_the_count_gate(project_t
     _qualification(project_tmp, "max_false_attestations", 1, "thresholds differ")
 
 
+def test_a_drifted_min_attested_positive_rate_is_refused_by_the_count_gate(
+    project_tmp: Path,
+) -> None:
+    _qualification(project_tmp, "min_attested_positive_rate", 0.9, "thresholds differ")
+
+
 def test_a_drifted_confidence_is_refused_by_the_count_gate(project_tmp: Path) -> None:
     _qualification(project_tmp, "confidence", 0.99, "thresholds differ")
 

@@ -1155,6 +1155,9 @@ class KindSummary(_Model):
 class Thresholds(_Model):
     min_cases: StrictInt = Field(ge=1)
     max_false_attestations: StrictInt = Field(ge=0)
+    # Above zero by construction: a run with no attested positive can never pass. No upper
+    # bound in source (decision 315): a value above 1 only makes every run fail.
+    min_attested_positive_rate: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
 
 
@@ -1227,7 +1230,11 @@ def summarise(
 
     Pass (decisions 308b, 309), run-wide over all tested totals: at least ``min_cases``
     distinct CANDIDATE images, at most ``max_false_attestations`` false attestations, no
-    failed call and at least one negative probe. Integer counts, so there is no rounding.
+    failed call, at least one negative probe, and an attested share of the positive probes
+    (those whose total equals an accepted true count) of at least ``min_attested_positive_rate``.
+    The rate is above zero and needs a positive probe, so a vacuous run (every reading
+    unverifiable, nothing attested) fails; every report builder and rescore goes through here.
+    Integer counts apart from the rate, so there is no rounding of the other gates.
     The per-kind cases, negatives, false attestations, bound and ``max_count`` are reported,
     not gated: a kind with fewer than ``min_cases`` images still qualifies in a passing run.
     ``revisions`` names what read each kind (the VLM prompt revision, or the sam count rule).
@@ -1245,6 +1252,8 @@ def summarise(
     negatives = sum(item.negatives for item in kinds)
     false = sum(item.false_attestations for item in kinds)
     failed = sum(item.failed_calls for item in kinds)
+    positives = sum(item.positives for item in kinds)
+    attested_positives = sum(item.attested_positives for item in kinds)
     return QualificationSummary(
         measured_request="single_count_row",
         images=images,
@@ -1261,6 +1270,8 @@ def summarise(
             and false <= thresholds.max_false_attestations
             and failed == 0
             and negatives >= 1
+            and positives >= 1
+            and attested_positives / positives >= thresholds.min_attested_positive_rate
         ),
     )
 
@@ -1678,6 +1689,7 @@ def thresholds_of(block: CountVerifierQualificationSettings) -> Thresholds:
     return Thresholds(
         min_cases=block.min_cases,
         max_false_attestations=block.max_false_attestations,
+        min_attested_positive_rate=block.min_attested_positive_rate,
         confidence=block.confidence,
     )
 

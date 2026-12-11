@@ -810,6 +810,7 @@ def primary_check_profile(role: str, cap: int = 2) -> dict[str, Any]:
                 "set_sha256": "1" * 64,
                 "min_cases": 1,
                 "max_false_attestations": 0,
+                "min_attested_positive_rate": 0.1,
                 "confidence": 0.95,
                 "report_path": "runs/dummy-count-report.json",
                 "report_sha256": "2" * 64,

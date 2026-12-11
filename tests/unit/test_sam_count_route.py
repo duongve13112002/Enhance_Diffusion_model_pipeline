@@ -84,6 +84,7 @@ PROFILE = "configs/evaluation/r3-gen-8gb.example.yaml"
 LENIENT = {
     "min_cases": 1,
     "max_false_attestations": 0,
+    "min_attested_positive_rate": 0.1,
     "confidence": 0.95,
     "report_path": None,
 }
@@ -876,7 +877,8 @@ def test_a_refused_concept_is_a_measured_unverifiable_row(project_tmp: Path) -> 
     identity = sam_count_identity(runtime(sam_document(count_set)))
     sam = ScriptedSam(identity, sam_truth(count_set))
     report = run_sam(project_tmp, count_set, sam, ScriptedConcepts({TASSES: None}))
-    assert sam.requests == [] and report.summary.failed_calls == 0 and report.passed
+    # Nothing is attested, so the run cannot pass (min_attested_positive_rate is above zero).
+    assert sam.requests == [] and report.summary.failed_calls == 0 and not report.passed
     assert {row.status for row in report.rows} == {RequirementStatus.UNVERIFIABLE}
     assert {row.sam.concept_refusal for row in report.rows if row.sam} == {
         "sam_concept_unavailable"

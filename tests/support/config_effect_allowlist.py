@@ -1860,6 +1860,12 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     ),
     *_gates(
         "config.CountVerifierQualificationSettings",
+        "min_attested_positive_rate",
+        "count_qualification.py|thresholds_of",
+        _COUNT_GATE_TESTS.format("drifted_min_attested_positive_rate"),
+    ),
+    *_gates(
+        "config.CountVerifierQualificationSettings",
         "confidence",
         "count_qualification.py|thresholds_of",
         _COUNT_GATE_TESTS.format("drifted_confidence"),

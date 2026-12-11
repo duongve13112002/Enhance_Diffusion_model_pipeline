@@ -117,6 +117,7 @@ REPORT = "runs/count/report.json"
 LENIENT = {
     "min_cases": 1,
     "max_false_attestations": 0,
+    "min_attested_positive_rate": 0.1,
     "confidence": 0.95,
     "report_path": None,
 }
@@ -576,6 +577,40 @@ def test_an_unverifiable_reading_never_attests_and_is_counted(project_tmp: Path)
     assert sum(kind.unverifiable for kind in report.summary.kinds) == 5
 
 
+def test_a_run_that_attests_no_positive_probe_never_passes(project_tmp: Path) -> None:
+    # The vacuous pass (cntset-20261210): every reading unverifiable, so nothing is attested
+    # and nothing is falsely attested; every other gate is met, the attested share is not.
+    count_set, truth = registered(project_tmp, [cups_case(0)])
+    verifier = ScriptedVerifier(
+        truth, status={f"case-000.{index}": RequirementStatus.UNVERIFIABLE for index in range(5)}
+    )
+    report = qualify(project_tmp, pinned(count_set), count_set, verifier)
+    summary = report.summary
+    assert sum(kind.attested_positives for kind in summary.kinds) == 0
+    assert sum(kind.positives for kind in summary.kinds) == 2
+    assert (summary.false_attestations, summary.failed_calls) == (0, 0)
+    assert summary.images >= 1 and summary.negatives >= 1
+    assert (summary.passed, report.passed) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("rate", "passed"), [(0.5, True), (0.51, False), (0.1, True), (1.5, False)]
+)
+def test_the_attested_positive_share_gate_is_run_wide_at_the_threshold(
+    project_tmp: Path, rate: float, passed: bool
+) -> None:
+    # One of the two positive probes (the "3 cups" total) is unverifiable: a share of 0.5.
+    count_set, truth = registered(project_tmp, [cups_case(0)])
+    verifier = ScriptedVerifier(truth, status={"case-000.1": RequirementStatus.UNVERIFIABLE})
+    settings = pinned(count_set, min_attested_positive_rate=rate)
+    report = qualify(project_tmp, settings, count_set, verifier)
+    assert [(kind.attested_positives, kind.positives) for kind in report.summary.kinds] == [
+        (0, 1),
+        (1, 1),
+    ]
+    assert (report.summary.passed, report.passed) == (passed, passed)
+
+
 @pytest.mark.parametrize(
     "provenance",
     [
@@ -802,7 +837,13 @@ def test_summary_images_are_distinct_candidate_digests_not_case_ids() -> None:
         update={"candidate_sha256": first.candidate_sha256}
     )
     summary = summarise(
-        [first, shared], Thresholds(min_cases=2, max_false_attestations=0, confidence=0.95)
+        [first, shared],
+        Thresholds(
+            min_cases=2,
+            max_false_attestations=0,
+            min_attested_positive_rate=0.1,
+            confidence=0.95,
+        ),
     )
     assert summary.images == 1
     assert [item.cases for item in summary.kinds] == [1, 1]
@@ -814,6 +855,8 @@ def test_summary_images_are_distinct_candidate_digests_not_case_ids() -> None:
     min_cases=st.integers(1, 7),
     maximum=st.integers(0, 4),
     confidence=st.sampled_from([0.9, 0.95, 0.99]),
+    rate=st.sampled_from([0.1, 0.5, 0.8, 1.0]),
+    attest_positives=st.booleans(),
 )
 # The relative kind has 1 image, under min_cases 2, yet the run of 2 images passes.
 @example(
@@ -825,26 +868,49 @@ def test_summary_images_are_distinct_candidate_digests_not_case_ids() -> None:
     2,
     0,
     0.95,
+    0.8,
+    True,
 )
 def test_the_pass_rule_is_exactly_decisions_308b_and_309(
     rows: list[tuple[str, int, bool, bool, bool]],
     min_cases: int,
     maximum: int,
     confidence: float,
+    rate: float,
+    attest_positives: bool,
 ) -> None:
     built = [_row(*row) for row in rows]
+    if attest_positives:
+        built = [
+            row.model_copy(update={"attested": True}) if row.held_at() is not None else row
+            for row in built
+        ]
     thresholds = Thresholds(
-        min_cases=min_cases, max_false_attestations=maximum, confidence=confidence
+        min_cases=min_cases,
+        max_false_attestations=maximum,
+        min_attested_positive_rate=rate,
+        confidence=confidence,
     )
     summary = summarise(built, thresholds)
     images = len({row.candidate_sha256 for row in built})
     false = sum(row.false_attestation for row in built)
     negatives = sum(row.expected_total != row.true_total for row in built)
     failed = sum(row.outcome == "call_failed" for row in built)
-    # Run-wide only: no per-kind term may change the verdict.
+    positives = [row for row in built if row.held_at() is not None]
+    attested = sum(row.attested for row in positives)
+    # Run-wide only: no per-kind term may change the verdict. A run that attests nothing
+    # never passes (the rate is above zero).
     assert summary.passed == (
-        images >= min_cases and false <= maximum and failed == 0 and negatives >= 1
+        images >= min_cases
+        and false <= maximum
+        and failed == 0
+        and negatives >= 1
+        and len(positives) >= 1
+        and bool(positives)
+        and attested / len(positives) >= rate
     )
+    if attested == 0:
+        assert not summary.passed
     assert (summary.images, summary.trials, summary.false_attestations) == (
         images,
         len(built),
@@ -1739,6 +1805,10 @@ async def test_an_attested_total_must_lie_inside_the_qualification_at_use(
         ({"min_cases": True}, "valid integer"),
         ({"max_false_attestations": -1}, "greater than or equal"),
         ({"max_false_attestations": 1.0}, "valid integer"),
+        ({"min_attested_positive_rate": 0.0}, "greater than"),
+        ({"min_attested_positive_rate": True}, "valid number"),
+        ({"min_attested_positive_rate": "0.8"}, "valid number"),
+        ({"min_attested_positive_rate": float("nan")}, "finite"),
         ({"confidence": 0.0}, "greater than"),
         ({"confidence": 1.0}, "less than"),
         ({"confidence": "0.95"}, "valid number"),
@@ -1755,17 +1825,38 @@ def test_threshold_settings_are_validated(change: dict[str, Any], message: str) 
         "report_path": None,
         "min_cases": 60,
         "max_false_attestations": 1,
+        "min_attested_positive_rate": 0.8,
         "confidence": 0.95,
     }
     with pytest.raises(ValidationError, match=message):
         CountVerifierQualificationSettings.model_validate(block | change)
 
 
+def test_a_missing_min_attested_positive_rate_is_refused() -> None:
+    # Decision 315: no hidden default for a gate threshold; a profile without it is refused.
+    block = {
+        "set_sha256": "c" * 64,
+        "report_path": None,
+        "min_cases": 60,
+        "max_false_attestations": 1,
+        "confidence": 0.95,
+    }
+    with pytest.raises(ValidationError, match="min_attested_positive_rate"):
+        CountVerifierQualificationSettings.model_validate(block)
+    with pytest.raises(ValidationError, match="min_attested_positive_rate"):
+        Thresholds.model_validate({"min_cases": 1, "max_false_attestations": 0, "confidence": 0.9})
+
+
 def test_a_non_default_threshold_override_reaches_the_runner_and_the_report(
     project_tmp: Path,
 ) -> None:
     count_set, truth = registered(project_tmp, [cups_case(index) for index in range(2)])
-    override = {"min_cases": 2, "max_false_attestations": 3, "confidence": 0.99}
+    override = {
+        "min_cases": 2,
+        "max_false_attestations": 3,
+        "min_attested_positive_rate": 0.5,
+        "confidence": 0.99,
+    }
     report = qualify(project_tmp, pinned(count_set, **override), count_set, ScriptedVerifier(truth))
     assert report.thresholds.model_dump() == override
     assert math.isclose(
@@ -1803,7 +1894,12 @@ def test_the_profile_examples_declare_the_decision_308b_thresholds(profile: str)
     document = yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))
     (block,) = _blocks(document)
     parsed = CountVerifierQualificationSettings.model_validate(block)
-    assert (parsed.min_cases, parsed.max_false_attestations, parsed.confidence) == (60, 1, 0.95)
+    assert (
+        parsed.min_cases,
+        parsed.max_false_attestations,
+        parsed.min_attested_positive_rate,
+        parsed.confidence,
+    ) == (60, 1, 0.8, 0.95)
     assert (parsed.set_sha256, parsed.report_path) == (UNREGISTERED_SHA256, None)
 
 

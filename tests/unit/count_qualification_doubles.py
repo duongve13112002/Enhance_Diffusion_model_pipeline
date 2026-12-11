@@ -364,7 +364,12 @@ def bound_settings(
     count_set = CountVerifierSet.model_validate(
         {"schema_version": "count-verifier-set/3", "set_id": "test-set", "cases": documents}
     )
-    thresholds = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
+    thresholds = {
+        "min_cases": 1,
+        "max_false_attestations": 0,
+        "min_attested_positive_rate": 0.1,
+        "confidence": 0.95,
+    }
     pinned = with_block(
         settings,
         use="qualify_only",
@@ -421,6 +426,7 @@ def bound_block() -> dict[str, Any]:
         "set_sha256": "c" * 64,
         "min_cases": 60,
         "max_false_attestations": 1,
+        "min_attested_positive_rate": 0.8,
         "confidence": 0.95,
         "report_path": "runs/count-verifier/report.json",
         "report_sha256": REPORT_SHA256,

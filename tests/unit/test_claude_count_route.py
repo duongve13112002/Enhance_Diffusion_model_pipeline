@@ -99,6 +99,7 @@ REPORT = "runs/count/claude-report.json"
 LENIENT = {
     "min_cases": 1,
     "max_false_attestations": 0,
+    "min_attested_positive_rate": 0.1,
     "confidence": 0.95,
     "report_path": None,
 }

@@ -87,6 +87,7 @@ QUALIFICATION = {
     "set_sha256": "0" * 64,
     "min_cases": 60,
     "max_false_attestations": 1,
+    "min_attested_positive_rate": 0.8,
     "confidence": 0.95,
     "report_path": None,
 }

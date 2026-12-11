@@ -477,8 +477,9 @@ execution:
 # qualification: set_sha256 pins the user-confirmed labelled count set (all zeros = not
 # registered: the runner refuses). Pass rule, run-wide: at least min_cases distinct
 # CANDIDATE images, at most max_false_attestations false attestations over all N, N-1
-# and N+1 probes, no failed call and a negative probe; confidence only sets the reported
-# Clopper-Pearson bound.
+# and N+1 probes, no failed call, a negative probe and an attested share of the positive
+# probes of at least min_attested_positive_rate (above zero: an all-unverifiable run never
+# passes); confidence only sets the reported Clopper-Pearson bound.
 # enforcement (317(1)): qualified_route passes a generation or editor-placed ADD COUNT row
 # only through the route's attestation; verifier_status keeps the verifier's own status
 # (experiments only) and records count_basis verifier_status_unqualified. Correction F4
@@ -498,6 +499,7 @@ count_verification:
     set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     min_cases: 60
     max_false_attestations: 1
+    min_attested_positive_rate: 0.8
     confidence: 0.95
   enforcement:
     generation: qualified_route

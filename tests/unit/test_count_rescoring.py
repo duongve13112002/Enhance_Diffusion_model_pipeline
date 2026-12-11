@@ -108,6 +108,41 @@ def test_rescoring_equals_a_live_run_on_the_new_set(project_tmp: Path) -> None:
     assert "rescored_from" not in live.model_dump(mode="json")
 
 
+def test_rescoring_a_vacuous_report_cannot_pass_and_a_legacy_one_is_refused(
+    project_tmp: Path,
+) -> None:
+    # Every reading unverifiable (the cntset-20261210 run shape): the rescored verdict is a
+    # fail, because rescoring goes through the same run-wide summary; a report written before
+    # min_attested_positive_rate existed carries no such threshold and no longer loads.
+    cases, truth = documents(project_tmp)
+    registered = count_set(cases, SET_SCHEMA_LABELLED)
+    status = {
+        f"{trial.case_id}.{trial.index}": RequirementStatus.UNVERIFIABLE
+        for trial in registered.trials()
+    }
+    vacuous = qualify(
+        project_tmp, pinned(registered), registered, ScriptedVerifier(truth, status=status)
+    )
+    assert sum(kind.attested_positives for kind in vacuous.summary.kinds) == 0
+    assert not vacuous.passed
+    alternatives_cases, _truth = documents(project_tmp, candidate_alternatives=[4])
+    alternatives = count_set(alternatives_cases, SET_SCHEMA_LABELLED)
+    rescored = rescore_report(
+        vacuous,
+        source_path=SOURCE_PATH,
+        source_sha256=report_digest(vacuous),
+        count_set=alternatives,
+    )
+    assert not rescored.passed and not rescored.summary.passed
+    path = project_tmp / "runs" / "count" / "legacy.json"
+    document = vacuous.model_dump(mode="json")
+    del document["thresholds"]["min_attested_positive_rate"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(CountQualificationError, match="min_attested_positive_rate"):
+        load_report(path, expected_sha256=identity_digest(document))
+
+
 def test_a_rescored_report_reads_back_and_binds_like_a_live_one(project_tmp: Path) -> None:
     _plain, rescored, _live_report = _rescored(project_tmp, candidate_alternatives=[4])
     path = project_tmp / "runs" / "count" / "rescored.json"
@@ -369,7 +404,9 @@ def test_rescoring_with_no_alternatives_reproduces_the_rows_and_summary(
     cases, _truth = documents(root)
     trials = count_set(cases, SET_SCHEMA_LABELLED).trials()
     rows = _built_rows(trials, data.draw(_readings(len(trials))))
-    bound = Thresholds(min_cases=1, max_false_attestations=0, confidence=0.95)
+    bound = Thresholds(
+        min_cases=1, max_false_attestations=0, min_attested_positive_rate=0.1, confidence=0.95
+    )
     assert list(rescore_rows(trials, rows)) == rows
     assert summarise(rescore_rows(trials, rows), bound, KIND_REVISIONS) == summarise(
         rows, bound, KIND_REVISIONS
