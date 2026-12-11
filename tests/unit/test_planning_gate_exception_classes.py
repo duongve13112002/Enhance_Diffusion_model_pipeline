@@ -103,7 +103,7 @@ def r29_invocation(
             ledger_sha256=ledger.sha256,
             frozen_bundle=frozen_for(harness),
             attested_violations=(fact(negative),),
-            attested_removal=True,
+            attested_removal="sam_mask",
         ),
     )
 
