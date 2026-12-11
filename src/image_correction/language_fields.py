@@ -243,6 +243,13 @@ def _digits_problem(quote: str, expected: Sequence[int]) -> tuple[str | None, bo
     return None, False
 
 
+def _content_span(raw: str, span: tuple[int, int]) -> tuple[int, int]:
+    """``span`` without the layout whitespace a padded quote carries at either end."""
+
+    piece = raw[span[0] : span[1]]
+    return span[0] + len(piece) - len(piece.lstrip()), span[1] - (len(piece) - len(piece.rstrip()))
+
+
 def _noun_problem(item: PlannerRequirementItem, max_quote: int) -> str | None:
     """Validate the model's noun quote without deriving quantity or identity from spelling."""
 
@@ -255,7 +262,19 @@ def _noun_problem(item: PlannerRequirementItem, max_quote: int) -> str | None:
     located = _unique_span(item.excerpt, noun)
     if located is None:
         return "count_noun_not_in_item"
-    return "count_noun_ambiguous" if located == "ambiguous" else None
+    if isinstance(located, str):
+        return "count_noun_ambiguous"
+    # Decision 940: the verifier is shown the noun, never the number. A noun quote that shares
+    # characters with the count quote can carry the quantity ("three horses"), so it is refused by
+    # span overlap (position only, no word is read). A count quote outside the excerpt cannot
+    # overlap a noun quote inside it.
+    counted = None if item.count_quote is None else _unique_span(item.excerpt, item.count_quote)
+    if isinstance(counted, tuple):
+        noun_span = _content_span(item.excerpt, located)
+        count_span = _content_span(item.excerpt, counted)
+        if count_span[0] < noun_span[1] and noun_span[0] < count_span[1]:
+            return "count_noun_overlaps_count_quote"
+    return None
 
 
 def _count_problem(

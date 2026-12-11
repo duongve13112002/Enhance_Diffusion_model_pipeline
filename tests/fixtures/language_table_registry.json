@@ -1917,20 +1917,6 @@
   },
   {
    "file": "src/image_correction/count_observation.py",
-   "name": "GENERATION_FORMS",
-   "class": "protocol-bound",
-   "entries": 4,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/count_observation.py",
-   "name": "EDIT_FORMS",
-   "class": "protocol-bound",
-   "entries": 1,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/count_observation.py",
    "name": "__all__",
    "class": "protocol-bound",
    "entries": 5,
@@ -4316,14 +4302,14 @@
    "file": "src/image_correction/observation_verify.py",
    "name": "_COUNT_KEYS",
    "class": "protocol-bound",
-   "entries": 4,
+   "entries": 3,
    "reason": "wire-vocabulary"
   },
   {
    "file": "src/image_correction/observation_verify.py",
    "name": "_SOURCE_COUNT_KEYS",
    "class": "protocol-bound",
-   "entries": 4,
+   "entries": 3,
    "reason": "wire-vocabulary"
   },
   {
@@ -7809,7 +7795,6 @@
   {"file": "tests/unit/test_count_relative.py", "name": "PLANS", "class": "test-only", "entries": 5, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:96."},
   {"file": "tests/unit/test_count_relative.py", "name": "PLAN_TEXTS", "class": "test-only", "entries": 4, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:97."},
   {"file": "tests/unit/test_count_relative.py", "name": "REFUSED", "class": "test-only", "entries": 7, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:98."},
-  {"file": "tests/unit/test_count_relative.py", "name": "RELATIVE_FORM", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:99."},
   {"file": "tests/unit/test_count_relative.py", "name": "REMOVE", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:100."},
   {"file": "tests/unit/test_count_relative.py", "name": "REMOVED_ONE", "class": "test-only", "entries": 3, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:101."},
   {"file": "tests/unit/test_count_relative.py", "name": "REMOVE_WORDS", "class": "test-only", "entries": 3, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:102."},
@@ -8414,7 +8399,7 @@
   {"file": "tests/unit/test_method_comparison.py", "name": "RUNTIME_A", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-11.md:90."},
   {"file": "tests/unit/test_method_comparison.py", "name": "RUNTIME_B", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-11.md:91."},
   {"file": "tests/unit/test_method_comparison.py", "name": "V1_CASES", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
-  {"file": "tests/unit/test_mint_two_route.py", "name": "PAIR_ITEMS", "class": "test-only", "entries": 10, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-11.md:93."},
+  {"file": "tests/unit/test_mint_two_route.py", "name": "PAIR_ITEMS", "class": "test-only", "entries": 9, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-11.md:93."},
   {"file": "tests/unit/test_mint_two_route.py", "name": "SINGLE_ITEMS", "class": "test-only", "entries": 6, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-11.md:94."},
   {"file": "tests/unit/test_missing_object_placement.py", "name": "READ_ONE", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-11.md:95."},
   {"file": "tests/unit/test_model_artifacts.py", "name": "REVISION", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-11.md:96."},

@@ -25,6 +25,7 @@ from image_correction.generation_acceptance import (
 from image_correction.immutables import deep_thaw
 from image_correction.language_fields import CountReading
 from image_correction.observation_verify import (
+    GEN_BLIND_VERIFY_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
     GEN_COUNT_VERIFY_REVISION,
     GEN_OBSERVATION_VERIFY_REVISION,
@@ -202,8 +203,11 @@ def test_a_count_ledger_call_reads_counts() -> None:
     )
     call = real_verifier(ScriptedTransport()).build_generation_call(request)
     # The planner-bound ledger has a COUNT item ("Two horses"), so the call reads counts.
-    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V03"
-    assert call.system_text == GEN_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
+    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V04"
+    # Decision 940: a count call drops the number clause from the base text (blind head).
+    assert call.system_text == GEN_BLIND_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
+    assert GEN_BLIND_VERIFY_SYSTEM_TEXT != GEN_VERIFY_SYSTEM_TEXT
+    assert "requested number" not in call.system_text
     assert json.loads(call.user_text)["protocol_revision"] == GEN_COUNT_VERIFY_REVISION
 
 
@@ -246,7 +250,7 @@ async def test_claude_generation_count_keeps_local_validation(
         observation_reply(
             call,
             {key: DIFFERENT},
-            counts={key: {"requested_form": "exactly", "requested_number": 2, "counted": observed}},
+            counts={key: {"counted": observed}},
         )
     )
     if type(observed) is bool:

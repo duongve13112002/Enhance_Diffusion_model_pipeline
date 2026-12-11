@@ -60,7 +60,6 @@ from tests.unit.generation_acceptance_doubles import (
     ScriptedTransport,
     count_ledger,
     generation_candidate,
-    observation_reply,
     real_verifier,
     tags_ledger,
 )
@@ -458,14 +457,7 @@ def _rows(rows: tuple[tuple[str, str, bool, bool, RequirementKind], ...]) -> Any
 
 
 def _reply(**count: Any) -> dict[str, Any]:
-    item = {
-        "requirement": "5 foxes",
-        "evidence": "Seven foxes are visible.",
-        "requested_form": "exactly",
-        "requested_number": 5,
-        "counted": 5,
-        "answer": YES,
-    }
+    item = {"requirement": "5 foxes", "evidence": "Seven foxes are visible.", "counted": 5}
     item.update(count)
     item = typed_count_fields(item)
     return {
@@ -498,22 +490,15 @@ def _assemble(
     )
 
 
-def test_count_items_read_the_count_before_the_answer() -> None:
+def test_count_items_carry_only_what_the_verifier_counted() -> None:
     edit = verification_schema(_rows(_COUNT_ROWS), ())["properties"]
     generation = verification_schema(_rows(_COUNT_ROWS), (), generation=True)["properties"]
-    assert edit["r1"]["required"] == [
-        "requirement",
-        "evidence",
-        "requested_form",
-        "requested_number",
-        "counted",
-        "count_status",
-        "answer",
-    ]
-    assert "more or fewer than in SOURCE" in edit["r1"]["properties"]["requested_form"]["enum"]
-    forms = generation["r1"]["properties"]["requested_form"]["enum"]
-    assert "more or fewer than in SOURCE" not in forms
+    # Decision 940: no requested form, no requested number and no answer on a count item.
+    assert edit["r1"]["required"] == ["requirement", "evidence", "counted", "count_status"]
+    assert generation["r1"] == edit["r1"]
     assert set(edit["r0"]["properties"]) == {"requirement", "evidence", "answer"}
+    with pytest.raises(ObservationVerifyError, match="SOURCE"):
+        verification_schema(_rows(_COUNT_ROWS), (), generation=True, sources=frozenset({1}))
 
 
 def test_only_a_call_that_asks_a_count_changes_revision() -> None:
@@ -524,19 +509,20 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
         assert edit_revision(rows, structural=True) == STRUCTURAL_VERIFY_REVISION
         assert generation_revision(rows) == GEN_OBSERVATION_VERIFY_REVISION
     counted = _rows(_COUNT_ROWS)
-    assert edit_revision(counted, structural=False) == "OBSERVATION_VERIFY_V08"
-    assert edit_revision(counted, structural=True) == "OBSERVATION_VERIFY_V09"
-    assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V03"
-    # Decision 302c: only a call that also asks a SOURCE count takes V06/V07.
+    # Decision 940: the blind count protocol is V12-V15 / GEN V04; V08-V11 / GEN V03 are retired.
+    assert edit_revision(counted, structural=False) == "OBSERVATION_VERIFY_V12"
+    assert edit_revision(counted, structural=True) == "OBSERVATION_VERIFY_V13"
+    assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V04"
+    # Decision 302c: only a call that also asks a SOURCE count takes V14/V15.
     sourced = frozenset({1})
-    assert edit_revision(counted, structural=False, sources=sourced) == "OBSERVATION_VERIFY_V10"
-    assert edit_revision(counted, structural=True, sources=sourced) == "OBSERVATION_VERIFY_V11"
+    assert edit_revision(counted, structural=False, sources=sourced) == "OBSERVATION_VERIFY_V14"
+    assert edit_revision(counted, structural=True, sources=sourced) == "OBSERVATION_VERIFY_V15"
     assert {
-        "OBSERVATION_VERIFY_V08",
-        "OBSERVATION_VERIFY_V09",
-        "OBSERVATION_VERIFY_V10",
-        "OBSERVATION_VERIFY_V11",
-        "GEN_OBSERVATION_VERIFY_V03",
+        "OBSERVATION_VERIFY_V12",
+        "OBSERVATION_VERIFY_V13",
+        "OBSERVATION_VERIFY_V14",
+        "OBSERVATION_VERIFY_V15",
+        "GEN_OBSERVATION_VERIFY_V04",
     } == COUNT_REVISIONS
 
 
@@ -544,22 +530,16 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
     ("count", "status", "direction", "delta"),
     [
         ({}, "satisfied", "match", 0),
-        ({"counted": 7}, "unverifiable", "surplus", 2),
-        ({"counted": 7, "answer": DIFFERENT}, "violated", "surplus", 2),
-        ({"counted": 3, "answer": DIFFERENT}, "violated", "deficit", -2),
+        # Decision 940: the application decides met / not_met from the reading's number (5).
+        ({"counted": 7}, "violated", "surplus", 2),
+        ({"counted": 3}, "violated", "deficit", -2),
+        ({"counted": 4}, "violated", "deficit", -1),
+        ({"counted": 0}, "violated", "deficit", -5),
         ({"counted": "unknown"}, "unverifiable", "unknown", None),
         ({"counted": COUNT_VALUE_MAX + 1}, "unverifiable", "unknown", None),
-        ({"requested_number": 4, "counted": 4}, "unverifiable", "match", 0),
-        (
-            {"requested_form": "no number", "requested_number": "none"},
-            "unverifiable",
-            "unknown",
-            None,
-        ),
-        ({"answer": UNCLEAR}, "unverifiable", "match", 0),
-        # I1: the reading states exactly 5, so a lenient reply form never agrees.
-        ({"requested_form": "at least", "counted": 9}, "unverifiable", "match", 0),
-        ({"requested_form": "at least", "counted": 5}, "unverifiable", "match", 0),
+        # The reply cannot carry a lenient form, a number or an answer: they are dropped by the
+        # helper here and refused on the wire (test_count_status_wire).
+        ({"requested_form": "at least", "counted": 9}, "violated", "surplus", 4),
     ],
 )
 def test_the_application_compares_and_records_the_count(
@@ -585,25 +565,17 @@ def test_a_missing_model_reading_never_stands_and_execution_labels_do_not_supply
     assert missing["count"]["typed"] is False
 
 
-def test_a_surplus_answered_yes_never_accepts() -> None:
+def test_a_surplus_never_accepts() -> None:
     assembled = _assemble(_reply(counted=7))
-    assert assembled["recommendation"] == "review"
-    assert assembled["uncertainties"]
+    assert assembled["recommendation"] == "reject"
+    # An uncountable reply is unverifiable, so it asks for review and never accepts either.
+    unknown = _assemble(_reply(counted="unknown"))
+    assert unknown["recommendation"] == "review"
+    assert unknown["uncertainties"]
 
 
 @pytest.mark.parametrize(
-    "count",
-    [
-        {"counted": True},
-        {"counted": 5.0},
-        {"counted": "5"},
-        {"counted": "none"},
-        {"requested_number": "unknown"},
-        {"requested_number": None},
-        {"requested_form": "exact"},
-        {"requested_form": "about"},
-        {"answer": "yes - forbidden item absent"},
-    ],
+    "count", [{"counted": True}, {"counted": 5.0}, {"counted": "5"}, {"counted": "none"}]
 )
 def test_a_malformed_count_refuses_the_reply(count: dict[str, Any]) -> None:
     with pytest.raises(ObservationVerifyError):
@@ -612,19 +584,11 @@ def test_a_malformed_count_refuses_the_reply(count: dict[str, Any]) -> None:
 
 def test_a_count_item_without_its_count_fields_refuses_the_reply() -> None:
     reply = _reply()
-    for key in ("requested_form", "requested_number", "counted", "count_status"):
+    for key in ("counted", "count_status"):
         partial = json.loads(json.dumps(reply))
         partial["r1"].pop(key)
         with pytest.raises(ObservationVerifyError, match="malformed"):
             _assemble(partial)
-
-
-def test_generation_refuses_the_relative_source_form() -> None:
-    relative = _reply(requested_form="more or fewer than in SOURCE")
-    # An edit's relative form is read but never compared (no SOURCE count).
-    assert _assemble(relative)["checks"][1]["status"] == "unverifiable"
-    with pytest.raises(ObservationVerifyError, match="form"):
-        _assemble(relative, generation=True)
 
 
 def test_count_texts_type_against_the_ledger_text_not_the_label() -> None:
@@ -633,11 +597,8 @@ def test_count_texts_type_against_the_ledger_text_not_the_label() -> None:
     item = {
         "requirement": "three (about: 2 litre bottle)",
         "evidence": "Three bottles.",
-        "requested_form": "exactly",
-        "requested_number": 3,
         "counted": 3,
         "count_status": "counted one by one",
-        "answer": YES,
     }
     reply = {"r0": item, "other": {"evidence": "Nothing.", "answer": "no other damage"}}
     bound = {"req_b": ("bottles",)}
@@ -697,52 +658,42 @@ def test_count_free_generation_call_is_unchanged() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bound", [True, False])
-async def test_a_live_generation_surplus_is_recorded_and_never_passes(bound: bool) -> None:
-    # A ledger without planner fields carries no checked reading, so the surplus is recorded but
-    # untyped, whether the count is bound to its entity or not.
-    source = (
-        count_ledger(
-            "Five horses.",
-            (("entity", "horses"), ("count", "Five horses")),
-            readings=None,
-            tags=("en",),
-        )
-        if bound
-        else tags_ledger("entity:horse, count:5 horses")
+@pytest.mark.parametrize("read", [True, False])
+async def test_a_live_generation_surplus_is_recorded_and_never_passes(read: bool) -> None:
+    # With the planner's checked reading (total 5) the application records the surplus and the
+    # row is violated; a ledger without one has no number to compare, so it is unverifiable.
+    source = count_ledger(
+        "Five horses.",
+        (("entity", "horses"), ("count", "Five horses")),
+        readings={1: replace(total_reading(5), noun="horses")} if read else None,
+        tags=("en",),
     )
     request = _generation_request(source)
     index = next(
         i for i, item in enumerate(request.requirements) if item.kind is RequirementKind.COUNT
     )
-
-    def per_call(call: Any) -> str:
-        reply = json.loads(
-            observation_reply(
-                call,
-                counts={
-                    f"r{index}": {"requested_form": "exactly", "requested_number": 5, "counted": 7}
-                },
-            )
-        )
-        reply[f"r{index}"]["answer"] = YES
-        return json.dumps(reply)
-
-    transport = ScriptedTransport(per_call=per_call)
+    transport = ScriptedTransport(counts={f"r{index}": {"counted": 7}})
     report = await real_verifier(transport).verify_generation_live(request)
-    assert report.provenance.prompt_revision == "GEN_OBSERVATION_VERIFY_V03"
+    assert report.provenance.prompt_revision == "GEN_OBSERVATION_VERIFY_V04"
     assert transport.calls[0].system_text.endswith(GEN_COUNT_SYSTEM_TEXT)
     check = report.payload.checks[index]
-    assert check.status is RequirementStatus.UNVERIFIABLE
     assert check.count is not None
-    assert (check.count.direction, check.count.delta, check.count.typed) == (
-        CountDirection.SURPLUS,
-        2,
-        False,
-    )
+    if read:
+        assert check.status is RequirementStatus.VIOLATED
+        assert (check.count.direction, check.count.delta, check.count.typed) == (
+            CountDirection.SURPLUS,
+            2,
+            True,
+        )
+    else:
+        assert check.status is RequirementStatus.UNVERIFIABLE
+        assert check.count.typed is False
     assert report.payload.recommendation.value != "accept"
 
 
 def test_edit_system_text_gains_the_count_text_only_for_counts() -> None:
     assert COUNT_SYSTEM_TEXT not in VERIFY_SYSTEM_TEXT
-    assert "SOURCE" in COUNT_SYSTEM_TEXT and "SOURCE" not in GEN_COUNT_SYSTEM_TEXT
+    # Decision 940: one blind count text for edit and generation; it names no number or answer.
+    assert GEN_COUNT_SYSTEM_TEXT == COUNT_SYSTEM_TEXT
+    assert "requested" not in COUNT_SYSTEM_TEXT
+    assert "SOURCE" not in COUNT_SYSTEM_TEXT

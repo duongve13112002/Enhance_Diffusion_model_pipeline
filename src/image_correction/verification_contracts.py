@@ -490,6 +490,11 @@ class VerificationProvenance(VerificationModel):
         "OBSERVATION_VERIFY_V09",
         "OBSERVATION_VERIFY_V10",
         "OBSERVATION_VERIFY_V11",
+        # Decision 940: the blind count protocol (V08-V11 stay readable as retired evidence).
+        "OBSERVATION_VERIFY_V12",
+        "OBSERVATION_VERIFY_V13",
+        "OBSERVATION_VERIFY_V14",
+        "OBSERVATION_VERIFY_V15",
     ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest

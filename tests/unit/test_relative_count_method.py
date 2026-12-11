@@ -86,6 +86,7 @@ from image_correction.visual_verifier import (
     VerificationCountSource,
     VerificationRequirementInput,
     VisualVerificationRequest,
+    shown_requirement_text,
 )
 from tests.support.count_model_context import (  # noqa: F401
     explicit_count_models,
@@ -856,12 +857,8 @@ RELATIVE_ROW = (("q1", ADD_MORE, True, True, RequirementKind.COUNT),)
 
 
 def relative_reply(**fields: Any) -> dict[str, Any]:
-    return source_reply(requirement=ADD_MORE, requested_number=2, counted=5) | (
-        {
-            "r0": typed_count_fields(
-                source_reply(requirement=ADD_MORE, requested_number=2, counted=5)["r0"] | fields
-            )
-        }
+    return source_reply(requirement=ADD_MORE, counted=5) | (
+        {"r0": typed_count_fields(source_reply(requirement=ADD_MORE, counted=5)["r0"] | fields)}
     )
 
 
@@ -883,19 +880,24 @@ def test_the_sam_count_lifts_only_an_agreeing_typed_relative_row() -> None:
     assert lifted(relative_reply(), {}) == "unverifiable"
     # Pre-mortem 2.1 and 2.6.
     assert lifted(relative_reply(), {"q1": 4}) == "unverifiable"
-    assert lifted(relative_reply(counted=4), {"q1": 3}) == "unverifiable"
-    assert lifted(relative_reply(counted=6), {"q1": 3}) == "unverifiable"
+    # Decision 940: the application compares the count with M + change, so a miss is violated.
+    assert lifted(relative_reply(counted=4), {"q1": 3}) == "violated"
+    assert lifted(relative_reply(counted=6), {"q1": 3}) == "violated"
     assert lifted(relative_reply(source_counted="unknown"), {"q1": 3}) == "unverifiable"
     # Pre-mortem 2.3: SAM M = 0 never lifts.
     assert lifted(relative_reply(source_counted=0, counted=2), {"q1": 0}) == "unverifiable"
 
 
 @pytest.mark.parametrize(
-    ("answer", "status"),
-    [("no - missing", "violated"), ("cannot tell - hidden or unclear", "unverifiable")],
+    ("fields", "status"),
+    [
+        ({"counted": 2}, "violated"),
+        ({"count_status": "cannot count"}, "unverifiable"),
+        ({"source_count_status": "cannot count"}, "unverifiable"),
+    ],
 )
-def test_a_lift_never_turns_a_refusal_into_a_pass(answer: str, status: str) -> None:
-    assert lifted(relative_reply(answer=answer), {"q1": 3}) == status
+def test_a_lift_never_turns_a_refusal_into_a_pass(fields: dict[str, Any], status: str) -> None:
+    assert lifted(relative_reply(**fields), {"q1": 3}) == status
 
 
 @pytest.mark.parametrize(
@@ -994,6 +996,7 @@ def test_an_empty_reference_list_stays_off_the_wire() -> None:
 
 async def _live(request: VisualVerificationRequest) -> tuple[Any, Any]:
     reply = relative_reply()
+    reply["r0"]["requirement"] = shown_requirement_text(request.requirements[0])
     reply["p0"] = {
         "requirement": f"keep as in SOURCE: {request.preservation_goals[0].text}",
         "evidence": "Identity and background are unchanged.",
@@ -1164,7 +1167,7 @@ def _doubt(name: str, job_id: str) -> tuple[Any, Any, dict[str, Any]]:
         ),
         # Only a call that asked the SOURCE count carries a relative reading.
         "v04_call": (
-            relative_result(provenance={"prompt_revision": "OBSERVATION_VERIFY_V08"}),
+            relative_result(provenance={"prompt_revision": "OBSERVATION_VERIFY_V12"}),
             stored_evidence(good),
             {},
         ),

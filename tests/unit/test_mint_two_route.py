@@ -66,11 +66,11 @@ from tests.unit.test_observation_audit import ScriptedTransport
 from tests.unit.test_reviewed_fork import QWEN_ALIAS, ROUTE
 
 FLUX = "flux2-klein-images-edit"
-PAIR_PROMPT = "two cups, two plates, cup on table"
+PAIR_PROMPT = "two cups, 2 plates, cup on table"
 PAIR_ITEMS = (
     ("count", "two cups"),
     ("entity", "cups"),
-    ("count", "two plates"),
+    ("count", "2 plates"),
     ("entity", "plates"),
     ("relation", "cup on table"),
 )
@@ -147,7 +147,7 @@ async def counted_harness(
             "count_basis": "total",
             "count_value": 2,
             "count_unit": "single",
-            "count_quote": "two cups",
+            "count_quote": "two",
             "count_noun_quote": "cups",
         },
         1: {"plain_noun_phrase": True},
@@ -159,7 +159,7 @@ async def counted_harness(
                 "count_basis": "total",
                 "count_value": 2,
                 "count_unit": "single",
-                "count_quote": "two plates",
+                "count_quote": "2",
                 "count_noun_quote": "plates",
             },
             3: {"plain_noun_phrase": True},

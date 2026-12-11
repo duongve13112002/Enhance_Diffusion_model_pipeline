@@ -686,20 +686,21 @@ PINNED_DIGESTS: dict[str, str] = {
     "untrusted-keyword-judge-reader-pinned": (
         "11023fec26e43ae573fcb976567f71e357cd552590dd13a38899465d3e655c7d"
     ),
-    # cgram re-pin: the count fields are plain integers plus a typed count_status (V08 and later).
-    "verification-edit": "34c1df5e9a77a6c9c42aefa988c2653ed80ce51ed167e4982ed72ef5786439a5",
-    "verification-generation": "fceb34e8a027a02262957076a44967affe47c095aed3c4f8a875af4c40e6ce8e",
+    # Decision 940 re-pin (V12 and later): a blind count item has no requested form, requested
+    # number or answer, only counted and its typed count_status (edit and generation now share it).
+    "verification-edit": "2953722de2cfd00aa5209a86ed46de4e7d85f1dc18c8dfebdda671fde7ad4248",
+    "verification-generation": "2953722de2cfd00aa5209a86ed46de4e7d85f1dc18c8dfebdda671fde7ad4248",
     "verification-global-structure": (
-        "05b4a3c53b895ebd545b3742cef4d78958232f2e8360a9add8d9a94cd6242c33"
+        "0102b05fd91a1a461e62ae279f6c031d1ac8fbcc16a933de3c6c48b4624bb732"
     ),
     "verification-legacy-payload": (
         "ca272ea31f99409868f0792db2009632cb0f5008d19e558ffa7e768097b477d6"
     ),
     "verification-not-applicable": (
-        "8f3a5cee4d48d6e0f6e74f00d7774da9fe9d89e27b93999cb2a071f73ca285e0"
+        "1c69f197739078b14ab216b6da8229e7620fdcd59a425438347cf880e7da8bcc"
     ),
     "verification-source-counts": (
-        "0e743c6b8eb40375722fdc73cd071f68b88e72e284cbd34014d3a14d2ef56f1d"
+        "0a3d178acdeb780a37f6c86f7773949dcb97eedbc467931d25f6aacd565edab3"
     ),
 }
 

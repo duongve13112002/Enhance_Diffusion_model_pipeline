@@ -1142,16 +1142,14 @@ def accepting_verify_reply(schema: dict[str, Any]) -> dict[str, Any]:
 
     reply_payload: dict[str, Any] = {}
     for key, item in schema["properties"].items():
-        answer = item["properties"]["answer"]["enum"][0]
-        entry = {"evidence": "Looks right.", "answer": answer}
+        entry = {"evidence": "Looks right."}
+        # Decision 940: a count item has no answer; the application compares its counted number.
+        if "answer" in item["properties"]:
+            entry["answer"] = item["properties"]["answer"]["enum"][0]
         if "requirement" in item["properties"]:
             entry["requirement"] = item["properties"]["requirement"]["const"]
         if "counted" in item["properties"]:
-            entry.update(
-                typed_count_fields(
-                    {"requested_form": "exactly", "requested_number": 2, "counted": 2}
-                )
-            )
+            entry.update(typed_count_fields({"counted": 2}))
         reply_payload[key] = entry
     reply_payload["other"]["answer"] = "no other damage"
     return reply_payload
@@ -1281,7 +1279,7 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     bound_report = bound_validator(accepting_verify_reply(bound_verify.response_schema()))
     assert bound_report.recommendation.value == "accept"
     # The ledger has a COUNT item, so the diagnostic call reads counts (decision 295 F1).
-    assert verify.prompt_revision == "OBSERVATION_VERIFY_V08"
+    assert verify.prompt_revision == "OBSERVATION_VERIFY_V12"
     assert verify.system_text.endswith(COUNT_SYSTEM_TEXT)
     assert any(
         "Excluded entity:" in text and "(hat)" in text for text in json.dumps(schema).split('"')
@@ -1297,8 +1295,10 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
         )
 
 
-@pytest.mark.parametrize("counted", [5, 4])
-def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(counted: int) -> None:
+@pytest.mark.parametrize(("counted", "recommendation"), [(5, "review"), (4, "reject")])
+def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(
+    counted: int, recommendation: str
+) -> None:
     _request, validator_for = planner_stage(
         invocation("diag-apples", raw="Add two more apples."),
         include_source_image=True,
@@ -1333,22 +1333,14 @@ def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(counted:
         change_scope={},
     )
     # The change binds to "apples" by id, so the call also reads the SOURCE count (302c).
-    assert verify.prompt_revision == "OBSERVATION_VERIFY_V10"
+    assert verify.prompt_revision == "OBSERVATION_VERIFY_V14"
     assert verify.system_text.endswith(SOURCE_COUNT_SYSTEM_TEXT)
     reply = accepting_verify_reply(verify.response_schema())
     (count_key,) = [key for key, entry in reply.items() if "counted" in entry]
-    reply[count_key].update(
-        typed_count_fields(
-            {
-                "requested_form": "more or fewer than in SOURCE",
-                "requested_number": 2,
-                "source_counted": 3,
-                "counted": counted,
-            }
-        )
-    )
-    # F-A4-1: no stored SOURCE count backs the reply's own M, so even 3 + 2 is reviewed.
-    assert validator(reply).recommendation.value == "review"
+    reply[count_key].update(typed_count_fields({"source_counted": 3, "counted": counted}))
+    # F-A4-1: no stored SOURCE count backs the reply's own M, so even 3 + 2 is reviewed; a count
+    # that misses 3 + 2 is rejected by the application's comparison.
+    assert validator(reply).recommendation.value == recommendation
 
 
 def test_stage_request_is_immutable_and_validated() -> None:

@@ -433,21 +433,14 @@ def answer_for(schema: dict[str, Any]) -> str:
     for key, item in properties.items():
         fields = item["properties"]
         entry: dict[str, Any] = {"evidence": "Visible in the image."}
-        entry["answer"] = fields["answer"]["enum"][0]
+        if "answer" in fields:
+            entry["answer"] = fields["answer"]["enum"][0]
         if "requirement" in fields:
             requirement = fields["requirement"]
             entry["requirement"] = requirement.get("const", (requirement.get("enum") or [None])[0])
         if "counted" in fields:
             # Decision 295 F1: a COUNT item also reads the count; the double cannot count.
-            entry.update(
-                typed_count_fields(
-                    {
-                        "requested_form": "no number",
-                        "requested_number": "none",
-                        "counted": "unknown",
-                    }
-                )
-            )
+            entry.update(typed_count_fields({"counted": "unknown"}))
         reply[key] = entry
     return json.dumps(reply)
 

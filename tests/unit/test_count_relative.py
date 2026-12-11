@@ -45,6 +45,7 @@ from image_correction.visual_composition import _count_fields
 from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
+    shown_requirement_text,
 )
 from tests.support.count_model_context import (  # noqa: F401
     count_bindings,
@@ -73,7 +74,6 @@ CUPS = ("cups",)
 REMOVE = "Remove one of the cups"
 REMOVED_ONE = CountReading("removed", 1, None, "single", False, "cups")
 ADDED_TWO = CountReading("added", 2, None, "single", False, "cups")
-RELATIVE_FORM = "more or fewer than in SOURCE"
 
 # The per-language removal and addition grammar tables and their tests are gone with the grammar
 # (decisions 576, 577): a change is the planner's checked reading (``test_count_observation``).
@@ -639,11 +639,8 @@ def source_reply(**fields: Any) -> dict[str, Any]:
     item = {
         "requirement": REMOVE,
         "evidence": "Two cups remain on the table.",
-        "requested_form": RELATIVE_FORM,
-        "requested_number": 1,
         "source_counted": 3,
         "counted": 2,
-        "answer": "yes - clearly shown",
     }
     return {
         "r0": typed_count_fields(item | fields),
@@ -668,16 +665,14 @@ def assemble_source(
 def test_the_source_count_comes_before_the_candidate_count() -> None:
     rows = ((REMOVE, True, RequirementKind.ATTRIBUTE),)
     schema = verification_schema(rows, (), sources=frozenset({0}))
+    # Decision 940: no requested form, number or answer; the SOURCE count still comes first.
     assert list(schema["properties"]["r0"]["properties"]) == [
         "requirement",
         "evidence",
-        "requested_form",
-        "requested_number",
         "source_counted",
         "source_count_status",
         "counted",
         "count_status",
-        "answer",
     ]
     text = render_verification_user_text(
         original_prompt=REMOVE,
@@ -717,21 +712,27 @@ def test_the_assembly_records_the_source_and_the_read_change() -> None:
 
 
 @pytest.mark.parametrize(
-    "fields",
+    ("fields", "status"),
     [
-        {"source_counted": "unknown"},
-        {"source_counted": 1},
-        {"counted": 3},
-        {"requested_form": "exactly", "requested_number": 2},
-        {"requested_number": 2},
+        # An unreadable SOURCE count leaves no target to compare: unverifiable.
+        ({"source_counted": "unknown"}, "unverifiable"),
+        # The application compares the counts with source + the checked change (3 - 1 = 2).
+        # Removing one of one is an absence, never a count target (P3-b): unverifiable.
+        ({"source_counted": 1}, "unverifiable"),
+        ({"source_counted": 2}, "violated"),
+        ({"counted": 3}, "violated"),
+        ({"counted": 0}, "violated"),
+        ({"source_counted": 4, "counted": 3}, "satisfied"),
     ],
 )
-def test_the_assembly_demotes_a_reading_off_the_typed_target(fields: dict[str, Any]) -> None:
+def test_the_application_compares_the_counts_with_source_plus_the_change(
+    fields: dict[str, Any], status: str
+) -> None:
     (check,) = assemble_source(
         source_reply(**fields),
         count_readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
     )["checks"]
-    assert check["status"] == "unverifiable"
+    assert check["status"] == status
 
 
 def test_the_assembly_refuses_a_missing_source_or_an_unknown_id() -> None:
@@ -752,18 +753,19 @@ def test_the_assembly_refuses_a_missing_source_or_an_unknown_id() -> None:
 ADD_MORE = "add two more cups"
 
 
-@pytest.mark.parametrize("counted", [5, 4])
-def test_the_assembly_keeps_a_relative_count_row_unverifiable(counted: int) -> None:
+@pytest.mark.parametrize(("counted", "status"), [(5, "unverifiable"), (4, "violated")])
+def test_the_assembly_never_passes_a_relative_count_row(counted: int, status: str) -> None:
     # F-A4-1: no stored SOURCE count backs the reply's own M, so even 3 + 2 == 5 stays
-    # unverifiable; the record keeps the reading for review. A T2 row keeps its status.
-    reply = source_reply(requirement=ADD_MORE, requested_number=2, counted=counted)
+    # unverifiable; a count that misses 3 + 2 is violated. The record keeps the reading for
+    # review. A T2 row keeps its status.
+    reply = source_reply(requirement=ADD_MORE, counted=counted)
     rows = (("q1", ADD_MORE, True, True, RequirementKind.COUNT),)
     (check,) = assemble_source(
         reply,
         requirements=rows,
         count_readings={"q1": CountReading("added", 2, None, "single", False, "cups")},
     )["checks"]
-    assert check["status"] == "unverifiable"
+    assert check["status"] == status
     assert (check["count"]["source"], check["count"]["change"]) == (3, 2)
     assert (
         assemble_source(
@@ -797,6 +799,7 @@ async def test_a_live_edit_call_asks_the_source_count_and_records_v06() -> None:
         "evidence": "Identity and background are unchanged.",
         "answer": "yes - still the same",
     }
+    reply["r0"]["requirement"] = shown_requirement_text(row)
     transport = RecordingTransport(json.dumps(reply))
     report = await verifier(transport, settings=_observation_settings()).verify_live(request)
     (call,) = transport.calls

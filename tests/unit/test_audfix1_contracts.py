@@ -16,7 +16,6 @@ import pytest
 
 from image_correction import embedding_server, knowledge_server, observation_audit
 from image_correction.config import CountRouteKind, ResolvedRuntimeSettings
-from image_correction.count_observation import EDIT_FORMS, GENERATION_FORMS
 from image_correction.deliverable_label import header_unmet_ids
 from image_correction.edit_e2e_service import EditServiceError
 from image_correction.embedding_families import MISTRAL_EMBEDDING_FAMILY
@@ -161,9 +160,6 @@ def test_rafix_f07_count_docs_match_route_schema_and_wire_forms() -> None:
     route_field = re.search(r"route`? `([^`]+)`", route_line)
     assert route_field is not None
     assert set(route_field[1].split(" | ")) == routes
-    for label, forms in (("Generation", GENERATION_FORMS), ("Edit", EDIT_FORMS)):
-        line = next(p for p in doc.splitlines() if p.startswith(f"  - **{label} count forms.**"))
-        assert set(re.findall(r"`([^`]+)`", line)) == set(forms)
 
 
 def test_test_ui_restores_saved_label_on_reopened_stage() -> None:

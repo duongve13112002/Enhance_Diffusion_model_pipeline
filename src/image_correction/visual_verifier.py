@@ -49,6 +49,7 @@ from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
+    GEN_BLIND_VERIFY_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
     GEN_VERIFY_SYSTEM_TEXT,
     NOT_APPLICABLE_SYSTEM_TEXT,
@@ -62,6 +63,7 @@ from image_correction.observation_verify import (
     asks_source,
     assemble_generation_verification_payload,
     assemble_verification_payload,
+    blind_count_label,
     edit_revision,
     generation_revision,
     render_generation_verification_user_text,
@@ -661,7 +663,9 @@ class GenerationVerificationProvenance(VerificationModel):
     planner_model_id: RegistryId
     evidence_source: Literal[VerificationEvidenceSource.LIVE_SERVICE]
     # V02 (decision 295 F1) is the same call with count fields on COUNT items.
-    prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03"]
+    prompt_revision: Literal[
+        "GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03", "GEN_OBSERVATION_VERIFY_V04"
+    ]
     prompt_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
     requirements_sha256: Sha256Digest
@@ -1308,7 +1312,8 @@ class VisualVerifier:
         manifest = [_manifest_value(item) for item in images]
         manifest_json = _canonical_json(manifest)
         requirements = tuple(
-            (item.text, item.applicable, item.kind) for item in request.requirements
+            (shown_requirement_text(item), item.applicable, item.kind)
+            for item in request.requirements
         )
         try:
             response_schema = verification_schema(requirements, (), generation=True)
@@ -1325,7 +1330,8 @@ class VisualVerifier:
             ) from error
         system_text = GEN_VERIFY_SYSTEM_TEXT
         if asks_count(requirements):
-            system_text += "\n\n" + GEN_COUNT_SYSTEM_TEXT
+            # Decision 940: no sentence of a count call compares anything with a number.
+            system_text = GEN_BLIND_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -1609,7 +1615,13 @@ def _validate_observation_output(
         assembled = assemble_verification_payload(
             value,
             requirements=tuple(
-                (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+                (
+                    item.requirement_id,
+                    shown_requirement_text(item),
+                    item.mandatory,
+                    item.applicable,
+                    item.kind,
+                )
                 for item in request.requirements
             ),
             preservation_goals=tuple(
@@ -1643,11 +1655,31 @@ def _validate_observation_output(
         raise _output_invalid(error) from error
 
 
+_GENERATION_REVISIONS: Final = frozenset(
+    {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V04"}
+)
+
+
+def shown_requirement_text(item: VerificationRequirementInput) -> str:
+    """The text of one requirement as the verifier sees it (and restates it).
+
+    A count row (decision 940) is blind: it shows only the counted thing, never the claim text
+    that states the number the application compares the reply's count with.
+    """
+
+    if item.kind is RequirementKind.COUNT or item.count_source:
+        return blind_count_label(
+            None if item.count_reading is None else item.count_reading.noun_quote,
+            item.count_entities,
+        )
+    return item.text
+
+
 def _edit_prompt_revision(call: VisualVerifierCall) -> LegacyVisualRevision | EditRevision:
     """The edit-path revision of a call; a generation revision never reaches edit provenance."""
 
     revision = call.prompt_revision
-    if revision in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03"}:
+    if revision in _GENERATION_REVISIONS:
         raise VisualVerifierError(
             "visual_prompt_revision_invalid", "An edit verification used a generation prompt."
         )
@@ -1658,11 +1690,11 @@ def _generation_prompt_revision(call: VisualVerifierCall) -> GenerationRevision:
     """The generation revision of a call; an edit revision never reaches generation provenance."""
 
     revision = call.prompt_revision
-    if revision not in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03"}:
+    if revision not in _GENERATION_REVISIONS:
         raise VisualVerifierError(
             "visual_prompt_revision_invalid", "A generation verification used an edit prompt."
         )
-    return revision
+    return cast("GenerationRevision", revision)
 
 
 def _count_texts(
@@ -1710,7 +1742,13 @@ def _validate_generation_output(
         assembled = assemble_generation_verification_payload(
             value,
             requirements=tuple(
-                (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+                (
+                    item.requirement_id,
+                    shown_requirement_text(item),
+                    item.mandatory,
+                    item.applicable,
+                    item.kind,
+                )
                 for item in request.requirements
             ),
             count_texts=_count_texts(request.requirements),
@@ -1765,7 +1803,9 @@ def observation_prompt(
     if images is None:
         images = _attachments(request)
     manifest = [_manifest_value(item) for item in images]
-    requirements = tuple((item.text, item.applicable, item.kind) for item in request.requirements)
+    requirements = tuple(
+        (shown_requirement_text(item), item.applicable, item.kind) for item in request.requirements
+    )
     sources = frozenset(
         index for index, item in enumerate(request.requirements) if item.count_source
     )

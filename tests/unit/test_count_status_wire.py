@@ -56,6 +56,13 @@ def _rows(text: str) -> tuple[tuple[str, str, bool, bool, RequirementKind], ...]
     return (("req_a", text, True, True, RequirementKind.COUNT),)
 
 
+def _blind(item: dict[str, Any]) -> dict[str, Any]:
+    """The probe reply's count item without the keys the blind protocol (decision 940) retired."""
+
+    retired = frozenset(["requested_form", "requested_number", "answer"])
+    return {key: value for key, value in item.items() if key not in retired}
+
+
 def _assemble(
     item: dict[str, Any], text: str, noun: str, number: int, *, generation: bool = False
 ) -> dict[str, Any]:
@@ -92,7 +99,7 @@ def test_count_fields_are_plain_integers_with_a_typed_status(
     rows = (("5 foxes", True, RequirementKind.COUNT),)
     item = verification_schema(rows, (), generation=generation, sources=sources)["properties"]["r0"]
     properties = item["properties"]
-    numbers = ("requested_number", "counted", *(("source_counted",) if sources else ()))
+    numbers = ("counted", *(("source_counted",) if sources else ()))
     for name in numbers:
         # No anyOf and no string branch: the number is the only branch the grammar offers.
         assert properties[name] == {"type": "integer", "minimum": 0, "maximum": COUNT_VALUE_MAX}
@@ -100,26 +107,23 @@ def test_count_fields_are_plain_integers_with_a_typed_status(
     for name in statuses:
         assert properties[name] == {"type": "string", "enum": [COUNTED_STATUS, CANNOT_COUNT]}
     assert not any("anyOf" in node for node in _schema_nodes(item))
+    # Decision 940: the reply states no requested form, no requested number and no answer.
     expected = [
         "requirement",
         "evidence",
-        "requested_form",
-        "requested_number",
         *(["source_counted", "source_count_status"] if sources else []),
         "counted",
         "count_status",
-        "answer",
     ]
     assert item["required"] == expected
     assert set(properties) == set(expected)
 
 
-def test_the_status_follows_its_number_and_the_answer_follows_both() -> None:
+def test_the_status_follows_its_number() -> None:
     required = verification_schema((("5 foxes", True, RequirementKind.COUNT),), ())["properties"][
         "r0"
     ]["required"]
     assert required.index("counted") + 1 == required.index("count_status")
-    assert required.index("count_status") < required.index("answer")
 
 
 # --- the probe replies of 2026-12-11 --------------------------------------------------------
@@ -130,7 +134,7 @@ def test_the_status_follows_its_number_and_the_answer_follows_both() -> None:
 def test_the_integer_replies_the_model_wrote_are_typed_and_satisfied(
     case: dict[str, Any], generation: bool
 ) -> None:
-    item = dict(case["integer"], count_status=COUNTED_STATUS)
+    item = _blind(dict(case["integer"], count_status=COUNTED_STATUS))
     check = _assemble(
         item, item["requirement"], case["noun"], case["true_count"], generation=generation
     )["checks"][0]
@@ -143,23 +147,25 @@ def test_the_integer_replies_the_model_wrote_are_typed_and_satisfied(
 def test_the_old_string_escape_replies_are_refused_never_read(case: dict[str, Any]) -> None:
     # The pre-V08 reply ("none"/"unknown", no status) is a different shape: refused, never coerced.
     for old in (case["anyof"], dict(case["anyof"], count_status=COUNTED_STATUS)):
-        with pytest.raises(ObservationVerifyError):
-            _assemble(old, old["requirement"], case["noun"], case["true_count"])
+        for shape in (old, _blind(old)):
+            with pytest.raises(ObservationVerifyError):
+                _assemble(shape, old["requirement"], case["noun"], case["true_count"])
     # Integer-only without a status is the probe's variant: not the contract either.
+    blind = _blind(case["integer"])
     with pytest.raises(ObservationVerifyError, match="malformed"):
-        _assemble(case["integer"], case["integer"]["requirement"], case["noun"], case["true_count"])
+        _assemble(blind, blind["requirement"], case["noun"], case["true_count"])
 
 
 @pytest.mark.parametrize("case", CASES, ids=[row["case"] for row in CASES])
 def test_cannot_count_stays_honest_and_unverifiable_even_beside_the_right_number(
     case: dict[str, Any],
 ) -> None:
-    item = dict(case["integer"], count_status=CANNOT_COUNT)
+    item = _blind(dict(case["integer"], count_status=CANNOT_COUNT))
     reply = _assemble(item, item["requirement"], case["noun"], case["true_count"])
     check = reply["checks"][0]
     assert check["status"] == "unverifiable"
     assert check["count"]["observed"] is None
-    assert check["count"]["typed"] is True  # the requested number still reads; the count does not
+    assert check["count"]["typed"] is True  # the claim still reads; the count does not
     assert reply["recommendation"] != "accept"
 
 
@@ -170,11 +176,8 @@ def _item(**changes: Any) -> dict[str, Any]:
     base = {
         "requirement": "5 foxes",
         "evidence": "Five foxes are visible.",
-        "requested_form": "exactly",
-        "requested_number": 5,
         "counted": 5,
         "count_status": COUNTED_STATUS,
-        "answer": "yes - clearly shown",
     }
     return base | changes
 
@@ -190,11 +193,6 @@ def _item(**changes: Any) -> dict[str, Any]:
         {"counted": "none"},
         {"counted": None},
         {"counted": [5]},
-        {"requested_number": True},
-        {"requested_number": 5.0},
-        {"requested_number": "5"},
-        {"requested_number": "none"},
-        {"requested_number": None},
         {"count_status": "unknown"},
         {"count_status": "counted"},
         {"count_status": "Counted one by one"},
@@ -210,7 +208,7 @@ def test_a_wrongly_typed_count_or_status_refuses_the_reply(changes: dict[str, An
     assert raised.value.code == "count_malformed"
 
 
-@pytest.mark.parametrize("missing", ["count_status", "counted", "requested_number"])
+@pytest.mark.parametrize("missing", ["count_status", "counted"])
 def test_a_missing_count_field_refuses_the_reply(missing: str) -> None:
     item = _item()
     del item[missing]
@@ -218,7 +216,18 @@ def test_a_missing_count_field_refuses_the_reply(missing: str) -> None:
         _assemble(item, "5 foxes", "foxes", 5)
 
 
-@pytest.mark.parametrize("extra", ["countable", "source_counted", "source_count_status"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "countable",
+        "source_counted",
+        "source_count_status",
+        # Decision 940: a reply that states a number, a form or an answer is refused, never read.
+        "requested_number",
+        "requested_form",
+        "answer",
+    ],
+)
 def test_an_extra_count_field_refuses_the_reply(extra: str) -> None:
     with pytest.raises(ObservationVerifyError, match="malformed"):
         _assemble(_item(**{extra: 1}), "5 foxes", "foxes", 5)
@@ -238,11 +247,17 @@ def test_a_cannot_count_status_voids_a_number_that_would_match() -> None:
     assert check["count"]["direction"] == "unknown"
 
 
-def test_the_form_no_number_never_reads_its_placeholder_integer() -> None:
-    check = _assemble(_item(requested_form="no number", requested_number=5), "5 foxes", "foxes", 5)[
-        "checks"
-    ][0]
+def test_a_row_with_no_readable_claim_has_no_number_and_never_passes() -> None:
+    # The application owns the number: a count row without a checked reading has none to compare.
+    check = assemble_verification_payload(
+        {"r0": _item(), "other": OTHER},
+        requirements=_rows("5 foxes"),
+        preservation_goals=(),
+        count_entities={"req_a": ("foxes",)},
+        count_readings={"req_a": None},
+    )["checks"][0]
     assert check["status"] == "unverifiable"
+    assert check["count"]["form"] == "unquantified"
     assert check["count"]["requested"] is None
     assert check["count"]["typed"] is False
 
@@ -273,13 +288,10 @@ def test_the_source_count_has_its_own_status(status: str) -> None:
     item = {
         "requirement": "add two more mugs",
         "evidence": "Five mugs are visible now.",
-        "requested_form": "more or fewer than in SOURCE",
-        "requested_number": 2,
         "source_counted": 3,
         "source_count_status": status,
         "counted": 5,
         "count_status": COUNTED_STATUS,
-        "answer": "yes - clearly shown",
     }
     reply = assemble_verification_payload(
         {"r0": item, "other": OTHER},
@@ -303,12 +315,15 @@ def test_the_source_count_has_its_own_status(status: str) -> None:
 
 
 def test_the_test_helper_maps_the_old_spellings_to_the_new_wire() -> None:
-    fields = typed_count_fields({"requested_number": "none", "counted": "unknown"})
-    assert fields == {
-        "requested_number": 0,
-        "counted": 0,
-        "count_status": CANNOT_COUNT,
-    }
+    fields = typed_count_fields(
+        {
+            "requested_form": "exactly",
+            "requested_number": "none",
+            "answer": "x",
+            "counted": "unknown",
+        }
+    )
+    assert fields == {"counted": 0, "count_status": CANNOT_COUNT}
     assert typed_count_fields({"counted": 4})["count_status"] == COUNTED_STATUS
 
 
@@ -353,17 +368,3 @@ def test_property_a_count_is_read_only_from_a_real_integer_under_the_counted_sta
         # No count: the status voided it, or the number is out of range (never a coerced text).
         assert type(value) is int
         assert status == CANNOT_COUNT or value not in range(COUNT_VALUE_MAX + 1)
-
-
-@given(value=_VALUES)
-def test_property_a_requested_number_is_a_real_in_range_integer_or_the_reply_is_refused(
-    value: object,
-) -> None:
-    try:
-        read = _wire_count(value, None, "r0.requested_number")
-    except ObservationVerifyError as error:
-        assert error.code == "count_malformed"
-        assert type(value) is not int
-        return
-    assert type(value) is int
-    assert read == (value if value in range(COUNT_VALUE_MAX + 1) else None)

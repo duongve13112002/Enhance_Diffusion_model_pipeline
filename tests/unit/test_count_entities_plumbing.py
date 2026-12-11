@@ -18,7 +18,9 @@ from image_correction.language_fields import CountReading
 from image_correction.observation_verify import assemble_generation_verification_payload
 from image_correction.visual_verifier import (
     VerificationRequirementInput,
+    VisualVerifierError,
     _validate_generation_output,
+    shown_requirement_text,
 )
 from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import fielded_ledger
@@ -75,15 +77,12 @@ def _request(
 def _reply(request: Any, **count: Any) -> str:
     reply: dict[str, Any] = {}
     for index, item in enumerate(request.requirements):
-        row = {
-            "requirement": item.text,
-            "evidence": "Five horses are visible.",
-            "answer": _SATISFIED,
-        }
+        row = {"requirement": shown_requirement_text(item), "evidence": "Five horses are visible."}
         if item.kind is RequirementKind.COUNT:
-            row |= typed_count_fields(
-                {"requested_form": "at least", "requested_number": 3, "counted": 5} | count
-            )
+            # Decision 940: a count item carries what the verifier counted, never an answer.
+            row |= typed_count_fields({"counted": 5} | count)
+        else:
+            row["answer"] = _SATISFIED
         reply[f"r{index}"] = row
     reply["other"] = {"evidence": "Nothing else.", "answer": "no other damage"}
     return json.dumps(reply)
@@ -133,12 +132,21 @@ def test_a_missing_model_noun_cannot_be_recovered_from_an_entity_label() -> None
     assert _count_status(_request(reading=missing)) == "unverifiable"
 
 
-def test_the_reply_cannot_lift_a_lenient_claim_it_does_not_match() -> None:
+def test_the_application_compares_the_count_with_its_own_checked_claim() -> None:
     request = _request()
-    # The reply reads "exactly 5" while the application reads "at least 3": it demotes.
-    assert _count_status(request, requested_form="exactly", requested_number=5) == "unverifiable"
-    assert _count_status(request, requested_number=4) == "unverifiable"
-    assert _count_status(request, counted=2) != "satisfied"
+    # The application reads "at least 3" from the planner; the reply states only what it counted.
+    assert _count_status(request, counted=3) == "satisfied"
+    assert _count_status(request, counted=2) == "violated"
+    assert _count_status(request, counted=0) == "violated"
+    assert _count_status(request, counted="unknown") == "unverifiable"
+    # A reply that states its own number or form is refused, never read.
+    reply = json.loads(_reply(request))
+    count_key = next(key for key, row in reply.items() if "counted" in row)
+    reply[count_key]["requested_number"] = 5
+    with pytest.raises(VisualVerifierError):
+        _validate_generation_output(
+            json.dumps(reply), request=request, max_response_bytes=_MAX_RESPONSE_BYTES
+        )
 
 
 @pytest.mark.parametrize(
@@ -185,11 +193,8 @@ def test_the_assembly_applies_the_entities_it_is_given() -> None:
         "r1": {
             "requirement": "at least 3",
             "evidence": "Five horses.",
-            "requested_form": "at least",
-            "requested_number": 3,
             "counted": 5,
             "count_status": "counted one by one",
-            "answer": _SATISFIED,
         },
         "other": {"evidence": "Nothing else.", "answer": "no other damage"},
     }

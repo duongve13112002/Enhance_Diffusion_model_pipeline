@@ -262,8 +262,8 @@ async def test_max_rounds_bounds_the_reseeding(tmp_path: Path) -> None:
 
 
 def count_miss_or_doubt() -> ScriptedTransport:
-    """Even candidates miss the count (a typed surplus, which reseeds); odd ones are answered
-    "yes" but counted one too many (unverifiable, which a Claude call could still lift)."""
+    """Even candidates miss the count (a typed surplus, which reseeds); odd ones could not be
+    counted (unverifiable, which a Claude call could still lift)."""
 
     def per_call(call: VisualVerifierCall) -> str:
         counted = [
@@ -271,22 +271,8 @@ def count_miss_or_doubt() -> ScriptedTransport:
             for key, prop in call.response_schema["properties"].items()
             if key != "other" and "counted" in prop["properties"]
         ]
-        if _index(call) % 2 == 0:
-            return observation_reply(
-                call,
-                dict.fromkeys(counted, MISSING),
-                counts={
-                    key: {"requested_form": "exactly", "requested_number": 2, "counted": 3}
-                    for key in counted
-                },
-            )
-        return observation_reply(
-            call,
-            counts={
-                key: {"requested_form": "exactly", "requested_number": 2, "counted": 3}
-                for key in counted
-            },
-        )
+        shown: dict[str, Any] = {"counted": 3} if _index(call) % 2 == 0 else {"counted": "unknown"}
+        return observation_reply(call, counts=dict.fromkeys(counted, shown))
 
     return ScriptedTransport(per_call=per_call)
 
@@ -563,13 +549,13 @@ def test_an_untyped_count_miss_is_not_a_count_shortfall() -> None:
 
 
 def test_an_untyped_surplus_is_not_a_count_shortfall() -> None:
-    # Labelled double: the reader states "exactly 2, counted 3" for an untyped item, so the
-    # application records a surplus that no application reading of the requirement backs.
+    # Labelled double: the reader counts 3 for an untyped item; the application has no checked
+    # reading to compare with, so it records no direction and no shortfall (decision 940).
     for source in _untyped():
         verdict = _verdict(source, {_key(source): MISSING}, observed=3)
         assert verdict.verification is not None
         counts = [item.count for item in verdict.verification.payload.checks if item.count]
-        assert [(c.typed, c.direction) for c in counts] == [(False, CountDirection.SURPLUS)]
+        assert [(c.typed, c.direction) for c in counts] == [(False, CountDirection.UNKNOWN)]
         assert not count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
 
 

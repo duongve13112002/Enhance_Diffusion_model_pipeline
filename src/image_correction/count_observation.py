@@ -107,18 +107,6 @@ class CountDirection(StrEnum):
     UNKNOWN = "unknown"
 
 
-# Protocol-bound plain-language wire forms (a small model reads words more reliably than
-# codes). Generation has no SOURCE, so the relative form is offered to edits only.
-GENERATION_FORMS: Final[dict[str, CountBound]] = {
-    "exactly": CountBound.EXACT,
-    "at least": CountBound.AT_LEAST,
-    "at most": CountBound.AT_MOST,
-    "no number": CountBound.UNQUANTIFIED,
-}
-EDIT_FORMS: Final[dict[str, CountBound]] = {
-    **GENERATION_FORMS,
-    "more or fewer than in SOURCE": CountBound.RELATIVE,
-}
 COMPARABLE_BOUNDS: Final = frozenset({CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST})
 
 
@@ -539,6 +527,75 @@ def count_check_status(
     return answer
 
 
+def blind_count_basis(
+    reading: FieldCountReading | None, observed: int | None, *, relative: bool
+) -> tuple[CountBound, int | None]:
+    """The program-owned ``(form, number)`` of a blind count row (decision 940).
+
+    The verifier is never shown the number: it reports only what it counted, and the form and
+    the number the count is compared with come from the planner's checked ``reading``. A
+    relative row (a change against SOURCE) is ``RELATIVE`` with the change's magnitude; a total
+    is ``EXACT``/``AT_LEAST``/``AT_MOST``; a range is read as the end the count falls past. A
+    row with no readable claim is ``UNQUANTIFIED`` and carries no number (never typed).
+    """
+
+    if relative:
+        change = reading_change(reading)
+        return CountBound.RELATIVE, None if change is None else abs(change)
+    claim = reading_claim(reading)
+    if claim is None:
+        return CountBound.UNQUANTIFIED, None
+    if claim.kind is ClaimKind.EXACT:
+        return CountBound.EXACT, claim.low
+    if claim.kind is ClaimKind.AT_LEAST:
+        return CountBound.AT_LEAST, claim.low
+    if claim.kind is ClaimKind.AT_MOST:
+        return CountBound.AT_MOST, claim.high
+    if observed is not None and claim.high is not None and observed > claim.high:
+        return CountBound.AT_MOST, claim.high
+    return CountBound.AT_LEAST, claim.low
+
+
+def blind_count_status(
+    observation: CountObservation,
+    text: str,
+    bound_entities: tuple[str, ...],
+    merged_change: int | None = None,
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
+) -> RequirementStatus:
+    """The program's met / not_met / unverifiable verdict of a blind count row (decision 940).
+
+    Fail-closed: ``satisfied`` only when a checked reading states the claim, its noun is bound
+    to ``text`` (I3) and the verifier's own count meets it; ``violated`` only for a countable
+    reading the count does not meet; everything else (no reading, unbound noun, no count or
+    "cannot count", an unknown SOURCE count, an out-of-range number) is ``unverifiable``. The
+    verifier never states a number or an answer, so it cannot anchor or vouch.
+    """
+
+    observed = observation.observed
+    if observed is None or not fields or not _counted_bound(text, bound_entities, reading):
+        return RequirementStatus.UNVERIFIABLE
+    if observation.form is CountBound.RELATIVE:
+        change = change_of(text, bound_entities, fields=fields, reading=reading)
+        effective = effective_change(change, merged_change)
+        if (
+            effective is None
+            or change != observation.change
+            or merged_change != observation.merged_change
+            or not observation.typed
+        ):
+            return RequirementStatus.UNVERIFIABLE
+        met = observed == expected_total(observation.source, effective)
+    else:
+        claim = reading_claim(reading)
+        if claim is None:
+            return RequirementStatus.UNVERIFIABLE
+        met = claim.admits(observed)
+    return RequirementStatus.SATISFIED if met else RequirementStatus.VIOLATED
+
+
 def attested_total(
     text: str,
     bound_entities: tuple[str, ...],
@@ -655,8 +712,6 @@ __all__ = [
     "COMPARABLE_BOUNDS",
     "COUNTED_STATUS",
     "COUNT_STATUSES",
-    "EDIT_FORMS",
-    "GENERATION_FORMS",
     "UNKNOWN_COUNT",
     "ClaimKind",
     "CountBound",
@@ -666,6 +721,8 @@ __all__ = [
     "attested_change",
     "attested_match",
     "attested_total",
+    "blind_count_basis",
+    "blind_count_status",
     "change_of",
     "claim_agrees",
     "compare_count",

@@ -69,6 +69,7 @@ from image_correction.visual_verifier import (
     generation_prompt_sha256,
     generation_references_sha256,
     generation_requirements_sha256,
+    shown_requirement_text,
 )
 from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import fielded_ledger
@@ -322,6 +323,16 @@ def observation_reply(
             reply[key] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
             continue
         label = prop["properties"]["requirement"]["const"]
+        if "counted" in prop["properties"]:
+            # A blind count row (decision 940) has no answer: the application decides.
+            if counts is None or key not in counts:
+                raise ValueError("COUNT reply requires an explicit model count response")
+            reply[key] = {
+                "requirement": label,
+                "evidence": f"The image shows it ({key}).",
+                **typed_count_fields(counts[key]),
+            }
+            continue
         options = prop["properties"]["answer"]["enum"]
         negative = "yes - forbidden item absent" in options
         default = NEGATIVE_SATISFIED if negative else SATISFIED
@@ -331,10 +342,6 @@ def observation_reply(
             "evidence": f"The image shows it ({key}).",
             "answer": chosen,
         }
-        if "counted" in prop["properties"]:
-            if counts is None or key not in counts:
-                raise ValueError("COUNT reply requires an explicit model count response")
-            reply[key].update(typed_count_fields(counts[key]))
     return json.dumps(reply, ensure_ascii=False)
 
 
@@ -440,18 +447,30 @@ def report_for_request(
         key = f"r{index}"
         negative = item.kind.value == "negative"
         default = NEGATIVE_SATISFIED if negative else SATISFIED
+        if item.kind is RequirementKind.COUNT:
+            if counts is None or key not in counts:
+                raise ValueError("COUNT report requires an explicit model count response")
+            # Decision 940: a blind count row shows its counted thing and carries no answer.
+            reply[key] = {
+                "requirement": shown_requirement_text(item),
+                "evidence": f"The image shows {key}.",
+                **typed_count_fields(counts[key]),
+            }
+            continue
         reply[key] = {
             "requirement": item.text,
             "evidence": f"The image shows {key}.",
             "answer": (statuses or {}).get(key, default),
         }
-        if item.kind is RequirementKind.COUNT:
-            if counts is None or key not in counts:
-                raise ValueError("COUNT report requires an explicit model count response")
-            reply[key].update(typed_count_fields(counts[key]))
     reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
     rows = tuple(
-        (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+        (
+            item.requirement_id,
+            shown_requirement_text(item),
+            item.mandatory,
+            item.applicable,
+            item.kind,
+        )
         for item in request.requirements
     )
     assembled = assemble_generation_verification_payload(

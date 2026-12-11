@@ -251,13 +251,22 @@ def test_a_noun_under_mode_off_is_refused_not_kept() -> None:
         # The exact-span rule has no word edge and no number rule (decisions 631, 576): the
         # model's quote is data, so these bind exactly as quoted.
         ("3 cupcakes", "3", "cup"),
-        ("3 cats", "3", "3 cats"),
     ],
 )
 def test_a_merged_noun_that_is_one_exact_span_binds_as_quoted(
     prompt: str, number: str, noun: str
 ) -> None:
     assert minted_noun(prompt, reply_payload(prompt, number, noun)) == (noun,)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "number", "noun"), [("3 cats", "3", "3 cats"), ("three cats", "three", "three cats")]
+)
+def test_a_merged_noun_overlapping_the_count_quote_binds_nothing(
+    prompt: str, number: str, noun: str
+) -> None:
+    # Decision 940: the verifier is shown the noun, so a noun that carries the quantity is refused.
+    assert minted_noun(prompt, reply_payload(prompt, number, noun)) == ()
 
 
 @given(

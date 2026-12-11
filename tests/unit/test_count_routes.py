@@ -73,7 +73,6 @@ from image_correction.vlm_selection import identity_digest
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.generation_acceptance_doubles import (
-    DIFFERENT,
     JOB_ID,
     count_ledger,
     generation_candidate,
@@ -701,6 +700,7 @@ def _verdict(
     statuses: dict[str, str] | None = None,
     *,
     fielded: bool = True,
+    observed: int = 2,
 ) -> Any:
     prompt, ledger = count_ledger(readings=None, tags=("en",))
     if fielded:
@@ -711,7 +711,7 @@ def _verdict(
         candidate,
         original_prompt=prompt,
         statuses=statuses,
-        counts={"r0": {"requested_form": "exactly", "requested_number": 2, "counted": 2}},
+        counts={"r0": {"counted": observed}},
     )
     return judge_candidate(
         job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
@@ -806,7 +806,8 @@ def test_verifier_status_keeps_the_verifiers_status_and_labels_the_basis() -> No
     gate = GenerationCountGate("verifier_status", "none", attesting_providers=("local",))
     verdict, _ = _verdict(gate)
     assert verdict.passed and verdict.count_basis == "verifier_status_unqualified"
-    violated, _ = _verdict(gate, {_count_key(): DIFFERENT})
+    # Decision 940: the application compares the counted 3 with the checked 2; no answer is read.
+    violated, _ = _verdict(gate, observed=3)
     assert not violated.passed and violated.violated_count == 1
 
 
@@ -815,7 +816,7 @@ def test_a_violated_count_stays_violated_under_any_gate() -> None:
     gate = GenerationCountGate(
         "qualified_route", "vlm", _generation_route(report), attesting_providers=("local",)
     )
-    verdict, _ = _verdict(gate, {_count_key(): DIFFERENT})
+    verdict, _ = _verdict(gate, observed=3)
     assert not verdict.passed and verdict.violated_count == 1 and verdict.count_unattested == 0
 
 
