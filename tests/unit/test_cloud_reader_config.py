@@ -149,12 +149,16 @@ def test_a_claude_reader_needs_the_cloud_policy() -> None:
     refused(payload, "requires policy.allow_cloud")
 
 
-@pytest.mark.parametrize("image_calls", [1, 3])
-def test_the_claude_reader_window_must_hold_one_request(image_calls: int) -> None:
-    # The reviewed fork asks once and the image reader up to ``max_calls``, each with the SDK's
-    # retries counted (``attempts_per_call``): the exact need loads, one less is refused.
+@pytest.mark.parametrize(("image_calls", "rereads"), [(1, 0), (3, 0), (1, 1), (3, 2)])
+def test_the_claude_reader_window_must_hold_one_request(image_calls: int, rereads: int) -> None:
+    # The reviewed fork asks once and the image reader up to ``max_calls`` plus its re-reads
+    # (decision 936), each with the SDK's retries counted (``attempts_per_call``): the exact
+    # need loads, one less is refused.
     payload = judge(claude_reader(), "claude", image_calls=image_calls)
-    need = (1 + image_calls) * (1 + payload["claude"]["sdk_max_retries"])
+    payload["requirement_planner"]["language_fields"]["image_reader"]["max_unbound_rereads"] = (
+        rereads
+    )
+    need = (1 + image_calls + rereads) * (1 + payload["claude"]["sdk_max_retries"])
 
     payload["claude"]["ledger"]["role_limits"]["reader"] = need
     assert RuntimeSettings.model_validate(payload).claude is not None

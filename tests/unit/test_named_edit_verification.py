@@ -1211,7 +1211,9 @@ def test_aud040_setup_refuses_multiple_grants_for_one_named_reader_phase(
 
 @pytest.mark.parametrize(
     ("role", "ceiling", "rerun_granted"),
-    [("planner", 5, False), ("reader", 2, False), ("planner", 6, True)],
+    # The reader ceiling is the smallest one the generation profile loads at: its Claude readers
+    # count their re-reads too (decision 936, ``max_unbound_rereads``), so 2 became 3.
+    [("planner", 5, False), ("reader", 3, False), ("planner", 6, True)],
 )
 def test_aud040_shared_capacity_includes_registered_generation_planner_and_reader(
     owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],

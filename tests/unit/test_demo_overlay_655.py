@@ -38,6 +38,7 @@ from tests.support.profile_identity_history import (
     pre_760_base_profile_bytes,
     pre_787_base_profile_bytes,
     pre_929_930_base_profile_bytes,
+    pre_936_reread_profile_bytes,
     pre_aud009_base_profile_bytes,
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
@@ -113,10 +114,13 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # and one leaf). Reverse them newest first.
     # Decisions 929, 930 added three commented leaves, the newest change: removed first. b1fix
     # added two single-line leaves (both off) before them: removed second.
+    # Decision 936 added one ``max_unbound_rereads: 1`` line to each reader block, the newest.
     data = pre_c13le_concept_repair_profile_bytes(
         pre_retfix_base_profile_bytes(
             pre_aud009_base_profile_bytes(
-                pre_b1fix_base_profile_bytes(pre_929_930_base_profile_bytes(path.read_bytes()))
+                pre_b1fix_base_profile_bytes(
+                    pre_929_930_base_profile_bytes(pre_936_reread_profile_bytes(path.read_bytes()))
+                )
             )
         )
     )

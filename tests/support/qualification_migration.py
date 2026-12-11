@@ -38,6 +38,7 @@ def without_fixture_plan(payload):
             "require_different_model",
             "timeout_seconds",
             "max_calls",
+            "max_unbound_rereads",
         }
     return without_worker_memory_poll(payload)
 
@@ -78,7 +79,7 @@ def without_fixture_plan_bytes(data):
         end = start + 1
         while end < len(lines) and lines[end].startswith(b"      "):
             end += 1
-        assert end - start == 7
+        assert end - start == 8
         assert lines[start + 1].strip() == b'mode: "off"'
         lines = lines[:start] + lines[end:]
     return b"".join(lines)

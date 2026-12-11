@@ -78,6 +78,18 @@ class ReadingReply(ContractValue):
     fields: tuple[FieldAnswer, ...]
 
 
+class RefusedReading(ContractValue):
+    """An earlier reply of the same read that was refused as unbound (decision 936).
+
+    Audit evidence only: the accepted reply is ``ReadingReceipt.response_json`` and nothing
+    in this record ever supplies an answer. The reply is index-only JSON, never field text.
+    """
+
+    code: Literal["unbound"]
+    response_sha256: Digest
+    response_json: StrictStr
+
+
 class ReadingReceipt(ContractValue):
     schema_version: Literal["model-text-reading/1"]
     request_sha256: Digest
@@ -93,6 +105,9 @@ class ReadingReceipt(ContractValue):
         ...,
     ]
     fields: tuple[FieldAnswer, ...]
+    # Replies refused as unbound before ``response_json`` was accepted, oldest first. Absent from
+    # the dump while empty, so a receipt from a single reply keeps its bytes.
+    refused: tuple[RefusedReading, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class WriterIdentity(ContractValue):
@@ -373,6 +388,42 @@ def plan_reading_matches_profile(
         return False
 
 
+def _refused_replies_valid(
+    receipt: ReadingReceipt,
+    fields: Sequence[ModelTextField | UserTextField],
+    roster: Sequence[str],
+    settings: ImageReaderSettings,
+    request_sha256: str,
+    max_envelope_bytes: int,
+) -> bool:
+    """Every recorded earlier reply is a real unbound refusal of this very request and binding.
+
+    Fail closed: a record that is not refused as exactly ``unbound`` under the strict contract,
+    belongs to another request or binding, or exceeds the profile's re-read count voids the
+    receipt, so a receipt cannot carry an answer other than the accepted one.
+    """
+    if len(receipt.refused) > settings.max_unbound_rereads:
+        return False
+    for item in receipt.refused:
+        raw = item.response_json.encode("utf-8")
+        if len(raw) > max_envelope_bytes or hashlib.sha256(raw).hexdigest() != item.response_sha256:
+            return False
+        earlier = parse_reply(item.response_json)
+        if (
+            earlier.request_sha256 != request_sha256
+            or earlier.binding_sha256 != receipt.binding_sha256
+        ):
+            return False
+        try:
+            require_complete_answers(earlier.fields, fields, roster)
+        except ReadingAnswerError as refusal:
+            if refusal.code != "unbound":
+                return False
+        else:
+            return False
+    return True
+
+
 def verify_receipt(
     receipt: ReadingReceipt,
     *,
@@ -415,6 +466,10 @@ def verify_receipt(
         ):
             return False
         require_complete_answers(receipt.fields, fields, roster)
+        if not _refused_replies_valid(
+            receipt, fields, roster, settings, request_sha256, max_envelope_bytes
+        ):
+            return False
         return (
             receipt.request_sha256 == request_sha256
             and receipt.binding_sha256 == digest(payload)

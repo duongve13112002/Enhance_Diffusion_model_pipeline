@@ -68,7 +68,9 @@ def reader(double=None, **overrides):
     from image_correction.config import ImageReaderSettings
 
     return ModelTextReader(
-        ImageReaderSettings.model_validate(settings.model_dump(exclude={"max_envelope_bytes"})),
+        ImageReaderSettings.model_validate(
+            {**settings.model_dump(exclude={"max_envelope_bytes"}), "max_unbound_rereads": 0}
+        ),
         ReaderIdentity("local", "test-reader"),
         double or StoreReaderDouble(),
         settings.max_envelope_bytes,

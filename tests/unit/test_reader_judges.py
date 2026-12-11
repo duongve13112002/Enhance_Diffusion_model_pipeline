@@ -244,6 +244,7 @@ def test_a_required_different_model_is_refused_when_the_reader_is_the_planner() 
             require_different_model=True,
             timeout_seconds=1.0,
             max_calls=1,
+            max_unbound_rereads=1,
         ),
     ):
         with pytest.raises(ValueError, match="require_different_model is true"):

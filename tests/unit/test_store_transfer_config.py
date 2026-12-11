@@ -65,7 +65,7 @@ def active_settings():
     reader = payload["requirement_planner"]["language_fields"]["model_text_reader"]
     reader["mode"] = "judge"
     payload["knowledge"]["index"]["transfer_reader"] = {
-        **reader,
+        **{k: v for k, v in reader.items() if k != "max_unbound_rereads"},
         "max_envelope_bytes": payload["requirement_planner"]["max_response_bytes"],
     }
     return resolved, payload
@@ -88,7 +88,11 @@ def test_missing_block_is_refused_and_every_profile_mirrors_its_consumer():
             .get("model_text_reader")
         )
         if consumer is not None:
-            assert {key: block[key] for key in consumer} == consumer
+            # The store block mirrors the consumer except the re-read count it never uses.
+            assert {key: block[key] for key in consumer if key != "max_unbound_rereads"} == {
+                key: value for key, value in consumer.items() if key != "max_unbound_rereads"
+            }
+            assert "max_unbound_rereads" not in block
         with pytest.raises(ValueError, match="transfer_reader"):
             RuntimeSettings.model_validate(payload)
     assert seen > 0
@@ -225,3 +229,22 @@ def test_managed_reader_is_lazy_and_its_owned_pool_drains(monkeypatch, failure):
     else:
         assert stamp(configured, [(source(), "material")])
     assert events == ["pool", "lease", "release", "stop"]
+
+
+def test_the_store_reader_block_has_no_reread_key() -> None:
+    # Decision 936: a store batch has no unbound path, so the key would be an ignored setting.
+    from image_correction.config import StoreTransferReaderSettings
+
+    assert "max_unbound_rereads" not in StoreTransferReaderSettings.model_fields
+    block = {
+        "mode": "judge",
+        "role": "audit",
+        "provider_id": "claude",
+        "require_different_model": False,
+        "timeout_seconds": 30.0,
+        "max_calls": 1,
+        "max_envelope_bytes": 1048576,
+    }
+    assert StoreTransferReaderSettings.model_validate(block).max_calls == 1
+    with pytest.raises(ValidationError):
+        StoreTransferReaderSettings.model_validate({**block, "max_unbound_rereads": 1})

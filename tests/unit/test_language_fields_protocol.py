@@ -130,6 +130,7 @@ def block(**overrides: Any) -> dict[str, Any]:
             "require_different_model": False,
             "timeout_seconds": 30.0,
             "max_calls": 1,
+            "max_unbound_rereads": 1,
         },
         "image_reader": {
             "mode": "off",
@@ -138,6 +139,7 @@ def block(**overrides: Any) -> dict[str, Any]:
             "require_different_model": False,
             "timeout_seconds": 30.0,
             "max_calls": 1,
+            "max_unbound_rereads": 1,
         },
         **overrides,
     }
@@ -344,6 +346,7 @@ READER = {
     "require_different_model": True,
     "timeout_seconds": 4.5,
     "max_calls": 3,
+    "max_unbound_rereads": 2,
 }
 
 

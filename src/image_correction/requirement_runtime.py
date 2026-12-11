@@ -63,6 +63,7 @@ from image_correction.config import (
     RequirementPlannerSettings,
     ResolvedRuntimeSettings,
     ReviewedSecondReaderSettings,
+    StoreTransferReaderSettings,
     project_service_secret_loader,
 )
 from image_correction.contracts import require_supported_cloud_logical_calls
@@ -940,6 +941,17 @@ def configured_model_text_reader(
     )
 
 
+def _store_reader_settings(block: StoreTransferReaderSettings) -> ImageReaderSettings:
+    """Reader settings of a store batch, which only stamps phrases and never re-reads.
+
+    ``max_unbound_rereads`` is 0 by protocol: a store batch has no unbound refusal path, so the
+    value is neither a deployment choice nor part of the store policy digest (protocol-bound).
+    """
+    return ImageReaderSettings.model_validate(
+        {**block.model_dump(exclude={"max_envelope_bytes"}), "max_unbound_rereads": 0}
+    )
+
+
 def configured_store_transfer_policy(
     resolved: ResolvedRuntimeSettings, *, index: bool
 ) -> StoreReaderPolicy | None:
@@ -951,9 +963,7 @@ def configured_store_transfer_policy(
         if knowledge is None:
             return None
         block = knowledge.index.transfer_reader
-        settings = ImageReaderSettings.model_validate(
-            block.model_dump(exclude={"max_envelope_bytes"})
-        )
+        settings = _store_reader_settings(block)
         envelope = block.max_envelope_bytes
     else:
         planner = resolved.settings.requirement_planner
@@ -974,7 +984,7 @@ def configured_store_transfer_reader(resolved: ResolvedRuntimeSettings) -> Model
     if knowledge is None:
         raise ValueError("store_transfer_reader_missing")
     block = knowledge.index.transfer_reader
-    settings = ImageReaderSettings.model_validate(block.model_dump(exclude={"max_envelope_bytes"}))
+    settings = _store_reader_settings(block)
     if settings.mode == "judge" and settings.provider_id == PROVIDER_LOCAL:
         from image_correction.reader_judges import configured_reader_identity
         from image_correction.vlm_selection import role_settings

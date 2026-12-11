@@ -45,6 +45,7 @@ requirement_planner:
       require_different_model: false
       timeout_seconds: 30.0
       max_calls: 1
+      max_unbound_rereads: 1
     model_text_reader:
       mode: "off"
       role: audit
@@ -52,6 +53,7 @@ requirement_planner:
       require_different_model: false
       timeout_seconds: 30.0
       max_calls: 1
+      max_unbound_rereads: 1
 claude:
   enabled: true
   model_id: claude-haiku-5-5

@@ -74,6 +74,7 @@ def settings(mode: str = "judge", *, max_calls: int = 1, timeout: float = 6.0) -
         require_different_model=False,
         timeout_seconds=timeout,
         max_calls=max_calls,
+        max_unbound_rereads=1,
     )
 
 

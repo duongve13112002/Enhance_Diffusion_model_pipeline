@@ -18,8 +18,31 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("generation_pipeline", "retrieval", "entity_span_rows"),
 )
 
+
+def restore_pre_936_reread_leaves(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the reader re-read counts of decision 936 (committed value 1) from a dump."""
+    planner = payload.get("requirement_planner")
+    fields = planner.get("language_fields") if isinstance(planner, dict) else None
+    if isinstance(fields, dict):
+        for reader in (fields.get("model_text_reader"), fields.get("image_reader")):
+            if isinstance(reader, dict) and "max_unbound_rereads" in reader:
+                assert reader.pop("max_unbound_rereads") in (0, 1)
+    return payload
+
+
+def restore_pre_cqual_rate(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the cqual-fix ``min_attested_positive_rate`` (committed value 0.8) from a dump."""
+    count = payload.get("count_verification")
+    if count is not None and count.get("qualification") is not None:
+        count["qualification"].pop("min_attested_positive_rate", None)
+    return payload
+
+
 # AUD-040 (1b16bf20) retired these profiles' embedded listener. The current pins
 # hash the full resolved settings. The older A1/A2 witnesses use the block below.
+# cqual-fix and decision 936 moved all six again (the rate and the reader re-read counts are
+# required leaves); the previous pins were 74e6c7a9, 035fa507, 2c9ca1ad, 3176b114, 7504468b and
+# ce928d1f (re-pinned from the observed current digests, not derived).
 # Decisions 929/930 and b1fix re-pinned all six: the required leaves the two restore helpers below
 # remove (``audit_not_applicable_kinds``, ``n.when_count_requirement``, ``count_repair``,
 # ``output_failure_capture``, ``prompt_text_record``; the only changes to these profiles) moved each
@@ -27,22 +50,22 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
 # 4dcf89d6, c97918ca, c611dc7d and cea86ce2 in this order (ratchet3 probe, checked per profile).
 EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "74e6c7a90398170e83c769a5ccdfb416f3bd01b3fd81b0eb671f392abd8f6cdc"
+        "549ba946040b2744023f816341636f036bf9c4328ad262a955824bcbe63cd3da"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "035fa5074cab31ed5d8009a39f7910b89ac8f7607f1b58fa744523bfe1a41a25"
+        "302a1f6c2d9dc5080aff4de3f98a97fdb174991149409b5f3121c719ddcff2fa"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "2c9ca1ad55d8633325f85e78e09ec361a679234d9d067343df71a4baaabb6c12"
+        "a644da3a2a6c5064cfff0e1b12a4c06a1eadd480b74c08bbf3f808b81f33bb52"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "3176b11490fb402df1c2de3c6d4f361eb7a18ac52a4334886c88a5b30ed7ba75"
+        "05334c817185bea039d725deee0d5b6c65053b0b65108927f7f33cf99115df71"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "7504468b90bd5fd3ad63d9b37f3bcc8d0740aac7a8300c5677de522a32587857"
+        "6b29d2ef5e774d598f46d8fbfe1aea2aef754cc418f226cc78ea23ee78e831cf"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "ce928d1fd1c2dc5a4720d6f9a67efc35a1ffa18fa86907eec61445adc33d9eb0"
+        "ae4dbc280c4076a905dc4a2f8249d9d66526164bb1d0c5dba797688d5bbf84fd"
     ),
 }
 
@@ -113,6 +136,9 @@ def restore_pre_672_candidate_check(
         qualification.pop("report_path", None)
     restore_pre_v16_planner_settings(payload)
     drop_post_pin_keys(payload)
+    # cqual-fix (min_attested_positive_rate) and decision 936 (reader re-read counts).
+    restore_pre_cqual_rate(payload)
+    restore_pre_936_reread_leaves(payload)
     merged = payload["merged_vlm"]
     assert merged["candidate_check"] == "structured_then_vlm"
     merged["candidate_check"] = "structured_only"
@@ -275,6 +301,15 @@ def pre_929_930_base_profile_bytes(data: bytes) -> bytes:
     present = [block for block in blocks if data.count(block) == 1]
     assert len(present) == 1, "exactly one count_repair block"
     return _replace_overlay_bytes(data, present[0], b"")
+
+
+_REREAD_LINE_936 = b"      max_unbound_rereads: 1\n"
+
+
+def pre_936_reread_profile_bytes(data: bytes) -> bytes:
+    """Remove the one line decision 936 added to each of the two reader blocks of a base profile."""
+    assert data.count(_REREAD_LINE_936) == 2, "one max_unbound_rereads line per reader block"
+    return data.replace(_REREAD_LINE_936, b"")
 
 
 _B1FIX_LEAF_LINES = (

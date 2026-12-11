@@ -67,6 +67,7 @@ def clear_reader(
             "require_different_model": True,
             "timeout_seconds": 5.0,
             "max_calls": 10,
+            "max_unbound_rereads": 1,
         }
     )
     return ModelTextReader(settings, identity, judge, max_envelope_bytes)
@@ -95,8 +96,9 @@ def enable_fixture_reader(data):
     fields.setdefault("mixed_span_repair_max_split_items", 64)
     fields["model_text_reader"].update(mode="judge", require_different_model=False)
     if data.get("knowledge") is not None:
+        # A store batch is never re-read, so its policy block has no ``max_unbound_rereads``.
         data["knowledge"]["index"]["transfer_reader"] = {
-            **fields["model_text_reader"],
+            **{k: v for k, v in fields["model_text_reader"].items() if k != "max_unbound_rereads"},
             "max_envelope_bytes": data["requirement_planner"]["max_response_bytes"],
         }
     return data

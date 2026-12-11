@@ -132,7 +132,7 @@ def test_durable_policy_must_match_the_current_profile_without_calls(change):
     block["mixed_span_repair_max_split_items"] = 64
     block["model_text_reader"].update(mode="judge", require_different_model=True)
     raw["knowledge"]["index"]["transfer_reader"] = {
-        **block["model_text_reader"],
+        **{k: v for k, v in block["model_text_reader"].items() if k != "max_unbound_rereads"},
         "max_envelope_bytes": raw["requirement_planner"]["max_response_bytes"],
     }
     resolved = replace(resolved, settings=RuntimeSettings.model_validate(raw))

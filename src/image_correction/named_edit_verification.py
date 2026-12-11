@@ -102,8 +102,12 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
             language.reviewed_second_reader,
             language.reviewed_second_reader.max_calls_per_job,
         ),
-        ("image_reader", language.image_reader, language.image_reader.max_calls),
-        ("model_text_reader", language.model_text_reader, language.model_text_reader.max_calls),
+        ("image_reader", language.image_reader, language.image_reader.max_total_calls),
+        (
+            "model_text_reader",
+            language.model_text_reader,
+            language.model_text_reader.max_total_calls,
+        ),
     )
     if any(reader.mode == "judge" and reader.provider_id == "gemini" for _, reader, _ in readers):
         raise ValueError("named edit profile contains a Gemini reader")

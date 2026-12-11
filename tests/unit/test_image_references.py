@@ -54,6 +54,7 @@ JUDGE_ON = ImageReaderSettings(
     require_different_model=False,
     timeout_seconds=4.5,
     max_calls=1,
+    max_unbound_rereads=1,
 )
 JUDGE_OFF = ImageReaderSettings(
     mode="off",
@@ -62,6 +63,7 @@ JUDGE_OFF = ImageReaderSettings(
     require_different_model=False,
     timeout_seconds=4.5,
     max_calls=1,
+    max_unbound_rereads=1,
 )
 
 
@@ -502,6 +504,7 @@ def test_a_failed_call_is_retried_only_up_to_the_profiles_call_cap(
         require_different_model=False,
         timeout_seconds=1.0,
         max_calls=max_calls,
+        max_unbound_rereads=1,
     )
     flaky = Flaky(failures)
     flaky.inner = Reader({"image-1": "negated", "image-3": "negated"})

@@ -53,6 +53,7 @@ def labelled_store_reader(refused=()):
             require_different_model=False,
             timeout_seconds=30.0,
             max_calls=1,
+            max_unbound_rereads=0,
         ),
         ReaderIdentity("local", "qwen35-2b"),
         LabelledStoreReader(refused),

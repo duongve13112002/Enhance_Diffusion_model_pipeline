@@ -46,9 +46,12 @@ def test_nondefault_required_mode_policy_round_trips_without_reader_fallback():
         "require_different_model": True,
         "timeout_seconds": 3.25,
         "max_calls": 9,
+        "max_unbound_rereads": 4,
     }
     checked = LanguageFieldsSettings.model_validate(raw)
     assert checked.model_text_reader.model_dump() == raw["model_text_reader"]
+    # Decision 936: the call allowance the cloud projections use is the cap plus the re-reads.
+    assert checked.model_text_reader.max_total_calls == 9 + 4
     assert checked.image_reader.mode == "off"
     raw["mode"] = "off"
     del raw["mixed_span_repair_max_calls"], raw["mixed_span_repair_timeout_seconds"]
@@ -67,6 +70,10 @@ def test_nondefault_required_mode_policy_round_trips_without_reader_fallback():
         ("timeout_seconds", float("nan")),
         ("max_calls", 0),
         ("max_calls", True),
+        ("max_unbound_rereads", -1),
+        ("max_unbound_rereads", True),
+        ("max_unbound_rereads", 1.0),
+        ("max_unbound_rereads", None),
         ("require_different_model", 1),
     ],
 )

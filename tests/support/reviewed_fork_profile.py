@@ -78,6 +78,7 @@ def required_language_fields(
             "require_different_model": False,
             "timeout_seconds": 30.0,
             "max_calls": 1,
+            "max_unbound_rereads": 1,
         },
         "image_reader": {
             "mode": "off",
@@ -86,6 +87,7 @@ def required_language_fields(
             "require_different_model": False,
             "timeout_seconds": 30.0,
             "max_calls": 1,
+            "max_unbound_rereads": 1,
         },
     }
 

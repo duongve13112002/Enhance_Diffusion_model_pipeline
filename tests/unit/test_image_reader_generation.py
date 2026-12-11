@@ -78,6 +78,7 @@ def reader_settings(mode: str, *, timeout: float = 6.0) -> ImageReaderSettings:
         require_different_model=False,
         timeout_seconds=timeout,
         max_calls=1,
+        max_unbound_rereads=1,
     )
 
 

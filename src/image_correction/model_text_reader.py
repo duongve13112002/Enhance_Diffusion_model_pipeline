@@ -13,14 +13,20 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Any
 
-from image_correction.auto_reference_negation_judge import NegationJudgeCallable, NegationJudgeError
+from image_correction.auto_reference_negation_judge import (
+    NegationJudgeCallable,
+    NegationJudgeError,
+    NegationJudgeReply,
+)
 from image_correction.config import ImageReaderSettings
 from image_correction.model_text_contract import (
     ModelTextField,
     ReadingAnswerError,
     ReadingReceipt,
     ReadingReply,
+    RefusedReading,
     ReplyValidationError,
     UserTextField,
     binding_payload,
@@ -90,6 +96,7 @@ class ModelTextSession:
     remaining_seconds: Callable[[], float]
     replay: bool
     spent: int = 0
+    rereads: int = 0
     # One (code, detail) pair assigned in a single store, so a lock-free reader never sees the
     # code without its detail.
     _first_failure: tuple[str, str | None] | None = field(default=None, repr=False)
@@ -138,15 +145,43 @@ class ModelTextSession:
                 raise ModelTextReadingError("model_text_reader_replay_refused")
             if self.policy_sha256 is not None and self.policy_sha256 != policy_sha256:
                 raise ModelTextReadingError("model_text_reader_policy_changed")
-            if self.spent >= settings.max_calls:
+            # Re-reads are calls on top of ``max_calls`` (``spent`` counts them too).
+            if self.spent - self.rereads >= settings.max_calls:
                 raise ModelTextReadingError("model_text_reader_calls_exhausted")
             self.policy_sha256 = policy_sha256
+            self.spent += 1
+            return min(settings.timeout_seconds, remaining)
+
+    def reserve_reread(self, settings: ImageReaderSettings, policy_sha256: str) -> float | None:
+        """Spend one extra call on re-reading an unbound reply, or ``None`` when none is left.
+
+        The allowance is job-wide and counted under the lock, so concurrent reads cannot spend
+        more than ``max_unbound_rereads`` in total; the call also counts in ``spent``.
+        """
+        with self._lock:
+            remaining = self.require_active()
+            if self._parent is not None:
+                return self._parent.reserve_reread(settings, policy_sha256)
+            if self.replay:
+                raise ModelTextReadingError("model_text_reader_replay_refused")
+            if self.policy_sha256 != policy_sha256:
+                raise ModelTextReadingError("model_text_reader_policy_changed")
+            if self.rereads >= settings.max_unbound_rereads:
+                return None
+            self.rereads += 1
             self.spent += 1
             return min(settings.timeout_seconds, remaining)
 
     @property
     def calls_spent(self) -> int:
         return self.spent if self._parent is None else self._parent.calls_spent
+
+    @property
+    def primary_calls_spent(self) -> int:
+        """Calls spent against ``max_calls``: every call but the re-reads of decision 936."""
+        if self._parent is not None:
+            return self._parent.primary_calls_spent
+        return self.spent - self.rereads
 
 
 _SESSION: ContextVar[ModelTextSession | None] = ContextVar("model_text_reader_job", default=None)
@@ -275,8 +310,9 @@ class ModelTextReader:
     max_envelope_bytes: int
 
     def store_policy(self, *, allow_cloud: bool) -> StoreReaderPolicy:
+        # A store batch is never re-read, so the re-read count is not part of the store policy.
         return StoreReaderPolicy(
-            **self.settings.model_dump(mode="python"),
+            **self.settings.model_dump(mode="python", exclude={"max_unbound_rereads"}),
             max_envelope_bytes=self.max_envelope_bytes,
             reader_model_id=self.reader.model_id,
             template_sha256=MODEL_TEXT_TEMPLATE_SHA256,
@@ -425,11 +461,70 @@ class ModelTextReader:
             batches.append(batch)
         return tuple(batches)
 
+    def _ask(
+        self,
+        session: ModelTextSession,
+        user_text: str,
+        schema: dict[str, Any],
+        policy_sha: str,
+        timeout: float,
+        deadline: float,
+        *,
+        retry: bool,
+    ) -> NegationJudgeReply:
+        """One reader request. Only the first request of a read retries a transport failure."""
+        judge = self.judge
+        if judge is None:
+            raise ModelTextReadingError("model_text_reader_unavailable")
+        while True:
+            try:
+                with bound_reader_request_policy(session.allow_cloud):
+                    return judge(
+                        system_text=_SYSTEM,
+                        user_text=user_text,
+                        owner_run_id=session.request_id,
+                        response_schema=schema,
+                        timeout_seconds=timeout,
+                    )
+            except ModelTextReadingError:
+                raise
+            except Exception:
+                # Transport retries spend the same job cap and original batch deadline. A
+                # received reply is never repaired here; a re-read (decision 936) is decided
+                # by ``read`` and is a single request.
+                session.require_active()
+                if not retry or session.primary_calls_spent >= self.settings.max_calls:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ModelTextReadingError("model_text_reader_deadline") from None
+                timeout = min(session.reserve(self.settings, policy_sha), remaining)
+
+    def _parse_reply(
+        self, reply: NegationJudgeReply, request_sha256: str, binding_sha: str
+    ) -> ReadingReply:
+        """The strict reply contract, identical for the first reply and a re-read."""
+        if reply.model_identity != self.reader.model_id or not isinstance(reply.content, str):
+            raise ModelTextReadingError("model_text_reader_reply_unbound")
+        try:
+            response = reply.content.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ReplyValidationError("reply.utf8") from None
+        if hashlib.sha256(response).hexdigest() != reply.sha256:
+            raise ModelTextReadingError("model_text_reader_reply_unbound")
+        if len(response) > self.max_envelope_bytes:
+            raise ModelTextReadingError("model_text_reader_reply_oversized")
+        parsed = parse_reply(reply.content)
+        if parsed.request_sha256 != request_sha256 or parsed.binding_sha256 != binding_sha:
+            raise ModelTextReadingError("model_text_reader_reply_binding_mismatch")
+        return parsed
+
     def read(
         self, fields: Sequence[ModelTextField | UserTextField], roster: Sequence[str]
     ) -> ReadingReceipt:
         session = current_model_text_session()
         phase = _PHASE_BINDING
+        refusal_trail: list[str] = []
         try:
             if self.settings.mode != "judge" or self.judge is None:
                 raise ModelTextReadingError("model_text_reader_unavailable")
@@ -483,51 +578,39 @@ class ModelTextReader:
             )
             timeout = session.reserve(self.settings, policy_sha)
             deadline = time.monotonic() + timeout
-            phase = _PHASE_JUDGE
+            refused: list[RefusedReading] = []
             while True:
+                phase = _PHASE_JUDGE
+                reply = self._ask(
+                    session, user_text, schema, policy_sha, timeout, deadline, retry=not refused
+                )
+                session.require_active()
+                if time.monotonic() >= deadline:
+                    raise ModelTextReadingError("model_text_reader_deadline")
+                phase = _PHASE_REPLY
+                parsed = self._parse_reply(reply, session.request_sha256, binding_sha)
                 try:
-                    with bound_reader_request_policy(session.allow_cloud):
-                        reply = self.judge(
-                            system_text=_SYSTEM,
-                            user_text=user_text,
-                            owner_run_id=session.request_id,
-                            response_schema=schema,
-                            timeout_seconds=timeout,
-                        )
+                    require_complete_answers(parsed.fields, fields, roster)
                     break
-                except ModelTextReadingError:
-                    raise
-                except Exception:
-                    # Transport retries spend the same job cap and original batch deadline.
-                    # A received malformed/uncertain response is never repaired here.
-                    session.require_active()
-                    if session.calls_spent >= self.settings.max_calls:
+                except ReadingAnswerError as refusal:
+                    # Decision 936: only an unbound reply (a self-contradictory answer) is read
+                    # again, with the same request, under the same strict contract. Every other
+                    # refusal, an unknown or mismatching answer included, stays final.
+                    if refusal.code != "unbound":
                         raise
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise ModelTextReadingError("model_text_reader_deadline") from None
-                    timeout = min(session.reserve(self.settings, policy_sha), remaining)
-            session.require_active()
-            if time.monotonic() >= deadline:
-                raise ModelTextReadingError("model_text_reader_deadline")
-            phase = _PHASE_REPLY
-            if reply.model_identity != self.reader.model_id or not isinstance(reply.content, str):
-                raise ModelTextReadingError("model_text_reader_reply_unbound")
-            try:
-                response = reply.content.encode("utf-8")
-            except UnicodeEncodeError:
-                raise ReplyValidationError("reply.utf8") from None
-            if hashlib.sha256(response).hexdigest() != reply.sha256:
-                raise ModelTextReadingError("model_text_reader_reply_unbound")
-            if len(response) > self.max_envelope_bytes:
-                raise ModelTextReadingError("model_text_reader_reply_oversized")
-            parsed = parse_reply(reply.content)
-            if (
-                parsed.request_sha256 != session.request_sha256
-                or parsed.binding_sha256 != binding_sha
-            ):
-                raise ModelTextReadingError("model_text_reader_reply_binding_mismatch")
-            require_complete_answers(parsed.fields, fields, roster)
+                    again = session.reserve_reread(self.settings, policy_sha)
+                    if again is None:
+                        raise
+                    refused.append(
+                        RefusedReading(
+                            code="unbound",
+                            response_sha256=reply.sha256,
+                            response_json=reply.content,
+                        )
+                    )
+                    refusal_trail.append(refusal.detail or refusal.code)
+                    timeout = again
+                    deadline = time.monotonic() + timeout
             session.require_active()
             if time.monotonic() >= deadline:
                 raise ModelTextReadingError("model_text_reader_deadline")
@@ -548,14 +631,19 @@ class ModelTextReader:
                     for item in fields
                 ),
                 fields=parsed.fields,
+                refused=tuple(refused),
             )
         except Exception as error:
             if isinstance(error, ReadingAnswerError):
                 code = "model_text_reader_" + error.code
-                session.invalidate(code, error.detail)
-                raise ModelTextReadingError(
-                    code, error.confirmed, error.unknown, error.detail
-                ) from None
+                # A final refusal after a re-read also names what the earlier replies said.
+                detail = error.detail
+                if refusal_trail:
+                    detail = "; ".join(
+                        filter(None, (detail, f"earlier_unbound=[{' | '.join(refusal_trail)}]"))
+                    )
+                session.invalidate(code, detail)
+                raise ModelTextReadingError(code, error.confirmed, error.unknown, detail) from None
             if isinstance(error, ModelTextReadingError):
                 session.invalidate(error.code, error.detail)
                 raise error from None

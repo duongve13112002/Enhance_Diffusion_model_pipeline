@@ -5318,8 +5318,8 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
         return value
 
 
-class ImageReaderSettings(FrozenConfigModel):
-    """The independent second reader of a model-stated image number (decision 589, reader 2).
+class ReaderPolicySettings(FrozenConfigModel):
+    """The six explicit reader-policy settings shared by every model-text reader block.
 
     ``judge`` asks the existing judge call once per request whether each image number the planner
     (or enhancer) stated with its quote is what the request says; ``off`` asks nothing and no
@@ -5356,6 +5356,23 @@ class ImageReaderSettings(FrozenConfigModel):
                 f"image_reader.role must be one of the VLM stages {sorted(STAGE_TO_ROLE)}"
             )
         return value
+
+
+class ImageReaderSettings(ReaderPolicySettings):
+    """A reader whose reply is read through ``ModelTextReader.read`` (decision 936).
+
+    ``max_unbound_rereads`` is the number of extra identical reader calls one job may spend after
+    a reply was refused as unbound (``require_complete_answers``, e.g. a self-contradictory
+    answer); ``0`` keeps the single call, no other refusal or failure is ever re-read. The
+    re-reads are calls on top of ``max_calls`` and count in the cloud call budget projections.
+    """
+
+    max_unbound_rereads: StrictInt = Field(ge=0)
+
+    @property
+    def max_total_calls(self) -> int:
+        """Calls one job may spend on this reader, re-reads included."""
+        return self.max_calls + self.max_unbound_rereads
 
 
 # Protocol-bound: the C11 e3 keys that exist only under ``language_fields.mode: required``.
@@ -6196,8 +6213,12 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         )
 
 
-class StoreTransferReaderSettings(ImageReaderSettings):
-    """The index builder's required Reader 2 policy; no operational source defaults."""
+class StoreTransferReaderSettings(ReaderPolicySettings):
+    """The index builder's required Reader 2 policy; no operational source defaults.
+
+    A store batch has no unbound refusal path (a semantic refusal is a complete answer), so it
+    carries no ``max_unbound_rereads`` and is never re-read.
+    """
 
     max_envelope_bytes: StrictInt = Field(gt=0)
 
@@ -13837,8 +13858,8 @@ class RuntimeSettings(FrozenConfigModel):
         if fields is not None:
             for reader, per_request in (
                 (fields.reviewed_second_reader, 1),
-                (fields.image_reader, fields.image_reader.max_calls),
-                (fields.model_text_reader, fields.model_text_reader.max_calls),
+                (fields.image_reader, fields.image_reader.max_total_calls),
+                (fields.model_text_reader, fields.model_text_reader.max_total_calls),
             ):
                 if reader.mode == "judge":
                     calls[reader.provider_id] = calls.get(reader.provider_id, 0) + per_request
@@ -13854,7 +13875,9 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             if fields is not None and fields.model_text_reader.mode == "judge":
                 assert planner is not None
-                expected = fields.model_text_reader.model_dump(mode="python")
+                expected = fields.model_text_reader.model_dump(
+                    mode="python", exclude={"max_unbound_rereads"}
+                )
                 actual = store_reader.model_dump(mode="python", exclude={"max_envelope_bytes"})
                 if (
                     actual != expected
@@ -15027,8 +15050,8 @@ class RuntimeSettings(FrozenConfigModel):
         language = planner.language_fields
         readers = (
             (language.reviewed_second_reader, language.reviewed_second_reader.max_calls_per_job),
-            (language.image_reader, language.image_reader.max_calls),
-            (language.model_text_reader, language.model_text_reader.max_calls),
+            (language.image_reader, language.image_reader.max_total_calls),
+            (language.model_text_reader, language.model_text_reader.max_total_calls),
         )
         demand: dict[tuple[str, str], int] = {}
         primary = roles.planner_primary

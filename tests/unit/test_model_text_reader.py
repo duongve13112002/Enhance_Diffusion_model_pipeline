@@ -87,6 +87,8 @@ def reader(double, **overrides):
             "require_different_model": True,
             "timeout_seconds": 3.5,
             "max_calls": 3,
+            # 0 keeps the pre-936 single call for the older tests; re-read tests override it.
+            "max_unbound_rereads": 0,
             **overrides,
         }
     )

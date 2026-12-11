@@ -88,7 +88,7 @@ def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, 
     old_ledger = ClaudeCallLedger(project_paths, old.claude.ledger)
     transfer = old.knowledge.index.transfer_reader
     reader_settings = ImageReaderSettings.model_validate(
-        transfer.model_dump(exclude={"max_envelope_bytes"})
+        {**transfer.model_dump(exclude={"max_envelope_bytes"}), "max_unbound_rereads": 0}
     )
     identity = configured_reader_identity(old_resolved, reader_settings)
     labelled = LabelledStoreReader()
