@@ -380,10 +380,13 @@ async def test_cancelling_during_the_call_settles_the_ledger_row(project_tmp: Pa
     route, _, store, _ = stack(project_tmp, ScriptedClaude(30.0))
 
     task = asyncio.create_task(complete(route))
-    for _ in range(200):
-        if rows(store):
-            break
+    # The reservation commits on a worker thread, so on a loaded runner it can take well over the
+    # old 2 s poll. Cancelling before any row exists would test nothing (the cleanup then has no
+    # reservation to settle), so wait for the row against a generous deadline and fail loudly.
+    deadline = asyncio.get_running_loop().time() + 60.0
+    while not rows(store) and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.01)
+    assert rows(store), "the call never reserved a ledger row before the cancel"
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -77,6 +77,13 @@ from tests.unit.test_correction_gate_prior import (
     generation_ledger,
     with_prior,
 )
+from tests.unit.test_count_n_and_repair import _judged, _judged_no_fewer
+from tests.unit.test_generation_correction_stage import (
+    StubCorrector,
+    _handoff,
+    corrected,
+    run_job,
+)
 from tests.unit.test_negative_verification_carrier import (
     _english_ledger,
     observation_schema,
@@ -692,7 +699,6 @@ def _view(verdict: Any, **changes: Any) -> SimpleNamespace:
 
 def _judged_entity_violation(*, counted: int = 2) -> tuple[Any, Any, str]:
     from tests.unit.generation_acceptance_doubles import DIFFERENT, UNCLEAR, count_ledger
-    from tests.unit.test_count_n_and_repair import _judged
 
     _, ledger = count_ledger(readings=None, tags=("en",))
     # The shared helper fields the same ledger; rows keep their order, so the key is the index.
@@ -742,8 +748,6 @@ def test_an_unlisted_untrusted_absent_or_foreign_report_attests_nothing() -> Non
 
 
 def test_a_wrong_count_row_and_its_linked_negative_stay_with_the_count_repair() -> None:
-    from tests.unit.test_count_n_and_repair import _judged, _judged_no_fewer
-
     verdict, ledger = _judged(counted=3)
     assert verdict.count_wrong  # an attested wrong total, a violated COUNT row
     assert attested_violation_rows(verdict, ledger) == ()
@@ -762,7 +766,6 @@ async def test_the_handoff_carries_what_acceptance_attested(
     import image_correction.generation_pipeline as pipeline_module
     from tests.unit.generation_acceptance_doubles import MISSING, ScriptedTransport
     from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service
-    from tests.unit.test_generation_correction_stage import StubCorrector, corrected, run_job
 
     settings = corrected()
     stages = ScriptedStages(settings, transport=ScriptedTransport({"r0": MISSING}))
@@ -884,7 +887,6 @@ async def test_an_unplanned_attested_violation_settles_as_its_own_automatic_stop
 
 
 def test_a_handoff_without_or_with_invalid_attested_facts_is_refused() -> None:
-    from tests.unit.test_generation_correction_stage import _handoff
 
     good = _handoff(None)
     assert good.attested_violations == ()
