@@ -916,8 +916,8 @@ def test_a_mismatch_keeps_its_code_and_records_no_detail():
     )
 )
 def test_no_reply_ever_turns_an_unknown_into_a_pass(case):
-    # Invariant: a read returns only when presence is known, outside_roster is false and no
-    # listed image is unknown, for an empty roster and for any listed one.
+    # Invariant: a read returns only when presence is known, outside_roster is false (or null with
+    # listed images, presence absent and every image absent) and no listed image is unknown.
     size, presence, outside, verdicts = case
     answer = {
         "field_id": "F1",
@@ -933,5 +933,114 @@ def test_no_reply_ever_turns_an_unknown_into_a_pass(case):
             assert error.code.startswith("model_text_reader_")
             return
     stored = receipt.fields[0]
-    assert stored.presence != "unknown" and stored.outside_roster is False
+    assert stored.presence != "unknown"
+    # b2fix: a null settles "no unaligned reference" only when nothing at all is referenced.
+    assert stored.outside_roster is False or (
+        stored.outside_roster is None
+        and size > 0
+        and stored.presence == "absent"
+        and all(item.verdict == "absent" for item in stored.indexes)
+    )
     assert all(item.verdict != "unknown" for item in stored.indexes)
+
+
+# b2fix (R-261): live job lr779-gen-vn-02-r21 refused the `enhancer.candidate` read as
+# `model_text_reader_unbound` with `presence=absent outside_roster=null unknown_indexes=-` and one
+# listed reference image. The answers below are sanitized labelled test replies (no field text),
+# shaped like the two recorded refusals; none is reader evidence.
+VN02_ANSWER = {
+    "field_id": "F1",
+    "presence": "absent",
+    "outside_roster": None,
+    "indexes": [{"index": 1, "verdict": "absent"}],
+}
+# lr779-gen-cnt-02-r22: the reader said the candidate refers to an image although none is listed.
+CNT02_ANSWER = {
+    "field_id": "F1",
+    "presence": "present",
+    "outside_roster": True,
+    "indexes": [],
+}
+
+
+def test_a_null_outside_roster_with_nothing_referenced_is_accepted_and_replays():
+    roster = ROSTER[:1]
+    configured = reader(ScriptedReader([VN02_ANSWER]))
+    with job():
+        receipt = configured.read([field()], roster)
+    assert receipt.fields[0].outside_roster is None and receipt.fields[0].presence == "absent"
+    assert replay(receipt, [field()], roster, configured)
+
+
+def test_the_recorded_cnt02_reply_stays_refused_and_records_its_values():
+    with job() as session, pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader([CNT02_ANSWER])).read([field()], ())
+    assert caught.value.code == "model_text_reader_unbound"
+    assert caught.value.detail == "field=F1 presence=present outside_roster=true unknown_indexes=-"
+    assert session.failure == "model_text_reader_unbound"
+
+
+def _answer(presence, outside, verdicts, field_id="F1"):
+    return {
+        "field_id": field_id,
+        "presence": presence,
+        "outside_roster": outside,
+        "indexes": [{"index": n, "verdict": v} for n, v in enumerate(verdicts, 1)],
+    }
+
+
+@pytest.mark.parametrize(
+    ("answer", "stated", "code"),
+    [
+        # Accepted: nothing referenced, whether outside_roster is false or null.
+        (_answer("absent", None, ["absent"]), (), None),
+        (_answer("absent", None, ["absent", "absent"]), (), None),
+        (_answer("absent", False, ["absent", "absent"]), (), None),
+        (_answer("present", False, ["affirmed", "absent"]), (1,), None),
+        (_answer("present", False, ["negated", "absent"]), (1,), None),
+        # A null never settles a reference that exists, or a presence or index not known.
+        (_answer("absent", None, ["negated", "absent"]), (), "unbound"),
+        (_answer("absent", None, ["affirmed", "absent"]), (1,), "unbound"),
+        (_answer("present", None, ["affirmed", "absent"]), (1,), "unbound"),
+        (_answer("present", None, ["negated", "absent"]), (1,), "unbound"),
+        (_answer("present", None, ["absent", "absent"]), (), "unbound"),
+        (_answer("unknown", None, ["absent", "absent"]), (), "unbound"),
+        (_answer("unknown", False, ["absent", "absent"]), (), "unbound"),
+        (_answer("absent", None, ["absent", "unknown"]), (), "unknown"),
+        (_answer("absent", False, ["unknown", "absent"]), (), "unknown"),
+        # A true outside_roster is never resolved, with or without a reference.
+        (_answer("absent", True, ["absent", "absent"]), (), "unbound"),
+        (_answer("present", True, ["affirmed", "absent"]), (1,), "unbound"),
+        # The checks after resolution are unchanged: consistency and the writer's stated indexes.
+        (_answer("absent", False, ["affirmed", "absent"]), (1,), "model_text_reader_reply_invalid"),
+        (_answer("present", False, ["absent", "absent"]), (), "model_text_reader_reply_invalid"),
+        (_answer("present", False, ["affirmed", "absent"]), (), "mismatch"),
+        (_answer("present", False, ["affirmed", "absent"]), (2,), "mismatch"),
+        (
+            _answer("absent", False, ["absent", "absent"], field_id="F2"),
+            (),
+            "model_text_reader_reply_invalid",
+        ),
+        # Fewer answered indexes than listed images (the roster below has two images).
+        (_answer("absent", None, ["absent"]), (), "model_text_reader_reply_invalid"),
+    ],
+)
+def test_every_answer_field_is_checked_by_the_listed_roster_contract(answer, stated, code):
+    # The roster has one image per answered index, except for the short-answer row.
+    size = 2 if len(answer["indexes"]) == 1 and code is not None else len(answer["indexes"])
+    roster = tuple(chr(ord("a") + n) * 64 for n in range(size))
+    with job():
+        if code is None:
+            receipt = reader(ScriptedReader([answer])).read([field(indexes=stated)], roster)
+            assert receipt.fields[0].presence == answer["presence"]
+            return
+        with pytest.raises(ModelTextReadingError) as caught:
+            reader(ScriptedReader([answer])).read([field(indexes=stated)], roster)
+    expected = code if code.startswith("model_text_reader_") else f"model_text_reader_{code}"
+    assert caught.value.code == expected
+
+
+def test_a_null_never_settles_an_empty_roster():
+    with job(), pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader([_answer("absent", None, [])])).read([field()], ())
+    assert caught.value.code == "model_text_reader_unbound"

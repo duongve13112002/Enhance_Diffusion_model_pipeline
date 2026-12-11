@@ -296,6 +296,26 @@ def _unresolved_detail(position: int, answer: FieldAnswer, unknown: tuple[int, .
     )
 
 
+def _outside_roster_resolved(answer: FieldAnswer, roster_size: int) -> bool:
+    """True when ``outside_roster`` settles that no reference names an unaligned image.
+
+    ``false`` always does. ``null`` means "unknown alignment" (the reader prompt allows it only
+    with listed images); it settles the question only when nothing is referenced at all, because
+    then no alignment can be unknown: a listed roster, presence ``absent`` and every listed image
+    ``absent``. ``true`` and every other ``null`` stay unresolved (fail closed). An empty roster
+    never takes the null path: its prompt rule is "true or false, never null".
+    """
+
+    if answer.outside_roster is False:
+        return True
+    return (
+        answer.outside_roster is None
+        and roster_size > 0
+        and answer.presence == "absent"
+        and all(item.verdict == "absent" for item in answer.indexes)
+    )
+
+
 def require_complete_answers(
     answers: Sequence[FieldAnswer],
     fields: Sequence[ModelTextField | UserTextField],
@@ -313,7 +333,7 @@ def require_complete_answers(
         unknown = tuple(item.index for item in answer.indexes if item.verdict == "unknown")
         if (
             answer.presence == "unknown"
-            or answer.outside_roster is not False
+            or not _outside_roster_resolved(answer, len(roster))
             or any(item.verdict == "unknown" for item in answer.indexes)
         ):
             raise ReadingAnswerError(
