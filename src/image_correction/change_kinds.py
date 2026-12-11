@@ -205,6 +205,9 @@ ALLOWED_NEGATIVE_CHANGE_KINDS: Final = frozenset(
     {ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE, ChangeKind.TEXT}
 )
 NEGATIVE_LIFT_OPERATIONS: Final = frozenset({"remove", "replace"})
+# Protocol-bound (decision 943, route ``prompt_only``): the operation value of the one mask-free
+# whole-image removal edit. It exists only for an attested ordinary prompt negative.
+GLOBAL_REMOVAL_OPERATION: Final = "global"
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +249,7 @@ def authorize_change(
     scope: ChangeScope,
     bound: Sequence[RequirementTag | None],
     operation: str | None = None,
+    attested_global_removal: bool = False,
 ) -> ChangeDecision:
     """Decide one edit. ``bound`` holds one entry per bound requirement; None is unknown.
 
@@ -254,13 +258,39 @@ def authorize_change(
     ``ALLOWED_NEGATIVE_CHANGE_KINDS``, and a remove or replace operation, or (corfix) an
     ``attested_violation`` negative removed by a ``remove`` operation of kind OBJECT_REMOVE only.
     None is refused. The ceiling and grants below still decide whether OBJECT_REMOVE runs at all.
+
+    Decision 943 (route ``prompt_only``): with ``attested_global_removal`` an attested ordinary
+    negative may also be removed by a ``global`` operation at whole-image scope, only when
+    EVERY bound requirement is such a negative and the edit kind is OBJECT_REMOVE; the ceiling and
+    the request grants are then read at the kind's own ``target`` pair (the route is the
+    widening, a ceiling listing ``object_remove`` the permission). Without the flag a ``global``
+    operation over a negative stays refused.
     """
 
     if not bound or any(item is None for item in bound):
         return _refuse(CHANGE_KIND_UNTAGGED, "an edit needs known ledger requirements")
     tags: list[RequirementTag] = [item for item in bound if item is not None]
     negatives = [item for item in tags if item.negative]
-    if negatives:
+    grant_scope = scope
+    if negatives and operation == GLOBAL_REMOVAL_OPERATION:
+        if not (
+            attested_global_removal
+            and len(negatives) == len(tags)
+            and edit_kind is ChangeKind.OBJECT_REMOVE
+            and scope is ChangeScope.WHOLE_IMAGE
+            and all(
+                item.attested_violation
+                and not item.requested_edit
+                and item.change_kind is ChangeKind.OBJECT_REMOVE
+                for item in negatives
+            )
+        ):
+            return _refuse(
+                CHANGE_KIND_NOT_PERMITTED,
+                "a whole-image removal is only for attested violated prompt negatives",
+            )
+        grant_scope = ChangeScope.TARGET
+    elif negatives:
         if any(
             not (
                 (item.requested_edit and item.change_kind in ALLOWED_NEGATIVE_CHANGE_KINDS)
@@ -277,9 +307,17 @@ def authorize_change(
                 "a negative requirement authorises an edit only when flagged as a removal request "
                 "or attested violated by the generation verifier",
             )
-        if operation not in NEGATIVE_LIFT_OPERATIONS or (
-            operation != "remove"
-            and any(item.attested_violation and not item.requested_edit for item in negatives)
+        if (
+            operation not in NEGATIVE_LIFT_OPERATIONS
+            or (
+                operation != "remove"
+                and any(item.attested_violation and not item.requested_edit for item in negatives)
+            )
+            # Route ``prompt_only`` never serves an attested negative through a masked removal.
+            or (
+                attested_global_removal
+                and any(item.attested_violation and not item.requested_edit for item in negatives)
+            )
         ):
             return _refuse(
                 CHANGE_KIND_NOT_PERMITTED,
@@ -299,18 +337,18 @@ def authorize_change(
         return _refuse(
             CHANGE_KIND_MISMATCH, f"the edit names {edit_kind.value}, its requirements {kind.value}"
         )
-    if scope not in SCOPES_BY_KIND[edit_kind]:
+    if grant_scope not in SCOPES_BY_KIND[edit_kind]:
         return _refuse(
             CHANGE_KIND_SCOPE_NOT_PERMITTED, f"{edit_kind.value} cannot apply at {scope.value}"
         )
-    if (edit_kind, scope) not in ceiling:
+    if (edit_kind, grant_scope) not in ceiling:
         if any(item_kind is edit_kind for item_kind, _ in ceiling):
             return _refuse(
                 CHANGE_KIND_SCOPE_NOT_PERMITTED,
                 f"{edit_kind.value} is not allowed at {scope.value}",
             )
         return _refuse(CHANGE_KIND_ABOVE_CEILING, f"{edit_kind.value} is above the ceiling")
-    if (edit_kind, scope) not in requested:
+    if (edit_kind, grant_scope) not in requested:
         return _refuse(CHANGE_KIND_NOT_PERMITTED, f"the request does not permit {edit_kind.value}")
     return _ALLOWED
 
@@ -344,6 +382,9 @@ class ChangeKindGate(BaseModel):
     replacement_source_ids: Mapping[str, str] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+    # Decision 943: the profile's removal route is ``prompt_only``, so an attested ordinary
+    # negative may be removed by a whole-image ``global`` edit. Omitted from dumps while false.
+    attested_global_removal: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def attested_ids_are_unflagged_negatives(self) -> Self:
@@ -352,6 +393,8 @@ class ChangeKindGate(BaseModel):
             self.requested_edit_requirement_ids
         ):
             raise ValueError("attested violations must name unflagged negative requirements")
+        if self.attested_global_removal and not attested:
+            raise ValueError("a global removal route needs attested violated negatives")
         return self
 
     def decide(
@@ -402,4 +445,5 @@ class ChangeKindGate(BaseModel):
             scope=scope,
             bound=bound,
             operation=operation,
+            attested_global_removal=self.attested_global_removal,
         )

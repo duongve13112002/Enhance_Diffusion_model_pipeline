@@ -52,7 +52,14 @@ from .call_limits import (
     fits_within,
 )
 from .capture_directory_guard import CaptureNeighbours, directory_parts, parts_overlap
-from .change_kinds import GrantList, flags_from_pairs, grant_pairs, validate_grants
+from .change_kinds import (
+    ChangeKind,
+    ChangeScope,
+    GrantList,
+    flags_from_pairs,
+    grant_pairs,
+    validate_grants,
+)
 from .claude_capabilities import ClaudeModelCapabilities, load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
@@ -4434,6 +4441,7 @@ def capacity_one_route_orderable(
     placement_fallback: str,
     editor_placed: bool,
     global_projection: bool,
+    global_removal: bool = False,
 ) -> bool:
     """Decision 56 with the 299c/300 exception: when may a capacity-one route be ordered?
 
@@ -4447,13 +4455,20 @@ def capacity_one_route_orderable(
     ``capacity_one_route_editor_placed_only``), so every other job skips it with zero
     calls for the mask routes ordered after it, and an editor-placed job never runs
     those (``editor_placed_route_mask_bound``). Everything else stays refused.
+
+    Decision 943 adds one more per-job class: with ``global_removal`` (the profile's removal route
+    is ``prompt_only``) the qualified projection may also be ordered at any position, because it
+    serves only that mask-free whole-image removal job besides an editor-placed ADD (every other
+    job, and every mask route for a removal job, is skipped with zero calls).
     """
 
-    return (
-        global_projection
-        and editor_placed
-        and placement_fallback == "primary_only"
-        and tuple(route_chain[:1]) == (route_id,)
+    return global_projection and (
+        global_removal
+        or (
+            editor_placed
+            and placement_fallback == "primary_only"
+            and tuple(route_chain[:1]) == (route_id,)
+        )
     )
 
 
@@ -10973,11 +10988,15 @@ class GenerationAttestedRemovalSettings(FrozenConfigModel):
 
     ``sam_mask`` plans one object removal over every instance of the excluded entity: SAM 3
     masks plus a masked edit (``RegionSelection.ALL``), allowed only below a
-    ``permissions.change_kind_ceiling`` that lists ``object_remove``. ``prompt_only`` names the
-    editor's mask-free global instruction edit; it needs the ``global_edit`` permission and a
-    whole-image ``object_remove`` grant, which the change-kind table does not admit (no deployed
-    route serves a whole-image removal yet), so a profile that selects it is refused at load,
-    never silently served by the mask route.
+    ``permissions.change_kind_ceiling`` that lists ``object_remove``. ``prompt_only`` plans ONE
+    mask-free whole-image instruction edit of the candidate (the editor's global edit, no SAM,
+    no mask), built from the ledger's entity text. It needs the ``global_edit`` permission, an
+    ``object_remove`` entry in ``permissions.change_kind_ceiling`` and a mask-free Images Edit
+    route in the correction chain (checked on the runtime settings); a profile that lacks one is
+    refused at load, never silently served by the mask route. Decision 943: both routes exist so
+    the live A/B can pick the committed value. Override example for the A/B (``.local`` overlay):
+    ``generation_pipeline.correction.attested_removal.route: prompt_only`` together with
+    ``permissions.global_edit: true`` and a ceiling that lists a whole-image kind.
     """
 
     route: Literal["prompt_only", "sam_mask"]
@@ -11042,13 +11061,19 @@ class GenerationCorrectionSettings(FrozenConfigModel):
                     "generation correction attested_removal.route prompt_only needs "
                     "permissions.global_edit (the backend's global edit capability)"
                 )
-            # object_remove is a target-scope kind (SCOPES_BY_KIND), so no ceiling can grant a
-            # whole-image removal and the global plan path would refuse it at the change-kind
-            # gate; refuse here rather than serve the mask route under another name.
-            raise ValueError(
-                "generation correction attested_removal.route prompt_only is unsupported: "
-                "no whole-image object_remove path exists, use sam_mask"
-            )
+            if (ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET) not in grant_pairs(
+                self.permissions.change_kind_ceiling
+            ):
+                # The route widens the scope, never the kind: object_remove must be granted.
+                raise ValueError(
+                    "generation correction attested_removal.route prompt_only needs "
+                    "permissions.change_kind_ceiling to list object_remove"
+                )
+            if self.mode != "after_generation":
+                raise ValueError(
+                    "generation correction attested_removal.route prompt_only needs "
+                    "mode after_generation"
+                )
         repair = self.count_repair
         if repair.enabled and self.mode != "after_generation":
             raise ValueError("generation correction count_repair needs mode after_generation")
@@ -15405,7 +15430,61 @@ class RuntimeSettings(FrozenConfigModel):
             and listener is not None
             and listener.flux_global_edit is not None
             and listener.flux_global_edit.mode == "qualified",
+            global_removal=self.global_removal_route_selected(),
         )
+
+    def global_removal_route_selected(self) -> bool:
+        """Whether the generate-then-correct profile removes an attested negative whole-image
+        (route ``prompt_only``, decision 943)."""
+
+        pipeline = self.generation_pipeline
+        correction = None if pipeline is None else pipeline.correction
+        return (
+            correction is not None
+            and correction.mode == "after_generation"
+            and correction.attested_removal.route == "prompt_only"
+        )
+
+    def route_serves_global_removal(self, route_id: str) -> bool:
+        """Whether a configured route can run the mask-free whole-image removal (decision 943).
+
+        An Images Edit binding that sends no mask (``mask_encoding none``); a capacity-one one
+        (the managed FLUX global projection) only once its listener declares the projection
+        ``qualified``, the same evidence rule the editor-placed ordering uses.
+        """
+
+        images = self.editor.openai_images_for_route(route_id)
+        if images is None or images.mask_encoding != "none":
+            return False
+        if images.max_concurrent_requests != 1:
+            return True
+        listener = self.editor.managed_listener_for(images)
+        return (
+            binds_flux_global_projection(images, listener)
+            and listener is not None
+            and listener.flux_global_edit is not None
+            and listener.flux_global_edit.mode == "qualified"
+        )
+
+    @model_validator(mode="after")
+    def validate_generation_global_removal_route(self) -> RuntimeSettings:
+        """Route ``prompt_only`` needs a configured editor that can run a mask-free whole-image
+        edit; otherwise the profile is refused (never served by the mask route, decision 943)."""
+
+        if not self.global_removal_route_selected():
+            return self
+        if self.correction is None:
+            return self  # validate_generation_correction_boundary names this refusal
+        if not any(
+            self.route_serves_global_removal(route_id)
+            for route_id in self.correction.candidate_policy.route_chain
+        ):
+            raise ValueError(
+                "generation_pipeline.correction.attested_removal.route prompt_only needs a "
+                "mask-free Images Edit route (a qualified global edit projection when "
+                "capacity one) in correction.candidate_policy"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_correction_composition(self) -> RuntimeSettings:

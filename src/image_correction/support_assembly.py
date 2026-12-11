@@ -1044,6 +1044,8 @@ def _preflight(
     # backend could make exact. Decision 289a: with no box there is no mask to send, so
     # a mask-bound route would edit an unapproved area or none; only a route that sends
     # no mask may place content (``editor_placed_route_mask_bound``).
+    from image_correction.global_edits import plan_has_global_removal
+
     ineligible = route_ineligibility(
         strategy=strategy.name,
         supports_pixel_exact=capabilities.supports_pixel_exact,
@@ -1055,6 +1057,9 @@ def _preflight(
         # a capability (Gemini also advertises capacity one); the coordinator, the
         # operator mint and the route executor that hold the binding enforce it.
         editor_placed_only=False,
+        # Decision 943: an attested whole-image removal is one maskless edit; a mask-bound
+        # route refuses it here instead of running it as a masked edit.
+        global_removal=request.policy.attested_global_removal and plan_has_global_removal(plan),
     )
     if ineligible is not None:
         return _SupportFailure(SupportStatus.UNSUPPORTED, ineligible)
@@ -1068,6 +1073,7 @@ def _preflight(
                 plan,
                 request_permission=request.policy.allow_global_edit,
                 deployment_permission=True,
+                attested_global_removal=request.policy.attested_global_removal,
             )
         except ValueError:
             return _SupportFailure(SupportStatus.UNSUPPORTED, "global_edit_not_permitted")

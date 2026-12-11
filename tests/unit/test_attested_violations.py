@@ -55,6 +55,7 @@ from image_correction.observation_audit import (
     ObservationVerdict,
     apply_attested_violations,
     attested_removal_ids,
+    attested_removal_scopes,
     check_attested_violations,
     removable_negative,
     render_edit_prompt,
@@ -230,7 +231,7 @@ def _edit_prompt(ledger: Any, facts: tuple[AttestedViolation, ...]) -> tuple[Any
         original_prompt="portrait without any hat",
         policy=policy(),
         source=source(),
-        attested_removals=attested_removal_ids(ledger, facts),
+        attested_removals=attested_removal_scopes(ledger, facts, "sam_mask"),
     )
 
 
@@ -288,7 +289,7 @@ def _invocation_for(
     *,
     facts: Any = (),
     ceiling: Any = None,
-    removal: bool = True,
+    removal: Any = "sam_mask",
 ) -> Any:
     request, image = request_and_source(root, "attested-audit")
     request = request.model_copy(
@@ -361,9 +362,7 @@ def test_a_route_that_cannot_serve_the_removal_plans_none_for_the_attested_negat
 
     prompt, ledger, negative, carrier = hat_ledger()
     transport = ScriptedTransport([_verdict_reply(ledger), _removal_reply(carrier)])
-    invocation = _invocation_for(
-        project_tmp, ledger, prompt, facts=(fact(negative),), removal=False
-    )
+    invocation = _invocation_for(project_tmp, ledger, prompt, facts=(fact(negative),), removal=None)
     gated = _invocation_for(
         project_tmp,
         ledger,
@@ -372,7 +371,7 @@ def test_a_route_that_cannot_serve_the_removal_plans_none_for_the_attested_negat
         ceiling=grants_from_pairs(REMOVE_ONLY),
     )
     assert gated.change_kind_gate().attested_violation_requirement_ids == {negative}
-    off = replace(gated, attested_removal=False)
+    off = replace(gated, attested_removal=None)
     assert off.change_kind_gate().attested_violation_requirement_ids == frozenset()
     # The removal action is not offered for the row, so the scripted removal reply is refused
     # and no removal edit is ever planned (the correction gate then settles the row unplanned).
@@ -692,7 +691,7 @@ def _view(verdict: Any, **changes: Any) -> SimpleNamespace:
 
 
 def _judged_entity_violation(*, counted: int = 2) -> tuple[Any, Any, str]:
-    from tests.unit.generation_acceptance_doubles import DIFFERENT, count_ledger
+    from tests.unit.generation_acceptance_doubles import DIFFERENT, UNCLEAR, count_ledger
     from tests.unit.test_count_n_and_repair import _judged
 
     _, ledger = count_ledger(readings=None, tags=("en",))
@@ -700,14 +699,30 @@ def _judged_entity_violation(*, counted: int = 2) -> tuple[Any, Any, str]:
     index = next(
         i for i, item in enumerate(ledger.requirements) if item.kind is RequirementKind.ENTITY
     )
-    verdict, judged_ledger = _judged(counted=counted, statuses={f"r{index}": DIFFERENT})
+    # Correv F1: every other judged non-count row is unclear next to the violated one, so the
+    # report also carries UNVERIFIABLE rows that must never be attested.
+    unclear = {
+        f"r{i}": UNCLEAR
+        for i, item in enumerate(ledger.requirements)
+        if i != index and item.kind not in {RequirementKind.COUNT, RequirementKind.ENTITY}
+    }
+    verdict, judged_ledger = _judged(counted=counted, statuses={f"r{index}": DIFFERENT} | unclear)
     return verdict, judged_ledger, judged_ledger.requirements[index].id
 
 
 def test_a_trusted_listed_report_attests_its_violated_non_count_rows() -> None:
     verdict, ledger, entity = _judged_entity_violation()
     provider = verdict.verification.provenance.verifier_provider_id
-    assert attested_violation_rows(verdict, ledger) == ((entity, provider, "direct"),)
+    statuses = {item.requirement_id: item.status for item in verdict.verification.payload.checks}
+    # The unclear rows stay UNVERIFIABLE (or NOT_APPLICABLE) beside the violated one and are not
+    # attested: only a VIOLATED judgement is.
+    unverifiable = {
+        key for key, value in statuses.items() if value is RequirementStatus.UNVERIFIABLE
+    }
+    assert unverifiable and entity not in unverifiable
+    attested = attested_violation_rows(verdict, ledger)
+    assert attested == ((entity, provider, "direct"),)
+    assert unverifiable.isdisjoint(row[0] for row in attested)
     arm = _view(verdict, primary_verifier=True)
     assert attested_violation_rows(arm, ledger) == ((entity, provider, "primary_arm"),)
 
@@ -790,7 +805,45 @@ async def test_the_correction_request_binds_the_attested_rows_by_digest() -> Non
     assert bound_meta["attested_violations_sha256"] == expected
     assert bound_prior.attested_violations == facts
     # The committed route (sam_mask) lets the audit plan the removal.
-    assert bound_prior.attested_removal is True
+    assert bound_prior.attested_removal == "sam_mask"
+    # It writes the digest only: the removal text is for route prompt_only (decision 943).
+    assert "attested_violations_json" not in bound_meta
+
+
+@pytest.mark.asyncio
+async def test_route_prompt_only_also_binds_the_attestation_text_the_digest_covers() -> None:
+    from image_correction.observation_audit import bound_attested_violations
+    from tests.unit.test_generation_correction_adapter import (
+        FakeDispatcher,
+        FakeStore,
+        adapter,
+        handoff,
+    )
+
+    facts = (fact(generation_ledger().requirements[0].id, "escalated"),)
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    from tests.config_factories import change_kind_ceiling_payload
+
+    permissions = {
+        "pose_change": False,
+        "layout_change": False,
+        "global_edit": True,
+        "partial_result": False,
+        "change_kind_ceiling": change_kind_ceiling_payload(global_edit=True),
+    }
+    await adapter(
+        dispatcher,
+        store,
+        attested_removal={"route": "prompt_only"},
+        permissions=permissions,
+    ).correct(handoff(attested_violations=facts))
+    envelope, _, _, prior = dispatcher.submitted[0]
+    metadata = envelope.request.upstream_metadata
+    assert prior.attested_removal == "prompt_only"
+    # The re-validation sites read the facts only through the digest-checked text.
+    assert bound_attested_violations(metadata) == facts
+    assert envelope.request.policy.attested_global_removal is True
 
 
 # --- the runtime: a named automatic stop, never a best-effort answer or a human exit --------
@@ -888,13 +941,16 @@ def test_attested_removal_prompt_only_without_the_global_edit_capability_is_refu
         GenerationCorrectionSettings.model_validate(_correction_payload(route="prompt_only"))
 
 
-def test_attested_removal_prompt_only_is_refused_as_unsupported_with_global_edit() -> None:
-    from pydantic import ValidationError
-
-    from image_correction.config import GenerationCorrectionSettings
+def test_attested_removal_prompt_only_loads_with_global_edit_and_an_object_remove_grant() -> None:
+    from image_correction.config import (
+        GenerationAttestedRemovalSettings,
+        GenerationCorrectionSettings,
+    )
     from tests.config_factories import change_kind_ceiling_payload
 
     payload = _correction_payload(route="prompt_only")
+    payload["mode"] = "after_generation"
+    payload["provider_profile_id"] = "profile"
     payload["permissions"] = {
         "pose_change": False,
         "layout_change": False,
@@ -902,5 +958,5 @@ def test_attested_removal_prompt_only_is_refused_as_unsupported_with_global_edit
         "partial_result": False,
         "change_kind_ceiling": change_kind_ceiling_payload(global_edit=True),
     }
-    with pytest.raises(ValidationError, match="prompt_only is unsupported"):
-        GenerationCorrectionSettings.model_validate(payload)
+    loaded = GenerationCorrectionSettings.model_validate(payload)
+    assert loaded.attested_removal == GenerationAttestedRemovalSettings(route="prompt_only")

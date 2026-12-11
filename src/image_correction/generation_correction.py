@@ -64,6 +64,12 @@ from image_correction.generation_references import frozen_bundle_withheld, froze
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.licence_provenance import LicenceProvenanceError
+from image_correction.observation_audit import (
+    ATTESTED_VIOLATIONS_JSON,
+    ATTESTED_VIOLATIONS_SHA256,
+    attested_violations_json,
+    attested_violations_sha256,
+)
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, read_edit_dispatches
 from image_correction.user_supplied_references import (
     UserReferenceError,
@@ -86,8 +92,6 @@ _JOB_SUFFIX: Final = "-correction"
 _KEY_SUFFIX: Final = "-correction-key"
 # Protocol-bound upstream metadata key: digest of a count repair's verified counts (decision 930).
 COUNT_REPAIR_FACTS_SHA256: Final = "count_repair_facts_sha256"
-# Corfix: the request digest binds the attested-violated rows the correction must act on.
-ATTESTED_VIOLATIONS_SHA256: Final = "attested_violations_sha256"
 _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 # Protocol-bound: the artifact kinds that hold a correction job's corrected image.
 _RESULT_KINDS: Final = frozenset(
@@ -244,11 +248,11 @@ class InProcessGenerationCorrector:
             ).hexdigest()
         attested = handoff.attested_violations
         if attested:
-            metadata[ATTESTED_VIOLATIONS_SHA256] = hashlib.sha256(
-                json.dumps(
-                    [item.document() for item in attested], sort_keys=True, separators=(",", ":")
-                ).encode("utf-8")
-            ).hexdigest()
+            metadata[ATTESTED_VIOLATIONS_SHA256] = attested_violations_sha256(attested)
+            if settings.attested_removal.route == "prompt_only":
+                # Decision 943: the re-validation sites derive the attested ids from this text
+                # (hash-checked against the digest above), never from the request flag alone.
+                metadata[ATTESTED_VIOLATIONS_JSON] = attested_violations_json(attested)
         try:
             # E1c: the request digest binds the user references' order, digests and subjects.
             metadata.update(declare_user_references(handoff.user_references))
@@ -273,6 +277,10 @@ class InProcessGenerationCorrector:
                 allow_global_edit=settings.permissions.global_edit,
                 allow_partial_result=settings.permissions.partial_result,
                 change_kinds=settings.permissions.change_kind_ceiling,
+                # Decision 943: route prompt_only removes an attested negative whole-image; the
+                # policy validator needs global_edit and an object_remove grant (config checks
+                # both at load).
+                attested_global_removal=settings.attested_removal.route == "prompt_only",
                 preservation_mode=settings.preservation_mode,
                 # Decision 930: a count repair runs its own (smaller or equal) round cap.
                 max_edit_rounds=(
@@ -302,7 +310,7 @@ class InProcessGenerationCorrector:
             count_receipt=handoff.count_receipt,
             count_repair=repair,
             attested_violations=attested,
-            attested_removal=settings.attested_removal.route == "sam_mask",
+            attested_removal=settings.attested_removal.route,
         )
         return envelope, prior
 

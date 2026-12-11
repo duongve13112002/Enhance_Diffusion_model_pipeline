@@ -66,6 +66,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
+from image_correction.global_edits import attested_global_removal_edit
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditConfig,
@@ -253,6 +254,23 @@ def _editor_placed_add_plan(plan: AuditPlan) -> bool:
         and bool(plan.edits)
         and all(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions)
         and all(edit.operation is EditOperationKind.ADD for edit in plan.edits)
+    )
+
+
+def _global_removal_only_plan(plan: AuditPlan, attested_ids: frozenset[str]) -> bool:
+    """Whether a plan is only decision-943 whole-image removals (the second job kind a
+    capacity-one route serves): every edit a global ``object_remove`` over negatives that the
+    authorization's bound attestation names."""
+
+    requirements = {item.id: item for item in plan.requirements}
+    return (
+        bool(plan.edits)
+        and all(
+            attested_global_removal_edit(edit, requirements)
+            and set(edit.requirement_ids) <= attested_ids
+            for edit in plan.edits
+        )
+        and all(region.kind is RegionKind.GLOBAL for region in plan.regions)
     )
 
 
@@ -612,10 +630,18 @@ class OpenAIImagesCorrectionRouteExecutor:
             raise OpenAIImagesCorrectionRouteError("Images Edit candidate controls changed")
         if self._source_geometry is None:
             raise EditorEnvelopeUnprovenError(EDITOR_ENVELOPE_UNPROVEN)
-        if self._editor_placed_only and not _editor_placed_add_plan(
-            authorization.support_request.reviewed_plan.plan
-        ):
-            raise CapacityOneRouteRefusalError(self._service_id, "plan")
+        global_removal_job = False
+        if self._editor_placed_only:
+            reviewed = authorization.support_request.reviewed_plan.plan
+            # Decision 943: the removal job kind needs both the plan shape and the request flag.
+            global_removal_job = (
+                authorization.support_request.policy.attested_global_removal
+                and _global_removal_only_plan(
+                    reviewed, authorization.audit_context.attested_requirement_ids
+                )
+            )
+            if not _editor_placed_add_plan(reviewed) and not global_removal_job:
+                raise CapacityOneRouteRefusalError(self._service_id, "plan")
         if (
             context.cancel_requested()
             or time.monotonic() >= context.deadline_monotonic
@@ -678,7 +704,12 @@ class OpenAIImagesCorrectionRouteExecutor:
                 ):
                     raise OpenAIImagesCorrectionRouteError("Images Edit request gained a mask")
                 if self._editor_placed_only and any(
-                    region.support_kind is not RegionSupportKind.EDITOR_PLACED
+                    region.support_kind
+                    is not (
+                        RegionSupportKind.GLOBAL
+                        if global_removal_job
+                        else RegionSupportKind.EDITOR_PLACED
+                    )
                     for region in request.regions
                 ):
                     raise CapacityOneRouteRefusalError(self._service_id, "request region")

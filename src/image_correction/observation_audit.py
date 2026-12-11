@@ -75,6 +75,7 @@ from image_correction.change_kinds import ChangeKind, ChangeScope
 from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.prompt_segments import nfc_occurrences
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import (
@@ -115,6 +116,8 @@ ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V13"
 COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V14"
 # Corfix: the edit call that carries an attested-violated negative (artifact-bound revision).
 ATTESTED_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V15"
+# Decision 943, route ``prompt_only``: the attested removal asks for the whole-image action.
+ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V16"
 # Safety-bound (decision 930, M2): these kinds always name something a picture shows, so their
 # row is never offered "not applicable", whatever ``audit_not_applicable_kinds`` lists.
 AUDIT_ALWAYS_VISUAL_KINDS: frozenset[str] = frozenset(
@@ -269,6 +272,15 @@ _ATTESTED_REMOVAL_TEXT = (
     " A row marked attested_violation excludes an object that an independent check confirmed IS "
     "present in SOURCE: name that object as the target and remove every visible instance of it "
     "with existing_object:remove, or use needs_human; change nothing else."
+)
+# Decision 943, route ``prompt_only``: the same attested row, removed by one mask-free whole-image
+# edit. The edit instruction is built by the application from the ledger entity, so the reply's
+# instruction text is never executed for such a row.
+_ATTESTED_GLOBAL_REMOVAL_TEXT = (
+    " A row marked attested_violation excludes an object that an independent check confirmed IS "
+    "present in SOURCE: name that object as the target and use whole_image so that the whole "
+    "image is edited to remove every visible instance of it, or use needs_human; change "
+    "nothing else."
 )
 # Appended only when some proposal offers ``remove_count`` (F2), so other calls keep bytes.
 _REMOVE_COUNT_TEXT = (
@@ -458,10 +470,13 @@ def observation_schema(
     }
 
 
+_NO_REMOVALS: Final[Mapping[str, ChangeScope]] = MappingProxyType({})
+
+
 def _edit_change_kind(
     ledger: RequirementLedger,
     indices: Iterable[int],
-    attested_removals: frozenset[str] = frozenset(),
+    attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
 ) -> dict[str, str]:
     """The ``change_kind`` payload entry: the one kind every bound requirement shares, else {}.
 
@@ -513,7 +528,7 @@ def _intent_actions(
     *,
     bound_attribute: bool = False,
     allow_attribute: bool = False,
-    attested_removal: bool = False,
+    attested_removal: ChangeScope | None = None,
 ) -> frozenset[str] | None:
     if requirement.id in replacements:
         source = replacements[requirement.id]
@@ -522,10 +537,17 @@ def _intent_actions(
         return frozenset(
             {"existing_object:attribute", "needs_human"} if allow_attribute else {"needs_human"}
         )
-    if attested_removal and removable_negative(requirement):
+    if attested_removal is not None and removable_negative(requirement):
         # Corfix: the generation verifier attested the excluded entity present; only its removal
-        # (or a refusal) answers it.
-        return frozenset({"existing_object:remove", "needs_human"})
+        # (or a refusal) answers it. Decision 943: the profile's route picks the removal: the
+        # masked ``existing_object`` removal (``sam_mask``, target scope) or the mask-free
+        # whole-image instruction edit (``prompt_only``).
+        removal = (
+            "whole_image"
+            if attested_removal is ChangeScope.WHOLE_IMAGE
+            else "existing_object:remove"
+        )
+        return frozenset({removal, "needs_human"})
     kind = requirement.change_kind
     if kind is not None and kind in _DIRECT_INTENT_ACTION:
         return frozenset({_DIRECT_INTENT_ACTION[kind], "needs_human"})
@@ -552,7 +574,7 @@ def _target_requirement_id(
     added_entities: frozenset[str],
     replacements: Mapping[str, str | None],
     *,
-    attested_removal: bool = False,
+    attested_removal: ChangeScope | None = None,
 ) -> str | None:
     """Identify the target only when the ledger names it unambiguously."""
     if requirement.id in replacements:
@@ -571,8 +593,21 @@ def _target_requirement_id(
     return None
 
 
-def _global_action_allowed(ledger: RequirementLedger, index: int, policy: CorrectionPolicy) -> bool:
+def _global_action_allowed(
+    ledger: RequirementLedger,
+    index: int,
+    policy: CorrectionPolicy,
+    removal: ChangeScope | None = None,
+) -> bool:
     requirement = ledger.requirements[index]
+    if removal is ChangeScope.WHOLE_IMAGE:
+        # Decision 943: an attested ordinary negative is removed by a whole-image edit only under
+        # the request's own permission; every other row keeps the untargeted GL rule below.
+        return (
+            policy.allow_global_edit
+            and policy.attested_global_removal
+            and removable_negative(requirement)
+        )
     return global_requirement_allowed(
         requirement.kind.value,
         global_scope_targets(requirement.id, ledger.requirements),
@@ -588,7 +623,7 @@ def edit_schema(
     policy: CorrectionPolicy,
     *,
     count_removal: bool = False,
-    attested_removals: frozenset[str] = frozenset(),
+    attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
 ) -> dict[str, Any]:
     """Grammar-ready schema with one required proposal per violated requirement."""
 
@@ -604,7 +639,7 @@ def edit_schema(
     for index in violated_indices:
         requirement = ledger.requirements[index]
         attribute = operations.attribute_targets.get(requirement.id)
-        removal = requirement.id in attested_removals
+        removal = attested_removals.get(requirement.id)
         intent = _intent_actions(
             requirement,
             added_entities,
@@ -613,7 +648,7 @@ def edit_schema(
             allow_attribute=allow_attribute,
             attested_removal=removal,
         )
-        allow_global = _global_action_allowed(ledger, index, policy)
+        allow_global = _global_action_allowed(ledger, index, policy, removal)
         actions = [
             action
             for action in _ACTIONS
@@ -923,6 +958,104 @@ def attested_removal_ids(
     )
 
 
+# Protocol-bound request metadata keys: the digest every correction request binds, and (route
+# ``prompt_only`` only) the canonical text it is computed over, so a re-validation site derives the
+# attested ids from the request digest instead of trusting a flag.
+ATTESTED_VIOLATIONS_SHA256: Final = "attested_violations_sha256"
+ATTESTED_VIOLATIONS_JSON: Final = "attested_violations_json"
+_ATTESTED_DOCUMENT_KEYS: Final = frozenset({"requirement_id", "verdict", "provider_id", "route"})
+
+
+def attested_violations_json(facts: tuple[AttestedViolation, ...]) -> str:
+    """The canonical text of ``facts`` that the request's attested digest is computed over."""
+
+    return json.dumps([item.document() for item in facts], sort_keys=True, separators=(",", ":"))
+
+
+def attested_violations_sha256(facts: tuple[AttestedViolation, ...]) -> str:
+    return hashlib.sha256(attested_violations_json(facts).encode("utf-8")).hexdigest()
+
+
+def bound_attested_violations(metadata: Mapping[str, Any] | None) -> tuple[AttestedViolation, ...]:
+    """The attested facts a request's metadata binds: none when it carries no attestation text.
+
+    Fail closed: the text must be the canonical form of its facts and must hash to the request's
+    digest key, so a value that was not bound at submission is refused, never read.
+    """
+
+    values = metadata or {}
+    text = values.get(ATTESTED_VIOLATIONS_JSON)
+    if text is None:
+        return ()
+    if type(text) is not str or hashlib.sha256(text.encode("utf-8")).hexdigest() != values.get(
+        ATTESTED_VIOLATIONS_SHA256
+    ):
+        raise ObservationAuditError("attested violations are not bound by the request digest")
+    try:
+        documents = loads_bounded(text, max_depth=MAX_REQUEST_JSON_DEPTH)
+        if type(documents) is not list or any(
+            type(item) is not dict
+            or set(item) != _ATTESTED_DOCUMENT_KEYS
+            or item["verdict"] != "violated"
+            for item in documents
+        ):
+            raise ValueError("attested violation document is invalid")
+        facts = tuple(
+            AttestedViolation(item["requirement_id"], item["provider_id"], item["route"])
+            for item in documents
+        )
+    except (ValueError, TypeError, RecursionError) as error:
+        raise ObservationAuditError("attested violations are invalid") from error
+    if attested_violations_json(facts) != text:
+        raise ObservationAuditError("attested violations are not canonical")
+    return facts
+
+
+_GLOBAL_REMOVAL_INSTRUCTION: Final = (
+    "Remove every visible instance of {entity} from the image. Change nothing else."
+)
+
+
+def _global_removal_instruction(ledger: RequirementLedger, index: int) -> str:
+    """The whole-image removal instruction of one attested negative (decision 943).
+
+    Built from the ledger's own entity text (the planner's carrier of the excluded object), never
+    from the reply's free text and never from a word list, so the editor is told exactly what the
+    trusted ledger names. ``removable_negative`` already pinned the one entity carrier.
+    """
+
+    requirement = ledger.requirements[index]
+    if not removable_negative(requirement):
+        raise ObservationAuditError("a global removal needs an ordinary negative requirement")
+    by_id = {item.id: item for item in ledger.requirements}
+    entity = by_id.get(requirement.depends_on[0])
+    if entity is None or entity.kind is not RequirementKind.ENTITY:
+        raise ObservationAuditError("a global removal needs its entity requirement")
+    return _GLOBAL_REMOVAL_INSTRUCTION.format(entity=entity.text)
+
+
+AttestedRemovalRoute = Literal["sam_mask", "prompt_only"]
+# Protocol-bound: the scope each profile route removes an attested negative at.
+_ROUTE_SCOPE: Final[Mapping[str, ChangeScope]] = MappingProxyType(
+    {"sam_mask": ChangeScope.TARGET, "prompt_only": ChangeScope.WHOLE_IMAGE}
+)
+
+
+def attested_removal_scopes(
+    ledger: RequirementLedger,
+    facts: tuple[AttestedViolation, ...],
+    route: AttestedRemovalRoute | None,
+) -> Mapping[str, ChangeScope]:
+    """``attested_removal_ids`` with the scope the profile's route removes them at (decision 943):
+    ``target`` for the masked ``sam_mask`` route, ``whole_image`` for ``prompt_only``, none for a
+    route that serves nothing."""
+
+    if route is None:
+        return _NO_REMOVALS
+    scope = _ROUTE_SCOPE[route]
+    return MappingProxyType(dict.fromkeys(sorted(attested_removal_ids(ledger, facts)), scope))
+
+
 def _render(
     *,
     stage: str,
@@ -1008,7 +1141,7 @@ def render_edit_prompt(
     count_removal: bool = False,
     region_hint: RegionHint | None = None,
     count_repair: tuple[CountRepairFact, ...] = (),
-    attested_removals: frozenset[str] = frozenset(),
+    attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
 ) -> tuple[RenderedVlmPrompt, dict[str, Any]]:
     """Render the edit-proposal call for the violated requirements only.
 
@@ -1109,12 +1242,16 @@ def render_edit_prompt(
             payload["protocol_revision"] = COUNT_REPAIR_EDIT_REVISION
             system_text += _COUNT_REPAIR_TEXT
     if attested_removals:
-        marked = False
+        marked: set[ChangeScope] = set()
         for row in rows:
-            if row["requirement_id"] in attested_removals:
+            scope = attested_removals.get(row["requirement_id"])
+            if scope is not None:
                 row["attested_violation"] = True
-                marked = True
-        if marked:
+                marked.add(scope)
+        if ChangeScope.WHOLE_IMAGE in marked:
+            payload["protocol_revision"] = ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION
+            system_text += _ATTESTED_GLOBAL_REMOVAL_TEXT
+        elif marked:
             payload["protocol_revision"] = ATTESTED_REMOVAL_EDIT_REVISION
             system_text += _ATTESTED_REMOVAL_TEXT
     return (
@@ -1187,7 +1324,7 @@ def parse_edit_proposals(
     policy: CorrectionPolicy,
     *,
     count_removal: bool = False,
-    attested_removals: frozenset[str] = frozenset(),
+    attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
 ) -> dict[int, EditProposal]:
     """Validate one proposal per violated requirement."""
 
@@ -1206,7 +1343,7 @@ def parse_edit_proposals(
         offered = remove_count_offered(ledger, index, count_removal=count_removal)
         expected_keys = {"requirement", "instruction", "action", "target"}
         attribute = operations.attribute_targets.get(requirement.id)
-        removal = requirement.id in attested_removals
+        removal = attested_removals.get(requirement.id)
         target_id = attribute or _target_requirement_id(
             requirement, added_entities, replacements, attested_removal=removal
         )
@@ -1242,7 +1379,7 @@ def parse_edit_proposals(
         if intent is not None and action not in intent:
             raise ObservationAuditError("edit action conflicts with trusted planner intent")
         scope, operation = _ACTIONS[action]
-        if scope == "whole_image" and not _global_action_allowed(ledger, index, policy):
+        if scope == "whole_image" and not _global_action_allowed(ledger, index, policy, removal):
             raise ObservationAuditError("global_edit_not_permitted")
         selector_review = (
             bool(selectors) and scope == "needs_human" and item[_SOURCE_SELECTOR_BOX] == []
@@ -1415,7 +1552,7 @@ def assemble_audit_plan(
     editor_placed: bool = False,
     original_prompt: str = "",
     count_verdicts: tuple[PromptCountVerdict, ...] = (),
-    attested_removals: frozenset[str] = frozenset(),
+    attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
 ) -> dict[str, Any]:
     """Build an ``AuditPlan`` payload; validation stays with ``AuditPlan.validate_payload``.
 
@@ -1663,7 +1800,45 @@ def assemble_audit_plan(
     entities: list[dict[str, Any]] = []
     regions: list[dict[str, Any]] = []
     edits: list[dict[str, Any]] = []
-    global_indices = [index for index in violated if proposals[index].scope == "whole_image"]
+    whole_image = [index for index in violated if proposals[index].scope == "whole_image"]
+    # Decision 943: an attested negative's whole-image proposal is its own removal edit, never
+    # merged with an untargeted global requirement's edit (their change kinds differ).
+    removal_indices = [
+        index
+        for index in whole_image
+        if attested_removals.get(ledger.requirements[index].id) is ChangeScope.WHOLE_IMAGE
+    ]
+    global_indices = [index for index in whole_image if index not in removal_indices]
+    if removal_indices:
+        regions.append(
+            {
+                "id": "region_global_removal",
+                "kind": "global",
+                "target_entity_ids": [],
+                "sam_text": None,
+                "selection": None,
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": "Whole-image removal of an object an independent check confirmed.",
+            }
+        )
+        edits.append(
+            {
+                "id": "edit_global_removal",
+                "requirement_ids": [ledger.requirements[index].id for index in removal_indices],
+                "operation": EditOperationKind.GLOBAL.value,
+                "target_entity_ids": [],
+                "region_ids": ["region_global_removal"],
+                "reference_ids": [],
+                "change_instruction": " ".join(
+                    _global_removal_instruction(ledger, index) for index in removal_indices
+                ),
+                "preserve_content": list(preserve),
+                "preserve_requirement_ids": list(preserve.values()),
+                "change_kind": ChangeKind.OBJECT_REMOVE.value,
+            }
+        )
     if global_indices:
         regions.append(
             {

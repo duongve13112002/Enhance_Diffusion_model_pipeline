@@ -575,6 +575,13 @@ class AuditPlanValidationContext(AuditModel):
     change_kind_gate: ChangeKindGate | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 943: the requirement ids a generation verifier attested violated, as the request's
+    # own digest binds them (``observation_audit.bound_attested_violations``). Only a context that
+    # re-validates a stored plan WITHOUT a gate carries them; a gated audit reads the gate's own.
+    # Omitted from dumps while empty, so stored authorization digests keep their bytes.
+    attested_requirement_ids: frozenset[RegistryId] = Field(
+        default=frozenset(), exclude_if=lambda value: not value
+    )
 
     @field_validator("original_prompt")
     @classmethod
@@ -600,6 +607,23 @@ class AuditPlanValidationContext(AuditModel):
         if set(self.reference_requirement_allowlist) != set(self.reference_ids):
             raise ValueError("reference requirement scope must cover every supplied reference")
         return self
+
+    def global_removal_requirement_ids(self) -> frozenset[str]:
+        """Ids whose whole-image removal this context admits; empty unless the request allows it.
+
+        A gated context reads the gate's attested ids (and only when the gate allows the route);
+        a gate-less one (an operator re-validation of a stored plan) reads the ids its request
+        digest binds. Either way the request flag alone admits nothing.
+        """
+
+        if not self.policy.attested_global_removal:
+            return frozenset()
+        gate = self.change_kind_gate
+        if gate is None:
+            return self.attested_requirement_ids
+        return (
+            gate.attested_violation_requirement_ids if gate.attested_global_removal else frozenset()
+        )
 
     def source_text(self, source: RequirementSource) -> str:
         """Resolve a source through trusted registries without accepting model paths."""
@@ -941,7 +965,11 @@ class _PlanData(AuditModel):
         from image_correction.global_edits import approved_global_regions
 
         approved_global_regions(
-            self, request_permission=context.policy.allow_global_edit, deployment_permission=True
+            self,
+            request_permission=context.policy.allow_global_edit,
+            deployment_permission=True,
+            attested_global_removal=context.policy.attested_global_removal,
+            attested_requirement_ids=context.global_removal_requirement_ids(),
         )
         if set(region_by_id) != referenced_regions:
             raise ValueError("every region proposal must be assigned to an edit")

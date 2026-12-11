@@ -120,6 +120,7 @@ from image_correction.merged_vlm_edit import (
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.model_text_reader import bound_model_text_job
 from image_correction.observation_audit import (
+    AttestedRemovalRoute,
     AttestedViolation,
     CountRepairFact,
     EditProposal,
@@ -456,8 +457,9 @@ class PriorGenerationMaterial:
     # Corfix: the mandatory rows a listed, trusted generation verifier attested violated. The
     # correction must carry each as a violated row of its plan or settle explicitly (no no-op).
     attested_violations: tuple[AttestedViolation, ...] = ()
-    # Corfix (decision 943): the profile's removal route is ``sam_mask`` (False plans no removal).
-    attested_removal: bool = False
+    # Corfix (decision 943): the profile's removal route of an attested negative (None plans no
+    # removal, and the gate then refuses the attested row as unplanned).
+    attested_removal: AttestedRemovalRoute | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ledger, RequirementLedger):
@@ -476,6 +478,8 @@ class PriorGenerationMaterial:
             check_attested_violations(self.ledger, self.attested_violations)
         except ObservationAuditError:
             raise ValueError("prior generation attested violations do not match") from None
+        if self.attested_removal not in (None, "sam_mask", "prompt_only"):
+            raise ValueError("prior generation attested removal route is invalid")
         if not isinstance(self.frozen_bundle, FrozenBundleInput):
             raise TypeError("prior generation bundle is invalid")
         receipt = self.count_receipt
@@ -1006,7 +1010,7 @@ class RequirementAuditCoordinator:
                 () if invocation.prior is None else invocation.prior.attested_violations
             ),
             attested_removal=(
-                invocation.prior is not None and invocation.prior.attested_removal is True
+                None if invocation.prior is None else invocation.prior.attested_removal
             ),
             read_prompt_counts=lambda violated, proposals, placement_quantitative: (
                 self._read_edit_counts(

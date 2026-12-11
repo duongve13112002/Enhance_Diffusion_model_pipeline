@@ -642,6 +642,8 @@ class ReviewedExecutionRegistry:
             binding["audit_plan"],
             request_permission=request.policy.allow_global_edit,
             deployment_permission=self._resolved.settings.policy.allow_global_edit,
+            attested_global_removal=request.policy.attested_global_removal,
+            attested_requirement_ids=audit_context.attested_requirement_ids,
         )
         if not ids:
             raise ReviewedAuthorizationError("global_edit_not_permitted: no global regions")
@@ -2582,6 +2584,9 @@ class ReviewedExecutionRegistry:
                 }:
                     _validate_sha256(value, key)
             self._bind_stored_request(job_id, result)
+            self._verify_attested_removal_binding(
+                plan, bundle.ledger, result["request"], audit_context
+            )
             ledger_lineage = self._verify_stored_ledger_lineage(job_id, bundle, result["request"])
             result["ledger_lineage"] = ledger_lineage
             request = result["request"]
@@ -2639,6 +2644,50 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError(STORE_TRANSFER_STALE) from error
         except (KeyError, TypeError, ValueError, RecursionError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
+
+    @staticmethod
+    def _verify_attested_removal_binding(
+        plan: AuditPlan,
+        ledger: RequirementLedger,
+        request: CorrectionRequest | CorrectionRequestV06,
+        audit_context: AuditPlanValidationContext,
+    ) -> None:
+        """Decision 943: a whole-image removal rests on the request's own bound attestation.
+
+        The context a caller passes may carry exactly the attested ids the stored request digest
+        binds (none unless the request's policy asks for the route), and every removal edit must
+        name only attested ordinary negatives of the stored ledger. Anything else is refused, so
+        neither a caller's context nor the policy flag alone can admit the shape.
+        """
+
+        from image_correction.global_edits import attested_global_removal_edit
+        from image_correction.observation_audit import (
+            ObservationAuditError,
+            attested_removal_ids,
+            bound_attested_violations,
+        )
+
+        try:
+            facts = (
+                bound_attested_violations(request.upstream_metadata)
+                if request.policy.attested_global_removal
+                else ()
+            )
+            bound = frozenset(item.requirement_id for item in facts)
+            removable = attested_removal_ids(ledger, facts)
+        except ObservationAuditError as error:
+            raise ReviewedAuthorizationError("attested violations binding changed") from error
+        if audit_context.attested_requirement_ids != bound:
+            raise ReviewedAuthorizationError("attested violations binding changed")
+        requirements = {item.id: item for item in plan.requirements}
+        if any(
+            attested_global_removal_edit(edit, requirements)
+            and not set(edit.requirement_ids) <= removable
+            for edit in plan.edits
+        ):
+            raise ReviewedAuthorizationError(
+                "global removal names a requirement that is not attested"
+            )
 
     def _verify_stored_ledger_lineage(
         self,

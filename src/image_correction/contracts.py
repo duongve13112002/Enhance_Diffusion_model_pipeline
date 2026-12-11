@@ -166,6 +166,23 @@ class CorrectionPolicy(ContractModel):
     # three flags above permit (``effective_change_kinds``). Omitted from the wire form while
     # empty so stored policy digests keep their bytes. A non-empty list must agree with the flags.
     change_kinds: GrantList = Field(default=(), exclude_if=lambda value: not value)
+    # Decision 943 (route ``prompt_only``): the generate-then-correct adapter sets this so an
+    # attested-violated ordinary prompt negative may be removed by one mask-free whole-image
+    # instruction edit. It widens nothing alone: the plan gate still needs the attested row, a
+    # ceiling listing ``object_remove`` and this request's own grants. Omitted from the wire form
+    # while false so stored policy digests keep their bytes.
+    attested_global_removal: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def validate_attested_global_removal(self) -> Self:
+        if self.attested_global_removal and (
+            not self.allow_global_edit
+            or (ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET) not in self.effective_change_kinds()
+        ):
+            raise ValueError(
+                "attested_global_removal needs allow_global_edit and an object_remove grant"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_change_kinds(self) -> Self:

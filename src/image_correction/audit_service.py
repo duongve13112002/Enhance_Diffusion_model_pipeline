@@ -50,7 +50,12 @@ from image_correction.audit_reply_failure import (
     FailedAuditReply,
     classify_audit_reply_error,
 )
-from image_correction.change_kinds import ChangeKindGate, ChangeKindGrant, grants_from_pairs
+from image_correction.change_kinds import (
+    ChangeKindGate,
+    ChangeKindGrant,
+    ChangeScope,
+    grants_from_pairs,
+)
 from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionPolicy,
@@ -70,6 +75,7 @@ from image_correction.count_removal import (
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
 from image_correction.observation_audit import (
+    AttestedRemovalRoute,
     AttestedViolation,
     CountRepairFact,
     EditProposal,
@@ -87,6 +93,7 @@ from image_correction.observation_audit import (
     apply_count_repair,
     assemble_audit_plan,
     attested_removal_ids,
+    attested_removal_scopes,
     check_attested_violations,
     parse_edit_proposals,
     parse_observations,
@@ -212,10 +219,11 @@ class AuditInvocation:
     # Corfix: the rows a listed, trusted generation verifier attested violated (empty for every
     # other audit); the audit never settles them as satisfied.
     attested_violations: tuple[AttestedViolation, ...] = ()
-    # Corfix (decision 943): the profile's removal route is ``sam_mask``, so an attested ordinary
-    # negative may plan an object removal. False (a route that cannot serve it) plans none and
-    # the gate then refuses the attested row as unplanned.
-    attested_removal: bool = False
+    # Corfix (decision 943): the profile's removal route of an attested ordinary negative:
+    # ``sam_mask`` plans a masked object removal, ``prompt_only`` one mask-free whole-image
+    # removal edit. None (no route) plans none and the gate then refuses the attested row as
+    # unplanned.
+    attested_removal: AttestedRemovalRoute | None = None
 
     def __post_init__(self) -> None:
         ceiling = self.change_kind_ceiling
@@ -311,8 +319,13 @@ class AuditInvocation:
             ),
             attested_violation_requirement_ids=(
                 frozenset()
-                if ledger is None or not self.attested_removal
+                if ledger is None or self.attested_removal is None
                 else attested_removal_ids(ledger, self.attested_violations)
+            ),
+            attested_global_removal=(
+                self.attested_removal == "prompt_only"
+                and ledger is not None
+                and bool(attested_removal_ids(ledger, self.attested_violations))
             ),
             replacement_source_ids=(
                 {}
@@ -366,12 +379,15 @@ class AuditExecution:
     count_review: StagedCountReview | None = None
 
 
-def _attested_removals(invocation: AuditInvocation, ledger: RequirementLedger) -> frozenset[str]:
-    """Attested ordinary negatives the profile's route lets this audit plan as a removal."""
+def _attested_removals(
+    invocation: AuditInvocation, ledger: RequirementLedger
+) -> Mapping[str, ChangeScope]:
+    """Attested ordinary negatives the profile's route lets this audit plan as a removal, each
+    with the scope that route removes it at."""
 
-    if not invocation.attested_removal:
-        return frozenset()
-    return attested_removal_ids(ledger, invocation.attested_violations)
+    return attested_removal_scopes(
+        ledger, invocation.attested_violations, invocation.attested_removal
+    )
 
 
 def execution_audit_receipt(

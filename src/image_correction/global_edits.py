@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from image_correction.audit_plan import Requirement, _PlanData
+    from image_correction.audit_plan import EditOperation, Requirement, _PlanData
     from image_correction.requirement_ledger import LedgerRequirement
 
 
@@ -63,10 +63,57 @@ def global_scope_targets(
     return tuple(sorted(targets))
 
 
+def attested_global_removal_edit(
+    edit: EditOperation, requirements: Mapping[str, Requirement]
+) -> bool:
+    """Whether ``edit`` has the shape of the decision-943 whole-image removal.
+
+    Structure only: a ``global`` operation, change kind ``object_remove`` and every bound
+    requirement a ``negative``. The shape alone authorises nothing: ``approved_global_regions``
+    reads it only under the request's ``attested_global_removal`` permission, and the plan gate
+    (``change_kinds.authorize_change``) is the one place the attestation is checked.
+    """
+    from image_correction.audit_plan import EditOperationKind, RequirementKind
+    from image_correction.change_kinds import ChangeKind
+
+    return (
+        edit.operation is EditOperationKind.GLOBAL
+        and edit.change_kind is ChangeKind.OBJECT_REMOVE
+        and bool(edit.requirement_ids)
+        and all(
+            item in requirements and requirements[item].kind is RequirementKind.NEGATIVE
+            for item in edit.requirement_ids
+        )
+    )
+
+
+def plan_has_global_removal(plan: _PlanData) -> bool:
+    """Whether any edit of ``plan`` has the whole-image removal shape (route eligibility fact).
+
+    A routing fact only (which Images Edit route may run the job); it authorises nothing.
+    """
+
+    requirements = {item.id: item for item in plan.requirements}
+    return any(attested_global_removal_edit(edit, requirements) for edit in plan.edits)
+
+
 def approved_global_regions(
-    plan: _PlanData, *, request_permission: bool, deployment_permission: bool
+    plan: _PlanData,
+    *,
+    request_permission: bool,
+    deployment_permission: bool,
+    attested_global_removal: bool = False,
+    attested_requirement_ids: frozenset[str] | None = None,
 ) -> frozenset[str]:
-    """Return exact eligible IDs, or refuse any global/local laundering in the plan."""
+    """Return exact eligible IDs, or refuse any global/local laundering in the plan.
+
+    ``attested_global_removal`` (decision 943, the request policy's flag) additionally admits an
+    edit of the ``attested_global_removal_edit`` shape, and nothing else. With
+    ``attested_requirement_ids`` (the ids the job's bound attestation names) every requirement of
+    that edit must be one of them; a caller that re-validates a plan must pass them, so the flag
+    alone never admits the shape. ``None`` is only for a post-validation structural re-check of a
+    plan that a validating site already bound to its attestation.
+    """
     from image_correction.audit_plan import EditOperationKind, RegionKind
 
     requirements = {item.id: item for item in plan.requirements}
@@ -78,6 +125,16 @@ def approved_global_regions(
             region.kind is RegionKind.GLOBAL for region in selected
         ):
             continue
+        removal = (
+            attested_global_removal
+            and request_permission is True
+            and deployment_permission is True
+            and attested_global_removal_edit(edit, requirements)
+            and (
+                attested_requirement_ids is None
+                or set(edit.requirement_ids) <= attested_requirement_ids
+            )
+        )
         if (
             not selected
             or edit.target_entity_ids
@@ -86,15 +143,18 @@ def approved_global_regions(
                 region.kind is not RegionKind.GLOBAL or region.target_entity_ids
                 for region in selected
             )
-            or any(
-                not global_requirement_allowed(
-                    requirements[item].kind.value,
-                    global_scope_targets(item, plan.requirements),
-                    edit.operation.value,
-                    request_permission=request_permission,
-                    deployment_permission=deployment_permission,
+            or (
+                not removal
+                and any(
+                    not global_requirement_allowed(
+                        requirements[item].kind.value,
+                        global_scope_targets(item, plan.requirements),
+                        edit.operation.value,
+                        request_permission=request_permission,
+                        deployment_permission=deployment_permission,
+                    )
+                    for item in edit.requirement_ids
                 )
-                for item in edit.requirement_ids
             )
         ):
             raise ValueError(

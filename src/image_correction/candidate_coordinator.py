@@ -670,6 +670,7 @@ class CandidateCoordinator:
         stored_global, stored_mode, stored_editor_placed = self._stored_plan_facts(job_id)
         global_edit = stored_global is True
         editor_placed = stored_editor_placed is True
+        global_removal = self._stored_global_removal(job_id)
         for ordinal in range(job.candidate_index, len(routes)):
             job = self._store.get_job(job_id)
             if job is None:
@@ -702,6 +703,7 @@ class CandidateCoordinator:
                 editor_placed=editor_placed,
                 mask_free=route.mask_free,
                 editor_placed_only=route.editor_placed_only,
+                global_removal=global_removal,
             )
             if refusal is not None:
                 # Zero editor calls and no authorization: the route cannot serve this
@@ -713,11 +715,14 @@ class CandidateCoordinator:
                     "preservation_strategy": route.preservation_strategy.value,
                     "supports_pixel_exact": route.supports_pixel_exact,
                 }
+                if global_removal:
+                    # Decision 943: only a whole-image removal job records this fact.
+                    ineligibility |= {"global_removal": True, "mask_free": route.mask_free}
                 if editor_placed:
                     # Recorded only for an editor-placed job: other skip summaries keep
                     # their stored shape.
                     ineligibility |= {"editor_placed": True, "mask_free": route.mask_free}
-                elif route.editor_placed_only:
+                elif route.editor_placed_only and not global_removal:
                     # Decision 300: name the per-job refusal of the capacity-one route.
                     ineligibility |= {"editor_placed": False, "editor_placed_only": True}
                 job = self._skip_ineligible_route(
@@ -2582,46 +2587,88 @@ class CandidateCoordinator:
             preservation_mode=job.effective_preservation_mode or stored_mode,
             global_edit=stored_global is True,
             editor_placed=stored_editor_placed is True,
+            global_removal=self._stored_global_removal(job_id),
         )
+
+    def _stored_global_removal(self, job_id: str) -> bool:
+        """Whether the stored plan holds a decision-943 whole-image removal edit.
+
+        Needs both the plan shape (a global ``object_remove`` edit over negatives) and the
+        stored request policy's ``attested_global_removal`` flag; unreadable means ``False``
+        (the ``_may_advance`` backstop and the route executor's own plan check still apply).
+        """
+
+        try:
+            support = self._stored_support_request(job_id)
+            if support is None:
+                return False
+            policy = support.get("policy")
+            if not isinstance(policy, dict) or policy.get("attested_global_removal") is not True:
+                return False
+            plan = support["reviewed_plan"]["plan"]
+            kinds = {
+                item["id"]: item["kind"] for item in plan["requirements"] if isinstance(item, dict)
+            }
+            return any(
+                isinstance(edit, dict)
+                and edit.get("operation") == "global"
+                and edit.get("change_kind") == "object_remove"
+                and bool(edit.get("requirement_ids"))
+                and all(kinds.get(item) == "negative" for item in edit["requirement_ids"])
+                for edit in plan["edits"]
+            )
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            return False
+
+    def _stored_support_request(self, job_id: str) -> dict[str, Any] | None:
+        """The stored support request of the job's first stored route authorization, or ``None``.
+
+        The plan is job-bound, so any stored route authorization of the job carries it. Store
+        and parse failures raise to the caller, which treats them as unreadable.
+        """
+
+        for route in self._routes:
+            record = self._store.authorization_for_job_route(job_id, route.service_id)
+            if record is None:
+                continue
+            raw = loads_bounded(
+                self._store.read_artifact(record.payload_artifact_id),
+                object_pairs_hook=_reject_duplicate_keys,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            support = raw["support_request"]
+            if not isinstance(support, dict):
+                raise TypeError("stored support request is invalid")
+            return support
+        return None
 
     def _stored_plan_facts(self, job_id: str) -> tuple[bool | None, str | None, bool | None]:
         """Global-region flag, request mode and editor-placed flag of the stored plan.
 
-        ``None`` means unreadable. The plan is job-bound, so any stored route authorization
-        of the job carries it. The mode only backs up a job admitted before the durable
+        ``None`` means unreadable. The mode only backs up a job admitted before the durable
         mode existed.
         """
 
-        for route in self._routes:
-            try:
-                record = self._store.authorization_for_job_route(job_id, route.service_id)
-                if record is None:
-                    continue
-                raw = loads_bounded(
-                    self._store.read_artifact(record.payload_artifact_id),
-                    object_pairs_hook=_reject_duplicate_keys,
-                    max_depth=MAX_STORED_JSON_DEPTH,
-                )
-                support = raw["support_request"]
-                regions = support["reviewed_plan"]["plan"]["regions"]
-                global_edit: bool | None = None
-                editor_placed: bool | None = None
-                if isinstance(regions, list):
-                    kinds = [
-                        item.get("kind") if isinstance(item, dict) else None for item in regions
-                    ]
-                    global_edit = RegionKind.GLOBAL.value in kinds
-                    editor_placed = RegionKind.EDITOR_PLACED.value in kinds
-                policy = support.get("policy")
-                mode = policy.get("preservation_mode") if isinstance(policy, dict) else None
-                return (
-                    global_edit,
-                    mode if mode in ("semantic", "pixel_exact") else None,
-                    editor_placed,
-                )
-            except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+        try:
+            support = self._stored_support_request(job_id)
+            if support is None:
                 return None, None, None
-        return None, None, None
+            regions = support["reviewed_plan"]["plan"]["regions"]
+            global_edit: bool | None = None
+            editor_placed: bool | None = None
+            if isinstance(regions, list):
+                kinds = [item.get("kind") if isinstance(item, dict) else None for item in regions]
+                global_edit = RegionKind.GLOBAL.value in kinds
+                editor_placed = RegionKind.EDITOR_PLACED.value in kinds
+            policy = support.get("policy")
+            mode = policy.get("preservation_mode") if isinstance(policy, dict) else None
+            return (
+                global_edit,
+                mode if mode in ("semantic", "pixel_exact") else None,
+                editor_placed,
+            )
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            return None, None, None
 
     def _only_unsupported_records(self, job_id: str) -> bool:
         """True when every stored candidate is a zero-call unsupported skip or refusal."""
@@ -3243,6 +3290,8 @@ class CandidateCoordinator:
                 plan.plan,
                 request_permission=support.policy.allow_global_edit,
                 deployment_permission=self._settings.allow_global_edit,
+                attested_global_removal=support.policy.attested_global_removal,
+                attested_requirement_ids=authorization.audit_context.attested_requirement_ids,
             )
             if (
                 not ids

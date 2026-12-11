@@ -331,7 +331,7 @@
   },
   {
     "file": "candidate_coordinator.py",
-    "function": "_stored_plan_facts",
+    "function": "_stored_support_request",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(self._store.read_artifact(record.payload_artifact_id), object_pairs_hook=_reject_duplicate_keys, max_depth=MAX_STORED_JSON_DEPTH)",
@@ -2412,6 +2412,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Named edit registration, intake, plan and receipt share a byte-bounded UTF-8 parser with closed depth, duplicate keys and nonfinite constants."
+  },
+  {
+    "file": "observation_audit.py",
+    "function": "bound_attested_violations",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
     "file": "ocr_client.py",

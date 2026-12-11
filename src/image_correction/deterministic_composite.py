@@ -287,6 +287,7 @@ def route_ineligibility(
     editor_placed: bool,
     mask_free: bool,
     editor_placed_only: bool,
+    global_removal: bool = False,
 ) -> str | None:
     """Return the refusal code that makes a route unable to serve a job, else ``None``.
 
@@ -304,11 +305,16 @@ def route_ineligibility(
     support preflight holds no route binding and passes ``editor_placed_only=False``: the
     capacity-one rule is decided by the other three callers and by the route executor's
     own plan check (MASKFREE N1).
+
+    Decision 943: a plan with an attested whole-image removal (``global_removal``) is one
+    maskless instruction edit, so a mask-bound route cannot run it (it would turn the removal
+    into a masked edit under another name) and a capacity-one route may (it serves that job
+    like an editor-placed ADD).
     """
 
-    if editor_placed and not mask_free:
+    if (editor_placed or global_removal) and not mask_free:
         return EDITOR_PLACED_ROUTE_MASK_BOUND
-    if editor_placed_only and not editor_placed:
+    if editor_placed_only and not editor_placed and not global_removal:
         return CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
     if preservation_mode is None or preservation_mode == "semantic":
         return None
@@ -328,6 +334,7 @@ def first_eligible_route_index(
     preservation_mode: str | None,
     global_edit: bool,
     editor_placed: bool,
+    global_removal: bool = False,
 ) -> int | None:
     """Index of the first eligible route at or after ``start`` (coordinator and operator)."""
 
@@ -342,6 +349,7 @@ def first_eligible_route_index(
                 editor_placed=editor_placed,
                 mask_free=facts.mask_free,
                 editor_placed_only=facts.editor_placed_only,
+                global_removal=global_removal,
             )
             is None
         ):

@@ -336,17 +336,25 @@ class SuiteSettings(_Strict):
         # permission so an omitted field never takes one silently. The explicit-unlimited flag
         # is admission's marker (omitted from the wire while false), not a permission. The
         # optional R-259 ``change_kinds`` list only refines the flags named here (empty means
-        # exactly those flags), so it may stay omitted.
-        required = set(type(policy).model_fields) - {"extra_vlm_calls_unlimited", "change_kinds"}
+        # exactly those flags), so it may stay omitted. The decision-943 removal flag is the
+        # generation adapter's marker (omitted from the wire while false), never a diagnostic
+        # permission.
+        required = set(type(policy).model_fields) - {
+            "extra_vlm_calls_unlimited",
+            "change_kinds",
+            "attested_global_removal",
+        }
         if required - policy.model_fields_set:
             raise ValueError("supplement_policy must name every policy field")
         if (
             policy.allow_cloud
             or policy.allow_partial_result
             or policy.placement_approval != "review_required"
+            or policy.attested_global_removal
         ):
             raise ValueError(
-                "the diagnostic policy is cloud-off, review-required and asks for no partial result"
+                "the diagnostic policy is cloud-off, review-required, asks for no partial result "
+                "and no attested global removal"
             )
         return self
 

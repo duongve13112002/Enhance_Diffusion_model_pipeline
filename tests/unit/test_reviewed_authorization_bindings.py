@@ -937,6 +937,11 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # and the trusted ledger by each audit invocation; never read from stored bytes (a
         # stored plan is re-bound by its hash, not re-gated).
         "change_kind_gate",
+        # Decision 943: the attested requirement ids of a prompt_only job. Stored with the
+        # context (omitted while empty) but never trusted: the registry recomputes them from the
+        # stored request's digest-bound attestation text and refuses any difference
+        # (tests/unit/test_attested_global_removal_revalidation.py).
+        "attested_requirement_ids",
         "approved_standard_sources",
         "system_default_sources",
         "knowledge_candidate_ids",

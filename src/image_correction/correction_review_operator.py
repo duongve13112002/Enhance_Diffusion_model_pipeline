@@ -158,10 +158,12 @@ from image_correction.evaluation_replay import (
     ReviewedPlanReplay,
     canonical_plan_sha256,
 )
+from image_correction.global_edits import plan_has_global_removal
 from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_fields import CountReading
 from image_correction.masking import combine_masks, intersect_masks, validate_mask_png
+from image_correction.observation_audit import ObservationAuditError, bound_attested_violations
 from image_correction.reader_judges import bound_reader_request_policy
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
@@ -1698,6 +1700,8 @@ def register_human_reviewed_plan(
         replan=replan_scope,
         editor_placed=any(item.kind is RegionKind.EDITOR_PLACED for item in replay.plan.regions),
         chain=job_chain,
+        global_removal=request.policy.attested_global_removal
+        and plan_has_global_removal(replay.plan),
     )
     support_timeout = correction.service.support_timeout_seconds
     support = SupportAssemblyRequest(
@@ -2062,6 +2066,8 @@ def register_automatic_plan(
             replan=replan,
             editor_placed=editor_placed,
             chain=job_chain,
+            global_removal=request.policy.attested_global_removal
+            and plan_has_global_removal(bundle.audit_plan),
         )
         == routes[index]
     )
@@ -2665,6 +2671,8 @@ def fork_reviewed_child(
         placement=False,
         preservation_mode=child_request.policy.preservation_mode,
         global_edit=any(item.kind is RegionKind.GLOBAL for item in plan.regions),
+        global_removal=child_request.policy.attested_global_removal
+        and plan_has_global_removal(plan),
     )
     if ledger_review is not None:
         try:
@@ -2831,6 +2839,7 @@ def _first_eligible_service_id(
     editor_placed: bool = False,
     mask_free: Callable[[str], bool] | None = None,
     chain: tuple[str, ...] | None = None,
+    global_removal: bool = False,
 ) -> str | None:
     """The route the coordinator will run first: same predicate, routes from the cursor.
 
@@ -2861,7 +2870,7 @@ def _first_eligible_service_id(
             RouteFacts(
                 strategy,
                 read_capability(sid) if current and preservation_mode == "pixel_exact" else False,
-                read_mask_free(sid) if current and editor_placed else False,
+                read_mask_free(sid) if current and (editor_placed or global_removal) else False,
                 resolved.settings.route_serves_editor_placed_only(sid),
             )
         )
@@ -2873,6 +2882,7 @@ def _first_eligible_service_id(
                 preservation_mode=preservation_mode,
                 global_edit=global_edit,
                 editor_placed=editor_placed,
+                global_removal=global_removal,
             )
             == index
         ):
@@ -2893,6 +2903,7 @@ def _require_first_eligible_route(
     replan: bool = False,
     editor_placed: bool = False,
     chain: tuple[str, ...] | None = None,
+    global_removal: bool = False,
 ) -> None:
     """Authorize only the first route that can serve the job; none ends it unsupported."""
 
@@ -2905,6 +2916,7 @@ def _require_first_eligible_route(
         replan=replan,
         editor_placed=editor_placed,
         chain=chain,
+        global_removal=global_removal,
     )
     if first is None:
         if job is not None:
@@ -2962,7 +2974,25 @@ def _reference_context(
         reference_ids=frozenset(scope),
         reference_requirement_allowlist={key: frozenset(value) for key, value in scope.items()},
         editor_placed_permitted=editor_placed,
+        attested_requirement_ids=_bound_attested_ids(request),
     )
+
+
+def _bound_attested_ids(request: CorrectionRequest | CorrectionRequestV06) -> frozenset[str]:
+    """The attested requirement ids the request digest binds (decision 943), else none.
+
+    Read only when the request's policy carries ``attested_global_removal``; the ids come from the
+    hash-checked metadata text, never from the flag. An edit-flow request has none, so a stored
+    whole-image removal plan stays refused there.
+    """
+
+    if not request.policy.attested_global_removal:
+        return frozenset()
+    try:
+        facts = bound_attested_violations(request.upstream_metadata)
+    except ObservationAuditError as error:
+        raise OperatorReviewError("the request's attested violations are not bound") from error
+    return frozenset(item.requirement_id for item in facts)
 
 
 def _editor_placed_deployment(resolved: ResolvedRuntimeSettings) -> bool:

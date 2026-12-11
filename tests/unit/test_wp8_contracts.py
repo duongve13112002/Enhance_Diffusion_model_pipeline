@@ -596,6 +596,14 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("authority-batch-other", _set("authority.unattended_batch_decision", "124")),
     ("authority-host-other", _set("authority.kept_host_decision", "125")),
     ("approved-supplement", _set("suite.supplement_policy.placement_approval", "approved_scope")),
+    # Decision 943 (promrv F2): the generation adapter's removal marker is never a diagnostic
+    # permission; the policy validator accepts it with the global-edit grant, the suite refuses it.
+    (
+        "attested-removal-supplement",
+        lambda raw: raw["suite"]["supplement_policy"].update(
+            allow_global_edit=True, attested_global_removal=True
+        ),
+    ),
     ("wrong-authority", _set("authority.qwen_selection_decision", "46")),
     ("public-delivery", _set("delivery.private_delivery_mode", "public")),
     ("column-label-missing", _drop("delivery.column_labels.qwen_image_2_1")),
