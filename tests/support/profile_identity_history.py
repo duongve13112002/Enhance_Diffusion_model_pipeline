@@ -326,6 +326,14 @@ def pre_b1fix_base_profile_bytes(data: bytes) -> bytes:
     return data
 
 
+_CQUAL_RATE_LINE = b"    min_attested_positive_rate: 0.8\n"
+
+
+def pre_cqual_rate_profile_bytes(data: bytes) -> bytes:
+    """Remove the one ``min_attested_positive_rate`` line cqual-fix added to a base profile."""
+    return _replace_overlay_bytes(data, _CQUAL_RATE_LINE, b"")
+
+
 def pre_aud009_base_profile_bytes(data: bytes) -> bytes:
     """Remove the exact three lines aud009 added beneath ``source_marks.mode``."""
     return _replace_overlay_bytes(data, AUD009_MARK_INVENTORY_LINES, b'    mode: "off"\n')

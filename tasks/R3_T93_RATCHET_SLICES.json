@@ -8382,6 +8382,7 @@
       ["tools/agent-workflow/interactive_worker.py::GIT_SECTIONS",1,506,4,"6d97f2aa625cdb83f222a951d85323aabc3a34479ef50bebe8ec0d8ce863f8b1","unregistered",null],
       ["tools/agent-workflow/interactive_worker.py::PLANS",1,987,3,"76f02267d97452c6879e0c1233e848a143a0f88082d9831f078bd2d2d61c6915","unregistered",null],
       ["tools/agent-workflow/interactive_worker.py::COMMANDS",1,1746,6,"f5e018522c27ea1ddd5bae63da94611d74cf4f414d4a43dbd1b02223c2e1affa","unregistered",null],
+      ["tools/agent-workflow/interactive_worker.py::GATED_COMMANDS",1,1759,2,"687f01ae27adf91b3939f97bf39fae40e0400824e924069d0f9da185528ecf53","unregistered",null],
       ["tools/agent-workflow/tests/test_deny_paths.py::ROOT_KEYS",1,511,4,"d80c72ddd5d4ff72e8abc4f65995a08bacf65dbca20b75e630213c41010dd156","unregistered",null],
       ["tools/agent-workflow/tests/test_deny_paths.py::NAME_FORMS",1,539,7,"532731658484cf97575a23aab8d553fe4449e59eb5026adca6bb52981f1ab33e","unregistered",null],
       ["tools/agent-workflow/tests/test_deny_paths.py::CONTEXTS",1,562,3,"bdb6e608a932cb2dd1dd5aa300e53791241f2591d6412bcc0bc3ace57da5a97e","unregistered",null],
@@ -8392,7 +8393,8 @@
       ["tools/agent-workflow/tests/test_deny_paths.py::FIX7_REFUSED_ANYWHERE",1,1557,38,"d641e082e15ea04f7fd68903eaaa61dd982566eab5eea4c619ae9cbaed9a59db","unregistered",null],
       ["tools/agent-workflow/tests/test_deny_paths.py::FIX7_CONTROLS",1,1584,37,"885b3e3666a6fe8a302029942d8aa1c5bb3090d5797b36480dd337ecc065367d","unregistered",null],
       ["tools/agent-workflow/tests/test_deny_paths.py::DIR_OPTION_FORMS",1,1641,2,"982d7ca345d64ad1b4c4c4205e385c71908e0c8412a6c8a0500d80a53c41d433","unregistered",null],
-      ["tools/agent-workflow/tests/test_deny_paths.py::QUOTED_OPENERS",1,1709,6,"887cf48d91097fd5ed3b4d3c2a8da3321b8c7900269ece1a4f4674853ea2e5f6","unregistered",null]
+      ["tools/agent-workflow/tests/test_deny_paths.py::QUOTED_OPENERS",1,1709,6,"887cf48d91097fd5ed3b4d3c2a8da3321b8c7900269ece1a4f4674853ea2e5f6","unregistered",null],
+      ["tools/agent-workflow/tests/test_interactive_worker.py::GATED_ARGV",1,1315,2,"471573bdf6b2f2ba9e25fc7cd35de90c94f34555450a76ae5670c0f3294f8240","unregistered",null]
     ]}
   ]
 }

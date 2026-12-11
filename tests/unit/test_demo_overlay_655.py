@@ -43,6 +43,7 @@ from tests.support.profile_identity_history import (
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
     pre_c13le_concept_repair_profile_bytes,
+    pre_cqual_rate_profile_bytes,
     pre_reffix_base_profile_bytes,
     pre_retfix_base_profile_bytes,
     pre_v1g8_base_profile_bytes,
@@ -124,6 +125,9 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
             )
         )
     )
+    # cqual-fix added one ``min_attested_positive_rate: 0.8`` line; the reversal is independent of
+    # the others (the line occurs once), so its position in the chain does not matter.
+    data = pre_cqual_rate_profile_bytes(data)
     # AUD-005 declared the disabled Curator context in the base profiles.
     curator_context = b"\n    curator_context: null\n"
     assert data.count(curator_context) == 1

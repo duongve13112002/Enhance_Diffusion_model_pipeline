@@ -69,7 +69,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Lineage allowlist for verifier independence: maps each provider id (and the retired spellings that stored records still carry) to its family; unknown ids are refused and no permission or budget is derived from it.",
-      "source_sha256": "2fdb697f716267de9d32a82eed0b6c71454b8bbb7320bae4be54e762c71e9852"
+      "source_sha256": "ae357a266bbe172cc6f5936fb355f02337211ee4b74800930b9f71f8ae9c5d12"
     },
     {
       "key": "image_correction/vlm_backend.py::<module>::name-table::vllm,sglang",
