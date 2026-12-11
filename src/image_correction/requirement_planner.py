@@ -2646,7 +2646,10 @@ _CONTEXTUAL_PLANNER_TEXT = (
     " boundary clause whose counted noun sits outside its focal excerpt uses kind negative,"
     " negative_target predicate, depends_on naming that entity, and requested_edit false"
     " (role preservation or negative); never use an integer negative_target unless that entity"
-    " lies inside the negative item's own focal excerpt. Keep leading quantifiers and"
+    " lies inside the negative item's own focal excerpt. A negative item whose negative_target"
+    " is an entity index states only that entity's absence: it never carries count_basis,"
+    " count_value, count_value_high, count_unit, count_quote or count_noun_quote. Keep leading"
+    " quantifiers and"
     " classifiers out of entity spans whenever a count item covers the quantity phrase: the"
     " entity item owns only the noun phrase without the quantifier, and the count item owns"
     " the quantifier-plus-noun span with depends_on naming that entity and count_noun_quote"
@@ -2975,7 +2978,7 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = (
             "REQUIREMENT_LEDGER_RETAG_REPAIR_V39"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V40"
+            else "REQUIREMENT_LEDGER_V41"
         )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",

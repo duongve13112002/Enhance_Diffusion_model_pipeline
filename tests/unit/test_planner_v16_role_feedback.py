@@ -520,7 +520,7 @@ def test_the_prompt_role_guidance_follows_the_row_rule() -> None:
         relation=True,
         wire_revision="v16",
     )
-    assert prompt.prompt_revision == "REQUIREMENT_LEDGER_V40"
+    assert prompt.prompt_revision == "REQUIREMENT_LEDGER_V41"
     text = prompt.system_text
     assert "retained for a context entity" not in text
     sentence = text.split("retained only for an entity whose change_kind is not ", 1)[1]

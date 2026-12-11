@@ -248,6 +248,7 @@ PlannerIssueCode = Literal[
     "binding_ambiguous",
     "binding_duplicate_conflict",
     "binding_negative_target_span",
+    "binding_negative_target_count",
     "binding_negative_scope",
     "binding_selector_target_missing",
     "binding_selector_target_conflict",
@@ -259,6 +260,10 @@ PlannerIssueCode = Literal[
     "text_unbound",
     OperationIssueCode,
 ]
+# An entity-targeted negative states that entity's absence. The only count group it may carry is
+# the same statement in numbers (wire enum members, protocol-bound): a total or at-most of zero.
+NEGATIVE_COUNT_ISSUE: Final = "binding_negative_target_count"
+ABSENCE_COUNT_BASES: Final = frozenset({"total", "at_most"})
 # Missing atomic coverage and explicit binding refusals block the ledger. Other
 # unmatched excerpts, uncovered words and a text that did not bind (``text_unbound``, counted on
 # the ledger instead) remain advisory and visible to review.
@@ -270,6 +275,7 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_ambiguous",
         "binding_duplicate_conflict",
         "binding_negative_target_span",
+        "binding_negative_target_count",
         "binding_negative_scope",
         "binding_selector_target_missing",
         "binding_selector_target_conflict",
@@ -3392,6 +3398,19 @@ def negative_scope_baseline(
     bound, issues, _, trace = _resolve_planner_reply(
         original, payload, edit_instruction=bool(payload.source_selectors)
     )
+    counted = {
+        issue.item
+        for issue in issues
+        if issue.code == NEGATIVE_COUNT_ISSUE and issue.item is not None
+    }
+    if counted:
+        # The first reply's scope is what it declares apart from the refused count fields. The
+        # repair must reproduce exactly that scope (every span, target, participant, flag and
+        # selector declaration), so the only change it may make to these rows is the count.
+        payload = _without_negative_counts(payload, counted)
+        bound, issues, _, trace = _resolve_planner_reply(
+            original, payload, edit_instruction=bool(payload.source_selectors)
+        )
     if any(
         issue.blocking and (issue.item in protected or issue.selector_index is not None)
         for issue in issues
@@ -3682,7 +3701,6 @@ def _resolve_planner_reply(
             if (
                 entity is None
                 or not start <= entity[0] < entity[1] <= end
-                or item.count_basis is not None
                 or _splits_combining_sequence(raw, start, end)
                 or _splits_combining_sequence(raw, entity[0], entity[1])
             ):
@@ -3690,7 +3708,22 @@ def _resolve_planner_reply(
                     PlannerIssue(
                         "binding_negative_target_span",
                         item.segment,
-                        "The entity target must bind inside its exclusion and carry no count.",
+                        "The entity target must bind inside its exclusion.",
+                        index,
+                    )
+                )
+                del keys[index]
+                continue
+            if negative_count_conflicts(item):
+                # A distinct code: unlike a span miss, only the model's own count fields are
+                # wrong, so the one repair may remove them (``negative_scope_baseline``).
+                issues.append(
+                    PlannerIssue(
+                        NEGATIVE_COUNT_ISSUE,
+                        item.segment,
+                        "A negative that names an entity states only its absence: remove "
+                        "count_basis, count_value, count_value_high, count_unit, count_quote and "
+                        "count_noun_quote from this item.",
                         index,
                     )
                 )
@@ -3863,6 +3896,47 @@ def _resolve_planner_reply(
         tuple((item.segment, item.start, item.end) for item in selectors),
         trace,
     )
+
+
+_NEGATIVE_COUNT_FIELDS: Final = (
+    "count_basis",
+    "count_value",
+    "count_value_high",
+    "count_unit",
+    "count_quote",
+    "count_noun_quote",
+)
+
+
+def negative_count_conflicts(item: PlannerRequirementItem) -> bool:
+    """Whether an entity-targeted negative carries a count other than zero-absence.
+
+    ``count_basis`` is the declaration that a count group is present (the rule before this
+    function); a zero total or zero at-most states the same absence the target already states, so
+    it is neither a conflict nor read by the binding. Every other group (a positive value, a
+    range, an added or removed delta, an ordinal) changes the obligation and is never dropped here.
+    """
+
+    if item.count_basis is None:
+        return False
+    return not (
+        item.count_basis in ABSENCE_COUNT_BASES
+        and item.count_value == 0
+        and item.count_value_high is None
+    )
+
+
+def _without_negative_counts(
+    payload: RequirementPlannerPayload, indices: Collection[int]
+) -> RequirementPlannerPayload:
+    """The reply as it reads once the count fields of the named negatives are cleared."""
+
+    cleared = dict.fromkeys(_NEGATIVE_COUNT_FIELDS)
+    rows = tuple(
+        row.model_copy(update=cleared) if index in indices else row
+        for index, row in enumerate(payload.requirements)
+    )
+    return payload.model_copy(update={"requirements": rows})
 
 
 def _splits_combining_sequence(raw: str, start: int, end: int) -> bool:
