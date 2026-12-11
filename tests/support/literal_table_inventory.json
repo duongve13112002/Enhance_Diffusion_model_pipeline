@@ -549,7 +549,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed list of count route kinds GenerationCountGate accepts in __post_init__; the route is the configured one and gemini has no qualification report to bind, so its count row stays unattested.",
-      "source_sha256": "80adb95fbb1067437b8d6b0ac26ee099d5b8b774c2bdd351fd3bc1e3c30ae4b8"
+      "source_sha256": "eba1cfa3b118d8bac1166d3c163d87201ee3866d232a5959f01ac20f0b1378ad"
     },
     {
       "key": "image_correction/generation_registry.py::<module>::decision-set::512",

@@ -7770,6 +7770,8 @@
   {"file": "tests/unit/test_count_entities_plumbing.py", "name": "UNBOUND", "class": "test-only", "entries": 2, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:60."},
   {"file": "tests/unit/test_count_entities_plumbing.py", "name": "_AT_LEAST_THREE", "class": "test-only", "entries": 2, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:61."},
   {"file": "tests/unit/test_count_language_tags.py", "name": "TAGS", "class": "test-only", "entries": 5, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:62."},
+  {"file": "tests/unit/test_count_n_and_repair.py", "name": "NO_FEWER_ITEMS", "class": "test-only", "entries": 6, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_count_n_and_repair.py", "name": "_IDS", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_count_noun_binding.py", "name": "ROWS", "class": "test-only", "entries": 35, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:63."},
   {"file": "tests/unit/test_count_noun_binding.py", "name": "_LETTERS", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:64."},
   {"file": "tests/unit/test_count_noun_quote_637.py", "name": "EXAMPLE", "class": "test-only", "entries": 2, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:65."},
