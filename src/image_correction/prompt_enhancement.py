@@ -102,7 +102,7 @@ from .vlm_selection import PromptEnhancementSettings, identity_digest
 
 if TYPE_CHECKING:
     from .claude_escalation import ClaudeEscalationController
-    from .config import GenerationEnhancementSettings
+    from .config import GenerationEnhancementSettings, GenerationPromptTextRecordSettings
     from .merged_vlm_service import MergedTextSession
     from .qwen_client import InlineImageAttachment
     from .text_check import TextReader
@@ -271,6 +271,8 @@ class SameIntentOutput(BaseModel):
 
     request_sha256: StrictStr
     verdict: Literal["same", "different", "uncertain"]
+    # The judge's own one-sentence reason (data for attribution only; the verdict alone gates).
+    reason: StrictStr
 
     @classmethod
     def read(cls, content: str) -> SameIntentOutput:
@@ -283,9 +285,23 @@ class SameIntentOutput(BaseModel):
         )
 
 
-def _same_intent_request(original: str, candidate: str, template_sha256: str) -> dict[str, str]:
+def _same_intent_request(
+    original: str, candidate: str, template_sha256: str, max_reason_characters: int
+) -> dict[str, str | int]:
     pair = {"original_prompt": original, "rewritten_prompt": candidate}
-    return pair | {"request_sha256": identity_digest(pair | {"template_sha256": template_sha256})}
+    # The reason bound is a profile value shown to the judge; the binding covers the pair and the
+    # template only, so it is unchanged by the bound.
+    return (
+        pair
+        | {"max_reason_characters": max_reason_characters}
+        | {"request_sha256": identity_digest(pair | {"template_sha256": template_sha256})}
+    )
+
+
+def _bounded_record_text(text: str, limit: int) -> tuple[str, bool]:
+    """``text`` cut to ``limit`` characters and whether it was cut (lineage record only)."""
+
+    return (text[:limit], True) if len(text) > limit else (text, False)
 
 
 class GeneratorPromptBudget(Protocol):
@@ -1035,8 +1051,11 @@ class PromptEnhancer:
         claude_primary: ClaudePrimaryRewriteRoute | None = None,
         reference_text_reader: ReferenceImageTextReader | None = None,
         attesting_providers: tuple[str, ...] = (),
+        prompt_text_record: GenerationPromptTextRecordSettings | None = None,
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
+        # None (the default) records no rewritten text: the opt-in is the profile's, never implied.
+        self._prompt_text_record = prompt_text_record
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
         on_claude = self.settings.provider_id == PROVIDER_CLAUDE
         if (
@@ -1176,6 +1195,9 @@ class PromptEnhancer:
         # The pool belongs to the planner profile, so its cleanup budget bounds ours.
         cleanup = 0.0 if planner is None else planner.cleanup_timeout_seconds
         root = resolved.project_paths.root
+        # The profile's own opt-in decides whether a refused rewrite's text reaches the record.
+        pipeline_settings = resolved.settings.generation_pipeline
+        text_record = None if pipeline_settings is None else pipeline_settings.prompt_text_record
         configured = {
             "configured_descriptor": selection.descriptor("prompt_enhancer").model_dump(mode="json")
         }
@@ -1261,6 +1283,7 @@ class PromptEnhancer:
                 model_text_reader=model_text_reader,
                 reference_text_reader=reference_text_reader,
                 attesting_providers=resolved.settings.verification.attesting_providers,
+                prompt_text_record=text_record,
             )
         if enhancement.provider_id == PROVIDER_CLAUDE:
             # Decision 755: the named-window Claude rewrite; no local lease is composed.
@@ -1300,6 +1323,7 @@ class PromptEnhancer:
                 model_text_reader=model_text_reader,
                 reference_text_reader=reference_text_reader,
                 attesting_providers=resolved.settings.verification.attesting_providers,
+                prompt_text_record=text_record,
                 claude_primary=ClaudePrimaryRewriteRoute(
                     controller, manifest, resolved.settings.policy.allow_cloud is True
                 ),
@@ -1350,6 +1374,7 @@ class PromptEnhancer:
             model_text_reader=model_text_reader,
             reference_text_reader=reference_text_reader,
             attesting_providers=resolved.settings.verification.attesting_providers,
+            prompt_text_record=text_record,
         )
         instance._managed_clients = clients
         return instance
@@ -1438,7 +1463,11 @@ class PromptEnhancer:
             or lineage.get("verification_prompt") != _provenance_record(provenance)
         ):
             return False
-        binding = _same_intent_request(original, candidate, provenance.sha256)["request_sha256"]
+        reason_limit = self.settings.same_intent.max_reason_characters
+        assert reason_limit is not None
+        binding = _same_intent_request(original, candidate, provenance.sha256, reason_limit)[
+            "request_sha256"
+        ]
         content = record.get("response_json")
         if (
             record.get("request_sha256") != binding
@@ -2345,8 +2374,12 @@ class PromptEnhancer:
         if lineage["verification_calls"] >= config.max_calls_per_job:
             return "same_intent_budget_exhausted"
         system_text, provenance = self._same_intent_prompt
-        request = _same_intent_request(original, candidate, provenance.sha256)
-        binding = request["request_sha256"]
+        reason_limit = config.max_reason_characters
+        candidate_limit = config.max_rejected_candidate_characters
+        if reason_limit is None or candidate_limit is None:
+            return "same_intent_unavailable"
+        request = _same_intent_request(original, candidate, provenance.sha256, reason_limit)
+        binding = str(request["request_sha256"])
         timeout = min(config.timeout_seconds, work_deadline - asyncio.get_running_loop().time())
         if timeout <= 0:
             return "same_intent_timeout"
@@ -2378,14 +2411,33 @@ class PromptEnhancer:
             return "same_intent_reply_invalid"
         if verdict.request_sha256 != binding:
             return "same_intent_binding_mismatch"
-        lineage["same_intent"] = {
+        reason, reason_cut = _bounded_record_text(verdict.reason, reason_limit)
+        record: dict[str, Any] = {
             "provider_id": provider_id,
             "model_id": raw.model_identity,
             "request_sha256": binding,
             "response_sha256": response_sha256,
             "response_json": raw.content,
             "verdict": verdict.verdict,
+            "reason": reason,
+            "reason_truncated": reason_cut,
         }
+        text_record = self._prompt_text_record
+        if verdict.verdict != "same" and text_record is not None and text_record.enabled:
+            # Decision 567: the rewritten prompt text reaches the job record only under the
+            # ``prompt_text_record`` opt-in (the refused rewrite's digest is already in
+            # ``candidate_prompt_sha256``). Keep it beside the judge's reason, so a wrong rewrite
+            # and a wrong judgement can be told apart: cut to the profile's character bound, then
+            # named, never cut, when its UTF-8 size exceeds the record's ``max_bytes``.
+            text, text_cut = _bounded_record_text(candidate, candidate_limit)
+            if len(text.encode("utf-8", "surrogatepass")) > text_record.max_bytes:
+                from .config import PROMPT_TEXT_TOO_LARGE
+
+                record["rejected_candidate_omitted"] = PROMPT_TEXT_TOO_LARGE
+            else:
+                record["rejected_candidate"] = text
+                record["rejected_candidate_truncated"] = text_cut
+        lineage["same_intent"] = record
         if verdict.verdict != "same":
             return f"same_intent_{verdict.verdict}"
         return None

@@ -21,14 +21,17 @@ from image_correction.generation_correction_skip import (
     CORRECTION_UNLIFTABLE_ABSENT,
     CORRECTION_UNLIFTABLE_CAPS,
     REASON_CORRECTION_SKIPPED_CAPPED,
+    REASON_CORRECTION_SKIPPED_NOTHING_VIOLATED,
     correction_limits,
+    nothing_violated,
 )
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_references import CAP_REASONS
 from image_correction.generation_retrieval import IDENTITY_UNREFERENCED
 from image_correction.image_generation import GenerationError
 from image_correction.result_gate import FinalResultStatus
-from tests.unit.generation_pipeline_doubles import make_service
+from tests.unit.generation_acceptance_doubles import UNCLEAR, ScriptedTransport
+from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service
 from tests.unit.test_generation_correction_stage import (
     StubCorrector,
     corrected,
@@ -311,4 +314,100 @@ async def test_a_capped_job_with_a_violated_requirement_still_runs_the_correctio
     assert len(corrector.calls) == 1
     assert job.record["correction"]["status"] != "skipped"
     assert job.record["result"]["passed"] is False
+    await service.aclose()
+
+
+# --- genskip: no violated mandatory row, nothing to correct ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "violated", "expected"),
+    [
+        pytest.param(FinalResultStatus.NEEDS_REVIEW, 0, True, id="soft_only_review"),
+        pytest.param(UNVERIFIED, 0, True, id="unverified_without_a_violated_row"),
+        pytest.param(FinalResultStatus.NEEDS_REVIEW, 1, False, id="one_violated_row"),
+        pytest.param(UNVERIFIED, 2, False, id="unverified_beside_violated_rows"),
+        pytest.param(FinalResultStatus.NOT_COMPLETED, 0, False, id="hard_defect_without_rows"),
+        pytest.param(FinalResultStatus.PASSED_AUTOMATED_CHECKS, 0, False, id="pass_is_no_skip"),
+        pytest.param(UNVERIFIED, -1, False, id="negative_count_is_refused"),
+        pytest.param(UNVERIFIED, False, False, id="bool_is_no_count"),
+        pytest.param(UNVERIFIED, None, False, id="missing_count_runs"),
+        pytest.param(UNVERIFIED, 0.0, False, id="float_is_no_count"),
+    ],
+)
+def test_the_nothing_violated_table(
+    status: FinalResultStatus, violated: object, expected: bool
+) -> None:
+    assert nothing_violated(status, violated) is expected
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    status=st.sampled_from(list(FinalResultStatus)),
+    violated=st.one_of(st.integers(min_value=-3, max_value=50), st.none(), st.booleans()),
+)
+def test_property_a_violated_mandatory_row_always_runs_the_correction(
+    status: FinalResultStatus, violated: object
+) -> None:
+    """Skip implies an int zero on a soft or unverified tier; any >= 1 count never skips."""
+
+    skipped = nothing_violated(status, violated)
+    if type(violated) is int and violated >= 1:
+        assert skipped is False
+    if skipped:
+        assert type(violated) is int and violated == 0
+        assert status in {FinalResultStatus.NEEDS_REVIEW, UNVERIFIED}
+
+
+def unverifiable_stages(config: Any) -> ScriptedStages:
+    return ScriptedStages(config, transport=ScriptedTransport({"r0": UNCLEAR}))
+
+
+@pytest.mark.asyncio
+async def test_an_unverifiable_only_verdict_never_calls_the_corrector_and_never_passes(
+    tmp_path: Path,
+) -> None:
+    config = corrected()
+    corrector = StubCorrector(state="completed")
+    service, _stages, _store = make_service(
+        tmp_path, unverifiable_stages(config), settings=config, corrector=corrector, sleep=no_sleep
+    )
+    job = await run_job(service, n=1, seed=10)
+    record = job.record["correction"]
+    assert record["status"] == "skipped"
+    assert record["reason"] == REASON_CORRECTION_SKIPPED_NOTHING_VIOLATED
+    assert record["violated_count"] == 0 and record["unverifiable_count"] >= 1
+    assert record["policy"] == {"mode": "after_generation", "correct_when": "not_passed"}
+    assert corrector.calls == [] and corrector.released == []
+    # The verdict keeps its own non-pass state and label; the skip never lifts it.
+    assert job.state is not GenerationJobState.COMPLETED
+    assert job.record["result"]["passed"] is False and "pass_proof" not in job.record
+    assert job.record["result"]["label"] != "passed"
+    assert all(entry["stage"] != "correction" for entry in job.record["timeline"])
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_always_still_corrects_an_unverifiable_only_verdict(tmp_path: Path) -> None:
+    config = corrected(correct_when="always")
+    corrector = StubCorrector(state="completed")
+    service, _stages, _store = make_service(
+        tmp_path, unverifiable_stages(config), settings=config, corrector=corrector, sleep=no_sleep
+    )
+    job = await run_job(service, n=1, seed=10)
+    assert len(corrector.calls) == 1
+    assert job.record["correction"]["status"] != "skipped"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_violated_row_still_runs_the_correction_without_caps(tmp_path: Path) -> None:
+    config = corrected()
+    corrector = StubCorrector(state="completed")
+    service, _stages, _store = make_service(
+        tmp_path, failing_stages(config), settings=config, corrector=corrector, sleep=no_sleep
+    )
+    job = await run_job(service, n=1, seed=10)
+    assert len(corrector.calls) == 1
+    assert job.record["correction"].get("reason") != REASON_CORRECTION_SKIPPED_NOTHING_VIOLATED
     await service.aclose()

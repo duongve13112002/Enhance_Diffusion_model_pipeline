@@ -357,6 +357,9 @@ def test_new_overlay_changes_exactly_the_approved_keys() -> None:
     same_intent = {
         "/vlm/enhancement/same_intent/enabled",
         "/vlm/enhancement/same_intent/max_output_tokens",
+        # genskip: the record bounds are required while the check is enabled.
+        "/vlm/enhancement/same_intent/max_reason_characters",
+        "/vlm/enhancement/same_intent/max_rejected_candidate_characters",
     }
     assert _diff(document, after) == (
         (R6E_APPROVED_DIFF - NOT_FROM_THE_OVERLAY) | OVERLAY_ONLY | same_intent

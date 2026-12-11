@@ -279,6 +279,28 @@ class SameIntentSettings(SelectionModel):
     max_calls_per_job: StrictInt = Field(ge=1, le=CALL_LIMIT_STORAGE_BOUND)
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_output_tokens: StrictInt = Field(ge=1)
+    # Characters kept of the judge's ``reason`` and of a rejected candidate prompt in the lineage
+    # record (longer text is cut and flagged; the verdict never depends on either). The rejected
+    # text is recorded only when ``generation_pipeline.prompt_text_record.enabled`` is true
+    # (decision 567). Required while ``enabled``; absent when the check is off, so a disabled
+    # profile keeps its identity.
+    max_reason_characters: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+    max_rejected_candidate_characters: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def record_bounds_are_declared(self) -> Self:
+        if self.enabled and (
+            self.max_reason_characters is None or self.max_rejected_candidate_characters is None
+        ):
+            raise ValueError(
+                "vlm.enhancement.same_intent needs max_reason_characters and "
+                "max_rejected_candidate_characters while enabled"
+            )
+        return self
 
 
 class PromptEnhancementSettings(SelectionModel):

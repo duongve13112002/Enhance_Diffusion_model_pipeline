@@ -11017,7 +11017,10 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     reusing the generation job's ledger and frozen bundle (no second plan, no second
     retrieval). ``correct_when`` ``not_passed`` corrects only a candidate whose verdict is
     not a pass, except when the verdict is ``completed_unverified`` and every limit on it is
-    one a correction cannot lift (record reason ``correction_skipped_capped``, decision 410);
+    one a correction cannot lift (record reason ``correction_skipped_capped``, decision 410),
+    or when the verdict is ``needs_review`` or ``completed_unverified`` with no violated row
+    and no count-repair facts (record reason ``correction_skipped_nothing_violated`` with
+    ``violated_count`` and ``unverifiable_count``; no pass is claimed);
     ``always`` corrects every selected candidate. The generation-only result is
     always kept beside the correction result. ``timeout_seconds`` bounds the whole stage
     (it starts after selection and is independent of the generation stage deadlines).
@@ -11277,6 +11280,12 @@ class ModelMemoryConfirmerSettings(FrozenConfigModel):
                 "a claude or gemini one has null"
             )
         return self
+
+
+# Protocol-bound closed label of a prompt text the job record names instead of storing, because
+# its UTF-8 size is above ``prompt_text_record.max_bytes`` (generation prompt texts and the
+# same-intent rejected rewrite share it).
+PROMPT_TEXT_TOO_LARGE: Final = "too_large"
 
 
 class GenerationPromptTextRecordSettings(FrozenConfigModel):

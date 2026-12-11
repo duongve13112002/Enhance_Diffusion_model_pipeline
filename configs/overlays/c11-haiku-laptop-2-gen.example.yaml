@@ -42,6 +42,8 @@ vlm:
       max_calls_per_job: 1
       timeout_seconds: 30.0
       max_output_tokens: 1024
+      max_reason_characters: 240
+      max_rejected_candidate_characters: 1200
     # The Claude route's rewrite bound is named_primary_roles.rewrite_max_output_tokens below.
     rewrite_max_output_tokens: null
 # A named reader window needs a Claude store transfer reader (config.py); the values are the r6d

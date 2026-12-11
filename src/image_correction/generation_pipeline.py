@@ -98,6 +98,7 @@ from image_correction.concept_selection_schema import (
 )
 from image_correction.concept_selection_schema import selection_outcome_available
 from image_correction.config import (
+    PROMPT_TEXT_TOO_LARGE,
     GenerationPipelineSettings,
     GenerationPromptTextRecordSettings,
 )
@@ -141,7 +142,9 @@ from image_correction.generation_concept_selection import (
 from image_correction.generation_concept_selection import ConceptSelection
 from image_correction.generation_correction_skip import (
     REASON_CORRECTION_SKIPPED_CAPPED,
+    REASON_CORRECTION_SKIPPED_NOTHING_VIOLATED,
     correction_limits,
+    nothing_violated,
 )
 from image_correction.generation_jobs import (
     CANCELLED_BY_CALLER,
@@ -1871,12 +1874,11 @@ def _sha256_text(value: str) -> str:
 
 
 # Protocol-bound job-record keys of the opt-in prompt texts (b1fix A4): the text key beside each
-# digest key, and the closed omission label of a text above ``prompt_text_record.max_bytes``.
+# digest key (the omission label ``PROMPT_TEXT_TOO_LARGE`` lives in ``config``).
 PROMPT_TEXT_KEYS: Final = (
     ("generator_prompt_text", "generator_prompt_sha256"),
     ("enhanced_prompt_text", "enhanced_prompt_sha256"),
 )
-PROMPT_TEXT_TOO_LARGE: Final = "too_large"
 
 
 def prompt_text_record(
@@ -6472,6 +6474,20 @@ class GenerationPipelineService:
                 "status": "skipped",
                 "reason": REASON_CORRECTION_SKIPPED_CAPPED,
                 "capped_by": list(limits),
+                "policy": policy,
+            }, None
+        # A verdict with no violated mandatory row (unverifiable rows, verifier uncertainty, an
+        # absent count route) names nothing to repair; the job keeps the verdict's own state.
+        if (
+            config.correct_when == "not_passed"
+            and not repair_facts
+            and nothing_violated(verdict.status, verdict.violated_count)
+        ):
+            return {
+                "status": "skipped",
+                "reason": REASON_CORRECTION_SKIPPED_NOTHING_VIOLATED,
+                "violated_count": verdict.violated_count,
+                "unverifiable_count": verdict.unverifiable_count,
                 "policy": policy,
             }, None
         corrector = self._corrector

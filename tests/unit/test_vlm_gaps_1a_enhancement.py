@@ -457,7 +457,9 @@ async def test_gemini_same_intent_uses_its_existing_stage_ledger(project_tmp: Pa
             "template_sha256": template.sha256,
         }
     )
-    verdict = response(json.dumps({"request_sha256": binding, "verdict": "same"}))
+    verdict = response(
+        json.dumps({"request_sha256": binding, "verdict": "same", "reason": "same fox scene"})
+    )
     enhancer = enhancer_for(
         rig,
         [response(rewrite(EQUIVALENT)), verdict],
@@ -467,6 +469,8 @@ async def test_gemini_same_intent_uses_its_existing_stage_ledger(project_tmp: Pa
             "max_calls_per_job": 1,
             "timeout_seconds": 4.5,
             "max_output_tokens": 180,
+            "max_reason_characters": 60,
+            "max_rejected_candidate_characters": 300,
         },
     )
     result = await run(enhancer)

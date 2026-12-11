@@ -12,6 +12,10 @@ allowlists below. A new, unknown or misspelled reason, a violated requirement, a
 or an empty limit set therefore always runs the correction. The lists are protocol-bound
 facts about the pipeline, not a deployment choice (decision 315); whether to skip at all is
 the profile's ``correct_when`` (``always`` never skips).
+
+A second, structural skip (``nothing_violated``) covers a soft-only verdict with zero violated
+mandatory rows: nothing is known to be wrong, so a correction planner call has nothing to fix.
+The job still ends in the verdict's own non-pass state; the skip never lifts it to a pass.
 """
 
 from __future__ import annotations
@@ -65,7 +69,29 @@ CORRECTION_UNLIFTABLE_ABSENT: Final = frozenset(
     {"count_route_not_attested", "count_route_none", "count_route_unqualified"}
 )
 
+# Protocol-bound wire token of the correction record skipped for a verdict with no violated row.
+REASON_CORRECTION_SKIPPED_NOTHING_VIOLATED: Final = "correction_skipped_nothing_violated"
+
 _CAPPED_PREFIX: Final = "capped_"
+
+# Verdict tiers a correction may skip when no mandatory row is violated. ``NOT_COMPLETED`` is a
+# hard defect (a blocking new issue or a confirmed identity mismatch) and always runs.
+_NOTHING_VIOLATED_TIERS: Final = frozenset(
+    {FinalResultStatus.NEEDS_REVIEW, FinalResultStatus.COMPLETED_UNVERIFIED}
+)
+
+
+def nothing_violated(status: FinalResultStatus, violated_count: object) -> bool:
+    """True when the verdict is soft-only and holds zero violated mandatory rows.
+
+    Such a verdict (unverifiable rows, verifier uncertainty, absent count route) names nothing a
+    correction could repair: its planner would only be asked to edit a requirement the verifier
+    never found wrong, and the correction can never lift the verdict to a pass on its own
+    (R-261 latency). Fail closed: anything that is not exactly an ``int`` of ``0`` (a missing,
+    negative, boolean or wrong-typed count), a pass and a hard-defect tier all run the correction.
+    """
+
+    return status in _NOTHING_VIOLATED_TIERS and type(violated_count) is int and violated_count == 0
 
 
 def correction_limits(
@@ -96,5 +122,7 @@ __all__ = [
     "CORRECTION_UNLIFTABLE_ABSENT",
     "CORRECTION_UNLIFTABLE_CAPS",
     "REASON_CORRECTION_SKIPPED_CAPPED",
+    "REASON_CORRECTION_SKIPPED_NOTHING_VIOLATED",
     "correction_limits",
+    "nothing_violated",
 ]

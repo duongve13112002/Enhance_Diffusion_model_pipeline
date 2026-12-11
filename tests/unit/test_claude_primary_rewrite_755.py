@@ -284,7 +284,12 @@ class FakeEnhancer:
         self.settings = SimpleNamespace(
             timeout_seconds=5.0,
             same_intent=SameIntentSettings(
-                enabled=True, max_calls_per_job=1, timeout_seconds=2.0, max_output_tokens=128
+                enabled=True,
+                max_calls_per_job=1,
+                timeout_seconds=2.0,
+                max_output_tokens=128,
+                max_reason_characters=80,
+                max_rejected_candidate_characters=400,
             ),
         )
         self._error = error

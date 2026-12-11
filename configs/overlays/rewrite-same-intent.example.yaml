@@ -8,3 +8,7 @@ vlm:
       max_calls_per_job: 1
       timeout_seconds: 30.0
       max_output_tokens: 256
+      # Characters kept in the lineage record of the judge's reason and of a rejected rewrite.
+      # Required while enabled; a disabled check declares neither (its identity stays unchanged).
+      max_reason_characters: 240
+      max_rejected_candidate_characters: 1200

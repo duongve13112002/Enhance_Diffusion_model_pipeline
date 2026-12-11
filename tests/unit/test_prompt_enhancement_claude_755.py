@@ -64,7 +64,11 @@ class RewriteAndVerdictDouble(FakeClient):
             assert request["original_prompt"] == ORIGINAL
             assert request["rewritten_prompt"] == CANDIDATE
             content = json.dumps(
-                {"request_sha256": request["request_sha256"], "verdict": self.verdict}
+                {
+                    "request_sha256": request["request_sha256"],
+                    "verdict": self.verdict,
+                    "reason": f"the judge says {self.verdict}",
+                }
             )
         self.reply = message(content, model=kwargs["model"])
         return await super().create(**kwargs)
@@ -197,6 +201,15 @@ async def test_from_resolved_claude_rewrites_and_books_named_role(
             check.max_output_tokens
             == resolved.settings.vlm.enhancement.same_intent.max_output_tokens
         )
+    if verdict == "different":
+        # Decision 567: the committed composition carries ``prompt_text_record.enabled: false``,
+        # so the refused rewrite's text stays out of the record; its digest stays.
+        pipeline = resolved.settings.generation_pipeline
+        assert pipeline is not None and pipeline.prompt_text_record.enabled is False
+        record = result.lineage["same_intent"]
+        assert record["verdict"] == "different" and record["reason"]
+        assert not {key for key in record if key.startswith("rejected_candidate")}
+        assert CANDIDATE not in json.dumps(result.lineage, ensure_ascii=False)
     count = 1 + int(checked)
     assert len(fake.calls) == count
     assert rows(tmp_path) == [(REWRITE, "succeeded")] * count

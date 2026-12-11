@@ -137,7 +137,7 @@ class VlmPromptRenderer:
         "schema_repair": ("SCHEMA_REPAIR_V06", Path("prompts/vlm/schema-repair.md"), 1),
         "prompt_enhancer": ("PROMPT_ENHANCER_V07", Path("prompts/vlm/prompt-enhancer.md"), 1),
         "rewrite_same_intent": (
-            "PROMPT_REWRITE_SAME_INTENT_V01",
+            "PROMPT_REWRITE_SAME_INTENT_V02",
             Path("prompts/vlm/rewrite-same-intent.md"),
             1,
         ),

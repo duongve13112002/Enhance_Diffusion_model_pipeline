@@ -9,6 +9,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.config import PROMPT_TEXT_TOO_LARGE, GenerationPromptTextRecordSettings
 from image_correction.generation_pipeline import StageReviewError
 from image_correction.model_text_reader import ModelTextReadingError, current_model_text_session
 from image_correction.prompt_enhancement import REWRITE_STAGE, SAME_INTENT_STAGE
@@ -30,8 +31,23 @@ CHECK = {
     "max_calls_per_job": 2,
     "timeout_seconds": 4.25,
     "max_output_tokens": 173,
+    "max_reason_characters": 24,
+    "max_rejected_candidate_characters": 16,
 }
+# The two record bounds are optional while the check is off, so they are not "every setting".
+RECORD_BOUNDS = ("max_reason_characters", "max_rejected_candidate_characters")
+
+
+def text_record(enabled: bool, max_bytes: int) -> GenerationPromptTextRecordSettings:
+    return GenerationPromptTextRecordSettings.model_validate(
+        {"enabled": enabled, "max_bytes": max_bytes}
+    )
+
+
+REASON = "The rewrite adds a second plate, which changes the count of dishes."
 CANDIDATE = "Two red cups and no plates. Hai cốc đỏ."
+# A record byte cap far above the candidate, so only the opt-in decides whether text is stored.
+ROOMY = 4 * len(CANDIDATE.encode("utf-8"))
 
 
 @pytest.mark.asyncio
@@ -58,8 +74,9 @@ async def test_changed_rewrite_requires_a_bound_attesting_pass(
         assert kwargs["images"] == ()
         assert kwargs["timeout_seconds"] == CHECK["timeout_seconds"]
         assert kwargs["max_output_tokens"] == CHECK["max_output_tokens"]
+        assert request["max_reason_characters"] == CHECK["max_reason_characters"]
         binding = request["request_sha256"] if binding_ok else "bad binding"
-        payload = json.dumps({"request_sha256": binding, "verdict": verdict})
+        payload = json.dumps({"request_sha256": binding, "verdict": verdict, "reason": REASON})
         content = payload[:-1] + extra + "}"
         return SimpleNamespace(
             content=content,
@@ -71,6 +88,7 @@ async def test_changed_rewrite_requires_a_bound_attesting_pass(
         {REWRITE_STAGE: [rewrite(CANDIDATE)], SAME_INTENT_STAGE: [reply]},
         same_intent=CHECK,
         attesting_providers=("local",) if attesting else (),
+        prompt_text_record=text_record(True, ROOMY),
     )
     result = await harness.run()
     passes = verdict == "same" and binding_ok and model_ok and digest_ok and attesting and not extra
@@ -81,6 +99,29 @@ async def test_changed_rewrite_requires_a_bound_attesting_pass(
     )
     if attesting:
         assert result.lineage["verification_call_budget"] == CHECK["max_calls_per_job"]
+    judged = (
+        verdict in {"same", "different", "uncertain"}
+        and binding_ok
+        and model_ok
+        and digest_ok
+        and attesting
+        and not extra
+    )
+    record = result.lineage.get("same_intent")
+    assert (record is not None) == judged
+    if record is not None:
+        # The judge's reason is kept cut to the profile bound, whatever the verdict.
+        assert record["reason"] == REASON[: CHECK["max_reason_characters"]]
+        assert record["reason_truncated"] is True
+        if verdict == "same":
+            assert "rejected_candidate" not in record
+        else:
+            # The refused rewrite stays visible, cut to its own bound (genskip, RCA row 4).
+            assert (
+                record["rejected_candidate"]
+                == CANDIDATE[: CHECK["max_rejected_candidate_characters"]]
+            )
+            assert record["rejected_candidate_truncated"] is True
     if passes:
         assert harness.enhancer._verify_same_intent(
             harness.calls[0]["user_text"], CANDIDATE, "qwen35-2b", result.lineage
@@ -90,12 +131,168 @@ async def test_changed_rewrite_requires_a_bound_attesting_pass(
         )
 
 
-@pytest.mark.parametrize("key", list(CHECK))
+@pytest.mark.parametrize("key", [name for name in CHECK if name not in RECORD_BOUNDS])
 def test_same_intent_profile_requires_every_value(key):
     raw = dict(CHECK)
     del raw[key]
     with pytest.raises(ValidationError, match="declare every setting explicitly"):
         SameIntentSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("key", RECORD_BOUNDS)
+def test_enabled_check_refuses_a_missing_record_bound(key):
+    raw = dict(CHECK)
+    del raw[key]
+    with pytest.raises(ValidationError, match=key):
+        SameIntentSettings.model_validate(raw)
+    # A disabled check declares neither bound and keeps its identity (no key in the dump).
+    off = SameIntentSettings.model_validate(
+        {k: v for k, v in CHECK.items() if k not in RECORD_BOUNDS} | {"enabled": False}
+    )
+    assert off.max_reason_characters is None
+    assert not set(RECORD_BOUNDS) & set(off.model_dump())
+
+
+@pytest.mark.parametrize("key", RECORD_BOUNDS)
+@pytest.mark.parametrize("value", [0, -1, 1.5, "10", True, None])
+def test_record_bound_rejects_invalid_values(key, value):
+    with pytest.raises(ValidationError):
+        SameIntentSettings.model_validate(CHECK | {key: value})
+
+
+@pytest.mark.parametrize("key", RECORD_BOUNDS)
+def test_record_bound_override_is_read(key):
+    wide = SameIntentSettings.model_validate(CHECK | {key: 4096})
+    assert getattr(wide, key) == 4096
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["different", "uncertain"])
+async def test_a_refused_rewrite_and_reason_stay_in_the_lineage_in_full_within_the_bounds(verdict):
+    check = CHECK | {"max_reason_characters": 4096, "max_rejected_candidate_characters": 4096}
+
+    def reply(kwargs):
+        request = json.loads(kwargs["user_text"])
+        content = json.dumps(
+            {"request_sha256": request["request_sha256"], "verdict": verdict, "reason": REASON}
+        )
+        return SimpleNamespace(
+            content=content,
+            sha256=hashlib.sha256(content.encode()).hexdigest(),
+            model_identity="qwen35-2b",
+        )
+
+    harness = Harness(
+        {REWRITE_STAGE: [rewrite(CANDIDATE)], SAME_INTENT_STAGE: [reply]},
+        same_intent=check,
+        attesting_providers=("local",),
+        prompt_text_record=text_record(True, ROOMY),
+    )
+    result = await harness.run()
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == f"same_intent_{verdict}"
+    record = result.lineage["same_intent"]
+    assert record["verdict"] == verdict
+    assert record["reason"] == REASON and record["reason_truncated"] is False
+    assert record["rejected_candidate"] == CANDIDATE
+    assert record["rejected_candidate_truncated"] is False
+    # The hash of the same text stays the existing binding.
+    assert (
+        result.lineage["candidate_prompt_sha256"] == hashlib.sha256(CANDIDATE.encode()).hexdigest()
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["different", "uncertain"])
+@pytest.mark.parametrize(
+    "text_record",
+    [None, text_record(False, ROOMY)],
+    ids=["unwired", "flag_off"],
+)
+async def test_a_refused_rewrite_text_stays_out_of_the_record_without_the_opt_in(
+    verdict, text_record
+):
+    """Decision 567: with the opt-in off only the digest, verdict and reason are recorded."""
+
+    def reply(kwargs):
+        request = json.loads(kwargs["user_text"])
+        content = json.dumps(
+            {"request_sha256": request["request_sha256"], "verdict": verdict, "reason": REASON}
+        )
+        return SimpleNamespace(
+            content=content,
+            sha256=hashlib.sha256(content.encode()).hexdigest(),
+            model_identity="qwen35-2b",
+        )
+
+    harness = Harness(
+        {REWRITE_STAGE: [rewrite(CANDIDATE)], SAME_INTENT_STAGE: [reply]},
+        same_intent=CHECK | {"max_reason_characters": 4096},
+        attesting_providers=("local",),
+        prompt_text_record=text_record,
+    )
+    result = await harness.run()
+    record = result.lineage["same_intent"]
+    assert record["verdict"] == verdict and record["reason"] == REASON
+    assert not {key for key in record if key.startswith("rejected_candidate")}
+    assert CANDIDATE not in json.dumps(result.lineage, ensure_ascii=False)
+    assert (
+        result.lineage["candidate_prompt_sha256"] == hashlib.sha256(CANDIDATE.encode()).hexdigest()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_rewrite_over_the_record_byte_cap_is_named_never_cut():
+    check = CHECK | {"max_rejected_candidate_characters": 4096}
+    cap = len(CANDIDATE.encode("utf-8")) - 1
+
+    def reply(kwargs):
+        request = json.loads(kwargs["user_text"])
+        content = json.dumps(
+            {"request_sha256": request["request_sha256"], "verdict": "different", "reason": "x"}
+        )
+        return SimpleNamespace(
+            content=content,
+            sha256=hashlib.sha256(content.encode()).hexdigest(),
+            model_identity="qwen35-2b",
+        )
+
+    harness = Harness(
+        {REWRITE_STAGE: [rewrite(CANDIDATE)], SAME_INTENT_STAGE: [reply]},
+        same_intent=check,
+        attesting_providers=("local",),
+        prompt_text_record=text_record(True, cap),
+    )
+    record = (await harness.run()).lineage["same_intent"]
+    assert record["rejected_candidate_omitted"] == PROMPT_TEXT_TOO_LARGE
+    assert "rejected_candidate" not in record
+    assert "rejected_candidate_truncated" not in record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [None, 7, ["x"]])
+async def test_a_reply_without_a_string_reason_is_refused_and_records_no_text(reason):
+    def reply(kwargs):
+        request = json.loads(kwargs["user_text"])
+        body = {"request_sha256": request["request_sha256"], "verdict": "same"}
+        if reason is not None:
+            body["reason"] = reason
+        content = json.dumps(body)
+        return SimpleNamespace(
+            content=content,
+            sha256=hashlib.sha256(content.encode()).hexdigest(),
+            model_identity="qwen35-2b",
+        )
+
+    harness = Harness(
+        {REWRITE_STAGE: [rewrite(CANDIDATE)], SAME_INTENT_STAGE: [reply]},
+        same_intent=CHECK,
+        attesting_providers=("local",),
+    )
+    result = await harness.run()
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "same_intent_reply_invalid"
+    assert "same_intent" not in result.lineage
 
 
 @pytest.mark.parametrize(

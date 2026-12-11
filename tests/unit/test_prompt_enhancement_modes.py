@@ -240,6 +240,7 @@ class Harness:
         cleanup_seconds: float = 1.0,
         attesting_providers: tuple[str, ...] = (),
         generation: Any = None,
+        prompt_text_record: Any = None,
         **settings: Any,
     ) -> None:
         self.script = {key: list(value) for key, value in (script or {}).items()}
@@ -301,6 +302,7 @@ class Harness:
             model_text_reader=clear_reader(),
             attesting_providers=attesting_providers,
             generation=generation,
+            prompt_text_record=prompt_text_record,
         )
 
     @fixture_reading_job
