@@ -34,6 +34,7 @@ from test_candidate_coordinator import (
     technical_failure,
 )
 from test_correction_gate import ScriptedAuditor, UnusedQwenProvider, _gate_invocation
+from test_correction_gate_prior import generation_ledger, with_prior
 from test_correction_jobs_api import api_limits, authorize, multipart, wait_for_state
 from test_correction_runtime import gate_invocation
 from test_out_of_region_labels import dropped
@@ -159,6 +160,60 @@ async def test_a_clear_prompt_has_no_question(tmp_path: Path) -> None:
     coordinator, auditor = gate(None)
     outcome = await coordinator.run(_gate_invocation(tmp_path))
     assert outcome.clarification is None and auditor.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_none_over_a_generation_ledger_reaches_the_audit_call(tmp_path: Path) -> None:
+    # The generation job already carried out this ledger's reading (five bound rows), so the
+    # planner's ``none`` is not a usable verdict on it (canary gen-cnt-02-r23).
+    ledger = generation_ledger().model_copy(update={"clarification": NONE})
+    assert ledger.requirements
+    coordinator, auditor = gate(NONE, auditor=ScriptedAuditor(mode="no_op"))
+    outcome = await coordinator.run(with_prior(_gate_invocation(tmp_path), ledger=ledger))
+    assert REASON_REQUEST_AMBIGUOUS not in outcome.reason_codes
+    assert outcome.status is PreEditorStatus.NO_OP and outcome.clarification is None
+    assert outcome.ledger_sha256 == ledger.sha256 and auditor.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_usable_question_over_a_generation_ledger_is_still_carried(tmp_path: Path) -> None:
+    ledger = generation_ledger().model_copy(update={"clarification": USABLE})
+    coordinator, auditor = gate(USABLE, auditor=ScriptedAuditor(mode="no_op"))
+    outcome = await coordinator.run(with_prior(_gate_invocation(tmp_path), ledger=ledger))
+    assert outcome.clarification == USABLE and auditor.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_the_same_none_on_a_fresh_edit_ledger_still_ends_as_request_ambiguous(
+    tmp_path: Path,
+) -> None:
+    # Limit (no structural signal tells an unclear edit from a spurious ``none``): the edit path
+    # keeps R-260; only a ledger whose reading was already carried out ignores it.
+    coordinator, auditor = gate(NONE)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.reason_codes == (REASON_REQUEST_AMBIGUOUS,) and auditor.calls == 0
+
+
+# The shapes of gen-cnt-01..04 of configs/evaluation/r3-vast-generation-count-n-plan.json as
+# tagged prompts (the ledger fixture takes explicit kinds; the case wording is not interpreted).
+COUNT_SHAPES = {
+    "gen-cnt-01": "entity:cones, count:four orange traffic cones",
+    "gen-cnt-02": "entity:eggs, entity:basket, count:five eggs, negative:more or fewer",
+    "gen-cnt-03": "entity:children, entity:dog, count:three children, count:one dog, "
+    "negative:anybody else",
+    "gen-cnt-04": "entity:cups, entity:cake, count:two cups, count:one slice",
+}
+
+
+@pytest.mark.parametrize("case", sorted(COUNT_SHAPES))
+def test_a_none_is_ignored_for_every_count_case_ledger_that_was_carried_out(case: str) -> None:
+    coordinator, _ = gate(NONE)
+    ledger = generation_ledger(COUNT_SHAPES[case]).model_copy(update={"clarification": NONE})
+    assert ledger.requirements
+    assert coordinator._honoured_clarification(ledger, carried_out=True) is None
+    assert coordinator._honoured_clarification(ledger, carried_out=False) == NONE
+    usable = ledger.model_copy(update={"clarification": USABLE})
+    assert coordinator._honoured_clarification(usable, carried_out=True) == USABLE
 
 
 @pytest.mark.asyncio

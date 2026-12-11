@@ -639,7 +639,13 @@ class RequirementAuditCoordinator:
         update: dict[str, object] = {}
         if provider_failures:
             update["provider_failures"] = tuple(provider_failures)
-        honoured = None if outcome.ledger is None else self._honoured_clarification(outcome.ledger)
+        honoured = (
+            None
+            if outcome.ledger is None
+            else self._honoured_clarification(
+                outcome.ledger, carried_out=invocation.prior is not None
+            )
+        )
         if honoured is not None:
             update["clarification"] = honoured
         result = trace.result
@@ -668,12 +674,18 @@ class RequirementAuditCoordinator:
             update["image_reading"] = trace.image_reading
         return outcome.model_copy(update=update) if update else outcome
 
-    def _honoured_clarification(self, ledger: RequirementLedger) -> PlannerClarification | None:
+    def _honoured_clarification(
+        self, ledger: RequirementLedger, *, carried_out: bool
+    ) -> PlannerClarification | None:
         """The planner's question when the profile honours it, else ``None``.
 
         Honoured only when ``correction.clarification`` is on, the ledger is complete and
         trusted (an untrusted ledger never ends a job on a model claim), and the question
-        fits ``max_question_characters`` (a longer one is ignored, never cut).
+        fits ``max_question_characters`` (a longer one is ignored, never cut). ``carried_out``
+        is true for a generate-then-correct job (``invocation.prior``): its generation job already
+        carried out this very ledger's reading, so a ``none`` ("no reading can be carried out")
+        contradicts the ledger and is ignored; a ``usable`` question is still carried. Structure
+        only, the question text is never read.
         """
 
         limit = self._clarification_max_characters
@@ -685,6 +697,7 @@ class RequirementAuditCoordinator:
             or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
             or ledger.upgraded_from_version is not None
             or len(found.question) > limit
+            or (carried_out and found.interpretation == CLARIFICATION_NONE)
         ):
             return None
         return found
@@ -959,7 +972,7 @@ class RequirementAuditCoordinator:
                 return _blocked(
                     invocation.request.request_id, OPERATION_RETAG_GRANT_REFUSED, ledger=ledger
                 )
-        ambiguous = self._honoured_clarification(ledger)
+        ambiguous = self._honoured_clarification(ledger, carried_out=invocation.prior is not None)
         if ambiguous is not None and ambiguous.interpretation == CLARIFICATION_NONE:
             # R-260: no usable reading, so no audit call is spent and no edit is attempted;
             # the question is the result (the runtime settles it as ``request_ambiguous``).

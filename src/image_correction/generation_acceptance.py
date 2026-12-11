@@ -48,6 +48,7 @@ from image_correction.auto_reference_audit import (
     JudgedItem,
     run_identity_judgement,
 )
+from image_correction.change_kinds import ChangeKind
 from image_correction.config import GenerationAcceptanceSettings
 from image_correction.count_observation import (
     CountBound,
@@ -597,10 +598,23 @@ class CandidateVerdict:
     # Decision 930: ``(requirement_id, observed, required)`` of each violated COUNT row whose
     # wrong total the qualified route attested; only these may start a count repair.
     count_wrong: tuple[tuple[str, int, int], ...] = ()
+    # Violated predicate-negative rows ("no more, no fewer") whose entities are exactly the ones
+    # the measured COUNT rows count (``count_linked_negatives``); a count repair reads them as
+    # measured by those rows. Ledger bindings only, never wording.
+    count_linked_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.verifier_listed) is not bool:
             raise GenerationAcceptanceError("verdict_identity_invalid")
+        linked = self.count_linked_ids
+        if (
+            type(linked) is not tuple
+            or not all(type(item) is str for item in linked)
+            or len(set(linked)) != len(linked)
+            or (linked and not self.count_wrong)
+            or len(linked) + len(self.count_wrong) > self.violated_count
+        ):
+            raise GenerationAcceptanceError("verdict_count_linked_invalid")
         wrong = self.count_wrong
         if (
             type(wrong) is not tuple
@@ -1327,6 +1341,7 @@ def judge_candidate(
     )
     count_unattested_ids: tuple[str, ...] = ()
     count_wrong: tuple[tuple[str, int, int], ...] = ()
+    count_linked_ids: tuple[str, ...] = ()
     # Byte binding first: nothing else is trusted if the bytes are not the verified bytes.
     digest = hashlib.sha256(candidate.image.data).hexdigest()
     if digest != candidate.image.descriptor.sha256 or digest != candidate.expected_sha256:
@@ -1429,6 +1444,15 @@ def judge_candidate(
                 )
                 is not None
             )
+            count_linked_ids = count_linked_negatives(
+                ledger,
+                {item[0] for item in count_wrong},
+                {
+                    item.requirement_id
+                    for item in checks
+                    if item.status is RequirementStatus.VIOLATED
+                },
+            )
         issues = report_used.payload.new_issues
         if any(item.severity is NewIssueSeverity.BLOCKING for item in issues):
             hard.append("blocking_new_issue")
@@ -1521,6 +1545,7 @@ def judge_candidate(
         primary_verifier=primary_verifier,
         verifier_listed=verifier_listed,
         count_wrong=count_wrong,
+        count_linked_ids=count_linked_ids,
     )
 
 
@@ -1688,6 +1713,38 @@ def count_shortfall_only(result: GenerationAcceptanceResult) -> bool:
     return not result.automatic_passes and any(_count_only_miss(item) for item in result.ranked)
 
 
+def count_linked_negatives(
+    ledger: RequirementLedger, measured: Collection[str], violated: Collection[str]
+) -> tuple[str, ...]:
+    """Violated predicate-negative count rows that the measured COUNT rows already account for.
+
+    A "no more, no fewer" row is a ``negative`` bound to ``predicate`` with change kind
+    ``count`` and the counted entity as its dependency. It is linked only when every entity it
+    depends on is counted by a measured (attested wrong) COUNT row of the ledger, so the
+    attested total is the measurement of that row too. Any other negative (an entity or text
+    exclusion, another change kind, an unmeasured count, another entity) stays unlinked and keeps
+    blocking ``count_only``. Pure ledger structure; never the row text.
+    """
+
+    entities = {
+        entity
+        for item in ledger.requirements
+        if item.kind is RequirementKind.COUNT and item.id in measured
+        for entity in item.depends_on
+    }
+    return tuple(
+        item.id
+        for item in ledger.requirements
+        if item.kind is RequirementKind.NEGATIVE
+        and item.negative_target == "predicate"
+        and item.change_kind is ChangeKind.COUNT
+        and item.id in violated
+        and item.id not in measured
+        and bool(item.depends_on)
+        and entities.issuperset(item.depends_on)
+    )
+
+
 def count_repair_counts(
     verdict: CandidateVerdict, trigger: Literal["count_only", "count_any"]
 ) -> tuple[tuple[str, int, int], ...]:
@@ -1711,7 +1768,8 @@ def count_repair_counts(
         return ()
     if trigger == "count_any":
         return wrong
-    measured = {item[0] for item in wrong}
+    # A violated predicate-negative row linked to a measured COUNT row is measured by that row.
+    measured = {item[0] for item in wrong} | set(verdict.count_linked_ids)
     if (
         verdict.cap_reasons
         or verdict.unverifiable_count

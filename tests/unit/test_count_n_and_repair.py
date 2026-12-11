@@ -12,14 +12,18 @@ import copy
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 import image_correction.generation_pipeline as pipeline_module
 from image_correction.audit_plan import ObservationType, RequirementKind, RequirementStatus
+from image_correction.change_kinds import ChangeKind
 from image_correction.config import (
     GenerationCorrectionSettings,
     GenerationCountRepairSettings,
@@ -27,6 +31,7 @@ from image_correction.config import (
 )
 from image_correction.generation_acceptance import (
     GenerationCountGate,
+    count_linked_negatives,
     count_repair_counts,
     has_count_requirement,
 )
@@ -52,6 +57,9 @@ from tests.unit.generation_acceptance_doubles import (
     DIFFERENT,
     JOB_ID,
     MISSING,
+    NEGATIVE_SATISFIED,
+    NEGATIVE_VIOLATED,
+    UNCLEAR,
     ScriptedTransport,
     count_ledger,
     generation_candidate,
@@ -371,6 +379,243 @@ def test_an_unknown_trigger_is_refused() -> None:
     verdict, _ = _judged(counted=3)
     with pytest.raises(ValueError, match="trigger"):
         count_repair_counts(verdict, "always")  # type: ignore[arg-type]
+
+
+# --- the "no more, no fewer" negative row linked to the measured COUNT row (R-261) ---------
+
+NO_FEWER_ITEMS = (("entity", "horses"), ("entity", "barn"), ("count", "Two horses"))
+NO_FEWER_PROMPT = "Two horses in a barn, no more and no fewer."
+FORBIDDEN_ID = "req_no_fewer_row"
+
+
+def _no_fewer(**negative: Any) -> tuple[str, Any, str, str, str]:
+    """A fielded ledger with a predicate-negative row appended to the planner-bound rows.
+
+    Labelled double: the planner payload of the shared builder cannot carry a typed negative
+    binding, so the row is a copy of the COUNT row with the binding set directly; ``negative``
+    overrides any of those fields.
+    """
+
+    prompt, ledger = count_ledger(NO_FEWER_PROMPT, NO_FEWER_ITEMS, readings=None, tags=("en",))
+    # The ledger orders its rows by id, so each is found by kind and planner excerpt.
+    by_text = {item.text: item.id for item in ledger.requirements}
+    horses, barn, counted = by_text["horses"], by_text["barn"], by_text["Two horses"]
+    row = next(item for item in ledger.requirements if item.id == counted)
+    binding: dict[str, Any] = {
+        "id": FORBIDDEN_ID,
+        "kind": RequirementKind.NEGATIVE,
+        "text": "no more and no fewer",
+        "negative_target": "predicate",
+        "change_kind": ChangeKind.COUNT,
+        "depends_on": (horses,),
+    }
+    forbidden = row.model_copy(update=binding | negative)
+    ledger = _fielded(ledger.model_copy(update={"requirements": (*ledger.requirements, forbidden)}))
+    return prompt, ledger, counted, FORBIDDEN_ID, barn
+
+
+def _judged_no_fewer(
+    *,
+    counted: int = 3,
+    negative_status: str = NEGATIVE_VIOLATED,
+    attesting: bool = True,
+    other: dict[str, str] | None = None,
+    **negative: Any,
+) -> tuple[Any, Any, str, str]:
+    from image_correction.generation_acceptance import judge_candidate
+
+    prompt, ledger, counted_id, forbidden_id, _ = _no_fewer(**negative)
+    keys = {item.id: f"r{index}" for index, item in enumerate(ledger.requirements)}
+    candidate = generation_candidate()
+    statuses = {keys[forbidden_id]: negative_status} | (other or {})
+    if counted != 2:
+        statuses[keys[counted_id]] = DIFFERENT
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        statuses=statuses,
+        counts={
+            keys[counted_id]: {
+                "requested_form": "exactly",
+                "requested_number": 2,
+                "counted": counted,
+            }
+        },
+    )
+    route = _generation_route(report) if attesting else None
+    gate = GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",))
+    verdict = judge_candidate(
+        job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
+    )
+    return verdict, ledger, counted_id, forbidden_id
+
+
+@pytest.mark.parametrize("counted", [1, 3])
+def test_a_violated_no_more_no_fewer_row_is_measured_by_its_attested_count_row(
+    counted: int,
+) -> None:
+    verdict, _, counted_id, forbidden_id = _judged_no_fewer(counted=counted)
+    assert not verdict.passed and verdict.violated_count == 2
+    assert verdict.count_wrong == ((counted_id, counted, 2),)
+    assert verdict.count_linked_ids == (forbidden_id,)
+    expected = ((counted_id, counted, 2),)
+    assert count_repair_counts(verdict, "count_only") == expected
+    assert count_repair_counts(verdict, "count_any") == expected
+
+
+def test_without_an_attesting_route_the_linked_negative_starts_nothing_and_never_passes() -> None:
+    # Documents the limit: ``qualify_only`` builds no route, so no total is attested at all.
+    verdict, _, _, _ = _judged_no_fewer(attesting=False)
+    assert not verdict.passed and verdict.count_wrong == () and verdict.count_linked_ids == ()
+    assert count_repair_counts(verdict, "count_only") == ()
+    assert count_repair_counts(verdict, "count_any") == ()
+
+
+def test_a_satisfied_negative_needs_no_link_and_a_right_count_links_nothing() -> None:
+    verdict, _, counted_id, _ = _judged_no_fewer(negative_status=NEGATIVE_SATISFIED)
+    assert verdict.count_linked_ids == ()
+    assert count_repair_counts(verdict, "count_only") == ((counted_id, 3, 2),)
+    right, _, _, _ = _judged_no_fewer(counted=2)
+    assert right.count_wrong == () and right.count_linked_ids == ()
+    assert count_repair_counts(right, "count_any") == ()
+
+
+@pytest.mark.parametrize(
+    "negative",
+    [
+        {"negative_target": "text"},
+        {"negative_target": None},
+        {"change_kind": ChangeKind.ATTRIBUTE},
+        {"change_kind": None},
+        {"depends_on": ()},
+    ],
+    ids=["text_target", "untyped_target", "other_change_kind", "untyped_change", "no_entity"],
+)
+def test_a_negative_that_is_not_a_typed_count_predicate_stays_unlinked(
+    negative: dict[str, Any],
+) -> None:
+    verdict, _, _, forbidden_id = _judged_no_fewer(**negative)
+    assert forbidden_id not in verdict.count_linked_ids
+    assert verdict.count_linked_ids == ()
+    assert count_repair_counts(verdict, "count_only") == ()
+    assert count_repair_counts(verdict, "count_any")
+
+
+def test_a_negative_about_another_entity_stays_unlinked() -> None:
+    _, _, _, _, barn = _no_fewer()
+    verdict, _, _, _ = _judged_no_fewer(depends_on=(barn,))
+    assert verdict.count_linked_ids == ()
+    assert count_repair_counts(verdict, "count_only") == ()
+
+
+def test_a_negative_that_also_bounds_an_uncounted_entity_stays_unlinked() -> None:
+    # The row names the counted horses and the barn nobody counts: only part of it is measured.
+    _, ledger, counted_id, _, barn = _no_fewer()
+    (horses,) = next(item for item in ledger.requirements if item.id == counted_id).depends_on
+    verdict, _, _, _ = _judged_no_fewer(depends_on=(horses, barn))
+    assert verdict.count_linked_ids == ()
+    assert count_repair_counts(verdict, "count_only") == ()
+    linked, _, _, forbidden_id = _judged_no_fewer(depends_on=(horses,))
+    assert linked.count_linked_ids == (forbidden_id,)
+
+
+def test_a_linked_negative_never_hides_another_unsatisfied_row() -> None:
+    _, ledger, _, _, barn = _no_fewer()
+    barn_key = next(f"r{i}" for i, item in enumerate(ledger.requirements) if item.id == barn)
+    verdict, _, counted_id, _ = _judged_no_fewer(other={barn_key: MISSING})
+    assert verdict.count_linked_ids and verdict.violated_count == 3
+    assert count_repair_counts(verdict, "count_only") == ()
+    assert count_repair_counts(verdict, "count_any") == ((counted_id, 3, 2),)
+    unverifiable, _, _, _ = _judged_no_fewer(other={barn_key: UNCLEAR})
+    assert unverifiable.unverifiable_count == 1
+    assert count_repair_counts(unverifiable, "count_only") == ()
+
+
+def test_the_link_needs_a_trusted_listed_report_like_the_count_itself() -> None:
+    verdict, _, _, _ = _judged_no_fewer()
+    assert count_repair_counts(verdict, "count_only")
+    assert count_repair_counts(replace(verdict, verifier_listed=False), "count_only") == ()
+
+
+def test_a_verdict_refuses_linked_rows_without_a_measured_count() -> None:
+    from image_correction.generation_acceptance import GenerationAcceptanceError
+
+    verdict, _, _, forbidden_id = _judged_no_fewer()
+    for changed in (
+        {"count_wrong": (), "count_linked_ids": (forbidden_id,)},
+        {"count_linked_ids": (forbidden_id, forbidden_id)},
+        {"count_linked_ids": ("a", "b", "c")},
+        {"count_linked_ids": [forbidden_id]},
+    ):
+        with pytest.raises(GenerationAcceptanceError, match="verdict_count"):
+            replace(verdict, **changed)
+
+
+def _row(
+    identifier: str,
+    kind: RequirementKind,
+    *,
+    depends_on: tuple[str, ...] = (),
+    target: str | None = None,
+    change: ChangeKind | None = None,
+) -> Any:
+    return SimpleNamespace(
+        id=identifier, kind=kind, depends_on=depends_on, negative_target=target, change_kind=change
+    )
+
+
+_IDS = st.sampled_from([f"e{index}" for index in range(4)])
+
+
+@st.composite
+def _ledgers(draw: Any) -> tuple[Any, set[str], set[str]]:
+    rows: list[Any] = []
+    for index in range(draw(st.integers(0, 6))):
+        kind = draw(
+            st.sampled_from(
+                [RequirementKind.COUNT, RequirementKind.NEGATIVE, RequirementKind.ENTITY]
+            )
+        )
+        rows.append(
+            _row(
+                f"r{index}",
+                kind,
+                depends_on=tuple(draw(st.lists(_IDS, max_size=3, unique=True))),
+                target=draw(st.sampled_from(["predicate", "text", "none", None, "e0"])),
+                change=draw(st.sampled_from([ChangeKind.COUNT, ChangeKind.ATTRIBUTE, None])),
+            )
+        )
+    ids = [row.id for row in rows]
+    pick = st.sets(st.sampled_from(ids), max_size=len(ids)) if ids else st.just(set())
+    return SimpleNamespace(requirements=tuple(rows)), draw(pick), draw(pick)
+
+
+@given(_ledgers())
+def test_linking_depends_only_on_typed_bindings_and_never_widens(
+    case: tuple[Any, set[str], set[str]],
+) -> None:
+    ledger, measured, violated = case
+    linked = set(count_linked_negatives(ledger, measured, violated))
+    rows = {row.id: row for row in ledger.requirements}
+    counted = {
+        entity
+        for row in ledger.requirements
+        if row.kind is RequirementKind.COUNT and row.id in measured
+        for entity in row.depends_on
+    }
+    for identifier in linked:
+        row = rows[identifier]
+        assert row.kind is RequirementKind.NEGATIVE and row.negative_target == "predicate"
+        assert row.change_kind is ChangeKind.COUNT and identifier in violated
+        assert identifier not in measured and row.depends_on
+        assert set(row.depends_on) <= counted
+    # Monotone: fewer measured count rows or fewer violated rows never link more.
+    for smaller in (set(sorted(measured)[:-1]), set()):
+        assert set(count_linked_negatives(ledger, smaller, violated)) <= linked
+    assert set(count_linked_negatives(ledger, measured, set(sorted(violated)[:-1]))) <= linked
+    # Nothing is measured: nothing links.
+    assert count_linked_negatives(ledger, set(), violated) == ()
 
 
 def _repair_settings(**repair: Any) -> Any:
