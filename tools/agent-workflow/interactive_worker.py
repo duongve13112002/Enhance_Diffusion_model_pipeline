@@ -40,6 +40,8 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "hooks"))
+import pm_invariants  # noqa: E402
+
 import cli_binary  # noqa: E402
 import cli_worker as cw  # noqa: E402
 import shared_file  # noqa: E402
@@ -1754,8 +1756,32 @@ COMMANDS: dict[str, Callable[[dict[str, Any], argparse.Namespace], int]] = {
 }
 
 
+GATED_COMMANDS = (
+    "start",
+    "chat",
+)  # protocol-bound: the commands that dispatch work; status/stop/retire stay open
+
+
+def require_supervisor(config: Path | None = None, state: Path | None = None) -> None:
+    """Decision 939: no worker starts or gets a message while this project's PM supervisor is not alive. Reuses
+    pm_invariants.supervisor_alive (heartbeat record, creation-time identity); only a proved-alive supervisor passes
+    (False, uncertain and an unreadable hook config all refuse). State dir and file name come from configuration."""
+    try:
+        hook_cfg = pm_invariants.load_config(config or pm_invariants.DEFAULT_CONFIG)
+    except pm_invariants.ConfigError as exc:
+        refuse(f"supervisor gate: hook configuration error ({exc}); dispatch refused")
+    folder = state or Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
+    if pm_invariants.supervisor_alive(folder, hook_cfg["supervisor_heartbeat_file"]) is not True:
+        refuse(
+            "the PM supervisor is not running (decision 939): start "
+            "`.tmp/pm-scripts/pm-supervisor.ps1 -MaxMinutes 45` as a PM background task, then retry"
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     a = parse_args(argv)
+    if a.command in GATED_COMMANDS:
+        require_supervisor()
     cfg = load_config(absolute("config", a.config))
     return COMMANDS[a.command](cfg, a)
 

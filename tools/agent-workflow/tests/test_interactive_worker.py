@@ -6,13 +6,14 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import functools
 import json
 import os
 import shutil
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,9 @@ import pytest
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS / "hooks"))
+import pm_invariants  # noqa: E402
+
 import cli_worker as cw  # noqa: E402
 import interactive_worker as iw  # noqa: E402
 
@@ -453,8 +457,14 @@ def test_codex_needs_go_and_config(
 def test_claude_plan_hooks_and_flags(
     cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    profile = {"autocompact_window": 300000, "ctx_nudge": "off", "cache_ttl": "1h", "loop_warning": 0,
-               "timeout_minutes": 240, "advisor": "off"}  # fmt: skip  (committed profiles say "off")
+    profile = {
+        "autocompact_window": 300000,
+        "ctx_nudge": "off",
+        "cache_ttl": "1h",
+        "loop_warning": 0,
+        "timeout_minutes": 240,
+        "advisor": "off",
+    }  # fmt: skip  (committed profiles say "off")
     monkeypatch.setattr(cw, "resolve_profile", lambda role: profile)
     monkeypatch.setattr(cw, "claude_runtime", lambda: {"command": "claude", "install_dirs": []})
     monkeypatch.setattr(
@@ -1257,3 +1267,120 @@ def test_parser_force_unknown_only_on_retire() -> None:
     assert iw.parse_args(["retire", "--name", "w1", "--force-unknown"]).force_unknown is True
     with pytest.raises(SystemExit):
         iw.parse_args(["stop", "--name", "w1", "--force-unknown"])
+
+
+# --- supervisor gate (decision 939) ---
+# Heartbeats are real files with this test process's real identity; the dispatch targets are labelled doubles.
+
+
+def gate_world(monkeypatch: pytest.MonkeyPatch, area: Path) -> tuple[Path, Path, list[str]]:
+    state = area / "pm-state"
+    state.mkdir()
+    monkeypatch.setenv("AGENT_WORKFLOW_STATE_DIR", str(state))
+    hook_cfg = area / "pm_invariants_config.json"
+    hook_cfg.write_text(pm_invariants.DEFAULT_CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
+    ran: list[str] = []
+
+    def double(verb: str) -> Callable[[dict[str, Any], argparse.Namespace], int]:
+        def run(cfg: dict[str, Any], a: argparse.Namespace) -> int:
+            ran.append(verb)
+            return 0
+
+        return run
+
+    for verb in list(iw.COMMANDS):  # nothing may start, message or touch a registry here
+        monkeypatch.setitem(iw.COMMANDS, verb, double(verb))
+    monkeypatch.setattr(iw, "load_config", lambda path=None: {})
+    monkeypatch.setattr(
+        iw, "require_supervisor", functools.partial(iw.require_supervisor, hook_cfg)
+    )
+    return state, hook_cfg, ran
+
+
+def beat(state: Path, pid: int, created: float | None) -> None:
+    (state / "pm-supervisor.json").write_text(
+        json.dumps({"pid": pid, "created": created}), encoding="utf-8"
+    )
+
+
+def finished_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+START_ARGV = (
+    "start --backend claude --name w1 --role dev --cwd C:/x --brief C:/x/b.md --result C:/x/r.md"
+)
+GATED_ARGV = (START_ARGV.split(), ["chat", "--name", "w1", "--message", "hi"])
+
+
+@pytest.mark.parametrize("argv", GATED_ARGV, ids=("start", "chat"))
+@pytest.mark.parametrize("kind", ["missing", "stale", "foreign", "garbage", "no-identity"])
+def test_gate_refuses_without_a_live_supervisor(
+    monkeypatch: pytest.MonkeyPatch, area: Path, argv: list[str], kind: str
+) -> None:
+    state, _hook_cfg, ran = gate_world(monkeypatch, area)
+    mine = os.getpid()
+    if kind == "stale":
+        beat(state, finished_pid(), 1.0)
+    elif kind == "foreign":
+        beat(state, mine, (cw.own_start(mine) or 1.0) + 100000)  # live PID, another creation time
+    elif kind == "garbage":
+        (state / "pm-supervisor.json").write_text("[not json", encoding="utf-8")
+    elif kind == "no-identity":
+        beat(state, mine, None)
+    with pytest.raises(
+        iw.Refused, match=r"supervisor is not running.*pm-supervisor\.ps1 -MaxMinutes 45"
+    ):
+        iw.main(list(argv))
+    assert ran == [] and not list(area.glob("iworkers.json"))
+
+
+@pytest.mark.parametrize("argv", GATED_ARGV, ids=("start", "chat"))
+def test_gate_allows_a_live_supervisor(
+    monkeypatch: pytest.MonkeyPatch, area: Path, argv: list[str]
+) -> None:
+    state, _hook_cfg, ran = gate_world(monkeypatch, area)
+    beat(state, os.getpid(), cw.own_start(os.getpid()))
+    assert iw.main(list(argv)) == 0 and ran == [argv[0]]
+
+
+@pytest.mark.parametrize("argv", [["status"], ["stop", "--name", "w1"], ["retire", "--name", "w1"]])
+def test_gate_leaves_cleanup_and_status_open(
+    monkeypatch: pytest.MonkeyPatch, area: Path, argv: list[str]
+) -> None:
+    _state, _hook_cfg, ran = gate_world(monkeypatch, area)  # no heartbeat at all
+    assert iw.main(argv) == 0 and ran == [argv[0]]
+
+
+@pytest.mark.parametrize("break_key", ["missing", "wrong-type", "path"])
+def test_gate_fails_closed_on_a_bad_hook_config(
+    monkeypatch: pytest.MonkeyPatch, area: Path, break_key: str
+) -> None:
+    state, hook_cfg, ran = gate_world(monkeypatch, area)
+    beat(state, os.getpid(), cw.own_start(os.getpid()))  # alive, so only the config can refuse
+    body = json.loads(hook_cfg.read_text(encoding="utf-8"))
+    if break_key == "missing":
+        del body["supervisor_heartbeat_file"]
+    else:
+        body["supervisor_heartbeat_file"] = 5 if break_key == "wrong-type" else "sub/x.json"
+    hook_cfg.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(iw.Refused, match=r"hook configuration error.*supervisor_heartbeat_file"):
+        iw.main(list(GATED_ARGV[0]))
+    assert ran == []
+
+
+def test_gate_reads_the_configured_heartbeat_name(
+    monkeypatch: pytest.MonkeyPatch, area: Path
+) -> None:
+    state, hook_cfg, ran = gate_world(monkeypatch, area)
+    body = json.loads(hook_cfg.read_text(encoding="utf-8"))
+    body["supervisor_heartbeat_file"] = "other.json"
+    hook_cfg.write_text(json.dumps(body), encoding="utf-8")
+    beat(state, os.getpid(), cw.own_start(os.getpid()))  # default name: not the configured one
+    with pytest.raises(iw.Refused, match="supervisor is not running"):
+        iw.main(list(GATED_ARGV[1]))
+    other = state / "other.json"
+    other.write_text((state / "pm-supervisor.json").read_text(encoding="utf-8"), encoding="utf-8")
+    assert iw.main(list(GATED_ARGV[1])) == 0 and ran == ["chat"]

@@ -59,6 +59,12 @@ launch (measured 2026-12-08).
 ... status [--name N] | chat --name N --message T | stop --name N | retire --name N [--force-unknown] | watch --name N
 ```
 
+**Supervisor gate (decision 939):** `start` and `chat` refuse before any side effect (exit != 0) unless this project's
+supervisor heartbeat is alive (`pm_invariants.supervisor_alive`; state dir `AGENT_WORKFLOW_STATE_DIR` or
+`.tmp/pm-state`, file `supervisor_heartbeat_file` of `hooks/pm_invariants_config.json`; a bad hook config refuses
+too). Fix: run `.tmp/pm-scripts/pm-supervisor.ps1 -MaxMinutes 45` as a PM background task. `status`, `stop`,
+`retire`, `watch` are never gated.
+
 - `start` opens a console window (Windows: `console.windows` shell, title `<window_title_prefix>:<name>`) that
   runs a generated `start.ps1` (POSIX: `start.sh` from `console.posix`; `null` = refused as unsupported). The
   script passes the argv through `subprocess.list2cmdline` into `ProcessStartInfo.Arguments` (Windows PowerShell
