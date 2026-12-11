@@ -801,7 +801,11 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
 
     assert (await planner_failure.run(invocation)).reason_codes == ("planner_execution_failed",)
     assert [record.getMessage() for record in caplog.records] == ["planner_unexpected_error"]
-    assert (await audit_failure.run(invocation)).reason_codes == ("audit_execution_failed",)
+    # The unexpected audit failure names its closed class (the type alone, never the message).
+    assert (await audit_failure.run(invocation)).reason_codes == (
+        "audit_execution_failed",
+        "audit_error_class:runtime_error",
+    )
 
 
 @pytest.mark.asyncio

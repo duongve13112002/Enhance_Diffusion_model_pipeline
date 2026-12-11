@@ -80,6 +80,7 @@ from image_correction.contracts import (
     ExtraVlmCallsUnresolvedError,
     RegistryId,
     Sha256Digest,
+    closed_error_class,
 )
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -963,12 +964,13 @@ class RequirementAuditCoordinator:
                         original_format=invocation.planning.original_prompt.declared_format,
                         policy=invocation.request.policy,
                     )
-                except Exception:
+                except Exception as error:
                     # The rewrite is an addition; its check failing never hides the plan, and
-                    # the compiled instruction stands.
+                    # the compiled instruction stands. The closed class says what failed.
                     trace.result = MergedEditRewrite(
                         MergedEditRewriteEvidence(
-                            status="not_admitted", reason="rewrite_check_failed"
+                            status="not_admitted",
+                            reason=f"rewrite_check_failed:{closed_error_class(error)}",
                         ),
                         None,
                     )
@@ -1035,10 +1037,11 @@ class RequirementAuditCoordinator:
                 *(item for item in (detail, reply_detail) if _REASON_DETAIL.fullmatch(item)),
                 ledger=ledger,
             )
-        except Exception:
+        except Exception as error:
             return _blocked(
                 invocation.request.request_id,
                 "audit_execution_failed",
+                f"audit_error_class:{closed_error_class(error)}",
                 ledger=ledger,
             )
         if not isinstance(execution, AuditExecution):
@@ -1243,17 +1246,28 @@ class RequirementAuditCoordinator:
             return self._synthesized_review(
                 invocation, ledger, execution, auto, trace.image_reading
             )
-        return self._review_outcome(
-            invocation,
-            ledger,
-            execution,
-            reconciliation,
-            plan=execution.plan,
-            auto=auto,
-            region_replan=region_replan,
-            edit_rewrite=None if trace.result is None else trace.result.binding,
-            image_reading=trace.image_reading,
-        )
+        try:
+            return self._review_outcome(
+                invocation,
+                ledger,
+                execution,
+                reconciliation,
+                plan=execution.plan,
+                auto=auto,
+                region_replan=region_replan,
+                edit_rewrite=None if trace.result is None else trace.result.binding,
+                image_reading=trace.image_reading,
+            )
+        except ValueError as error:
+            # A bundle the validators refuse never reaches the editor and never leaves the job
+            # as an unnamed failure: it settles with the check that refused it (closed code).
+            return _blocked(
+                invocation.request.request_id,
+                *_bundle_invalid_reasons(error),
+                ledger=ledger,
+                audit_plan_sha256=plan_sha256,
+                region_replan=region_replan,
+            )
 
     async def _check_region(
         self, hook: RegionReplanHook, plan: AuditPlan, job_id: str, deadline: float | None
@@ -1267,8 +1281,10 @@ class RequirementAuditCoordinator:
             verdict = await run_non_abandonable_thread(hook.check, plan, job_id, deadline)
         except RegionCheckError as error:
             detail = error.detail
-        except Exception:
-            # A SAM, store or mask failure cannot certify the plan: never "in region".
+        except Exception as error:
+            # A SAM, store or mask failure cannot certify the plan: never "in region". The
+            # evidence detail is a closed schema value; the closed class goes to the log.
+            _LOG.warning("region_preview_failed:%s", closed_error_class(error))
             detail = "sam_preview_failed"
         if verdict is None and detail is None:
             detail = "mask_unavailable"
@@ -1355,7 +1371,9 @@ class RequirementAuditCoordinator:
                     )
                 )
                 continue
-            except Exception:
+            except Exception as error:
+                # The evidence detail is a closed schema value; the closed class goes to the log.
+                _LOG.warning("region_replan_failed:%s", closed_error_class(error))
                 attempts.append(
                     RegionReplanAttempt(
                         index=index,
@@ -1521,6 +1539,7 @@ class RequirementAuditCoordinator:
         plan_sha256 = canonical_plan_sha256(plan)
         reconciliation = reconcile_audit_plan(ledger, plan)
         reason: str | None = None
+        refusal: str | None = None
         if (
             reconciliation.outcome is not ReconciliationOutcome.EDIT
             or not reconciliation.edit_authorized
@@ -1544,15 +1563,18 @@ class RequirementAuditCoordinator:
                     auto=auto,
                     image_reading=image_reading,
                 )
-            except ValueError:
+            except ValueError as error:
                 # The bundle validator re-verifies the synthesis record and every
                 # composed instruction; a refusal there is a refused synthesis.
                 reason = "auto_reference_synthesis_invalid"
+                refusal = _bundle_invalid_reasons(error)[1]
         return PreEditorOutcome(
             status=PreEditorStatus.NEEDS_REVIEW,
-            reason_codes=tuple(dict.fromkeys((reason, *auto.evidence.cap_reasons)))[
-                :_MAX_REASON_CODES
-            ],
+            reason_codes=tuple(
+                dict.fromkeys(
+                    (reason, *(() if refusal is None else (refusal,)), *auto.evidence.cap_reasons)
+                )
+            )[:_MAX_REASON_CODES],
             request_id=request_id,
             ledger_sha256=ledger.sha256,
             ledger=ledger,
@@ -1580,12 +1602,12 @@ class RequirementAuditCoordinator:
             original_prompt_sha256=hashlib.sha256(
                 invocation.request.original_prompt.encode("utf-8")
             ).hexdigest(),
-            original_prompt_id=invocation.planning.original_prompt.prompt_id,
-            enhanced_prompt_id=(
-                None
-                if invocation.planning.enhanced_prompt is None
-                else invocation.planning.enhanced_prompt.prompt_id
-            ),
+            # The bound ledger names its own prompt ids. On the planner path they equal the
+            # planning envelope's (``_ledger_matches_invocation``); a prior (generation) ledger
+            # carries the generation job's ids, which the correction job's envelope never has,
+            # and its prompt bytes are bound by digest (``_prior_ledger_matches_request``).
+            original_prompt_id=ledger.original_prompt_id,
+            enhanced_prompt_id=ledger.enhanced_prompt_id,
             enhanced_prompt_sha256=(
                 None
                 if invocation.request.enhanced_prompt is None
@@ -1647,10 +1669,21 @@ class RequirementAuditCoordinator:
         if stage is None:
             return None
         plan = execution.plan
-        receipt = execution_audit_receipt(execution)
-        view = None if receipt is None else audit_receipt_view(receipt)
-        writer = None if view is None else ReaderIdentity(view.provider_id, view.model_id)
         request = invocation.request
+        try:
+            receipt = execution_audit_receipt(execution)
+            view = None if receipt is None else audit_receipt_view(receipt)
+            writer = None if view is None else ReaderIdentity(view.provider_id, view.model_id)
+        except Exception as error:
+            # The audit author is a stage input; a receipt that cannot be read stops the job
+            # with its closed class instead of escaping the gate unnamed.
+            return _blocked(
+                request.request_id,
+                "auto_reference_stage_failed",
+                _auto_reference_failure_detail("stage_run", error),
+                ledger=ledger,
+                audit_plan_sha256=canonical_plan_sha256(plan),
+            )
         merged_input = None
         if merged_plan is not None and self._merged is not None:
             try:
@@ -1914,16 +1947,22 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     """Recompute every model-derived bundle claim before an edit path is reachable."""
 
     if not isinstance(bundle.ledger, RequirementLedger):
-        raise ValueError("review bundle requires a validated complete requirement ledger")
+        raise BundleRefusalError(
+            "ledger_incomplete", "review bundle requires a validated complete requirement ledger"
+        )
     if bundle.ledger.status is not LedgerStatus.COMPLETE:
-        raise ValueError("review bundle requirement ledger is incomplete")
+        raise BundleRefusalError(
+            "ledger_incomplete", "review bundle requirement ledger is incomplete"
+        )
     if (
         bundle.ledger.coverage_verdict is not CoverageVerdict.TRUSTED
         or bundle.ledger.upgraded_from_version is not None
     ):
-        raise ValueError("review bundle requirement coverage is untrusted")
+        raise BundleRefusalError(
+            "coverage_untrusted", "review bundle requirement coverage is untrusted"
+        )
     if bundle.ledger.sha256 != bundle.ledger_sha256:
-        raise ValueError("review bundle ledger hash does not match")
+        raise BundleRefusalError("ledger_hash", "review bundle ledger hash does not match")
     plan = bundle.edit_reference_plan
     if plan is not None and (
         plan.source_sha256 != bundle.source_sha256
@@ -1934,30 +1973,42 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
             and bundle.auto_references.bundle_sha256 != plan.bundle_sha256
         )
     ):
-        raise ValueError("review bundle edit reference plan does not match")
+        raise BundleRefusalError(
+            "edit_reference_plan", "review bundle edit reference plan does not match"
+        )
     if (
         bundle.ledger.original_prompt_id != bundle.original_prompt_id
         or bundle.ledger.original_prompt_sha256 != bundle.original_prompt_sha256
         or bundle.ledger.enhanced_prompt_id != bundle.enhanced_prompt_id
         or bundle.ledger.enhanced_prompt_sha256 != bundle.enhanced_prompt_sha256
     ):
-        raise ValueError("review bundle ledger prompt provenance does not match")
+        raise BundleRefusalError(
+            "prompt_provenance", "review bundle ledger prompt provenance does not match"
+        )
     if not isinstance(bundle.audit_plan, AuditPlan):
-        raise ValueError("review bundle requires a validated audit plan")
+        raise BundleRefusalError("audit_plan", "review bundle requires a validated audit plan")
     if canonical_plan_sha256(bundle.audit_plan) != bundle.audit_plan_sha256:
-        raise ValueError("review bundle audit plan hash does not match")
+        raise BundleRefusalError("audit_plan", "review bundle audit plan hash does not match")
     grant = bundle.prompt_count_authority
     if grant != bundle.audit_plan._prompt_count_authority or (
         grant is not None and grant.job_id != bundle.request_id
     ):
-        raise ValueError("review bundle prompt count authority is not verified")
+        raise BundleRefusalError(
+            "count_authority", "review bundle prompt count authority is not verified"
+        )
     if not isinstance(bundle.reconciliation, ObservationReconciliation):
-        raise ValueError("review bundle requires a deterministic reconciliation")
+        raise BundleRefusalError(
+            "reconciliation", "review bundle requires a deterministic reconciliation"
+        )
     recomputed = reconcile_audit_plan(bundle.ledger, bundle.audit_plan)
     if bundle.reconciliation != recomputed:
-        raise ValueError("review bundle reconciliation does not match ledger and audit plan")
+        raise BundleRefusalError(
+            "reconciliation", "review bundle reconciliation does not match ledger and audit plan"
+        )
     if recomputed.outcome is not ReconciliationOutcome.EDIT or not recomputed.edit_authorized:
-        raise ValueError("review bundle is only valid for an authorized edit reconciliation")
+        raise BundleRefusalError(
+            "reconciliation", "review bundle is only valid for an authorized edit reconciliation"
+        )
     # The Qwen receipt binds the audited plan. Without automatic evidence that is the
     # frozen plan; with it, the plan its synthesis record reverses to (T1).
     audited_plan_sha256 = bundle.audit_plan_sha256
@@ -1971,7 +2022,9 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         bundle.auto_references is not None
         or bundle.region_replan.final_plan_sha256() != bundle.audit_plan_sha256
     ):
-        raise ValueError("review bundle region re-plan evidence does not match the plan")
+        raise BundleRefusalError(
+            "region_replan", "review bundle region re-plan evidence does not match the plan"
+        )
     # B7b: a plan reaches a bundle only after reader 2 let the image numbers stand, and the numbers
     # it confirmed are the ledger's own checked ones.
     reading = bundle.image_reading
@@ -1979,7 +2032,9 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         reading.review is not None
         or (reading.calls > 0 and reading.stated != ledger_stated_numbers(bundle.ledger))
     ):
-        raise ValueError("review bundle image reading does not match the ledger")
+        raise BundleRefusalError(
+            "image_reading", "review bundle image reading does not match the ledger"
+        )
     # M3b: the rewrite restates this bundle's ledger and original prompt; a binding minted for
     # another ledger or prompt is refused (its text, digest and permissions are re-validated by
     # the binding model itself).
@@ -1989,7 +2044,9 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         or rewrite.original_prompt_sha256 != bundle.original_prompt_sha256
         or bundle.auto_references is not None
     ):
-        raise ValueError("review bundle edit rewrite does not match the bundle")
+        raise BundleRefusalError(
+            "edit_rewrite", "review bundle edit rewrite does not match the bundle"
+        )
     # M3c: an admission by the model check must have paired every requirement of this bundle's
     # trusted ledger exactly once, under the kind it has there (the replies are digests only).
     check = None if rewrite is None else rewrite.model_check
@@ -2009,21 +2066,30 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
             != pair.candidate_negative_target
             for pair in check.pairs
         ):
-            raise ValueError("review bundle edit rewrite model check does not match the ledger")
+            raise BundleRefusalError(
+                "rewrite_model_check",
+                "review bundle edit rewrite model check does not match the ledger",
+            )
     if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
-        raise ValueError("review bundle carries two audit receipts")
+        raise BundleRefusalError("audit_receipt", "review bundle carries two audit receipts")
     receipt = bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt
     proof = None if bundle.auto_references is None else bundle.auto_references.model_text_reading
     if proof is not None:
         if not proof.roster or proof.roster[0] != bundle.source_sha256:
-            raise ValueError("model-text reading source roster differs from the review bundle")
+            raise BundleRefusalError(
+                "model_text_reading",
+                "model-text reading source roster differs from the review bundle",
+            )
         if receipt is not None:
             author = audit_receipt_view(receipt)
             if any(
                 (item.provider_id, item.model_id) != (author.provider_id, author.model_id)
                 for item in proof.writers
             ):
-                raise ValueError("model-text reading writer differs from the actual audit author")
+                raise BundleRefusalError(
+                    "model_text_reading",
+                    "model-text reading writer differs from the actual audit author",
+                )
     if receipt is not None:
         try:
             bind_audit_receipt(
@@ -2034,7 +2100,9 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
                 plan_sha256=audited_plan_sha256,
             )
         except AuditReceiptError as error:
-            raise ValueError("audit receipt does not match the frozen review bundle") from error
+            raise BundleRefusalError(
+                "audit_receipt", "audit receipt does not match the frozen review bundle"
+            ) from error
 
 
 def _validate_auto_reference_binding(
@@ -2047,22 +2115,30 @@ def _validate_auto_reference_binding(
     """
 
     if evidence.ledger_sha256 != ledger.sha256:
-        raise ValueError("automatic reference evidence belongs to another ledger")
+        raise BundleRefusalError(
+            "auto_ledger", "automatic reference evidence belongs to another ledger"
+        )
     if (
         evidence.model_text_reading is not None
         and evidence.model_text_reading.receipt.request_sha256 != ledger.original_prompt_sha256
     ):
-        raise ValueError("model-text reading belongs to another original request")
+        raise BundleRefusalError(
+            "model_text_reading", "model-text reading belongs to another original request"
+        )
     entities = {item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY}
     # A sub-span keyword stands for its ledger requirement (C11 round 2).
     recorded = {item.ledger_id for item in evidence.keywords}
     recorded |= {item.requirement_id for item in evidence.excluded}
     if not recorded <= entities:
-        raise ValueError("automatic reference keywords must name ENTITY requirements")
+        raise BundleRefusalError(
+            "auto_keywords", "automatic reference keywords must name ENTITY requirements"
+        )
     try:
         return verify_auto_plan(evidence, plan)
     except (KeyError, TypeError, ValueError) as error:
-        raise ValueError("automatic reference edit binding is invalid") from error
+        raise BundleRefusalError(
+            "auto_edit_binding", "automatic reference edit binding is invalid"
+        ) from error
 
 
 class _MergedTrace:
@@ -2106,21 +2182,52 @@ def _auto_reference_failure_detail(site: str, error: BaseException | None = None
         failure_class = "inconsistent_result"
     elif isinstance(error, AutoReferenceClientError | ConceptRetrievalClientError):
         failure_class = _client_failure_class(error.code, error.status)
-    elif isinstance(error, TimeoutError):
-        failure_class = "timeout"
-    elif isinstance(error, ValueError):
-        failure_class = "value_error"
-    elif isinstance(error, TypeError):
-        failure_class = "type_error"
-    elif isinstance(error, LookupError):
-        failure_class = "lookup_error"
-    elif isinstance(error, OSError):
-        failure_class = "os_error"
-    elif isinstance(error, RuntimeError):
-        failure_class = "runtime_error"
     else:
-        failure_class = "other"
+        failure_class = closed_error_class(error)
     return f"{AUTO_REFERENCE_FAILURE_PREFIX}:{site}:{failure_class}"
+
+
+# Protocol-bound: the reason code of a review bundle its own validators refuse. The check that
+# refused it is named by the ``code`` of ``BundleRefusalError``, a snake_case label authored at each
+# raise site in ``_validate_bundle_integrity`` and ``_validate_auto_reference_binding`` (never a
+# message or a value); ``other`` is a refusal raised outside those checks (for example the
+# outcome's own shape check).
+REVIEW_BUNDLE_INVALID = "review_bundle_invalid"
+_BUNDLE_REFUSAL_CODE = re.compile(r"^[a-z][a-z_]{0,31}$")
+
+
+class BundleRefusalError(ValueError):
+    """A bundle integrity refusal that names its check by a code-authored label."""
+
+    def __init__(self, code: str, message: str) -> None:
+        if not _BUNDLE_REFUSAL_CODE.fullmatch(code):
+            raise ValueError("a bundle refusal code is a short snake_case label")
+        super().__init__(message)
+        self.code = code
+
+
+def bundle_refusal_code(error: ValueError) -> str:
+    """The closed code of the check that refused a bundle (``other`` when none is named)."""
+
+    if isinstance(error, BundleRefusalError):
+        return error.code
+    errors = getattr(error, "errors", None)
+    if callable(errors):
+        try:
+            details = errors(include_url=False, include_context=True, include_input=False)
+        except (TypeError, ValueError):
+            return "other"
+        for item in details:
+            original = (item.get("ctx") or {}).get("error")
+            if isinstance(original, BundleRefusalError):
+                return original.code
+    return "other"
+
+
+def _bundle_invalid_reasons(error: ValueError) -> tuple[str, str]:
+    """The reason codes of a refused bundle: the main code and the named check."""
+
+    return (REVIEW_BUNDLE_INVALID, f"{REVIEW_BUNDLE_INVALID}:{bundle_refusal_code(error)}")
 
 
 def _client_failure_class(code: str, status: int | None = None) -> str:

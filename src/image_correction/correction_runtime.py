@@ -52,6 +52,7 @@ from image_correction.contracts import (
     CorrectionRequest,
     CorrectionRequestV06,
     ExtraVlmCallsUnresolvedError,
+    closed_error_class,
     require_supported_cloud_logical_calls,
 )
 from image_correction.correction_gate import (
@@ -126,6 +127,12 @@ if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
 
 _LOGGER = logging.getLogger(__name__)
+# Protocol-bound: the disposition reason ``planning_gate_exception:<class>`` that says what
+# interrupted the planning gate. The class is ``closed_error_class`` of the error (its type
+# alone), ``gate_timeout`` for the planning deadline or ``gate_cancelled`` for a cancelled gate.
+PLANNING_GATE_EXCEPTION = "planning_gate_exception"
+PLANNING_GATE_TIMEOUT = "gate_timeout"
+PLANNING_GATE_CANCELLED = "gate_cancelled"
 
 
 def _is_replan_rest(job: DurableCorrectionJob) -> bool:
@@ -1025,9 +1032,11 @@ class DurableCorrectionRuntime:
                 expected_etag=current.etag,
                 reason_code="reviewed_fork_imported",
             )
-        except Exception:
+        except Exception as error:
             # A partial import never stays resumable as PLANNING: settle it fail-closed
-            # (or cancelled when requested) and keep whatever evidence was written.
+            # (or cancelled when requested) and keep whatever evidence was written. The error
+            # re-raises to the caller; the log keeps its closed class only.
+            _LOGGER.warning("reviewed_fork_import_failed:%s", closed_error_class(error))
             current = self._store.get_job(job_id)
             if current is not None and current.state is CorrectionJobState.PLANNING:
                 self._store.transition(
@@ -1321,7 +1330,7 @@ class DurableCorrectionRuntime:
             if not done:
                 self._release_planning_cancellation(job.job_id, planning_task)
                 cleanup_task = asyncio.create_task(
-                    self._settle_cancelled_planning(job.job_id, gate_task),
+                    self._settle_cancelled_planning(job.job_id, gate_task, PLANNING_GATE_TIMEOUT),
                     name=f"correction-planning-timeout-cleanup:{job.job_id}",
                 )
                 return await wait_non_abandonable_task(cleanup_task), None
@@ -1329,7 +1338,7 @@ class DurableCorrectionRuntime:
         except asyncio.CancelledError as cancellation:
             self._release_planning_cancellation(job.job_id, planning_task)
             cleanup_task = asyncio.create_task(
-                self._settle_cancelled_planning(job.job_id, gate_task),
+                self._settle_cancelled_planning(job.job_id, gate_task, PLANNING_GATE_CANCELLED),
                 name=f"correction-planning-cancel-cleanup:{job.job_id}",
             )
             try:
@@ -1339,15 +1348,19 @@ class DurableCorrectionRuntime:
             if settled.state is CorrectionJobState.CANCELLED:
                 return settled, None
             raise cancellation from None
-        except Exception:
+        except Exception as error:
             # Released before the settle awaits its thread: a concurrent cancellation
             # request is absorbed by the settle's re-read, never by cancelling this
-            # task mid-settle (WP12-A0 QA P2-3).
+            # task mid-settle (WP12-A0 QA P2-3). The settle records the closed class of the
+            # error (its type alone, never its text) beside the ambiguous-outcome reason.
+            error_class = closed_error_class(error)
+            _LOGGER.warning("planning_gate_exception:%s", error_class)
             self._release_planning_cancellation(job.job_id, planning_task)
             return (
                 await run_non_abandonable_thread(
                     self._settle_interrupted_planning,
                     job.job_id,
+                    error_class,
                 ),
                 None,
             )
@@ -1393,19 +1406,24 @@ class DurableCorrectionRuntime:
             True,
         )
 
-    def _settle_interrupted_planning(self, job_id: str) -> DurableCorrectionJob:
+    def _settle_interrupted_planning(
+        self, job_id: str, error_class: str | None = None
+    ) -> DurableCorrectionJob:
         """Settle a PLANNING job whose gate failed, was cancelled or never started.
 
         A cancellation request committed between the read and the transition makes the
         ETag stale; the settle then re-reads and retries exactly once (WP12-A0 QA P2-3).
+        ``error_class`` is the closed class of what interrupted the gate, when known.
         """
 
         try:
-            return self._settle_interrupted_planning_once(job_id)
+            return self._settle_interrupted_planning_once(job_id, error_class)
         except CorrectionJobConflictError:
-            return self._settle_interrupted_planning_once(job_id)
+            return self._settle_interrupted_planning_once(job_id, error_class)
 
-    def _settle_interrupted_planning_once(self, job_id: str) -> DurableCorrectionJob:
+    def _settle_interrupted_planning_once(
+        self, job_id: str, error_class: str | None = None
+    ) -> DurableCorrectionJob:
         current = self._store.get_job(job_id)
         if current is None:
             raise CorrectionRuntimeError("correction job disappeared")
@@ -1416,7 +1434,7 @@ class DurableCorrectionRuntime:
                 expected_etag=current.etag,
                 reason_code="cancellation_acknowledged",
             )
-        return self._transition_planning_ambiguous(current)
+        return self._transition_planning_ambiguous(current, error_class)
 
     def _persist_planning_outcome(
         self,
@@ -2226,13 +2244,19 @@ class DurableCorrectionRuntime:
     def _transition_planning_ambiguous(
         self,
         current: DurableCorrectionJob,
+        error_class: str | None = None,
     ) -> DurableCorrectionJob:
         if current.candidate_review_mode == "automatic":
+            # The disposition names what interrupted the gate by a closed class, never by text
+            # (the human-review transition below stores one reason code and keeps it unchanged).
             return settle_automatic_exit(
                 self._store,
                 current.job_id,
                 gate_id="G04",
                 reason_code="planning_outcome_ambiguous",
+                extra_reasons=(
+                    () if error_class is None else (f"{PLANNING_GATE_EXCEPTION}:{error_class}",)
+                ),
             )
         return self._store.transition(
             current.job_id,
@@ -2245,11 +2269,14 @@ class DurableCorrectionRuntime:
         self,
         job_id: str,
         gate_task: asyncio.Task[PreEditorOutcome],
+        error_class: str,
     ) -> DurableCorrectionJob:
         gate_task.cancel()
         await run_non_abandonable_thread(self._requirements.cancel, job_id)
         await asyncio.gather(gate_task, return_exceptions=True)
-        return await run_non_abandonable_thread(self._settle_interrupted_planning, job_id)
+        return await run_non_abandonable_thread(
+            self._settle_interrupted_planning, job_id, error_class
+        )
 
     async def _close_owned(self) -> None:
         close_task = asyncio.create_task(

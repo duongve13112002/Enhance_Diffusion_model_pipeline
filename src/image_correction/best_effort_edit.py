@@ -41,11 +41,14 @@ SUPPORT_TRIGGERS: Final[frozenset[str]] = frozenset(
         "sam_provenance_unavailable",
     }
 )
-# The redacted detail the gate adds to ``audit_execution_failed`` (``audit_error:<code>``) and,
-# in merged VLM mode, to ``planner_incomplete`` / ``planner_execution_failed``
-# (``merged_vlm_unavailable:<code>``): a failed merged call is a failed planning step.
+# The redacted detail the gate adds to ``audit_execution_failed`` (``audit_error:<code>``, or
+# ``audit_error_class:<class>`` for an unexpected auditor exception: the closed type label of
+# ``contracts.closed_error_class``) and, in merged VLM mode, to ``planner_incomplete`` /
+# ``planner_execution_failed`` (``merged_vlm_unavailable:<code>``): a failed merged call is a
+# failed planning step.
 _AUDIT_DETAIL = re.compile(
-    r"^(?:audit_error|merged_vlm_unavailable):[A-Za-z0-9][A-Za-z0-9._-]{0,100}$"
+    r"^(?:audit_error|audit_error_class|merged_vlm_unavailable):"
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}$"
 )
 
 # Protocol-bound named reasons a refused best-effort run records beside the unchanged outcome.

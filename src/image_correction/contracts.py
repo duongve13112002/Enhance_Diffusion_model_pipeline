@@ -70,6 +70,30 @@ def require_supported_cloud_logical_calls(role: str, count: object) -> None:
         )
 
 
+def closed_error_class(error: BaseException) -> str:
+    """The closed class label of an exception, from its type alone, never its message.
+
+    The label is one of ``timeout``, ``value_error``, ``type_error``, ``lookup_error``,
+    ``os_error``, ``runtime_error`` or ``other``, so no URL, credential, path or input text can
+    reach a reason code or a log line through it. ``TimeoutError`` is tested first because it is
+    an ``OSError``.
+    """
+
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, ValueError):
+        return "value_error"
+    if isinstance(error, TypeError):
+        return "type_error"
+    if isinstance(error, LookupError):
+        return "lookup_error"
+    if isinstance(error, OSError):
+        return "os_error"
+    if isinstance(error, RuntimeError):
+        return "runtime_error"
+    return "other"
+
+
 _SAFE_RUN_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WINDOWS_RESERVED_NAMES = {
     "CON",

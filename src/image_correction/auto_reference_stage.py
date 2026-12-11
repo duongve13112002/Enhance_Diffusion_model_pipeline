@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -140,6 +141,7 @@ from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionRequest,
     ExtraVlmCallsUnresolvedError,
+    closed_error_class,
 )
 from image_correction.correction_jobs import AUTO_REFERENCE_RECORDS_CURRENT
 from image_correction.count_reader import StagedCountReview
@@ -215,6 +217,7 @@ from image_correction.reviewed_placement import PendingPlacementEvidence
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
+_LOG = logging.getLogger(__name__)
 EXPLICIT_REFERENCES_PRESENT = "explicit_references_present"
 NEGATION_SCOPE_UNPROVEN: Final = "negation_scope_unproven"
 # Protocol-bound failure code: the edit second reader's reply named another model than the reader.
@@ -1571,7 +1574,8 @@ class AutoReferenceStage:
         if catalogue is not None and selector_factory is not None:
             try:
                 selector = selector_factory()
-            except Exception:
+            except Exception as error:
+                _log_stage_failure("catalogue_selector", error)
                 return (
                     None,
                     "catalogue_selection_unavailable",
@@ -1653,6 +1657,7 @@ class AutoReferenceStage:
                 if not cancelled() and record.max_calls_per_job != 0:
                     asyncio.run(select())
             except (Exception, asyncio.CancelledError) as error:
+                _log_stage_failure("catalogue_selection", error)
                 code = STAGE_TIMEOUT if isinstance(error, TimeoutError) else STAGE_ERROR
                 return (
                     None,
@@ -1684,7 +1689,8 @@ class AutoReferenceStage:
         )
         try:
             client = self._client_factory()
-        except Exception:
+        except Exception as error:
+            _log_stage_failure("client_setup", error)
             return None, _CLIENT_SETUP_FAILED, None, outcomes, calls
         try:
             if catalogue is not None:
@@ -1701,7 +1707,8 @@ class AutoReferenceStage:
             return None, "bundle_concept_binding_mismatch", None, outcomes, calls
         except AutoReferenceClientError as error:
             return None, error.code, _failure_detail(error), outcomes, calls
-        except Exception:
+        except Exception as error:
+            _log_stage_failure("retrieval", error)
             return None, _RETRIEVAL_FAILED, None, outcomes, calls
 
     def _use_frozen(
@@ -1856,7 +1863,8 @@ def _split_blocking(
         reply = splitter.split(request, owner_run_id=owner_run_id, timeout_seconds=timeout_seconds)
     except TimeoutError:
         return SPLIT_TIMEOUT, (), sent, None
-    except Exception:
+    except Exception as error:
+        _log_stage_failure("split_provider", error)
         return SPLIT_PROVIDER_FAILURE, (), sent, None
     # Only a reply whose digest proves its text is stored; an unbound one is never kept.
     kept = reply if reply_is_bound(reply) else None
@@ -1887,6 +1895,16 @@ def _ledger_identity(ledger: RequirementLedger) -> tuple[str, str] | None:
     """The planner identity that produced ``ledger``, or ``None`` when it is not one identity."""
 
     return ledger_planner_identity(ledger)
+
+
+def _log_stage_failure(site: str, error: BaseException) -> None:
+    """Log the site and the closed class of a degraded step, never the exception message.
+
+    The step's recorded evidence carries a closed failure code that does not name the class; the
+    evidence is hash-bound, so the class is kept in the log instead.
+    """
+
+    _LOG.warning("auto_reference_stage_degraded:%s:%s", site, closed_error_class(error))
 
 
 def _failure_detail(error: AutoReferenceClientError) -> AutoRetrievalFailureDetail | None:
