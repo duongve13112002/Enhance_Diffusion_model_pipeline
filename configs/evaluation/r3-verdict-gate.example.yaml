@@ -58,6 +58,7 @@ pm_resolution:
       - src/image_correction/openai_embeddings.py
       - src/image_correction/knowledge_api.py
   # The planner fix must add or modify a file at one of these exact project-relative paths.
+  # Decision 933: also the only fix paths for a Claude planner payload_validation refusal.
   planner_fix_paths:
     - src/image_correction/requirement_planner.py
     - src/image_correction/requirement_ledger.py

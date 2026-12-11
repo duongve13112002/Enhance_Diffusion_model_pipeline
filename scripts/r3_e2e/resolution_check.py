@@ -27,6 +27,10 @@ Decision 882 also accepts an archived-profile-bound change for a Claude planner 
 An evaluation timeout requires both its job-owned ambiguous receipt and the same-request 400.
 Decision 885 accepts a failed Claude planner reply through the provider fix-commit form. Its
 successful, identity-verified call receipt must bind to the deciding attempt before any Git check.
+Decision 933 lets a planning abort whose every Claude attempt is a ``response_failure`` of typed
+category ``payload_validation`` (a planner payload refusal) use the planner fix paths instead; the
+sidecar code is ``claude_payload_validation_failure`` and the same call-receipt checks apply. Any
+other category, or a mix of categories, stays refused (885 keeps the provider paths).
 Decision 886 uses those fix paths for a job-bound Claude keyword-judge reply refusal.
 Decision 893 binds a fixed knowledge profile for a zero-reference job whose entire requested
 catalogue selection recorded ``pool_unavailable`` (or the service-side deadline ``pool_failed``
@@ -255,6 +259,12 @@ CODE_CONFIG: Final = "resolution_config_fix_invalid"
 # Protocol-bound: the planner attribution reason and the SDK class/status the receipt serializes.
 CLAUDE_PROVIDER_FAILURE: Final = "claude_provider_failure"
 CLAUDE_RESPONSE_FAILURE: Final = "claude_response_failure"
+# Decision 933: the sidecar code of a refused planner payload, kept apart from 885's reply-form
+# code so each is lifted only by its own configured fix paths.
+CLAUDE_PAYLOAD_FAILURE: Final = "claude_payload_validation_failure"
+CLAUDE_REPLY_CODES: Final = (CLAUDE_RESPONSE_FAILURE, CLAUDE_PAYLOAD_FAILURE)
+# Protocol-bound: the typed planner-attempt category of a reply that parsed but failed the payload.
+PAYLOAD_VALIDATION_CATEGORY: Final = "payload_validation"
 # Protocol-bound: the generation judge's outer code for the reader's local reply refusal.
 KEYWORD_JUDGE_RESPONSE_FAILURE: Final = "vlm_response_validation_failed"
 # Protocol-bound: ClaudeAuditClient encodes the owning job hash prefix and a UUID hex suffix.
@@ -736,6 +746,7 @@ class ClaudeReplyFailure:
     call_id: str
     model_id: str
     response_sha256: str
+    payload_validation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -970,8 +981,15 @@ def _claude_reply_failure(
         attempt is None
         or attempt.get("outcome") != PlannerAttemptOutcome.RESPONSE_FAILURE.value
         or attempt.get("provider_failure_detail") is not None
-        or attempt.get("schema_error_category") not in (None, "json_structure")
     ):
+        return None
+    category = attempt.get("schema_error_category")
+    payload = type(category) is str and category == PAYLOAD_VALIDATION_CATEGORY
+    # Decision 933: a refused payload counts only when every attempt of the job is one.
+    if payload:
+        if not _all_claude_payload_failures(evidence):
+            return None
+    elif category not in (None, "json_structure"):
         return None
     call_id = _claude_attempt_call_id(job_id, attempt)
     model_id = attempt.get("model_id")
@@ -984,7 +1002,24 @@ def _claude_reply_failure(
         or HASH.fullmatch(response_sha256) is None
     ):
         return None
-    return ClaudeReplyFailure(call_id, model_id, response_sha256)
+    return ClaudeReplyFailure(call_id, model_id, response_sha256, payload)
+
+
+def _all_claude_payload_failures(evidence: Mapping[str, Any]) -> bool:
+    attempts = evidence.get("attempts")
+    return (
+        isinstance(attempts, list)
+        and bool(attempts)
+        and all(
+            isinstance(attempt, Mapping)
+            and attempt.get("provider_id") == PROVIDER_CLAUDE
+            and attempt.get("outcome") == PlannerAttemptOutcome.RESPONSE_FAILURE.value
+            and attempt.get("provider_failure_detail") is None
+            and type(attempt.get("schema_error_category")) is str
+            and attempt["schema_error_category"] == PAYLOAD_VALIDATION_CATEGORY
+            for attempt in attempts
+        )
+    )
 
 
 def _keyword_judge_reply_failed(
@@ -1153,7 +1188,11 @@ def read_job(
             elif job.get("reason_code") == PLANNER_IDENTITY_MISSING:
                 reply_failure = _claude_reply_failure(abort_evidence, attribution, receipt.job_id)
                 if reply_failure is not None:
-                    planner_failure = CLAUDE_RESPONSE_FAILURE
+                    planner_failure = (
+                        CLAUDE_PAYLOAD_FAILURE
+                        if reply_failure.payload_validation
+                        else CLAUDE_RESPONSE_FAILURE
+                    )
     row = row_of(job, job_dir / job_file, job_dir.parent)
     return JobBytes(
         job_sha256=receipt.job_sha256,
@@ -1607,6 +1646,7 @@ def validate_resolution_artifacts(
             if code in (CLAUDE_PROVIDER_FAILURE, CLAUDE_RESPONSE_FAILURE)
             else config.planner_fix_paths
         )
+        # CLAUDE_PAYLOAD_FAILURE (decision 933) is a planner defect: planner paths, not provider's.
     elif keyword_judge:
         code = KEYWORD_JUDGE_RESPONSE_FAILURE if job.claude_keyword_judge_failed else None
         fix_paths = config.planner_provider_fix_paths
@@ -1677,9 +1717,11 @@ def validate_resolution_artifacts(
             fix_config=fix_config,
         )
     assert fix_paths is not None
-    if planner and code == CLAUDE_RESPONSE_FAILURE:
+    if planner and code in CLAUDE_REPLY_CODES:
         reply_failure = job.claude_reply_failure
-        if reply_failure is None:
+        if reply_failure is None or reply_failure.payload_validation != (
+            code == CLAUDE_PAYLOAD_FAILURE
+        ):
             raise ResolutionRefusal(CODE_INELIGIBLE)
         _check_claude_reply_call(raw, reply_failure)
     if keyword_judge:
