@@ -758,7 +758,8 @@ async def test_the_handoff_carries_what_acceptance_attested(
     await run_job(service)
     await service.aclose()
     (handoff,) = corrector.calls
-    assert handoff.attested_violations == tuple(AttestedViolation(*row) for row in facts)  # type: ignore[arg-type]
+    expected = tuple(AttestedViolation(*row) for row in facts)  # type: ignore[arg-type]
+    assert handoff.attested_violations == expected
 
 
 @pytest.mark.asyncio
