@@ -14,6 +14,8 @@
 # than about 50 jobs reaches the ledger refusal (fail-closed); no limit was raised.
 correction:
   references:
+    # Decision 683: every references declaration states the frozen-reuse policy (same value as the base).
+    frozen_reuse_unproven_negation: refuse
     negation_judgement:
       mode: second_reader
       timeout_seconds: null

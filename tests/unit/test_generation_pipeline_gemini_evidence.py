@@ -112,7 +112,20 @@ async def test_f1_a_stage_overrun_keeps_the_record_and_the_paid_candidates(
     mode: str,
     ok: int,
 ) -> None:
-    harness = staged_harness(harness_for, mode, ok, deadlines=short_deadlines())
+    # Only the generation stage may overrun: a loaded runner must not push the retrieval or
+    # planning stage (which freezes the sent references) past its own deadline.
+    harness = staged_harness(
+        harness_for,
+        mode,
+        ok,
+        deadlines=short_deadlines(
+            job_seconds=200,
+            planning_seconds=30,
+            retrieval_seconds=30,
+            enhancement_seconds=30,
+            verification_seconds=30,
+        ),
+    )
     job = await harness.run(tmp_path, n=2)
     check_entry(job, harness, mode, completed=ok, outcome="interrupted")
     assert await harness.used() == 2

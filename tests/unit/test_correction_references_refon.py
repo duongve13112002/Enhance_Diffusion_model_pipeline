@@ -77,7 +77,11 @@ def test_the_fragments_set_only_the_correction_references_and_the_correction_sco
     assert set(_yaml(REFERENCES)) == {"correction", "knowledge"}
     assert set(_yaml(REFERENCES)["correction"]) == {"references"}
     assert set(_yaml(C11_REFERENCES)) == {"correction"}
-    assert set(_yaml(C11_REFERENCES)["correction"]["references"]) == {"negation_judgement"}
+    c11_references = _yaml(C11_REFERENCES)["correction"]["references"]
+    # Decision 683: the overlay restates the frozen-reuse policy (same value as the base) so
+    # every references declaration names it; the judgement is the only behavioural change.
+    assert set(c11_references) == {"negation_judgement", "frozen_reuse_unproven_negation"}
+    assert c11_references["frozen_reuse_unproven_negation"] == "refuse"
     # The later C11 window overlays never touch the correction block, so the fragments compose
     # after any of them (those windows load only after the PM registers their manifests).
     for name in ("c11-haiku-laptop-2-gen", "c11-haiku-laptop-3-gen"):

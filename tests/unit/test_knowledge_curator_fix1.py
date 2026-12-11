@@ -343,7 +343,9 @@ def test_f5_mapper_accepts_ordinary_and_manifest_wire_rows(
         cwd=project_tmp,
         capture_output=True,
         text=True,
-        timeout=10,
+        # Hang bound only: Node's cold start plus TypeScript stripping can exceed 10 s on a
+        # loaded shared runner while the probe itself is deterministic.
+        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stderr
