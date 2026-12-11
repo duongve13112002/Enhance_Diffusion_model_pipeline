@@ -908,7 +908,7 @@ def test_the_same_model_label_reaches_the_edit_and_generation_records(
             "planner_provider_id": verification.provider_id,
             "planner_model_id": model,
             "evidence_source": VerificationEvidenceSource.LIVE_SERVICE,
-            "prompt_revision": "OBSERVATION_VERIFY_V07",
+            "prompt_revision": "OBSERVATION_VERIFY_V11",
             "prompt_sha256": "a" * 64,
             "source_sha256": "b" * 64,
             "candidate_sha256": "c" * 64,

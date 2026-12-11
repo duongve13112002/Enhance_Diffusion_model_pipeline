@@ -686,19 +686,20 @@ PINNED_DIGESTS: dict[str, str] = {
     "untrusted-keyword-judge-reader-pinned": (
         "11023fec26e43ae573fcb976567f71e357cd552590dd13a38899465d3e655c7d"
     ),
-    "verification-edit": "daaf9c101fa9b7a22b3224f8d668e6c5ba736fa628e807e486a0048b4a79fee1",
-    "verification-generation": "1dfd8e71cb13143653c724a603fd239578f3e9a80bfdd37c49c38e9cf7f2e8e7",
+    # cgram re-pin: the count fields are plain integers plus a typed count_status (V08 and later).
+    "verification-edit": "34c1df5e9a77a6c9c42aefa988c2653ed80ce51ed167e4982ed72ef5786439a5",
+    "verification-generation": "fceb34e8a027a02262957076a44967affe47c095aed3c4f8a875af4c40e6ce8e",
     "verification-global-structure": (
-        "796c1901303caaa6f15f36ad6db447e5bcd14c3826f844decd2e407b99e39114"
+        "05b4a3c53b895ebd545b3742cef4d78958232f2e8360a9add8d9a94cd6242c33"
     ),
     "verification-legacy-payload": (
         "ca272ea31f99409868f0792db2009632cb0f5008d19e558ffa7e768097b477d6"
     ),
     "verification-not-applicable": (
-        "45b910fa19ec655bca4f2f882ec0a9e28a894fb7ba85ddc79c52b9064a96dc9b"
+        "8f3a5cee4d48d6e0f6e74f00d7774da9fe9d89e27b93999cb2a071f73ca285e0"
     ),
     "verification-source-counts": (
-        "c791ea4bc3f270872abb1334a73157aff64052c0e58ce015353669600d6c770b"
+        "0e743c6b8eb40375722fdc73cd071f68b88e72e284cbd34014d3a14d2ef56f1d"
     ),
 }
 

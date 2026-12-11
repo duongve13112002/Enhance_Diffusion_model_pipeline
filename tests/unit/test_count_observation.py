@@ -53,6 +53,7 @@ from image_correction.observation_verify import (
     verification_schema,
 )
 from image_correction.verification_contracts import RequirementCheck
+from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import change_reading, total_reading
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
@@ -466,6 +467,7 @@ def _reply(**count: Any) -> dict[str, Any]:
         "answer": YES,
     }
     item.update(count)
+    item = typed_count_fields(item)
     return {
         "r0": {"requirement": "a fox", "evidence": "A fox is visible.", "answer": YES},
         "r1": item,
@@ -505,6 +507,7 @@ def test_count_items_read_the_count_before_the_answer() -> None:
         "requested_form",
         "requested_number",
         "counted",
+        "count_status",
         "answer",
     ]
     assert "more or fewer than in SOURCE" in edit["r1"]["properties"]["requested_form"]["enum"]
@@ -521,19 +524,19 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
         assert edit_revision(rows, structural=True) == STRUCTURAL_VERIFY_REVISION
         assert generation_revision(rows) == GEN_OBSERVATION_VERIFY_REVISION
     counted = _rows(_COUNT_ROWS)
-    assert edit_revision(counted, structural=False) == "OBSERVATION_VERIFY_V04"
-    assert edit_revision(counted, structural=True) == "OBSERVATION_VERIFY_V05"
-    assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V02"
+    assert edit_revision(counted, structural=False) == "OBSERVATION_VERIFY_V08"
+    assert edit_revision(counted, structural=True) == "OBSERVATION_VERIFY_V09"
+    assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V03"
     # Decision 302c: only a call that also asks a SOURCE count takes V06/V07.
     sourced = frozenset({1})
-    assert edit_revision(counted, structural=False, sources=sourced) == "OBSERVATION_VERIFY_V06"
-    assert edit_revision(counted, structural=True, sources=sourced) == "OBSERVATION_VERIFY_V07"
+    assert edit_revision(counted, structural=False, sources=sourced) == "OBSERVATION_VERIFY_V10"
+    assert edit_revision(counted, structural=True, sources=sourced) == "OBSERVATION_VERIFY_V11"
     assert {
-        "OBSERVATION_VERIFY_V04",
-        "OBSERVATION_VERIFY_V05",
-        "OBSERVATION_VERIFY_V06",
-        "OBSERVATION_VERIFY_V07",
-        "GEN_OBSERVATION_VERIFY_V02",
+        "OBSERVATION_VERIFY_V08",
+        "OBSERVATION_VERIFY_V09",
+        "OBSERVATION_VERIFY_V10",
+        "OBSERVATION_VERIFY_V11",
+        "GEN_OBSERVATION_VERIFY_V03",
     } == COUNT_REVISIONS
 
 
@@ -609,7 +612,7 @@ def test_a_malformed_count_refuses_the_reply(count: dict[str, Any]) -> None:
 
 def test_a_count_item_without_its_count_fields_refuses_the_reply() -> None:
     reply = _reply()
-    for key in ("requested_form", "requested_number", "counted"):
+    for key in ("requested_form", "requested_number", "counted", "count_status"):
         partial = json.loads(json.dumps(reply))
         partial["r1"].pop(key)
         with pytest.raises(ObservationVerifyError, match="malformed"):
@@ -633,6 +636,7 @@ def test_count_texts_type_against_the_ledger_text_not_the_label() -> None:
         "requested_form": "exactly",
         "requested_number": 3,
         "counted": 3,
+        "count_status": "counted one by one",
         "answer": YES,
     }
     reply = {"r0": item, "other": {"evidence": "Nothing.", "answer": "no other damage"}}
@@ -726,7 +730,7 @@ async def test_a_live_generation_surplus_is_recorded_and_never_passes(bound: boo
 
     transport = ScriptedTransport(per_call=per_call)
     report = await real_verifier(transport).verify_generation_live(request)
-    assert report.provenance.prompt_revision == "GEN_OBSERVATION_VERIFY_V02"
+    assert report.provenance.prompt_revision == "GEN_OBSERVATION_VERIFY_V03"
     assert transport.calls[0].system_text.endswith(GEN_COUNT_SYSTEM_TEXT)
     check = report.payload.checks[index]
     assert check.status is RequirementStatus.UNVERIFIABLE

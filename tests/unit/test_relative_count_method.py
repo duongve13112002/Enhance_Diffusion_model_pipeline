@@ -91,6 +91,7 @@ from tests.support.count_model_context import (  # noqa: F401
     explicit_count_models,
     model_readings,
 )
+from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import (
     application_change,
     fielded_binding,
@@ -856,7 +857,11 @@ RELATIVE_ROW = (("q1", ADD_MORE, True, True, RequirementKind.COUNT),)
 
 def relative_reply(**fields: Any) -> dict[str, Any]:
     return source_reply(requirement=ADD_MORE, requested_number=2, counted=5) | (
-        {"r0": source_reply(requirement=ADD_MORE, requested_number=2, counted=5)["r0"] | fields}
+        {
+            "r0": typed_count_fields(
+                source_reply(requirement=ADD_MORE, requested_number=2, counted=5)["r0"] | fields
+            )
+        }
     )
 
 
@@ -1159,7 +1164,7 @@ def _doubt(name: str, job_id: str) -> tuple[Any, Any, dict[str, Any]]:
         ),
         # Only a call that asked the SOURCE count carries a relative reading.
         "v04_call": (
-            relative_result(provenance={"prompt_revision": "OBSERVATION_VERIFY_V04"}),
+            relative_result(provenance={"prompt_revision": "OBSERVATION_VERIFY_V08"}),
             stored_evidence(good),
             {},
         ),

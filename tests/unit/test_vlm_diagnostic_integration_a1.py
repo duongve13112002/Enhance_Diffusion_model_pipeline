@@ -20,6 +20,7 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
 )
 from image_correction.requirement_planner import RequirementPlanningInvocation
+from tests.support.count_wire import typed_count_fields
 
 RETIRED_MEASUREMENTS = {
     "max_atomic_excerpt_units",
@@ -169,7 +170,7 @@ def test_diagnostic_forwards_the_model_count_to_verification(has_reading, value)
     answer = accepting_verify_reply(request.response_schema())
     for row in answer.values():
         if "counted" in row:
-            row.update(counted=value, requested_number=value)
+            row.update(typed_count_fields({"counted": value, "requested_number": value}))
     report = validate(answer)
     assert report.recommendation.value == ("accept" if has_reading else "review")
     assert [item.count.typed for item in report.checks if item.count is not None] == [has_reading]

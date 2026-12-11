@@ -1,0 +1,110 @@
+{
+ "source": "Qwen3.5-2B GGUF via llama.cpp json_schema, V04 count prompt, probe-raw-2 (2026-12-11); only the r0 count item of each reply is kept",
+ "cases": [
+  {
+   "case": "c01-eggs5-vi-s301",
+   "true_count": 5,
+   "noun": "trứng",
+   "anyof": {
+    "requirement": "5 quả trứng",
+    "evidence": "CANDIDATE shows a wicker basket containing 5 eggs (2 white, 3 brown/orange), which matches the requirement exactly.",
+    "requested_form": "exactly",
+    "requested_number": "none",
+    "counted": "unknown",
+    "answer": "yes - clearly shown"
+   },
+   "integer": {
+    "requirement": "5 quả trứng",
+    "evidence": "CANDIDATE shows a wicker basket containing 5 eggs (2 white, 3 brown/orange), which matches the requirement exactly.",
+    "requested_form": "exactly",
+    "requested_number": 5,
+    "counted": 5,
+    "answer": "yes - clearly shown"
+   }
+  },
+  {
+   "case": "c02-apples3-en-s301",
+   "true_count": 3,
+   "noun": "apples",
+   "anyof": {
+    "requirement": "3 apples",
+    "evidence": "The CANDIDATE image displays three red apples on a white plate, which matches the requirement exactly.",
+    "requested_form": "exactly",
+    "requested_number": "none",
+    "counted": "unknown",
+    "answer": "yes - clearly shown"
+   },
+   "integer": {
+    "requirement": "3 apples",
+    "evidence": "The CANDIDATE image displays three red apples on a white plate, which matches the requirement exactly.",
+    "requested_form": "exactly",
+    "requested_number": 3,
+    "counted": 3,
+    "answer": "yes - clearly shown"
+   }
+  },
+  {
+   "case": "c03-cups4-en-s301",
+   "true_count": 4,
+   "noun": "coffee cups",
+   "anyof": {
+    "requirement": "4 coffee cups",
+    "evidence": "The CANDIDATE image shows four white coffee cups, each on a saucer, arranged in a 2x2 grid on a wooden table.",
+    "requested_form": "exactly",
+    "requested_number": "none",
+    "counted": "unknown",
+    "answer": "yes - clearly shown"
+   },
+   "integer": {
+    "requirement": "4 coffee cups",
+    "evidence": "The CANDIDATE image shows four white coffee cups, each on a saucer, arranged in a 2x2 grid on a wooden table.",
+    "requested_form": "exactly",
+    "requested_number": 4,
+    "counted": 4,
+    "answer": "yes - clearly shown"
+   }
+  },
+  {
+   "case": "c06-bananas7-en-s301",
+   "true_count": 7,
+   "noun": "bananas",
+   "anyof": {
+    "requirement": "7 bananas",
+    "evidence": "The CANDIDATE image shows exactly seven bananas lined up on a granite countertop.",
+    "requested_form": "exactly",
+    "requested_number": "none",
+    "counted": "unknown",
+    "answer": "yes - clearly shown"
+   },
+   "integer": {
+    "requirement": "7 bananas",
+    "evidence": "The CANDIDATE image shows exactly seven bananas lined up on a granite countertop.",
+    "requested_form": "exactly",
+    "requested_number": 7,
+    "counted": 7,
+    "answer": "yes - clearly shown"
+   }
+  },
+  {
+   "case": "c10-dogs1-en-s301",
+   "true_count": 1,
+   "noun": "dog",
+   "anyof": {
+    "requirement": "1 dog",
+    "evidence": "The candidate image shows a single golden retriever dog sitting on green grass in a park, which satisfies the requirement.",
+    "requested_form": "exactly",
+    "requested_number": "none",
+    "counted": "unknown",
+    "answer": "yes - clearly shown"
+   },
+   "integer": {
+    "requirement": "1 dog",
+    "evidence": "The candidate image shows a single golden retriever dog sitting on green grass in a park, which satisfies the requirement.",
+    "requested_form": "exactly",
+    "requested_number": 1,
+    "counted": 1,
+    "answer": "yes - clearly shown"
+   }
+  }
+ ]
+}

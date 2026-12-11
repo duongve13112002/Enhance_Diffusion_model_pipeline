@@ -25,10 +25,12 @@ from typing import Any, Final, Literal
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.count_observation import (
+    CANNOT_COUNT,
+    COUNT_STATUSES,
+    COUNTED_STATUS,
     EDIT_FORMS,
     GENERATION_FORMS,
-    NO_NUMBER,
-    UNKNOWN_COUNT,
+    CountBound,
     CountObservation,
     count_check_status,
     cross_check_attests,
@@ -52,14 +54,14 @@ GEN_OBSERVATION_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V01"] = (
 )
 # Decision 295 F1: a call that asks at least one COUNT item reads the count too. Only such
 # calls change, so a count-free prompt keeps its earlier revision and its evidence.
-COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V04"] = "OBSERVATION_VERIFY_V04"
-COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V05"] = "OBSERVATION_VERIFY_V05"
-GEN_COUNT_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V02"] = "GEN_OBSERVATION_VERIFY_V02"
+COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V08"] = "OBSERVATION_VERIFY_V08"
+COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V09"] = "OBSERVATION_VERIFY_V09"
+GEN_COUNT_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V03"] = "GEN_OBSERVATION_VERIFY_V03"
 # Decision 302c: V04/V05 plus the SOURCE count on the rows whose change the application
 # reads (relative COUNT items and counted removals); only such calls change.
-SOURCE_COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V06"] = "OBSERVATION_VERIFY_V06"
-SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V07"] = (
-    "OBSERVATION_VERIFY_V07"
+SOURCE_COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V10"] = "OBSERVATION_VERIFY_V10"
+SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V11"] = (
+    "OBSERVATION_VERIFY_V11"
 )
 # The revisions whose COUNT checks carry an application-compared count reading.
 COUNT_REVISIONS: frozenset[str] = frozenset(
@@ -76,7 +78,17 @@ SOURCE_REVISIONS: frozenset[str] = frozenset(
     {SOURCE_COUNT_VERIFY_REVISION, SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION}
 )
 OTHER_KEY = "other"
-_COUNT_KEYS = ("requirement", "evidence", "requested_form", "requested_number", "counted", "answer")
+# V08 and later: every count is a plain integer and its typed status follows it (the number is the
+# natural branch of a constrained grammar; "cannot count" is the status, never a string escape).
+_COUNT_KEYS = (
+    "requirement",
+    "evidence",
+    "requested_form",
+    "requested_number",
+    "counted",
+    "count_status",
+    "answer",
+)
 # SOURCE is counted before CANDIDATE, so the candidate count follows the source count.
 _SOURCE_COUNT_KEYS = (
     "requirement",
@@ -84,7 +96,9 @@ _SOURCE_COUNT_KEYS = (
     "requested_form",
     "requested_number",
     "source_counted",
+    "source_count_status",
     "counted",
+    "count_status",
     "answer",
 )
 
@@ -175,18 +189,22 @@ GEN_VERIFY_SYSTEM_TEXT = (
 )
 
 
+_COUNT_STATUS_TEXT = (
+    f'"{COUNTED_STATUS}" when you counted them, or "{CANNOT_COUNT}" when you cannot '
+    "(the number beside it is then ignored)"
+)
 COUNT_SYSTEM_TEXT = (
     "Every rN item that has a counted field is a number requirement. Before answering it, "
     "write requested_form (how the requirement bounds the number: exactly, at least, at "
     "most, more or fewer than in SOURCE when it asks for a change against SOURCE, or no "
-    'number), requested_number (the number it asks for as digits, or "none" when it '
-    "states no number) and counted (how many of the counted things CANDIDATE shows, "
-    'counted one by one, or "unknown" when you cannot count them). Then answer.'
+    "number), requested_number (the number it asks for as digits, 0 when it states no "
+    "number), counted (how many of the counted things CANDIDATE shows, counted one by one, "
+    f"as digits) and count_status ({_COUNT_STATUS_TEXT}). Then answer."
 )
 SOURCE_COUNT_SYSTEM_TEXT = (
     "Every rN item that has a source_counted field asks for a change against SOURCE. Before "
     "counted, write source_counted (how many of the counted things SOURCE shows, counted one "
-    'by one, or "unknown" when you cannot count them).'
+    f"by one, as digits) and source_count_status ({_COUNT_STATUS_TEXT})."
 )
 NOT_APPLICABLE_SYSTEM_TEXT = (
     "An rN item whose answers include "
@@ -197,9 +215,9 @@ NOT_APPLICABLE_SYSTEM_TEXT = (
 GEN_COUNT_SYSTEM_TEXT = (
     "Every rN item that has a counted field is a number requirement. Before answering it, "
     "write requested_form (how the requirement bounds the number: exactly, at least, at "
-    'most, or no number), requested_number (the number it asks for as digits, or "none" '
-    "when it states no number) and counted (how many of the counted things CANDIDATE "
-    'shows, counted one by one, or "unknown" when you cannot count them). Then answer.'
+    "most, or no number), requested_number (the number it asks for as digits, 0 when it "
+    "states no number), counted (how many of the counted things CANDIDATE shows, counted "
+    f"one by one, as digits) and count_status ({_COUNT_STATUS_TEXT}). Then answer."
 )
 
 
@@ -264,12 +282,12 @@ def asks_source(
 EditRevision = Literal[
     "OBSERVATION_VERIFY_V02",
     "OBSERVATION_VERIFY_V03",
-    "OBSERVATION_VERIFY_V04",
-    "OBSERVATION_VERIFY_V05",
-    "OBSERVATION_VERIFY_V06",
-    "OBSERVATION_VERIFY_V07",
+    "OBSERVATION_VERIFY_V08",
+    "OBSERVATION_VERIFY_V09",
+    "OBSERVATION_VERIFY_V10",
+    "OBSERVATION_VERIFY_V11",
 ]
-GenerationRevision = Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"]
+GenerationRevision = Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03"]
 
 
 def edit_revision(
@@ -331,17 +349,22 @@ def _bounded_integer() -> dict[str, Any]:
 
 def _count_item(label: str, *, generation: bool, source: bool = False) -> dict[str, Any]:
     forms = GENERATION_FORMS if generation else EDIT_FORMS
-    counted = {"anyOf": [_bounded_integer(), {"type": "string", "enum": [UNKNOWN_COUNT]}]}
-    # The count fields come before the answer, so the answer follows the count.
+    # Every number is a plain bounded integer (no anyOf string escape: under a llama.cpp grammar a
+    # small model took the string branch 184 of 184 times). "Cannot count" is the typed status
+    # that follows the number. The count fields come before the answer.
+    status = {"type": "string", "enum": list(COUNT_STATUSES)}
     properties: dict[str, Any] = {
         "requirement": {"type": "string", "const": label},
         "evidence": {"type": "string", "pattern": EVIDENCE_PATTERN},
         "requested_form": {"type": "string", "enum": list(forms)},
-        "requested_number": {
-            "anyOf": [_bounded_integer(), {"type": "string", "enum": [NO_NUMBER]}]
-        },
-        **({"source_counted": counted} if source else {}),
-        "counted": counted,
+        "requested_number": _bounded_integer(),
+        **(
+            {"source_counted": _bounded_integer(), "source_count_status": dict(status)}
+            if source
+            else {}
+        ),
+        "counted": _bounded_integer(),
+        "count_status": dict(status),
         "answer": {"type": "string", "enum": list(_REQUIREMENT_ANSWERS)},
     }
     return {
@@ -567,20 +590,33 @@ def _answered(
     return answers[answer], _evidence(item, key)
 
 
-def _wire_count(value: object, token: str, field: str) -> int | None:
-    """An integer, or ``None`` for the token or an integer outside ``0..COUNT_VALUE_MAX``.
+def _wire_count(
+    value: object, status: object, field: str, status_field: str | None = None
+) -> int | None:
+    """A typed integer the reply counted, else ``None``.
 
-    The Claude projection drops the integer bounds, so an out-of-range number is read as
-    no number (the check cannot pass); any other type refuses the reply. ``field`` is the
-    wire path of the value (``r3.counted``).
+    Fail-closed invariant: a number is read only when it is a real ``int`` (never a bool, float,
+    string or null) AND its ``status`` is exactly ``COUNTED_STATUS``. ``CANNOT_COUNT`` voids the
+    number beside it whatever it is; any other status or number type refuses the reply. The
+    Claude projection drops the integer bounds, so an out-of-range number is read as no number
+    (the check cannot pass). ``status_field`` is the wire path of the status; ``None`` reads a
+    number that carries no status (``requested_number``). ``field`` is the wire path of the
+    value (``r3.counted``).
     """
 
-    if isinstance(value, str) and value == token:
-        return None
     if type(value) is not int:
         raise ObservationVerifyError(
             f"verification count for {field} is malformed", "count_malformed", field
         )
+    if status_field is not None:
+        if type(status) is not str or status not in COUNT_STATUSES:
+            raise ObservationVerifyError(
+                f"verification count status for {status_field} is malformed",
+                "count_malformed",
+                status_field,
+            )
+        if status != COUNTED_STATUS:
+            return None
     return value if 0 <= value <= COUNT_VALUE_MAX else None
 
 
@@ -621,14 +657,21 @@ def _counted(
             "count_form_not_allowed",
             f"{key}.requested_form",
         )
+    requested = _wire_count(item["requested_number"], None, f"{key}.requested_number")
     observation = observe_count(
         count_text,
         forms[form],
-        _wire_count(item["requested_number"], NO_NUMBER, f"{key}.requested_number"),
-        _wire_count(item["counted"], UNKNOWN_COUNT, f"{key}.counted"),
+        # The form "no number" states none: the integer beside it is a placeholder, never read.
+        None if forms[form] is CountBound.UNQUANTIFIED else requested,
+        _wire_count(item["counted"], item["count_status"], f"{key}.counted", f"{key}.count_status"),
         count_entities,
         (
-            _wire_count(item["source_counted"], UNKNOWN_COUNT, f"{key}.source_counted")
+            _wire_count(
+                item["source_counted"],
+                item["source_count_status"],
+                f"{key}.source_counted",
+                f"{key}.source_count_status",
+            )
             if source
             else None
         ),

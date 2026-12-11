@@ -43,7 +43,7 @@ BoundedEvidence = Annotated[str, Field(min_length=1, max_length=MAX_EVIDENCE_TEX
 BoundedUncertainty = Annotated[str, Field(min_length=1, max_length=MAX_UNCERTAINTY_TEXT)]
 # Protocol-bound: the wire value of the `prompts/` template set revision (vlm_prompts
 # PROMPT_REVISION) that stored provenance carries; older than, and unrelated to, the
-# OBSERVATION_VERIFY_V06 call protocol.
+# OBSERVATION_VERIFY_V10 call protocol.
 LegacyVisualRevision = Literal["V06"]
 LEGACY_VISUAL_REVISION: Final[LegacyVisualRevision] = "V06"
 
@@ -486,10 +486,10 @@ class VerificationProvenance(VerificationModel):
         "OBSERVATION_VERIFY_V01",
         "OBSERVATION_VERIFY_V02",
         "OBSERVATION_VERIFY_V03",
-        "OBSERVATION_VERIFY_V04",
-        "OBSERVATION_VERIFY_V05",
-        "OBSERVATION_VERIFY_V06",
-        "OBSERVATION_VERIFY_V07",
+        "OBSERVATION_VERIFY_V08",
+        "OBSERVATION_VERIFY_V09",
+        "OBSERVATION_VERIFY_V10",
+        "OBSERVATION_VERIFY_V11",
     ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest

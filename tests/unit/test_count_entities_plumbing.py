@@ -20,6 +20,7 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     _validate_generation_output,
 )
+from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import fielded_ledger
 from tests.unit.generation_acceptance_doubles import generation_candidate
 from tests.unit.test_reviewed_ledger_simulation import _build, _envelope
@@ -80,11 +81,9 @@ def _reply(request: Any, **count: Any) -> str:
             "answer": _SATISFIED,
         }
         if item.kind is RequirementKind.COUNT:
-            row |= {
-                "requested_form": "at least",
-                "requested_number": 3,
-                "counted": 5,
-            } | count
+            row |= typed_count_fields(
+                {"requested_form": "at least", "requested_number": 3, "counted": 5} | count
+            )
         reply[f"r{index}"] = row
     reply["other"] = {"evidence": "Nothing else.", "answer": "no other damage"}
     return json.dumps(reply)
@@ -189,6 +188,7 @@ def test_the_assembly_applies_the_entities_it_is_given() -> None:
             "requested_form": "at least",
             "requested_number": 3,
             "counted": 5,
+            "count_status": "counted one by one",
             "answer": _SATISFIED,
         },
         "other": {"evidence": "Nothing else.", "answer": "no other damage"},

@@ -92,7 +92,7 @@ def counted(
     keep: RequirementStatus | None = None,
     preservation: PreservationStatus | None = None,
     reading: CountObservation | None = None,
-    revision: str = "OBSERVATION_VERIFY_V04",
+    revision: str = "OBSERVATION_VERIFY_V08",
 ) -> Any:
     """``report`` with a count reading on q1 under a count prompt revision (test-only)."""
 
@@ -624,7 +624,7 @@ T2_CHAIN_DOUBTS: dict[str, Callable[[Any], Any]] = {
     # Decision 306b: an overlapping removal took a kept cup too, 1 left of M = 3, k = 1.
     "kept_instance_lost": lambda result: t2_chain(result, reading=t2_reading(observed=1)),
     "count_revision_without_source": lambda result: t2_chain(
-        result, revision="OBSERVATION_VERIFY_V04"
+        result, revision="OBSERVATION_VERIFY_V08"
     ),
     "keep_violated": lambda result: t2_chain(result, keep=RequirementStatus.VIOLATED),
     "partial_chain": lambda result: t2_chain(result).model_copy(

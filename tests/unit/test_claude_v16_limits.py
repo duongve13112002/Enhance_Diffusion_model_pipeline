@@ -20,6 +20,7 @@ from image_correction.auto_reference_negation_judge import run_negation_judgemen
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeStageRequest
 from image_correction.claude_schema import (
+    CLAUDE_MAX_UNION_PARAMETERS,
     project_claude_response_schema,
     validate_claude_planner_branches,
     validate_claude_schema_budget,
@@ -364,27 +365,36 @@ async def test_prompt_only_v16_captures_only_safe_bounded_parse_failure(
         assert not (tmp_path / directory).exists()
 
 
-@pytest.mark.parametrize(("generation", "maximum_rows"), [(True, 8), (False, 5)])
-async def test_count_verification_refuses_an_over_limit_wire_before_dispatch(
-    tmp_path: Path, generation: bool, maximum_rows: int
+@pytest.mark.parametrize(("generation", "rows"), [(True, 9), (False, 6), (True, 20), (False, 20)])
+def test_count_verification_wire_adds_no_union_parameter(
+    tmp_path: Path, generation: bool, rows: int
 ) -> None:
-    transport, ledger, factory = client(tmp_path)
-    verifier = request(role="verification")
-
-    def render(rows: int) -> ClaudeStageRequest:
-        requirements = tuple((f"count row {i}", True, RequirementKind.COUNT) for i in range(rows))
-        schema = verification_schema(
-            requirements,
-            (),
-            generation=generation,
-            sources=frozenset() if generation else frozenset(range(rows)),
-        )
-        return replace(verifier, schema=schema)
-
-    kwargs, _ = transport.prepare(render(maximum_rows))
+    # cgram: the count fields are plain integers plus a typed status, so a count row adds no
+    # union-valued parameter (the old anyOf [integer, string] fields capped Claude at 8 or 5 rows).
+    transport, _, _ = client(tmp_path)
+    requirements = tuple((f"count row {i}", True, RequirementKind.COUNT) for i in range(rows))
+    schema = verification_schema(
+        requirements,
+        (),
+        generation=generation,
+        sources=frozenset() if generation else frozenset(range(rows)),
+    )
+    assert measure(project_claude_response_schema(schema)).union_valued_properties == 0
+    kwargs, _ = transport.prepare(replace(request(role="verification"), schema=schema))
     _assert_limits(kwargs["output_config"]["format"]["schema"])
-    excessive = render(maximum_rows + 1)
-    assert measure(project_claude_response_schema(excessive.schema)).union_valued_properties == 18
+
+
+async def test_an_over_limit_union_wire_is_refused_before_dispatch(tmp_path: Path) -> None:
+    transport, ledger, factory = client(tmp_path)
+    union = {"anyOf": [{"type": "integer"}, {"type": "string", "enum": ["none"]}]}
+    properties = {f"u{i}": dict(union) for i in range(CLAUDE_MAX_UNION_PARAMETERS + 1)}
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(properties),
+        "properties": properties,
+    }
+    excessive = replace(request(role="verification"), schema=schema)
     with pytest.raises(ClaudeSetupError, match="union parameter limit"):
         await transport.complete(excessive, dict)
     assert not factory.calls and ledger.counts()["consumed_or_held"] == 0

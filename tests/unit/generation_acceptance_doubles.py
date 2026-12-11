@@ -70,6 +70,7 @@ from image_correction.visual_verifier import (
     generation_references_sha256,
     generation_requirements_sha256,
 )
+from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import fielded_ledger
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -333,7 +334,7 @@ def observation_reply(
         if "counted" in prop["properties"]:
             if counts is None or key not in counts:
                 raise ValueError("COUNT reply requires an explicit model count response")
-            reply[key].update(counts[key])
+            reply[key].update(typed_count_fields(counts[key]))
     return json.dumps(reply, ensure_ascii=False)
 
 
@@ -447,7 +448,7 @@ def report_for_request(
         if item.kind is RequirementKind.COUNT:
             if counts is None or key not in counts:
                 raise ValueError("COUNT report requires an explicit model count response")
-            reply[key].update(counts[key])
+            reply[key].update(typed_count_fields(counts[key]))
     reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
     rows = tuple(
         (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)

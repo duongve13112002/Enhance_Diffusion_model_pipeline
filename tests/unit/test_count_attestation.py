@@ -153,7 +153,7 @@ def counted_result(
     trusted = type(visual.provenance).model_validate(
         {
             **visual.provenance.model_dump(exclude={"relation"}),
-            "prompt_revision": "OBSERVATION_VERIFY_V04",
+            "prompt_revision": "OBSERVATION_VERIFY_V08",
             **(provenance or {}),
         }
     )
@@ -879,7 +879,7 @@ async def test_a_t1_counted_removal_keeps_its_ordinary_pass(project_tmp: Path) -
 
 REMOVE_ONE = "Remove one of the cups"
 REMOVE_TWO = "Remove two of the cups"
-V06 = {"prompt_revision": "OBSERVATION_VERIFY_V06"}
+V06 = {"prompt_revision": "OBSERVATION_VERIFY_V10"}
 DIGEST = "0" * 64
 
 
@@ -1125,7 +1125,7 @@ async def test_a_t2_reading_without_the_same_stored_m_keeps_g17(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("observed", "revision"),
-    [(5, "OBSERVATION_VERIFY_V06"), (4, "OBSERVATION_VERIFY_V06"), (5, "OBSERVATION_VERIFY_V04")],
+    [(5, "OBSERVATION_VERIFY_V10"), (4, "OBSERVATION_VERIFY_V10"), (5, "OBSERVATION_VERIFY_V08")],
 )
 async def test_a_relative_count_never_attests(
     project_tmp: Path, observed: int, revision: str

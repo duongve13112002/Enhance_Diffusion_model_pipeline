@@ -35,6 +35,7 @@ from image_correction.requirement_ledger import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.count_wire import typed_count_fields
 from tests.unit.test_requirement_planner import valid_payload
 from tests.unit.test_vlm_diagnostic import (
     FakeSecretLoader,
@@ -438,7 +439,15 @@ def answer_for(schema: dict[str, Any]) -> str:
             entry["requirement"] = requirement.get("const", (requirement.get("enum") or [None])[0])
         if "counted" in fields:
             # Decision 295 F1: a COUNT item also reads the count; the double cannot count.
-            entry.update(requested_form="no number", requested_number="none", counted="unknown")
+            entry.update(
+                typed_count_fields(
+                    {
+                        "requested_form": "no number",
+                        "requested_number": "none",
+                        "counted": "unknown",
+                    }
+                )
+            )
         reply[key] = entry
     return json.dumps(reply)
 

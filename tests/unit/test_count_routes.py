@@ -649,7 +649,7 @@ def test_a_reading_of_one_language_never_attests_under_another() -> None:
         route_kind="vlm",
         provider_id="qwen",
         model_id="qwen35-2b",
-        kinds=(QualifiedKind("total", "OBSERVATION_VERIFY_V04", 9),),
+        kinds=(QualifiedKind("total", "OBSERVATION_VERIFY_V08", 9),),
         language_sets=ENGLISH_SIGNATURES,
     )
     for code in _TAGS:
@@ -768,7 +768,7 @@ def test_an_unattested_generation_count_is_unverifiable_never_satisfied(
     _, report = _verdict(None)
     route_changes: dict[str, dict[str, Any]] = {
         "other_model": {"model_id": "qwen-other"},
-        "other_revision": {"kinds": (QualifiedKind("total", "OBSERVATION_VERIFY_V04", 9),)},
+        "other_revision": {"kinds": (QualifiedKind("total", "OBSERVATION_VERIFY_V08", 9),)},
         "other_language": {"language_sets": frozenset({frozenset({"de"})})},
         "below_max": {"kinds": (QualifiedKind("total", report.provenance.prompt_revision, 1),)},
         "other_kind": {"route_kind": "sam"},
@@ -885,7 +885,7 @@ def test_an_agreement_route_is_labelled_with_its_members() -> None:
     assert method_labels(with_block(dev(), **ROUTE_NONE))["count_route"] == "none"
 
 
-@pytest.mark.parametrize("revision", ["OBSERVATION_VERIFY_V04", "generation"])
+@pytest.mark.parametrize("revision", ["OBSERVATION_VERIFY_V08", "generation"])
 def test_generation_never_attests_under_the_claude_route(revision: str) -> None:
     # Decision 309 (slice 2b): the claude qualification measured the SOURCE + CANDIDATE edit
     # shape; a generation row is read by the generation verifier, never by the claude counter,

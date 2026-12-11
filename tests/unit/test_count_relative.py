@@ -50,6 +50,7 @@ from tests.support.count_model_context import (  # noqa: F401
     count_bindings,
     explicit_count_models,
 )
+from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import (
     application_change,
     attested_change,
@@ -645,7 +646,7 @@ def source_reply(**fields: Any) -> dict[str, Any]:
         "answer": "yes - clearly shown",
     }
     return {
-        "r0": item | fields,
+        "r0": typed_count_fields(item | fields),
         OTHER_KEY: {"evidence": "Nothing else.", "answer": "no other damage"},
     }
 
@@ -673,7 +674,9 @@ def test_the_source_count_comes_before_the_candidate_count() -> None:
         "requested_form",
         "requested_number",
         "source_counted",
+        "source_count_status",
         "counted",
+        "count_status",
         "answer",
     ]
     text = render_verification_user_text(

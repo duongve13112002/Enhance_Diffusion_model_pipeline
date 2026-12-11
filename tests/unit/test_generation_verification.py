@@ -202,7 +202,7 @@ def test_a_count_ledger_call_reads_counts() -> None:
     )
     call = real_verifier(ScriptedTransport()).build_generation_call(request)
     # The planner-bound ledger has a COUNT item ("Two horses"), so the call reads counts.
-    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V02"
+    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V03"
     assert call.system_text == GEN_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
     assert json.loads(call.user_text)["protocol_revision"] == GEN_COUNT_VERIFY_REVISION
 

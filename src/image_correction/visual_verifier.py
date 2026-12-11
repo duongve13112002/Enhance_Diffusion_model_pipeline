@@ -661,7 +661,7 @@ class GenerationVerificationProvenance(VerificationModel):
     planner_model_id: RegistryId
     evidence_source: Literal[VerificationEvidenceSource.LIVE_SERVICE]
     # V02 (decision 295 F1) is the same call with count fields on COUNT items.
-    prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"]
+    prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03"]
     prompt_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
     requirements_sha256: Sha256Digest
@@ -1647,7 +1647,7 @@ def _edit_prompt_revision(call: VisualVerifierCall) -> LegacyVisualRevision | Ed
     """The edit-path revision of a call; a generation revision never reaches edit provenance."""
 
     revision = call.prompt_revision
-    if revision in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"}:
+    if revision in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03"}:
         raise VisualVerifierError(
             "visual_prompt_revision_invalid", "An edit verification used a generation prompt."
         )
@@ -1658,7 +1658,7 @@ def _generation_prompt_revision(call: VisualVerifierCall) -> GenerationRevision:
     """The generation revision of a call; an edit revision never reaches generation provenance."""
 
     revision = call.prompt_revision
-    if revision not in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"}:
+    if revision not in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03"}:
         raise VisualVerifierError(
             "visual_prompt_revision_invalid", "A generation verification used an edit prompt."
         )

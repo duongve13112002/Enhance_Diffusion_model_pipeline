@@ -48,9 +48,14 @@ from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementStatus
 from image_correction.language_fields import CountReading as FieldCountReading
 
-# Protocol-bound wire tokens for "the requirement states no number" and "I cannot count".
-NO_NUMBER: Final = "none"
+# Protocol-bound wire token of the count-removal selection reply ("I cannot count").
 UNKNOWN_COUNT: Final = "unknown"
+# Protocol-bound wire values of the verifier's ``count_status`` fields (V08 and later). The count
+# fields are plain integers so a small model under a constrained grammar writes its number; the
+# honest "I cannot count" is this separate, typed status and voids the number beside it.
+COUNTED_STATUS: Final = "counted one by one"
+CANNOT_COUNT: Final = "cannot count"
+COUNT_STATUSES: Final = (COUNTED_STATUS, CANNOT_COUNT)
 
 
 class ClaimKind(StrEnum):
@@ -646,10 +651,12 @@ def attested_change(
 
 
 __all__ = [
+    "CANNOT_COUNT",
     "COMPARABLE_BOUNDS",
+    "COUNTED_STATUS",
+    "COUNT_STATUSES",
     "EDIT_FORMS",
     "GENERATION_FORMS",
-    "NO_NUMBER",
     "UNKNOWN_COUNT",
     "ClaimKind",
     "CountBound",

@@ -618,7 +618,7 @@ def test_the_attested_positive_share_gate_is_run_wide_at_the_threshold(
         {"verifier_provider_id": "gemini"},
         {"candidate_sha256": "c" * 64},
         {"source_sha256": "c" * 64},
-        {"prompt_revision": "OBSERVATION_VERIFY_V05"},
+        {"prompt_revision": "OBSERVATION_VERIFY_V09"},
         {"evidence_source": VerificationEvidenceSource.REVIEWED_REPLAY, "replay_reviewed": True},
     ],
 )
@@ -1018,7 +1018,7 @@ ADMISSION_SIGNATURES = sorted({*EXPECTED_LANGUAGE_SET.values()} - {frozenset()},
 @given(
     provider=st.sampled_from(["qwen", "gemini"]),
     model=st.sampled_from(["qwen35-2b", "qwen35-9b"]),
-    revision=st.sampled_from(sorted({*KIND_REVISIONS.values(), "OBSERVATION_VERIFY_V05"})),
+    revision=st.sampled_from(sorted({*KIND_REVISIONS.values(), "OBSERVATION_VERIFY_V09"})),
     escalated=st.booleans(),
     maximum=st.integers(0, 12),
     qualified=st.sets(st.sampled_from(["total", "relative"])),
@@ -1044,7 +1044,7 @@ ADMISSION_SIGNATURES = sorted({*EXPECTED_LANGUAGE_SET.values()} - {frozenset()},
 )  # fmt: skip
 # Only the prompt revision is wrong: a V05 call, and a V06 call read as a total.
 @example(
-    "qwen", "qwen35-2b", "OBSERVATION_VERIFY_V05", False, 5, {"total"},
+    "qwen", "qwen35-2b", "OBSERVATION_VERIFY_V09", False, 5, {"total"},
     [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 @example(
