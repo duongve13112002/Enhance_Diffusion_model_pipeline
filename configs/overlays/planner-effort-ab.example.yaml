@@ -45,6 +45,8 @@ claude:
     planner_primary:
       enabled: true
       repair_attempts: 0
+      # 0: a pre-registered one-call-per-cell arm; its harness refuses > 0 (decision 941 not applied).
+      max_fresh_attempts_after_unusable_reply: 0
     planner_fallback:
       enabled: false
     audit:
