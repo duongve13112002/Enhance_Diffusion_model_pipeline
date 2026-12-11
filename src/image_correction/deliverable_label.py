@@ -60,6 +60,9 @@ REASON_REASONS_TRUNCATED: Final = "reason_codes_truncated"
 # image is delivered ``unverified``, the question rides beside it).
 REASON_REQUEST_AMBIGUOUS: Final = "request_ambiguous"
 REASON_INTERPRETATION_UNCONFIRMED: Final = "interpretation_unconfirmed"
+# Corfix: a generation verifier attested a mandatory row violated, but the correction's plan did
+# not carry it as a violated row, so the job is settled explicitly (never as a no-op).
+REASON_VERIFIER_VIOLATION_UNPLANNED: Final = "verifier_violation_unplanned"
 # Recorded beside the deliverable (never in a label) when generation and correction tie.
 SELECTION_TIE_GENERATION_WINS: Final = "tie_generation_wins"
 
@@ -467,6 +470,7 @@ __all__ = [
     "REASON_UNMET_LIST_TRUNCATED",
     "REASON_UNMET_LIST_UNAVAILABLE",
     "REASON_USER_MASK_BEST_EFFORT",
+    "REASON_VERIFIER_VIOLATION_UNPLANNED",
     "REQUIREMENT_ID",
     "SELECTION_TIE_GENERATION_WINS",
     "SHA256_HEX",

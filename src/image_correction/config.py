@@ -10967,6 +10967,29 @@ class GenerationCountRepairSettings(FrozenConfigModel):
         return value
 
 
+class GenerationAttestedRemovalSettings(FrozenConfigModel):
+    """Corfix (decision 943): how the correction removes an object the generation verifier
+    attested present although the prompt excludes it (an ordinary prompt negative).
+
+    ``sam_mask`` plans one object removal over every instance of the excluded entity: SAM 3
+    masks plus a masked edit (``RegionSelection.ALL``), allowed only below a
+    ``permissions.change_kind_ceiling`` that lists ``object_remove``. ``prompt_only`` names the
+    editor's mask-free global instruction edit; it needs the ``global_edit`` permission and a
+    whole-image ``object_remove`` grant, which the change-kind table does not admit (no deployed
+    route serves a whole-image removal yet), so a profile that selects it is refused at load,
+    never silently served by the mask route.
+    """
+
+    route: Literal["prompt_only", "sam_mask"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation correction attested_removal must declare every setting")
+        return value
+
+
 class GenerationCorrectionSettings(FrozenConfigModel):
     """Optional generate-then-correct stage (GEN-CORRECT, R-008, R-165).
 
@@ -10999,6 +11022,8 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     permissions: GenerationCorrectionPermissions
     # Decision 930: the edit-based repair of an attested wrong count (required).
     count_repair: GenerationCountRepairSettings
+    # Corfix (decision 943): the removal route of an attested-violated prompt negative (required).
+    attested_removal: GenerationAttestedRemovalSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -11011,6 +11036,19 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     def validate_correction(self) -> Self:
         if self.mode == "after_generation" and self.provider_profile_id is None:
             raise ValueError("generation correction after_generation needs provider_profile_id")
+        if self.attested_removal.route == "prompt_only":
+            if not self.permissions.global_edit:
+                raise ValueError(
+                    "generation correction attested_removal.route prompt_only needs "
+                    "permissions.global_edit (the backend's global edit capability)"
+                )
+            # object_remove is a target-scope kind (SCOPES_BY_KIND), so no ceiling can grant a
+            # whole-image removal and the global plan path would refuse it at the change-kind
+            # gate; refuse here rather than serve the mask route under another name.
+            raise ValueError(
+                "generation correction attested_removal.route prompt_only is unsupported: "
+                "no whole-image object_remove path exists, use sam_mask"
+            )
         repair = self.count_repair
         if repair.enabled and self.mode != "after_generation":
             raise ValueError("generation correction count_repair needs mode after_generation")

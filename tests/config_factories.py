@@ -855,6 +855,8 @@ def generation_correction_payload(**overrides: object) -> dict[str, object]:
         },
         # Decision 930: off with correction off (the validator refuses enabled with mode off).
         "count_repair": {"enabled": False, "max_rounds": 1, "trigger": "count_only"},
+        # Corfix (decision 943): the removal route of an attested prompt negative.
+        "attested_removal": {"route": "sam_mask"},
     }
     block.update(overrides)
     return block

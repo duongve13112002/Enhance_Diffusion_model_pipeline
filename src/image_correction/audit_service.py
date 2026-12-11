@@ -70,6 +70,7 @@ from image_correction.count_removal import (
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
 from image_correction.observation_audit import (
+    AttestedViolation,
     CountRepairFact,
     EditProposal,
     ObservationAuditError,
@@ -82,8 +83,11 @@ from image_correction.observation_audit import (
     PlacementProposalEvidence,
     PlacementReply,
     PlacementSession,
+    apply_attested_violations,
     apply_count_repair,
     assemble_audit_plan,
+    attested_removal_ids,
+    check_attested_violations,
     parse_edit_proposals,
     parse_observations,
     placement_groups,
@@ -205,6 +209,13 @@ class AuditInvocation:
     # Decision 930: verified wrong counts a generation job hands to its count repair (none for
     # every other audit).
     count_repair: tuple[CountRepairFact, ...] = ()
+    # Corfix: the rows a listed, trusted generation verifier attested violated (empty for every
+    # other audit); the audit never settles them as satisfied.
+    attested_violations: tuple[AttestedViolation, ...] = ()
+    # Corfix (decision 943): the profile's removal route is ``sam_mask``, so an attested ordinary
+    # negative may plan an object removal. False (a route that cannot serve it) plans none and
+    # the gate then refuses the attested row as unplanned.
+    attested_removal: bool = False
 
     def __post_init__(self) -> None:
         ceiling = self.change_kind_ceiling
@@ -262,6 +273,12 @@ class AuditInvocation:
                 for allowed in self.reference_requirement_allowlist.values()
             ):
                 raise ValueError("reference scope names a requirement outside the trusted ledger")
+            try:
+                check_attested_violations(ledger, self.attested_violations)
+            except ObservationAuditError:
+                raise ValueError("attested violations do not match the trusted ledger") from None
+        elif self.attested_violations:
+            raise ValueError("attested violations need the trusted requirement ledger")
         object.__setattr__(self, "knowledge_candidates", deep_freeze(self.knowledge_candidates))
         for field_name in (
             "user_selection_sources",
@@ -291,6 +308,11 @@ class AuditInvocation:
             ),
             requested_edit_requirement_ids=frozenset(
                 item.id for item in items if item.requested_edit
+            ),
+            attested_violation_requirement_ids=(
+                frozenset()
+                if ledger is None or not self.attested_removal
+                else attested_removal_ids(ledger, self.attested_violations)
             ),
             replacement_source_ids=(
                 {}
@@ -342,6 +364,14 @@ class AuditExecution:
     # Normalized proposals remain available to audit-only evidence consumers on review exits.
     proposals: Mapping[int, EditProposal] | None = None
     count_review: StagedCountReview | None = None
+
+
+def _attested_removals(invocation: AuditInvocation, ledger: RequirementLedger) -> frozenset[str]:
+    """Attested ordinary negatives the profile's route lets this audit plan as a removal."""
+
+    if not invocation.attested_removal:
+        return frozenset()
+    return attested_removal_ids(ledger, invocation.attested_violations)
 
 
 def execution_audit_receipt(
@@ -641,6 +671,12 @@ class QwenAuditService:
                     responses.extend(observed.raw_responses)
                     # Decision 930: a COUNT row the qualified route measured wrong is violated.
                     verdicts = apply_count_repair(ledger, observed.value, invocation.count_repair)
+                    # Corfix: a row the generation verifier attested violated stays violated
+                    # whatever this local reading answered.
+                    verdicts = apply_attested_violations(
+                        ledger, verdicts, invocation.attested_violations
+                    )
+                    removals = _attested_removals(invocation, ledger)
                     violated = violated_indices(verdicts)
                     count_removal = self._count_removal is not None
                     if violated:
@@ -653,6 +689,7 @@ class QwenAuditService:
                             source=source,
                             count_removal=count_removal,
                             count_repair=invocation.count_repair,
+                            attested_removals=removals,
                         )
                         planned = self._ask(
                             client,
@@ -666,6 +703,7 @@ class QwenAuditService:
                                 violated,
                                 request.policy,
                                 count_removal=count_removal,
+                                attested_removals=removals,
                             ),
                             expected_schema=schema,
                         )
@@ -710,6 +748,7 @@ class QwenAuditService:
                     editor_placed=self._editor_placed,
                     original_prompt=request.original_prompt,
                     count_verdicts=count_verdicts,
+                    attested_removals=removals,
                 ),
                 context=context,
             )
@@ -795,6 +834,7 @@ class QwenAuditService:
         violated = violated_indices(verdicts)
         if not violated:
             raise AuditExecutionError("region-replan-unsupported")
+        removals = _attested_removals(invocation, ledger)
         request = invocation.request
         context = invocation.validation_context()
         source = invocation.source_image.manifest
@@ -815,6 +855,7 @@ class QwenAuditService:
                         source=source,
                         region_hint=hint,
                         count_repair=invocation.count_repair,
+                        attested_removals=removals,
                     )
                     planned = self._ask(
                         client,
@@ -823,7 +864,11 @@ class QwenAuditService:
                         images=(invocation.source_image,),
                         owner_run_id=request.request_id,
                         validator=lambda payload: parse_edit_proposals(
-                            ledger, payload, violated, request.policy
+                            ledger,
+                            payload,
+                            violated,
+                            request.policy,
+                            attested_removals=removals,
                         ),
                         expected_schema=schema,
                         timeout_seconds=timeout_seconds,
@@ -833,7 +878,12 @@ class QwenAuditService:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
             plan = AuditPlan.validate_payload(
-                assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=planned.value),
+                assemble_audit_plan(
+                    ledger=ledger,
+                    verdicts=verdicts,
+                    proposals=planned.value,
+                    attested_removals=removals,
+                ),
                 context=context,
             )
         except QwenClientError as error:
@@ -904,6 +954,7 @@ class QwenAuditService:
             policy=request.policy,
             source=invocation.source_image.manifest,
             count_repair=invocation.count_repair,
+            attested_removals=_attested_removals(invocation, ledger),
         )
         try:
             with self._service_context(), self._client_context() as client:
@@ -933,6 +984,7 @@ class QwenAuditService:
                     verdicts=verdicts,
                     proposals=proposals,
                     placements=placements,
+                    attested_removals=_attested_removals(invocation, ledger),
                 ),
                 context=invocation.validation_context(),
             )
@@ -1212,6 +1264,7 @@ class QwenAuditService:
                 placements=outcome,
                 original_prompt=request.original_prompt,
                 count_verdicts=count_verdicts,
+                attested_removals=_attested_removals(invocation, ledger),
             )
             if (
                 candidate["recommendation"] == Recommendation.EDIT.value

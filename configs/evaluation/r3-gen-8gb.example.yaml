@@ -2015,6 +2015,10 @@ generation_pipeline:
       enabled: false  # correction is off in this profile; the correction example enables it
       max_rounds: 1
       trigger: count_only
+    # Corfix (decision 943): removal route of an attested prompt negative; sam_mask = SAM 3 masks +
+    # masked edit (needs object_remove in the ceiling); prompt_only is refused at load (unsupported).
+    attested_removal:
+      route: sam_mask
   # Decision 295 F3 (R-249): optional count reseed, absent (off) by default. When no candidate
   # passed and every miss is a typed count miss, a self-hosted job generates up to max_rounds
   # extra rounds of candidates_per_round new seeds and verifies them with the same acceptance.

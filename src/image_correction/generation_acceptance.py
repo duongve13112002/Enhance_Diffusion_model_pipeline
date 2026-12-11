@@ -1785,6 +1785,44 @@ def count_repair_counts(
     return wrong
 
 
+def attested_violation_rows(
+    verdict: CandidateVerdict, ledger: RequirementLedger
+) -> tuple[tuple[str, str, Literal["direct", "primary_arm", "escalated"]], ...]:
+    """Corfix: ``(requirement_id, provider_id, route)`` of each mandatory row a listed, trusted
+    verifier attested VIOLATED on ``verdict``'s candidate, else ().
+
+    Attested means the report's own provenance is a trusted verifier AND the profile lists every
+    provider behind it (decision 537, ``verifier_listed``); an unlisted, untrusted or absent
+    report attests nothing and keeps today's behaviour. COUNT rows stay with the decision-930
+    count repair (only the qualified route attests a wrong total), and a negative linked to a
+    measured COUNT row is that repair's too. Ledger ids and statuses only; never row text.
+    """
+
+    report = verdict.verification
+    if (
+        report is None
+        or not report.provenance.is_trusted_verifier
+        or not verdict.verifier_listed
+        or verdict.ledger_sha256 != ledger.sha256
+    ):
+        return ()
+    counts = {item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT}
+    skipped = counts | set(verdict.count_linked_ids)
+    provenance = report.provenance
+    route: Literal["direct", "primary_arm", "escalated"] = (
+        "escalated"
+        if provenance.escalation is not None
+        else "primary_arm"
+        if verdict.primary_verifier
+        else "direct"
+    )
+    return tuple(
+        (item.requirement_id, provenance.verifier_provider_id, route)
+        for item in report.payload.checks
+        if item.status is RequirementStatus.VIOLATED and item.requirement_id not in skipped
+    )
+
+
 def _count_only_miss(verdict: CandidateVerdict) -> bool:
     report = verdict.verification
     if (
@@ -2207,6 +2245,7 @@ __all__ = [
     "IdentityItemVerdict",
     "VerdictTier",
     "accept_generation_candidates",
+    "attested_violation_rows",
     "build_generation_verification_request",
     "candidate_request_id",
     "cosine_similarity",

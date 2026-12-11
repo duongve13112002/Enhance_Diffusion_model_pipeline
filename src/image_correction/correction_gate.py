@@ -33,7 +33,12 @@ from pydantic import (
 )
 
 from image_correction.add_counts import AuditCountAuthority
-from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
+from image_correction.audit_plan import (
+    AuditPlan,
+    EditOperationKind,
+    RequirementKind,
+    RequirementStatus,
+)
 from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     AuditReceiptError,
@@ -85,7 +90,10 @@ from image_correction.count_reader import (
     StagedCountReview,
     count_targets,
 )
-from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
+from image_correction.deliverable_label import (
+    REASON_REQUEST_AMBIGUOUS,
+    REASON_VERIFIER_VIOLATION_UNPLANNED,
+)
 from image_correction.editor_contracts import RewrittenIntent
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
@@ -112,9 +120,11 @@ from image_correction.merged_vlm_edit import (
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.model_text_reader import bound_model_text_job
 from image_correction.observation_audit import (
+    AttestedViolation,
     CountRepairFact,
     EditProposal,
     ObservationAuditError,
+    check_attested_violations,
     check_count_repair_facts,
 )
 from image_correction.planner_attribution import (
@@ -443,6 +453,11 @@ class PriorGenerationMaterial:
     count_receipt: CountReaderReceipt | None = None
     # Decision 930: the verified wrong counts of a count repair (empty for a generic correction).
     count_repair: tuple[CountRepairFact, ...] = ()
+    # Corfix: the mandatory rows a listed, trusted generation verifier attested violated. The
+    # correction must carry each as a violated row of its plan or settle explicitly (no no-op).
+    attested_violations: tuple[AttestedViolation, ...] = ()
+    # Corfix (decision 943): the profile's removal route is ``sam_mask`` (False plans no removal).
+    attested_removal: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.ledger, RequirementLedger):
@@ -455,6 +470,12 @@ class PriorGenerationMaterial:
             check_count_repair_facts(self.ledger, self.count_repair)
         except ObservationAuditError:
             raise ValueError("prior generation count repair does not match") from None
+        if type(self.attested_violations) is not tuple:
+            raise TypeError("prior generation attested violations are invalid")
+        try:
+            check_attested_violations(self.ledger, self.attested_violations)
+        except ObservationAuditError:
+            raise ValueError("prior generation attested violations do not match") from None
         if not isinstance(self.frozen_bundle, FrozenBundleInput):
             raise TypeError("prior generation bundle is invalid")
         receipt = self.count_receipt
@@ -981,6 +1002,12 @@ class RequirementAuditCoordinator:
             invocation.audit,
             trusted_requirement_ledger=ledger,
             count_repair=() if invocation.prior is None else invocation.prior.count_repair,
+            attested_violations=(
+                () if invocation.prior is None else invocation.prior.attested_violations
+            ),
+            attested_removal=(
+                invocation.prior is not None and invocation.prior.attested_removal is True
+            ),
             read_prompt_counts=lambda violated, proposals, placement_quantitative: (
                 self._read_edit_counts(
                     invocation, ledger, violated, proposals, placement_quantitative
@@ -1034,6 +1061,18 @@ class RequirementAuditCoordinator:
             return _blocked(
                 invocation.request.request_id,
                 "reconciliation_mismatch",
+                ledger=ledger,
+                audit_plan_sha256=plan_sha256,
+            )
+        if invocation.prior is not None and _unplanned_attested_violations(
+            invocation.prior.attested_violations, execution.plan
+        ):
+            # Corfix (RCA corrca): the generation verifier attested a mandatory row violated, and
+            # the local re-audit may add detail but never overrule it. A plan that does not carry
+            # every such row as violated settles explicitly, never as a no-op or an edit.
+            return _blocked(
+                invocation.request.request_id,
+                REASON_VERIFIER_VIOLATION_UNPLANNED,
                 ledger=ledger,
                 audit_plan_sha256=plan_sha256,
             )
@@ -2111,6 +2150,19 @@ def _merged_unavailable_detail(error: Exception) -> str:
     else:
         code = "execution_failed"
     return f"{MERGED_VLM_UNAVAILABLE}:{code}"
+
+
+def _unplanned_attested_violations(
+    facts: tuple[AttestedViolation, ...], plan: AuditPlan
+) -> tuple[str, ...]:
+    """Ids of attested-violated rows that ``plan`` does not carry as VIOLATED (structure only)."""
+
+    statuses = {item.id: item.status for item in plan.requirements}
+    return tuple(
+        item.requirement_id
+        for item in facts
+        if statuses.get(item.requirement_id) is not RequirementStatus.VIOLATED
+    )
 
 
 def _blocked(

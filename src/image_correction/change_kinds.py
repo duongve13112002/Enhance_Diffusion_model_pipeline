@@ -218,6 +218,10 @@ class RequirementTag:
     change_kind: ChangeKind | None
     negative: bool = False
     requested_edit: bool = False
+    # Corfix (RCA corrca fix 2): a listed, trusted generation verifier attested this ordinary
+    # negative as violated, so its excluded entity is present and may be removed. Never a ledger
+    # fact: the correction handoff carries it per job.
+    attested_violation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,7 +251,9 @@ def authorize_change(
 
     ``operation`` is the edit's operation value. It matters only when a negative requirement is
     bound: that needs every negative flagged ``requested_edit`` with a kind in
-    ``ALLOWED_NEGATIVE_CHANGE_KINDS``, and a remove or replace operation. None is refused.
+    ``ALLOWED_NEGATIVE_CHANGE_KINDS``, and a remove or replace operation, or (corfix) an
+    ``attested_violation`` negative removed by a ``remove`` operation of kind OBJECT_REMOVE only.
+    None is refused. The ceiling and grants below still decide whether OBJECT_REMOVE runs at all.
     """
 
     if not bound or any(item is None for item in bound):
@@ -256,14 +262,25 @@ def authorize_change(
     negatives = [item for item in tags if item.negative]
     if negatives:
         if any(
-            not item.requested_edit or item.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS
+            not (
+                (item.requested_edit and item.change_kind in ALLOWED_NEGATIVE_CHANGE_KINDS)
+                or (
+                    item.attested_violation
+                    and not item.requested_edit
+                    and item.change_kind is ChangeKind.OBJECT_REMOVE
+                )
+            )
             for item in negatives
         ):
             return _refuse(
                 CHANGE_KIND_NOT_PERMITTED,
-                "a negative requirement authorises an edit only when flagged as a removal request",
+                "a negative requirement authorises an edit only when flagged as a removal request "
+                "or attested violated by the generation verifier",
             )
-        if operation not in NEGATIVE_LIFT_OPERATIONS:
+        if operation not in NEGATIVE_LIFT_OPERATIONS or (
+            operation != "remove"
+            and any(item.attested_violation and not item.requested_edit for item in negatives)
+        ):
             return _refuse(
                 CHANGE_KIND_NOT_PERMITTED,
                 "a negative requirement drives only a remove or replace operation",
@@ -318,10 +335,24 @@ class ChangeKindGate(BaseModel):
     negative_requirement_ids: frozenset[str] = frozenset()
     # Negative ids the planner flagged as an instruction to edit (F-REMOVAL); a subset of the above.
     requested_edit_requirement_ids: frozenset[str] = frozenset()
+    # Corfix: unflagged negative ids a trusted generation verifier attested as violated (a subset
+    # of ``negative_requirement_ids``); omitted from dumps while empty so digests keep their bytes.
+    attested_violation_requirement_ids: frozenset[str] = Field(
+        default=frozenset(), exclude_if=lambda value: not value
+    )
     # Ledger-derived aliases for one target-scoped replace. Other operations use raw tags.
     replacement_source_ids: Mapping[str, str] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+
+    @model_validator(mode="after")
+    def attested_ids_are_unflagged_negatives(self) -> Self:
+        attested = self.attested_violation_requirement_ids
+        if not attested <= self.negative_requirement_ids or attested & (
+            self.requested_edit_requirement_ids
+        ):
+            raise ValueError("attested violations must name unflagged negative requirements")
+        return self
 
     def decide(
         self,
@@ -349,9 +380,16 @@ class ChangeKindGate(BaseModel):
             RequirementTag(
                 ChangeKind.OBJECT_REPLACE
                 if replacement_source_id is not None and item not in self.negative_requirement_ids
+                else ChangeKind.OBJECT_REMOVE
+                if item in self.attested_violation_requirement_ids
+                and item in self.negative_requirement_ids
+                and item not in self.requested_edit_requirement_ids
                 else self.requirement_kinds[item],
                 item in self.negative_requirement_ids,
                 item in self.requested_edit_requirement_ids,
+                item in self.attested_violation_requirement_ids
+                and item in self.negative_requirement_ids
+                and item not in self.requested_edit_requirement_ids,
             )
             if item in self.requirement_kinds
             else None

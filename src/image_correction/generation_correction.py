@@ -86,6 +86,8 @@ _JOB_SUFFIX: Final = "-correction"
 _KEY_SUFFIX: Final = "-correction-key"
 # Protocol-bound upstream metadata key: digest of a count repair's verified counts (decision 930).
 COUNT_REPAIR_FACTS_SHA256: Final = "count_repair_facts_sha256"
+# Corfix: the request digest binds the attested-violated rows the correction must act on.
+ATTESTED_VIOLATIONS_SHA256: Final = "attested_violations_sha256"
 _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 # Protocol-bound: the artifact kinds that hold a correction job's corrected image.
 _RESULT_KINDS: Final = frozenset(
@@ -240,6 +242,13 @@ class InProcessGenerationCorrector:
                     [item.document() for item in repair], sort_keys=True, separators=(",", ":")
                 ).encode("utf-8")
             ).hexdigest()
+        attested = handoff.attested_violations
+        if attested:
+            metadata[ATTESTED_VIOLATIONS_SHA256] = hashlib.sha256(
+                json.dumps(
+                    [item.document() for item in attested], sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+            ).hexdigest()
         try:
             # E1c: the request digest binds the user references' order, digests and subjects.
             metadata.update(declare_user_references(handoff.user_references))
@@ -292,6 +301,8 @@ class InProcessGenerationCorrector:
             edit_reference_plan=plan,
             count_receipt=handoff.count_receipt,
             count_repair=repair,
+            attested_violations=attested,
+            attested_removal=settings.attested_removal.route == "sam_mask",
         )
         return envelope, prior
 

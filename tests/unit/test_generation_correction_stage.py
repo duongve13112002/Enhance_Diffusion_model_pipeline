@@ -685,6 +685,7 @@ def _handoff(bundle: Any) -> CorrectionHandoff:
         reference_blobs={},
         allow_cloud=False,
         generator_identity={},
+        attested_violations=(),
     )
 
 

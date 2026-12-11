@@ -123,6 +123,7 @@ from image_correction.generation_acceptance import (
     GenerationCandidate,
     GenerationReferenceItem,
     GenerationSelection,
+    attested_violation_rows,
     count_repair_counts,
     count_shortfall_only,
     has_count_requirement,
@@ -322,7 +323,7 @@ from image_correction.model_memory_pass import (
 from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_pass import record_is_intact as model_memory_record_is_intact
 from image_correction.model_memory_stage import CandidateImage as ModelMemoryCandidate
-from image_correction.observation_audit import CountRepairFact
+from image_correction.observation_audit import AttestedViolation, CountRepairFact
 from image_correction.prompts import PromptRole
 from image_correction.reference_dispatch import (
     GENERATION_DISPATCH,
@@ -1117,6 +1118,10 @@ class CorrectionHandoff:
     reference_blobs: Mapping[str, bytes]
     allow_cloud: bool
     generator_identity: Mapping[str, str]
+    # Corfix (RCA corrca): the mandatory rows a listed, trusted verifier attested violated on the
+    # selected candidate (ledger ids, never row text). Required, so no caller drops them by
+    # omission: the correction acts on each or settles explicitly, and never reads them as met.
+    attested_violations: tuple[AttestedViolation, ...]
     frozen_bundle_withheld: str | None = None
     # E1c (decision 497): the user's references of an edit-flow job, class ``user_supplied``,
     # bound to the whole job. The corrector sends them to the editor before any other reference.
@@ -1127,6 +1132,15 @@ class CorrectionHandoff:
     # Decision 930: the attested wrong counts of the selected candidate when the count repair
     # fired (empty for a generic correction); the corrector caps its rounds and binds them.
     count_repair: tuple[CountRepairFact, ...] = ()
+
+    def __post_init__(self) -> None:
+        facts = self.attested_violations
+        if type(facts) is not tuple or not all(
+            isinstance(item, AttestedViolation) for item in facts
+        ):
+            raise TypeError("handoff attested violations are invalid")
+        if len({item.requirement_id for item in facts}) != len(facts):
+            raise ValueError("handoff attested violations name a row twice")
 
     @property
     def frozen_service_ids(self) -> tuple[str | None, str | None]:
@@ -6521,6 +6535,10 @@ class GenerationPipelineService:
             reference_blobs={} if withheld is not None else pending.images,
             allow_cloud=run.submission.allow_cloud,
             generator_identity=dict(run.record.get("generator_identity") or {}),
+            attested_violations=tuple(
+                AttestedViolation(requirement_id, provider_id, route)
+                for requirement_id, provider_id, route in attested_violation_rows(verdict, ledger)
+            ),
             frozen_bundle_withheld=withheld,
             user_references=user_references,
             edit_reference_plan=run.edit_reference_plan,

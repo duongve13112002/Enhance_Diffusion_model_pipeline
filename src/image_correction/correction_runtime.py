@@ -71,7 +71,10 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
     correction_request_digest,
 )
-from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
+from image_correction.deliverable_label import (
+    REASON_REQUEST_AMBIGUOUS,
+    REASON_VERIFIER_VIOLATION_UNPLANNED,
+)
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
@@ -1522,6 +1525,15 @@ class DurableCorrectionRuntime:
                         job_id,
                         gate_id="G04",
                         reason_code=REASON_REQUEST_AMBIGUOUS,
+                    )
+                if REASON_VERIFIER_VIOLATION_UNPLANNED in outcome.reason_codes:
+                    # Corfix: an attested violation the plan does not carry is its own named
+                    # stop (no best-effort source answer, no generic review reason).
+                    return settle_automatic_exit(
+                        self._store,
+                        job_id,
+                        gate_id="G01",
+                        reason_code=REASON_VERIFIER_VIOLATION_UNPLANNED,
                     )
                 # The ADD parent needs a human F4 placement attestation that automatic
                 # mode never mints (decision 148), and its publisher needs a resting

@@ -249,6 +249,7 @@ def handoff(**updates: Any) -> CorrectionHandoff:
         "reference_blobs": {},
         "allow_cloud": False,
         "generator_identity": {"model_id": "m"},
+        "attested_violations": (),
     }
     values.update(updates)
     return CorrectionHandoff(**values)

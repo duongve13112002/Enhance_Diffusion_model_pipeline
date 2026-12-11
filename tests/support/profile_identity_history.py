@@ -248,6 +248,7 @@ def restore_pre_929_930_count_leaves(payload: dict[str, Any]) -> dict[str, Any]:
         assert pipeline["n"].pop("when_count_requirement") == 2
         correction = pipeline.get("correction")
         if correction is not None:
+            assert correction.pop("attested_removal") == {"route": "sam_mask"}
             repair = correction.pop("count_repair")
             assert (repair["max_rounds"], repair["trigger"]) == (1, "count_only")
             assert repair["enabled"] is (correction["mode"] == "after_generation")
@@ -304,8 +305,19 @@ _COUNT_REPAIR_ENABLED_930 = (
 _COUNT_REPAIR_TAIL_930 = b"      max_rounds: 1\n      trigger: count_only\n"
 
 
+_ATTESTED_REMOVAL_LINES_943 = (
+    b"    # Corfix (decision 943): removal route of an attested prompt negative; sam_mask = SAM 3 "
+    b"masks +\n"
+    b"    # masked edit (needs object_remove in the ceiling); prompt_only is refused at load "
+    b"(unsupported).\n"
+    b"    attested_removal:\n"
+    b"      route: sam_mask\n"
+)
+
+
 def pre_929_930_base_profile_bytes(data: bytes) -> bytes:
-    """Remove the exact lines decisions 929 and 930 added to an 8 GB base profile."""
+    """Remove the exact lines corfix and decisions 929 and 930 added to an 8 GB base profile."""
+    data = _replace_overlay_bytes(data, _ATTESTED_REMOVAL_LINES_943, b"")
     for lines in _COUNT_LEAF_LINES_929_930:
         data = _replace_overlay_bytes(data, lines, b"")
     blocks = [

@@ -2024,6 +2024,10 @@ generation_pipeline:
       enabled: true
       max_rounds: 1
       trigger: count_only
+    # Corfix (decision 943): removal route of an attested prompt negative; sam_mask = SAM 3 masks +
+    # masked edit (needs object_remove in the ceiling); prompt_only is refused at load (unsupported).
+    attested_removal:
+      route: sam_mask
   generators:
     flux2-klein:
       kind: openai_images

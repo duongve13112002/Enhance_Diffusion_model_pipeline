@@ -29,7 +29,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import combinations, pairwise
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Final, Literal, cast
 
 from pydantic import (
     BaseModel,
@@ -113,6 +113,8 @@ ATTRIBUTE_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V08"
 ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V13"
 # Decision 930 (M3): the edit call that carries a verified count (artifact-bound revision).
 COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V14"
+# Corfix: the edit call that carries an attested-violated negative (artifact-bound revision).
+ATTESTED_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V15"
 # Safety-bound (decision 930, M2): these kinds always name something a picture shows, so their
 # row is never offered "not applicable", whatever ``audit_not_applicable_kinds`` lists.
 AUDIT_ALWAYS_VISUAL_KINDS: frozenset[str] = frozenset(
@@ -260,6 +262,13 @@ _COUNT_REPAIR_TEXT = (
     "object in SOURCE and the number the requirement needs: add the missing ones with "
     "add_missing_object, or remove only the extra ones with existing_object:remove, and change "
     "nothing else."
+)
+# Corfix: appended only when a violated row is an attested-violated negative, so other calls keep
+# their bytes. The excluded object IS present in SOURCE (an independent check found it).
+_ATTESTED_REMOVAL_TEXT = (
+    " A row marked attested_violation excludes an object that an independent check confirmed IS "
+    "present in SOURCE: name that object as the target and remove every visible instance of it "
+    "with existing_object:remove, or use needs_human; change nothing else."
 )
 # Appended only when some proposal offers ``remove_count`` (F2), so other calls keep bytes.
 _REMOVE_COUNT_TEXT = (
@@ -449,7 +458,11 @@ def observation_schema(
     }
 
 
-def _edit_change_kind(ledger: RequirementLedger, indices: Iterable[int]) -> dict[str, str]:
+def _edit_change_kind(
+    ledger: RequirementLedger,
+    indices: Iterable[int],
+    attested_removals: frozenset[str] = frozenset(),
+) -> dict[str, str]:
     """The ``change_kind`` payload entry: the one kind every bound requirement shares, else {}.
 
     The empty mapping is the fail-closed value (the key is left out, as an untagged plan always
@@ -459,7 +472,12 @@ def _edit_change_kind(ledger: RequirementLedger, indices: Iterable[int]) -> dict
     excerpts.
     """
 
-    kinds = {ledger.requirements[index].change_kind for index in indices}
+    kinds = {
+        ChangeKind.OBJECT_REMOVE
+        if ledger.requirements[index].id in attested_removals
+        else ledger.requirements[index].change_kind
+        for index in indices
+    }
     only = next(iter(kinds)) if len(kinds) == 1 else None
     return {} if only is None else {"change_kind": only.value}
 
@@ -495,6 +513,7 @@ def _intent_actions(
     *,
     bound_attribute: bool = False,
     allow_attribute: bool = False,
+    attested_removal: bool = False,
 ) -> frozenset[str] | None:
     if requirement.id in replacements:
         source = replacements[requirement.id]
@@ -503,6 +522,10 @@ def _intent_actions(
         return frozenset(
             {"existing_object:attribute", "needs_human"} if allow_attribute else {"needs_human"}
         )
+    if attested_removal and removable_negative(requirement):
+        # Corfix: the generation verifier attested the excluded entity present; only its removal
+        # (or a refusal) answers it.
+        return frozenset({"existing_object:remove", "needs_human"})
     kind = requirement.change_kind
     if kind is not None and kind in _DIRECT_INTENT_ACTION:
         return frozenset({_DIRECT_INTENT_ACTION[kind], "needs_human"})
@@ -528,11 +551,18 @@ def _target_requirement_id(
     requirement: LedgerRequirement,
     added_entities: frozenset[str],
     replacements: Mapping[str, str | None],
+    *,
+    attested_removal: bool = False,
 ) -> str | None:
     """Identify the target only when the ledger names it unambiguously."""
     if requirement.id in replacements:
         return replacements[requirement.id]
-    if _intent_actions(requirement, added_entities, replacements) is None:
+    if (
+        _intent_actions(
+            requirement, added_entities, replacements, attested_removal=attested_removal
+        )
+        is None
+    ):
         return None
     if requirement.kind is RequirementKind.ENTITY:
         return requirement.id
@@ -558,6 +588,7 @@ def edit_schema(
     policy: CorrectionPolicy,
     *,
     count_removal: bool = False,
+    attested_removals: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Grammar-ready schema with one required proposal per violated requirement."""
 
@@ -573,12 +604,14 @@ def edit_schema(
     for index in violated_indices:
         requirement = ledger.requirements[index]
         attribute = operations.attribute_targets.get(requirement.id)
+        removal = requirement.id in attested_removals
         intent = _intent_actions(
             requirement,
             added_entities,
             replacements,
             bound_attribute=attribute is not None,
             allow_attribute=allow_attribute,
+            attested_removal=removal,
         )
         allow_global = _global_action_allowed(ledger, index, policy)
         actions = [
@@ -609,7 +642,9 @@ def edit_schema(
                 },
             },
         }
-        target_id = attribute or _target_requirement_id(requirement, added_entities, replacements)
+        target_id = attribute or _target_requirement_id(
+            requirement, added_entities, replacements, attested_removal=removal
+        )
         if target_id is not None:
             properties[_key(index)]["required"].append("target_requirement_id")
             properties[_key(index)]["properties"]["target_requirement_id"] = {
@@ -774,6 +809,120 @@ def apply_count_repair(
     return tuple(result)
 
 
+AttestedRoute = Literal["direct", "primary_arm", "escalated"]
+# Protocol-bound: how the attesting generation verifier ran (never read from any text).
+ATTESTED_ROUTES: Final[frozenset[str]] = frozenset({"direct", "primary_arm", "escalated"})
+# Protocol-bound fixed evidence of an attested row: the verifier's own words never enter a prompt.
+ATTESTED_VIOLATION_EVIDENCE: Final = "The generation verifier judged this requirement violated."
+
+
+@dataclass(frozen=True, slots=True)
+class AttestedViolation:
+    """A mandatory row a listed, trusted generation verifier attested as violated (corfix).
+
+    Ledger id, the verdict (always violated) and the attesting provider and route; no row text.
+    The correction acts on it whatever its own re-audit answers: the local reading may add detail
+    but never overrules it (``apply_attested_violations``).
+    """
+
+    requirement_id: str
+    provider_id: str
+    route: AttestedRoute
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.requirement_id, str)
+            or not self.requirement_id
+            or not isinstance(self.provider_id, str)
+            or not self.provider_id
+            or self.route not in ATTESTED_ROUTES
+        ):
+            raise ValueError("attested violation is invalid")
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "requirement_id": self.requirement_id,
+            "verdict": "violated",
+            "provider_id": self.provider_id,
+            "route": self.route,
+        }
+
+
+def check_attested_violations(
+    ledger: RequirementLedger, facts: tuple[AttestedViolation, ...]
+) -> None:
+    """Refuse facts that name no judged, non-COUNT row of ``ledger`` or name one twice.
+
+    COUNT rows are the decision-930 count repair's (the qualified route attests them); a carrier
+    row is folded into its negative and never judged. Fail closed.
+    """
+
+    if type(facts) is not tuple or not all(isinstance(item, AttestedViolation) for item in facts):
+        raise ObservationAuditError("attested violations are invalid")
+    if not facts:
+        return
+    carriers = ledger.negative_carrier_ids()
+    judged = {
+        item.id
+        for item in ledger.requirements
+        if item.kind is not RequirementKind.COUNT and item.id not in carriers
+    }
+    names = [item.requirement_id for item in facts]
+    if len(set(names)) != len(names) or not set(names) <= judged:
+        raise ObservationAuditError("attested violations do not match the ledger")
+
+
+def apply_attested_violations(
+    ledger: RequirementLedger,
+    verdicts: tuple[ObservationVerdict, ...],
+    facts: tuple[AttestedViolation, ...],
+) -> tuple[ObservationVerdict, ...]:
+    """The generation verifier is the authority on a row it attested violated (corfix): the row
+    is violated whatever the local verdict call answered, so an unreliable local re-audit cannot
+    settle the correction as satisfied. Other rows keep the model's verdicts."""
+
+    if not facts:
+        return verdicts
+    check_attested_violations(ledger, facts)
+    attested = {item.requirement_id for item in facts}
+    return tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED, ObservationType.VISIBLE, ATTESTED_VIOLATION_EVIDENCE
+        )
+        if requirement.id in attested
+        else verdict
+        for requirement, verdict in zip(ledger.requirements, verdicts, strict=True)
+    )
+
+
+def removable_negative(requirement: LedgerRequirement) -> bool:
+    """Whether an unflagged negative excludes exactly one typed entity (its carrier), so that an
+    attested violation can remove that entity. Ledger structure only; never the row text."""
+
+    return (
+        requirement.kind is RequirementKind.NEGATIVE
+        and not requirement.requested_edit
+        and requirement.change_kind is None
+        and requirement.negative_target is not None
+        and requirement.negative_target not in ("predicate", "text")
+        and requirement.depends_on == (requirement.negative_target,)
+    )
+
+
+def attested_removal_ids(
+    ledger: RequirementLedger, facts: tuple[AttestedViolation, ...]
+) -> frozenset[str]:
+    """Ids of the attested-violated ordinary negatives that may drive an object removal."""
+
+    if not facts:
+        return frozenset()
+    check_attested_violations(ledger, facts)
+    attested = {item.requirement_id for item in facts}
+    return frozenset(
+        item.id for item in ledger.requirements if item.id in attested and removable_negative(item)
+    )
+
+
 def _render(
     *,
     stage: str,
@@ -859,6 +1008,7 @@ def render_edit_prompt(
     count_removal: bool = False,
     region_hint: RegionHint | None = None,
     count_repair: tuple[CountRepairFact, ...] = (),
+    attested_removals: frozenset[str] = frozenset(),
 ) -> tuple[RenderedVlmPrompt, dict[str, Any]]:
     """Render the edit-proposal call for the violated requirements only.
 
@@ -868,7 +1018,13 @@ def render_edit_prompt(
     measured COUNT row; with none the bytes are unchanged.
     """
 
-    schema = edit_schema(ledger, violated_indices, policy, count_removal=count_removal)
+    schema = edit_schema(
+        ledger,
+        violated_indices,
+        policy,
+        count_removal=count_removal,
+        attested_removals=attested_removals,
+    )
     rows = _requirement_rows(ledger, violated_indices)
     needed_targets = {
         target for index in violated_indices for target in ledger.requirements[index].depends_on
@@ -952,6 +1108,15 @@ def render_edit_prompt(
         if carried:
             payload["protocol_revision"] = COUNT_REPAIR_EDIT_REVISION
             system_text += _COUNT_REPAIR_TEXT
+    if attested_removals:
+        marked = False
+        for row in rows:
+            if row["requirement_id"] in attested_removals:
+                row["attested_violation"] = True
+                marked = True
+        if marked:
+            payload["protocol_revision"] = ATTESTED_REMOVAL_EDIT_REVISION
+            system_text += _ATTESTED_REMOVAL_TEXT
     return (
         _render(stage="audit_plan", system_text=system_text, payload=payload, source=source),
         schema,
@@ -1022,6 +1187,7 @@ def parse_edit_proposals(
     policy: CorrectionPolicy,
     *,
     count_removal: bool = False,
+    attested_removals: frozenset[str] = frozenset(),
 ) -> dict[int, EditProposal]:
     """Validate one proposal per violated requirement."""
 
@@ -1040,7 +1206,10 @@ def parse_edit_proposals(
         offered = remove_count_offered(ledger, index, count_removal=count_removal)
         expected_keys = {"requirement", "instruction", "action", "target"}
         attribute = operations.attribute_targets.get(requirement.id)
-        target_id = attribute or _target_requirement_id(requirement, added_entities, replacements)
+        removal = requirement.id in attested_removals
+        target_id = attribute or _target_requirement_id(
+            requirement, added_entities, replacements, attested_removal=removal
+        )
         selectors = _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id))
         if selectors:
             expected_keys.add(_SOURCE_SELECTOR_BOX)
@@ -1068,6 +1237,7 @@ def parse_edit_proposals(
             replacements,
             bound_attribute=attribute is not None,
             allow_attribute=allow_attribute,
+            attested_removal=removal,
         )
         if intent is not None and action not in intent:
             raise ObservationAuditError("edit action conflicts with trusted planner intent")
@@ -1245,6 +1415,7 @@ def assemble_audit_plan(
     editor_placed: bool = False,
     original_prompt: str = "",
     count_verdicts: tuple[PromptCountVerdict, ...] = (),
+    attested_removals: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Build an ``AuditPlan`` payload; validation stays with ``AuditPlan.validate_payload``.
 
@@ -1605,7 +1776,7 @@ def assemble_audit_plan(
                         "replacement_source_id": source,
                     }
                     if source is not None
-                    else _edit_change_kind(ledger, edit_members)
+                    else _edit_change_kind(ledger, edit_members, attested_removals)
                 ),
             }
         )
