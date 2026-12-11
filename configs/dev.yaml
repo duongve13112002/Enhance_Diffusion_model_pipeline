@@ -2840,6 +2840,8 @@ claude:
       enabled: false
       # 0 or 1 repair call of a Claude primary planner; 1 needs enabled: true.
       repair_attempts: 0
+      # Fresh normal calls after an unusable first reply that left no ledger (Q114); 0 = none.
+      max_fresh_attempts_after_unusable_reply: 0
     planner_fallback:
       enabled: false
     audit:

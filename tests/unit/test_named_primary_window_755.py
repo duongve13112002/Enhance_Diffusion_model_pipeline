@@ -574,7 +574,11 @@ def old_window_raw() -> dict[str, Any]:
     )
     del raw["ledger"]["reader_window"]
     raw["ledger"].pop("named_escalation_role_limits")
-    raw["roles"]["planner_primary"] = {"enabled": True, "repair_attempts": 1}
+    raw["roles"]["planner_primary"] = {
+        "enabled": True,
+        "repair_attempts": 1,
+        "max_fresh_attempts_after_unusable_reply": 0,
+    }
     return raw
 
 
@@ -784,7 +788,11 @@ def test_named_branch_refuses_model_memory_role(change: dict[str, object]) -> No
 
 def test_named_reference_verify_beside_planner() -> None:
     raw = r6e_raw()
-    raw["roles"]["planner_primary"] = {"enabled": True, "repair_attempts": 1}
+    raw["roles"]["planner_primary"] = {
+        "enabled": True,
+        "repair_attempts": 1,
+        "max_fresh_attempts_after_unusable_reply": 0,
+    }
     config = ClaudeSettings.model_validate(raw)
     escalation = config.escalation
     assert not escalation.roles.merged_vlm_primary.enabled

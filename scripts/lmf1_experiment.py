@@ -483,6 +483,7 @@ def check_runtime(settings: Any, profile: Lmf1Profile, *, arm: str) -> None:
         or claude.model_id != profile.model_id
         or not claude.roles.planner_primary.enabled
         or claude.roles.planner_primary.repair_attempts != profile.repair_attempts
+        or claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply
         or claude.roles.planner_fallback.enabled
         or claude.escalation.enabled
         or claude.sdk_max_retries != 0

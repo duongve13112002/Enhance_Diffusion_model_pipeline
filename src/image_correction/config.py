@@ -14966,8 +14966,10 @@ class RuntimeSettings(FrozenConfigModel):
         assert arm.repair_attempts is not None
         # The job's planning call, its repair and at least one verification call are all ledger
         # calls of the one job.
-        planning_calls = 1 + (
-            claude.roles.planner_primary.repair_attempts if arm.standalone else arm.repair_attempts
+        planning_calls = (
+            claude.roles.planner_primary.calls_per_job
+            if arm.standalone
+            else 1 + arm.repair_attempts
         )
         if self.merged_vlm is not None and self.merged_vlm.candidate_check == "structured_then_vlm":
             _, verifications = self.merged_claude_verifier_calls()
@@ -15056,7 +15058,7 @@ class RuntimeSettings(FrozenConfigModel):
         demand: dict[tuple[str, str], int] = {}
         primary = roles.planner_primary
         if primary.enabled:
-            demand["evaluation", "planner"] = 1 + primary.repair_attempts
+            demand["evaluation", "planner"] = primary.calls_per_job
         if roles.reader.enabled:
             demand["evaluation", "reader"] = sum(
                 limit or 0
@@ -16421,7 +16423,7 @@ class RuntimeSettings(FrozenConfigModel):
                 attempts += 1 + planner.gemini_fallback.repair_attempts
             elif member.member == "claude":
                 assert roles is not None
-                attempts += 1 + (roles.planner_primary.repair_attempts if primary_claude else 0)
+                attempts += roles.planner_primary.calls_per_job if primary_claude else 1
             else:
                 assert claude is not None
                 attempts += 1 + claude.escalation.triggers.per_request.repair_attempts

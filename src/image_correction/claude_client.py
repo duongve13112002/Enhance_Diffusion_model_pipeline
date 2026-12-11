@@ -1021,7 +1021,7 @@ class ClaudeStageClient:
             or not manifest.admits(mode=ARM_GENERATION_MODE, original_sha256=job.request_sha256)
         ):
             raise ClaudePreDispatchError("request_admission", "claude_arm_job_refused")
-        planner_calls = 1 + self.settings.roles.planner_primary.repair_attempts
+        planner_calls = self.settings.roles.planner_primary.calls_per_job
         return ClaudeEscalationTicket(
             job.request_id,
             CLAUDE_PRIMARY_VLM_TRIGGER,

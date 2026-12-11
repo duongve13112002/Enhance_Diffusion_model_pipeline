@@ -385,6 +385,15 @@ class RenderedPlannerPrompt:
     sha256: str
     include_source_image: bool
     wire_revision: PlannerWireRevision
+    # 1-based position of a fresh attempt among the request's fresh attempts, 0 for every other
+    # call; a provider reads it only to name that call apart from its siblings.
+    fresh_ordinal: int = 0
+
+
+def supports_fresh_attempts(provider: object) -> bool:
+    """True when ``provider`` can serve a further, separately named normal call of one request."""
+
+    return getattr(provider, "fresh_attempts", False) is True
 
 
 def require_prompt_source_image(
@@ -612,6 +621,7 @@ class RequirementPlannerService:
         language_fields_max_quote_characters: int | None = None,
         wire_revision: PlannerWireRevision = "v15",
         stage_count_review: bool = False,
+        primary_fresh_attempts: int = 0,
     ) -> None:
         if language_fields_mode not in LANGUAGE_FIELDS_MODES:
             raise ValueError("language_fields_mode must be off or required")
@@ -648,6 +658,23 @@ class RequirementPlannerService:
                 "planner primary repair attempts need a primary planner with the "
                 "structured_repair capability"
             )
+        if type(primary_fresh_attempts) is not int or primary_fresh_attempts < 0:
+            raise ValueError("planner primary fresh attempts must be a non-negative integer")
+        if primary_fresh_attempts:
+            # Never an ignored value: only a cloud primary on the non-cloud-first path runs them.
+            if (
+                primary.descriptor.cloud_first
+                or primary.descriptor.local_runtime
+                or not supports_fresh_attempts(primary)
+            ):
+                raise ValueError(
+                    "planner primary fresh attempts need a cloud primary planner that names a "
+                    "further normal call (the Claude primary)"
+                )
+            if 1 + primary_repair_attempts + primary_fresh_attempts > max_attempts:
+                raise ValueError(
+                    "planner attempt cap is below the normal call, its repair and its fresh calls"
+                )
         if escalation is not None and (
             fallback_enabled or fallback is not None or not primary.descriptor.local_runtime
         ):
@@ -710,6 +737,7 @@ class RequirementPlannerService:
         self._primary = primary
         self._local_attempts = local_attempts
         self._primary_repair_attempts = primary_repair_attempts
+        self._primary_fresh_attempts = primary_fresh_attempts
         self._max_attempts = max_attempts
         self._fallback = fallback
         self._fallback_enabled = fallback_enabled
@@ -949,6 +977,49 @@ class RequirementPlannerService:
             )
         )
 
+    def _fresh_due(self, attempts: list[PlannerAttemptEvidence]) -> bool:
+        """Whether one more fresh call may follow the attempts made so far.
+
+        Only after a reply that arrived and could not be read (the last recorded attempt is a
+        response, schema, domain or coverage failure): a refusal, a rate limit, a deadline or a
+        budget stop ends the sequence, so an exhausted budget is never asked again.
+        """
+
+        return (
+            self._primary_fresh_attempts >= 1
+            and bool(attempts)
+            and attempts[-1].outcome in _QWEN_RETRY_OUTCOMES
+            and sum(item.attempt is PlannerAttemptKind.FRESH for item in attempts)
+            < self._primary_fresh_attempts
+            and self._attempt_allowed(attempts)
+        )
+
+    async def _fresh_attempts(
+        self,
+        invocation: RequirementPlanningInvocation,
+        attempts: _PlanningAttempts,
+        *,
+        deadline: float,
+        work_deadline: float,
+    ) -> tuple[PlannerAttemptOutcome, RequirementLedger | None]:
+        """Make the configured fresh calls of the primary until one yields a ledger."""
+
+        outcome = attempts[-1].outcome
+        ledger: RequirementLedger | None = None
+        while ledger is None and self._fresh_due(attempts):
+            outcome, ledger, _, _ = await self._attempt(
+                provider=self._primary,
+                invocation=invocation,
+                attempt=PlannerAttemptKind.FRESH,
+                extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
+                previous_content=None,
+                feedback=(),
+                attempts=attempts,
+                deadline=deadline,
+                work_deadline=work_deadline,
+            )
+        return outcome, ledger
+
     async def _plan_admitted(
         self,
         invocation: RequirementPlanningInvocation,
@@ -1044,32 +1115,57 @@ class RequirementPlannerService:
             return RequirementPlanningResult(
                 ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
             )
+        skipped: _RepairSkippedError | None = None
         if self._primary_repair_due(outcome, ledger, previous_content, attempts):
             # One configured repair of a Claude primary. The new reply replays the full
             # contract; `_attempt` trusts it only if every non-entity obligation of the
             # first reply survives it. A refused call (budget, deadline) leaves the first
             # ledger standing.
-            repair_outcome, repaired, repair_content, repair_feedback = await self._attempt(
-                provider=self._primary,
-                invocation=invocation,
-                attempt=PlannerAttemptKind.REPAIR,
-                extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
-                previous_content=previous_content,
-                feedback=feedback,
-                attempts=attempts,
-                deadline=deadline,
-                work_deadline=work_deadline,
-            )
-            if repaired is not None:
-                outcome, ledger, previous_content, feedback = (
-                    repair_outcome,
-                    _select_repair_ledger(ledger, repaired, tuple(attempts)),
-                    repair_content,
-                    repair_feedback,
+            try:
+                repair_outcome, repaired, repair_content, repair_feedback = await self._attempt(
+                    provider=self._primary,
+                    invocation=invocation,
+                    attempt=PlannerAttemptKind.REPAIR,
+                    extraction_method=ExtractionMethod(
+                        self._primary.descriptor.provider_kind.value
+                    ),
+                    previous_content=previous_content,
+                    feedback=feedback,
+                    attempts=attempts,
+                    deadline=deadline,
+                    work_deadline=work_deadline,
                 )
-            elif ledger is not None:
-                # The refused or unreadable repair is recorded on the standing ledger.
-                ledger = _with_attempts(ledger, tuple(attempts))
+            except _RepairSkippedError as error:
+                # A repair that would weaken a negative scope is never run. Only a fresh call
+                # can still settle a request that has no ledger at all; otherwise it ends here.
+                if ledger is not None or not self._fresh_due(attempts):
+                    raise
+                skipped = error
+            else:
+                if repaired is not None:
+                    outcome, ledger, previous_content, feedback = (
+                        repair_outcome,
+                        _select_repair_ledger(ledger, repaired, tuple(attempts)),
+                        repair_content,
+                        repair_feedback,
+                    )
+                elif ledger is not None:
+                    # The refused or unreadable repair is recorded on the standing ledger.
+                    ledger = _with_attempts(ledger, tuple(attempts))
+                if _repair_lineage_held(ledger):
+                    return RequirementPlanningResult(
+                        ledger=ledger,
+                        decision=PlannerServiceDecision.NEEDS_REVIEW,
+                        fallback_used=False,
+                    )
+        if ledger is None and self._fresh_due(attempts):
+            # The reply was unusable, no ledger stands and a repair was skipped or gave none: spend
+            # the configured fresh calls (same provider, model and prompt; no repair follows).
+            outcome, ledger = await self._fresh_attempts(
+                invocation, attempts, deadline=deadline, work_deadline=work_deadline
+            )
+            if ledger is None and skipped is not None:
+                raise skipped
             if _repair_lineage_held(ledger):
                 return RequirementPlanningResult(
                     ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
@@ -1413,6 +1509,7 @@ class RequirementPlannerService:
         attempt: PlannerAttemptKind,
         deadline: float,
         work_deadline: float,
+        fresh_ordinal: int = 0,
     ) -> OrderCheckRun | None:
         """The fold's second key (T-FOLD-RISKS); ``None`` when it is off or not an edit job.
 
@@ -1434,7 +1531,13 @@ class RequirementPlannerService:
             cast("OrderCheckProvider", provider),
             request_id=invocation.request_id,
             allow_cloud=invocation.allow_cloud,
-            attempt="repair" if attempt is PlannerAttemptKind.REPAIR else "normal",
+            attempt=(
+                "repair"
+                if attempt is PlannerAttemptKind.REPAIR
+                else f"fresh{fresh_ordinal}"
+                if fresh_ordinal
+                else "normal"
+            ),
             candidates=candidates,
             timeout_seconds=self._order_check_timeout,
             deadline=deadline,
@@ -1510,9 +1613,15 @@ class RequirementPlannerService:
             and _refused_field_attempt(attempts)
             else ()
         )
+        # A fresh call asks the NORMAL question again; only its call name differs.
+        fresh_ordinal = (
+            1 + sum(item.attempt is PlannerAttemptKind.FRESH for item in attempts)
+            if attempt is PlannerAttemptKind.FRESH
+            else 0
+        )
         prompt = render_requirement_planner_prompt(
             invocation,
-            attempt=attempt,
+            attempt=PlannerAttemptKind.NORMAL if fresh_ordinal else attempt,
             previous_content=previous_content,
             feedback=feedback,
             schema_error_codes=(
@@ -1528,6 +1637,8 @@ class RequirementPlannerService:
             operation_retag_allowed=retag is not None,
             wire_revision=self._wire_revision,
         )
+        if fresh_ordinal:
+            prompt = replace(prompt, fresh_ordinal=fresh_ordinal)
         try:
             completion = await provider.complete(
                 invocation=invocation,
@@ -1702,6 +1813,7 @@ class RequirementPlannerService:
                 attempt=attempt,
                 deadline=deadline,
                 work_deadline=work_deadline,
+                fresh_ordinal=fresh_ordinal,
             )
             if order_run is not None:
                 order_verdicts = order_run.verdicts

@@ -958,6 +958,7 @@ def claude_arm_matches(settings: Any, profile: Profile, *, row_count: int) -> bo
         and claude.sdk_max_retries == 0
         and roles.planner_primary.enabled is True
         and roles.planner_primary.repair_attempts == profile.planner_attempts - 1
+        and roles.planner_primary.max_fresh_attempts_after_unusable_reply == 0
         and roles.planner_fallback.enabled is False
         and roles.audit.enabled is False
         and roles.verification.enabled is False

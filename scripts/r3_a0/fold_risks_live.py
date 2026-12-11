@@ -598,7 +598,10 @@ async def run(args: argparse.Namespace) -> int:
     else:
         if not claude_primary or not settings.policy.allow_cloud:
             raise SystemExit("route claude needs claude.roles.planner_primary and allow_cloud")
-        if claude.roles.planner_primary.repair_attempts != 0:
+        if (
+            claude.roles.planner_primary.repair_attempts != 0
+            or claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply
+        ):
             raise SystemExit("route claude must make one planner call per case (repair_attempts 0)")
         require_cap_within_window(args.max_calls, claude.ledger)
         allow_cloud = True

@@ -38,6 +38,19 @@ def restore_pre_cqual_rate(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+FRESH_ATTEMPTS_KEY = "max_fresh_attempts_after_unusable_reply"
+
+
+def restore_pre_plretry_fresh_leaf(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the plretry fresh-attempt count (committed value 0) from a dump."""
+    claude = payload.get("claude")
+    roles = claude.get("roles") if isinstance(claude, dict) else None
+    primary = roles.get("planner_primary") if isinstance(roles, dict) else None
+    if isinstance(primary, dict) and FRESH_ATTEMPTS_KEY in primary:
+        assert primary.pop(FRESH_ATTEMPTS_KEY) == 0
+    return payload
+
+
 # AUD-040 (1b16bf20) retired these profiles' embedded listener. The current pins
 # hash the full resolved settings. The older A1/A2 witnesses use the block below.
 # cqual-fix and decision 936 moved all six again (the rate and the reader re-read counts are
@@ -139,6 +152,7 @@ def restore_pre_672_candidate_check(
     # cqual-fix (min_attested_positive_rate) and decision 936 (reader re-read counts).
     restore_pre_cqual_rate(payload)
     restore_pre_936_reread_leaves(payload)
+    restore_pre_plretry_fresh_leaf(payload)
     merged = payload["merged_vlm"]
     assert merged["candidate_check"] == "structured_then_vlm"
     merged["candidate_check"] = "structured_only"
@@ -310,6 +324,18 @@ def pre_936_reread_profile_bytes(data: bytes) -> bytes:
     """Remove the one line decision 936 added to each of the two reader blocks of a base profile."""
     assert data.count(_REREAD_LINE_936) == 2, "one max_unbound_rereads line per reader block"
     return data.replace(_REREAD_LINE_936, b"")
+
+
+_FRESH_LEAF_LINES_PLRETRY = (
+    b"      # Fresh normal calls after an unusable first reply that left no ledger (Q114); "
+    b"0 = none.\n"
+    b"      max_fresh_attempts_after_unusable_reply: 0\n"
+)
+
+
+def pre_plretry_fresh_profile_bytes(data: bytes) -> bytes:
+    """Remove the comment and key line plretry added to the Claude ``planner_primary`` block."""
+    return _replace_overlay_bytes(data, _FRESH_LEAF_LINES_PLRETRY, b"")
 
 
 _B1FIX_LEAF_LINES = (

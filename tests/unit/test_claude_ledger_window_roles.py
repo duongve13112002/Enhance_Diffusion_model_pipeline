@@ -55,7 +55,11 @@ def window_profile(
 
     value = profile()
     roles = value["roles"]
-    roles["planner_primary"] = {"enabled": "planner" in on, "repair_attempts": 0}
+    roles["planner_primary"] = {
+        "enabled": "planner" in on,
+        "repair_attempts": 0,
+        "max_fresh_attempts_after_unusable_reply": 0,
+    }
     roles["planner_fallback"] = {"enabled": "planner_fallback" in on}
     roles["audit"] = {"enabled": "audit" in on}
     roles["verification"] = {"enabled": "verification" in on}

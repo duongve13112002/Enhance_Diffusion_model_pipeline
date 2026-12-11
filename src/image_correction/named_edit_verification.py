@@ -121,7 +121,9 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
         if (
             planner.chain_kinds != ("claude",)
             or not claude.roles.planner_primary.enabled
-            or flux.planner != 1 + claude.roles.planner_primary.repair_attempts
+            or flux.planner != claude.roles.planner_primary.calls_per_job
+            # A named-edit slot has no name for a further normal call.
+            or claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply
             or flux.readers != expected
         ):
             raise ValueError("named edit slots do not cover the configured planner and readers")

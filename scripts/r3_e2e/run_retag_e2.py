@@ -178,7 +178,11 @@ def configured_claude(
         "role_limits": {"planner": profile.call_cap, "audit": 0, "verification": 0, "reader": 0},
     }
     data["roles"] = {
-        "planner_primary": {"enabled": True, "repair_attempts": 1},
+        "planner_primary": {
+            "enabled": True,
+            "repair_attempts": 1,
+            "max_fresh_attempts_after_unusable_reply": 0,
+        },
         **{
             role: {"enabled": False}
             for role in ("planner_fallback", "audit", "verification", "reader")

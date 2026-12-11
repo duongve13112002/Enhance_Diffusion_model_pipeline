@@ -386,6 +386,7 @@ def requirement_audit_runtime_from_settings(
     claude_ledger = None
     claude_client: ClaudeStageClient | None = None
     primary: PlannerProvider = qwen
+    primary_fresh_attempts = 0
     planner_escalation: ClaudePlannerEscalation | None = None
     # The chain is the only order source; the profile validator keeps it equal to the
     # Claude switches, so the branches below only build what the chain names.
@@ -420,6 +421,9 @@ def requirement_audit_runtime_from_settings(
         if claude_settings.roles.planner_primary.enabled:
             primary = ClaudeRequirementPlannerProvider(claude_client)
             primary_repair_attempts = claude_settings.roles.planner_primary.repair_attempts
+            primary_fresh_attempts = (
+                claude_settings.roles.planner_primary.max_fresh_attempts_after_unusable_reply
+            )
         elif claude_settings.roles.planner_fallback.enabled:
             fallback = ClaudeRequirementPlannerProvider(claude_client)
             fallback_enabled = True
@@ -462,6 +466,7 @@ def requirement_audit_runtime_from_settings(
         include_source_image=planner_settings.include_source_image,
         escalation=planner_escalation,
         primary_repair_attempts=primary_repair_attempts,
+        primary_fresh_attempts=primary_fresh_attempts,
         # Protocol-bound floor: without a local member the value is never read.
         local_attempts=max(1, planner_settings.local_attempts),
         max_attempts=planner_settings.max_attempts,

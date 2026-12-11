@@ -263,6 +263,34 @@ def test_planner_primary_repair_attempts_override_and_refusals() -> None:
         ClaudeSettings.model_validate(raw)
 
 
+def test_planner_primary_fresh_attempts_override_and_refusals() -> None:
+    key = "max_fresh_attempts_after_unusable_reply"
+    raw = profile()
+    assert raw["roles"]["planner_primary"][key] == 0
+    assert ClaudeSettings.model_validate(raw).roles.planner_primary.calls_per_job == 1
+    raw["roles"]["planner_primary"].update(enabled=True, repair_attempts=1, **{key: 2})
+    primary = ClaudeSettings.model_validate(raw).roles.planner_primary
+    assert getattr(primary, key) == 2
+    assert primary.calls_per_job == 4
+    # The upper bound is the profile-level chain check (see test_planner_fresh_attempts).
+    for bad in (-1, "1", True, 1.0, None):
+        raw["roles"]["planner_primary"][key] = bad
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(raw)
+    del raw["roles"]["planner_primary"][key]
+    with pytest.raises(ValidationError, match="declare every setting"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_planner_fresh_attempts_require_the_primary_role_to_be_enabled() -> None:
+    raw = profile()
+    raw["roles"]["planner_primary"].update(
+        enabled=False, repair_attempts=0, max_fresh_attempts_after_unusable_reply=1
+    )
+    with pytest.raises(ValidationError, match="fresh attempts need the primary planner role"):
+        ClaudeSettings.model_validate(raw)
+
+
 def test_planner_repair_requires_the_primary_role_to_be_enabled() -> None:
     raw = profile()
     raw["roles"]["planner_primary"].update(enabled=False, repair_attempts=1)
@@ -303,7 +331,10 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         | {"role_response_format_modes.reader"}
         | {f"role_inference.{role}.thinking_budget_tokens" for role in CLAUDE_CALL_ROLES}
         | {"approved_model_ids"}
-        | {"roles.planner_primary.repair_attempts"}
+        | {
+            "roles.planner_primary.repair_attempts",
+            "roles.planner_primary.max_fresh_attempts_after_unusable_reply",
+        }
         | {
             f"roles.{role}.enabled"
             for role in ("planner_primary", "planner_fallback", "audit", "verification", "reader")

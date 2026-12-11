@@ -435,6 +435,7 @@ def attempt_label(attempt: PlannerAttemptEvidence) -> str:
             PlannerAttemptKind.REPAIR: "repair",
             PlannerAttemptKind.REEVALUATION: "reevaluation",
             PlannerAttemptKind.FALLBACK: "fallback",
+            PlannerAttemptKind.FRESH: "fresh",
         }[kind]
     return "escalation_repair" if kind is PlannerAttemptKind.REPAIR else "escalation"
 

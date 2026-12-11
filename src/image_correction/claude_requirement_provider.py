@@ -65,6 +65,10 @@ def claude_planner_descriptor(model_id: str) -> PlannerProviderDescriptor:
 
 
 class ClaudeRequirementPlannerProvider:
+    # Names a further normal call of one request apart (``RenderedPlannerPrompt.fresh_ordinal``);
+    # the service reads it before it accepts ``primary_fresh_attempts``.
+    fresh_attempts = True
+
     def __init__(self, client: ClaudeStageClient) -> None:
         self._client = client
         self.descriptor = claude_planner_descriptor(client.settings.model_id)
@@ -101,9 +105,17 @@ class ClaudeRequirementPlannerProvider:
                 )
         switch = self._client.settings.roles.planner_primary
         permitted = (
-            {PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR}
-            if switch.enabled and switch.repair_attempts >= 1
-            else {PlannerAttemptKind.NORMAL}
+            {
+                PlannerAttemptKind.NORMAL,
+                *((PlannerAttemptKind.REPAIR,) if switch.repair_attempts >= 1 else ()),
+                # A named-edit slot has no name for a further normal call: never offered there.
+                *(
+                    (PlannerAttemptKind.FRESH,)
+                    if switch.max_fresh_attempts_after_unusable_reply >= 1
+                    and not isinstance(self._client, NamedEditStageClient)
+                    else ()
+                ),
+            }
             if switch.enabled
             else {PlannerAttemptKind.FALLBACK}
         )
@@ -117,7 +129,10 @@ class ClaudeRequirementPlannerProvider:
             )
         request = ClaudeStageRequest(
             role="planner",
-            call_id=f"{planner_call_id_prefix(invocation.request_id)}{attempt.value}",
+            call_id=(
+                f"{planner_call_id_prefix(invocation.request_id)}"
+                f"{attempt.value}{prompt.fresh_ordinal if prompt.fresh_ordinal else ''}"
+            ),
             prompt_revision=prompt.prompt_revision,
             system_text=prompt.system_text,
             user_text=prompt.user_text,

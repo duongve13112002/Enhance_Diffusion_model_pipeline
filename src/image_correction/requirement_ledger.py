@@ -146,6 +146,10 @@ class PlannerAttemptKind(StrEnum):
     REPAIR = "repair"
     REEVALUATION = "reevaluation"
     FALLBACK = "fallback"
+    # A further call with the NORMAL prompt after an unusable first reply (decision pending,
+    # Q114): the same provider, model and contract, no repair text. May repeat, bounded by the
+    # sequence cap.
+    FRESH = "fresh"
 
 
 class PlannerAttemptOutcome(StrEnum):
@@ -1595,9 +1599,21 @@ class RequirementLedger(LedgerModel):
                 raise ValueError("a complete ledger cannot retain unresolved diagnostics")
         elif not self.diagnostics:
             raise ValueError("an incomplete ledger requires a review diagnostic")
-        attempt_pairs = [(item.provider_id, item.attempt) for item in self.planner_attempts]
+        attempt_pairs = [
+            (item.provider_id, item.attempt)
+            for item in self.planner_attempts
+            if item.attempt is not PlannerAttemptKind.FRESH
+        ]
         if len(attempt_pairs) != len(set(attempt_pairs)):
             raise ValueError("planner attempts must be unique per provider and attempt kind")
+        for position, attempt_item in enumerate(self.planner_attempts):
+            if attempt_item.attempt is PlannerAttemptKind.FRESH and not any(
+                earlier.attempt is PlannerAttemptKind.NORMAL
+                and (earlier.provider_id, earlier.model_id)
+                == (attempt_item.provider_id, attempt_item.model_id)
+                for earlier in self.planner_attempts[:position]
+            ):
+                raise ValueError("a fresh planner attempt follows a normal attempt of its provider")
         self._validate_operation_retag(by_id)
         # T-FOLD-RISKS (fix round 1): a fold names the checker reply it relied on, and the attempt
         # evidence must hold that reply, so a digest cannot be typed in or left out.

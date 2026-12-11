@@ -2686,7 +2686,8 @@
     ["protocol-bound","Marker strings of the external CLI's own stderr that the probe runner maps to stop categories; an external tool's output protocol, not natural-language processing."],
     ["protocol-bound","The exact tool-error envelope the external CLI's stream reports for a read of a missing file, compared for equality by the turn check; an external wire value."],
     ["safety-bound","Effort names the Codex worker backend refuses to launch (decision 596, a cost guard of the operator tooling); it applies to agent-workflow launches only, never to a product service or model profile."],
-    ["test-only","Test-only reply-category vocabulary: the strategy draws a closed set of reply category labels plus arbitrary text to probe the Claude reply resolver; it restricts no deployment value."]
+    ["test-only","Test-only reply-category vocabulary: the strategy draws a closed set of reply category labels plus arbitrary text to probe the Claude reply resolver; it restricts no deployment value."],
+    ["protocol-bound","Full assignment and consumer witness. The fresh planner attempt kind label of the evidence enum (plretry): an attempt-sequence wire value, no language content and no selection."]
   ],
   "slices": [
     {"id": "4B-existing-01", "cluster": "C13", "rows": [
@@ -5231,6 +5232,7 @@
       ["src/image_correction/requirement_ledger.py::NegativeTargetTag",1,220,3,"565049f4ff497a731877a2c0ab7ba2cd096337724eb8672c2e01443e755ff22e","unchanged",60],
       ["src/image_correction/requirement_ledger.py::OrderCheckOutcome",1,528,1,"a230b3133f90bf74ce0806d7a1f8f6555f2ae4e8695e8b3db136a71c29833201","unchanged",760],
       ["src/image_correction/requirement_ledger.py::PlannerAttemptKind.FALLBACK",1,148,1,"c1ce68bb81f5ceff7b4f3b03475abf0dfd2c020e72ff6c20c2b3588ff1b6e580","unchanged",420],
+      ["src/image_correction/requirement_ledger.py::PlannerAttemptKind.FRESH",1,152,1,"0ced4a2fde4b3288864ea0ee2ce19b4a12477f8134efca9a572a0b3582a520c2","unchanged",2687],
       ["src/image_correction/requirement_ledger.py::PlannerAttemptKind.NORMAL",1,145,1,"5d652200230e6337d4cc097b5339be80b4419cba4f12ba21970fc4550dc6c915","unchanged",421],
       ["src/image_correction/requirement_ledger.py::PlannerAttemptKind.REEVALUATION",1,147,1,"c0642d44ddf177bd9bb40ba14efe98351ddd9d0483010953977f72909b16287d","unchanged",422],
       ["src/image_correction/requirement_ledger.py::PlannerAttemptKind.REPAIR",1,146,1,"1881b444baf7ce2aaa130cbe4dc169fe66dbbcfc705c80e4e08a2d12aed6635e","unchanged",423],

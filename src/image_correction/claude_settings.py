@@ -393,12 +393,26 @@ class ClaudePlannerPrimarySwitch(ClaudeRoleSwitch):
     # call under the lifetime role and global budgets, never an escalation. Capability-bound:
     # the provider implements at most one repair.
     repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
+    # Further identical normal calls one planning request may make after its first reply was
+    # unusable (no ledger) and the repair was skipped or gave none (Q114 option A). Each is a
+    # planner call under the same job, window and lifetime budgets as the first; none repairs a
+    # negative row or switches provider. 0 = never. The profile's planner chain sum against
+    # ``requirement_planner.max_attempts`` (itself bounded by the evidence sequence) caps it.
+    max_fresh_attempts_after_unusable_reply: Annotated[StrictInt, Field(ge=0)]
 
     @model_validator(mode="after")
     def repair_needs_enabled_role(self) -> Self:
         if self.repair_attempts and not self.enabled:
             raise ValueError("Claude planner repair needs the primary planner role enabled")
+        if self.max_fresh_attempts_after_unusable_reply and not self.enabled:
+            raise ValueError("Claude planner fresh attempts need the primary planner role enabled")
         return self
+
+    @property
+    def calls_per_job(self) -> int:
+        """Planner calls one request may spend: the first, its repair and its fresh calls."""
+
+        return 1 + self.repair_attempts + self.max_fresh_attempts_after_unusable_reply
 
 
 class ClaudeRoleSettings(ClaudeConfigModel):
@@ -1685,6 +1699,20 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the primary VLM arm "
                 "call and its repair with sdk_max_retries"
+            )
+        planner_primary = self.roles.planner_primary
+        if (
+            arm.standalone
+            and planner_primary.max_fresh_attempts_after_unusable_reply
+            and not admits(
+                planner_primary.calls_per_job * self.attempts_per_call,
+                escalation.budget.max_calls_per_job,
+            )
+        ):
+            # The planner call, its repair and its fresh calls are ledger calls of one job.
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold the standalone arm "
+                "planner call, its repair and its fresh calls with sdk_max_retries"
             )
         # Every Claude call is priced into the monthly credit (decision 301b), so the enabled
         # model needs a price row whatever the call's purpose.
