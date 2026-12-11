@@ -9899,6 +9899,8 @@
   {"file": "src/image_correction/vast_flow_profile.py", "name": "_ROSTER_SHARES", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {"file": "tests/unit/test_correction_production.py", "name": "SOURCE_MARKS_OFF", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_mark_inventory.py", "name": "THREE", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_model_text_reader.py", "name": "CNT02_ANSWER", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_model_text_reader.py", "name": "VN02_ANSWER", "class": "test-only", "entries": 6, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_model_text_reader.py", "name": "EMPTY_ROSTER_ANSWER", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_r3_pm_claude_reply_resolution.py", "name": "_CATEGORIES", "class": "test-only", "entries": 2, "reason": "Test-only reply-category vocabulary: the strategy draws a closed set of reply category labels plus arbitrary text to probe the Claude reply resolver; it restricts no deployment value."},
   {"file": "tests/unit/test_r3_pm_pool_resolution.py", "name": "_OUTCOMES", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
