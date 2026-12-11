@@ -680,7 +680,9 @@ def test_a_missing_category_stays_on_the_885_form(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("first", "deciding", "expected"),
     [
-        ({"schema_error_category": "json_structure"}, {}, None),
+        # Decision 941: an unreadable first reply may precede a refused payload; the deciding
+        # attempt names the failure.
+        ({"schema_error_category": "json_structure"}, {}, PAYLOAD_FAILURE),
         ({"schema_error_category": None}, {}, None),
         ({"schema_error_category": "contract"}, {}, None),
         ({"schema_error_category": PAYLOAD.upper()}, {}, None),
@@ -694,7 +696,7 @@ def test_a_missing_category_stays_on_the_885_form(tmp_path: Path) -> None:
         ({}, {"schema_error_category": "contract"}, None),
     ],
 )
-def test_mixed_attempts_are_eligible_only_when_every_attempt_is_a_payload_refusal(
+def test_mixed_attempts_are_eligible_only_when_every_attempt_is_a_reply_refusal(
     tmp_path: Path,
     first: dict[str, Any],
     deciding: dict[str, Any],

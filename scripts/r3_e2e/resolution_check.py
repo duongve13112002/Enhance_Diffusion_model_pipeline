@@ -29,8 +29,10 @@ Decision 885 accepts a failed Claude planner reply through the provider fix-comm
 successful, identity-verified call receipt must bind to the deciding attempt before any Git check.
 Decision 933 lets a planning abort whose every Claude attempt is a ``response_failure`` of typed
 category ``payload_validation`` (a planner payload refusal) use the planner fix paths instead; the
-sidecar code is ``claude_payload_validation_failure`` and the same call-receipt checks apply. Any
-other category, or a mix of categories, stays refused (885 keeps the provider paths).
+sidecar code is ``claude_payload_validation_failure`` and the same call-receipt checks apply.
+Decision 941 (fresh planner attempts) lets those attempts mix ``json_structure`` and
+``payload_validation`` refusals in planner order; the deciding attempt picks the code and the call
+id (``fresh<n>`` for a fresh call). Any other category stays refused (885 keeps the provider paths).
 Decision 886 uses those fix paths for a job-bound Claude keyword-judge reply refusal.
 Decision 893 binds a fixed knowledge profile for a zero-reference job whose entire requested
 catalogue selection recorded ``pool_unavailable`` (or the service-side deadline ``pool_failed``
@@ -265,6 +267,8 @@ CLAUDE_PAYLOAD_FAILURE: Final = "claude_payload_validation_failure"
 CLAUDE_REPLY_CODES: Final = (CLAUDE_RESPONSE_FAILURE, CLAUDE_PAYLOAD_FAILURE)
 # Protocol-bound: the typed planner-attempt category of a reply that parsed but failed the payload.
 PAYLOAD_VALIDATION_CATEGORY: Final = "payload_validation"
+JSON_STRUCTURE_CATEGORY: Final = "json_structure"
+CLAUDE_REPLY_CATEGORIES: Final = (JSON_STRUCTURE_CATEGORY, PAYLOAD_VALIDATION_CATEGORY)
 # Protocol-bound: the generation judge's outer code for the reader's local reply refusal.
 KEYWORD_JUDGE_RESPONSE_FAILURE: Final = "vlm_response_validation_failed"
 # Protocol-bound: ClaudeAuditClient encodes the owning job hash prefix and a UUID hex suffix.
@@ -947,7 +951,7 @@ def _claude_config_failure(
     if attribution is None:
         return None
     attempt = _deciding_claude_attempt(evidence, attribution)
-    if attempt is None or (call_id := _claude_attempt_call_id(job_id, attempt)) is None:
+    if attempt is None or (call_id := _claude_attempt_call_id(job_id, evidence, attempt)) is None:
         return None
     if planner_failure == CLAUDE_PROVIDER_FAILURE:
         return ClaudeConfigFailure(CLAUDE_PROVIDER_FAILURE, call_id, False)
@@ -960,15 +964,39 @@ def _claude_config_failure(
     return None
 
 
-def _claude_attempt_call_id(job_id: str, attempt: Mapping[str, Any]) -> str | None:
+def _claude_attempt_call_id(
+    job_id: str, evidence: Mapping[str, Any], attempt: Mapping[str, Any]
+) -> str | None:
+    """The ledger call id of one recorded attempt, as the Claude provider names it.
+
+    A fresh call is named ``fresh<n>`` (``n`` counts the fresh calls of the job up to and
+    including it), so its name depends on the attempts that came before it.
+    """
+
     kind = attempt.get("attempt")
     if not isinstance(kind, str) or kind not in (
         PlannerAttemptKind.NORMAL.value,
         PlannerAttemptKind.REPAIR.value,
         PlannerAttemptKind.FALLBACK.value,
+        PlannerAttemptKind.FRESH.value,
     ):
         return None
-    return planner_call_id_prefix(job_id) + kind
+    if kind != PlannerAttemptKind.FRESH.value:
+        return planner_call_id_prefix(job_id) + kind
+    attempts = evidence.get("attempts")
+    position = attempt.get("index")
+    if (
+        not isinstance(attempts, list)
+        or type(position) is not int
+        or not 0 <= position < len(attempts)
+        or attempts[position] is not attempt
+    ):
+        return None
+    earlier = sum(
+        isinstance(item, Mapping) and item.get("attempt") == PlannerAttemptKind.FRESH.value
+        for item in attempts[:position]
+    )
+    return f"{planner_call_id_prefix(job_id)}{kind}{earlier + 1}"
 
 
 def _claude_reply_failure(
@@ -985,13 +1013,15 @@ def _claude_reply_failure(
         return None
     category = attempt.get("schema_error_category")
     payload = type(category) is str and category == PAYLOAD_VALIDATION_CATEGORY
-    # Decision 933: a refused payload counts only when every attempt of the job is one.
+    # Decision 933: a refused payload counts only when every attempt of the job is a model reply
+    # refusal. Decision 941: a fresh call may follow an unreadable first reply, so those attempts
+    # may mix the two refusal categories; the deciding attempt then names the failure.
     if payload:
-        if not _all_claude_payload_failures(evidence):
+        if not _all_claude_reply_refusals(evidence):
             return None
-    elif category not in (None, "json_structure"):
+    elif category not in (None, JSON_STRUCTURE_CATEGORY):
         return None
-    call_id = _claude_attempt_call_id(job_id, attempt)
+    call_id = _claude_attempt_call_id(job_id, evidence, attempt)
     model_id = attempt.get("model_id")
     response_sha256 = attempt.get("response_sha256")
     if (
@@ -1005,7 +1035,14 @@ def _claude_reply_failure(
     return ClaudeReplyFailure(call_id, model_id, response_sha256, payload)
 
 
-def _all_claude_payload_failures(evidence: Mapping[str, Any]) -> bool:
+def _all_claude_reply_refusals(evidence: Mapping[str, Any]) -> bool:
+    """Every attempt is a Claude reply the application refused, in a sequence the planner makes.
+
+    A refused reply is a ``response_failure`` without provider failure detail whose category is
+    exactly ``json_structure`` or ``payload_validation``. A provider failure, refusal, rate limit,
+    deadline, missing category or other provider anywhere in the job is not one.
+    """
+
     attempts = evidence.get("attempts")
     return (
         isinstance(attempts, list)
@@ -1013,12 +1050,33 @@ def _all_claude_payload_failures(evidence: Mapping[str, Any]) -> bool:
         and all(
             isinstance(attempt, Mapping)
             and attempt.get("provider_id") == PROVIDER_CLAUDE
+            and type(attempt.get("index")) is int
+            and attempt["index"] == position
             and attempt.get("outcome") == PlannerAttemptOutcome.RESPONSE_FAILURE.value
             and attempt.get("provider_failure_detail") is None
             and type(attempt.get("schema_error_category")) is str
-            and attempt["schema_error_category"] == PAYLOAD_VALIDATION_CATEGORY
-            for attempt in attempts
+            and attempt["schema_error_category"] in CLAUDE_REPLY_CATEGORIES
+            for position, attempt in enumerate(attempts)
         )
+        and _claude_attempt_order(attempts)
+    )
+
+
+def _claude_attempt_order(attempts: list[Any]) -> bool:
+    """The kinds follow what the planner can issue: first (or fallback), one repair, fresh calls.
+
+    A fresh call repeats the first question, so it never follows a fallback attempt.
+    """
+
+    kinds = [attempt.get("attempt") for attempt in attempts]
+    head = kinds[0]
+    rest = kinds[1:]
+    if head not in (PlannerAttemptKind.NORMAL.value, PlannerAttemptKind.FALLBACK.value):
+        return False
+    if rest[:1] == [PlannerAttemptKind.REPAIR.value]:
+        rest = rest[1:]
+    return all(kind == PlannerAttemptKind.FRESH.value for kind in rest) and (
+        head == PlannerAttemptKind.NORMAL.value or not rest
     )
 
 
