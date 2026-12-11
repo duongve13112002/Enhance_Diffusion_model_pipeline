@@ -8,7 +8,7 @@
 
 - [Knowledge index record capacity](../knowledge-platform.md#index-record-capacity) traces profile limits for projection, artifact reads and curator bundle selection. CPU regressions cover these limits and ranking parity for R-260 and R-261.
 
-- [Planner v6/v16 and Claude reply contracts](R3-planner-v16-binding.md) covers setup, wire fingerprints, binding and count-reader replay, resume, and Claude reply admission. Includes the hash-matched r13 repair replay. Live recovery remains unmeasured.
+- [Planner v6/v16 and Claude reply contracts](R3-planner-v16-binding.md) covers setup, wire fingerprints, binding and count-reader replay, resume, and Claude reply admission. Includes the hash-matched r13 repair replay and the v16.1 per-cell role enum (rolefix; model effect unmeasured). Live recovery remains unmeasured.
 - [Planner selectors and source audit](N026-language-neutral-planner-observation-audit.md#question-and-purpose) traces source-only selectors and mask binding. Earlier live results used older contracts.
 
 - [Agy command-output headers](R3-agy-command-output-headers.md) records the measured exit framing and A4 pairing rule for R-261. Use it when diagnosing an unverified connect result. The captured headers have offline regression coverage.

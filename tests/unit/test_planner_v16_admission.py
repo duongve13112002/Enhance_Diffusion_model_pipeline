@@ -29,7 +29,7 @@ from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_pla
 from image_correction.gemini_flash_lite_planner import GeminiFlashLitePlannerProvider
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
 from image_correction.qwen_client import OwnedRawResponse
-from image_correction.requirement_ledger import CoverageVerdict
+from image_correction.requirement_ledger import CoverageVerdict, contextual_role_branches
 from image_correction.requirement_planner import (
     PlannerProvider,
     PlannerProviderKind,
@@ -86,7 +86,10 @@ def _assert_v16_schema(schema: dict[str, Any], *, compact: bool = False) -> None
     else:
         assert contract.get("const") == "6" or contract.get("enum") == ["6"]
         branches = row["anyOf"]
-        assert len(branches) == 2
+        # Wire v16.1: one branch per cell of the role rule (3 independent, 8 dependent).
+        assert len(branches) == sum(
+            len(contextual_role_branches(dependent=dependent)) for dependent in (False, True)
+        )
     assert all(branch["additionalProperties"] is False for branch in branches)
     assert all(
         {"role", "left_context", "right_context"} <= set(branch["required"]) for branch in branches

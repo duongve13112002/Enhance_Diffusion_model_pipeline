@@ -107,6 +107,19 @@ keep a fixed evidence label and can use the opt-in `FailedReply` capture.
 The verification uses offline transport doubles. Live prompt-only acceptance
 remains unmeasured. [Prompt contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16)
 
+## rolefix: per-cell role enum (wire v16.1)
+
+Captures 2a548f47, dc705d36, 2304453a and c9a86ed8 (negation prompts) give an excluded entity
+the role `negative`, which the validator refuses (an `object_remove` entity is `final`); cnt-02
+captures c70b651a and 6aa9001f slip the same way (`counted_removal` on a depicted count,
+`retained` on an `object_add` entity). The planner runs `prompt_only` (profile
+`response_format_mode`), so the schema is text, not grammar: `claude_client.py` embeds the
+unprojected `request.schema` as `REPLY_SCHEMA:` and the user payload repeats it as
+`output_schema`. v16.1 puts the roles each row can carry into that text: 11 cells (3 independent,
+8 dependent), derived by `contextual_role_branches` from `role_rule`, the validator's own rule.
+The v16 schema grows from 5.6 KB to 22.7 KB (language fields on), sent twice in `prompt_only`.
+Model effect: `unmeasured` (planner-only reruns on gen-neg-01, gen-neg-03, cnt-02; needs a PM go).
+
 ## r11 Claude reply contract across roles
 
 The r11 count job's planner completed. The FLUX.2 rewrite fell back with

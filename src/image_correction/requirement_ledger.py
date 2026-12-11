@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Any, Final, Literal, NamedTuple, Self
+from typing import Annotated, Any, Final, Literal, NamedTuple, Self, get_args
 
 from pydantic import (
     BaseModel,
@@ -2127,32 +2127,81 @@ def selector_carrier_roles() -> tuple[PlannerRole, ...]:
     return ("negative", "counted_removal")
 
 
-def contextual_role_rule(
-    row: PlannerRequirementItem,
+def role_rule(
+    kind: RequirementKind, change_kind: ChangeKind | None, requested_edit: bool
 ) -> tuple[tuple[PlannerRole, ...], RoleNeed | None]:
-    """The roles a v6 row may carry, and the field the sole allowed role also needs.
-
-    The one rule of the role/kind/change-kind contract: the validator, the repair baseline and
-    the refusal feedback all read it, so what is refused is exactly what is explained.
-    """
-    kind = row.kind
+    """The roles a v6 row of this kind, change kind and edit flag may carry, and the need."""
     if kind is RequirementKind.NEGATIVE:
-        return (("negative",) if row.requested_edit else ("negative", "preservation")), None
-    if kind is RequirementKind.EVENT and row.requested_edit:
+        return (("negative",) if requested_edit else ("negative", "preservation")), None
+    if kind is RequirementKind.EVENT and requested_edit:
         return ("command",), "covered_by"
-    if kind is RequirementKind.COUNT and row.change_kind is ChangeKind.OBJECT_REMOVE:
+    if kind is RequirementKind.COUNT and change_kind is ChangeKind.OBJECT_REMOVE:
         return ("counted_removal",), "count_basis_removed"
     if kind in {RequirementKind.EVENT, RequirementKind.RELATION} and (
-        row.change_kind is ChangeKind.OBJECT_REPLACE
+        change_kind is ChangeKind.OBJECT_REPLACE
     ):
         return ("swap",), None
-    if kind is RequirementKind.ENTITY and row.change_kind not in {
+    if kind is RequirementKind.ENTITY and change_kind not in {
         ChangeKind.OBJECT_ADD,
         ChangeKind.OBJECT_REMOVE,
         ChangeKind.OBJECT_REPLACE,
     }:
         return ("final", "retained"), None
     return ("final",), None
+
+
+def contextual_role_rule(
+    row: PlannerRequirementItem,
+) -> tuple[tuple[PlannerRole, ...], RoleNeed | None]:
+    """The roles a v6 row may carry, and the field the sole allowed role also needs.
+
+    The one rule of the role/kind/change-kind contract: the validator, the repair baseline, the
+    refusal feedback and the wire schema's per-branch role enum (``contextual_role_branches``)
+    all read it, so what is refused is exactly what is explained and what the schema offers.
+    """
+    return role_rule(row.kind, row.change_kind, row.requested_edit)
+
+
+_RoleSignature = tuple[tuple[tuple[PlannerRole, ...], tuple[ChangeKind, ...]], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RoleBranch:
+    """One cell of the kind x change-kind space whose rows share the same allowed roles."""
+
+    kinds: tuple[RequirementKind, ...]
+    change_kinds: tuple[ChangeKind, ...]
+    roles: tuple[PlannerRole, ...]
+
+
+def contextual_role_branches(*, dependent: bool) -> tuple[RoleBranch, ...]:
+    """Partition the kinds of one wire branch family by the roles ``role_rule`` allows.
+
+    Derived from ``role_rule`` alone (no second table to drift): for every kind and change kind
+    the roles are the union over the edit flag values that kind can carry on the wire (the flag is
+    on the dependent family only), in ``PlannerRole`` order. Change kinds that allow the same roles
+    form one cell per kind, and kinds with identical cells share them. A reply row whose role is
+    not in its cell's roles is one the validator refuses for the role alone; the sole roles that
+    also need a field (``covered_by``, ``count_basis``) stay checked locally.
+    """
+    order = get_args(PlannerRole)
+    flags = (False, True) if dependent else (False,)
+    cells: dict[_RoleSignature, list[RequirementKind]] = {}
+    for kind in RequirementKind:
+        if (kind in _DEPENDENT_KINDS) != dependent:
+            continue
+        by_roles: dict[tuple[PlannerRole, ...], list[ChangeKind]] = {}
+        for change_kind in ChangeKind:
+            union = {role for flag in flags for role in role_rule(kind, change_kind, flag)[0]}
+            roles = tuple(role for role in order if role in union)
+            by_roles.setdefault(roles, []).append(change_kind)
+        signature = tuple((roles, tuple(kinds)) for roles, kinds in by_roles.items())
+        cells.setdefault(signature, []).append(kind)
+    return tuple(
+        RoleBranch(tuple(kinds), change_kinds, roles)
+        for signature, kinds in cells.items()
+        for roles, change_kinds in signature
+    )
 
 
 def _role_need_met(row: PlannerRequirementItem, need: RoleNeed | None) -> bool:

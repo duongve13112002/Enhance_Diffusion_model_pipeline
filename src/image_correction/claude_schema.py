@@ -139,24 +139,35 @@ def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
     """Write a single closed requirement row in place for the Claude v16 compiler."""
     branches = _planner_branches(projected)
     properties: dict[str, Any] = {}
-    kinds: list[str] = []
+    # The closed enums a wire v16.1 role cell narrows; the compact row offers their union.
+    unions: dict[str, list[str]] = {"kind": [], "change_kind": [], "role": []}
+    pairs: set[tuple[str, str]] = set()
     required = set(branches[0]["required"])
     for branch in branches:
         if set(branch) != {"type", "additionalProperties", "properties", "required"}:
             raise ValueError("unexpected v16 planner branch shape")
         branch_properties = branch["properties"]
-        kind = branch_properties["kind"]
-        if set(kind) != {"type", "enum"} or kind["type"] != "string":
-            raise ValueError("unexpected v16 planner kind schema")
-        if set(kinds).intersection(kind["enum"]):
+        for name in unions:
+            enum = branch_properties[name]
+            if set(enum) != {"type", "enum"} or enum["type"] != "string":
+                raise ValueError(f"unexpected v16 planner {name} schema")
+        branch_pairs = {
+            (kind, change_kind)
+            for kind in branch_properties["kind"]["enum"]
+            for change_kind in branch_properties["change_kind"]["enum"]
+        }
+        if pairs & branch_pairs:
             raise ValueError("v16 planner kinds must select disjoint branches")
-        kinds.extend(kind["enum"])
+        pairs |= branch_pairs
         required.intersection_update(branch["required"])
         for name, child in branch_properties.items():
             previous = properties.setdefault(name, child)
-            if name != "kind" and previous != child:
+            if name in unions:
+                unions[name].extend(value for value in child["enum"] if value not in unions[name])
+            elif previous != child:
                 raise ValueError("v16 planner branches disagree on a shared field")
-    properties["kind"] = {"type": "string", "enum": kinds}
+    for name, values in unions.items():
+        properties[name] = {"type": "string", "enum": values}
     if "image_index" in properties:
         # The prompt and payload validator still constrain the image ordinal. Keep the
         # optional number in the wire grammar without enumerating every possible ordinal.

@@ -2,8 +2,11 @@
 
 ## Payload v6, wire v16
 
-`requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16`
-and `REQUIREMENT_LEDGER_V40` (superseding `REQUIREMENT_LEDGER_V39`) for the
+`requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16.1`
+(v16.1: the row `anyOf` is split into the cells of the one role rule, each narrowing `kind`,
+`change_kind` and `role`, so a schema reader never sees `negative` on an entity row; the
+validator and the config value `v16` are unchanged, and reports labelled `-v16` carry the
+full seven-role enum) and `REQUIREMENT_LEDGER_V40` (superseding `REQUIREMENT_LEDGER_V39`) for the
 standalone Claude, Gemini and local Qwen planner. Operation-retag repair uses
 `REQUIREMENT_LEDGER_RETAG_REPAIR_V39`. V40 changes only the role guidance, to follow the
 validator's row rule: an entity with change kind `object_add` (every depicted entity of a

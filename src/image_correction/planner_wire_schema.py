@@ -9,6 +9,7 @@ final authority for every invariant a grammar cannot express.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Sequence
@@ -28,9 +29,9 @@ from image_correction.requirement_ledger import (
     CountBasisName,
     CountUnitName,
     NegativeTargetTag,
-    PlannerRole,
     PolarityName,
     RelationTypeName,
+    contextual_role_branches,
     planner_payload_version,
 )
 
@@ -41,7 +42,10 @@ from image_correction.requirement_ledger import (
 # clear).
 PLANNER_WIRE_SCHEMA_REVISION_V14 = "requirement-planner-wire-v14"
 PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v15"
-CONTEXTUAL_PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v16"
+# v16.1 splits the v16 row branches into the cells of the one role rule (each cell narrows ``kind``,
+# ``change_kind`` and ``role``); the config value stays ``wire_revision: v16`` and the validator is
+# unchanged. The label keeps a report made under the full seven-role enum distinguishable.
+CONTEXTUAL_PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v16.1"
 # Historical language-field revisions: v8 added optional flat scalars
 # (LMF-1 run 1: the hosted provider accepted it, but its structured-output projection drops
 # ``minLength``/``minimum``, so a model could fill an optional quote with ``""`` or the image index
@@ -239,7 +243,8 @@ def project_planner_requirement_item_schema(
             }
         )
     # b10883's Python and C++ converters implement anyOf as a grammar union.
-    # The kind enums are disjoint; no branch can admit entity/global bindings.
+    # The kind enums are disjoint; no branch can admit entity/global bindings. (Wire v16.1 later
+    # splits each branch by role cell: the kind and change-kind pairs stay disjoint.)
     return {"anyOf": branches}
 
 
@@ -340,13 +345,11 @@ def project_requirement_planner_wire_schema(
         properties["contract_version"]["const"] = planner_payload_version(wire_revision)
         for array in ("requirements", "non_visual", "source_selectors"):
             items = properties[array]["items"]
+            if array == "requirements":
+                items["anyOf"] = _role_branches(items["anyOf"])
             for branch in items.get("anyOf", (items,)):
                 _add_context_properties(branch)
                 if array == "requirements":
-                    branch["properties"]["role"] = {
-                        "type": "string",
-                        "enum": list(get_args(PlannerRole)),
-                    }
                     branch["required"].append("role")
                     if "depends_on" in branch["properties"] and not language_fields:
                         count_fields = _language_field_properties(
@@ -360,6 +363,32 @@ def project_requirement_planner_wire_schema(
                             }
                         )
     return schema
+
+
+def _role_branches(branches: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Split each family branch into the cells of the one role rule (wire v16.1).
+
+    Each cell narrows ``kind``, ``change_kind`` and ``role`` to the values the validator accepts
+    together, so a model that reads the schema cannot offer ``negative`` on an entity row or
+    ``retained`` on an ``object_add`` entity. The rule is ``role_rule``; the cells are its
+    partition, never a second table. The local validator stays the authority on every value.
+    """
+    cells: list[dict[str, Any]] = []
+    for branch in branches:
+        dependent = "depends_on" in branch["properties"]
+        planned = contextual_role_branches(dependent=dependent)
+        if {kind.value for cell in planned for kind in cell.kinds} != set(
+            branch["properties"]["kind"]["enum"]
+        ):
+            raise ValueError("planner role cells must cover exactly the branch kinds")
+        for cell in planned:
+            narrowed = copy.deepcopy(branch)
+            properties = narrowed["properties"]
+            properties["kind"]["enum"] = [kind.value for kind in cell.kinds]
+            properties["change_kind"]["enum"] = [kind.value for kind in cell.change_kinds]
+            properties["role"] = {"type": "string", "enum": list(cell.roles)}
+            cells.append(narrowed)
+    return cells
 
 
 def _add_context_properties(row: dict[str, Any]) -> None:
