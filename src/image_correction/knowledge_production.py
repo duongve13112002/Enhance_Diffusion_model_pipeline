@@ -2136,7 +2136,7 @@ class ConcreteKnowledgeProductionService:
                     policy=policy,
                     evaluated_at=evaluated_at,
                     verifier=verifier,
-                    reserve_verifier=self._auto_reserve_metadata,
+                    reserve_verifier=self._auto_reserve_verifier(verifier),
                     deadline=deadline,
                     bound_assets=bound_assets,
                     image_thresholds=image_thresholds,
@@ -2393,6 +2393,31 @@ class ConcreteKnowledgeProductionService:
             height=height,
             byte_size=byte_size,
         )
+
+    def _auto_reserve_verifier(self, verifier: BlobVerifier) -> BlobVerifier:
+        """The reserve view of a candidate (decision 477, refon).
+
+        A blob with an import-time raster row is judged from that row alone and never opened
+        (``_auto_reserve_metadata``). A legacy blob imported before the row existed has none, and
+        dropping it would leave the reserve empty for every concept of such a corpus (the lr779
+        vn-01 refill found ``refill_none_available`` for this reason). Its bytes are then verified
+        once with the request's own primary verifier (read, hash and raster check; the verdict is
+        cached per digest). A blob that is missing, corrupt or of another media type is dropped as
+        ``blob_metadata_unavailable`` (fail closed, never a request failure), and the request
+        deadline error still propagates.
+        """
+
+        def reserve(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+            if self._store.blob_raster_metadata(record.candidate.reference_sha256) is not None:
+                return self._auto_reserve_metadata(record, asset)
+            try:
+                return verifier(record, asset)
+            except AutoBundleError as error:
+                if error.code != "blob_integrity_failed":
+                    raise
+                return "blob_metadata_unavailable"
+
+        return reserve
 
     def _auto_blob_verifier(self, deadline: float) -> BlobVerifier:
         """Read, hash-check and decode-check each fetched blob once per request.

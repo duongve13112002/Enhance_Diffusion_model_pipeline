@@ -12,7 +12,7 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -1220,6 +1220,105 @@ def test_dropped_primary_keeps_the_reserve_partition(reserve_corrupt: bool) -> N
     assert raster_reads == ["primary", "oversized"]
     assert lookups == ["reserve"]
     assert [entry.record_id for entry in result.entries] == ["primary", "reserve"]
+
+
+def _resolve_reserve(
+    names: tuple[str, ...],
+    *,
+    raster: Callable[[RetrievalRecord, ReferenceAsset], BlobVerdict],
+    metadata: Callable[[RetrievalRecord, ReferenceAsset], BlobVerdict],
+    other: str | None = None,
+    window: int = 10,
+) -> AutoKeywordResolution:
+    records = [_record(name) for name in names]
+    evidence = {
+        record.record_id: _evidence(
+            record, subjects=("entity-b",) if record.record_id == other else ("entity-a",)
+        )
+        for record in records
+    }
+    return resolve_keyword(
+        _keyword(),
+        [_scored(record, raw=0.9 - index / 100) for index, record in enumerate(records)],
+        evidence=evidence,
+        policy=_selection(
+            per_keyword_max_references=3, reserve_per_keyword=1, candidate_window=window
+        ),
+        evaluated_at=NOW,
+        blob_verdict=raster,
+        reserve_verdict=metadata,
+    )
+
+
+def test_unverifiable_reserve_candidate_frees_its_slot_for_the_next_pool_asset() -> None:
+    # refon: pool 4, one reserve candidate without usable metadata: the fourth asset fills it.
+    looked_up: list[str] = []
+
+    def metadata(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        looked_up.append(record.record_id)
+        if record.record_id == "reserve-a":
+            return "blob_metadata_unavailable"
+        return _blob_ok(record, asset)
+
+    result = _resolve_reserve(
+        ("primary", "second", "reserve-a", "reserve-b"), raster=_blob_ok, metadata=metadata
+    )
+    assert [entry.record_id for entry in result.entries] == ["primary", "second", "reserve-b"]
+    assert [entry.reserve for entry in result.entries] == [False, False, True]
+    assert [drop.record_id for drop in result.drops] == ["reserve-a"]
+    assert looked_up == ["reserve-a", "reserve-b"]
+    assert result.evaluated_count == 4
+
+
+def test_reserve_replacement_stops_at_the_end_of_the_pool_and_the_candidate_window() -> None:
+    def metadata(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        return "blob_metadata_unavailable"
+
+    names = ("primary", "second", "reserve-a", "reserve-b", "reserve-c")
+    unbounded = _resolve_reserve(names, raster=_blob_ok, metadata=metadata)
+    assert [entry.record_id for entry in unbounded.entries] == ["primary", "second"]
+    assert [drop.record_id for drop in unbounded.drops] == ["reserve-a", "reserve-b", "reserve-c"]
+    # The profile's candidate window still bounds the draw; the resolver never widens it.
+    windowed = _resolve_reserve(names, raster=_blob_ok, metadata=metadata, window=4)
+    assert [drop.record_id for drop in windowed.drops] == ["reserve-a", "reserve-b"]
+    assert windowed.evaluated_count == 4
+
+
+def test_reserve_replacement_of_another_identity_clamps_every_extra() -> None:
+    def metadata(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        if record.record_id == "reserve-a":
+            return "blob_metadata_unavailable"
+        return _blob_ok(record, asset)
+
+    result = _resolve_reserve(
+        ("primary", "second", "reserve-a", "reserve-b"),
+        raster=_blob_ok,
+        metadata=metadata,
+        other="reserve-b",
+    )
+    assert [entry.record_id for entry in result.entries] == ["primary"]
+    assert result.multiplicity_clamped
+    assert result.clamped_record_ids == ("second", "reserve-a", "reserve-b")
+
+
+def test_dropped_primary_extra_is_not_replaced_even_with_a_reserve() -> None:
+    lookups: list[str] = []
+
+    def raster(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        return (
+            "blob_exceeds_byte_bound" if record.record_id == "second" else _blob_ok(record, asset)
+        )
+
+    def metadata(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        lookups.append(record.record_id)
+        return _blob_ok(record, asset)
+
+    result = _resolve_reserve(
+        ("primary", "second", "reserve-a", "spare"), raster=raster, metadata=metadata
+    )
+    assert [entry.record_id for entry in result.entries] == ["primary", "reserve-a"]
+    assert lookups == ["reserve-a"]
+    assert result.evaluated_count == 3
 
 
 def test_oversized_same_identity_extra_is_dropped_and_not_replaced_d7() -> None:

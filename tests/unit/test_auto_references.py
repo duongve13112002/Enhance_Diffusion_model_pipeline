@@ -456,6 +456,56 @@ def _outcomes(prepared: PreparedAutoReferences) -> dict[str, str]:
     return {item.record_id: item.outcome for item in prepared.overlay.allocations}
 
 
+def _catalogued(*dispositions: tuple[str, str, str]) -> AutoReferenceEvidence:
+    """The edited evidence with a catalogue audit: (requirement, record, disposition) rows."""
+
+    _, evidence = _edited()
+    return AutoReferenceEvidence.model_validate(
+        evidence.model_dump()
+        | {
+            "audit_calls": 1,
+            "audit_response_sha256s": ("a" * 64,),
+            "audit_template_sha256": "b" * 64,
+            "catalogue_selection": dict.fromkeys(("req-hat", "req-cat"), POOL_EMPTY),
+            "catalogue_references": tuple(
+                {"requirement_id": req, "record_id": record, "disposition": disposition}
+                for req, record, disposition in dispositions
+            ),
+        }
+    )
+
+
+def test_only_catalogue_verified_entries_reach_the_editor_request_refon() -> None:
+    """refon: an unverified catalogue candidate is never an editor input of the correction."""
+
+    # ``allocate_references`` reads exactly this pair: the evidence's verified set filters the
+    # editor entries (auto_references.py allocate_references: ``kept=catalogue_kept``).
+    evidence = _catalogued(
+        ("req-hat", "hat-1", "verified_primary"),
+        ("req-hat", "hat-2", "audit_conflict"),
+        ("req-cat", "cat-1", "verified_primary"),
+    )
+    kept = evidence.catalogue_kept("req-hat")
+    assert kept == frozenset({"hat-1"})
+    sent = editor_entries(BUILT.bundle, "req-hat", kept=kept)
+    assert [entry.record_id for entry, _ in sent] == ["hat-1"]
+    # No verified candidate: no editor input at all (never the unverified frozen members).
+    assert editor_entries(BUILT.bundle, "req-hat", kept=frozenset()) == ()
+    # Without a catalogue audit (None) every non-reserve entry is a candidate: the frozen-bundle
+    # path, whose members the generation verification kept (frozen_bundle_withheld otherwise).
+    assert (
+        evidence.model_copy(update={"catalogue_references": None}).catalogue_kept("req-hat") is None
+    )
+    assert [e.record_id for e, _ in editor_entries(BUILT.bundle, "req-hat")] == ["hat-1", "hat-2"]
+
+
+def test_a_catalogue_audit_that_verified_nothing_is_not_a_reference_edit_refon() -> None:
+    """The evidence model itself refuses a consistent keyword with no verified candidate."""
+
+    with pytest.raises(ValidationError, match="catalogue decisions must bind"):
+        _catalogued(("req-hat", "hat-1", "audit_conflict"), ("req-cat", "cat-1", "audit_conflict"))
+
+
 def test_allocation_sends_tops_then_same_identity_extras_within_the_cap() -> None:
     plan, evidence = _edited()
     prepared = _allocate(_material(evidence), plan)

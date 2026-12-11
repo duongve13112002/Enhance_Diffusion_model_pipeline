@@ -63,6 +63,11 @@ C11_THIRD_WINDOW_OVERLAY = "c11-haiku-laptop-3-gen.example.yaml"
 # Decision 712 (e29664d5): the edit twin, composed after demo-8gb-edit-flow.yaml; same shape (no
 # schema_version, never loaded alone).
 C11_EDIT_OVERLAY = "c11-haiku-laptop-edit.example.yaml"
+# Decision 942 (refon): the laptop correction-reference fragments (references on, then the C11
+# second-reader negation judgement), composed after the generation overlays; never loaded alone.
+CORRECTION_REFERENCES_OVERLAYS = frozenset(
+    {"demo-8gb-correction-references.yaml", "c11-haiku-laptop-gen-references.example.yaml"}
+)
 # Decision 821: the shadow fragment supplies OCR and source-mark settings over a full profile.
 SOURCE_MARKS_SHADOW_OVERLAY = "source-marks-shadow.example.yaml"
 # Decision 840: the enforce fragment adds an enabled local mark inventory over a full profile.
@@ -99,6 +104,7 @@ def is_partial_overlay(path: str) -> bool:
                 SOURCE_MARKS_SHADOW_OVERLAY,
                 SOURCE_MARKS_ENFORCE_OVERLAY,
                 *DEMO_FLOW_OVERLAYS,
+                *CORRECTION_REFERENCES_OVERLAYS,
             }
         )
         and parts[-1].endswith(".yaml")

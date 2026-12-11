@@ -1003,7 +1003,12 @@ def frozen_bundle_withheld(
 
 
 def frozen_member_bindings(service: AutoReferenceBundle) -> frozenset[tuple[str, str, str, str]]:
-    """Use the same binding identity wherever a frozen service response crosses stages."""
+    """Use the same binding identity wherever a frozen service response crosses stages.
+
+    Reserve entries are not members: they are replacements that are sent only when a refill
+    keeps one (then it is in the kept set), and the editor never takes an unkept one, so an
+    unused reserve entry must not make the whole bundle unverified (refon2, decision 942).
+    """
     return frozenset(
         (
             keyword.requirement_id,
@@ -1013,6 +1018,7 @@ def frozen_member_bindings(service: AutoReferenceBundle) -> frozenset[tuple[str,
         )
         for keyword in service.keywords
         for entry in keyword.entries
+        if not entry.reserve
     )
 
 

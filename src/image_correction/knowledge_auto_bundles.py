@@ -938,35 +938,49 @@ def resolve_keyword(
     primary_count = policy.per_keyword_max_references - policy.reserve_per_keyword
     primary_slots = 0
     evaluated = 0
-    for pool_rank, item in enumerate(window, start=1):
-        if top is not None and primary_slots + len(extras) >= policy.per_keyword_max_references:
+    position = 0
+
+    def next_accepted() -> _Accepted | None:
+        """The next gate-accepted window candidate; every candidate passed is recorded."""
+
+        nonlocal position, evaluated
+        while position < len(window):
+            pool_rank, item = position + 1, window[position]
+            position += 1
+            evaluated += 1
+            accepted = _gate_candidate(
+                keyword,
+                item,
+                pool_rank,
+                evidence=evidence,
+                policy=policy,
+                stated=stated,
+                evaluated_at=evaluated_at,
+                horizon=horizon,
+                drops=drops,
+            )
+            if accepted is not None:
+                return accepted
+        return None
+
+    while top is None:
+        if policy.reserve_per_keyword and primary_slots >= primary_count:
             break
-        if top is None and policy.reserve_per_keyword and primary_slots >= primary_count:
-            break
-        evaluated += 1
-        accepted = _gate_candidate(
-            keyword,
-            item,
-            pool_rank,
-            evidence=evidence,
-            policy=policy,
-            stated=stated,
-            evaluated_at=evaluated_at,
-            horizon=horizon,
-            drops=drops,
-        )
+        accepted = next_accepted()
         if accepted is None:
-            continue
-        if top is None:
-            if policy.reserve_per_keyword:
-                primary_slots += 1
-            blob = _fetch_blob(accepted, blob_verdict, drops)
-            if blob is not None:
-                top = (accepted, blob)
-                if not policy.reserve_per_keyword:
-                    primary_slots = 1
-            continue
-        extras.append(accepted)
+            break
+        if policy.reserve_per_keyword:
+            primary_slots += 1
+        blob = _fetch_blob(accepted, blob_verdict, drops)
+        if blob is not None:
+            top = (accepted, blob)
+            if not policy.reserve_per_keyword:
+                primary_slots = 1
+    while top is not None and primary_slots + len(extras) < policy.per_keyword_max_references:
+        extra = next_accepted()
+        if extra is None:
+            break
+        extras.append(extra)
 
     kept: list[tuple[_Accepted, AutoBundleBlob, bool]] = []
     clamped: tuple[str, ...] = ()
@@ -975,8 +989,20 @@ def resolve_keyword(
         if any(extra.identity_key != top[0].identity_key for extra in extras):
             clamped = tuple(extra.record.record_id for extra in extras)
         else:
-            for slot, extra in enumerate(extras, start=primary_slots):
+            # A reserve candidate whose blob cannot be verified frees its slot and the next
+            # gate-accepted pool candidate takes it (refon): the reserve is the refill source, so
+            # an unusable first reserve member must not leave a concept's other approved assets
+            # untried. Primary slots keep decision D7 (dropped, not replaced). Every drawn
+            # candidate is bounded by ``candidate_window``; a replacement of another identity
+            # clamps every extra exactly as an initial one does.
+            seen = list(extras)
+            pending = list(extras)
+            slot = primary_slots
+            extra_kept: list[tuple[_Accepted, AutoBundleBlob, bool]] = []
+            while pending:
+                extra = pending.pop(0)
                 is_reserve = slot >= primary_count
+                slot += 1
                 if not is_reserve:
                     verifier = blob_verdict
                 elif reserve_verdict is not None:
@@ -987,7 +1013,20 @@ def resolve_keyword(
                     )
                 blob = _fetch_blob(extra, verifier, drops)
                 if blob is not None:
-                    kept.append((extra, blob, is_reserve))
+                    extra_kept.append((extra, blob, is_reserve))
+                    continue
+                if not is_reserve:
+                    continue
+                replacement = next_accepted()
+                if replacement is None:
+                    continue
+                seen.append(replacement)
+                if replacement.identity_key != top[0].identity_key:
+                    clamped = tuple(item.record.record_id for item in seen)
+                    extra_kept = []
+                    break
+                pending.append(replacement)
+            kept.extend(extra_kept)
     entries = tuple(
         _entry(accepted, blob, rank, reserve=is_reserve if policy.reserve_per_keyword else None)
         for rank, (accepted, blob, is_reserve) in enumerate(kept, start=1)

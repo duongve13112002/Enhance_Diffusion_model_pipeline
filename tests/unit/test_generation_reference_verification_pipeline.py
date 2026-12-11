@@ -17,11 +17,13 @@ from typing import Any
 import pytest
 
 import image_correction.generation_pipeline as pipeline_module
+from image_correction.auto_references import editor_entries
 from image_correction.config import (
     GenerationCorrectionSettings,
     RuntimeSettings,
     resolve_runtime_settings,
 )
+from image_correction.generation_correction import InProcessGenerationCorrector
 from image_correction.generation_jobs import GenerationJobState, read_verified_bundle
 from image_correction.generation_reference_verification import (
     ReferenceVerificationResult,
@@ -30,10 +32,12 @@ from image_correction.generation_reference_verification import (
 from image_correction.generation_references import (
     FROZEN_MEMBER_UNVERIFIED,
     REFERENCE_VERIFICATION_UNAVAILABLE,
+    frozen_member_bindings,
 )
 from image_correction.generation_resume import REFERENCE_VERIFICATION_MISSING
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from tests.config_factories import generation_correction_payload
+from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_pipeline_doubles import ScriptedStages, pipeline_settings
 from tests.unit.test_generation_correction_stage import StubCorrector
 from tests.unit.test_generation_pipeline_failures import (
@@ -288,6 +292,82 @@ async def test_a_dropped_reference_never_reaches_the_correction(
     assert job.record["correction"]["bundle_id"] is None
     # A drop is not a cap (R-225): the correction's own pass may complete the job.
     assert job.record["caps"] == [] and job.state is State.COMPLETED
+    await service.aclose()
+
+
+def reserve_setup() -> tuple[Any, ScriptedStages, str, str]:
+    """Cat has two unused reserve candidates behind its top; hat has only its top (refon2)."""
+
+    keyword_set = _keyword_set(PAIR)
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    refs = {
+        cat: [Ref("cat-1", raw=0.9), Ref("cat-2", raw=0.8), Ref("cat-3", raw=0.7)],
+        hat: [Ref("hat-1", raw=0.85)],
+    }
+    settings = pipeline_settings(
+        retrieval=retrieval_settings(
+            per_keyword_max_references=1,
+            reference_verification={**REFERENCE_VERIFICATION, "max_refills_per_concept": 2},
+        )
+    )
+    stages = ScriptedStages(settings, retrieval_client_factory=lambda: _client(Service(refs)))
+    stages.plan_text = PAIR
+    stages.reference_verifier = ScriptedVerifier()
+    return settings, stages, cat, hat
+
+
+@pytest.mark.asyncio
+async def test_an_unused_reserve_member_does_not_withhold_the_frozen_bundle(
+    tmp_path: Path,
+) -> None:
+    """refon2 P2-1: reserve entries are replacements, not members; every verdict keeps."""
+
+    settings, stages, cat, hat = reserve_setup()
+    settings = correcting(settings, stages)
+    corrector = StubCorrector()
+    service, _, store = dated(tmp_path, settings, stages, corrector=corrector)
+    job = await finished(service, n=1)
+    (handoff,) = corrector.calls
+    stored = read_verified_bundle(store, job.job_id)
+    assert [item.record_id for item in stored.references] == ["cat-1", "hat-1"]
+    assert handoff.frozen_bundle_withheld is None
+    assert handoff.service_bundle_bytes is not None
+    assert "frozen_bundle_withheld" not in job.record["correction"]
+    frozen = InProcessGenerationCorrector._frozen(handoff).retrieved
+    assert frozen is not None
+    flags = {
+        entry.record_id: entry.reserve for row in frozen.bundle.keywords for entry in row.entries
+    }
+    assert flags["cat-1"] is False and flags["hat-1"] is False
+    assert flags["cat-2"] is True and flags["cat-3"] is True
+    members = frozen_member_bindings(frozen.bundle)
+    assert {item[1] for item in members} == {"cat-1", "hat-1"}
+    assert {item[0] for item in members} == {cat, hat}
+    # The references reach the editor request: exactly the kept ones, each with its bytes.
+    assert [entry.record_id for entry, _ in editor_entries(frozen.bundle, cat)] == ["cat-1"]
+    assert [entry.record_id for entry, _ in editor_entries(frozen.bundle, hat)] == ["hat-1"]
+    assert {item.blob_id for item in stored.references} <= set(frozen.blobs)
+    assert set(handoff.reference_blobs) == {item.blob_id for item in stored.references}
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_primary_without_a_refill_stays_withheld_beside_a_reserve(
+    tmp_path: Path,
+) -> None:
+    """Accepted limit: hat has no reserve, so its dropped top leaves a member that is not kept."""
+
+    settings, stages, _cat, _hat = reserve_setup()
+    settings = correcting(settings, stages)
+    scripted(stages).answer = verdicts(R2="drop_conflict")
+    corrector = StubCorrector()
+    service, _, store = dated(tmp_path, settings, stages, corrector=corrector)
+    job = await finished(service, n=1)
+    (handoff,) = corrector.calls
+    stored = read_verified_bundle(store, job.job_id)
+    assert [item.record_id for item in stored.references] == ["cat-1"]
+    assert handoff.frozen_bundle_withheld == FROZEN_MEMBER_UNVERIFIED
+    assert handoff.reference_blobs == {} and handoff.service_bundle_bytes is None
     await service.aclose()
 
 

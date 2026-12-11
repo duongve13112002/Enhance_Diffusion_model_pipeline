@@ -76,7 +76,7 @@ from image_correction.knowledge_service_identity import (
     KnowledgeServiceIdentityMiddleware,
     required_service_scope,
 )
-from image_correction.knowledge_store import KnowledgeStore
+from image_correction.knowledge_store import KnowledgeBlobUnavailableError, KnowledgeStore
 from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.references import (
     BindingDecision,
@@ -476,6 +476,97 @@ async def test_import_replay_backfills_reserve_metadata_without_changing_heads(
         assert replay.records == records
         monkeypatch.setattr(store, "read_blob", lambda *_args, **_kw: pytest.fail("raster opened"))
         assert store.blob_raster_metadata(digest) == ("image/png", 4, 3, len(data))
+
+
+def _reserve_probe(env: SimpleNamespace) -> tuple[Any, Any]:
+    """A record and asset stand-in carrying only what the reserve view reads."""
+
+    record = SimpleNamespace(candidate=SimpleNamespace(reference_sha256=env.digest))
+    return record, SimpleNamespace(content_type="image/png")
+
+
+async def test_reserve_view_verifies_a_legacy_blob_without_a_raster_row_once(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """refon: a blob imported before the raster row existed still fills the reserve."""
+
+    data = _png()
+    async with _service(project_root, project_tmp, data=data, activate=False) as env:
+        assert env.store.blob_raster_metadata(env.digest) is None
+        record, asset = _reserve_probe(env)
+        reads: list[str] = []
+        original = env.store.read_blob
+
+        def counted(sha256: str, **limits: int) -> bytes:
+            reads.append(sha256)
+            return original(sha256, **limits)
+
+        monkeypatch.setattr(env.store, "read_blob", counted)
+        reserve = env.service._auto_reserve_verifier(
+            env.service._auto_blob_verifier(time.monotonic() + 60)
+        )
+        expected = AutoBundleBlob(
+            blob_id=env.digest, media_type="image/png", width=4, height=3, byte_size=len(data)
+        )
+        assert reserve(record, asset) == expected
+        assert reserve(record, asset) == expected
+        assert reads == [env.digest]
+
+
+async def test_reserve_view_with_a_raster_row_never_opens_the_blob(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _png()
+    async with _service(project_root, project_tmp, data=data, activate=False) as env:
+        record, asset = _reserve_probe(env)
+        row = ("image/png", 4, 3, len(data))
+        monkeypatch.setattr(env.store, "blob_raster_metadata", lambda _sha: row)
+        monkeypatch.setattr(env.store, "read_blob", lambda *_a, **_k: pytest.fail("blob opened"))
+        reserve = env.service._auto_reserve_verifier(
+            env.service._auto_blob_verifier(time.monotonic() + 60)
+        )
+        assert reserve(record, asset) == AutoBundleBlob(
+            blob_id=env.digest, media_type="image/png", width=4, height=3, byte_size=len(data)
+        )
+        # A row of another media type is still dropped, never re-verified from the bytes.
+        monkeypatch.setattr(
+            env.store, "blob_raster_metadata", lambda _sha: ("image/jpeg", 4, 3, len(data))
+        )
+        assert reserve(record, asset) == "blob_metadata_unavailable"
+
+
+@pytest.mark.parametrize("damage", ["missing", "other_media", "not_a_raster"])
+async def test_reserve_view_drops_an_unverifiable_legacy_blob_without_failing_the_request(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    data = _png()
+    async with _service(project_root, project_tmp, data=data, activate=False) as env:
+        record, asset = _reserve_probe(env)
+        if damage == "missing":
+
+            def unavailable(*_a: Any, **_k: Any) -> bytes:
+                raise KnowledgeBlobUnavailableError("blob is gone")
+
+            monkeypatch.setattr(env.store, "read_blob", unavailable)
+        elif damage == "other_media":
+            asset = SimpleNamespace(content_type="image/jpeg")
+        else:
+            monkeypatch.setattr(env.store, "read_blob", lambda *_a, **_k: b"not an image")
+        reserve = env.service._auto_reserve_verifier(
+            env.service._auto_blob_verifier(time.monotonic() + 60)
+        )
+        assert reserve(record, asset) == "blob_metadata_unavailable"
+
+
+async def test_reserve_view_lets_the_request_deadline_through(
+    project_root: Path, project_tmp: Path
+) -> None:
+    async with _service(project_root, project_tmp, activate=False) as env:
+        record, asset = _reserve_probe(env)
+        reserve = env.service._auto_reserve_verifier(env.service._auto_blob_verifier(0.0))
+        with pytest.raises(AutoBundleError) as caught:
+            reserve(record, asset)
+        assert (caught.value.status_code, caught.value.code) == (504, "retrieval_timeout")
 
 
 async def test_auto_freeze_resolves_every_keyword_against_one_snapshot(

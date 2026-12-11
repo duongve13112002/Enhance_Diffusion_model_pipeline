@@ -1,0 +1,19 @@
+# Decision-942 overlay (refon; decisions 706, 712; R-261): the C11 Haiku laptop generation
+# composition lists a planner authority, and the load refuses a listed authority beside
+# `correction.references.negation_judgement.mode ledger` (config.py "edit C11 stays blocking").
+# This file, composed after configs/overlays/demo-8gb-correction-references.yaml, switches the
+# correction's negation judgement to the decision-712 second reader (the planner's checked item
+# AND the reviewed second reader's affirmation, one reader call per job; the planner is
+# `required`, `reviewed_second_reader.max_calls_per_job` is 1, `mixed_span_repair_max_calls` is 0
+# and the merged VLM is off in the C11 generation overlays). Compose order: the 8 GB correction
+# profile, the store reader, the generation flow, the C11 generation overlay of the window
+# (c11-haiku-laptop-gen / -2-gen / -3-gen), the references overlay, then this file. Not a runtime
+# profile and never loaded alone. The reader call counts in the window's `reader` role limit.
+# Per-job budget: one extra reader call per correction job, on top of the generation path's
+# own (about one per job). Window 1 caps `reader` at 100 and the total at 300, so a run of more
+# than about 50 jobs reaches the ledger refusal (fail-closed); no limit was raised.
+correction:
+  references:
+    negation_judgement:
+      mode: second_reader
+      timeout_seconds: null

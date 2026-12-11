@@ -209,6 +209,68 @@ def test_a_dropped_reference_is_replaced_by_the_next_approved_extra_of_its_keywo
     assert case.is_verification(verified)
 
 
+def four_asset_pool() -> Scenario:
+    """refon: a pool of four approved cat assets (one sent, three reserve) and one hat asset."""
+
+    keyword_set = _keyword_set(PAIR)
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    return scenario(
+        {
+            cat: [Ref(f"cat-{n}", raw=0.9 - n / 20) for n in range(1, 5)],
+            hat: [Ref("hat-1", raw=0.85)],
+        }
+    )
+
+
+def test_an_unknown_drop_in_a_pool_of_four_takes_the_next_approved_asset_refon() -> None:
+    case = four_asset_pool()
+    # The reserve is bounded by the profile: refill_reserve_per_keyword = max_refills_per_concept 2.
+    assert [item.record_id for item in case.reserve] == ["cat-2", "cat-3"]
+    verifier = ScriptedVerifier(answers({"R1": "unknown"}))
+    result = case.run(verifier, refills=1)
+    verified = result.bundle
+    record = verified.reference_verification
+    assert result.status == "verified" and record is not None
+    assert sent(verified) == ["hat-1", "cat-2"]
+    assert outcomes(verified)["cat-1"] == "dropped_reference_unknown"
+    # max_refills_per_concept 1 bounds the draw: the later assets are never tried.
+    assert outcomes(verified)["cat-3"] == "dropped_by_keyword_limit"
+    assert "cat-4" not in outcomes(verified)  # beyond the reserve bound: never an allocation
+    (row,) = record.refills
+    assert (row.replaces_record_id, row.candidate_record_id, row.status) == (
+        "cat-1",
+        "cat-2",
+        "verified",
+    )
+    assert len(verifier.calls) == record.calls == 2
+    assert case.is_verification(verified)
+
+
+def test_the_refill_stops_at_max_refills_per_concept_and_never_raises_it_refon() -> None:
+    case = four_asset_pool()
+    verifier = ScriptedVerifier(answers({"R1": "unknown"}, {"R3": "unknown"}))
+    result = case.run(verifier, refills=1)
+    record = result.bundle.reference_verification
+    assert record is not None and sent(result.bundle) == ["hat-1"]
+    assert record.max_refills == 1
+    assert [row.candidate_record_id for row in record.refills] == ["cat-2"]
+    assert len(verifier.calls) == 2  # no third call: the profile's refill limit is the cap
+    none = case.run(ScriptedVerifier(answers({"R1": "unknown"})), refills=0)
+    assert sent(none.bundle) == ["hat-1"] and none.bundle.reference_verification is not None
+    assert none.bundle.reference_verification.refills == ()
+
+
+def test_the_refill_makes_no_call_beyond_max_calls_per_job_refon() -> None:
+    case = four_asset_pool()
+    verifier = ScriptedVerifier(answers({"R1": "unknown"}))
+    result = case.run(verifier, refills=2, max_calls_per_job=1)
+    record = result.bundle.reference_verification
+    assert result.status == "verified" and record is not None
+    assert sent(result.bundle) == ["hat-1"]
+    assert len(verifier.calls) == record.calls == 1  # the call cap, not the pool, ended it
+    assert record.refills == ()
+
+
 def test_the_refill_call_shows_only_the_candidate_under_its_own_wire_id_and_bytes() -> None:
     # Attachment misalignment: the verdict must belong to the image the VLM saw.
     case = scenario()

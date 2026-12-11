@@ -1,0 +1,44 @@
+# Laptop demo overlay, correction references for the generate-then-correct flow (decision 942,
+# refon; R-261, R-260): turns on `correction.references` over
+# configs/evaluation/r3-gen-8gb-correction.example.yaml so the correction that runs after a
+# generation draws the approved, verified concept assets of the knowledge service (guidance for the
+# editor only; never pasted, decision 537 attestation and the pixel-integrity rules unchanged).
+# Compose order: the 8 GB correction profile, configs/overlays/demo-8gb-store-reader.yaml, the
+# generation flow (configs/overlays/demo-8gb-generation-flow.yaml, which also turns the knowledge
+# auto-bundle service on), then this file. A C11 Haiku composition adds
+# configs/overlays/c11-haiku-laptop-gen-references.example.yaml after it. Not a runtime profile and
+# never loaded alone; the committed 8 GB profiles keep references off.
+# The client block is configs/overlays/vast-edit.yaml:11-27 (the host's own loopback knowledge
+# service, the correction principal's key file named by the generation-flow overlay); trigger,
+# limits, catalogue (the Route A selection and `reserve_per_keyword: 1`, the refill source) and the
+# judge stay the base profile's values. `negation_judgement` stays the base `ledger`, which the load
+# accepts only while `language_fields.authority` is empty (decision 706).
+correction:
+  references:
+    mode: auto
+    # allow reuses only a bound frozen bundle when negation scope is unproven.
+    frozen_reuse_unproven_negation: refuse
+    knowledge:
+      base_url: http://127.0.0.1:8092
+      allow_remote_endpoint: false
+      api_key_file: .secrets/knowledge-correction.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 3.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 180.0
+      max_attempts: 1
+      retry_backoff_seconds: 0.0
+      cancel_poll_interval_seconds: 0.05
+      max_bundle_bytes: 8388608
+      max_blob_bytes: 8388608
+      max_total_blob_bytes: 33554432
+      allowed_media_types: [image/png, image/jpeg, image/webp]
+# The correction catalogue asks the knowledge service for the concept pool (the Route A selection),
+# so the correction principal needs the `concepts:pool` scope the load requires for a catalogue
+# bound to the host's own listener (the generation principal's scope list of the generation-flow
+# overlay, plus nothing else).
+knowledge:
+  auto_bundle:
+    principals:
+      correction_retrieval:
+        scopes: [auto_bundles:create, auto_bundles:read, auto_bundles:blobs:read, "concepts:pool"]
