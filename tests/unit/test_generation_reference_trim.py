@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from hypothesis import given, settings
@@ -17,19 +17,37 @@ from hypothesis import strategies as st
 
 from image_correction.generation_jobs import GenerationArtifactError, read_verified_bundle
 from image_correction.generation_references import (
+    DROP_CODES_KEY,
+    AllocationOutcome,
     GenerationAllocationRecord,
+    reference_drop_code,
+    reference_drop_codes,
     reference_trim_of,
     reference_trim_problem,
     reference_trim_record,
 )
 from tests.unit.auto_reference_doubles import Ref
+from tests.unit.generation_pipeline_doubles import ScriptedStages, pipeline_settings
 from tests.unit.generation_retrieval_doubles import (
     allocate,
     built_bundle,
     keywords_for,
     material_for,
 )
-from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
+from tests.unit.test_generation_pipeline_failures import PAIR, dated, finished, retrieval_setup
+from tests.unit.test_generation_reference_verification import (
+    ScriptedVerifier,
+    retrieved,
+    verdicts,
+    verify,
+)
+from tests.unit.test_generation_retrieval import (
+    Service,
+    _client,
+    _keyword_set,
+    _refs,
+    retrieval_settings,
+)
 
 DIGEST = "ab" * 32
 OTHER = "cd" * 32
@@ -216,3 +234,135 @@ async def test_the_server_refuses_a_record_whose_trim_is_not_its_bundles(tmp_pat
     read_back = read_verified_bundle(RecordSwap(store, legacy), job.job_id)
     assert read_back.sha256 == job.record["retrieval"]["bundle_sha256"]
     await service.aclose()
+
+
+# --- audit row 27: a dropped reference is a visible code in the result ------------------------
+
+
+def _trim_of(allocation: Any) -> dict[str, Any]:
+    return reference_trim_record(
+        bundle_sha256=DIGEST,
+        limit=allocation.cap,
+        sent=[item.reference_asset_id for item in allocation.references],
+        allocations=allocation.allocations,
+    )
+
+
+def test_every_dropped_allocation_outcome_has_a_code_and_sent_has_none() -> None:
+    outcomes = [item for item in get_args(AllocationOutcome) if item != "sent"]
+    assert len(outcomes) >= 20  # the whole closed set, not a sample
+    codes = {reference_drop_code(item) for item in outcomes}
+    assert len(codes) == len(outcomes)  # one code per outcome, none shared
+    assert all(code.startswith("reference_dropped_") for code in codes)
+    for refused in ("sent", "made_up", "", "dropped_by_cap "):
+        with pytest.raises(ValueError, match="drop code"):
+            reference_drop_code(refused)
+
+
+def test_a_keyword_limit_drop_is_a_visible_code_and_not_a_cap() -> None:
+    specs = _specs()
+    material = material_for(built_bundle(specs), keywords_for(specs))
+    result = allocate(material, total=8, per_keyword=1)
+    trim = _trim_of(result)
+    assert {item["outcome"] for item in trim["dropped"]} == {"dropped_by_keyword_limit"}
+    assert reference_drop_codes(trim) == ["reference_dropped_by_keyword_limit"]
+    assert result.cap_reasons == ()  # informational: no cap, no verdict change
+
+
+def test_an_off_concept_drop_is_a_visible_code_and_not_a_cap() -> None:
+    bundle, images, ledger = retrieved()
+    result = verify(
+        ScriptedVerifier(verdicts(R1="drop_conflict", R3="drop_off_concept")),
+        bundle,
+        images,
+        ledger,
+    )
+    verified = result.bundle
+    assert verified.cap_reasons == ()
+    assert reference_drop_codes(reference_trim_of(verified)) == [
+        "reference_dropped_reference_conflict",
+        "reference_dropped_reference_off_concept",
+    ]
+
+
+def test_nothing_dropped_has_no_code_and_a_malformed_trim_has_none_either() -> None:
+    specs = _specs()
+    result = allocate(material_for(built_bundle(specs), keywords_for(specs)), total=8)
+    assert reference_drop_codes(_trim_of(result)) == []
+    for junk in (None, [], "x", {}, {"dropped": "x"}, {"dropped": [1, {"outcome": ["sent"]}]}):
+        assert reference_drop_codes(junk) == []
+    unknown = {
+        "dropped": [{"outcome": "made_up"}, {"outcome": "sent"}, {"outcome": "dropped_by_cap"}]
+    }
+    assert reference_drop_codes(unknown) == ["reference_dropped_by_cap"]
+
+
+def test_a_stored_code_list_must_be_the_trims_own() -> None:
+    record = _good()
+    assert reference_drop_codes(record["reference_trim"]) == ["reference_dropped_by_cap"]
+    assert reference_trim_problem(record) is None  # absent: an older record
+    record[DROP_CODES_KEY] = ["reference_dropped_by_cap"]
+    assert reference_trim_problem(record) is None
+    for forged in ([], ["reference_dropped_by_keyword_limit"], "reference_dropped_by_cap", [1]):
+        record[DROP_CODES_KEY] = forged
+        assert reference_trim_problem(record) == "reference_drop_codes_mismatch"
+
+
+@settings(max_examples=60, deadline=None)
+@given(st.lists(st.sampled_from(get_args(AllocationOutcome)), min_size=0, max_size=12))
+def test_the_codes_are_exactly_the_distinct_dropped_outcomes_property(rows: list[str]) -> None:
+    allocations = tuple(
+        GenerationAllocationRecord(
+            keyword_id=f"G{index}",
+            requirement_id=f"req-{index}",
+            record_id=f"rec-{index}",
+            reference_asset_id=f"asset-{index}",
+            blob_id=f"{index:064x}",
+            rank=1,
+            fusion=0.5,
+            raw_cosine=0.5,
+            outcome=outcome,  # type: ignore[arg-type]
+        )
+        for index, outcome in enumerate(rows)
+    )
+    sent = [item.reference_asset_id for item in allocations if item.outcome == "sent"]
+    trim = reference_trim_record(bundle_sha256=DIGEST, limit=4, sent=sent, allocations=allocations)
+    expected = sorted({f"reference_{item}" for item in rows if item != "sent"})
+    assert reference_drop_codes(trim) == expected
+    record = {"bundle_sha256": DIGEST, "reference_trim": trim, DROP_CODES_KEY: expected}
+    assert reference_trim_problem(record) is None
+
+
+async def _job_with(tmp_path: Path, **retrieval: Any) -> Any:
+    keyword_set = _keyword_set(PAIR)
+    service = Service(_refs(keyword_set))
+    settings_ = pipeline_settings(retrieval=retrieval_settings(**retrieval))
+    stages = ScriptedStages(settings_, retrieval_client_factory=lambda: _client(service))
+    stages.plan_text = PAIR
+    stages.enhanced_tags = None
+    runtime, _, _ = dated(tmp_path, settings_, stages)
+    job = await finished(runtime, n=1)
+    await runtime.aclose()
+    return job
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_dropped_a_reference_records_its_code_beside_the_trim(
+    tmp_path: Path,
+) -> None:
+    job = await _job_with(tmp_path, per_keyword_max_references=1)
+    retrieval = job.record["retrieval"]
+    assert {item["outcome"] for item in retrieval["reference_trim"]["dropped"]} == {
+        "dropped_by_keyword_limit"
+    }
+    assert retrieval[DROP_CODES_KEY] == ["reference_dropped_by_keyword_limit"]
+    assert reference_trim_problem(retrieval) is None
+    assert retrieval["cap_reasons"] == []  # visibility only: not a cap
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_dropped_nothing_has_no_code_field(tmp_path: Path) -> None:
+    job = await _job_with(tmp_path)
+    retrieval = job.record["retrieval"]
+    assert retrieval["reference_trim"]["dropped"] == []
+    assert DROP_CODES_KEY not in retrieval

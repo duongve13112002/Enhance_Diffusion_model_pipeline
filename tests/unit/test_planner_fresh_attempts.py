@@ -417,6 +417,49 @@ def test_the_committed_haiku_profile_grants_no_fresh_attempt_and_overrides_load(
     assert loaded.claude.roles.planner_primary.calls_per_job == 3
 
 
+PLANNER_OFF_PROFILES = (
+    "configs/linux-h200.yaml",
+    "configs/dev.yaml",
+    "configs/claude-vlm.example.yaml",
+    "configs/evaluation/r3-gen-8gb.example.yaml",
+    "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+)
+
+
+@pytest.mark.parametrize("name", PLANNER_OFF_PROFILES)
+def test_a_committed_profile_with_the_planner_off_keeps_zero_and_refuses_a_fresh_call(
+    name: str,
+) -> None:
+    # Audit row 28: decision 941's value 1 belongs to a profile whose Claude primary planner runs.
+    # The L40S profile and the base profiles keep it off, so 0 is the only loadable value; a
+    # composition that turns the planner on (a Haiku overlay) sets 1 beside it.
+    claude = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["claude"]
+    primary = claude["roles"]["planner_primary"]
+    assert primary["enabled"] is False and primary[KEY] == 0
+    assert (
+        ClaudeSettings.model_validate(copy.deepcopy(claude)).roles.planner_primary.enabled is False
+    )
+    claude["roles"]["planner_primary"][KEY] = 1
+    with pytest.raises(ValidationError, match="fresh attempts need the primary planner role"):
+        ClaudeSettings.model_validate(claude)
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "configs/evaluation/r3-gen-8gb.example.yaml",
+        "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+    ),
+)
+def test_turning_the_planner_on_beside_value_one_loads_from_the_committed_profile(
+    name: str,
+) -> None:
+    claude = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["claude"]
+    claude["roles"]["planner_primary"].update(enabled=True, **{KEY: 1})
+    loaded = ClaudeSettings.model_validate(claude)
+    assert loaded.roles.planner_primary.calls_per_job == 2
+
+
 def test_the_profile_refuses_fresh_calls_the_planner_chain_cannot_hold() -> None:
     # 1 normal + 1 repair + 3 fresh = 5 calls against max_attempts 4: a member would be unreachable.
     with pytest.raises(ValidationError, match="max_attempts 4 is below the 5 attempts"):

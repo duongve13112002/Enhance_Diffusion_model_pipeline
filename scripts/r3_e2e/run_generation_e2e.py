@@ -128,7 +128,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     StageFailureError,
 )
-from image_correction.generation_references import reference_trim_problem
+from image_correction.generation_references import reference_drop_codes, reference_trim_problem
 from image_correction.generation_registry import ASPECT_RATIO_PATTERN, SIZE_PATTERN
 from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.image_generation import SEED_LIMIT
@@ -1192,6 +1192,10 @@ async def _run_case(
             retrieval.get("reference_trim") if isinstance(retrieval, Mapping) else None
         ),
         "reference_trim_error": trim_problem,
+        # Audit row 27: one visible code per dropped outcome, derived from the trim itself.
+        "reference_drop_codes": reference_drop_codes(
+            retrieval.get("reference_trim") if isinstance(retrieval, Mapping) else None
+        ),
         **files,
     }
     if isinstance(service, DeliverableService):

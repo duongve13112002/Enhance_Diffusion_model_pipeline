@@ -22,7 +22,10 @@ from fastapi import FastAPI
 from image_correction.generation_http_client import HttpGenerationService
 from image_correction.generation_jobs_api import mount_generation_routes
 from image_correction.generation_pipeline import GenerationPipelineError
-from image_correction.generation_references import reference_trim_record
+from image_correction.generation_references import (
+    GenerationAllocationRecord,
+    reference_trim_record,
+)
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service, pipeline_settings
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE
@@ -934,6 +937,67 @@ def test_the_case_row_carries_the_trim_record_and_refuses_one_that_does_not_veri
         assert terminal["status"] == "evidence_incomplete" and code != 0
 
 
+def _with_drops(stored: Any = None) -> Any:
+    """A record whose trim dropped one extra by the keyword limit and one off-concept reference."""
+
+    def change(body: dict[str, Any]) -> None:
+        allocations = tuple(
+            GenerationAllocationRecord(
+                keyword_id="G1",
+                requirement_id="req-1",
+                record_id=f"rec-{index}",
+                reference_asset_id=f"asset-{index}",
+                blob_id=f"{index:064x}",
+                rank=index,
+                fusion=0.5,
+                raw_cosine=0.5,
+                outcome=outcome,
+            )
+            for index, outcome in enumerate(
+                ("sent", "dropped_by_keyword_limit", "dropped_reference_off_concept"), start=1
+            )
+        )
+        retrieval = body["record"].setdefault("retrieval", {})
+        retrieval["bundle_sha256"] = "ab" * 32
+        retrieval["reference_trim"] = reference_trim_record(
+            bundle_sha256="ab" * 32, limit=1, sent=["asset-1"], allocations=allocations
+        )
+        if stored is not None:
+            retrieval["reference_drop_codes"] = stored
+
+    return change
+
+
+def test_the_case_row_names_a_code_for_each_dropped_outcome(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, wiring = _uncorrected(monkeypatch, tmp_path)
+    wiring.transport = RecordRewriter(wiring.transport, _with_drops())
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    terminal = _read(tmp_path / RUN_DIR / "e2e-a" / "terminal.json")
+    assert terminal["reference_drop_codes"] == [
+        "reference_dropped_by_keyword_limit",
+        "reference_dropped_reference_off_concept",
+    ]
+    # Visibility only: the verdict path is the one of a run without a drop.
+    assert terminal["reference_trim_error"] is None and terminal["status"] == "completed"
+    assert code == 0
+
+
+def test_a_stored_drop_code_list_that_is_not_the_trims_is_no_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, wiring = _uncorrected(monkeypatch, tmp_path)
+    forged = ["reference_dropped_by_cap"]
+    wiring.transport = RecordRewriter(wiring.transport, _with_drops(forged))
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    terminal = _read(tmp_path / RUN_DIR / "e2e-a" / "terminal.json")
+    assert terminal["reference_trim_error"] == "reference_drop_codes_mismatch"
+    assert terminal["status"] == "evidence_incomplete" and code != 0
+
+
 def test_a_run_without_retrieval_has_no_trim_and_no_trim_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -942,3 +1006,4 @@ def test_a_run_without_retrieval_has_no_trim_and_no_trim_error(
     asyncio.run(service.aclose())
     terminal = _read(tmp_path / RUN_DIR / "e2e-a" / "terminal.json")
     assert terminal["reference_trim"] is None and terminal["reference_trim_error"] is None
+    assert terminal["reference_drop_codes"] == []

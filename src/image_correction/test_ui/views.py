@@ -202,6 +202,10 @@ def generation_details(
         "sent": _mapping(record.get("reference_send")),
         "trim": None if row is None else row.get("reference_trim"),
     }
+    drop_codes = None if row is None else row.get("reference_drop_codes")
+    if isinstance(drop_codes, list) and drop_codes:
+        # Audit row 27: the row's derived drop codes, shown beside the trim they come from.
+        references["drop_codes"] = _bounded(drop_codes)
     retrieval = _mapping(record.get("retrieval"))
     if retrieval is not None and (stages := _mapping(retrieval.get("stages"))) is not None:
         references["stages"] = stages

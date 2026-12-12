@@ -646,6 +646,18 @@ def test_the_verdict_outcome_follows_the_stored_result(passed: object, outcome: 
     assert details["status"]["status"] == "completed"
 
 
+def test_the_dropped_reference_codes_of_the_row_are_shown_only_when_there_are_some() -> None:
+    job = job_document(ranking=[{"candidate_index": 0}], result={"selected_candidate": 0})
+    codes = ["reference_dropped_by_keyword_limit", "reference_dropped_reference_off_concept"]
+    shown = generation_details(
+        job, None, {"reference_trim": {"sent": []}, "reference_drop_codes": codes}
+    )
+    assert shown is not None and shown["references"]["drop_codes"] == codes
+    for row in ({"reference_trim": {"sent": []}, "reference_drop_codes": []}, {"status": "x"}):
+        quiet = generation_details(job, None, row)
+        assert quiet is None or "drop_codes" not in (quiet["references"] or {})
+
+
 def test_a_job_without_a_result_has_no_verdict_and_an_oversized_slot_is_replaced() -> None:
     huge = job_document(planner={"x": "y" * 70_000}, ledger_sha256="b" * 64)
     details = generation_details(huge, None, None)

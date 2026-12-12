@@ -197,12 +197,14 @@ from image_correction.generation_reference_verification import (
     recorded_provider_id,
 )
 from image_correction.generation_references import (
+    DROP_CODES_KEY,
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     GenerationRefillCandidate,
     build_generation_bundle,
     frozen_bundle_withheld,
     frozen_member_bindings,
+    reference_drop_codes,
     reference_trim_of,
 )
 from image_correction.generation_registry import (
@@ -5519,6 +5521,10 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        if drop_codes := reference_drop_codes(run.record["retrieval"]["reference_trim"]):
+            # Audit row 27: a reference a requirement lost is a visible code, not only a trim row.
+            # Informational: it is no cap and changes no verdict.
+            run.record["retrieval"][DROP_CODES_KEY] = drop_codes
         if bundle.catalogue_selection:
             run.record["retrieval"]["catalogue_selection"] = dict(bundle.catalogue_selection)
         verification = bundle.reference_verification

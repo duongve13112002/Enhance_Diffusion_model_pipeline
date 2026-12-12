@@ -1542,7 +1542,46 @@ def reference_trim_problem(retrieval: object) -> str | None:
     body = {key: value[key] for key in _TRIM_KEYS - {"sha256"}}
     if _body_sha256(body) != value["sha256"]:
         return "reference_trim_digest_mismatch"
+    if DROP_CODES_KEY in retrieval and retrieval[DROP_CODES_KEY] != reference_drop_codes(value):
+        # The visible list is derived, never trusted: it must be the trim's own.
+        return "reference_drop_codes_mismatch"
     return None
+
+
+# Protocol-bound: the retrieval-record field that lists the drop codes of a job.
+DROP_CODES_KEY: Final = "reference_drop_codes"
+_DROP_CODE_PREFIX: Final = "reference_"
+
+
+def reference_drop_code(outcome: str) -> str:
+    """The visible reason code of one dropped allocation outcome (``dropped_*`` only).
+
+    A code is informational: it never changes a verdict, a cap or a label (a drop that must cap
+    already has its cap reason, ``_CAP_REASON_BY_OUTCOME``). It makes a reference that a
+    requirement lost readable in the result without reading the whole trim (audit row 27)."""
+
+    if outcome not in _ALLOCATION_OUTCOMES or outcome == "sent":
+        raise ValueError("a drop code names a known dropped allocation outcome")
+    return f"{_DROP_CODE_PREFIX}{outcome}"
+
+
+def reference_drop_codes(trim: object) -> list[str]:
+    """Sorted distinct drop codes of a trim record's ``dropped`` list (empty: nothing dropped).
+
+    Reads only the trim, so a stored record, an old record and a fresh bundle all give the same
+    answer; a malformed trim (see ``reference_trim_problem``) yields no code rather than a guess."""
+
+    if not isinstance(trim, Mapping):
+        return []
+    dropped = trim.get("dropped")
+    if not isinstance(dropped, list):
+        return []
+    outcomes: set[str] = set()
+    for item in dropped:
+        outcome = item.get("outcome") if isinstance(item, Mapping) else None
+        if isinstance(outcome, str) and outcome in _ALLOCATION_OUTCOMES and outcome != "sent":
+            outcomes.add(outcome)
+    return sorted(reference_drop_code(outcome) for outcome in outcomes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1610,6 +1649,7 @@ def _subject_noun(subject: str) -> str:
 
 __all__ = [
     "CAP_REASONS",
+    "DROP_CODES_KEY",
     "FROZEN_MEMBER_UNVERIFIED",
     "GENERATION_BUNDLE_VERSION",
     "MAX_VERDICT_REASON_CHARACTERS",
@@ -1649,6 +1689,8 @@ __all__ = [
     "frozen_bundle_withheld",
     "generation_bundle_sha256",
     "prompt_conflicts_with_roster",
+    "reference_drop_code",
+    "reference_drop_codes",
     "reference_record_ids",
     "reference_trim_of",
     "reference_trim_problem",
