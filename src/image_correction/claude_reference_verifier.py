@@ -439,10 +439,10 @@ def claude_reference_verifier_from_settings(
     primary_grant = claude.escalation.named_primary_roles
     if role == CLAUDE_REFERENCE_VERIFY_ROLE and primary_grant is not None:
         # Decision 755: the named grant, never the arm, serves this role when it is declared
-        # (``allows`` routes it there); the per-job cap is the profile's finite reference limit.
+        # (``allows`` routes it there); the per-job cap is the profile's finite reference limit,
+        # the second look's and the identity judge's (decision 950) added while claude serves them.
         pipeline = resolved.settings.generation_pipeline
-        block = None if pipeline is None else pipeline.retrieval.reference_verification
-        job_cap = None if block is None else block.calls_per_job
+        job_cap = None if pipeline is None else pipeline.reference_role_calls(PROVIDER_CLAUDE)
         if job_cap is None:
             raise ClaudeSetupError("the named reference verification job limit is missing")
         primary_cap = job_cap * claude.attempts_per_call

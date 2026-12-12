@@ -579,6 +579,20 @@ def endpoint_dispatch_payload(**overrides: object) -> dict[str, object]:
     return block
 
 
+def generation_identity_judge_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit ``acceptance.identity_judge`` block of the tracked profiles (local)."""
+
+    block: dict[str, object] = {
+        "provider_id": "local",
+        "model_id": None,
+        "vlm_stage": "audit",
+        "max_calls_per_job": None,
+        "timeout_seconds": 300,
+    }
+    block.update(overrides)
+    return block
+
+
 def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
     """Return the explicit ``generation_pipeline.acceptance`` block of the tracked profiles."""
 
@@ -589,6 +603,7 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
         "dino": None,
         "max_identity_references_per_call": 4,
         "max_identity_extra_calls": 1,
+        "identity_judge": generation_identity_judge_payload(),
         "identity_without_reference": "cap",
         "quoted_identity_exempt": True,
     }

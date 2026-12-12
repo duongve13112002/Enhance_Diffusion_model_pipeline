@@ -290,7 +290,44 @@ def restore_pre_945_second_look(payload: dict[str, Any]) -> dict[str, Any]:
     if pipeline is not None:
         verification = pipeline["retrieval"]["reference_verification"]
         assert verification.pop("second_look")["mode"] == "off"
+    # Decision 950 came after 945, so every pin that predates 945 predates it too.
+    return restore_pre_950_identity_judge(payload)
+
+
+def restore_pre_950_identity_judge(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the required ``acceptance.identity_judge`` block decision 950 added.
+
+    Every committed profile declares the ``local`` route over the ``audit`` stage, the judge every
+    earlier profile ran (the cloud keys sit in ignored local profiles), so a pin that predates it
+    omits only its presence.
+    """
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None:
+        judge = pipeline["acceptance"].pop("identity_judge")
+        assert judge["provider_id"] == "local"
+        assert judge["vlm_stage"] == "audit"
     return payload
+
+
+_IDENTITY_JUDGE_HEAD_950 = b"    identity_judge:"
+_IDENTITY_JUDGE_KEY_LINES_950 = 5
+
+
+def pre_950_identity_judge_profile_bytes(data: bytes) -> bytes:
+    """Remove the six-line ``acceptance.identity_judge`` block decision 950 added to a base
+    profile: its header line and the five ``local`` route keys indented beneath it."""
+    lines = data.splitlines(keepends=True)
+    starts = [
+        index for index, line in enumerate(lines) if line.startswith(_IDENTITY_JUDGE_HEAD_950)
+    ]
+    assert len(starts) == 1, "exactly one identity_judge block"
+    start = starts[0]
+    end = start + 1
+    while end < len(lines) and lines[end].startswith(b"      "):
+        end += 1
+    assert end - start == 1 + _IDENTITY_JUDGE_KEY_LINES_950, "the six-line block"
+    assert lines[start + 1].startswith(b"      provider_id: local"), "the committed route is local"
+    return b"".join(lines[:start] + lines[end:])
 
 
 _SECOND_LOOK_HEAD_945 = b"      second_look:"
@@ -299,8 +336,9 @@ _SECOND_LOOK_KEY_LINES_945 = 8
 
 def pre_945_second_look_profile_bytes(data: bytes) -> bytes:
     """Remove the nine-line ``reference_verification.second_look`` block decision 945 added to a
-    base profile: its header line and the eight ``mode: "off"`` keys indented beneath it."""
-    lines = data.splitlines(keepends=True)
+    base profile: its header line and the eight ``mode: "off"`` keys indented beneath it (and
+    the later ``acceptance.identity_judge`` block of decision 950)."""
+    lines = pre_950_identity_judge_profile_bytes(data).splitlines(keepends=True)
     starts = [index for index, line in enumerate(lines) if line.startswith(_SECOND_LOOK_HEAD_945)]
     assert len(starts) == 1, "exactly one second_look block"
     start = starts[0]

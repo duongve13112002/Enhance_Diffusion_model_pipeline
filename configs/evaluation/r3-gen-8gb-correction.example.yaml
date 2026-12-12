@@ -2327,6 +2327,12 @@ generation_pipeline:
     dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
+    identity_judge:  # decision 950: provider-neutral identity judge (see configs/dev.yaml for the fields)
+      provider_id: local
+      model_id: null
+      vlm_stage: audit
+      max_calls_per_job: null  # (decision 950); null = unlimited (decision 457): the local judge is free
+      timeout_seconds: 300
     identity_without_reference: cap
     quoted_identity_exempt: true
 policy:

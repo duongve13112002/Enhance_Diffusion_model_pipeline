@@ -2334,6 +2334,12 @@ generation_pipeline:
     dino: null
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
+    identity_judge:  # decision 950: the model that judges candidate-versus-reference identity (provider-neutral)
+      provider_id: local  # local | claude | gemini; local leases vlm_stage (the judge every earlier profile ran); claude books reference_verify_primary and gemini the gemini_vlm stage reference_verify, both beside reference_verification (caps summed), and need verification.attesting_providers to list them (decision 537)
+      model_id: null  # null for local (the stage names its model); for claude / gemini the model of the escalation / gemini_vlm window
+      vlm_stage: audit  # local only: audit | verification (null for a cloud provider)
+      max_calls_per_job: null  # identity calls one job may make over all candidates, added to the reference role's cap in every ceiling check (decision 950); null = unlimited (decision 457): the local judge is free; a call beyond a cap is unknown, never a match
+      timeout_seconds: 300  # one identity call (also bounded by the job deadline)
     identity_without_reference: cap
     quoted_identity_exempt: true
 policy:

@@ -9897,6 +9897,59 @@ class TextVerificationSettings(FrozenConfigModel):
         return self
 
 
+class GenerationIdentityJudgeSettings(FrozenConfigModel):
+    """The model that judges generated-candidate reference identity (decision 950, R-261).
+
+    ``provider_id`` picks the VLM provider of the identity judgement, independent of every other
+    stage (decisions 454, 457): ``local`` leases the stage client ``vlm_stage`` (``audit`` is
+    the judge every earlier profile ran; ``model_id`` stays ``null``, the stage names its model);
+    ``claude`` books each call under the arm/named role ``reference_verify_primary`` and
+    ``gemini`` in the ``gemini_vlm`` window stage ``reference_verify``, so both share the
+    reference verifier's role caps and window (``max_calls_per_job`` is added to the
+    reference verification's in every ceiling check); a cloud provider needs ``model_id`` equal
+    to the model its window serves, ``vlm_stage`` null, and a listing in
+    ``verification.attesting_providers`` (decision 537). ``max_calls_per_job`` bounds the
+    identity calls of one job over all candidates (``null`` is unlimited, decision 457; the
+    cloud windows' own caps still hold) and a call beyond it is ``unknown``, never a match.
+    ``timeout_seconds`` bounds one call (also bounded by the job deadline).
+    """
+
+    provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
+    model_id: str | None = Field(pattern=r"^[a-z0-9][a-z0-9._/-]{2,255}$")
+    vlm_stage: Literal["verification", "audit"] | None
+    max_calls_per_job: CallLimit
+    timeout_seconds: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("generation identity judge must declare every setting")
+        return value
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        return profile_provider_id(
+            value, field="generation_pipeline.acceptance.identity_judge.provider_id"
+        )
+
+    @model_validator(mode="after")
+    def validate_route(self) -> Self:
+        if self.provider_id == PROVIDER_LOCAL:
+            if self.vlm_stage is None or self.model_id is not None:
+                raise ValueError(
+                    "identity_judge provider local needs vlm_stage and no model_id "
+                    "(the stage names its model)"
+                )
+        elif self.vlm_stage is not None or self.model_id is None:
+            raise ValueError(
+                "identity_judge provider "
+                f"{self.provider_id} needs model_id and no vlm_stage (the window names the model)"
+            )
+        return self
+
+
 class GenerationAcceptanceSettings(FrozenConfigModel):
     """Candidate selection and acceptance (GEN-SELECT-ACCEPT, R-221, R-222, R-218).
 
@@ -9928,6 +9981,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     # GEN-PIPELINE: bound the references and extra calls of one identity judgement.
     max_identity_references_per_call: StrictInt = Field(ge=1)
     max_identity_extra_calls: StrictInt = Field(ge=0)
+    # Decision 950: the provider-neutral model route of the identity judgement (required).
+    identity_judge: GenerationIdentityJudgeSettings
     identity_without_reference: Literal["cap", "uncapped"]
     quoted_identity_exempt: StrictBool
 
@@ -11564,6 +11619,26 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             )
         return count
 
+    def reference_role_calls(self, provider_id: str) -> int | None:
+        """The calls one job may book under the reference-verifier role of ``provider_id``
+        (``reference_verify_primary`` / the Gemini stage ``reference_verify``): the reference
+        verification's own limit (second look included) while that provider serves it, plus the
+        identity judge's while that provider serves it (decision 950). ``None`` when a part is
+        unlimited, ``0`` when the provider serves neither."""
+
+        total = 0
+        check = self.retrieval.reference_verification
+        identity = self.acceptance.identity_judge
+        for used, calls in (
+            (check.mode == "on" and check.provider_id == provider_id, check.calls_per_job),
+            (identity.provider_id == provider_id, identity.max_calls_per_job),
+        ):
+            if used:
+                if calls is None:
+                    return None
+                total += calls
+        return total
+
     def verification_candidates(self, n: int) -> int:
         reseed = self.count_reseed
         if reseed is not None and reseed.enabled:
@@ -12757,12 +12832,8 @@ class RuntimeSettings(FrozenConfigModel):
                     "per-job cap must match the named grant and fit the "
                     "concept_select_primary ceiling"
                 )
-            reference = pipeline.retrieval.reference_verification
-            ref_calls = (
-                reference.calls_per_job
-                if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID
-                else 0
-            )
+            # The reference role books the check, its second look and the identity judge (950).
+            ref_calls = pipeline.reference_role_calls(CLAUDE_PROVIDER_ID)
             budget = claude.escalation.budget
             if ref_calls is None or not all(
                 fits_within(cap + ref_calls, ceiling)
@@ -12807,14 +12878,18 @@ class RuntimeSettings(FrozenConfigModel):
 
         pipeline = self.generation_pipeline
         block = None if pipeline is None else pipeline.retrieval.reference_verification
+        identity = self._identity_judge_in_use()
         gemini_used = (
             block is not None and block.mode == "on" and block.provider_id == PROVIDER_GEMINI
-        )
+        ) or (identity is not None and identity.provider_id == PROVIDER_GEMINI)
         self._require_gemini_stage_listed_exactly(
-            GEMINI_REFERENCE_VERIFY_STAGE, used=gemini_used, subject="the reference verifier"
+            GEMINI_REFERENCE_VERIFY_STAGE,
+            used=gemini_used,
+            subject="the reference verifier or the identity judge",
         )
         if block is None or block.mode != "on":
             return self
+        assert pipeline is not None
         if verifier_provider_rule(block.provider_id) is None:
             raise ValueError(
                 f"{UNKNOWN_ID_CODE}: generation_pipeline.retrieval.reference_verification."
@@ -12832,7 +12907,7 @@ class RuntimeSettings(FrozenConfigModel):
                     if block.second_look.mode == "off" or pipeline is None
                     else 1 + pipeline.retrieval.total_reference_limit,
                 ),
-                job_cap=block.calls_per_job,
+                job_cap=pipeline.reference_role_calls(PROVIDER_GEMINI),
             )
             self._require_reference_provider_listed(block.provider_id)
             return self
@@ -12854,20 +12929,23 @@ class RuntimeSettings(FrozenConfigModel):
         if named is not None and named.grants(CLAUDE_REFERENCE_VERIFY_ROLE):
             # Decision 755 (scenario 24): the named route books against a per-job cap of the
             # profile; the arm's unlimited reference limit has no meaning there.
-            if block.calls_per_job is None:
+            role_calls = pipeline.reference_role_calls(CLAUDE_PROVIDER_ID)
+            if role_calls is None:
                 raise ValueError(
                     "reference_verification.provider_id claude in a named window needs a finite "
                     "reference_verification.max_calls_per_job (and second_look.max_calls_per_job "
-                    "while the second look is on)"
+                    "while the second look is on, and acceptance.identity_judge.max_calls_per_job "
+                    "while the identity judge is claude)"
                 )
             limits = claude.ledger.named_escalation_role_limits
             if limits is None or not admits(
-                block.calls_per_job * claude.attempts_per_call,
+                role_calls * claude.attempts_per_call,
                 limits.reference_verify_primary,
             ):
                 raise ValueError(
                     "reference_verify_primary ceiling cannot hold "
-                    "reference_verification.max_calls_per_job plus the second look's"
+                    "reference_verification.max_calls_per_job plus the second look's "
+                    "and the identity judge's"
                 )
         if self.policy.allow_cloud is not True:
             raise ValueError(
@@ -12882,14 +12960,109 @@ class RuntimeSettings(FrozenConfigModel):
         # a finite arm budget (the byte-frozen 439 stack), and the ledger then cuts the job at its
         # cap; a FINITE limit the arm cannot hold would be cut silently, so it is refused (fail
         # closed; decision 565, user: Option A).
-        if block.calls_per_job is not None and not fits_within(
-            block.calls_per_job, claude.escalation.budget.max_calls_per_job
+        arm_role_calls = pipeline.reference_role_calls(CLAUDE_PROVIDER_ID)
+        if arm_role_calls is not None and not fits_within(
+            arm_role_calls, claude.escalation.budget.max_calls_per_job
         ):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold "
-                "reference_verification.max_calls_per_job plus the second look's"
+                "reference_verification.max_calls_per_job plus the second look's "
+                "and the identity judge's"
             )
         self._require_reference_provider_listed(block.provider_id)
+        return self
+
+    def _identity_judge_in_use(self) -> GenerationIdentityJudgeSettings | None:
+        """The identity route of a pipeline that runs acceptance, else ``None``."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or not pipeline.enabled:
+            return None
+        return pipeline.acceptance.identity_judge
+
+    @model_validator(mode="after")
+    def validate_identity_judge_provider(self) -> RuntimeSettings:
+        """Decision 950: the identity judge's provider is its own profile value.
+
+        A provider without a verifier adapter in this build is refused by name. ``local`` reads no
+        cloud block. A cloud provider books under the reference verifier's role and window, so it
+        needs the cloud policy and a listing in ``verification.attesting_providers`` (decision 537:
+        its verdict gates a pass); ``claude`` also the Claude profile granting
+        ``reference_verify_primary``, an SDK without retries, its escalation model as
+        ``model_id`` and a role ceiling that holds the job's summed calls; ``gemini`` the
+        ``gemini_vlm`` window that lists ``reference_verify`` with room for the candidate and every
+        identity reference, its model as ``model_id`` and limits that hold the summed calls.
+        """
+
+        identity = self._identity_judge_in_use()
+        pipeline = self.generation_pipeline
+        if identity is None or pipeline is None:
+            return self
+        provider = identity.provider_id
+        if verifier_provider_rule(provider) is None:
+            raise ValueError(
+                f"{UNKNOWN_ID_CODE}: generation_pipeline.acceptance.identity_judge."
+                f"provider_id {provider} has no verifier adapter in this build"
+            )
+        if provider == PROVIDER_LOCAL:
+            return self
+        subject = f"generation_pipeline.acceptance.identity_judge provider {provider}"
+        if not verifier_may_attest(provider, self.verification.attesting_providers):
+            raise ValueError(f"{subject} must be listed in verification.attesting_providers")
+        role_calls = pipeline.reference_role_calls(provider)
+        if provider == PROVIDER_GEMINI:
+            window = self._require_gemini_window(
+                GEMINI_REFERENCE_VERIFY_STAGE,
+                subject=subject,
+                images=1 + pipeline.acceptance.max_identity_references_per_call,
+                job_cap=role_calls,
+            )
+            if identity.model_id != window.model:
+                raise ValueError(f"{subject} model_id must equal gemini_vlm.model")
+            return self
+        if provider != CLAUDE_PROVIDER_ID:
+            raise ValueError(f"{subject} has no adapter in this build")
+        claude = self.claude
+        if (
+            claude is None
+            or not claude.enabled
+            or not claude.escalation.allows(CLAUDE_REFERENCE_VERIFY_ROLE)
+        ):
+            raise ValueError(
+                f"{subject} needs claude.enabled and the primary Haiku VLM arm window or "
+                "claude.escalation.named_primary_roles granting reference_verify_primary"
+            )
+        if identity.model_id != claude.escalation.model_id:
+            raise ValueError(f"{subject} model_id must equal claude.escalation.model_id")
+        if self.policy.allow_cloud is not True:
+            raise ValueError(f"{subject} requires policy.allow_cloud")
+        if claude.sdk_max_retries != 0:
+            raise ValueError(
+                f"{subject} books calls in the arm window, which counts calls and not SDK "
+                "attempts: claude.sdk_max_retries must be 0"
+            )
+        named = claude.escalation.named_primary_roles
+        if named is not None and named.grants(CLAUDE_REFERENCE_VERIFY_ROLE):
+            limits = claude.ledger.named_escalation_role_limits
+            if (
+                role_calls is None
+                or limits is None
+                or not admits(
+                    role_calls * claude.attempts_per_call, limits.reference_verify_primary
+                )
+            ):
+                raise ValueError(
+                    f"{subject} in a named window needs a finite max_calls_per_job and a "
+                    "reference_verify_primary ceiling that holds it plus the reference "
+                    "verification's"
+                )
+        elif role_calls is not None and not fits_within(
+            role_calls, claude.escalation.budget.max_calls_per_job
+        ):
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold the identity judge's "
+                "calls plus the reference verification's"
+            )
         return self
 
     def _require_reference_provider_listed(self, provider_id: str) -> None:
@@ -15054,21 +15227,39 @@ class RuntimeSettings(FrozenConfigModel):
             retrieval = pipeline.retrieval
             if retrieval.mode == "auto":
                 reference = retrieval.reference_verification
-                if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
-                    group = reference.max_references_per_call
-                    cap = reference.calls_per_job
-                    demand = (
-                        (retrieval.total_reference_limit + group - 1) // group
-                        + reference.max_refills_per_concept
-                        * ((retrieval.max_keywords + group - 1) // group)
-                        + (
-                            0
-                            if reference.second_look.mode == "off"
-                            else n * retrieval.total_reference_limit
+                identity = pipeline.acceptance
+                reference_claude = (
+                    reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID
+                )
+                identity_claude = identity.identity_judge.provider_id == CLAUDE_PROVIDER_ID
+                if reference_claude or identity_claude:
+                    demand = 0
+                    if reference_claude:
+                        group = reference.max_references_per_call
+                        cap = reference.calls_per_job
+                        demand += (
+                            (retrieval.total_reference_limit + group - 1) // group
+                            + reference.max_refills_per_concept
+                            * ((retrieval.max_keywords + group - 1) // group)
+                            + (
+                                0
+                                if reference.second_look.mode == "off"
+                                else n * retrieval.total_reference_limit
+                            )
+                            if cap is None
+                            else cap
                         )
-                        if cap is None
-                        else cap
-                    )
+                    if identity_claude:
+                        # Decision 950: an unlimited identity judge asks, per candidate, every
+                        # reference group its per-candidate call bound allows.
+                        identity_cap = identity.identity_judge.max_calls_per_job
+                        per_call = identity.max_identity_references_per_call
+                        groups = (retrieval.total_reference_limit + per_call - 1) // per_call
+                        demand += (
+                            n * min(groups, 1 + identity.max_identity_extra_calls)
+                            if identity_cap is None
+                            else identity_cap
+                        )
                     spent = 0 if booked is None else booked(CLAUDE_REFERENCE_VERIFY_ROLE)
                     roles[CLAUDE_REFERENCE_VERIFY_ROLE] = max(0, demand - spent)
                 selection = retrieval.concept_selection
@@ -15272,9 +15463,12 @@ class RuntimeSettings(FrozenConfigModel):
                     grant.concept_select_max_calls_per_job
                 )
             reference = pipeline.retrieval.reference_verification
-            if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
-                assert reference.calls_per_job is not None
-                demand["escalation", CLAUDE_REFERENCE_VERIFY_ROLE] = reference.calls_per_job
+            if (
+                reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID
+            ) or pipeline.acceptance.identity_judge.provider_id == CLAUDE_PROVIDER_ID:
+                role_calls = pipeline.reference_role_calls(CLAUDE_PROVIDER_ID)
+                assert role_calls is not None
+                demand["escalation", CLAUDE_REFERENCE_VERIFY_ROLE] = role_calls
         return demand
 
     def _validate_generation_enhancement(self) -> None:
@@ -17133,6 +17327,13 @@ def _verify_attestation_listings(settings: RuntimeSettings) -> None:
             require(
                 reference.provider_id,
                 "generation_pipeline.retrieval.reference_verification.provider_id",
+            )
+        if pipeline.enabled and pipeline.acceptance.identity_judge.provider_id != PROVIDER_LOCAL:
+            # Decision 950: a cloud identity verdict gates a pass; ``local`` is the judge every
+            # earlier profile ran and needs no listing.
+            require(
+                pipeline.acceptance.identity_judge.provider_id,
+                "generation_pipeline.acceptance.identity_judge.provider_id",
             )
         memory = pipeline.model_memory_pass
         if memory is not None and memory.mode == "on":

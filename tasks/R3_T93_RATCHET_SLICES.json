@@ -5725,7 +5725,7 @@
       ["tests/unit/auto_reference_doubles.py::Ref.transfers",1,120,1,"bf3330a697753365b2b672836f21fbff129294016c67ff160731d5edd8a016a6","unchanged",1021],
       ["tests/unit/auto_reference_doubles.py::ScriptedJudge.default_consistency",1,616,1,"69345c445b952c9f879eb737a462c1822b239a0772a5cfe76f93f5469bc0bdad","unchanged",1022],
       ["tests/unit/ceiling_free_int_fields.py::CAPPED_INT_FIELDS",1,398,30,"5ec07ff45db80e4f02d89b80b2ebe7ce4a174dff53f345ac4f9e3bd6f60fda9b","unchanged",1023],
-      ["tests/unit/ceiling_free_int_fields.py::CEILING_FREE_INT_FIELDS",1,10,629,"53ccb6d503edda6b855ddf2144704381813ec3637085a2fd1857df05a2b5ddae","changed",2556],
+      ["tests/unit/ceiling_free_int_fields.py::CEILING_FREE_INT_FIELDS",1,10,631,"6fffe3d95f847444385a15e4373e074304ce819fddd3ce7f0417c40d34d6e056","changed",2556],
       ["tests/unit/count_qualification_doubles.py::ENGLISH_SIGNATURES",1,61,1,"c5ebc4696b51e0acc8f4b8d9273e78f0467d6cc25421ca8b713edef4c22e5c90","unchanged",1024]
     ]},
     {"id": "4C-existing-19", "cluster": "C25", "rows": [
@@ -8426,6 +8426,10 @@
       ["src/image_correction/generation_requirement_verdicts.py::_LOOK_ROW_KEYS",1,43,1,"2f43ddd637744daa83753b1a0bd055714b9d6fc655ec1f41e503f2721d405cbb","unregistered",null],
       ["tests/unit/test_generation_reference_second_look.py::SETTINGS",1,86,2,"330e11c4bf4ef52f6638543c9b2ab4f1f73522b58ea141d4affcb8bfd70fd7c9","unregistered",null],
       ["tests/unit/test_generation_retrieval.py::SECOND_LOOK_OFF",1,149,2,"3d027fb410833daa3c72e0e31445e832ab3623326d1092254433ac10bba443e6","unregistered",null]
+    ]},
+    {"id": "idjudge-c25", "cluster": "C25", "rows": [
+      ["src/image_correction/generation_identity_judge.py::__all__",1,334,5,"4bd99df9c36007c73525dc849efe9e31193ecaf921b2ce4d444decec13db37e8","unregistered",null],
+      ["tests/unit/test_generation_identity_judge.py::Provider.default",1,306,1,"194787cb2646957320ee17cb4f1f7ee974953d5f18f270a8b855218d3360523a","unregistered",null]
     ]}
   ]
 }

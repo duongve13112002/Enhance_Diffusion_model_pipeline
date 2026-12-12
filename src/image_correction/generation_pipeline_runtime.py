@@ -92,6 +92,7 @@ from image_correction.generation_concept_selection import (
     mark_unbound,
     record_binding,
 )
+from image_correction.generation_identity_judge import IdentityJudgeRoute, local_identity_call
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
 from image_correction.generation_keyword_gate import (
     KeywordGate,
@@ -518,8 +519,12 @@ class ProductionGenerationStages:
         image_reader_identity: Mapping[str, Any] | None = None,
         transfer_reader_policy: StoreReaderPolicy | None = None,
         transfer_window_check: Callable[[], None] | None = None,
+        identity_route: IdentityJudgeRoute | None = None,
     ) -> None:
         self._settings = settings
+        # Decision 950: the configured identity judge route; when present it replaces ``judge``
+        # and is bound to each job (admission, per-job call cap, per-call timeout, provenance).
+        self._identity_route = identity_route
         self._transfer_reader_policy = transfer_reader_policy
         self._transfer_window_check = transfer_window_check
         # Reader 2 of a model-stated image number (``language_fields.image_reader``, decision 589);
@@ -2178,7 +2183,7 @@ class ProductionGenerationStages:
                 cap_reasons=cap_reasons,
                 settings=acceptance,
                 verifier=verifier,
-                judge=self._judge,
+                judge=self._identity_judge(context, plan),
                 dino_client=dino,
                 planner_provider_id=plan.planner_provider_id,
                 planner_model_id=plan.planner_model_id,
@@ -2195,6 +2200,21 @@ class ProductionGenerationStages:
                     else None
                 ),
             )
+
+    def _identity_judge(self, context: Any, plan: Any) -> JudgeCallable | None:
+        """Decision 950: the job's identity judge, bound to its admission inputs and deadline
+        (the plain ``judge`` when no route was composed)."""
+
+        route = self._identity_route
+        if route is None:
+            return self._judge
+        deadline = context.deadline_monotonic
+        return route.bind(
+            job_id=context.job_id,
+            allow_cloud=context.submission.allow_cloud,
+            original_prompt_sha256=plan.ledger.original_prompt_sha256,
+            remaining_seconds=None if deadline is None else lambda: deadline - time.monotonic(),
+        )
 
     def _second_look_stage(self) -> SecondLookStage | None:
         """Decision 945: the second look rides the reference verifier's provider, role and window
@@ -2235,6 +2255,8 @@ class ProductionGenerationStages:
             self._enhancement_timing.pop(job_id, None)
             verifier_record = self._verifier_records.pop(job_id, None)
             self._second_look_budgets.pop(job_id, None)
+            if self._identity_route is not None:
+                self._identity_route.release(job_id)
             self._concept_records.pop(job_id, None)
             if verifier_record is not None:
                 verifier_record.release()
@@ -2293,7 +2315,6 @@ def build_production_stages(
     connect per call; the generator clients are built on first use of their generator.
     """
 
-    from image_correction.auto_reference_audit import qwen_inline_judge
     from image_correction.auto_reference_client import (
         AutoReferenceKnowledgeClient,
         knowledge_bearer_authorization,
@@ -2443,6 +2464,11 @@ def build_production_stages(
     )
     from image_correction.requirement_runtime import configured_store_transfer_policy
 
+    identity_route = identity_judge_route_from_settings(
+        resolved,
+        stage_contexts={"verification": verification_context, "audit": audit_context},
+        ledger=getattr(requirement_runtime, "claude_call_ledger", None),
+    )
     return ProductionGenerationStages(
         settings=pipeline,
         transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
@@ -2454,7 +2480,9 @@ def build_production_stages(
         clients=clients,
         retrieval_client_factory=retrieval_client,
         verifier=verifier,
-        judge=qwen_inline_judge(audit_context, stage="audit"),
+        # Decision 950: the identity judge is the configured route (``identity_route``).
+        judge=None,
+        identity_route=identity_route,
         dino_factory=lambda: dino_identity_client_from_settings(resolved),
         prompt_budgets=prompt_budgets,
         gemini=lambda generator_id: GeminiGenerator.from_resolved(
@@ -2644,12 +2672,79 @@ def reference_verifier_from_settings(
         gemini = gemini_generation_verifier_from_settings(
             resolved,
             stage=GEMINI_REFERENCE_VERIFY_STAGE,
-            role_cap=check.calls_per_job,
+            role_cap=pipeline.reference_role_calls(PROVIDER_GEMINI),
         )
         return gemini, gemini.admission_refusal
     raise ClaudeSetupError(
         f"vlm_provider_unavailable: reference_verification.provider_id {check.provider_id!r} "
         "has no adapter in this build"
+    )
+
+
+def identity_judge_route_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    stage_contexts: Mapping[str, Callable[[], Any]],
+    ledger: ClaudeCallLedger | None,
+) -> IdentityJudgeRoute:
+    """The identity judge the profile's ``acceptance.identity_judge.provider_id`` names (decision
+    950, R-261).
+
+    An allowlist on the provider id: ``local`` leases the stage client ``vlm_stage`` through the
+    same inline judgement every earlier profile ran, with no admission rule; ``claude`` composes
+    the metered reference verifier (the arm or named window granting ``reference_verify_primary``,
+    its manifest and ledger); ``gemini`` the Gemini ``reference_verify`` stage of the
+    ``gemini_vlm`` window. A cloud provider the profile does not list in
+    ``verification.attesting_providers`` is refused (decision 537, beside the loader). Any other
+    id composes nothing and is refused by name, never served by another family. Inert: nothing is
+    sent and no credential is read here.
+    """
+
+    from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.claude_reference_verifier import claude_reference_verifier_from_settings
+
+    pipeline = resolved.settings.generation_pipeline
+    if pipeline is None:
+        raise ClaudeSetupError("the identity judge needs the generation pipeline profile")
+    settings = pipeline.acceptance.identity_judge
+    provider = settings.provider_id
+    if provider == PROVIDER_LOCAL:
+        context = stage_contexts.get(settings.vlm_stage or "")
+        if context is None:
+            raise ClaudeSetupError(
+                f"vlm_provider_unavailable: no local VLM stage {settings.vlm_stage!r}"
+            )
+        return IdentityJudgeRoute(
+            settings, local_identity_call(context, stage=settings.vlm_stage or "audit")
+        )
+    if provider in (PROVIDER_CLAUDE, PROVIDER_GEMINI) and not verifier_may_attest(
+        provider, resolved.settings.verification.attesting_providers
+    ):
+        raise ClaudeSetupError(
+            f"identity_judge_not_listed: identity_judge.provider_id {provider!r} is not in "
+            "verification.attesting_providers"
+        )
+    if provider == PROVIDER_CLAUDE:
+        verifier = claude_reference_verifier_from_settings(resolved, ledger=ledger)
+        if verifier.model_id != settings.model_id:
+            raise ClaudeSetupError("identity_judge.model_id is not the Claude escalation model")
+        return IdentityJudgeRoute(settings, verifier, verifier.admission_refusal)
+    if provider == PROVIDER_GEMINI:
+        # Lazy: the Gemini provider imports the SDK, so only a gemini profile pays for it.
+        from image_correction.gemini_generation_verifiers import (
+            gemini_generation_verifier_from_settings,
+        )
+        from image_correction.gemini_vlm_settings import GEMINI_REFERENCE_VERIFY_STAGE
+
+        gemini = gemini_generation_verifier_from_settings(
+            resolved,
+            stage=GEMINI_REFERENCE_VERIFY_STAGE,
+            role_cap=pipeline.reference_role_calls(PROVIDER_GEMINI),
+        )
+        return IdentityJudgeRoute(settings, gemini, gemini.admission_refusal)
+    raise ClaudeSetupError(
+        f"vlm_provider_unavailable: identity_judge.provider_id {provider!r} has no adapter "
+        "in this build"
     )
 
 

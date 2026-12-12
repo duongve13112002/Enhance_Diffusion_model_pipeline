@@ -2117,6 +2117,9 @@ def verdict_summary(verdict: CandidateVerdict, rank: int) -> dict[str, Any]:
         "passed": passed,
         "unverifiable": unverifiable,
     }
+    if verdict.identity is not None and verdict.identity.judge is not None:
+        # Decision 950: which provider and model judged the reference identity of this candidate.
+        summary["identity_judge"] = verdict.identity.judge.record()
     provenance = None if verdict.verification is None else verdict.verification.provenance
     escalation = None if provenance is None else provenance.escalation
     if provenance is not None and escalation is not None:

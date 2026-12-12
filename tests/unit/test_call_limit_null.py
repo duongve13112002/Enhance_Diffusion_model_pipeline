@@ -842,6 +842,10 @@ def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unl
                 stripped = line.strip()
                 if "(decision 555); null = unlimited" in stripped:
                     continue
+                # Decision 950: the committed identity judge is the free local one, declared
+                # unlimited (a cloud route in a local profile carries a finite cap).
+                if "(decision 950); null = unlimited" in stripped:
+                    continue
                 if stripped.startswith(f"{key}:"):
                     value = stripped.split(":", 1)[1].split("#")[0].strip()
                     assert value.casefold() not in {"null", "none", "~", ""}, (name.name, stripped)

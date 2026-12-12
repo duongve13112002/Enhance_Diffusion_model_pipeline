@@ -4491,3 +4491,13 @@ Details: [docs/note/R3-reference-second-look.md](docs/note/R3-reference-second-l
 - **Review round 1 (refrv F1, F2):** the stage wall is `verification_seconds + second_look.timeout_seconds` while on (`verification_stage_seconds`, used by the accept stage, the count_reseed verify stage and the round-fit check); the call cap and the timer are held per job id in `SecondLookStage.budgets` (dropped in `release`), not per accept pass. The two text-check deadlines keep `verification_seconds`. `gemini_generation_verifiers` imports `CANDIDATE_LABEL`.
 - **Config:** required `second_look` block, `mode: "off"` in all six committed profiles; the live keys go into the ignored local profiles by the PM.
 - **Open:** the second look adds about one call per bound row per candidate; its latency and its real catch rate are unmeasured.
+
+## Identity judge route (decision 950, task idjudge, 2026-12-12; R-261, R-234, R-260)
+
+Details: [docs/note/R3-identity-judge-route.md](docs/note/R3-identity-judge-route.md).
+
+- **Root cause** (lr779 vn-01): the local 2B model judged the wrong image (r32, r34) a match for 2 of 2 references and the right one (r35) 0 of 2: a hard `reference_identity_mismatch` false negative. The user's decision: move the judge off the local model, and keep it model-neutral ("support other models").
+- **Fix:** required `acceptance.identity_judge` (provider, model, per-job cap, timeout); `generation_identity_judge.IdentityJudgeRoute` turns one `ReferenceVerifyCallable` (local stage client, `ClaudeReferenceVerifier` or the Gemini verifier) into the unchanged `JudgeCallable`, fail-closed to `unknown`; labels `REF<n>`; `IdentityEvidence.judge` and `verdict_summary["identity_judge"]` name what judged.
+- **Decision (role):** reuse `reference_verify_primary` / Gemini `reference_verify` (already granted in the laptop window and its manifest); a new role would need new grant tables, ledger limits and manifest hashes. The role's per-job cap and window ceilings hold `reference_verification.calls_per_job + identity_judge.max_calls_per_job` (`reference_role_calls`).
+- **Accepted limit, PM decision pending user review:** identity is still judged for a candidate that already has a violated row (the cap bounds the spend); the committed profiles keep the local judge until the PM sets the local override.
+- **Open:** the live effect on vn-01 and the added latency are unmeasured.

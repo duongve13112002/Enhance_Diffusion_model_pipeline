@@ -159,10 +159,12 @@ def inline_judgement(
     timeout_seconds: float | None = None,
     deadline_monotonic: float | None = None,
     on_transfers: Callable[[Sequence[Mapping[str, Any]]], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
 ) -> tuple[str, str]:
     """Lease one client for one inline completion; keep any reply a failure carried (T9).
 
-    ``on_transfers`` receives the per-image transfer records of a completed call.
+    ``on_transfers`` receives the per-image transfer records of a completed call and
+    ``on_model`` the model the client reports for it (decision 950).
     """
 
     try:
@@ -194,6 +196,8 @@ def inline_judgement(
         raise
     if on_transfers is not None:
         on_transfers(raw.image_transfers)
+    if on_model is not None:
+        on_model(raw.model)
     return raw.content, raw.sha256
 
 

@@ -62,6 +62,7 @@ from image_correction.dino_identity_client import (
     DinoImage,
 )
 from image_correction.editor_contracts import ImagePayload, ImageRole
+from image_correction.generation_identity_judge import IdentityJudgeRecord, judge_provenance
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.generation_reference_second_look import (
     SecondLookReading,
@@ -495,7 +496,9 @@ class IdentityEvidence:
     ``candidate_sha256`` and ``owner_run_id`` (the candidate's request id) bind the
     evidence to the one candidate it judged, and ``references_sha256`` (the digest of the
     exact references judged, as :func:`references_sha256` computes it) to those references;
-    evidence of another candidate or of other references is refused.
+    evidence of another candidate or of other references is refused. ``judge`` (decision 950) is
+    what judged: the configured provider, the answering model, the calls attempted and the closed
+    failure codes (``None`` for a judge that keeps no record).
     """
 
     items: tuple[IdentityItemVerdict, ...]
@@ -505,10 +508,12 @@ class IdentityEvidence:
     candidate_sha256: str
     owner_run_id: str
     references_sha256: str
+    judge: IdentityJudgeRecord | None = None
 
     def __post_init__(self) -> None:
         if (
-            not isinstance(self.items, tuple)
+            not isinstance(self.judge, (IdentityJudgeRecord, type(None)))
+            or not isinstance(self.items, tuple)
             or any(not isinstance(item, IdentityItemVerdict) for item in self.items)
             or len({item.keyword_id for item in self.items}) != len(self.items)
             or not _is_digest(self.candidate_sha256)
@@ -1143,14 +1148,17 @@ def judge_reference_identity(
     ids = [item.keyword_id for item in references]
     if len(ids) != len(set(ids)):
         raise GenerationAcceptanceError("reference_keyword_ids_not_unique")
+    # Protocol-bound label alphabet (decision 950): the Claude and Gemini verifiers send a
+    # reference as ``REFERENCE:<label>``, which accepts no space (``REFERENCE R1`` was refused at
+    # setup); the keyword id travels in the payload, the label only orders the images.
     items = tuple(
         JudgedItem(
             keyword_id=item.keyword_id,
             description=item.description,
-            reference=_attachment(f"REFERENCE {item.keyword_id}", item.image),
+            reference=_attachment(f"REF{position}", item.image),
             stated_attributes=item.stated_attributes,
         )
-        for item in references
+        for position, item in enumerate(references, 1)
     )
     run = run_identity_judgement(
         judge,
@@ -1180,6 +1188,7 @@ def judge_reference_identity(
         candidate_sha256=candidate_sha256,
         owner_run_id=owner_run_id,
         references_sha256=references_sha256(references),
+        judge=judge_provenance(judge, owner_run_id),
     )
 
 
@@ -2064,7 +2073,8 @@ async def _judge_identity(
     max_identity_extra_calls: int,
     deadline_monotonic: float | None,
 ) -> None:
-    """Identity stays local (decision 236): it runs on whatever report the candidate holds."""
+    """Identity runs on whatever report the candidate holds, with the configured judge
+    (``acceptance.identity_judge``, decision 950; the judge callable is provider-neutral)."""
 
     local.identity = None
     local.identity_failure = None
