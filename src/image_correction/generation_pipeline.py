@@ -6477,10 +6477,16 @@ class GenerationPipelineService:
                 "policy": policy,
             }, None
         # A verdict with no violated mandatory row (unverifiable rows, verifier uncertainty, an
-        # absent count route) names nothing to repair; the job keeps the verdict's own state.
+        # absent count route) names nothing to repair; the job keeps the verdict's own state. An
+        # unverified text scope is a repair target of its own: the correction can return the
+        # reviewed scope the handoff asks for (text_plan_sha256 below), so it always runs.
+        text_scope_unverified = (
+            run.text_plan is not None and run.text_plan.problem == "text_scope_unverified"
+        )
         if (
             config.correct_when == "not_passed"
             and not repair_facts
+            and not text_scope_unverified
             and nothing_violated(verdict.status, verdict.violated_count)
         ):
             return {
@@ -6561,7 +6567,7 @@ class GenerationPipelineService:
             count_receipt=run.count_receipt,
             text_plan_sha256=(
                 run.text_plan.sha256
-                if run.text_plan is not None and run.text_plan.problem == "text_scope_unverified"
+                if run.text_plan is not None and text_scope_unverified
                 else None
             ),
             count_repair=repair_facts,

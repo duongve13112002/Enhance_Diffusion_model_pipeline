@@ -618,9 +618,10 @@ def test_linking_depends_only_on_typed_bindings_and_never_widens(
     assert count_linked_negatives(ledger, set(), violated) == ()
 
 
-def _repair_settings(**repair: Any) -> Any:
+def _repair_settings(*, correct_when: str = "not_passed", **repair: Any) -> Any:
     values = generation_correction_payload(
         mode="after_generation",
+        correct_when=correct_when,
         provider_profile_id="profile-1",
         count_repair={"enabled": True, "max_rounds": 1, "trigger": "count_only"} | repair,
     )
@@ -674,7 +675,10 @@ async def test_a_verified_wrong_count_hands_typed_counts_to_the_correction(
 async def test_no_attested_count_keeps_the_generic_correction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    job, corrector, _ = await _corrected_job(tmp_path, _repair_settings(), monkeypatch, [])
+    # The scripted verifier leaves every row unverifiable (no violated row), which the default
+    # ``not_passed`` policy skips; ``always`` is the policy that corrects such a candidate.
+    settings = _repair_settings(correct_when="always")
+    job, corrector, _ = await _corrected_job(tmp_path, settings, monkeypatch, [])
     (handoff,) = corrector.calls
     assert handoff.count_repair == ()
     assert job.record["correction"]["count_repair"] == {
@@ -689,7 +693,8 @@ async def test_no_attested_count_keeps_the_generic_correction(
 async def test_a_disabled_count_repair_is_inert(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = _repair_settings(enabled=False)
+    # ``always``: the no-violated-row verdict of this fixture is skipped under ``not_passed``.
+    settings = _repair_settings(correct_when="always", enabled=False)
     _, ledger = count_ledger(readings=None, tags=("en",))
     key, _ = _count_key(ledger)
     stages = with_count_plan(

@@ -16,6 +16,10 @@ the profile's ``correct_when`` (``always`` never skips).
 A second, structural skip (``nothing_violated``) covers a soft-only verdict with zero violated
 mandatory rows: nothing is known to be wrong, so a correction planner call has nothing to fix.
 The job still ends in the verdict's own non-pass state; the skip never lifts it to a pass.
+Correction triggers that are not a violated row stay exempt, decided by the caller: attested
+count facts (count repair) and an unverified text scope, which the correction can resolve by
+returning a reviewed scope. A violated row, a blocking issue or a confirmed identity mismatch
+is the hard ``NOT_COMPLETED`` tier and never reaches this skip.
 """
 
 from __future__ import annotations

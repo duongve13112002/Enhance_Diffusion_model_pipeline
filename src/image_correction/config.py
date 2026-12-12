@@ -11019,8 +11019,9 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     not a pass, except when the verdict is ``completed_unverified`` and every limit on it is
     one a correction cannot lift (record reason ``correction_skipped_capped``, decision 410),
     or when the verdict is ``needs_review`` or ``completed_unverified`` with no violated row
-    and no count-repair facts (record reason ``correction_skipped_nothing_violated`` with
-    ``violated_count`` and ``unverifiable_count``; no pass is claimed);
+    and no count-repair facts or unverified text scope (record reason
+    ``correction_skipped_nothing_violated`` with ``violated_count`` and
+    ``unverifiable_count``; no pass is claimed);
     ``always`` corrects every selected candidate. The generation-only result is
     always kept beside the correction result. ``timeout_seconds`` bounds the whole stage
     (it starts after selection and is independent of the generation stage deadlines).
