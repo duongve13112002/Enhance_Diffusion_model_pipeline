@@ -79,7 +79,7 @@ from tests.unit.generation_acceptance_doubles import (
     reference_item,
     tags_ledger,
 )
-from tests.unit.test_generation_retrieval import SECOND_LOOK_OFF
+from tests.unit.test_generation_retrieval import REFERENCE_VERIFICATION, SECOND_LOOK_OFF
 
 PROMPT, LEDGER = tags_ledger()
 IDS = tuple(item.id for item in LEDGER.requirements)
@@ -283,7 +283,7 @@ def test_a_met_reading_binds_the_call_the_reply_and_the_model() -> None:
     assert reading.response_sha256 is not None and len(reading.response_sha256) == 64
     (call,) = verifier.calls
     # Image 1 is the candidate, then the row's reference; the system text is the code-owned one.
-    assert [image.label for image in call["images"]] == ["CANDIDATE", "REFERENCE 1"]
+    assert [image.label for image in call["images"]] == ["CANDIDATE", "REF1"]
     assert call["system_text"] == look.SYSTEM_TEXT
     assert call["owner_run_id"] == JOB_ID
     body = json.loads(call["user_text"])
@@ -880,8 +880,6 @@ def test_the_second_look_limits_have_no_source_ceiling() -> None:
 
 
 def _verification(**updates: Any) -> dict[str, Any]:
-    from tests.unit.test_generation_retrieval import REFERENCE_VERIFICATION
-
     return {**REFERENCE_VERIFICATION, **updates}
 
 

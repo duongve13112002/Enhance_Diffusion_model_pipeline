@@ -293,6 +293,25 @@ def restore_pre_945_second_look(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+_SECOND_LOOK_HEAD_945 = b"      second_look:"
+_SECOND_LOOK_KEY_LINES_945 = 8
+
+
+def pre_945_second_look_profile_bytes(data: bytes) -> bytes:
+    """Remove the nine-line ``reference_verification.second_look`` block decision 945 added to a
+    base profile: its header line and the eight ``mode: "off"`` keys indented beneath it."""
+    lines = data.splitlines(keepends=True)
+    starts = [index for index, line in enumerate(lines) if line.startswith(_SECOND_LOOK_HEAD_945)]
+    assert len(starts) == 1, "exactly one second_look block"
+    start = starts[0]
+    end = start + 1
+    while end < len(lines) and lines[end].startswith(b"        "):
+        end += 1
+    assert end - start == 1 + _SECOND_LOOK_KEY_LINES_945, "the nine-line block"
+    assert lines[start + 1].startswith(b'        mode: "off"'), "the committed block is off"
+    return b"".join(lines[:start] + lines[end:])
+
+
 _COUNT_LEAF_LINES_929_930 = (
     b'  # Decision 930: kinds whose audit row may be answered "not applicable to an image" '
     b"(entity,\n"

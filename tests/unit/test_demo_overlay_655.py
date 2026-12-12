@@ -39,6 +39,7 @@ from tests.support.profile_identity_history import (
     pre_787_base_profile_bytes,
     pre_929_930_base_profile_bytes,
     pre_936_reread_profile_bytes,
+    pre_945_second_look_profile_bytes,
     pre_aud009_base_profile_bytes,
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
@@ -136,6 +137,8 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # cqual-fix added one ``min_attested_positive_rate: 0.8`` line; the reversal is independent of
     # the others (the line occurs once), so its position in the chain does not matter.
     data = pre_cqual_rate_profile_bytes(data)
+    # Decision 945 (refsec) added the nine-line ``reference_verification.second_look`` block, off.
+    data = pre_945_second_look_profile_bytes(data)
     # AUD-005 declared the disabled Curator context in the base profiles.
     curator_context = b"\n    curator_context: null\n"
     assert data.count(curator_context) == 1

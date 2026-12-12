@@ -435,8 +435,11 @@ def _ask_chunk(
                 return all_unavailable(REFERENCE_NOT_RELEASABLE)
             key = reference.image.descriptor.sha256
             if key not in positions:
+                # Protocol-bound label alphabet: the Claude and Gemini verifiers send it as
+                # ``REFERENCE:<label>``, which accepts no space (the label ``REFERENCE 1`` made
+                # every Claude second look refuse at setup).
                 attachment = _attachment(
-                    f"REFERENCE {len(attachments)}",
+                    f"REF{len(attachments)}",
                     f"reference-{len(attachments)}",
                     reference.image,
                     settings,
