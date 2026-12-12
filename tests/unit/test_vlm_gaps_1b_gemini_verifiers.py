@@ -584,10 +584,19 @@ def test_the_reference_factory_composes_the_gemini_verifier_with_its_limit_and_a
 
     monkeypatch.setattr(gemini_module, "gemini_generation_verifier_from_settings", build)
     block = SimpleNamespace(mode="on", provider_id="gemini", max_calls_per_job=3, calls_per_job=3)
+    asked: list[str] = []
+
+    def reference_role_calls(provider_id: str) -> int | None:
+        # The real method sums the check's and the identity judge's limits for the provider
+        # (decision 950); the double returns the check's own limit and records who was asked.
+        asked.append(provider_id)
+        return block.calls_per_job
+
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=SimpleNamespace(
-                retrieval=SimpleNamespace(reference_verification=block)
+                retrieval=SimpleNamespace(reference_verification=block),
+                reference_role_calls=reference_role_calls,
             ),
             verification=SimpleNamespace(attesting_providers=("gemini",)),
         )
@@ -598,6 +607,7 @@ def test_the_reference_factory_composes_the_gemini_verifier_with_its_limit_and_a
     )
 
     assert seen == {"stage": GEMINI_REFERENCE_VERIFY_STAGE, "role_cap": 3}
+    assert asked == ["gemini"]
     assert rule == verifier.admission_refusal  # type: ignore[attr-defined]
     assert rule(allow_cloud=True, original_prompt_sha256=GENERATE_JOB) is None  # type: ignore[misc]
 

@@ -466,6 +466,19 @@ class FakeTransport:
         self.closed += 1
 
 
+class GatedTransport(FakeTransport):
+    """Holds every call open until ``release`` is set, so overlap needs no wall-clock delay."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+
+    async def edit_image(self, **kwargs: Any) -> object:
+        self.calls.append(kwargs)
+        await self.release.wait()
+        return self.result
+
+
 class FakeSyncTransport:
     def __init__(self, *, delay: float = 0.0, failure: Exception | None = None) -> None:
         self.delay = delay
@@ -1347,7 +1360,8 @@ async def test_provider_exception_and_timeout_are_redacted_and_not_retried() -> 
 async def test_two_requests_overlap_and_concurrency_bound_is_enforced() -> None:
     request = edit_request()
     transport = FakeTransport(delay=0.05)
-    instance = adapter(transport)
+    # The 0.5 s default bound is not the subject here and starves under GIL contention.
+    instance = adapter(transport, settings=config(request_timeout_seconds=30.0))
 
     results = await asyncio.gather(
         *(instance.edit(request, route_instruction(request)) for _ in range(4))
@@ -1434,7 +1448,7 @@ async def test_async_close_redacts_failure_and_retries_cleanup() -> None:
 async def test_close_waits_for_active_requests_and_rejects_queued_request() -> None:
     request = edit_request()
     transport = FakeTransport(delay=0.05)
-    instance = adapter(transport)
+    instance = adapter(transport, settings=config(request_timeout_seconds=30.0))
     active = [
         asyncio.create_task(instance.edit(request, route_instruction(request))) for _ in range(2)
     ]
@@ -1613,13 +1627,20 @@ async def test_async_deadline_and_overload_cover_transport_and_preflight_order()
     assert timed.status is EditorResultStatus.TIMED_OUT
     assert timed.reason_codes == ("openai_images_timeout_ambiguous",)
 
-    overlap_transport = FakeTransport(delay=0.05)
-    overlap = adapter(overlap_transport)
+    # Both admitted edits wait in the transport until the overload probe has run, so the check
+    # depends on neither a timer nor the transport bound: with 6 busy threads competing for the
+    # GIL, 12 of 200 overlapped edits hit the old 0.5 s bound on a 0.05 s fake transport.
+    overlap_transport = GatedTransport()
+    overlap = adapter(overlap_transport, settings=config(request_timeout_seconds=30.0))
     active = tuple(asyncio.create_task(overlap.edit(request, instruction)) for _ in range(2))
-    await asyncio.sleep(0.01)
+    deadline = time.monotonic() + 10.0
+    while len(overlap_transport.calls) < 2 and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+    assert len(overlap_transport.calls) == 2
     invalid = replace(instruction, text="x" * 16_385)
     overloaded = await overlap.edit(request, invalid)
     assert overloaded.reason_codes == ("openai_images_overloaded",)
+    overlap_transport.release.set()
     assert all(
         result.status is EditorResultStatus.COMPLETED for result in await asyncio.gather(*active)
     )

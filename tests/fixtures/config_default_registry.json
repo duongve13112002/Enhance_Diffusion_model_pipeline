@@ -66,6 +66,8 @@
     "review:tests/unit/test_flux2_reference_smoke.py:_ProbeBackendSettings:reference_overflow_mode": "The reference probe uses a fixture backend settings object to test its strict overflow behavior.",
     "review:tests/unit/test_flux2_reference_smoke.py:_ProbeBackendSettings:max_prompt_characters": "The reference probe fixture supplies a backend prompt limit for synthetic request admission.",
     "review:tests/unit/test_gemini_flash_lite_planner.py:FakeCandidate:finish_reason": "The Gemini planner unit double emits the STOP token as synthetic wire data.",
+    "review:tests/unit/test_generation_identity_judge.py:Provider:default": "The identity-judge provider double answers this scripted verdict for every keyword it has no entry for.",
+    "review:tests/unit/test_generation_identity_judge.py:Provider:model": "The identity-judge provider double reports this synthetic model id in its reply envelope.",
     "review:tests/unit/test_phase2_text_gate.py:Reader:reader_id": "The synthetic OCR reader uses the matching fixture identity so text checks can bind its receipt.",
     "review:tests/unit/test_phase2_text_gate.py:Reader:text": "The synthetic OCR reader supplies the lettering used by the text gate assertions.",
     "review:tests/unit/test_sam3_client_dispatch.py:Node:info_status": "The SAM dispatch fixture supplies the info response status of its synthetic node.",
@@ -913,6 +915,18 @@
       "class": "test-only",
       "reason": "review:tests/unit/test_gemini_flash_lite_planner.py:FakeCandidate:finish_reason",
       "default": "'STOP'"
+    },
+    {
+      "key": "field-default::tests/unit/test_generation_identity_judge.py::Provider::default",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_generation_identity_judge.py:Provider:default",
+      "default": "'match'"
+    },
+    {
+      "key": "field-default::tests/unit/test_generation_identity_judge.py::Provider::model",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_generation_identity_judge.py:Provider:model",
+      "default": "'judge-model-1'"
     },
     {
       "key": "field-default::tests/unit/test_phase2_text_gate.py::Reader::reader_id",
