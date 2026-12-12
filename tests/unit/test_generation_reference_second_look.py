@@ -443,8 +443,10 @@ def _check(identifier: str, status: RequirementStatus) -> RequirementCheck:
 
 
 def _reading(identifier: str, outcome: str) -> SecondLookReading:
-    failure = "call_failed" if outcome == "unavailable" else None
-    return SecondLookReading(identifier, "satisfied", outcome, "why", failure)  # type: ignore[arg-type]
+    # Test-only loose values: the literal-typed fields take whatever the case names.
+    loose_outcome: Any = outcome
+    loose_failure: Any = "call_failed" if outcome == "unavailable" else None
+    return SecondLookReading(identifier, "satisfied", loose_outcome, "why", loose_failure)
 
 
 @given(
