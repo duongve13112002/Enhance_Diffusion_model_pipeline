@@ -4502,14 +4502,13 @@ Details: [docs/note/R3-identity-judge-route.md](docs/note/R3-identity-judge-rout
 - **Accepted limit, PM decision pending user review:** identity is still judged for a candidate that already has a violated row (the cap bounds the spend); the committed profiles keep the local judge until the PM sets the local override.
 - **Open:** the live effect on vn-01 and the added latency are unmeasured.
 
-<<<<<<< ours
 ## Audit fix batch 2: fold contract, model literals, literal classes (decision 953, task auditfix2, 2026-12-12; R-261)
 
 - **Fold contract (audit 16):** `lenient_key` keeps its code (NFKC, then `fold_composed_letters`: canonical decomposition, then the Unicode name `<BASE> WITH <modifier>`); the contract text was wrong ("NFKD", "a different letter still fails") and now states the rule. Side effect: `ø`, `ł`, `ħ` read as `o`, `l`, `h` in lenient mode exactly as `đ` does (Q4, decisions 346/347); `ð`, `þ`, `æ` and cross-script homoglyphs still fail. No per-letter table; Hypothesis properties pin the script invariant. [R3-text-check](docs/note/R3-text-check.md).
 - **Model literals (audit 18):** no source module but `gemini_models.py` holds a reviewed Gemini model id or hosted revision. The probes send the profile's model (refused unless reviewed, of the right kind and in `gemini.approved_models`); smoke and reference evidence carry `model_id`, `model_revision` and resolution as plain fields checked by `require_reviewed_evidence_identity`. AST guard: `test_gemini_model_identities.py`.
 - **Literal classes (audit 12, 17):** each retained literal named by the audit carries one class in its comment (`claude_settings` thinking minimum: protocol-bound API minimum; `count_qualification` limits: protocol-bound parser limits; `FLUX_REFERENCE_MAX_PIXELS`: artifact-bound; `LEGACY_*` caps: artifact-bound digest compatibility, the temperature one also a runtime capability). `max_schema_repairs` (0/1: `request_validated` makes one repair request), `candidates_per_round` (4-digit candidate route index) and SAM `max_count` (SAM query bound 128) stay protocol-bound with their code reason; their refusal tests exist.
 - **Count report pass (audit 2):** a stale artifact, not a code path: `report-vlm-qwen2b.json` predates `min_attested_positive_rate`, so the loader refuses it ("thresholds.min_attested_positive_rate: Field required"); `summarise` needs `attested_positives / positives >= rate > 0`. New test: a stored `passed: true` over zero attested positives is refused on load (report, summary or both).
-=======
+
 ## Add jobs whose host was named on every row (task addrel, 2026-12-13; R-261, R-260)
 
 Details: [docs/note/R3-addrel-host-binding.md](docs/note/R3-addrel-host-binding.md).
@@ -4519,4 +4518,3 @@ Details: [docs/note/R3-addrel-host-binding.md](docs/note/R3-addrel-host-binding.
 - **Not fixed (findings):** obj-02 `request_ambiguous` is the planner's own `none` clarification honoured by the gate (R-260; product decision); attr-02 `observation_recommendation_conflict` is a 2B verdict on the entity row (needs a prompt or reader experiment); cnt-01 stays a correct `relation_unsupported` refusal (relation read as `other`); vn-03 is a correct `kind_unsupported` refusal whose reason was mis-ordered (fixed).
 - **PM decision pending user review:** the audit provider is the local `qwen35-2b` in the laptop overlay; moving it to `claude` is a paid-call decision not taken here.
 - **Open:** live effect unmeasured. `observation_audit.py`, `language_fields.py` and `automatic_placement.py` are in the hash-scope lists of `flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py` and `gemini_reference_smoke.py`; no list was edited, but the recorded source digests of those files change.
->>>>>>> theirs
