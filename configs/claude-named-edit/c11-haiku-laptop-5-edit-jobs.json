@@ -7,7 +7,8 @@
       "case_id": "edit-obj-01",
       "mode": "edit",
       "planner_rerun_grants": [
-        "952"
+        "952",
+        "956"
       ],
       "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
       "source_sha256": "918a6218ca56f39bc1d662d38c372504bd9273fd0ee97c1498ba520aa32dc008"
