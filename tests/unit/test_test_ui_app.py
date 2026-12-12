@@ -1083,7 +1083,13 @@ async def test_selected_plan_details_travel_from_the_service_through_the_driver_
                 settings_with(), ProjectPaths(tmp_path), driver, root=ui.manager.root
             )
             document = serve.generation_plan_document(
-                driver, profile, case_id=case_id, prompt=prompt, output_root=backend._runs_root
+                driver,
+                profile,
+                case_id=case_id,
+                prompt=prompt,
+                output_root=backend._runs_root,
+                # A labelled double: the scripted service holds no runtime profile to derive from.
+                allow_cloud=profile.allow_cloud,
             )
             tracked = serve.TrackedGeneration(client)
 

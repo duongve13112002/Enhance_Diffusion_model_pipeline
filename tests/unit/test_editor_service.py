@@ -54,6 +54,7 @@ class TrackingBackend:
             )
         self.loaded = True
         try:
+            self._wait_for_every_worker()
             if any("fail" in item.request.request_id for item in work_items):
                 raise LocalEditorError("runtime_failed", "simulated device failure")
             time.sleep(
@@ -69,6 +70,25 @@ class TrackingBackend:
             with self.tracker["lock"]:  # type: ignore[attr-defined]
                 self.tracker["active"] = int(self.tracker["active"]) - 1
 
+    def _wait_for_every_worker(self) -> None:
+        """Hold the first batch of each slot until every slot holds one (an overlap proof).
+
+        Only a test that sets ``tracker["overlap_gate"]`` waits. The gate is a barrier of one
+        party per worker, so it opens only if the scheduler really runs one batch per worker at
+        the same time; a scheduler that serialized the batches leaves the gate shut and the wait
+        times out, which fails the test. This replaces a race between request arrival and the
+        short backend sleep, which a loaded runner can lose without any scheduler fault.
+        """
+
+        gate = self.tracker.get("overlap_gate")
+        if gate is None:
+            return
+        with self.tracker["lock"]:  # type: ignore[attr-defined]
+            first = self.slot not in self.tracker["gated_slots"]  # type: ignore[operator]
+            self.tracker["gated_slots"].add(self.slot)  # type: ignore[attr-defined]
+        if first:
+            gate.wait(timeout=1.0)  # type: ignore[attr-defined]
+
     def unload(self) -> None:
         self.loaded = False
         with self.tracker["lock"]:  # type: ignore[attr-defined]
@@ -82,6 +102,8 @@ def tracker() -> dict[str, object]:
         "max_active": 0,
         "batches": [],
         "unloads": [],
+        "gated_slots": set(),
+        "overlap_gate": None,
     }
 
 
@@ -310,7 +332,8 @@ def _run_concurrently(
 
     def run(request_id: str) -> None:
         try:
-            barrier.wait(timeout=2)
+            # Only a common start: a loaded runner can take seconds to start all the threads.
+            barrier.wait(timeout=10)
             result = managed.edit(
                 make_request(request_id, active_capabilities=managed.capabilities)
             )
@@ -347,6 +370,7 @@ def test_one_device_forms_one_real_two_request_micro_batch() -> None:
 @pytest.mark.parametrize("worker_count", [2, 4])
 def test_multi_device_dynamic_workers_overlap_uneven_jobs(worker_count: int) -> None:
     state = tracker()
+    state["overlap_gate"] = threading.Barrier(worker_count)
     managed = service(worker_count, state)
     request_ids = tuple(
         "request-slow" if index == 0 else f"request-{index}" for index in range(worker_count * 2)
@@ -354,8 +378,10 @@ def test_multi_device_dynamic_workers_overlap_uneven_jobs(worker_count: int) -> 
 
     results, errors = _run_concurrently(managed, request_ids)
 
-    assert not errors and len(results) == len(request_ids)
-    assert int(state["max_active"]) >= 2
+    assert not errors, errors
+    assert len(results) == len(request_ids)
+    # The gate held every worker's first batch until all workers were inside a batch at once.
+    assert int(state["max_active"]) >= worker_count
     used_slots = {slot for slot, _batch in state["batches"]}  # type: ignore[union-attr]
     assert len(used_slots) == worker_count
     assert managed.snapshot().max_active_batches >= 2

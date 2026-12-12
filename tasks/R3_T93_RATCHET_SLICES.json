@@ -8424,7 +8424,7 @@
       ["src/image_correction/generation_reference_second_look.py::VERDICTS",1,78,2,"6f0764f9884b9bc90711056196dc01368bcd68f5a53ce28fc0cef402c6ab3f05","unregistered",null],
       ["src/image_correction/generation_reference_second_look.py::__all__",1,555,7,"7f45e20ebad6fbbf870116c9103b7750a6f58cb8c2483b493b8b2090351f4459","unregistered",null],
       ["src/image_correction/generation_requirement_verdicts.py::_LOOK_ROW_KEYS",1,43,1,"2f43ddd637744daa83753b1a0bd055714b9d6fc655ec1f41e503f2721d405cbb","unregistered",null],
-      ["tests/unit/test_generation_reference_second_look.py::SETTINGS",1,85,2,"12dc5bcc090d73df7d03e0ebdb4e0fc90e1afff0fdca6ab96ddd2154577336ed","unregistered",null],
+      ["tests/unit/test_generation_reference_second_look.py::SETTINGS",1,86,2,"330e11c4bf4ef52f6638543c9b2ab4f1f73522b58ea141d4affcb8bfd70fd7c9","unregistered",null],
       ["tests/unit/test_generation_retrieval.py::SECOND_LOOK_OFF",1,149,2,"3d027fb410833daa3c72e0e31445e832ab3623326d1092254433ac10bba443e6","unregistered",null]
     ]}
   ]

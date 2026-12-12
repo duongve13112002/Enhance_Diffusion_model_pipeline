@@ -61,6 +61,7 @@ def test_the_generation_plan_document_is_a_plan_the_driver_accepts() -> None:
         case_id="case-1",
         prompt="a red cup",
         output_root="runs/test-ui/runs",
+        allow_cloud=True,
     )
     plan = driver.parse_plan(document)
     (case,) = plan.cases
@@ -73,6 +74,132 @@ def test_the_generation_plan_document_is_a_plan_the_driver_accepts() -> None:
     )
     assert plan.output_root == "runs/test-ui/runs" and plan.gemini_success_budget == 2
     assert plan.edit is None and plan.poll_interval_seconds == 5.0
+
+
+def _claude_paid() -> dict[str, Any]:
+    return {"provider": "claude", "window_decision": "946", "calls_per_run": 60}
+
+
+def _runtime(*, gemini: bool, default_cloud: bool = True) -> Any:
+    """The part of a loaded runtime profile the case derivation reads (a labelled double)."""
+
+    return SimpleNamespace(
+        enabled_gemini_generators=lambda: {"gemini": object()} if gemini else {},
+        generation_pipeline=SimpleNamespace(
+            admission=SimpleNamespace(default_allow_cloud=default_cloud)
+        ),
+    )
+
+
+class _Refusing:
+    """A generation service double: records the submission, then refuses it (no model, no call)."""
+
+    def __init__(self) -> None:
+        self.submissions: list[Any] = []
+
+    async def submit(self, *, actor_id: str, idempotency_key: str, submission: Any) -> Any:
+        from image_correction.generation_pipeline import GenerationPipelineError
+
+        self.submissions.append(submission)
+        raise GenerationPipelineError("double_refused", 409)
+
+
+def _run_ui_case(tmp_path: Path, entry: ProfileSettings, settings: Any) -> tuple[str, Any]:
+    driver = serve.load_driver()
+    document = serve.generation_plan_document(
+        driver,
+        entry,
+        case_id="case-1",
+        prompt="a red cup",
+        output_root="runs/test-ui/runs",
+        allow_cloud=serve.generation_case_allow_cloud(entry, settings),
+    )
+    service = _Refusing()
+    _code, summary = asyncio.run(
+        driver.run_plan(
+            driver.parse_plan(document),
+            paths=ProjectPaths(tmp_path),
+            service=service,
+            claude=None,
+            run_id="run-1",
+            environment={"python": "test"},
+            plan_sha256=serve.plan_sha256(document),
+        )
+    )
+    return summary["cases"][0]["status"], service
+
+
+def test_a_claude_only_paid_entry_is_not_skipped_for_the_gemini_budget(tmp_path: Path) -> None:
+    entry = profile(allow_cloud=True, success_budget=0, paid=_claude_paid())
+    status, service = _run_ui_case(tmp_path, entry, _runtime(gemini=False))
+    # The request reached the service (which refused it here): the Gemini guard did not fire.
+    assert status == "submit_refused"
+    assert len(service.submissions) == 1
+    # The cloud permission is the profile's own default, which is cloud: the effective request is
+    # the same as before, so the Claude paid surfaces keep their permission.
+    assert service.submissions[0].allow_cloud is None
+
+
+def test_a_gemini_capable_profile_with_no_budget_is_still_skipped_before_a_submission(
+    tmp_path: Path,
+) -> None:
+    entry = profile(
+        allow_cloud=True,
+        success_budget=0,
+        paid={"provider": "gemini", "window_decision": None, "calls_per_run": 1},
+    )
+    status, service = _run_ui_case(tmp_path, entry, _runtime(gemini=True))
+    assert status == "skipped_gemini_budget"
+    assert service.submissions == []
+
+
+def test_a_gemini_capable_profile_with_budget_sends_the_explicit_permission(
+    tmp_path: Path,
+) -> None:
+    entry = profile(
+        allow_cloud=True,
+        success_budget=5,
+        paid={"provider": "gemini", "window_decision": None, "calls_per_run": 5},
+    )
+    status, service = _run_ui_case(tmp_path, entry, _runtime(gemini=True))
+    assert status == "submit_refused"
+    assert [item.allow_cloud for item in service.submissions] == [True]
+
+
+@pytest.mark.parametrize(
+    ("entry_cloud", "gemini", "default_cloud", "expected"),
+    [
+        (False, False, True, False),
+        (False, True, True, False),
+        (False, True, False, False),
+        (True, True, True, True),
+        (True, True, False, True),
+        (True, False, True, None),
+    ],
+)
+def test_the_case_cloud_flag_follows_the_profile_not_the_claude_permission(
+    entry_cloud: bool, gemini: bool, default_cloud: bool, expected: bool | None
+) -> None:
+    entry = profile(allow_cloud=entry_cloud, paid=_claude_paid())
+    settings = _runtime(gemini=gemini, default_cloud=default_cloud)
+    assert serve.generation_case_allow_cloud(entry, settings) is expected
+
+
+def test_a_claude_entry_on_a_profile_whose_default_is_not_cloud_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = profile(allow_cloud=True, paid=_claude_paid())
+    with pytest.raises(serve.UiBackendError) as refused:
+        serve.generation_case_allow_cloud(entry, _runtime(gemini=False, default_cloud=False))
+    assert refused.value.code == "generation_default_cloud_off"
+    # The readiness report names the same reason before a run starts.
+    backend = _root_backend()
+    resolved = _fake_resolved(pipeline=True)[0]
+    resolved.settings.enabled_gemini_generators = lambda: {}
+    resolved.settings.generation_pipeline.admission = SimpleNamespace(default_allow_cloud=False)
+    monkeypatch.setattr(backend, "_resolved", lambda *_args: (resolved, Path("fake.yaml")))
+    ready = entry.model_copy(update={"flows": ("generation",)})
+    assert backend.profile_status(ready).reason == "generation_default_cloud_off"
 
 
 def test_the_edit_plan_document_is_a_plan_the_driver_accepts_and_states_every_permission() -> None:

@@ -94,8 +94,35 @@ def _numbers(profile: Any, output_root: str) -> dict[str, Any]:
     }
 
 
+def generation_case_allow_cloud(profile: Any, settings: Any) -> bool | None:
+    """The ``allow_cloud`` of the plan case, derived from the loaded generation runtime profile.
+
+    The driver reads an explicit ``true`` as "this case may spend a hosted Gemini generation" and
+    skips it when the Gemini success budget cannot cover ``n``. The catalog entry's
+    ``allow_cloud`` is wider: it is also the permission for the Claude paid surfaces (decision
+    755). So an explicit ``true`` goes into the case only when the profile has an enabled Gemini
+    generator, which needs it. Otherwise ``null`` takes the profile's own default, as the
+    pre-registered GPU plans do; a profile whose default is not cloud cannot carry the entry's
+    permission that way, and the leg is refused rather than run without it.
+    """
+
+    if profile.allow_cloud is not True:
+        return False
+    if settings.enabled_gemini_generators():
+        return True
+    if settings.generation_pipeline.admission.default_allow_cloud is not True:
+        raise UiBackendError("generation_default_cloud_off")
+    return None
+
+
 def generation_plan_document(
-    driver: ModuleType, profile: Any, *, case_id: str, prompt: str, output_root: str
+    driver: ModuleType,
+    profile: Any,
+    *,
+    case_id: str,
+    prompt: str,
+    output_root: str,
+    allow_cloud: bool | None,
 ) -> dict[str, Any]:
     return {
         "schema": driver.PLAN_SCHEMA,
@@ -108,7 +135,7 @@ def generation_plan_document(
                 "n": profile.images,
                 "generator_id": profile.generator_id,
                 "seed": profile.seed,
-                "allow_cloud": profile.allow_cloud,
+                "allow_cloud": allow_cloud,
                 "aspect_ratio": profile.aspect_ratio,
                 "size": profile.size,
             }
@@ -290,6 +317,7 @@ class DriverBackend:
                 if pipeline is None or not pipeline.enabled:
                     return ProfileStatus("generation_pipeline_disabled", frozenset())
                 load_generation_http_client_settings(self._paths, profile.generation_client_config)
+                generation_case_allow_cloud(profile, resolved.settings)
                 leg = runtime_paid_providers(resolved.settings, cloud_requested=profile.allow_cloud)
                 if not cloud_permitted(leg, profile.allow_cloud, resolved.settings):
                     return ProfileStatus("cloud_not_allowed", frozenset())
@@ -356,14 +384,19 @@ class DriverBackend:
         resolved, config = self._resolved(profile, profile.generation_runtime_profile)
         from image_correction.reviewed_authorizations import runtime_config_sha256
 
-        document = generation_plan_document(
-            driver, profile, case_id=case_id, prompt=prompt, output_root=self._runs_root
-        )
-        plan = driver.parse_plan(document)
-        runtime_sha = runtime_config_sha256(resolved)
         pipeline = resolved.settings.generation_pipeline
         if pipeline is None or not pipeline.enabled:
             raise UiBackendError("generation_pipeline_disabled")
+        document = generation_plan_document(
+            driver,
+            profile,
+            case_id=case_id,
+            prompt=prompt,
+            output_root=self._runs_root,
+            allow_cloud=generation_case_allow_cloud(profile, resolved.settings),
+        )
+        plan = driver.parse_plan(document)
+        runtime_sha = runtime_config_sha256(resolved)
         service, _settings, mode = await driver._start_http_service(
             resolved,
             self._paths,
