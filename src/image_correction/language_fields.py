@@ -953,6 +953,29 @@ def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRe
     return found
 
 
+def ledger_plain_noun_entities(ledger: RequirementLedger) -> frozenset[str]:
+    """The ids of ENTITY requirements the model stated as a plain noun phrase.
+
+    Binding is by position, as for ``ledger_count_readings``: exactly one item whose span equals the
+    entity's source span, and that item states ``plain_noun_phrase``. No record, an unplaced entity,
+    no item, several items or a refused item give no id: the entity text is then not usable as the
+    name of an object, and is never judged from its words.
+    """
+
+    record = ledger.language_fields
+    if record is None:
+        return frozenset()
+    found: set[str] = set()
+    for requirement in ledger.requirements:
+        start, end = requirement.source.start, requirement.source.end
+        if requirement.kind is not RequirementKind.ENTITY or start is None or end is None:
+            continue
+        hits = [item for item in record.items if item.start == start and item.end == end]
+        if len(hits) == 1 and hits[0].plain_noun_phrase is True and hits[0].status == "ok":
+            found.add(requirement.id)
+    return frozenset(found)
+
+
 def ledger_image_indexes(ledger: RequirementLedger) -> Mapping[str, int]:
     """The model's checked image number of every requirement it can be bound to, by requirement id.
 

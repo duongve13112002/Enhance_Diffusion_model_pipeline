@@ -1,0 +1,245 @@
+"""Replay of the recorded laptop add jobs through the real placement binder (R-261, addrel).
+
+The ledgers and the raw audit replies come from the recorded run (decisions 951/952; fixture
+``tests/fixtures/addrel_recorded_ledgers.json``). The 2B observer wrote the host's name as the
+target of every row and judged the host row ``violated``; the planner ledger and the checked
+relation reading are the trusted structure. Replies for the placement call are labelled
+hand-written doubles: no model was called and none of this is live evidence.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from image_correction.automatic_placement import automatic_reason_for_codes
+from image_correction.contracts import CorrectionPolicy
+from image_correction.language_fields import ledger_plain_noun_entities
+from image_correction.observation_audit import (
+    ObservationType,
+    ObservationVerdict,
+    PlacementCode,
+    RequirementStatus,
+    assemble_audit_plan,
+    finalize_placements,
+    parse_edit_proposals,
+    parse_observations,
+    parse_placement_reply,
+    placement_proposal_groups,
+    relation_hosts,
+    validate_placement,
+    violated_indices,
+)
+from image_correction.requirement_ledger import RequirementLedger
+from tests.unit import test_missing_object_placement as c2
+
+_FIXTURE = Path(__file__).resolve().parents[1].joinpath("fixtures/addrel_recorded_ledgers.json")
+_LIMITS = replace(c2.LIMITS, automatic=True, ordinal_requests=True)
+
+
+def _case(name: str) -> dict[str, Any]:
+    return json.loads(_FIXTURE.read_text(encoding="utf-8"))[name]
+
+
+def _replay(
+    name: str,
+    *,
+    host_type: ObservationType | None = None,
+    plain: bool | None = None,
+    count_removal: bool = False,
+) -> tuple[RequirementLedger, tuple[ObservationVerdict, ...], dict[int, Any], Any]:
+    case = copy.deepcopy(_case(name))
+    if plain is not None:
+        for item in case["ledger"]["language_fields"]["items"]:
+            if "plain_noun_phrase" in item:
+                item["plain_noun_phrase"] = plain
+    ledger = RequirementLedger.model_validate(case["ledger"])
+    policy = CorrectionPolicy.model_validate(case["policy"])
+    verdicts = parse_observations(
+        ledger, case["observation_reply"], not_applicable_kinds=("global",)
+    )
+    if host_type is not None:
+        # The anchor entity row is the one the relation reading names; its verdict type is varied.
+        host = next(
+            i
+            for i, r in enumerate(ledger.requirements)
+            if r.kind.value == "entity" and r.change_kind.value == "layout"
+        )
+        verdicts = tuple(
+            ObservationVerdict(v.status, host_type, v.evidence) if i == host else v
+            for i, v in enumerate(verdicts)
+        )
+    proposals = parse_edit_proposals(
+        ledger, case["edit_reply"], violated_indices(verdicts), policy, count_removal=count_removal
+    )
+    plan = placement_proposal_groups(
+        ledger=ledger, verdicts=verdicts, proposals=proposals, policy=policy, limits=_LIMITS
+    )
+    return ledger, verdicts, proposals, plan
+
+
+@pytest.mark.parametrize("name", ["obj01_r9", "obj01_r4"])
+def test_recorded_windowsill_ledgers_reach_a_placement_group(name: str) -> None:
+    """Recorded: every row proposed ``add_missing_object`` with the host's name as target and the
+    host row ``violated``/``visible``; the binder refused ``placement_relation_unestablished``."""
+    case = _case(name)
+    assert "placement_relation_unestablished" in case["recorded_reason_codes"]
+    ledger, _verdicts, _proposals, plan = _replay(name)
+    assert not plan.failures
+    (group,) = plan.groups
+    by_id = {item.id: item for item in ledger.requirements}
+    host_rows = [
+        i
+        for i, r in enumerate(ledger.requirements)
+        if r.change_kind.value == "layout" and r.kind.value == "entity"
+    ]
+    assert len(host_rows) == 1 and host_rows[0] not in group.indices
+    relation = next(r for r in ledger.requirements if r.kind.value == "relation")
+    assert group.relation == "on" and group.anchor_name == ledger.requirements[host_rows[0]].text
+    # The label is the ledger's name of the object to add, never the host's name.
+    subject = next(
+        by_id[d]
+        for d in relation.depends_on
+        if by_id[d].kind.value == "entity" and d != ledger.requirements[host_rows[0]].id
+    )
+    assert group.target == subject.text and group.target != group.anchor_name
+    # The host is kept context: its box is mandatory placement evidence.
+    assert host_rows[0] in group.keep_indices and host_rows[0] in group.visible_keep_indices
+
+
+def test_recorded_windowsill_job_yields_an_edit_plan_after_an_accepted_placement() -> None:
+    ledger, verdicts, proposals, plan = _replay("obj01_r9")
+    (group,) = plan.groups
+    prompt = _case("obj01_r9")["prompt"]
+    host_box = [215, 450, 890, 495]
+    reply = {
+        "object": group.target,
+        "count_form": "unquantified",
+        "count_value": 1,
+        "count_span": "a",
+        "existing_boxes": [],
+        "visible_count": 0,
+        "anchor": {"name": "windowsill", "relation": "on", "keep_item": "k0", "box": host_box},
+        "keep": {"k0": {"item": "windowsill", "boxes": [host_box]}},
+        "scene_objects": [],
+        "new_boxes": [[520, 400, 580, 470]],
+        "status": "proposed",
+    }
+    decision = validate_placement(
+        ledger,
+        group,
+        parse_placement_reply(ledger, group, _LIMITS, reply),
+        _LIMITS,
+        original_prompt=prompt,
+    )
+    outcome = finalize_placements(plan, (decision,), _LIMITS, original_prompt=prompt)
+    assert outcome.review_reason_codes() == ()
+    payload = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=proposals,
+        placements=outcome,
+        original_prompt=prompt,
+    )
+    assert payload["recommendation"] == "edit"
+    # The plan validator (statuses, change kinds, placement regions) accepts the assembled plan.
+    # (placement approval is the trusted review step, so the validation context approves scope).
+    c2.validate_plan(payload, prompt, c2.approved())
+    statuses = {item["id"]: item["status"] for item in payload["requirements"]}
+    host = next(r for r in ledger.requirements if r.change_kind.value == "layout")
+    assert statuses[host.id] == "satisfied"
+    (edit,) = payload["edits"]
+    assert set(edit["requirement_ids"]) == {r.id for r in ledger.requirements if r.id != host.id}
+
+
+@pytest.mark.parametrize(
+    "host_type",
+    [ObservationType.NOT_OBSERVED, ObservationType.OCCLUDED, ObservationType.NOT_APPLICABLE],
+)
+def test_a_host_the_checker_did_not_see_is_still_refused(host_type: ObservationType) -> None:
+    """The correctness gate stays: a missing host is an add candidate, and an anchor inside the
+    group is refused as before."""
+    _, _, _, plan = _replay("obj01_r9", host_type=host_type)
+    assert not plan.groups
+    assert set(plan.failures.values()) == {PlacementCode.RELATION_UNESTABLISHED}
+
+
+def test_a_label_that_names_the_host_without_a_stated_subject_is_ambiguous() -> None:
+    """No planner statement that the subject is a plain noun phrase: the name is not guessed."""
+    _, _, _, plan = _replay("obj01_r9", plain=False)
+    assert not plan.groups
+    assert PlacementCode.TARGET_AMBIGUOUS in set(plan.failures.values())
+
+
+def test_recorded_unsupported_relation_stays_refused() -> None:
+    """cnt-01: the relation of "to the plate" was read as ``other``, outside the closed set."""
+    case = _case("cnt01_r3")
+    assert case["recorded_reason_codes"][1] == "placement_relation_unsupported"
+    _, _, _, plan = _replay("cnt01_r3", count_removal=True)
+    assert not plan.groups
+    assert PlacementCode.RELATION_UNSUPPORTED in set(plan.failures.values())
+
+
+def test_recorded_global_location_row_is_refused_by_its_own_cause() -> None:
+    """vn-03: the location was typed ``global``, which no placement can anchor. The refusal was
+    reported as ``automatic_add_proposal_invalid`` because a sibling's ``not_attempted`` came
+    first."""
+    case = _case("vn03")
+    assert case["recorded_job_reason"] == "automatic_add_proposal_invalid"
+    _, _, _, plan = _replay("vn03")
+    assert PlacementCode.KIND_UNSUPPORTED in set(plan.failures.values())
+    assert automatic_reason_for_codes(tuple(case["recorded_reason_codes"])) == (
+        "automatic_add_kind_unsupported"
+    )
+
+
+@settings(max_examples=60, deadline=None)
+@given(st.permutations(["placement_not_attempted", "placement_kind_unsupported", "x_other"]))
+def test_a_root_cause_is_reported_before_its_unplaced_siblings(order: list[str]) -> None:
+    assert automatic_reason_for_codes(tuple(order)) == "automatic_add_kind_unsupported"
+    assert (
+        automatic_reason_for_codes(("placement_not_attempted",)) == "automatic_add_proposal_invalid"
+    )
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    st.sampled_from(list(ObservationType)),
+    st.sampled_from([RequirementStatus.VIOLATED, RequirementStatus.SATISFIED]),
+)
+def test_property_a_host_leaves_the_add_set_only_when_seen(
+    seen: ObservationType, status: RequirementStatus
+) -> None:
+    """Invariant: relation_hosts names the anchor row exactly when its verdict type is VISIBLE, and
+    a host is never a member of a placement group."""
+    case = _case("obj01_r9")
+    ledger = RequirementLedger.model_validate(case["ledger"])
+    host = next(i for i, r in enumerate(ledger.requirements) if r.change_kind.value == "layout")
+    verdicts = tuple(
+        ObservationVerdict(
+            status if i == host else RequirementStatus.VIOLATED,
+            seen if i == host else ObservationType.VISIBLE,
+            "Seen.",
+        )
+        for i in range(len(ledger.requirements))
+    )
+    found = relation_hosts(ledger, verdicts, range(len(ledger.requirements)))
+    assert (host in found) == (seen is ObservationType.VISIBLE)
+
+
+def test_plain_noun_entities_need_a_checked_item_on_the_exact_span() -> None:
+    ledger = RequirementLedger.model_validate(_case("obj01_r9")["ledger"])
+    names = {r.text for r in ledger.requirements if r.id in ledger_plain_noun_entities(ledger)}
+    assert names == {"small potted plant", "windowsill"}
+    case = copy.deepcopy(_case("obj01_r9"))
+    case["ledger"]["language_fields"] = None
+    assert (
+        ledger_plain_noun_entities(RequirementLedger.model_validate(case["ledger"])) == frozenset()
+    )

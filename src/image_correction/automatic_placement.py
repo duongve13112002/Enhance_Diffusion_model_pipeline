@@ -954,7 +954,11 @@ def automatic_reason_for_codes(
     """
 
     known = {item.value for item in PlacementCode}
-    for code in reason_codes:
+    # ``not_attempted`` only marks a sibling that a failed binding left unplaced; it is listed by
+    # requirement order and can precede the failure that caused it, so a cause is preferred.
+    causes = [code for code in reason_codes if code in known]
+    root = [code for code in causes if code != PlacementCode.NOT_ATTEMPTED.value]
+    for code in root or causes:
         if code in known:
             reason = reason_for_placement_code(code)
             if (

@@ -1,0 +1,1162 @@
+{
+ "_note": "Recorded laptop FLUX edit round (decisions 951/952): planner ledger from planning evidence plus the raw audit replies of the local 2B observer. Labelled replay data.",
+ "cnt01_r3": {
+  "edit_reply": {
+   "r0": {
+    "action": "add_missing_object",
+    "instruction": "Add three more oranges to the plate.",
+    "requirement": "Add",
+    "target": "oranges",
+    "target_requirement_id": "req_db74c60da9473e3097df829b"
+   },
+   "r1": {
+    "action": "add_missing_object",
+    "instruction": "Add three more oranges to the plate.",
+    "remove_count": "none",
+    "requirement": "three more oranges",
+    "target": "oranges",
+    "target_quote": "Add three more oranges to the plate."
+   },
+   "r2": {
+    "action": "add_missing_object",
+    "instruction": "Add three more oranges to the plate.",
+    "requirement": "oranges",
+    "target": "oranges",
+    "target_requirement_id": "req_db74c60da9473e3097df829b"
+   },
+   "r3": {
+    "action": "add_missing_object",
+    "instruction": "Add three more oranges to the plate.",
+    "requirement": "to the plate",
+    "target": "oranges"
+   },
+   "r4": {
+    "action": "add_missing_object",
+    "instruction": "Add three more oranges to the plate.",
+    "requirement": "the plate",
+    "target": "oranges"
+   }
+  },
+  "ledger": {
+   "contract_version": "3",
+   "coverage_verdict": "trusted",
+   "diagnostics": [],
+   "edit_job": "edit-v1",
+   "enhanced_prompt_id": null,
+   "enhanced_prompt_sha256": null,
+   "language_fields": {
+    "items": [
+     {
+      "end": 22,
+      "item": 0,
+      "plain_noun_phrase": true,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 15,
+      "status": "ok"
+     },
+     {
+      "end": 35,
+      "item": 1,
+      "plain_noun_phrase": true,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 26,
+      "status": "ok"
+     },
+     {
+      "count": {
+       "basis": "added",
+       "digit_bound": false,
+       "end": 22,
+       "noun_quote": "oranges",
+       "start": 4,
+       "unit": "single",
+       "value": 3
+      },
+      "end": 22,
+      "item": 2,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 4,
+      "status": "ok"
+     },
+     {
+      "end": 3,
+      "item": 3,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 0,
+      "status": "ok"
+     },
+     {
+      "end": 35,
+      "item": 4,
+      "polarity": "affirmative",
+      "reasons": [],
+      "relation": {
+       "anchor_end": 35,
+       "anchor_start": 26,
+       "relation": "other"
+      },
+      "segment": 0,
+      "start": 23,
+      "status": "ok"
+     }
+    ],
+    "language": [
+     "en"
+    ],
+    "max_quote_characters": 64,
+    "shapes": [
+     {
+      "segment": 0,
+      "shape": "affirmative"
+     }
+    ]
+   },
+   "ledger_id": "ledger_9be7bac42d08e855d2e1d276",
+   "model_coverage_complete": true,
+   "original_prompt_id": "lr779-edit-cnt-01-r3-edit-cnt-01-original",
+   "original_prompt_sha256": "9be7bac42d08e855d2e1d276cbedd93a230c87c2903696d6351e410dd5c37a6e",
+   "planner_attempts": [
+    {
+     "attempt": "normal",
+     "detail": {
+      "blocking_issue_count": 0,
+      "entity_negative_target_count": 0,
+      "issue_count": 0,
+      "issues": [],
+      "item_count": 5,
+      "items": [
+       {
+        "change_kind": "object_add",
+        "end": 22,
+        "index": 0,
+        "kind": "entity",
+        "segment": 0,
+        "start": 15
+       },
+       {
+        "change_kind": "attribute",
+        "end": 35,
+        "index": 1,
+        "kind": "entity",
+        "segment": 0,
+        "start": 26
+       },
+       {
+        "change_kind": "count",
+        "depends_on": [
+         0
+        ],
+        "end": 22,
+        "index": 2,
+        "kind": "count",
+        "negative_target": "none",
+        "segment": 0,
+        "start": 4
+       },
+       {
+        "change_kind": "object_add",
+        "depends_on": [
+         0
+        ],
+        "end": 3,
+        "index": 3,
+        "kind": "event",
+        "negative_target": "none",
+        "segment": 0,
+        "start": 0
+       },
+       {
+        "change_kind": "layout",
+        "depends_on": [
+         0,
+         1
+        ],
+        "end": 35,
+        "index": 4,
+        "kind": "relation",
+        "negative_target": "none",
+        "segment": 0,
+        "start": 23
+       }
+      ],
+      "uncovered": [],
+      "uncovered_count": 0
+     },
+     "model_id": "claude-haiku-5-5",
+     "outcome": "succeeded",
+     "provider_id": "claude",
+     "qwen_failure_code": null,
+     "response_sha256": "2a13b680e7bd69e7613813e1b4d0e4f77f8540765c509da395978dc460f008f6",
+     "runtime_revision": "anthropic-1.12.1",
+     "schema_error_category": null,
+     "schema_error_codes": [],
+     "schema_error_locations": [],
+     "uncovered_word_segment_count": 0,
+     "unmatched_excerpt_count": 0
+    }
+   ],
+   "planner_payload_version": "5",
+   "requirements": [
+    {
+     "binding_evidence": "explicit_no_inference",
+     "change_kind": "object_add",
+     "depends_on": [
+      "req_db74c60da9473e3097df829b"
+     ],
+     "id": "req_f879d17e972b614655506efa",
+     "kind": "event",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 3,
+      "excerpt": "Add",
+      "excerpt_sha256": "9fd728c66c9a256b121472dabf32a34317aed01d8427d70ec830289cf23a7cc8",
+      "extraction_method": "claude",
+      "locator": "sentence[1][0:3]",
+      "prompt_id": "lr779-edit-cnt-01-r3-edit-cnt-01-original",
+      "prompt_sha256": "9be7bac42d08e855d2e1d276cbedd93a230c87c2903696d6351e410dd5c37a6e",
+      "provider_id": "claude",
+      "start": 0
+     },
+     "text": "Add"
+    },
+    {
+     "binding_evidence": "explicit_no_inference",
+     "change_kind": "count",
+     "depends_on": [
+      "req_db74c60da9473e3097df829b"
+     ],
+     "id": "req_0132cde90a791598286c7ed6",
+     "kind": "count",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 22,
+      "excerpt": "three more oranges",
+      "excerpt_sha256": "8cd488002943ecec9989d3b1628f97b7a0a6964b8032593d7af9dd452c435b7d",
+      "extraction_method": "claude",
+      "locator": "sentence[1][4:22]",
+      "prompt_id": "lr779-edit-cnt-01-r3-edit-cnt-01-original",
+      "prompt_sha256": "9be7bac42d08e855d2e1d276cbedd93a230c87c2903696d6351e410dd5c37a6e",
+      "provider_id": "claude",
+      "start": 4
+     },
+     "text": "three more oranges"
+    },
+    {
+     "change_kind": "object_add",
+     "depends_on": [],
+     "id": "req_db74c60da9473e3097df829b",
+     "kind": "entity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 22,
+      "excerpt": "oranges",
+      "excerpt_sha256": "0c7aae56ebe5d422f7f0f5b97da9856b135de81ac462c9c1a85ee53850fec479",
+      "extraction_method": "claude",
+      "locator": "sentence[1][15:22]",
+      "prompt_id": "lr779-edit-cnt-01-r3-edit-cnt-01-original",
+      "prompt_sha256": "9be7bac42d08e855d2e1d276cbedd93a230c87c2903696d6351e410dd5c37a6e",
+      "provider_id": "claude",
+      "start": 15
+     },
+     "text": "oranges"
+    },
+    {
+     "binding_evidence": "explicit_no_inference",
+     "change_kind": "layout",
+     "depends_on": [
+      "req_db74c60da9473e3097df829b",
+      "req_43f43afa2b3d24dc58cf7746"
+     ],
+     "id": "req_b291e4e117bea75aaf4c0e9e",
+     "kind": "relation",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 35,
+      "excerpt": "to the plate",
+      "excerpt_sha256": "030e4497438cde3b3521b2a5ad55a3814ef07d30e5234c8da98341f0d8804bcf",
+      "extraction_method": "claude",
+      "locator": "sentence[1][23:35]",
+      "prompt_id": "lr779-edit-cnt-01-r3-edit-cnt-01-original",
+      "prompt_sha256": "9be7bac42d08e855d2e1d276cbedd93a230c87c2903696d6351e410dd5c37a6e",
+      "provider_id": "claude",
+      "start": 23
+     },
+     "text": "to the plate"
+    },
+    {
+     "change_kind": "attribute",
+     "depends_on": [],
+     "id": "req_43f43afa2b3d24dc58cf7746",
+     "kind": "entity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 35,
+      "excerpt": "the plate",
+      "excerpt_sha256": "a063270ea485ea9662bf3410d5a81a876fdfe3270b416f2515d5200ad9e951e4",
+      "extraction_method": "claude",
+      "locator": "sentence[1][26:35]",
+      "prompt_id": "lr779-edit-cnt-01-r3-edit-cnt-01-original",
+      "prompt_sha256": "9be7bac42d08e855d2e1d276cbedd93a230c87c2903696d6351e410dd5c37a6e",
+      "provider_id": "claude",
+      "start": 26
+     },
+     "text": "the plate"
+    }
+   ],
+   "stage": "requirement_ledger",
+   "status": "complete",
+   "upgraded_from_version": null
+  },
+  "observation_reply": {
+   "r0": {
+    "answer": "no - shown but different",
+    "evidence": "The prompt asks to add three more oranges to the plate, but the image already shows two oranges on the plate.",
+    "requirement": "Add"
+   },
+   "r1": {
+    "answer": "no - shown but different",
+    "evidence": "The image shows two oranges on the plate, not three more.",
+    "requirement": "three more oranges"
+   },
+   "r2": {
+    "answer": "no - shown but different",
+    "evidence": "The image shows two oranges on the plate, not three more.",
+    "requirement": "oranges"
+   },
+   "r3": {
+    "answer": "no - shown but different",
+    "evidence": "The oranges are on the plate, not added to it.",
+    "requirement": "to the plate"
+   },
+   "r4": {
+    "answer": "no - shown but different",
+    "evidence": "The plate is present in the image, but the requirement is to add oranges to it.",
+    "requirement": "the plate"
+   }
+  },
+  "policy": {
+   "allow_cloud": true,
+   "allow_global_edit": false,
+   "allow_layout_change": false,
+   "allow_partial_result": false,
+   "allow_pose_change": false,
+   "generated_region_reinsert": false,
+   "max_edit_rounds": null,
+   "max_extra_vlm_calls": 1,
+   "max_reference_images": null,
+   "placement_approval": "review_required",
+   "preservation_mode": "semantic",
+   "reference_asset_paste": false,
+   "require_same_size": true
+  },
+  "prompt": "Add three more oranges to the plate.",
+  "recorded_job_reason": "automatic_add_relation_unsupported",
+  "recorded_reason_codes": [
+   "observation_recommendation_conflict",
+   "placement_relation_unsupported"
+  ]
+ },
+ "obj01_r4": {
+  "edit_reply": {
+   "r0": {
+    "action": "add_missing_object",
+    "instruction": "Change the plant on the shelf to a small potted plant.",
+    "requirement": "a small potted plant",
+    "target": "the windowsill",
+    "target_requirement_id": "req_e82d2ba6e0bcc294035d66e3"
+   },
+   "r1": {
+    "action": "add_missing_object",
+    "instruction": "Change the plant on the shelf to a small potted plant.",
+    "requirement": "small",
+    "target": "the windowsill",
+    "target_requirement_id": "req_e82d2ba6e0bcc294035d66e3"
+   },
+   "r2": {
+    "action": "add_missing_object",
+    "instruction": "Add a small potted plant on the windowsill.",
+    "requirement": "on the windowsill",
+    "target": "the windowsill"
+   },
+   "r3": {
+    "action": "add_missing_object",
+    "instruction": "Add a small potted plant on the windowsill.",
+    "requirement": "the windowsill",
+    "target": "the windowsill"
+   }
+  },
+  "ledger": {
+   "contract_version": "3",
+   "coverage_verdict": "trusted",
+   "diagnostics": [],
+   "edit_job": "edit-v1",
+   "enhanced_prompt_id": null,
+   "enhanced_prompt_sha256": null,
+   "language_fields": {
+    "items": [
+     {
+      "end": 24,
+      "item": 0,
+      "plain_noun_phrase": true,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 4,
+      "status": "ok"
+     },
+     {
+      "end": 11,
+      "item": 1,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 6,
+      "status": "ok"
+     },
+     {
+      "end": 42,
+      "item": 2,
+      "plain_noun_phrase": true,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 28,
+      "status": "ok"
+     },
+     {
+      "end": 42,
+      "item": 3,
+      "polarity": "affirmative",
+      "reasons": [],
+      "relation": {
+       "anchor_end": 42,
+       "anchor_start": 28,
+       "relation": "on"
+      },
+      "segment": 0,
+      "start": 25,
+      "status": "ok"
+     }
+    ],
+    "language": [
+     "en"
+    ],
+    "max_quote_characters": 64,
+    "shapes": [
+     {
+      "segment": 0,
+      "shape": "affirmative"
+     }
+    ]
+   },
+   "ledger_id": "ledger_4d7820a8c21d390a89e771fa",
+   "model_coverage_complete": true,
+   "original_prompt_id": "lr779-edit-obj-01-r4-edit-obj-01-original",
+   "original_prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+   "planner_attempts": [
+    {
+     "attempt": "normal",
+     "detail": {
+      "blocking_issue_count": 0,
+      "entity_negative_target_count": 0,
+      "issue_count": 0,
+      "issues": [],
+      "item_count": 4,
+      "items": [
+       {
+        "change_kind": "object_add",
+        "end": 24,
+        "index": 0,
+        "kind": "entity",
+        "segment": 0,
+        "start": 4
+       },
+       {
+        "change_kind": "attribute",
+        "depends_on": [
+         0
+        ],
+        "end": 11,
+        "index": 1,
+        "kind": "attribute",
+        "negative_target": "none",
+        "segment": 0,
+        "start": 6
+       },
+       {
+        "change_kind": "layout",
+        "end": 42,
+        "index": 2,
+        "kind": "entity",
+        "segment": 0,
+        "start": 28
+       },
+       {
+        "change_kind": "layout",
+        "depends_on": [
+         0,
+         2
+        ],
+        "end": 42,
+        "index": 3,
+        "kind": "relation",
+        "negative_target": "none",
+        "segment": 0,
+        "start": 25
+       }
+      ],
+      "uncovered": [],
+      "uncovered_count": 0
+     },
+     "model_id": "claude-haiku-5-5",
+     "outcome": "succeeded",
+     "provider_id": "claude",
+     "qwen_failure_code": null,
+     "response_sha256": "ce9bf677429b4565ecec49ede5c5dc2f0b4cf7894d97d8d67f4afaf7a5fa2b70",
+     "runtime_revision": "anthropic-1.12.1",
+     "schema_error_category": null,
+     "schema_error_codes": [],
+     "schema_error_locations": [],
+     "uncovered_word_segment_count": 0,
+     "unmatched_excerpt_count": 0
+    }
+   ],
+   "planner_payload_version": "5",
+   "requirements": [
+    {
+     "change_kind": "object_add",
+     "depends_on": [],
+     "id": "req_e82d2ba6e0bcc294035d66e3",
+     "kind": "entity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 24,
+      "excerpt": "a small potted plant",
+      "excerpt_sha256": "e2c45056f00e0a27c3ec1975d4e35a8ed6ddf820a7210d230f0648d1fba0b7f7",
+      "extraction_method": "claude",
+      "locator": "sentence[1][4:24]",
+      "prompt_id": "lr779-edit-obj-01-r4-edit-obj-01-original",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "provider_id": "claude",
+      "start": 4
+     },
+     "text": "a small potted plant"
+    },
+    {
+     "binding_evidence": "explicit_no_inference",
+     "change_kind": "attribute",
+     "depends_on": [
+      "req_e82d2ba6e0bcc294035d66e3"
+     ],
+     "id": "req_c442d3ed4fdb7a5f66605421",
+     "kind": "attribute",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 11,
+      "excerpt": "small",
+      "excerpt_sha256": "81db8ebbbbc69c6c6ad4a6aa92b76e0c08af547da236b9e2c9dbe1d8285a8130",
+      "extraction_method": "claude",
+      "locator": "sentence[1][6:11]",
+      "prompt_id": "lr779-edit-obj-01-r4-edit-obj-01-original",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "provider_id": "claude",
+      "start": 6
+     },
+     "text": "small"
+    },
+    {
+     "binding_evidence": "explicit_no_inference",
+     "change_kind": "layout",
+     "depends_on": [
+      "req_e82d2ba6e0bcc294035d66e3",
+      "req_fad00da4edb8eda97fc46af3"
+     ],
+     "id": "req_d5b7e3607b28404d4e8fa973",
+     "kind": "relation",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 42,
+      "excerpt": "on the windowsill",
+      "excerpt_sha256": "0d00128467f414f867607f3bba9710c76b5d540ecd79b47d68ac5d70af7d983c",
+      "extraction_method": "claude",
+      "locator": "sentence[1][25:42]",
+      "prompt_id": "lr779-edit-obj-01-r4-edit-obj-01-original",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "provider_id": "claude",
+      "start": 25
+     },
+     "text": "on the windowsill"
+    },
+    {
+     "change_kind": "layout",
+     "depends_on": [],
+     "id": "req_fad00da4edb8eda97fc46af3",
+     "kind": "entity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 42,
+      "excerpt": "the windowsill",
+      "excerpt_sha256": "cc57fb3a4bb5572c15a69d20ac6db5c7548d2214ba5103002249a8e2cacce3b0",
+      "extraction_method": "claude",
+      "locator": "sentence[1][28:42]",
+      "prompt_id": "lr779-edit-obj-01-r4-edit-obj-01-original",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "provider_id": "claude",
+      "start": 28
+     },
+     "text": "the windowsill"
+    }
+   ],
+   "stage": "requirement_ledger",
+   "status": "complete",
+   "upgraded_from_version": null
+  },
+  "observation_reply": {
+   "r0": {
+    "answer": "no - shown but different",
+    "evidence": "The image shows a large potted plant on a shelf, not a small one.",
+    "requirement": "a small potted plant"
+   },
+   "r1": {
+    "answer": "no - shown but different",
+    "evidence": "The plant on the shelf is a large potted plant, not a small one.",
+    "requirement": "small"
+   },
+   "r2": {
+    "answer": "no - shown but different",
+    "evidence": "The plant is on a shelf, not on the windowsill.",
+    "requirement": "on the windowsill"
+   },
+   "r3": {
+    "answer": "no - shown but different",
+    "evidence": "The plant is on a shelf, not on the windowsill.",
+    "requirement": "the windowsill"
+   }
+  },
+  "policy": {
+   "allow_cloud": true,
+   "allow_global_edit": false,
+   "allow_layout_change": false,
+   "allow_partial_result": false,
+   "allow_pose_change": false,
+   "generated_region_reinsert": false,
+   "max_edit_rounds": null,
+   "max_extra_vlm_calls": 1,
+   "max_reference_images": null,
+   "placement_approval": "review_required",
+   "preservation_mode": "semantic",
+   "reference_asset_paste": false,
+   "require_same_size": true
+  },
+  "prompt": "Add a small potted plant on the windowsill.",
+  "recorded_job_reason": "automatic_add_relation_unestablished",
+  "recorded_reason_codes": [
+   "observation_recommendation_conflict",
+   "placement_relation_unestablished"
+  ]
+ },
+ "obj01_r9": {
+  "edit_reply": {
+   "r0": {
+    "action": "add_missing_object",
+    "instruction": "Change the large potted plant on the shelf to a small potted plant on the windowsill.",
+    "requirement": "small potted plant",
+    "target": "windowsill",
+    "target_requirement_id": "req_fa8ba23386d5a91a20b422ad"
+   },
+   "r1": {
+    "action": "add_missing_object",
+    "instruction": "Add a small potted plant on the windowsill.",
+    "requirement": "on the windowsill",
+    "target": "windowsill"
+   },
+   "r2": {
+    "action": "add_missing_object",
+    "instruction": "Change the large potted plant on the shelf to a small potted plant on the windowsill.",
+    "requirement": "windowsill",
+    "target": "windowsill"
+   }
+  },
+  "ledger": {
+   "contract_version": "3",
+   "coverage_verdict": "trusted",
+   "diagnostics": [],
+   "edit_job": "edit-v1",
+   "enhanced_prompt_id": null,
+   "enhanced_prompt_sha256": null,
+   "language_fields": {
+    "items": [
+     {
+      "end": 24,
+      "item": 0,
+      "plain_noun_phrase": true,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 6,
+      "status": "ok"
+     },
+     {
+      "end": 42,
+      "item": 1,
+      "plain_noun_phrase": true,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 32,
+      "status": "ok"
+     },
+     {
+      "end": 42,
+      "item": 2,
+      "polarity": "affirmative",
+      "reasons": [],
+      "relation": {
+       "anchor_end": 42,
+       "anchor_start": 32,
+       "relation": "on"
+      },
+      "segment": 0,
+      "start": 25,
+      "status": "ok"
+     }
+    ],
+    "language": [
+     "en"
+    ],
+    "max_quote_characters": 64,
+    "shapes": [
+     {
+      "segment": 0,
+      "shape": "affirmative"
+     }
+    ]
+   },
+   "ledger_id": "ledger_4d7820a8c21d390a89e771fa",
+   "model_coverage_complete": true,
+   "original_prompt_id": "lr779-edit-obj-01-r9-edit-obj-01-original",
+   "original_prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+   "planner_attempts": [
+    {
+     "attempt": "normal",
+     "detail": {
+      "blocking_issue_count": 0,
+      "entity_negative_target_count": 0,
+      "issue_count": 0,
+      "issues": [],
+      "item_count": 3,
+      "items": [
+       {
+        "change_kind": "object_add",
+        "end": 24,
+        "index": 0,
+        "kind": "entity",
+        "segment": 0,
+        "start": 6
+       },
+       {
+        "change_kind": "layout",
+        "end": 42,
+        "index": 1,
+        "kind": "entity",
+        "segment": 0,
+        "start": 32
+       },
+       {
+        "change_kind": "object_add",
+        "depends_on": [
+         0,
+         1
+        ],
+        "end": 42,
+        "index": 2,
+        "kind": "relation",
+        "negative_target": "none",
+        "segment": 0,
+        "start": 25
+       }
+      ],
+      "uncovered": [],
+      "uncovered_count": 0
+     },
+     "model_id": "claude-haiku-5-5",
+     "outcome": "succeeded",
+     "provider_id": "claude",
+     "qwen_failure_code": null,
+     "response_sha256": "da18de4daf289293ffd6d849b2c443eaa44af2be4a08459e7f798a7083548931",
+     "runtime_revision": "anthropic-1.12.1",
+     "schema_error_category": null,
+     "schema_error_codes": [],
+     "schema_error_locations": [],
+     "uncovered_word_segment_count": 0,
+     "unmatched_excerpt_count": 0
+    }
+   ],
+   "planner_payload_version": "6",
+   "requirements": [
+    {
+     "change_kind": "object_add",
+     "depends_on": [],
+     "id": "req_fa8ba23386d5a91a20b422ad",
+     "kind": "entity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 24,
+      "excerpt": "small potted plant",
+      "excerpt_sha256": "643167b7fb014ca8ded1c5a6b2109e57aab7a1bf7ff1c2ddc31a3bce0938c310",
+      "extraction_method": "claude",
+      "locator": "sentence[1][6:24]",
+      "prompt_id": "lr779-edit-obj-01-r9-edit-obj-01-original",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "provider_id": "claude",
+      "start": 6
+     },
+     "text": "small potted plant"
+    },
+    {
+     "binding_evidence": "explicit_no_inference",
+     "change_kind": "object_add",
+     "depends_on": [
+      "req_fa8ba23386d5a91a20b422ad",
+      "req_b1f7f56fc0061fa8dd321893"
+     ],
+     "id": "req_d5b7e3607b28404d4e8fa973",
+     "kind": "relation",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 42,
+      "excerpt": "on the windowsill",
+      "excerpt_sha256": "0d00128467f414f867607f3bba9710c76b5d540ecd79b47d68ac5d70af7d983c",
+      "extraction_method": "claude",
+      "locator": "sentence[1][25:42]",
+      "prompt_id": "lr779-edit-obj-01-r9-edit-obj-01-original",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "provider_id": "claude",
+      "start": 25
+     },
+     "text": "on the windowsill"
+    },
+    {
+     "change_kind": "layout",
+     "depends_on": [],
+     "id": "req_b1f7f56fc0061fa8dd321893",
+     "kind": "entity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 42,
+      "excerpt": "windowsill",
+      "excerpt_sha256": "ee900f58d883ebae7bf4617ceb389d7b1dfeadbfe02df292c0bb0afe93d83b98",
+      "extraction_method": "claude",
+      "locator": "sentence[1][32:42]",
+      "prompt_id": "lr779-edit-obj-01-r9-edit-obj-01-original",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "provider_id": "claude",
+      "start": 32
+     },
+     "text": "windowsill"
+    }
+   ],
+   "stage": "requirement_ledger",
+   "status": "complete",
+   "upgraded_from_version": null
+  },
+  "observation_reply": {
+   "r0": {
+    "answer": "no - shown but different",
+    "evidence": "The image shows a large potted plant on a shelf, not a small one.",
+    "requirement": "small potted plant"
+   },
+   "r1": {
+    "answer": "no - shown but different",
+    "evidence": "The plant is on a shelf, not on the windowsill.",
+    "requirement": "on the windowsill"
+   },
+   "r2": {
+    "answer": "no - shown but different",
+    "evidence": "The plant is on a shelf, not on the windowsill.",
+    "requirement": "windowsill"
+   }
+  },
+  "policy": {
+   "allow_cloud": true,
+   "allow_global_edit": false,
+   "allow_layout_change": false,
+   "allow_partial_result": false,
+   "allow_pose_change": false,
+   "generated_region_reinsert": false,
+   "max_edit_rounds": null,
+   "max_extra_vlm_calls": 1,
+   "max_reference_images": null,
+   "placement_approval": "review_required",
+   "preservation_mode": "semantic",
+   "reference_asset_paste": false,
+   "require_same_size": true
+  },
+  "prompt": "Add a small potted plant on the windowsill.",
+  "recorded_job_reason": "automatic_add_relation_unestablished",
+  "recorded_reason_codes": [
+   "observation_recommendation_conflict",
+   "placement_relation_unestablished"
+  ]
+ },
+ "vn03": {
+  "edit_reply": {
+   "r0": {
+    "action": "add_missing_object",
+    "instruction": "Add a Landmark 81 statue in the background behind the woman.",
+    "requirement": "Landmark 81",
+    "target": "background",
+    "target_requirement_id": "req_af7fa356724b4068599a652d"
+   },
+   "r1": {
+    "action": "add_missing_object",
+    "instruction": "Add a Landmark 81 statue in the background behind the woman.",
+    "requirement": "Landmark 81",
+    "target": "background"
+   },
+   "r2": {
+    "action": "add_missing_object",
+    "instruction": "Add a Landmark 81 statue in the background behind the woman.",
+    "requirement": "in the background behind her",
+    "target": "background"
+   }
+  },
+  "ledger": {
+   "contract_version": "3",
+   "coverage_verdict": "trusted",
+   "diagnostics": [],
+   "edit_job": "edit-v1",
+   "enhanced_prompt_id": null,
+   "enhanced_prompt_sha256": null,
+   "language_fields": {
+    "items": [
+     {
+      "end": 15,
+      "item": 0,
+      "plain_noun_phrase": true,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 4,
+      "status": "ok"
+     },
+     {
+      "end": 15,
+      "item": 1,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 4,
+      "status": "ok"
+     },
+     {
+      "end": 44,
+      "item": 2,
+      "polarity": "affirmative",
+      "reasons": [],
+      "segment": 0,
+      "start": 16,
+      "status": "ok"
+     }
+    ],
+    "language": [
+     "en"
+    ],
+    "max_quote_characters": 64,
+    "shapes": [
+     {
+      "segment": 0,
+      "shape": "affirmative"
+     }
+    ]
+   },
+   "ledger_id": "ledger_54da0dfba695cd0a71a1b59e",
+   "model_coverage_complete": true,
+   "original_prompt_id": "lr779-edit-vn-03-edit-vn-03-original",
+   "original_prompt_sha256": "54da0dfba695cd0a71a1b59ec11766012e18fe789f174192e4690e403f10a71c",
+   "planner_attempts": [
+    {
+     "attempt": "normal",
+     "detail": {
+      "blocking_issue_count": 0,
+      "entity_negative_target_count": 0,
+      "issue_count": 0,
+      "issues": [],
+      "item_count": 3,
+      "items": [
+       {
+        "change_kind": "object_add",
+        "end": 15,
+        "index": 0,
+        "kind": "entity",
+        "segment": 0,
+        "start": 4
+       },
+       {
+        "change_kind": "identity",
+        "depends_on": [
+         0
+        ],
+        "end": 15,
+        "index": 1,
+        "kind": "identity",
+        "negative_target": "none",
+        "segment": 0,
+        "start": 4
+       },
+       {
+        "change_kind": "background",
+        "end": 44,
+        "index": 2,
+        "kind": "global",
+        "segment": 0,
+        "start": 16
+       }
+      ],
+      "uncovered": [],
+      "uncovered_count": 0
+     },
+     "model_id": "claude-haiku-5-5",
+     "outcome": "succeeded",
+     "provider_id": "claude",
+     "qwen_failure_code": null,
+     "response_sha256": "c928c82487d92acf14778754e294cc63cfd13d25e94f80ef22552c8b9f9d6475",
+     "runtime_revision": "anthropic-1.12.1",
+     "schema_error_category": null,
+     "schema_error_codes": [],
+     "schema_error_locations": [],
+     "uncovered_word_segment_count": 0,
+     "unmatched_excerpt_count": 0
+    }
+   ],
+   "planner_payload_version": "5",
+   "requirements": [
+    {
+     "change_kind": "object_add",
+     "depends_on": [],
+     "id": "req_af7fa356724b4068599a652d",
+     "kind": "entity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 15,
+      "excerpt": "Landmark 81",
+      "excerpt_sha256": "14ece33b3c18befe4f52c53fadf1b5ba5032d166c962e01eaa13301701f0ba4a",
+      "extraction_method": "claude",
+      "locator": "sentence[1][4:15]",
+      "prompt_id": "lr779-edit-vn-03-edit-vn-03-original",
+      "prompt_sha256": "54da0dfba695cd0a71a1b59ec11766012e18fe789f174192e4690e403f10a71c",
+      "provider_id": "claude",
+      "start": 4
+     },
+     "text": "Landmark 81"
+    },
+    {
+     "binding_evidence": "explicit_no_inference",
+     "change_kind": "identity",
+     "depends_on": [
+      "req_af7fa356724b4068599a652d"
+     ],
+     "id": "req_ac52c6b4c4b16695434d01f5",
+     "kind": "identity",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 15,
+      "excerpt": "Landmark 81",
+      "excerpt_sha256": "14ece33b3c18befe4f52c53fadf1b5ba5032d166c962e01eaa13301701f0ba4a",
+      "extraction_method": "claude",
+      "locator": "sentence[1][4:15]",
+      "prompt_id": "lr779-edit-vn-03-edit-vn-03-original",
+      "prompt_sha256": "54da0dfba695cd0a71a1b59ec11766012e18fe789f174192e4690e403f10a71c",
+      "provider_id": "claude",
+      "start": 4
+     },
+     "text": "Landmark 81"
+    },
+    {
+     "change_kind": "background",
+     "depends_on": [],
+     "id": "req_9a1a37d821dbbbaf05e0148e",
+     "kind": "global",
+     "mandatory": true,
+     "model_atomic": true,
+     "source": {
+      "end": 44,
+      "excerpt": "in the background behind her",
+      "excerpt_sha256": "f5a9115406267b4ad385442160a9d9d5108c35d8374957dc24431b5b770bc96c",
+      "extraction_method": "claude",
+      "locator": "sentence[1][16:44]",
+      "prompt_id": "lr779-edit-vn-03-edit-vn-03-original",
+      "prompt_sha256": "54da0dfba695cd0a71a1b59ec11766012e18fe789f174192e4690e403f10a71c",
+      "provider_id": "claude",
+      "start": 16
+     },
+     "text": "in the background behind her"
+    }
+   ],
+   "stage": "requirement_ledger",
+   "status": "complete",
+   "upgraded_from_version": null
+  },
+  "observation_reply": {
+   "r0": {
+    "answer": "no - shown but different",
+    "evidence": "The image shows a woman wearing a black coat, a cream sweater, and a gold necklace, but there is no Landmark 81 visible in the background.",
+    "requirement": "Landmark 81"
+   },
+   "r1": {
+    "answer": "no - shown but different",
+    "evidence": "The image shows a woman wearing a black coat, a cream sweater, and a gold necklace, but there is no Landmark 81 visible in the background.",
+    "requirement": "Landmark 81"
+   },
+   "r2": {
+    "answer": "no - shown but different",
+    "evidence": "The image shows a woman wearing a black coat, a cream sweater, and a gold necklace, but there is no Landmark 81 visible in the background.",
+    "requirement": "in the background behind her"
+   }
+  },
+  "policy": {
+   "allow_cloud": true,
+   "allow_global_edit": false,
+   "allow_layout_change": false,
+   "allow_partial_result": false,
+   "allow_pose_change": false,
+   "generated_region_reinsert": false,
+   "max_edit_rounds": null,
+   "max_extra_vlm_calls": 1,
+   "max_reference_images": null,
+   "placement_approval": "review_required",
+   "preservation_mode": "semantic",
+   "reference_asset_paste": false,
+   "require_same_size": true
+  },
+  "prompt": "Put Landmark 81 in the background behind her.",
+  "recorded_job_reason": "automatic_add_proposal_invalid",
+  "recorded_reason_codes": [
+   "observation_recommendation_conflict",
+   "placement_not_attempted",
+   "placement_kind_unsupported"
+  ]
+ }
+}

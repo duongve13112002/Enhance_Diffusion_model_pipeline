@@ -1581,6 +1581,15 @@ def assemble_audit_plan(
         and ledger.requirements[index].id not in replacements
         and ledger.requirements[index].id not in attributes
     }
+    # A seen host whose relation got an accepted placement stays in SOURCE and keeps its
+    # place: its violated verdict only repeated the relation, which the placement covers.
+    for host, relation_rows in relation_hosts(
+        ledger,
+        verdicts,
+        [index for index, proposal in proposals.items() if proposal.scope == "add_missing_object"],
+    ).items():
+        if any(row in accepted for row in relation_rows):
+            overrides[host] = RequirementStatus.SATISFIED
     requirements = _requirement_payload(ledger, verdicts, overrides)
     statuses = [RequirementStatus(item["status"]) for item in requirements]
     violated = [
@@ -2719,6 +2728,67 @@ def _bind_group(
     return _Binding(relation, name)
 
 
+def relation_hosts(
+    ledger: RequirementLedger,
+    verdicts: tuple[ObservationVerdict, ...],
+    add_indices: Collection[int],
+) -> dict[int, tuple[int, ...]]:
+    """The hosts of the objects being added: host row -> the add-proposed relation rows it anchors.
+
+    A host is an ENTITY row that the planner's checked relation reading names as the anchor of an
+    add-proposed RELATION row (a supported relation) and that the checker saw in SOURCE (observation
+    type VISIBLE). Such a row is the thing the object is added to, never an object to add: its
+    ``violated`` status only repeats the relation it anchors, and a host that is not seen stays an
+    add candidate, which the binder refuses. Structure only: ids, kinds and verdict types.
+    """
+
+    # Deferred: language_fields imports this module's callers.
+    from image_correction.language_fields import ledger_relation_readings
+
+    readings = ledger_relation_readings(ledger)
+    position = {item.id: index for index, item in enumerate(ledger.requirements)}
+    chosen = set(add_indices)
+    found: dict[int, list[int]] = {}
+    for index in sorted(chosen):
+        row = ledger.requirements[index]
+        reading = readings.get(row.id) if row.kind is RequirementKind.RELATION else None
+        if reading is None or reading.relation == "other":
+            continue
+        host = position.get(reading.anchor_id)
+        if (
+            host is None
+            or host not in chosen
+            or ledger.requirements[host].kind is not RequirementKind.ENTITY
+            or verdicts[host].observation_type is not ObservationType.VISIBLE
+        ):
+            continue
+        found.setdefault(host, []).append(index)
+    return {host: tuple(rows) for host, rows in found.items()}
+
+
+def _subject_label(ledger: RequirementLedger, index: int, host_ids: frozenset[str]) -> str | None:
+    """The name of the object an add row is about, from the ledger: the row itself when it is an
+    entity, else its one non-host entity dependency; only an entity the model states as a plain
+    noun phrase names an object. ``None`` when the structure does not give exactly one."""
+
+    from image_correction.language_fields import ledger_plain_noun_entities
+
+    by_id = {item.id: item for item in ledger.requirements}
+    row = ledger.requirements[index]
+    if row.kind is RequirementKind.ENTITY:
+        subjects = [row]
+    else:
+        subjects = [
+            by_id[item]
+            for item in row.depends_on
+            if item in by_id and by_id[item].kind is RequirementKind.ENTITY and item not in host_ids
+        ]
+    if len(subjects) != 1 or subjects[0].id not in ledger_plain_noun_entities(ledger):
+        return None
+    label = unicodedata.normalize("NFC", subjects[0].text)
+    return label if _placement_label_valid(label) else None
+
+
 @dataclass(frozen=True, slots=True)
 class _ReplacementPlacementAdmission:
     bindings: ReplacementBindings
@@ -2886,13 +2956,30 @@ def _placement_groups(
         return PlacementPlan((), dict.fromkeys(add_indices, PlacementCode.NOT_ATTEMPTED))
     failures: dict[int, PlacementCode] = {}
     eligible: list[int] = []
+    # A seen host of an added object is context, not something to add; the model often writes the
+    # host's name on every row, so a label equal to a host's own label names the host and is
+    # replaced by the ledger's name of the row's subject (or refused as ambiguous).
+    hosts = relation_hosts(ledger, verdicts, add_indices)
+    host_ids = frozenset(ledger.requirements[host].id for host in hosts)
+    host_labels = {_target_key(proposals[host].target) for host in hosts}
+    labels: dict[int, str] = {}
     for index in add_indices:
+        if index in hosts:
+            continue
         kind = ledger.requirements[index].kind
         if kind is RequirementKind.NEGATIVE:
             failures[index] = PlacementCode.NEGATIVE_REQUIREMENT
         elif kind in _UNPLACEABLE_KINDS:
             failures[index] = PlacementCode.KIND_UNSUPPORTED
         else:
+            label = proposals[index].target
+            if _target_key(label) in host_labels:
+                subject = _subject_label(ledger, index, host_ids)
+                if subject is None:
+                    failures[index] = PlacementCode.TARGET_AMBIGUOUS
+                    continue
+                label = subject
+            labels[index] = label
             eligible.append(index)
     if not eligible:
         return PlacementPlan((), failures)
@@ -2910,7 +2997,7 @@ def _placement_groups(
     # Execute the model's target labels by exact NFC equality; never match prompt prose.
     by_target: dict[str, list[int]] = {}
     for index in eligible:
-        identity = _target_key(proposals[index].target)
+        identity = _target_key(labels[index])
         by_target.setdefault(identity, []).append(index)
     if blocked is None and limits is not None:
         # Protocol-bound, not a product cap: stored evidence holds MAX_PLAN_KINDS edits. The
@@ -2936,7 +3023,7 @@ def _placement_groups(
     assert limits is not None  # ``blocked`` is set whenever placement is unconfigured.
     groups: list[PlacementGroup] = []
     for slot, (indices, keep) in enumerate(zip(by_target.values(), keeps, strict=True)):
-        target = proposals[indices[0]].target
+        target = labels[indices[0]]
         bound = _bind_group(ledger, tuple(indices), target)
         if isinstance(bound, PlacementCode):
             failures.update(dict.fromkeys(indices, bound))
