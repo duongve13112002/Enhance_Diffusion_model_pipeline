@@ -4628,7 +4628,7 @@
    "file": "src/image_correction/planner_failure_capture.py",
    "name": "CapturePath",
    "class": "protocol-bound",
-   "entries": 3,
+   "entries": 4,
    "reason": "wire-vocabulary"
   },
   {
@@ -7858,7 +7858,10 @@
   {"file": "tests/unit/test_e2e_label_tooling.py", "name": "_SCRIPTS_DIR", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:146."},
   {"file": "tests/unit/test_ed809_audit_handoff.py", "name": "FIXTURES", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_ed809_edit_provenance.py", "name": "FIXTURES", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
-  {"file": "tests/unit/test_edit712_run.py", "name": "FAKE_LEDGER", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_edit_planner_coverage_evidence.py", "name": "RECORDED_R6", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_edit_planner_coverage_evidence.py", "name": "VERB_AS_NON_VISUAL", "class": "test-only", "entries": 5, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_edit_planner_coverage_evidence.py", "name": "VERB_AS_PLAIN_EVENT", "class": "test-only", "entries": 4, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_edit712_run.py", "name": "FAKE_LEDGER","class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_edit712_run.py", "name": "ROW729", "class": "test-only", "entries": 9, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_edit_arm_binding.py", "name": "PROMPTS", "class": "test-only", "entries": 5, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:147."},
   {"file": "tests/unit/test_edit_batching.py", "name": "KINDS", "class": "test-only", "entries": 3, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-05.md:148."},

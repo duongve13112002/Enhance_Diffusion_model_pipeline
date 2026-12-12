@@ -122,6 +122,16 @@
       }
     },
     {
+      "key": "image_correction/requirement_planner.py::RequirementPlannerService._attempt::evidence::max_bytes=self._max_response_bytes",
+      "operand": "self._max_response_bytes",
+      "reason": "The failure capture receives the selected planner response budget supplied at construction.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "RequirementPlannerSettings.max_response_bytes",
+        "declaration": "max_response_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
       "key": "image_correction/reviewed_authorizations.py::ReviewedExecutionRegistry._bind_cloud_provenance::raw::max_bytes=correction.service.max_stopped_placement_evidence_bytes",
       "operand": "correction.service.max_stopped_placement_evidence_bytes",
       "reason": "Stopped placement evidence uses the required stopped-evidence read budget independently of proposal serialization.",
