@@ -277,7 +277,7 @@ def test_the_edit_system_text_states_the_coverage_rule_only_for_v16_edit_jobs() 
     assert rule not in system(False, "v16")
     assert rule not in system(True, "v15")
     # Only the v16 edit text changed, so only it takes the new label.
-    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V42"
+    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V43"
     assert _render(False, "v16").prompt_revision == "REQUIREMENT_LEDGER_V41"
 
 

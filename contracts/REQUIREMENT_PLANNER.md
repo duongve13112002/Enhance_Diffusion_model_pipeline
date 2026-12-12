@@ -17,6 +17,15 @@ An edit job of this planner takes `REQUIREMENT_LEDGER_V42`: V41 plus one sentenc
 validator's undeclared-text rule (every letter and digit of an edit prompt lies in a requirement
 excerpt or a `non_visual` row, the command word and articles included; an add command is a
 `non_visual` row, not a flagged event). A generation job keeps V41.
+An edit job now takes `REQUIREMENT_LEDGER_V43` (planfail): V42 plus three restated validator rules,
+because a planner without a grammar (`prompt_only`) broke each of them in recorded replies: a clause
+that keeps or forbids change without naming a thing has no entity participant, so it is a
+`non_visual` row and never a negative (`planner_negative_target_participants`); a selector quote is
+source-only qualifier text and overlaps no row but its retained anchors (`binding_selector_scope`);
+an object carries only the schema's keys and every required key, `stage` included
+(`field_extra`, `planner_binding_version`). No validator, role or repair rule changed. A refused
+declared negative or selector baseline still skips the one repair (decision 795 supplies only an
+omitted `negative_target`), and `field_extra` stays final.
 
 **Undeclared edit text (edplan).** `segment_uncovered` carries the offsets of each run of prompt
 text no excerpt or `non_visual` row covers: `trace.uncovered` and `detail.uncovered` hold one

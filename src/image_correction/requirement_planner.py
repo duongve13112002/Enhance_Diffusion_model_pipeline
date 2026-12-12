@@ -2700,6 +2700,20 @@ _PLANNER_EDIT_COVERAGE_TEXT = (
     " row, the command word and each article included; an add command is a non_visual row, not a"
     " flagged event."
 )
+# planfail: the four replies (three rule classes) a Haiku edit planner without a grammar
+# (prompt_only) broke the contract with. A clause that keeps or forbids change without naming a
+# thing cannot bind a participant, and a negative needs one
+# (``planner_negative_target_participants``), so it is a non_visual row. A selector quote is
+# source-only qualifier text and may overlap only the retained anchors it lists
+# (``binding_selector_scope``). Only the keys of the schema exist (field_extra and the v6
+# explicit-field rule). Each sentence restates a rule the validator already enforces.
+_PLANNER_EDIT_REPLY_TEXT = (
+    " A clause that keeps or forbids change without naming a thing has no entity to be its"
+    " participant: make it a non_visual row, never a negative. A selector quote is source-only"
+    " qualifier text that overlaps no row except the retained anchors it lists: never quote the"
+    " target's own words and never give the qualifier a relation row. Each object has only the"
+    " keys OUTPUT_SCHEMA lists and every key it requires, stage included."
+)
 
 
 _PLANNER_IMAGE_TEXT = (
@@ -3029,7 +3043,7 @@ def render_requirement_planner_prompt_for_envelopes(
     if edit_instruction:
         system_text += _PLANNER_EDIT_OPERATION_TEXT
         if wire_revision == "v16":
-            system_text += _PLANNER_EDIT_COVERAGE_TEXT
+            system_text += _PLANNER_EDIT_COVERAGE_TEXT + _PLANNER_EDIT_REPLY_TEXT
     if language_fields:
         system_text += _PLANNER_FIELDS_TEXT
         if count_noun:
@@ -3062,7 +3076,7 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = (
             "REQUIREMENT_LEDGER_RETAG_REPAIR_V39"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V42"
+            else "REQUIREMENT_LEDGER_V43"
             if edit_instruction
             else "REQUIREMENT_LEDGER_V41"
         )

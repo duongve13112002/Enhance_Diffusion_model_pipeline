@@ -1,0 +1,388 @@
+{
+ "_label": "Recorded Haiku edit-planner replies of the laptop FLUX edit round (planfail). Reply bodies only; prompts are the recorded edit instructions. Test data, not live.",
+ "cnt-02-r2": {
+  "prompt": "Remove one of the birds from the wire.",
+  "reply": {
+   "contract_version": "6",
+   "stage": "requirement_planning",
+   "language": [
+    "en"
+   ],
+   "clarification": {
+    "interpretation": "none",
+    "question": "No clarification needed."
+   },
+   "requirements": [
+    {
+     "segment": 0,
+     "excerpt": "birds",
+     "kind": "entity",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "one of the ",
+     "right_context": " from the wire.",
+     "role": "final",
+     "plain_noun_phrase": true
+    },
+    {
+     "segment": 0,
+     "excerpt": "wire",
+     "kind": "entity",
+     "change_kind": "attribute",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "from the ",
+     "right_context": ".",
+     "role": "retained",
+     "plain_noun_phrase": true
+    },
+    {
+     "segment": 0,
+     "excerpt": "from the wire",
+     "kind": "relation",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "depends_on": [
+      0,
+      1
+     ],
+     "negative_target": "none",
+     "requested_edit": false,
+     "polarity": "affirmative",
+     "left_context": "birds ",
+     "right_context": ".",
+     "role": "final",
+     "relation_type": "on",
+     "relation_anchor": 1
+    },
+    {
+     "segment": 0,
+     "excerpt": "one of the birds",
+     "kind": "count",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "depends_on": [
+      0
+     ],
+     "negative_target": "none",
+     "requested_edit": false,
+     "polarity": "affirmative",
+     "left_context": "",
+     "right_context": " from the wire.",
+     "role": "counted_removal",
+     "count_basis": "removed",
+     "count_value": 1,
+     "count_unit": "single",
+     "count_quote": "one",
+     "count_noun_quote": "birds"
+    },
+    {
+     "segment": 0,
+     "excerpt": "Remove",
+     "kind": "event",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "depends_on": [
+      0
+     ],
+     "negative_target": "none",
+     "requested_edit": true,
+     "covered_by": [
+      3
+     ],
+     "polarity": "affirmative",
+     "left_context": "",
+     "right_context": " one of the birds from the wire.",
+     "role": "command"
+    }
+   ],
+   "non_visual": [
+    {
+     "segment": 0,
+     "excerpt": ".",
+     "left_context": "wire",
+     "right_context": ""
+    }
+   ],
+   "coverage_complete": true,
+   "source_selectors": [
+    {
+     "segment": 0,
+     "excerpt": "birds",
+     "edit_carrier": 3,
+     "source_target": 0,
+     "retained_anchors": [
+      1
+     ],
+     "left_context": "one of the ",
+     "right_context": " from the wire."
+    }
+   ]
+  }
+ },
+ "neg-01-r2": {
+  "prompt": "Remove all the people from the beach and keep the rest unchanged.",
+  "reply": {
+   "contract_version": "6",
+   "stage": "requirement_planning",
+   "requirements": [
+    {
+     "segment": 0,
+     "excerpt": "people",
+     "kind": "entity",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "Remove all the ",
+     "right_context": " from the beach",
+     "role": "final",
+     "plain_noun_phrase": true
+    },
+    {
+     "segment": 0,
+     "excerpt": "beach",
+     "kind": "entity",
+     "change_kind": "background",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "people from the ",
+     "right_context": " and keep",
+     "role": "retained",
+     "plain_noun_phrase": true
+    },
+    {
+     "segment": 0,
+     "excerpt": "Remove",
+     "kind": "event",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "depends_on": [
+      0
+     ],
+     "negative_target": "none",
+     "requested_edit": true,
+     "polarity": "affirmative",
+     "left_context": "",
+     "right_context": " all the people",
+     "role": "command",
+     "covered_by": [
+      1
+     ]
+    },
+    {
+     "segment": 0,
+     "excerpt": "keep the rest unchanged",
+     "kind": "negative",
+     "change_kind": "attribute",
+     "atomic": true,
+     "depends_on": [],
+     "negative_target": "predicate",
+     "requested_edit": false,
+     "polarity": "negative",
+     "negation_quote": "unchanged",
+     "left_context": "beach and ",
+     "right_context": ".",
+     "role": "preservation"
+    }
+   ],
+   "non_visual": [
+    {
+     "segment": 0,
+     "excerpt": "all the",
+     "left_context": "Remove ",
+     "right_context": " people"
+    },
+    {
+     "segment": 0,
+     "excerpt": "from the",
+     "left_context": "people ",
+     "right_context": " beach"
+    },
+    {
+     "segment": 0,
+     "excerpt": "and",
+     "left_context": "beach ",
+     "right_context": " keep"
+    }
+   ],
+   "coverage_complete": true,
+   "source_selectors": [],
+   "language": [
+    "en"
+   ]
+  }
+ },
+ "vn-03-r2": {
+  "prompt": "Put Landmark 81 in the background behind her.",
+  "reply": {
+   "clarification": {
+    "interpretation": "usable",
+    "question": "None needed; the request is clear."
+   },
+   "contract_version": "6",
+   "coverage_complete": true,
+   "language": [
+    "en"
+   ],
+   "non_visual": [
+    {
+     "segment": 0,
+     "excerpt": "Put",
+     "left_context": "",
+     "right_context": " Landmark 81 in the background behind her.",
+     "left_context_note": "",
+     "right_context_note": ""
+    },
+    {
+     "segment": 0,
+     "excerpt": "in the",
+     "left_context": "Landmark 81 ",
+     "right_context": " background behind her.",
+     "left_context_note": "",
+     "right_context_note": ""
+    }
+   ],
+   "requirements": [
+    {
+     "segment": 0,
+     "excerpt": "Landmark 81",
+     "kind": "entity",
+     "change_kind": "object_add",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "Put ",
+     "right_context": " in the background behind her.",
+     "role": "final",
+     "plain_noun_phrase": true
+    },
+    {
+     "segment": 0,
+     "excerpt": "her",
+     "kind": "entity",
+     "change_kind": "identity",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "behind ",
+     "right_context": ".",
+     "role": "retained",
+     "plain_noun_phrase": false
+    },
+    {
+     "segment": 0,
+     "excerpt": "behind her",
+     "kind": "relation",
+     "change_kind": "layout",
+     "atomic": true,
+     "depends_on": [
+      0,
+      1
+     ],
+     "negative_target": "none",
+     "requested_edit": false,
+     "polarity": "affirmative",
+     "left_context": "background ",
+     "right_context": ".",
+     "role": "final",
+     "relation_type": "other",
+     "relation_anchor": 1
+    },
+    {
+     "segment": 0,
+     "excerpt": "background",
+     "kind": "global",
+     "change_kind": "background",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "in the ",
+     "right_context": " behind her.",
+     "role": "final"
+    }
+   ],
+   "source_selectors": []
+  }
+ },
+ "neg-03-r4": {
+  "prompt": "Chỉ xóa chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác.",
+  "reply": {
+   "contract_version": "6",
+   "stage": "requirement_planning",
+   "language": [
+    "vi"
+   ],
+   "requirements": [
+    {
+     "segment": 0,
+     "excerpt": "chiếc xe máy ở góc trái",
+     "kind": "entity",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "polarity": "affirmative",
+     "left_context": "Chỉ xóa ",
+     "right_context": ", đừng thêm hay đổi gì khác.",
+     "role": "final",
+     "plain_noun_phrase": true
+    },
+    {
+     "segment": 0,
+     "excerpt": "xóa",
+     "kind": "event",
+     "change_kind": "object_remove",
+     "atomic": true,
+     "depends_on": [
+      0
+     ],
+     "negative_target": "none",
+     "requested_edit": true,
+     "polarity": "affirmative",
+     "left_context": "Chỉ ",
+     "right_context": " chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác.",
+     "role": "command",
+     "covered_by": [
+      0
+     ]
+    },
+    {
+     "segment": 0,
+     "excerpt": "đừng thêm",
+     "kind": "negative",
+     "change_kind": "object_add",
+     "atomic": true,
+     "depends_on": [],
+     "negative_target": "predicate",
+     "requested_edit": false,
+     "polarity": "negative",
+     "negation_quote": "đừng",
+     "left_context": "góc trái, ",
+     "right_context": " hay đổi gì khác.",
+     "role": "negative"
+    },
+    {
+     "segment": 0,
+     "excerpt": "hay đổi gì khác",
+     "kind": "negative",
+     "change_kind": "attribute",
+     "atomic": true,
+     "depends_on": [],
+     "negative_target": "predicate",
+     "requested_edit": false,
+     "polarity": "negative",
+     "negation_quote": "đừng",
+     "left_context": "đừng thêm ",
+     "right_context": ".",
+     "role": "negative"
+    }
+   ],
+   "non_visual": [
+    {
+     "segment": 0,
+     "excerpt": "Chỉ",
+     "left_context": "",
+     "right_context": " xóa chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác."
+    }
+   ],
+   "coverage_complete": true,
+   "source_selectors": []
+  }
+ }
+}

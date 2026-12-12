@@ -153,3 +153,26 @@ The Claude adapter regression checks the full v6 schema in the user message,
 the version 6 instruction in the system prompt, and the compact schema sent to
 structured output. A v5 reply still yields `binding_version` and a review
 decision in the CPU double. [Admission tests](../../tests/unit/test_planner_v16_admission.py)
+
+## planfail: four Haiku edit replies refused (laptop FLUX edit round)
+
+Offline replay of the four captures through the live decoder (fixture
+[planfail_haiku_edit_replies.json](../../tests/fixtures/planfail_haiku_edit_replies.json), tests
+[test_planfail_haiku_edit_replies.py](../../tests/unit/test_planfail_haiku_edit_replies.py)). The planner
+runs `prompt_only` on the laptop profile (json_schema returned HTTP 400 "Schema is too complex"), so
+no grammar stops a reply from breaking the contract.
+
+| Job | Rejecting check | Class |
+|---|---|---|
+| neg-03-r4, neg-01-r2 | `planner_negative_target_participants`: a `predicate` negative with `depends_on: []` ("keep the rest unchanged", "đừng thêm", "hay đổi gì khác") | The prompt says preservation is an unflagged negative, but no legal typing exists without a named entity. |
+| vn-03-r2 | `extra_forbidden` x4 (`non_visual[].left_context_note`, `right_context_note`) and absent `stage` | Free-form wire breach, only reachable without a grammar. |
+| cnt-02-r2 | `binding_selector_scope` (selector "birds" equals the target span, plus a relation row "from the wire") | The selector must be the qualifier, with the wire as retained anchor. |
+
+Fix: edit prompt `REQUIREMENT_LEDGER_V43` restates the three rules (no validator change, no word
+list). The conforming encoding of each reply validates and binds in the tests. Repair skip is decided
+behaviour: decision 795 repairs only an omitted `negative_target`, the contract refuses a
+conflicting selector baseline, and `field_extra` is final; moving any of these is a user decision.
+Live effect unmeasured. Hash scope: `requirement_planner.py` is in the four qualification lists
+(`flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`,
+`gemini_reference_smoke.py`); no list was edited, but the recorded source hash of those
+qualifications changes.
