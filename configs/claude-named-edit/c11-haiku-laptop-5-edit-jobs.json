@@ -6,6 +6,9 @@
       "arm": "flux",
       "case_id": "edit-obj-01",
       "mode": "edit",
+      "planner_rerun_grants": [
+        "952"
+      ],
       "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
       "source_sha256": "918a6218ca56f39bc1d662d38c372504bd9273fd0ee97c1498ba520aa32dc008"
     },
@@ -62,6 +65,9 @@
       "arm": "flux",
       "case_id": "edit-vn-02",
       "mode": "edit",
+      "planner_rerun_grants": [
+        "952"
+      ],
       "prompt_sha256": "e15d727b33373477157f06f4de65bd2bf1aaef1a0b38eb6429b30e3b7d38d00b",
       "source_sha256": "7631791d7307fba056966710222b37d777d49140b7093e7a141e244149b09693"
     },
