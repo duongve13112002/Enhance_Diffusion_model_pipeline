@@ -44,6 +44,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StrictStr,
     field_validator,
     model_validator,
 )
@@ -84,13 +85,16 @@ from image_correction.gemini_call_ledger import (
 from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_editor import (
     GEMINI_BACKEND_ID,
-    GEMINI_FLASH_LITE_IMAGE_MODEL,
-    GEMINI_MODEL_REVISION,
     GEMINI_RUNTIME_REVISION,
     GeminiEditorAdapter,
     GeminiEditorPreflight,
     gemini_adapter_settings_from_runtime,
     gemini_editor_capabilities_from_settings,
+)
+from image_correction.gemini_models import (
+    GEMINI_REVIEWED_MODELS,
+    GeminiModelKind,
+    require_reviewed_evidence_identity,
 )
 from image_correction.gemini_smoke import (
     _ACTIVE_CASE,
@@ -909,8 +913,9 @@ class GeminiReferenceExperimentReport(_StrictModel):
     evidence_type: Literal["cloud_live", "mock_contract"]
     provider_id: Literal["gemini"]
     backend_id: Literal["gemini-interactions"]
-    model_id: Literal["gemini-3.1-flash-lite-image"]
-    model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    # The model the run used: a reviewed image row (checked in validate_report), never one id.
+    model_id: StrictStr
+    model_revision: StrictStr
     runtime_revision: Literal["google-genai-2.23.0"]
     sdk_version: Literal["2.23.0"]
     sqlite_identity: SqliteRuntimeIdentity
@@ -948,6 +953,13 @@ class GeminiReferenceExperimentReport(_StrictModel):
 
     @model_validator(mode="after")
     def validate_report(self) -> Self:
+        require_reviewed_evidence_identity(
+            self.model_id,
+            self.model_revision,
+            None,
+            kind=GeminiModelKind.IMAGE,
+            what="Gemini reference experiment report",
+        )
         if self.options.experiment != "diagonal-two" or not self.options.allow_cloud:
             raise ValueError("experiment report requires explicit diagonal-two allowance")
         if tuple(call.case_id for call in self.calls) != EXPERIMENT_CASE_IDS[: len(self.calls)]:
@@ -991,8 +1003,9 @@ class GeminiReferenceReport(_StrictModel):
     metric_revision: Literal["rgb-palette-fraction-v4"]
     provider_id: Literal["gemini"]
     backend_id: Literal["gemini-interactions"]
-    model_id: Literal["gemini-3.1-flash-lite-image"]
-    model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    # The model the run used: a reviewed image row (checked in validate_report), never one id.
+    model_id: StrictStr
+    model_revision: StrictStr
     runtime_revision: Literal["google-genai-2.23.0"]
     sdk_version: Literal["2.23.0"]
     sqlite_identity: SqliteRuntimeIdentity
@@ -1033,6 +1046,13 @@ class GeminiReferenceReport(_StrictModel):
 
     @model_validator(mode="after")
     def validate_report(self) -> Self:
+        require_reviewed_evidence_identity(
+            self.model_id,
+            self.model_revision,
+            None,
+            kind=GeminiModelKind.IMAGE,
+            what="Gemini reference report",
+        )
         if self.options.experiment is not None:
             raise ValueError("an experiment never qualifies a route")
         if not self.options.allow_cloud:
@@ -2183,8 +2203,8 @@ async def _run_reference_qualification(
             else METRIC_REVISION,
             "provider_id": "gemini",
             "backend_id": GEMINI_BACKEND_ID,
-            "model_id": GEMINI_FLASH_LITE_IMAGE_MODEL,
-            "model_revision": GEMINI_MODEL_REVISION,
+            "model_id": settings.model_id,
+            "model_revision": GEMINI_REVIEWED_MODELS[settings.model_id].hosted_revision,
             "runtime_revision": GEMINI_RUNTIME_REVISION,
             "sdk_version": "2.23.0",
             "sqlite_identity": (await ledger.read_sqlite_identity()).as_dict(),

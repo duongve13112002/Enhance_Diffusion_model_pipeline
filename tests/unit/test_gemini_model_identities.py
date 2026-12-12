@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from image_correction.gemini_models import (
     GEMINI_REVIEWED_MODELS,
     GeminiModelKind,
     require_output_resolution,
+    require_reviewed_evidence_identity,
     require_reviewed_gemini_model,
 )
 
@@ -149,6 +151,53 @@ def test_reviewed_model_image_capacity() -> None:
 
     assert GEMINI_REVIEWED_MODELS[TEXT_MODEL].max_input_images == 3600
     assert GEMINI_REVIEWED_MODELS[IMAGE_MODEL].max_input_images == 14
+
+
+def test_no_source_module_but_the_registry_names_a_reviewed_model_or_its_revision() -> None:
+    """Item 18: a model is a profile value; only the reviewed registry holds the identities."""
+
+    names = {row.model_id for row in GEMINI_REVIEWED_MODELS.values()} | {
+        row.hosted_revision for row in GEMINI_REVIEWED_MODELS.values()
+    }
+    offenders: list[str] = []
+    for path in sorted((ROOT / "src" / "image_correction").glob("*.py")):
+        if path.name == "gemini_models.py":
+            continue
+        tree = ast.parse(path.read_text("utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and node.value in names:
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == []
+
+
+@pytest.mark.parametrize("model_id", [IMAGE_MODEL, TEXT_MODEL])
+def test_evidence_identity_accepts_only_the_reviewed_row_and_its_revision(model_id: str) -> None:
+    row = GEMINI_REVIEWED_MODELS[model_id]
+    size = next(iter(row.supported_output_resolutions), None)
+    assert (
+        require_reviewed_evidence_identity(
+            model_id, row.hosted_revision, size, kind=row.kind, what="report"
+        )
+        is row
+    )
+    with pytest.raises(ValueError, match="model_revision"):
+        require_reviewed_evidence_identity(
+            model_id, row.hosted_revision + "-x", size, kind=row.kind, what="report"
+        )
+    with pytest.raises(ValueError, match="not a reviewed Gemini model"):
+        require_reviewed_evidence_identity(
+            model_id + "-x", row.hosted_revision, size, kind=row.kind, what="report"
+        )
+    other = GeminiModelKind.TEXT if row.kind is GeminiModelKind.IMAGE else GeminiModelKind.IMAGE
+    with pytest.raises(ValueError, match="model, not a"):
+        require_reviewed_evidence_identity(
+            model_id, row.hosted_revision, size, kind=other, what="report"
+        )
+    if size is not None:
+        with pytest.raises(ValueError, match="output_resolution"):
+            require_reviewed_evidence_identity(
+                model_id, row.hosted_revision, size + 1, kind=row.kind, what="report"
+            )
 
 
 @settings(max_examples=60, deadline=None)

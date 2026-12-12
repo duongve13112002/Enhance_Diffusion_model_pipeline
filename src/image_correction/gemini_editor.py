@@ -92,13 +92,11 @@ from image_correction.resources import run_non_abandonable_thread, wait_non_aban
 from image_correction.secrets import SecretLoader
 from image_correction.wait_limits import bounded_wait
 
-GEMINI_FLASH_LITE_IMAGE_MODEL: Literal["gemini-3.1-flash-lite-image"] = (
-    "gemini-3.1-flash-lite-image"
-)
+# Protocol-bound: the wire name of the Gemini Interactions backend in capability evidence. The
+# model is never pinned here: it is the profile's ``model_id`` checked against the reviewed
+# registry (``gemini_models.GEMINI_REVIEWED_MODELS``), and its hosted revision is that row's.
 GEMINI_BACKEND_ID: Literal["gemini-interactions"] = "gemini-interactions"
-GEMINI_MODEL_REVISION: Literal["gemini-3.1-flash-lite-image-hosted"] = (
-    "gemini-3.1-flash-lite-image-hosted"
-)
+# Artifact-bound: the installed ``google-genai`` SDK pin the reviewed rows were read against.
 GEMINI_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = "google-genai-2.23.0"
 _NEXTGEN_ZERO_RETRY_ATTEMPTS = -1
 

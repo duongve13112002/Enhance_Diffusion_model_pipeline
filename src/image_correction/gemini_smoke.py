@@ -24,6 +24,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StrictStr,
     model_validator,
 )
 
@@ -44,12 +45,15 @@ from image_correction.gemini_call_ledger import (
 from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_editor import (
     GEMINI_BACKEND_ID,
-    GEMINI_FLASH_LITE_IMAGE_MODEL,
-    GEMINI_MODEL_REVISION,
     GEMINI_RUNTIME_REVISION,
     GeminiEditorAdapter,
     gemini_adapter_settings_from_runtime,
     gemini_editor_capabilities_from_settings,
+)
+from image_correction.gemini_models import (
+    GEMINI_REVIEWED_MODELS,
+    GeminiModelKind,
+    require_reviewed_evidence_identity,
 )
 from image_correction.image_headers import validate_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -148,15 +152,16 @@ class GeminiLiveDiagnosticReport(_EvidenceModel):
     passed: StrictBool
     provider_id: Literal["gemini"]
     backend_id: Literal["gemini-interactions"]
-    model_id: Literal["gemini-3.1-flash-lite-image"]
-    model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    # The model the run used: a reviewed image row (checked below), never one pinned id.
+    model_id: StrictStr
+    model_revision: StrictStr
     sqlite_identity: SqliteRuntimeIdentity
     sdk_version: Literal["2.23.0"]
     runtime_revision: Literal["google-genai-2.23.0"]
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    requested_output_resolution: Literal[1024]
+    requested_output_resolution: StrictInt = Field(ge=1)
     image_edit_budget_max: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND - 1)
     image_edit_budget_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
@@ -170,6 +175,13 @@ class GeminiLiveDiagnosticReport(_EvidenceModel):
 
     @model_validator(mode="after")
     def validate_diagnostic(self) -> Self:
+        require_reviewed_evidence_identity(
+            self.model_id,
+            self.model_revision,
+            self.requested_output_resolution,
+            kind=GeminiModelKind.IMAGE,
+            what="Gemini diagnostic report",
+        )
         if (
             self.image_edit_budget_used_after != self.image_edit_budget_used_before + 1
             or self.image_edit_budget_used_after > self.image_edit_budget_max
@@ -196,15 +208,16 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     passed: StrictBool
     provider_id: Literal["gemini"]
     backend_id: Literal["gemini-interactions"]
-    model_id: Literal["gemini-3.1-flash-lite-image"]
-    model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    # The model the run used: a reviewed image row (checked below), never one pinned id.
+    model_id: StrictStr
+    model_revision: StrictStr
     sqlite_identity: SqliteRuntimeIdentity
     sdk_version: Literal["2.23.0"]
     runtime_revision: Literal["google-genai-2.23.0"]
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    requested_output_resolution: Literal[1024]
+    requested_output_resolution: StrictInt = Field(ge=1)
     image_edit_budget_max: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     image_edit_budget_used_this_run: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
@@ -224,6 +237,13 @@ class GeminiLiveQualificationReport(_EvidenceModel):
 
     @model_validator(mode="after")
     def validate_bounded_matrix(self) -> Self:
+        require_reviewed_evidence_identity(
+            self.model_id,
+            self.model_revision,
+            self.requested_output_resolution,
+            kind=GeminiModelKind.IMAGE,
+            what="Gemini qualification report",
+        )
         call_count = len(self.calls)
         case_ids = [item.case_id for item in self.calls]
         request_ids = [item.request_id for item in self.calls]
@@ -406,8 +426,9 @@ async def run_gemini_live_diagnostic(
         raise GeminiLiveSmokeError("Gemini diagnostic call budget is exhausted")
 
     tracking = _TrackingClientFactory(client_factory)
+    adapter_settings = gemini_adapter_settings_from_runtime(resolved)
     adapter = GeminiEditorAdapter(
-        gemini_adapter_settings_from_runtime(resolved),
+        adapter_settings,
         secret_loader or SecretLoader(paths),
         call_ledger,
         client_factory=tracking,
@@ -439,8 +460,8 @@ async def run_gemini_live_diagnostic(
         passed=passed,
         provider_id="gemini",
         backend_id=GEMINI_BACKEND_ID,
-        model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
-        model_revision=GEMINI_MODEL_REVISION,
+        model_id=adapter_settings.model_id,
+        model_revision=GEMINI_REVIEWED_MODELS[adapter_settings.model_id].hosted_revision,
         sqlite_identity=SqliteRuntimeIdentity.model_validate(
             (await call_ledger.read_sqlite_identity()).as_dict()
         ),
@@ -449,7 +470,7 @@ async def run_gemini_live_diagnostic(
         implementation_sha256=_implementation_sha256(),
         config_sha256=_config_sha256(resolved),
         request_sha256=_request_sha256(case.request),
-        requested_output_resolution=1024,
+        requested_output_resolution=adapter_settings.output_resolution,
         image_edit_budget_max=budget_max,
         image_edit_budget_used_before=budget_before,
         image_edit_budget_used_after=used_after,
@@ -503,8 +524,9 @@ async def run_gemini_live_qualification(
     if budget_before + len(matrix) > budget_max:
         raise GeminiLiveSmokeError("Gemini reviewed subset exceeds the remaining call budget")
     tracking = _TrackingClientFactory(client_factory)
+    adapter_settings = gemini_adapter_settings_from_runtime(resolved)
     adapter = GeminiEditorAdapter(
-        gemini_adapter_settings_from_runtime(resolved),
+        adapter_settings,
         secret_loader or SecretLoader(paths),
         call_ledger,
         client_factory=tracking,
@@ -569,8 +591,8 @@ async def run_gemini_live_qualification(
         passed=passed,
         provider_id="gemini",
         backend_id=GEMINI_BACKEND_ID,
-        model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
-        model_revision=GEMINI_MODEL_REVISION,
+        model_id=adapter_settings.model_id,
+        model_revision=GEMINI_REVIEWED_MODELS[adapter_settings.model_id].hosted_revision,
         sqlite_identity=SqliteRuntimeIdentity.model_validate(
             (await call_ledger.read_sqlite_identity()).as_dict()
         ),
@@ -579,7 +601,7 @@ async def run_gemini_live_qualification(
         implementation_sha256=_implementation_sha256(),
         config_sha256=_config_sha256(resolved),
         request_manifest_sha256=_request_manifest_sha256(matrix),
-        requested_output_resolution=1024,
+        requested_output_resolution=adapter_settings.output_resolution,
         image_edit_budget_max=budget_max,
         image_edit_budget_used_before=budget_before,
         image_edit_budget_used_this_run=used_this_run,
@@ -666,7 +688,7 @@ def load_gemini_concurrency_evidence(
             evidence_id=f"gemini-live-{report_sha256[:24]}",
             report_sha256=report_sha256,
             backend_id=GEMINI_BACKEND_ID,
-            model_revision=GEMINI_MODEL_REVISION,
+            model_revision=report.model_revision,
             runtime_revision=GEMINI_RUNTIME_REVISION,
         ),
         mode=ConcurrencyMode.REQUEST_OVERLAP,

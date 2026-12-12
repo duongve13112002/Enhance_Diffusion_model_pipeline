@@ -1359,7 +1359,8 @@ def _config_sha256(config: SdxlBackendConfig) -> str:
     # R3-A1: an unset negative prompt leaves the earlier configuration digest intact.
     if payload.get("negative_prompt") is None:
         payload.pop("negative_prompt", None)
-    # Decision 889: the legacy cap was implicit in qualification evidence.
+    # Artifact-bound (decision 889): the pre-889 cap was implicit in qualification evidence, so a
+    # profile at that value keeps the earlier configuration digest. Not a ceiling on the field.
     if config.max_negative_prompt_characters == LEGACY_SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS:
         del payload["max_negative_prompt_characters"]
     payload["project_root"] = "."

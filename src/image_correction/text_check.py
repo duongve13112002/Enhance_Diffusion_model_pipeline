@@ -8,11 +8,16 @@ Modes (decisions 346, 347):
 
 * ``strict``: Unicode NFC on both sides, then an exact comparison (case, diacritics, spacing and
   punctuation all count).
-* ``lenient``: NFKD and case folding; spacing, punctuation and format characters (``Cf``: ZWSP,
-  ZWJ, BOM, LRM) are dropped; combining marks (``Mn``) are dropped only after a Latin base
-  letter (decision 512), so Thai, Devanagari, Cyrillic and Greek marks stay and a mark error
-  there still fails; ``đ`` is read as ``d`` because Vietnamese is written without diacritics. A
-  different letter still fails; a homoglyph from another script is never folded into Latin.
+* ``lenient``: NFKC, then every letter is reduced to its Unicode base letter and case folded
+  (``unicode_folding.fold_composed_letters``); spacing, punctuation and format characters
+  (``Cf``: ZWSP, ZWJ, BOM, LRM) are dropped. The base comes from Unicode data only, in every
+  script and for every language: a letter with a canonical decomposition loses its marks
+  (``é``, ``ở``, ``й`` -> ``и``, ``ά`` loses its tone mark), and a letter whose Unicode name reads
+  ``<BASE> WITH <modifier>`` is read as that named base (``đ`` -> ``d``, which Vietnamese writes
+  without diacritics; by the same rule ``ø`` -> ``o``, ``ł`` -> ``l``, ``ħ`` -> ``h``). Marks
+  that are independent characters (Thai, Devanagari, a mark with no base) stay, so a mark error
+  there still fails. A letter Unicode does not name as a modified base still fails (``ð``,
+  ``þ``, ``æ``), and a homoglyph from another script is never folded into Latin.
 * ``off``: the text is reported ``not_checked`` with the label ``text not checked`` (decision 348).
 
 Fail-closed invariant: ``matched`` only if at least ``min_agreeing_readers`` distinct, complete

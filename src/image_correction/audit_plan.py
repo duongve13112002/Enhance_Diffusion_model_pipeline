@@ -31,6 +31,9 @@ from image_correction.change_kinds import ChangeKind, ChangeKindGate, ChangeScop
 from image_correction.contracts import CorrectionPolicy, RegistryId
 from image_correction.immutables import deep_freeze, deep_thaw
 
+# Protocol-bound parser limits of one AuditPlan record (the versioned wire schema): a larger
+# plan or text is refused, never truncated. They bound memory while a plan is read; they decide
+# no budget, route or pass rule (call and spend budgets are profile values).
 MAX_PLAN_ITEMS = 512
 MAX_SHORT_TEXT = 2_048
 MAX_LONG_TEXT = 4_096

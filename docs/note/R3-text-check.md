@@ -14,7 +14,7 @@ Task R3-FEATURES-E2 (decisions 346, 347, 348, 458, 512). Evidence class: **code 
 ## Matching
 
 - **Strict:** NFC, then exact.
-- **Lenient:** NFKD, case-fold, drop `Mn` marks only after a Latin base letter (decision 512: Thai, Devanagari and other non-Latin marks are kept, so lenient is never looser than intended there), drop `Z*`, `P*` and `Cf` characters, `đ` reads as `d`; no homoglyph folding. The fold runs to a fixed point (at most 8 rounds).
+- **Lenient:** NFKC, then `fold_composed_letters` (the code, checked 2026-12-12 by probe; it replaces the earlier "NFKD, marks dropped only after a Latin base" text of decision 512): case-fold and reduce each letter to its Unicode base, in every script. A canonical decomposition loses its marks (`é`, `й`→`и`, `ά`→`α`); a letter named `<BASE> WITH <modifier>` reads as that base (`đ`→`d`, and by the same Unicode rule `ø`→`o`, `ł`→`l`, `ħ`→`h`); independent marks (Thai, Devanagari) are kept; `ð`, `þ`, `æ` and cross-script homoglyphs stay different letters. Drop `Z*`, `P*` and `Cf` characters. No per-letter or per-script table. The fold runs to a fixed point (at most 8 rounds). Tests: `tests/unit/test_text_check.py` (letter table by Unicode name and Hypothesis fold invariants).
 - **Unit:** a contiguous run of whole OCR lines. The expected text inside a longer line does not match (decision 512, D1).
 - **Expected text:** a verbatim excerpt of the user prompt (`extract_prompt_excerpt`); one surrounding quote pair is stripped and recorded; anything not found in the prompt is `text_invalid_expected`. The carrier that hands it to the checker is E2d (not built).
 

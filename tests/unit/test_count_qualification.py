@@ -594,6 +594,37 @@ def test_a_run_that_attests_no_positive_probe_never_passes(project_tmp: Path) ->
 
 
 @pytest.mark.parametrize(
+    ("forged", "message"),
+    [
+        (("report",), "verdict differs"),
+        (("summary",), "summary differs"),
+        (("report", "summary"), "summary differs"),
+    ],
+)
+def test_a_stored_pass_of_a_report_that_attests_no_positive_probe_is_refused_on_load(
+    project_tmp: Path, forged: tuple[str, ...], message: str
+) -> None:
+    # The accept side of the cntset-20261210 defect: a stored ``passed: true`` (the report, the
+    # summary or both) over zero attested positives is recomputed from the rows and refused,
+    # whatever the file says; the verdict is never read from the document.
+    count_set, truth = registered(project_tmp, [cups_case(0)])
+    verifier = ScriptedVerifier(
+        truth, status={f"case-000.{index}": RequirementStatus.UNVERIFIABLE for index in range(5)}
+    )
+    report = qualify(project_tmp, pinned(count_set), count_set, verifier)
+    document = report.model_dump(mode="json")
+    if "report" in forged:
+        document["passed"] = True
+    if "summary" in forged:
+        document["summary"]["passed"] = True
+    path = project_tmp / "runs" / "count" / "forged-pass.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(CountQualificationError, match=message):
+        load_report(path, expected_sha256=identity_digest(document))
+
+
+@pytest.mark.parametrize(
     ("rate", "passed"), [(0.5, True), (0.51, False), (0.1, True), (1.5, False)]
 )
 def test_the_attested_positive_share_gate_is_run_wide_at_the_threshold(

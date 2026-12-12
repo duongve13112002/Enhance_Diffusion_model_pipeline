@@ -218,6 +218,16 @@ async def test_diagnostic_report_refuses_usage_above_its_own_budget(
     }
     with pytest.raises(ValidationError, match="call budget is inconsistent"):
         GeminiLiveDiagnosticReport.model_validate(over)
+    # Item 18: the report names the model the run used, and that identity must be a reviewed row.
+    assert report["model_id"] == "gemini-3.1-flash-lite-image"
+    for update, message in (
+        ({"model_id": "gemini-9-unreviewed"}, "not a reviewed Gemini model"),
+        ({"model_id": "gemini-3.1-flash-lite"}, "is a text model, not a image model"),
+        ({"model_revision": "other-hosted"}, "model_revision does not match"),
+        ({"requested_output_resolution": 2048}, "output_resolution 2048 is not supported"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            GeminiLiveDiagnosticReport.model_validate({**report, **update})
 
 
 @pytest.mark.asyncio

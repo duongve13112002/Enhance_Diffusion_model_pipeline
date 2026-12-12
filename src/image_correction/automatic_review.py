@@ -271,8 +271,9 @@ def _reserved_skeleton(value: str) -> str:
 
     NFKC first (width, ligature and mathematical variants), then case folding, then NFKD so
     accents separate, then every format, control, private, unassigned and combining
-    character is dropped and every dash-like character and bounded confusable letter is
-    mapped to its ASCII form. The result is compared with the reserved namespace only.
+    character is dropped and every dash-like character is mapped to ``-``. No confusable
+    letter is mapped; a non-ASCII identity is refused separately (see below). The result is
+    compared with the reserved namespace only.
     """
 
     decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", value).casefold())

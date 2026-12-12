@@ -18,7 +18,6 @@ from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_flash_lite_planner import (
-    GEMINI_FLASH_LITE_PLANNER_MODEL,
     GeminiClientFactory,
     _api_error_status_code,
     _close_client,
@@ -26,6 +25,7 @@ from image_correction.gemini_flash_lite_planner import (
     _safe_api_rejection_kind,
     _safe_schema_field_violation,
 )
+from image_correction.gemini_models import GeminiModelKind, require_reviewed_gemini_model
 from image_correction.requirement_runtime import gemini_call_ledger_from_runtime
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
@@ -46,7 +46,9 @@ class ProbeResult:
     rejection_kind: str
 
 
-def _validate_profile(resolved: ResolvedRuntimeSettings, probe_id: str) -> tuple[str, float, bool]:
+def _validate_profile(
+    resolved: ResolvedRuntimeSettings, probe_id: str
+) -> tuple[str, float, bool, str]:
     if _PROBE_ID.fullmatch(probe_id) is None:
         raise ValueError("probe_id must be a bounded lowercase identifier")
     settings = resolved.settings
@@ -57,7 +59,6 @@ def _validate_profile(resolved: ResolvedRuntimeSettings, probe_id: str) -> tuple
         settings.profile != "r1_gemini_planner_e2e"
         or planner is None
         or not planner.gemini_fallback.enabled
-        or planner.gemini_fallback.model != GEMINI_FLASH_LITE_PLANNER_MODEL
         or planner.gemini_planner_logical_call_limit != 9
         or planner.gemini_fallback.transport_retries != 0
         or not settings.policy.allow_cloud
@@ -70,7 +71,20 @@ def _validate_profile(resolved: ResolvedRuntimeSettings, probe_id: str) -> tuple
     require_supported_cloud_logical_calls(
         "fallback planner", correction.cloud_budget.max_planner_logical_calls
     )
-    return editor.api_key_file, planner.request_timeout_seconds, planner.gemini_fallback.trust_env
+    # The model is the profile's value, accepted only if the profile approves it and the project
+    # reviewed it as a text model (a refusal names the model, never a hard-wired id).
+    require_reviewed_gemini_model(
+        planner.gemini_fallback.model,
+        approved=settings.gemini.approved_models if settings.gemini is not None else (),
+        kind=GeminiModelKind.TEXT,
+        what="minimal Gemini probe model",
+    )
+    return (
+        editor.api_key_file,
+        planner.request_timeout_seconds,
+        planner.gemini_fallback.trust_env,
+        planner.gemini_fallback.model,
+    )
 
 
 def _has_generated_text(response: object) -> bool:
@@ -103,7 +117,7 @@ async def run_probe(
 ) -> ProbeResult:
     """Make at most one paid text-only request; never return its content."""
 
-    secret_path, timeout_seconds, trust_env = _validate_profile(resolved, probe_id)
+    secret_path, timeout_seconds, trust_env, model_id = _validate_profile(resolved, probe_id)
     ledger = call_ledger or gemini_call_ledger_from_runtime(resolved)
     if ledger.limit_for(GeminiCallRole.PLANNER) != 9:
         raise ValueError("minimal Gemini probe requires the nine-call planner ledger")
@@ -132,7 +146,7 @@ async def run_probe(
         try:
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(
-                    model=GEMINI_FLASH_LITE_PLANNER_MODEL,
+                    model=model_id,
                     contents=_PROBE_TEXT,
                 ),
                 timeout=timeout_seconds,

@@ -59,11 +59,11 @@ from image_correction.gemini_correction_route import (
 )
 from image_correction.gemini_editor import (
     GEMINI_BACKEND_ID,
-    GEMINI_MODEL_REVISION,
     GEMINI_RUNTIME_REVISION,
     gemini_adapter_settings_from_runtime,
     gemini_editor_capabilities_from_settings,
 )
+from image_correction.gemini_models import GEMINI_REVIEWED_MODELS
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
 from tests.registry_authority_fixtures import request_for_reviewed_support
@@ -185,7 +185,9 @@ def test_second_read_report_substitution_cannot_mint_concurrency(
             evidence_id="gemini-substituted-report",
             report_sha256=second_digest,
             backend_id=GEMINI_BACKEND_ID,
-            model_revision=GEMINI_MODEL_REVISION,
+            model_revision=GEMINI_REVIEWED_MODELS[
+                gemini_adapter_settings_from_runtime(resolved).model_id
+            ].hosted_revision,
             runtime_revision=GEMINI_RUNTIME_REVISION,
         ),
         mode=ConcurrencyMode.REQUEST_OVERLAP,

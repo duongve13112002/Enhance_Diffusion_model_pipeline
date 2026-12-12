@@ -47,14 +47,8 @@ from image_correction.editor_safetensors import (
 )
 from image_correction.editor_service import EditorServiceConfig
 from image_correction.flux2_editor import Flux2BackendConfig
-from image_correction.gemini_editor import (
-    GEMINI_FLASH_LITE_IMAGE_MODEL,
-    GeminiEditorSettings,
-)
-from image_correction.gemini_flash_lite_planner import (
-    GEMINI_FLASH_LITE_PLANNER_MODEL,
-    GeminiFlashLitePlannerSettings,
-)
+from image_correction.gemini_editor import GeminiEditorSettings
+from image_correction.gemini_flash_lite_planner import GeminiFlashLitePlannerSettings
 from image_correction.image_transfer import ImageTransferSettings
 from image_correction.llama_build import LlamaBuildConfig
 from image_correction.local_editor import SdxlBackendConfig
@@ -71,6 +65,10 @@ from image_correction.resource_settings import ResourceSettings
 from image_correction.sam3_client import Sam3ExternalClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
 from image_correction.vlm_runtime import VlmRequestParameters
+
+# Test-only: today's reviewed Gemini ids; source never pins a model (the profile's model_id does).
+GEMINI_FLASH_LITE_IMAGE_MODEL = "gemini-3.1-flash-lite-image"
+GEMINI_FLASH_LITE_PLANNER_MODEL = "gemini-3.1-flash-lite"
 
 
 def verification_settings(scope: str = "model", **overrides: object) -> dict[str, object]:

@@ -192,20 +192,24 @@ REPORT_ROUTE_KINDS: Final[tuple[CountRouteKind, ...]] = (
 )
 # Protocol-bound: a set digest of all zeros names no registered set (the example's value).
 UNREGISTERED_SHA256: Final = "0" * 64
-# Protocol-bound parser limits: a set and a report are bounded JSON records.
+# Protocol-bound parser limits (they bound what the loader reads into memory and never change
+# spend, a route or a pass rule): a set and a report are bounded JSON records.
 MAX_SET_BYTES: Final = 8 * 1024 * 1024
 MAX_REPORT_BYTES: Final = 64 * 1024 * 1024
+# Protocol-bound record shape: the claims one case lists and the alternative counts one claim
+# accepts are bounded lists of a set file; a larger set is refused, a smaller one is not padded.
 MAX_CLAIMS_PER_CASE: Final = 16
 MAX_ALTERNATIVE_COUNTS: Final = 16
 # Protocol-bound report size accounting (a set is refused when its report could exceed
 # MAX_REPORT_BYTES): the bytes of one row without its claim, case id and language (pinned
 # by a test on the longest value of every field), and the room kept for the route, the
-# thresholds and the summary; the route alone is bounded before any call.
+# thresholds and the summary; the route alone is bounded before any call. They are derived
+# from the record layout, not chosen: a deployment cannot change them without a new schema.
 ROW_FIXED_BYTES: Final = 6144
 REPORT_RESERVE_BYTES: Final = 1024 * 1024
 MAX_ROUTE_BYTES: Final = 256 * 1024
-# Protocol-bound: the run's own concurrency bound (the server's slots bound it further).
-# Protocol-bound project areas: set images, the set file, and reports.
+# Protocol-bound project areas: set images, the set file, and reports (containment roots, not
+# a choice; a path outside them is refused).
 IMAGE_DIRECTORIES: Final = frozenset({"data", "runs"})
 SET_DIRECTORIES: Final = frozenset({"configs", "data", "runs"})
 REPORT_DIRECTORIES: Final = frozenset({"runs"})

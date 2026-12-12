@@ -24,7 +24,6 @@ from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_flash_lite_planner import (
-    GEMINI_FLASH_LITE_PLANNER_MODEL,
     GeminiClientFactory,
     _api_error_status_code,
     _close_client,
@@ -32,6 +31,7 @@ from image_correction.gemini_flash_lite_planner import (
     _safe_api_rejection_kind,
     _safe_schema_field_violation,
 )
+from image_correction.gemini_models import GeminiModelKind, require_reviewed_gemini_model
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.requirement_runtime import gemini_call_ledger_from_runtime
 from image_correction.resources import wait_non_abandonable_task
@@ -141,7 +141,7 @@ def _load_source_image(
 def _validate_profile(
     resolved: ResolvedRuntimeSettings,
     probe_id: str,
-) -> tuple[str, float, bool]:
+) -> tuple[str, float, bool, str]:
     if _PROBE_ID.fullmatch(probe_id) is None:
         raise ValueError("probe_id must be a bounded lowercase identifier")
     settings = resolved.settings
@@ -152,7 +152,6 @@ def _validate_profile(
         settings.profile != "r1_gemini_planner_e2e"
         or planner is None
         or not planner.gemini_fallback.enabled
-        or planner.gemini_fallback.model != GEMINI_FLASH_LITE_PLANNER_MODEL
         or planner.gemini_planner_logical_call_limit != 11
         or planner.gemini_fallback.transport_retries != 0
         or not settings.policy.allow_cloud
@@ -168,7 +167,20 @@ def _validate_profile(
     require_supported_cloud_logical_calls(
         "Gemini cloud editor", correction.cloud_budget.max_editor_logical_calls
     )
-    return editor.api_key_file, planner.request_timeout_seconds, planner.gemini_fallback.trust_env
+    # The model is the profile's value, accepted only if the profile approves it and the project
+    # reviewed it as a text model (a refusal names the model, never a hard-wired id).
+    require_reviewed_gemini_model(
+        planner.gemini_fallback.model,
+        approved=settings.gemini.approved_models if settings.gemini is not None else (),
+        kind=GeminiModelKind.TEXT,
+        what="multimodal Gemini probe model",
+    )
+    return (
+        editor.api_key_file,
+        planner.request_timeout_seconds,
+        planner.gemini_fallback.trust_env,
+        planner.gemini_fallback.model,
+    )
 
 
 def _has_generated_text(response: object) -> bool:
@@ -204,7 +216,7 @@ async def run_probe(
     """Make at most one paid image-plus-text request, without retaining output."""
 
     image = _load_source_image(resolved.project_paths.root, image_path, expected_sha256)
-    secret_path, timeout_seconds, trust_env = _validate_profile(resolved, probe_id)
+    secret_path, timeout_seconds, trust_env, model_id = _validate_profile(resolved, probe_id)
     ledger = call_ledger or gemini_call_ledger_from_runtime(resolved)
     if (
         ledger.limit_for(GeminiCallRole.PLANNER) != 11
@@ -238,7 +250,7 @@ async def run_probe(
         try:
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(
-                    model=GEMINI_FLASH_LITE_PLANNER_MODEL,
+                    model=model_id,
                     contents=types.Content(
                         role="user",
                         parts=[

@@ -389,11 +389,16 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
 SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
     "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
 )
-# Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
-# Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
-# at load, so this only bounds the text a profile may carry.
-# Compatibility values for the pre-889 runtime evidence projection.
+# Artifact-bound (decision 889), never a ceiling: the limit that runtime evidence and
+# qualification digests carried implicitly before decision 889 made
+# ``max_negative_prompt_characters`` a profile field. A profile may state any other value; one
+# equal to this is only left out of the digest projection so earlier evidence keeps its bytes.
+# No validation or admission reads it as a cap.
 LEGACY_SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS = 1_024
+# Protocol-bound (runtime capability) and artifact-bound: a runtime other than vLLM accepts
+# sampling temperatures up to 2.0 only (``VisionSettings.validate_deployment_and_artifacts``);
+# the profile's ``sampling_temperature_max`` may be higher on vLLM, and a value equal to this
+# is left out of the digest projection so earlier evidence keeps its bytes.
 LEGACY_VISION_SAMPLING_TEMPERATURE_MAX = 2.0
 FLUX2_KLEIN_REPOSITORY = "black-forest-labs/FLUX.2-klein-4B"
 FLUX2_KLEIN_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
@@ -3946,8 +3951,10 @@ PROJECT_EDITOR_RUNTIME_ID = "editor-serve"
 # Protocol-bound backend of the managed FLUX.2 Klein listener, which counts prompt tokens
 # itself and refuses ``prompt_too_long`` (decision 64).
 MANAGED_FLUX_LISTENER_BACKEND = "flux2_klein_native_mask"
-# Artifact-bound upper bound of a FLUX.2 Klein route's reference cap (decision 55): the
-# reference area the pinned ``Flux2KleinInpaintPipeline`` targets (1024 x 1024 pixels,
+# Artifact-bound (never a deployment choice) upper bound of a FLUX.2 Klein route's reference
+# cap (decision 55): the profile's ``reference_max_pixels`` may be lower and is refused above
+# this value, because the model was built for no larger reference. It is the reference
+# area the pinned ``Flux2KleinInpaintPipeline`` targets (1024 x 1024 pixels,
 # ``pipeline_flux2_klein_inpaint.py``). That pipeline's own resize is a no-op for the
 # managed adapter's list of references (``VaeImageProcessor.resize`` returns a list
 # unchanged, as for the source in N032), so on the managed route this correction-side
@@ -8138,9 +8145,10 @@ class AutomaticCountRemovalSettings(FrozenConfigModel):
     enabled: StrictBool
     # One selection call; also capped by the remaining job deadline.
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    # The client spends at most one structural repair (``request_validated``). Protocol-bound
-    # capability (R3-CEILING-SWEEP Q3): ``QwenClient.request_validated`` and ``count_removal``
-    # run a one-shot repair, not a loop.
+    # A 0/1 switch, not a count: ``QwenClient.request_validated`` makes exactly one repair request
+    # after a repairable structural failure (one ``_request`` call, no loop), so a larger value
+    # would be ignored and its worst-case call weight (``1 + repairs``) would be wrong.
+    # Protocol-bound (R3-CEILING-SWEEP Q3); ``count_removal.MAX_SCHEMA_REPAIRS`` repeats it.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
 
 
@@ -10513,9 +10521,9 @@ class PlacementPlanningSettings(FrozenConfigModel):
     max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Largest area ratio between a new instance and the mean visible instance.
     max_instance_scale_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
-    # Schema repairs per placement call; the request policy may lower it further. Protocol-bound
-    # capability (R3-CEILING-SWEEP Q3): the one-shot repair of ``audit_service`` and
-    # ``auto_reference_synthesis`` (``min(limits.max_schema_repairs, ...)``) is not a loop.
+    # Schema repairs per placement call (a 0/1 switch); the request policy may lower it further.
+    # Protocol-bound (R3-CEILING-SWEEP Q3): the client makes one repair request, never a loop
+    # (``QwenClient.request_validated``), so a larger value would be ignored.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
     # Cap for each placement call and its repair, never above the vision timeout.
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -11249,9 +11257,10 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     # those stops it". A round that produces nothing still counts, which is why the candidate
     # limit alone is not its bound.
     max_rounds: StrictInt = Field(ge=1)
-    # Protocol-bound: the candidate index space of one job is ``MAX_CANDIDATES_PER_JOB`` (the
-    # bound the request parser uses for ``n``) and the pipeline clamps a round to what is left of
-    # it, so a larger round could never run.
+    # Protocol-bound: the candidate index space of one job is ``MAX_CANDIDATES_PER_JOB`` (4 index
+    # digits of the ``.../candidates/{index}`` route, also the request parser's bound for ``n``)
+    # and the pipeline clamps a round to what is left of it, so a larger round could never run.
+    # The number of rounds and the seed draws stay profile values with no source ceiling.
     candidates_per_round: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
     # Protocol-bound (mathematical domain): a share of ``job_seconds``; above 1 no round could
     # fit the job deadline, which the start rule already checks.

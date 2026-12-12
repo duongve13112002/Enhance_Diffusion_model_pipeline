@@ -183,6 +183,71 @@ async def test_minimal_probe_uses_the_fallback_blocks_trust_env(
 
 
 @pytest.mark.asyncio
+async def test_minimal_probe_sends_the_profile_model_and_refuses_an_unusable_one(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """Item 18: the probe names no model of its own; the profile's model decides."""
+
+    resolved, ledger, loader = _fixture(project_root, project_tmp)
+    await _seed_seven(ledger)
+    requests: list[httpx.Request] = []
+    result = await run_probe(
+        resolved,
+        "model-probe",
+        secret_loader=loader,  # type: ignore[arg-type]
+        client_factory=_factory(requests),
+        call_ledger=ledger,
+    )
+    planner = resolved.settings.requirement_planner
+    assert result.status == "generated" and planner is not None
+    assert f"/models/{planner.gemini_fallback.model}:generateContent" in str(requests[0].url)
+    gemini = resolved.settings.gemini
+    assert gemini is not None
+    for update, message in (
+        ({"model": "gemini-9-unreviewed"}, "not a reviewed Gemini model"),
+        ({"model": "gemini-3.1-flash-lite-image"}, "is a image model, not a text model"),
+    ):
+        bad_fallback = planner.gemini_fallback.model_copy(update=update)
+        bad = replace(
+            resolved,
+            settings=resolved.settings.model_copy(
+                update={
+                    "requirement_planner": planner.model_copy(
+                        update={"gemini_fallback": bad_fallback}
+                    )
+                }
+            ),
+        )
+        with pytest.raises(ValueError, match=message):
+            await run_probe(
+                bad,
+                "bad-model-probe",
+                secret_loader=loader,  # type: ignore[arg-type]
+                client_factory=_factory([]),
+                call_ledger=ledger,
+            )
+    unapproved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={
+                "gemini": gemini.model_copy(
+                    update={"approved_models": ("gemini-3.1-flash-lite-image",)}
+                )
+            }
+        ),
+    )
+    with pytest.raises(ValueError, match=r"not in gemini\.approved_models"):
+        await run_probe(
+            unapproved,
+            "unapproved-model-probe",
+            secret_loader=loader,  # type: ignore[arg-type]
+            client_factory=_factory([]),
+            call_ledger=ledger,
+        )
+    assert await ledger.used(GeminiCallRole.PLANNER) == 8
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [400, 429])
 async def test_minimal_probe_provider_rejection_has_one_attempt_and_no_leak(
     project_root: Path, project_tmp: Path, status: int

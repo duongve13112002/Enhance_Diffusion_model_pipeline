@@ -38,8 +38,11 @@ class GeminiReviewedModel:
 
 GEMINI_SDK_REVISION = "google-genai-2.23.0"
 
-# Artifact-bound: ids reviewed on 2026-10-10 against
+# Artifact-bound (CLAUDE.md section 5): ids reviewed on 2026-10-10 against
 # https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image and the SDK pin.
+# These rows are immutable approved identity, not a choice: a profile picks its model through
+# ``model_id`` and ``gemini.approved_models`` and no source path names a row, so adding a
+# reviewed model is a new row here and never a logic change.
 GEMINI_REVIEWED_MODELS: Mapping[str, GeminiReviewedModel] = MappingProxyType(
     {
         "gemini-3.1-flash-lite-image": GeminiReviewedModel(
@@ -85,6 +88,32 @@ def require_reviewed_gemini_model(
         raise ValueError(
             f"{what} {model_id!r} is a {reviewed.kind.value} model, not a {kind.value} model"
         )
+    return reviewed
+
+
+def require_reviewed_evidence_identity(
+    model_id: object,
+    model_revision: object,
+    output_resolution: int | None,
+    *,
+    kind: GeminiModelKind,
+    what: str,
+) -> GeminiReviewedModel:
+    """Check the model identity an evidence report claims against the reviewed registry.
+
+    The report names the model the run actually used; that model must be a reviewed row of
+    ``kind``, the hosted revision must be that row's, and an output size (when the report has
+    one) must be a size the row documents. Whether the profile approves the model is checked
+    by the loader against ``gemini.approved_models``.
+    """
+
+    reviewed = require_reviewed_gemini_model(
+        model_id, approved=GEMINI_REVIEWED_MODELS, kind=kind, what=what
+    )
+    if model_revision != reviewed.hosted_revision:
+        raise ValueError(f"{what} model_revision does not match the reviewed {reviewed.model_id!r}")
+    if output_resolution is not None:
+        require_output_resolution(reviewed, output_resolution, what)
     return reviewed
 
 

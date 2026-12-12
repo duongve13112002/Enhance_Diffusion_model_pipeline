@@ -4492,6 +4492,7 @@ Details: [docs/note/R3-reference-second-look.md](docs/note/R3-reference-second-l
 - **Config:** required `second_look` block, `mode: "off"` in all six committed profiles; the live keys go into the ignored local profiles by the PM.
 - **Open:** the second look adds about one call per bound row per candidate; its latency and its real catch rate are unmeasured.
 
+<<<<<<< ours
 ## Identity judge route (decision 950, task idjudge, 2026-12-12; R-261, R-234, R-260)
 
 Details: [docs/note/R3-identity-judge-route.md](docs/note/R3-identity-judge-route.md).
@@ -4501,3 +4502,11 @@ Details: [docs/note/R3-identity-judge-route.md](docs/note/R3-identity-judge-rout
 - **Decision (role):** reuse `reference_verify_primary` / Gemini `reference_verify` (already granted in the laptop window and its manifest); a new role would need new grant tables, ledger limits and manifest hashes. The role's per-job cap and window ceilings hold `reference_verification.calls_per_job + identity_judge.max_calls_per_job` (`reference_role_calls`).
 - **Accepted limit, PM decision pending user review:** identity is still judged for a candidate that already has a violated row (the cap bounds the spend); the committed profiles keep the local judge until the PM sets the local override.
 - **Open:** the live effect on vn-01 and the added latency are unmeasured.
+=======
+## Audit fix batch 2: fold contract, model literals, literal classes (decision 953, task auditfix2, 2026-12-12; R-261)
+
+- **Fold contract (audit 16):** `lenient_key` keeps its code (NFKC, then `fold_composed_letters`: canonical decomposition, then the Unicode name `<BASE> WITH <modifier>`); the contract text was wrong ("NFKD", "a different letter still fails") and now states the rule. Side effect: `ø`, `ł`, `ħ` read as `o`, `l`, `h` in lenient mode exactly as `đ` does (Q4, decisions 346/347); `ð`, `þ`, `æ` and cross-script homoglyphs still fail. No per-letter table; Hypothesis properties pin the script invariant. [R3-text-check](docs/note/R3-text-check.md).
+- **Model literals (audit 18):** no source module but `gemini_models.py` holds a reviewed Gemini model id or hosted revision. The probes send the profile's model (refused unless reviewed, of the right kind and in `gemini.approved_models`); smoke and reference evidence carry `model_id`, `model_revision` and resolution as plain fields checked by `require_reviewed_evidence_identity`. AST guard: `test_gemini_model_identities.py`.
+- **Literal classes (audit 12, 17):** each retained literal named by the audit carries one class in its comment (`claude_settings` thinking minimum: protocol-bound API minimum; `count_qualification` limits: protocol-bound parser limits; `FLUX_REFERENCE_MAX_PIXELS`: artifact-bound; `LEGACY_*` caps: artifact-bound digest compatibility, the temperature one also a runtime capability). `max_schema_repairs` (0/1: `request_validated` makes one repair request), `candidates_per_round` (4-digit candidate route index) and SAM `max_count` (SAM query bound 128) stay protocol-bound with their code reason; their refusal tests exist.
+- **Count report pass (audit 2):** a stale artifact, not a code path: `report-vlm-qwen2b.json` predates `min_attested_positive_rate`, so the loader refuses it ("thresholds.min_attested_positive_rate: Field required"); `summarise` needs `attested_positives / positives >= rate > 0`. New test: a stored `passed: true` over zero attested positives is refused on load (report, summary or both).
+>>>>>>> theirs

@@ -61,7 +61,8 @@ from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 from image_correction.wait_limits import bounded_wait
 
-GEMINI_FLASH_LITE_PLANNER_MODEL: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
+# Artifact-bound: the installed ``google-genai`` SDK pin. The planner model is never pinned in
+# source: it is the profile's ``model_id`` checked against ``GEMINI_REVIEWED_MODELS``.
 GEMINI_PLANNER_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = "google-genai-2.23.0"
 _ALLOWED_SOURCE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 _LOGGER = logging.getLogger(__name__)

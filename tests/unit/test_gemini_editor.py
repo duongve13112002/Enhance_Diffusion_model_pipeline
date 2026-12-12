@@ -61,7 +61,6 @@ from image_correction.gemini_call_ledger import (
     GeminiCallRole,
 )
 from image_correction.gemini_editor import (
-    GEMINI_FLASH_LITE_IMAGE_MODEL,
     GeminiEditorAdapter,
     GeminiEditorSettings,
     gemini_adapter_settings_from_runtime,
@@ -71,7 +70,7 @@ from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN, PlannedEdit
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.secrets import LoadedSecret
-from tests.config_factories import make_gemini_editor_settings
+from tests.config_factories import GEMINI_FLASH_LITE_IMAGE_MODEL, make_gemini_editor_settings
 from tests.sqlite_support import TEST_SQLITE_POLICY
 
 DUMMY_KEY = "unit-test-key-never-sent"

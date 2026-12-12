@@ -39,6 +39,10 @@ def fold_composed_letters(text: str) -> str:
 
     NFC first makes canonical equivalents identical. Only a letter's own decomposition
     loses marks, so independent vowel/tone marks remain without any script exception.
+    A letter named ``<BASE> WITH <modifier>`` in the Unicode database (stroke, bar, hook) is
+    read as its named base even though it has no canonical decomposition; no per-letter or
+    per-script table is involved, so ``đ``, ``ø``, ``ł`` and ``ħ`` fold alike. A letter whose
+    name carries no such modifier (``ð``, ``þ``, ``æ``) is kept, so a different letter fails.
     """
 
     pieces: list[str] = []

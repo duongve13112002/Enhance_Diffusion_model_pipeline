@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from image_correction.ocr_contracts import (
@@ -1033,6 +1033,65 @@ def test_property_the_lenient_key_holds_no_dropped_character(text: str) -> None:
     for char in lenient_key(text):
         category = unicodedata.category(char)
         assert not char.isspace() and category != "Cf" and category[0] not in "ZP"
+
+
+@pytest.mark.parametrize("letter", ["đ", "ø", "ł", "ħ", "ƶ", "ƀ", "ɨ", "ᵽ", "ꞥ"])
+def test_a_letter_named_with_a_modifier_reads_as_its_named_base_not_by_a_letter_table(
+    letter: str,
+) -> None:
+    """Item 16: the contract says Unicode data decides; the same rule serves every such letter."""
+
+    name, separator, _ = unicodedata.name(letter).partition(" WITH ")
+    assert separator
+    base = unicodedata.lookup(name)
+    assert unicodedata.decomposition(letter) == ""
+    assert lenient_key(letter) == lenient_key(base) == base.casefold()
+    assert strict_key(letter) != strict_key(base)
+    assert status((present(letter),), base)[0] == "matched"
+    assert status((present(letter),), base, mode="strict")[0] == "mismatch"
+
+
+@pytest.mark.parametrize("letter", ["ð", "þ", "æ", "ə", "ı", "ʃ"])
+def test_a_letter_unicode_does_not_name_as_a_modified_base_is_a_different_letter(
+    letter: str,
+) -> None:
+    assert " WITH " not in unicodedata.name(letter)
+    for ascii_letter in "abcdefghijklmnopqrstuvwxyz":
+        assert lenient_key(letter) != ascii_letter
+        assert status((present(letter),), ascii_letter)[0] == "mismatch"
+
+
+@settings(max_examples=examples(300))
+@given(st.characters(categories=["L"]))
+def test_property_a_lenient_letter_never_leaves_its_script_or_gains_a_mark(letter: str) -> None:
+    """Fold invariant: the key stays in the letter's script and never invents a mark."""
+
+    assume(unicodedata.normalize("NFKC", letter) == letter)
+    key = lenient_key(letter)
+    assert {_script_word(char) for char in key} <= _script_words(letter)
+
+
+@settings(max_examples=examples(300))
+@given(st.characters(categories=["L"]), st.characters(categories=["L"]))
+def test_property_letters_of_two_scripts_never_share_a_lenient_key(first: str, second: str) -> None:
+    """Fold invariant: no homoglyph of another script is folded into the same key."""
+
+    assume(unicodedata.normalize("NFKC", first) == first)
+    assume(unicodedata.normalize("NFKC", second) == second)
+    if _script_words(first).isdisjoint(_script_words(second)):
+        assert lenient_key(first) != lenient_key(second)
+
+
+def _script_word(char: str) -> str:
+    """The first word of a character's Unicode name, the script name for a letter."""
+
+    return unicodedata.name(char, "").split(" ", 1)[0]
+
+
+def _script_words(letter: str) -> set[str]:
+    """The script words of a letter's case-folded form (``Ↄ`` folds to a Latin letter)."""
+
+    return {_script_word(char) for char in letter.casefold()}
 
 
 Outcome = st.sampled_from(["match", "mismatch", "failed", "truncated"])

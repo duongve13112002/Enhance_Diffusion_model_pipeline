@@ -18,7 +18,6 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from image_correction.gemini_flash_lite_planner import (
-    GEMINI_FLASH_LITE_PLANNER_MODEL,
     GEMINI_PLANNER_RUNTIME_REVISION,
     GeminiFlashLitePlannerProvider,
     GeminiFlashLitePlannerSettings,
@@ -42,7 +41,11 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt,
 )
 from image_correction.secrets import LoadedSecret
-from tests.config_factories import make_gemini_planner_settings, make_requirement_planner_service
+from tests.config_factories import (
+    GEMINI_FLASH_LITE_PLANNER_MODEL,
+    make_gemini_planner_settings,
+    make_requirement_planner_service,
+)
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 

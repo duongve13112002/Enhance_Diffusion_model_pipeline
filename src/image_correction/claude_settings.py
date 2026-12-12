@@ -1441,6 +1441,9 @@ class ClaudeRoleInference(ClaudeConfigModel):
     ``output_config.effort`` of that role's requests. The capability snapshot bounds every row."""
 
     thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
+    # Protocol-bound: 1024 is the Messages API's documented minimum ``budget_tokens`` of
+    # enabled thinking (docs/note/N069-claude-api-provider.md); the profile picks the budget
+    # above it and ``max_output_tokens`` bounds it from above (checked below, no source cap).
     thinking_budget_tokens: StrictInt | None = Field(ge=1024)
     thinking_display: Literal["omitted", "summarized"] | None
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None
