@@ -13,6 +13,19 @@ validator's row rule: an entity with change kind `object_add` (every depicted en
 generation) is `final`; `retained` is for an entity whose change kind is not add, remove or
 replace. V41 adds one sentence: a negative whose `negative_target` is an entity index states only
 that entity's absence and carries no `count_*` field. The validator rule is the next paragraph.
+An edit job of this planner takes `REQUIREMENT_LEDGER_V42`: V41 plus one sentence stating the
+validator's undeclared-text rule (every letter and digit of an edit prompt lies in a requirement
+excerpt or a `non_visual` row, the command word and articles included; an add command is a
+`non_visual` row, not a flagged event). A generation job keeps V41.
+
+**Undeclared edit text (edplan).** `segment_uncovered` carries the offsets of each run of prompt
+text no excerpt or `non_visual` row covers: `trace.uncovered` and `detail.uncovered` hold one
+`(segment, start, end)` per run, trimmed to its first and last letter or digit, and the issue span
+is their extent (it was the whole segment). `uncovered_word_segment_count` still counts the retired
+`words_uncovered` issue only and stays 0 for payload v6; `detail.uncovered_count` is the real
+count. The repair request names each run by its quote and segment offsets (at most 8 runs, 80
+characters each) and the legal homes: widen an adjacent excerpt, add an item, or list it in
+`non_visual`.
 
 **Count on an entity-targeted negative.** Such a negative may carry only the count that restates its
 absence: `count_basis` `total` or `at_most` with `count_value` 0 and no `count_value_high`; the
@@ -312,7 +325,7 @@ Cause: [R3_V20_ENH_TASK](../tasks/R3_V20_ENH_TASK.md). e2e-027 (`the single word
   | `string_not_unicode` | A string that is not valid Unicode (a lone surrogate). |
 
   The same classifier serves the local planner, the Claude planner client and the merged plan; a code is a fixed label, never input text.
-- **Saved failing reply (decision 551).** `requirement_planner.schema_failure_capture: {enabled, directory}` (both required; `enabled: false` and `./runs/planner-schema-failures` in every committed profile). On, a reply the payload model refuses is written once as `<response_sha256>.json` (opened `xb`, never overwritten) under a directory that must resolve inside `runs/` (`runs/` is Git-ignored). The record holds the reply text, its sha256, provider, model, call id, attempt (`first`/`repair`), path (`local`/`claude`/`merged`) and the classification; never headers, keys or the request. The planner can capture its first attempt and repair; a record over `max_response_bytes` is not saved (`too_large`). The bound is on the saved record, not the reply text: its ASCII escapes make a non-ASCII reply about 3x larger (a 10,000-byte reply gave 30,273 bytes). The result is the evidence label `schema_failure_capture` (`written`, `exists`, `too_large`, `failed`); a write error never changes the planning outcome. Claude stage client also captures bounded malformed JSON for other stage roles when this switch is on. Credential-bearing replies are withheld. Offline replay: `python scripts/replay_planner_schema_failure.py <record under runs/> --max-response-bytes N` prints codes, error types and locations, never a value ([note](../docs/note/N021-qwen-planner-private-failure-capture.md)).
+- **Saved failing reply (decision 551).** `requirement_planner.schema_failure_capture: {enabled, directory}` (both required; `enabled: false` and `./runs/planner-schema-failures` in every committed profile). On, a reply the payload model refuses, or a schema-valid reply whose attempt ends `incomplete_coverage` (edplan: any planner provider; the record then has `classification: null` and `coverage_issue_codes`, the blocking issue codes, and replay says the schema passed), is written once as `<response_sha256>.json` (opened `xb`, never overwritten) under a directory that must resolve inside `runs/` (`runs/` is Git-ignored). The record holds the reply text, its sha256, provider, model, call id, attempt (`first`/`repair`), path (`local`/`claude`/`merged`) and the classification; never headers, keys or the request. The planner can capture its first attempt and repair; a record over `max_response_bytes` is not saved (`too_large`). The bound is on the saved record, not the reply text: its ASCII escapes make a non-ASCII reply about 3x larger (a 10,000-byte reply gave 30,273 bytes). The result is the evidence label `schema_failure_capture` (`written`, `exists`, `too_large`, `failed`); a write error never changes the planning outcome. Claude stage client also captures bounded malformed JSON for other stage roles when this switch is on. Credential-bearing replies are withheld. Offline replay: `python scripts/replay_planner_schema_failure.py <record under runs/> --max-response-bytes N` prints codes, error types and locations, never a value ([note](../docs/note/N021-qwen-planner-private-failure-capture.md)).
 - **Not run.** The live effect of the V20 sentence is `not_run`: the e2e-027 retest is the two-call window `scripts/planner_effort_ab.py --design v20-e2e027` ([manifest](../configs/evaluation/planner-v20-e2e027-retest-20261031.json), [window overlay](../configs/overlays/planner-v20-retest-window.example.yaml)), run only on the user's per-run go.
 
 ## Where `requested_edit` goes (decision 554; V21, widened by decision 561)

@@ -632,8 +632,9 @@ class PlannerAttemptEvidence(LedgerModel):
     operation_retag: OperationRetagEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # Decision 551: what the opt-in saved-reply write of a schema-failing attempt did. Omitted
-    # while absent (switch off), so stored attempts keep their bytes.
+    # Decision 551: what the opt-in saved-reply write of a schema-failing (or, edplan, a
+    # schema-valid but coverage-failing) attempt did. Omitted while absent (switch off), so stored
+    # attempts keep their bytes.
     schema_failure_capture: PlannerCaptureLabel | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -748,10 +749,13 @@ class PlannerAttemptEvidence(LedgerModel):
         ):
             raise ValueError("schema error category requires schema failure")
         if self.schema_failure_capture is not None and (
-            self.outcome is not PlannerAttemptOutcome.SCHEMA_FAILURE
+            self.outcome
+            not in {PlannerAttemptOutcome.SCHEMA_FAILURE, PlannerAttemptOutcome.INCOMPLETE_COVERAGE}
             and not received_response_failure
         ):
-            raise ValueError("a saved failing reply requires a schema or received response failure")
+            raise ValueError(
+                "a saved failing reply requires a schema, coverage or received response failure"
+            )
         if self.schema_error_locations and self.schema_error_category != "payload_validation":
             raise ValueError("schema locations require payload validation failure")
         if self.schema_error_codes and (
@@ -2541,6 +2545,10 @@ class PlannerIssue:
     target_item: int | None = None
     dependent_item: int | None = None
     selector_index: int | None = None
+    # Prompt offsets (code points, end exclusive) of the text a ``segment_uncovered`` issue found
+    # outside every declared span; empty for any other issue. Offsets only: the repair prompt
+    # reads the quote back from the prompt it already holds.
+    spans: tuple[tuple[int, int], ...] = ()
 
     @property
     def blocking(self) -> bool:
@@ -3613,6 +3621,7 @@ def _resolve_planner_reply(
     segments = planner_segments(original)
     by_index = {item.index: item for item in segments}
     issues: list[PlannerIssue] = []
+    uncovered_runs: list[tuple[int, int, int]] = []
     places: dict[int, tuple[int, int]] = {}
     base_keys: dict[int, tuple[int, int, RequirementKind]] = {}
     represented: set[int] = set()
@@ -3876,17 +3885,22 @@ def _resolve_planner_reply(
         evidence.extend((selector.start, selector.end) for selector in selectors)
         covered = sorted(evidence)
         for segment in segments:
-            if _has_uncovered_material(raw, segment, covered):
+            runs = _uncovered_runs(raw, segment, covered)
+            if runs:
+                uncovered_runs.extend((segment.index, start, end) for start, end in runs)
                 issues.append(
                     PlannerIssue(
-                        "segment_uncovered", segment.index, "Edit segment has undeclared text."
+                        "segment_uncovered",
+                        segment.index,
+                        "Edit segment has undeclared text.",
+                        spans=runs,
                     )
                 )
     trace = PlannerReplyTrace(
         item_spans=tuple(places.get(index) for index in range(len(payload.requirements))),
         duplicate_of=tuple(duplicate.get(index) for index in range(len(payload.requirements))),
         segment_spans=tuple((item.index, item.start, item.end) for item in segments),
-        uncovered=(),
+        uncovered=tuple(uncovered_runs),
         source_selectors=selectors,
         non_visual_spans=tuple(nonvisual_spans),
     )
@@ -3962,15 +3976,41 @@ def _selector_span(raw: str, segment: PromptSegment, excerpt: str) -> Span | Non
     return start, end
 
 
-def _has_uncovered_material(raw: str, segment: PromptSegment, evidence: Sequence[Span]) -> bool:
+def _alnum_run(raw: str, start: int, end: int) -> Span | None:
+    """The part of ``raw[start:end]`` from its first to its last alphanumeric character."""
+
+    first = next((i for i in range(start, end) if raw[i].isalnum()), None)
+    if first is None:
+        return None
+    last = next(i for i in range(end - 1, first - 1, -1) if raw[i].isalnum())
+    return first, last + 1
+
+
+def _uncovered_runs(raw: str, segment: PromptSegment, evidence: Sequence[Span]) -> tuple[Span, ...]:
+    """Every gap of the segment that holds an alphanumeric character and no declared span.
+
+    ``evidence`` is sorted by start. A gap is trimmed to its first and last alphanumeric
+    character, so the run names the text the reply left out and nothing around it. The rule is
+    structural (character class and offsets); no word is read.
+    """
+
+    runs: list[Span] = []
     cursor = segment.start
     for start, end in evidence:
         if end <= cursor or start >= segment.end:
             continue
-        if any(char.isalnum() for char in raw[cursor : max(cursor, start)]):
-            return True
+        run = _alnum_run(raw, cursor, max(cursor, start))
+        if run is not None:
+            runs.append(run)
         cursor = min(segment.end, max(cursor, end))
-    return any(char.isalnum() for char in raw[cursor : segment.end])
+    tail = _alnum_run(raw, cursor, segment.end)
+    if tail is not None:
+        runs.append(tail)
+    return tuple(runs)
+
+
+def _has_uncovered_material(raw: str, segment: PromptSegment, evidence: Sequence[Span]) -> bool:
+    return bool(_uncovered_runs(raw, segment, evidence))
 
 
 def _selector_overlap(a: Span, b: Span) -> bool:
@@ -4487,6 +4527,9 @@ class PlannerReplyAnalysis:
             "unmatched_excerpt_count": sum(
                 item.code in {"excerpt_not_found", "segment_invalid"} for item in self.issues
             ),
+            # Legacy counter: only the retired ``words_uncovered`` issue feeds it, so it stays 0 for
+            # a payload-v6 reply (stored evidence pins this rule). The real measure of undeclared
+            # text is ``detail.uncovered`` / ``detail.uncovered_count``.
             "uncovered_word_segment_count": sum(
                 item.code == "words_uncovered" for item in self.issues
             ),
@@ -4544,7 +4587,10 @@ def analyse_planner_reply(
     entries: list[PlannerDetailIssue] = []
     for issue in issues:
         span = None
-        if issue.code in {"segment_uncovered", "segment_not_atomic"}:
+        if issue.code == "segment_uncovered" and issue.spans:
+            # The extent of the undeclared text; the runs themselves are in ``uncovered``.
+            span = (issue.spans[0][0], issue.spans[-1][1])
+        elif issue.code in {"segment_uncovered", "segment_not_atomic"}:
             span = segment_spans.get(issue.segment)
         elif issue.item is not None and issue.item < len(trace.item_spans):
             span = trace.item_spans[issue.item]

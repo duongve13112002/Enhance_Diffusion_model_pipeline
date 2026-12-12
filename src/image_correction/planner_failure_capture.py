@@ -1,4 +1,5 @@
-"""Opt-in, project-local copy of a planner reply that failed the schema (decision 551).
+"""Opt-in, project-local copy of a planner reply that failed the schema (decision 551) or, with
+``coverage_codes``, passed it and then failed coverage or binding (edplan).
 
 The reply is model text about the user's prompt. It is written once per response digest under a
 validated ``runs/`` subdirectory, next to its fixed-label classification and the identity of the
@@ -34,7 +35,7 @@ _LOG = logging.getLogger(__name__)
 
 # Artifact-bound: the schema tag of a saved record, read by the offline replay only.
 CAPTURE_SCHEMA_VERSION: Final = "planner-schema-failure-v1"
-CapturePath = Literal["local", "claude", "merged"]
+CapturePath = Literal["local", "claude", "merged", "other"]
 CaptureAttempt = Literal["first", "repair"]
 SHA256_PATTERN: Final = re.compile(r"[0-9a-f]{64}")
 
@@ -54,6 +55,9 @@ class FailedReply:
     # The merged reply's closed refusal code (it may name a failure other than the plan's).
     failure_code: str | None = None
     planner_payload_version: Literal["5", "6"] = PLANNER_PAYLOAD_CONTRACT_VERSION
+    # Closed codes of the blocking issues of a schema-valid reply that failed coverage or binding
+    # (``classification`` is then ``None``); empty for a schema refusal.
+    coverage_codes: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         return f"FailedReply(path={self.path!r}, attempt={self.attempt!r}, content=<redacted>)"
@@ -157,6 +161,9 @@ def _record(reply: FailedReply) -> bytes:
         ),
         "response_text": reply.content,
     }
+    if reply.coverage_codes:
+        # Only a coverage failure carries the key, so a schema-refusal record keeps its bytes.
+        record["coverage_issue_codes"] = list(reply.coverage_codes)
     # ASCII escapes keep a lone surrogate of the reply round-trippable through JSON.
     return json.dumps(
         record, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False

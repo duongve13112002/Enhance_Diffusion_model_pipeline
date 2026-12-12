@@ -1838,6 +1838,39 @@ class RequirementPlannerService:
         )
         if order_run is not None and order_run.evidence is not None:
             evidence = evidence.model_copy(update={"order_check": order_run.evidence})
+        if (
+            outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+            and self._failure_capture is not None
+        ):
+            # A schema-valid reply that fails coverage or binding is still model text worth
+            # replaying offline: the schema capture never sees it (edplan).
+            evidence = evidence.model_copy(
+                update={
+                    "schema_failure_capture": self._failure_capture.save(
+                        FailedReply(
+                            content=completion.content,
+                            sha256=completion.sha256,
+                            provider_id=provider.descriptor.provider_id,
+                            model_id=provider.descriptor.model_id,
+                            call_id=None,
+                            attempt=("repair" if attempt is PlannerAttemptKind.REPAIR else "first"),
+                            path=(
+                                "claude"
+                                if provider.descriptor.provider_id == PROVIDER_CLAUDE
+                                else "local"
+                                if provider.descriptor.local_runtime
+                                else "other"
+                            ),
+                            classification=None,
+                            planner_payload_version=planner_payload_version(self._wire_revision),
+                            coverage_codes=tuple(
+                                sorted({item.code for item in issues if item.blocking})
+                            ),
+                        ),
+                        max_bytes=self._max_response_bytes,
+                    )
+                }
+            )
         if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
             # The detail overran a protocol bound: record it as cut and keep the plan untrusted.
             _record_attempt(attempts, evidence)
@@ -2660,6 +2693,13 @@ _CONTEXTUAL_PLANNER_TEXT = (
     " obligations, counts and preservation in requirements. Cover all meaningful edit text"
     " with bound excerpts, especially constraints on unchanged content."
 )
+# Wire v16 edit jobs only (the validator's undeclared-text rule applies to no other job): the
+# rule as the validator applies it, and where an add command goes (edplan).
+_PLANNER_EDIT_COVERAGE_TEXT = (
+    " In an edit prompt every letter and digit lies inside a requirement excerpt or a non_visual"
+    " row, the command word and each article included; an add command is a non_visual row, not a"
+    " flagged event."
+)
 
 
 _PLANNER_IMAGE_TEXT = (
@@ -2781,7 +2821,49 @@ def _item_label(issue: PlannerIssue, excerpts: Mapping[int, str]) -> str:
     return f"item {issue.item}" if excerpt is None else f"item {issue.item} ({excerpt!r})"
 
 
-def _feedback_text(issue: PlannerIssue, excerpts: Mapping[int, str] | None = None) -> str:
+# Protocol-bound: the size of the repair feedback naming undeclared text. Offsets stay exact; a
+# longer quote or a further run is cut, never summarised.
+_UNDECLARED_MAX_RUNS: Final = 8
+_UNDECLARED_MAX_QUOTE: Final = 80
+
+
+def _undeclared_text_feedback(issue: PlannerIssue, raw: str, segment_start: int) -> str:
+    """Name each run of undeclared prompt text by quote and segment offsets, and the legal homes.
+
+    The quote is prompt text the repair request already carries; the offsets are code points
+    from the segment start, end exclusive. Nothing here reads a word: the runs are the validator's
+    own structural result.
+    """
+
+    runs = [
+        f"{raw[start:end][:_UNDECLARED_MAX_QUOTE]!r} (characters "
+        f"{start - segment_start}-{end - segment_start})"
+        for start, end in issue.spans[:_UNDECLARED_MAX_RUNS]
+    ]
+    return (
+        f"segment {issue.segment}: {issue.code}: this prompt text lies outside every item "
+        f"excerpt and every non_visual row: {'; '.join(runs)}. Every letter and digit of an edit "
+        "prompt must lie inside the excerpt of an item or of a non_visual row: widen an adjacent "
+        "item's excerpt over it, add an item for it, or list it in non_visual. Keep every other "
+        "item unchanged"
+    )
+
+
+def _feedback_text(
+    issue: PlannerIssue,
+    excerpts: Mapping[int, str] | None = None,
+    *,
+    raw: str | None = None,
+    segment_starts: Mapping[int, int] | None = None,
+) -> str:
+    if (
+        issue.code == "segment_uncovered"
+        and issue.spans
+        and raw is not None
+        and segment_starts is not None
+        and issue.segment in segment_starts
+    ):
+        return _undeclared_text_feedback(issue, raw, segment_starts[issue.segment])
     label = _item_label(issue, excerpts or {})
     where = f"segment {issue.segment}" + (f", {label}" if label else "")
     if issue.code in {"binding_inference_conflict", "binding_fan_out"}:
@@ -2946,6 +3028,8 @@ def render_requirement_planner_prompt_for_envelopes(
         )
     if edit_instruction:
         system_text += _PLANNER_EDIT_OPERATION_TEXT
+        if wire_revision == "v16":
+            system_text += _PLANNER_EDIT_COVERAGE_TEXT
     if language_fields:
         system_text += _PLANNER_FIELDS_TEXT
         if count_noun:
@@ -2978,6 +3062,8 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = (
             "REQUIREMENT_LEDGER_RETAG_REPAIR_V39"
             if operation_retag_allowed
+            else "REQUIREMENT_LEDGER_V42"
+            if edit_instruction
             else "REQUIREMENT_LEDGER_V41"
         )
     payload: dict[str, Any] = {
@@ -3017,7 +3103,16 @@ def render_requirement_planner_prompt_for_envelopes(
         payload["previous_output_as_untrusted_json_string"] = previous_content
     if feedback:
         excerpts = _previous_excerpts(previous_content)
-        payload["problems"] = [_feedback_text(item, excerpts) for item in feedback]
+        segment_starts = {item.index: item.start for item in segments}
+        payload["problems"] = [
+            _feedback_text(
+                item,
+                excerpts,
+                raw=original_prompt.raw_content,
+                segment_starts=segment_starts,
+            )
+            for item in feedback
+        ]
     if schema_field_problems:
         payload["schema_validation_problems"] = list(schema_field_problems)
     if schema_error_codes:

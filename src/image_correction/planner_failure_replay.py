@@ -7,6 +7,7 @@ classifier, so a validator or classifier change can be checked against a real fa
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +55,7 @@ class SavedReply:
     classification: dict[str, Any] | None
     response_text: str
     planner_payload_version: str | None = None
+    coverage_issue_codes: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         return f"SavedReply(sha256={self.response_sha256!r}, text=<redacted>)"
@@ -91,6 +93,11 @@ def load_saved_reply(raw: bytes) -> SavedReply:
     call_id = record.get("call_id")
     classification = record.get("classification")
     planner_payload_version = record.get("planner_payload_version")
+    coverage = record.get("coverage_issue_codes", [])
+    if not isinstance(coverage, list) or not all(
+        isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code) for code in coverage
+    ):
+        raise ValueError("saved reply has an invalid shape")
     if (
         SHA256_PATTERN.fullmatch(sha) is None
         or not (call_id is None or isinstance(call_id, str))
@@ -112,6 +119,7 @@ def load_saved_reply(raw: bytes) -> SavedReply:
         classification=classification,
         response_text=text,
         planner_payload_version=planner_payload_version,
+        coverage_issue_codes=tuple(coverage),
     )
 
 
@@ -176,6 +184,11 @@ def replay_saved_reply(saved: SavedReply, *, max_response_bytes: int) -> ReplayR
             planner_error_details(invalid, limit=REPLAY_DETAIL_LIMIT),
         )
     note = "the payload passes the current validator"
+    if saved.coverage_issue_codes:
+        note = (
+            "the payload passes the schema validator; the saved attempt failed coverage or "
+            f"binding: {', '.join(saved.coverage_issue_codes)}"
+        )
     if merged_refusal is not None:
         note = (
             f"the payload model accepts the plan; the merged contract refuses it: {merged_refusal}"
