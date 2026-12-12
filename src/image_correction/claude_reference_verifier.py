@@ -77,6 +77,9 @@ CALL_PREFIX: Final = "claude-reference-verify"
 # The same, for the model-memory confirmation role (T-E2f): a distinct call-id family.
 MODEL_MEMORY_CALL_PREFIX: Final = "claude-model-memory"
 _ARM_GENERATION_MODE: Final = "generate"
+# Protocol-bound attachment label of the generated image in a candidate-versus-reference call
+# (the second look, decision 945): it keeps its own label beside the ``REFERENCE:`` ones.
+CANDIDATE_LABEL: Final = "CANDIDATE"
 # Protocol-bound prompt revision recorded with the call (the code-owned template ids name the text).
 _PROMPT_REVISION: Final = "reference_verification"
 # Protocol-bound closed failure codes (the verification record carries ``vlm_<code>``).
@@ -309,7 +312,9 @@ class ClaudeReferenceVerifier:
             schema=schema,
             images=tuple(
                 ClaudeImage(
-                    "CANDIDATE" if self._candidate_image else f"REFERENCE:{item.label}",
+                    "CANDIDATE"
+                    if self._candidate_image or item.label == CANDIDATE_LABEL
+                    else f"REFERENCE:{item.label}",
                     item.image_id,
                     item.media_type,
                     item.width,
@@ -437,7 +442,7 @@ def claude_reference_verifier_from_settings(
         # (``allows`` routes it there); the per-job cap is the profile's finite reference limit.
         pipeline = resolved.settings.generation_pipeline
         block = None if pipeline is None else pipeline.retrieval.reference_verification
-        job_cap = None if block is None else block.max_calls_per_job
+        job_cap = None if block is None else block.calls_per_job
         if job_cap is None:
             raise ClaudeSetupError("the named reference verification job limit is missing")
         primary_cap = job_cap * claude.attempts_per_call

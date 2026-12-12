@@ -2323,6 +2323,16 @@ EXEMPTIONS: tuple[Exemption, ...] = (
 
 PINS: tuple[Exemption, ...] = (
     Exemption(
+        "config.GenerationReferenceSecondLookSettings.template_id",
+        SCHEMA_PINNED,
+        (
+            "id of the one approved code-owned second-look system text; the call reads its text "
+            "through this id and the digest of id and text is the recorded prompt identity. "
+            "Another text would be a new template with its own id, never a profile-chosen string"
+        ),
+        "315|generation_reference_second_look.py|_ask_chunk",
+    ),
+    Exemption(
         "config.OcrClaudeUsdSettings.role",
         SCHEMA_PINNED,
         "The shared Claude ledger accepts only the OCR role for an OCR reservation. "

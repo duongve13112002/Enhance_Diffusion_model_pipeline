@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1218,3 +1219,46 @@ def test_retrieval_passes_the_job_id_the_cancel_flag_and_never_a_cloud_route(
             horizon=NOW,
             generator_max_reference_images=4,
         )
+
+
+@pytest.mark.asyncio
+async def test_the_second_look_budget_is_per_job_across_accept_passes_and_dropped_on_release() -> (
+    None
+):
+    """Refrv F2: every accept pass of a job (a count_reseed round included) composes its stage
+    over the job's one budget mapping, so the call cap and the timer outlive a pass; release
+    drops the job's budget."""
+
+    base = enabled_references(pipeline_settings())
+    verification = base.retrieval.reference_verification
+    second = verification.second_look.model_copy(update={"mode": "on", "max_calls_per_job": 1})
+    chosen = base.model_copy(
+        update={
+            "retrieval": base.retrieval.model_copy(
+                update={
+                    "reference_verification": verification.model_copy(
+                        update={"second_look": second}
+                    )
+                }
+            )
+        }
+    )
+    built, _, _ = stages(settings=chosen)
+    first = built._second_look_stage()
+    again = built._second_look_stage()
+    assert first is not None and again is not None and first is not again
+    assert first.budgets is again.budgets
+    # Each pass carries the end of its own verification stage wall (it bounds the second look).
+    wall = chosen.verification_stage_seconds
+    assert first.wall_end is not None and again.wall_end is not None
+    assert 0 < first.wall_end - time.monotonic() <= wall
+    budget = first.budget_for(JOB)
+    budget.calls = 1
+    assert again.budget_for(JOB) is budget and again.budget_for(JOB).calls == 1
+    assert again.budget_for("another-job") is not budget
+    await built.release(JOB)
+    assert JOB not in first.budgets and "another-job" in first.budgets
+    off, _, _ = stages()
+    assert off._second_look_stage() is None
+    await built.aclose()
+    await off.aclose()

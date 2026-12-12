@@ -63,6 +63,15 @@ from image_correction.dino_identity_client import (
 )
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.generation_reference_second_look import (
+    SecondLookReading,
+    SecondLookReference,
+    SecondLookRow,
+    SecondLookStage,
+    apply_readings,
+    ask_rows,
+    second_look_status,
+)
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.language_fields import ledger_count_readings
 from image_correction.qwen_client import InlineImageAttachment
@@ -111,6 +120,10 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _REASON_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Protocol-bound: the reason of the one fully passing verdict.
 PASS_REASON = "all_automated_checks_passed"
+# Protocol-bound (decision 945): a reference-bound row the second look could not read, and the
+# failure code of a covered row nobody asked about.
+SECOND_LOOK_UNAVAILABLE_REASON = "reference_second_look_unavailable"
+SECOND_LOOK_NOT_ASKED = "not_asked"
 # R-256, decision 317(1): how the COUNT rows of a verdict were judged.
 CountBasis = Literal["no_count_requirement", "qualified_route", "verifier_status_unqualified"]
 _COUNT_BASES: frozenset[str] = frozenset(
@@ -602,10 +615,19 @@ class CandidateVerdict:
     # the measured COUNT rows count (``count_linked_negatives``); a count repair reads them as
     # measured by those rows. Ledger bindings only, never wording.
     count_linked_ids: tuple[str, ...] = ()
+    # Decision 945: the second look at the reference-bound rows the first verifier called met, one
+    # reading per row it covered (a row it could not read is ``unavailable``). The bound
+    # ``verification`` already holds the resulting row statuses: a not-met reading made its row
+    # violated and any other non-met reading made it unverifiable.
+    second_look: tuple[SecondLookReading, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.verifier_listed) is not bool:
             raise GenerationAcceptanceError("verdict_identity_invalid")
+        if type(self.second_look) is not tuple or not all(
+            isinstance(item, SecondLookReading) for item in self.second_look
+        ):
+            raise GenerationAcceptanceError("verdict_second_look_invalid")
         linked = self.count_linked_ids
         if (
             type(linked) is not tuple
@@ -733,6 +755,16 @@ class CandidateVerdict:
                 item.requirement_id for item in checks if item.status is RequirementStatus.SATISFIED
             }:
                 raise GenerationAcceptanceError("verdict_binding_invalid")
+            held = {item.requirement_id: item.status for item in checks}
+            readings = [item.requirement_id for item in self.second_look]
+            if len(set(readings)) != len(readings) or any(
+                held.get(item.requirement_id) is not second_look_status(item)
+                for item in self.second_look
+            ):
+                # A reading whose row does not hold the status the reading implies was not applied.
+                raise GenerationAcceptanceError("verdict_second_look_invalid")
+        if report is None and self.second_look:
+            raise GenerationAcceptanceError("verdict_second_look_invalid")
         identity = self.identity
         if self.references_sha256 == references_sha256(()):
             # No references: no identity obligation exists, and none may be claimed.
@@ -1275,6 +1307,7 @@ def judge_candidate(
     dino: DinoMetric | None = None,
     escalation_failure: str | None = None,
     count_gate: GenerationCountGate | None = None,
+    second_look: Mapping[str, SecondLookReading] | None = None,
 ) -> CandidateVerdict:
     """Return the one verdict of one candidate.
 
@@ -1312,6 +1345,12 @@ def judge_candidate(
     evidence without its escalation label) raises ``GenerationAcceptanceError`` instead of
     producing any verdict. ``escalation_failure`` names a Claude escalation that was blocked
     or failed (decision 248.4); it only adds a reason, so the local verdict stays unverified.
+
+    ``second_look`` (decision 945) is ``None`` when the profile has no second look, else the
+    readings obtained so far by requirement id. With a second look on and no violated row, every
+    satisfied row bound to a reference needs a ``met`` reading: a ``not_met`` one makes the row
+    violated, and any other reading, or none at all (``not_asked``), makes it unverifiable, so a
+    row is never satisfied without one. The verdict then binds the report with those statuses.
     """
 
     if not isinstance(candidate, GenerationCandidate) or not isinstance(ledger, RequirementLedger):
@@ -1359,6 +1398,7 @@ def judge_candidate(
     if identity is not None and identity_failure is not None:
         raise GenerationAcceptanceError("identity_failure_conflict")
 
+    second_look_readings: tuple[SecondLookReading, ...] = ()
     hard: list[str] = []  # a known failure
     soft: list[str] = []  # evidence that leaves an obligation uncertain
     absent: list[str] = []  # evidence that was never obtained
@@ -1409,6 +1449,11 @@ def judge_candidate(
             raise GenerationAcceptanceError("verification_requirement_coverage_invalid")
         if report_used.payload.preservation_checks:
             raise GenerationAcceptanceError("verification_has_preservation_checks")
+        if second_look is not None:
+            report_used, second_look_readings = _apply_second_look(report_used, refs, second_look)
+            checks = report_used.payload.checks
+            if any(item.outcome == "unavailable" for item in second_look_readings):
+                absent.append(SECOND_LOOK_UNAVAILABLE_REASON)
         satisfied = sum(1 for item in checks if item.status is RequirementStatus.SATISFIED)
         violated = sum(1 for item in checks if item.status is RequirementStatus.VIOLATED)
         unverifiable = total - satisfied - violated
@@ -1546,6 +1591,92 @@ def judge_candidate(
         verifier_listed=verifier_listed,
         count_wrong=count_wrong,
         count_linked_ids=count_linked_ids,
+        second_look=second_look_readings,
+    )
+
+
+def second_look_row_ids(
+    report: GenerationVerificationReport, references: Sequence[GenerationReferenceItem]
+) -> tuple[str, ...]:
+    """The rows a second look covers: satisfied by the first verifier and bound to a reference
+    (structure only: the ledger's own binding of the rows each reference was retrieved for)."""
+
+    bound = {identifier for item in references for identifier in item.requirement_ids}
+    return tuple(
+        item.requirement_id
+        for item in report.payload.checks
+        if item.status is RequirementStatus.SATISFIED and item.requirement_id in bound
+    )
+
+
+def _apply_second_look(
+    report: GenerationVerificationReport,
+    references: Sequence[GenerationReferenceItem],
+    given: Mapping[str, SecondLookReading],
+) -> tuple[GenerationVerificationReport, tuple[SecondLookReading, ...]]:
+    """``report`` with the second look applied, and the reading of every covered row.
+
+    A report with a violated row cannot pass, so no missing reading is made up for it; any other
+    covered row without a reading is ``unavailable`` (``not_asked``). A reading for a row the
+    second look does not cover is a binding violation.
+    """
+
+    checks = report.payload.checks
+    held = {item.requirement_id: item.status for item in checks}
+    if any(item.status is RequirementStatus.VIOLATED for item in checks):
+        covered: tuple[str, ...] = tuple(
+            identifier
+            for identifier in given
+            if held.get(identifier) is RequirementStatus.SATISFIED
+        )
+    else:
+        covered = second_look_row_ids(report, references)
+    allowed = set(second_look_row_ids(report, references))
+    if any(
+        identifier not in allowed or reading.requirement_id != identifier
+        for identifier, reading in given.items()
+    ):
+        raise GenerationAcceptanceError("second_look_binding_invalid")
+    readings = {
+        identifier: given.get(identifier)
+        or SecondLookReading(identifier, "satisfied", "unavailable", None, SECOND_LOOK_NOT_ASKED)
+        for identifier in covered
+    }
+    if not readings:
+        return report, ()
+    applied = apply_readings(checks, readings)
+    effective = GenerationVerificationReport(
+        payload=report.payload.model_copy(update={"checks": applied}),
+        provenance=report.provenance,
+    )
+    return effective, tuple(
+        readings[item.requirement_id] for item in checks if item.requirement_id in readings
+    )
+
+
+def second_look_rows(
+    ledger: RequirementLedger,
+    report: GenerationVerificationReport,
+    references: Sequence[GenerationReferenceItem],
+) -> tuple[SecondLookRow, ...]:
+    """The rows to ask a second look about, in report order, each with its own references.
+
+    A reference whose image is a guarded automatic carrier is kept in the row: the second look
+    refuses it by name (it has no byte accessor and no release to a provider).
+    """
+
+    texts = {identifier: text for identifier, _, text in _ledger_rows(ledger)}
+    return tuple(
+        SecondLookRow(
+            identifier,
+            texts[identifier],
+            tuple(
+                SecondLookReference(item.keyword_id, item.description, item.image)
+                for item in references
+                if identifier in item.requirement_ids
+            ),
+        )
+        for identifier in second_look_row_ids(report, references)
     )
 
 
@@ -1891,6 +2022,8 @@ class _LocalResult:
     identity_failure: str | None = None
     dino: DinoMetric | None = None
     escalation_failure: str | None = None
+    # Decision 945: the second-look readings by requirement id (``None``: no second look is on).
+    second_look: dict[str, SecondLookReading] | None = None
 
 
 async def _verify_locally(
@@ -1981,7 +2114,81 @@ def _judge(
         dino=local.dino,
         escalation_failure=local.escalation_failure,
         count_gate=count_gate,
+        second_look=local.second_look,
     )
+
+
+async def _second_look(
+    locals_: dict[int, _LocalResult],
+    verdicts: list[CandidateVerdict],
+    items: Sequence[GenerationCandidate],
+    *,
+    stage: SecondLookStage,
+    job_id: str,
+    ledger: RequirementLedger,
+    original_prompt: str,
+    refs: tuple[GenerationReferenceItem, ...],
+    allow_cloud: bool,
+    mode: Literal["off", "report"],
+    cap_reasons: Collection[str],
+    count_gate: GenerationCountGate | None,
+    deadline_monotonic: float | None,
+) -> None:
+    """Decision 945: ask the reference-bound rows of every candidate that could still pass.
+
+    Candidates are asked best first, so the job's call cap goes to the best-ranked ones; a
+    candidate with a violated row, no report or an untrusted ledger is not asked (it cannot pass,
+    and its second-look rows stay as the first verifier left them). A candidate the stage did not
+    reach or could not read has every covered row unverifiable (``judge_candidate`` makes up the
+    missing readings). Every candidate is judged again on its readings.
+    """
+
+    budget = stage.budget_for(job_id)
+    job_remaining = _remaining(deadline_monotonic)
+    wall_end = stage.wall_end
+
+    def remaining() -> float:
+        # Bounded by the job deadline and by the verification stage wall this pass runs in.
+        seconds = job_remaining()
+        return seconds if wall_end is None else min(seconds, wall_end - time.monotonic())
+
+    by_index = {item.index: position for position, item in enumerate(items)}
+    for verdict in _ordered(tuple(verdicts), mode):
+        local = locals_[verdict.candidate_index]
+        report = local.report
+        local.second_look = {}
+        if report is None or verdict.violated_count:
+            continue
+        rows = second_look_rows(ledger, report, refs)
+        if rows:
+            try:
+                readings = await run_admitted_thread(
+                    ask_rows,
+                    stage,
+                    budget,
+                    candidate=local.candidate.image,
+                    rows=rows,
+                    request_text=original_prompt,
+                    job_id=job_id,
+                    allow_cloud=allow_cloud,
+                    original_prompt_sha256=ledger.original_prompt_sha256,
+                    remaining_seconds=remaining,
+                )
+            except GenerationAcceptanceError:
+                raise
+            except Exception as error:
+                if is_release_refusal(error):
+                    raise
+                readings = ()
+            local.second_look = {item.requirement_id: item for item in readings}
+        verdicts[by_index[local.candidate.index]] = _judge(
+            local,
+            job_id=job_id,
+            ledger=ledger,
+            refs=refs,
+            cap_reasons=cap_reasons,
+            count_gate=count_gate,
+        )
 
 
 def _fill_can_lift(verdict: CandidateVerdict, local: _LocalResult) -> bool:
@@ -2109,6 +2316,7 @@ async def accept_generation_candidates(
     escalation: GenerationEscalation | None = None,
     count_gate: GenerationCountGate | None = None,
     verification_requests: Mapping[str, GenerationVerificationRequest] | None = None,
+    second_look: SecondLookStage | None = None,
 ) -> GenerationAcceptanceResult:
     """Verify, judge identity, measure and rank every candidate of one job.
 
@@ -2125,6 +2333,10 @@ async def accept_generation_candidates(
 
     ``count_gate`` is the configured count route (R-256); absent is ``CLOSED_COUNT_GATE``,
     so no COUNT row passes without a route's attestation.
+
+    ``second_look`` (decision 945) is the composed second look: after the escalation, every
+    candidate that could still pass has its reference-bound rows asked once more against the sent
+    reference, and a row without a ``met`` reading is never satisfied.
     """
 
     if not isinstance(settings, GenerationAcceptanceSettings):
@@ -2216,6 +2428,22 @@ async def accept_generation_candidates(
                     cap_reasons=cap_reasons,
                     count_gate=count_gate,
                 )
+    if second_look is not None and trusted:
+        await _second_look(
+            locals_,
+            verdicts,
+            items,
+            stage=second_look,
+            job_id=job_id,
+            ledger=ledger,
+            original_prompt=original_prompt,
+            refs=refs,
+            allow_cloud=allow_cloud,
+            mode=mode,
+            cap_reasons=cap_reasons,
+            count_gate=count_gate,
+            deadline_monotonic=deadline_monotonic,
+        )
     return rank_candidates(verdicts, identity_metric=mode)
 
 
@@ -2231,6 +2459,8 @@ __all__ = [
     "COUNT_ROUTE_NOT_ATTESTED",
     "COUNT_ROUTE_UNQUALIFIED",
     "PASS_REASON",
+    "SECOND_LOOK_NOT_ASKED",
+    "SECOND_LOOK_UNAVAILABLE_REASON",
     "CandidateVerdict",
     "CountBasis",
     "DinoMetric",
@@ -2257,6 +2487,8 @@ __all__ = [
     "rank_candidates",
     "references_sha256",
     "resolve_selection",
+    "second_look_row_ids",
+    "second_look_rows",
     "select_candidate",
     "verdict_measurement_flags",
 ]

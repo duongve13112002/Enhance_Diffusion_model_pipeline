@@ -33,6 +33,7 @@ from contextvars import ContextVar
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
+from image_correction.claude_reference_verifier import CANDIDATE_LABEL
 from image_correction.concept_selection_schema import (
     CLOUD_NOT_ALLOWED,
     JOB_NOT_REGISTERED,
@@ -270,7 +271,9 @@ class GeminiGenerationVerifier:
             schema=dict(schema),
             images=tuple(
                 ProviderImage(
-                    "CANDIDATE" if self._candidate_image else f"REFERENCE:{item.label}",
+                    CANDIDATE_LABEL
+                    if self._candidate_image or item.label == CANDIDATE_LABEL
+                    else f"REFERENCE:{item.label}",
                     item.media_type,
                     item.data,
                 )

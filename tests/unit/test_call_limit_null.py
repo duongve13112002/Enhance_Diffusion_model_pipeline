@@ -83,6 +83,7 @@ from tests.support.profile_identity_history import (
     restore_pre_755,
     restore_pre_760,
     restore_pre_929_930_count_leaves,
+    restore_pre_945_second_look,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_aud009_mark_inventory,
     restore_pre_b1fix_capture_leaves,
@@ -1412,6 +1413,8 @@ def restore_pinned_stack_payload(
     restore_pre_929_930_count_leaves(payload)
     # b1fix added the opt-in verifier capture and prompt text record leaves (both off).
     restore_pre_b1fix_capture_leaves(payload)
+    # Decision 945 added the required second-look block (committed off; value checked).
+    restore_pre_945_second_look(payload)
     # AUD-005 made the disabled Curator context explicit in these stacks.
     assert payload["knowledge"]["api"].pop("curator_context") is None
 

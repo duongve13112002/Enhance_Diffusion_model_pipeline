@@ -31,6 +31,7 @@ from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import (
     KNOWLEDGE,
     REFERENCE_VERIFICATION,
+    SECOND_LOOK_OFF,
     UNTRUSTED_LEDGER,
     retrieval_settings,
 )
@@ -649,6 +650,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         provider_id="claude",
         max_refills_per_concept=3,
         max_calls_per_job=7,
+        second_look={**SECOND_LOOK_OFF, "max_rows_per_call": 4, "max_calls_per_job": 5},
     ).reference_verification
     assert settings.model_dump(mode="json") == {
         "mode": "off",
@@ -662,6 +664,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         "provider_id": "claude",
         "max_refills_per_concept": 3,
         "max_calls_per_job": 7,
+        "second_look": {**SECOND_LOOK_OFF, "max_rows_per_call": 4, "max_calls_per_job": 5},
     }
 
 

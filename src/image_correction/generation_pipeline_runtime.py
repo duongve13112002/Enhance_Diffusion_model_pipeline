@@ -133,6 +133,7 @@ from image_correction.generation_prompt_composition import (
     compose_prompt,
     roster_basis,
 )
+from image_correction.generation_reference_second_look import SecondLookBudget, SecondLookStage
 from image_correction.generation_reference_verification import (
     ReferenceVerificationResult,
     ReferenceVerifierError,
@@ -559,6 +560,9 @@ class ProductionGenerationStages:
         # serves every job and no verifier record exists.
         self._verifier_source = verifier_source
         self._verifier_records: dict[str, VerifierJobRecord] = {}
+        # Decision 945: the second look's per-job budget (calls and timer) outlives every accept
+        # pass of the job, count_reseed rounds included; dropped in ``release``.
+        self._second_look_budgets: dict[str, SecondLookBudget] = {}
         # Decision 248: the profile's Claude verification escalation, composed per job.
         self._escalation_factory = escalation
         self._judge = judge
@@ -2184,12 +2188,28 @@ class ProductionGenerationStages:
                 deadline_monotonic=context.deadline_monotonic,
                 count_gate=self._count_gate,
                 verification_requests=requests,
+                second_look=self._second_look_stage(),
                 escalation=(
                     self._escalation_factory()
                     if self._escalation_factory is not None and escalating
                     else None
                 ),
             )
+
+    def _second_look_stage(self) -> SecondLookStage | None:
+        """Decision 945: the second look rides the reference verifier's provider, role and window
+        (``reference_verification.provider_id``); ``None`` while the profile has it off."""
+
+        settings = self._settings.retrieval.reference_verification.second_look
+        if settings.mode != "on":
+            return None
+        return SecondLookStage(
+            settings,
+            self._reference_verifier,
+            self._reference_admission,
+            budgets=self._second_look_budgets,
+            wall_end=time.monotonic() + self._settings.verification_stage_seconds,
+        )
 
     def verifier_record(self, job_id: str) -> Mapping[str, Any] | None:
         """The verifier identity and call counts of the job so far (``job.json`` evidence)."""
@@ -2214,6 +2234,7 @@ class ProductionGenerationStages:
             self._cloud_references.pop(job_id, None)
             self._enhancement_timing.pop(job_id, None)
             verifier_record = self._verifier_records.pop(job_id, None)
+            self._second_look_budgets.pop(job_id, None)
             self._concept_records.pop(job_id, None)
             if verifier_record is not None:
                 verifier_record.release()
@@ -2623,7 +2644,7 @@ def reference_verifier_from_settings(
         gemini = gemini_generation_verifier_from_settings(
             resolved,
             stage=GEMINI_REFERENCE_VERIFY_STAGE,
-            role_cap=check.max_calls_per_job,
+            role_cap=check.calls_per_job,
         )
         return gemini, gemini.admission_refusal
     raise ClaudeSetupError(

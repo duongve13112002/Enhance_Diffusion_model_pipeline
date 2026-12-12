@@ -176,6 +176,7 @@ def pre_candidate_check_profile_payload(settings: RuntimeSettings, profile: str)
     _restore_pre_embedding_listener_retirement(payload, profile)
     restore_pre_929_930_count_leaves(payload)
     restore_pre_b1fix_capture_leaves(payload)
+    restore_pre_945_second_look(payload)
     return restore_pre_672_candidate_check(restore_pre_755(restore_pre_760(payload)))
 
 
@@ -276,6 +277,19 @@ def restore_pre_b1fix_capture_leaves(payload: dict[str, Any]) -> dict[str, Any]:
         named = pipeline.get("named_claude_verification")
         if named is not None:
             assert named.pop("output_failure_capture")["enabled"] is False
+    return payload
+
+
+def restore_pre_945_second_look(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the required ``reference_verification.second_look`` block decision 945 added.
+
+    Every committed profile declares it ``mode: off`` (the live keys sit in ignored local
+    profiles), so a pin that predates it omits only its presence.
+    """
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None:
+        verification = pipeline["retrieval"]["reference_verification"]
+        assert verification.pop("second_look")["mode"] == "off"
     return payload
 
 

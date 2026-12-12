@@ -4604,7 +4604,7 @@
       ["src/image_correction/generation_acceptance.py::_IDENTITY_VERDICTS",1,102,3,"05288968fb9fe4c2914b48af19b1eaa9dca2bfb2f62a5dd66f9b76edfcbbd70d","unchanged",760]
     ]},
     {"id": "4C-existing-08", "cluster": "C25", "rows": [
-      ["src/image_correction/generation_acceptance.py::__all__",1,2228,13,"c1b85b53d59e49f4210da129e520c54f093defb3c2e014a36c179235b9dc78da","unchanged",61],
+      ["src/image_correction/generation_acceptance.py::__all__",1,2450,13,"90762cfc4ec633b9cec706992885f3c7234091364acfa882b7f9a443ffa9673a","changed",61],
       ["src/image_correction/generation_concept_selection.py::KeywordSelectionRecord.context",1,215,1,"0d90e23a1db8845255d30a8b83b65970e96ba9b1a39c956de215b47d8df7a1f3","unchanged",760],
       ["src/image_correction/generation_concept_selection.py::__all__",1,917,8,"456c4bf3d5fa0422b819a0d8126143f147b002e262d00d6eae3dbe12a4688c16","unchanged",61],
       ["src/image_correction/generation_correction.py::__all__",1,698,2,"af5fa396d842cd408b5d56953082488a40870e83e1325184abdbe21fae842afd","unchanged",731],
@@ -5725,7 +5725,7 @@
       ["tests/unit/auto_reference_doubles.py::Ref.transfers",1,120,1,"bf3330a697753365b2b672836f21fbff129294016c67ff160731d5edd8a016a6","unchanged",1021],
       ["tests/unit/auto_reference_doubles.py::ScriptedJudge.default_consistency",1,616,1,"69345c445b952c9f879eb737a462c1822b239a0772a5cfe76f93f5469bc0bdad","unchanged",1022],
       ["tests/unit/ceiling_free_int_fields.py::CAPPED_INT_FIELDS",1,398,30,"5ec07ff45db80e4f02d89b80b2ebe7ce4a174dff53f345ac4f9e3bd6f60fda9b","unchanged",1023],
-      ["tests/unit/ceiling_free_int_fields.py::CEILING_FREE_INT_FIELDS",1,10,619,"1be03581bcaf760abfe33350b42e822c7007b55e6aa99a0919e2b20365305617","unchanged",2556],
+      ["tests/unit/ceiling_free_int_fields.py::CEILING_FREE_INT_FIELDS",1,10,629,"53ccb6d503edda6b855ddf2144704381813ec3637085a2fd1857df05a2b5ddae","changed",2556],
       ["tests/unit/count_qualification_doubles.py::ENGLISH_SIGNATURES",1,61,1,"c5ebc4696b51e0acc8f4b8d9273e78f0467d6cc25421ca8b713edef4c22e5c90","unchanged",1024]
     ]},
     {"id": "4C-existing-19", "cluster": "C25", "rows": [
@@ -6454,7 +6454,7 @@
       ["tests/unit/test_generation_resume_documents.py::SUBMISSION",1,51,11,"f8d7a0cedf7288971fbc6c89f6d75909e4a0064760d789e95f2ef4129cab857e","unchanged",1547],
       ["tests/unit/test_generation_resume_pipeline.py::CONFIG",1,64,1,"4659edc698be67bfadee124b98a64964916ebc3e1639e5795c9f1a9f2be1255a","unchanged",1548],
       ["tests/unit/test_generation_resume_pipeline.py::DATED",1,72,2,"a7f29a6933c83cabe4f77433bc1f2103dc2320df82cf2e8d45efe59360819d28","unchanged",1549],
-      ["tests/unit/test_generation_retrieval.py::REFERENCE_VERIFICATION",1,149,4,"b0de17a333db9323db2d0c88cb17c3ead51a0fe18e21a0cc4804bdf1e373ad74","unchanged",1550],
+      ["tests/unit/test_generation_retrieval.py::REFERENCE_VERIFICATION",1,159,4,"a2d3dc9d1e9b698b44578799800f104ba2540729fa147f19631c68ac26e0e9e7","changed",1550],
       ["tests/unit/test_generation_retrieval.py::UNTRUSTED_LEDGER",1,167,4,"e0229a947231cff984376708f8523d2fef344f9620745344ebc08ceb6385b14d","unchanged",1551],
       ["tests/unit/test_generation_retrieval.py::_NOUNS",1,596,10,"c3b0aa5d1c47b918a69e1a28a7abc04a371c04edb67504cf8ea770b89aed62c9","unchanged",1552],
       ["tests/unit/test_generation_retrieval_attacks.py::POINTERS",1,438,11,"4aa2a78a5830e902d12935a2fbc3288c5efad02826d6f77a13b5bc9474953f50","unchanged",1553],
@@ -8416,6 +8416,16 @@
       ["tools/agent-workflow/tests/test_deny_paths.py::DIR_OPTION_FORMS",1,1641,2,"982d7ca345d64ad1b4c4c4205e385c71908e0c8412a6c8a0500d80a53c41d433","unregistered",null],
       ["tools/agent-workflow/tests/test_deny_paths.py::QUOTED_OPENERS",1,1709,6,"887cf48d91097fd5ed3b4d3c2a8da3321b8c7900269ece1a4f4674853ea2e5f6","unregistered",null],
       ["tools/agent-workflow/tests/test_interactive_worker.py::GATED_ARGV",1,1315,2,"471573bdf6b2f2ba9e25fc7cd35de90c94f34555450a76ae5670c0f3294f8240","unregistered",null]
+    ]},
+    {"id": "refsec-c25", "cluster": "C25", "rows": [
+      ["src/image_correction/claude_reference_verifier.py::CANDIDATE_LABEL",1,82,1,"202867d47343821e6af8f24de097e741fec7a75bd39029206b263f6f5c91408a","unregistered",null],
+      ["src/image_correction/generation_reference_second_look.py::CANCELLED",1,91,1,"9b603609239a834a1f816d5bc52de6d7b7c40ee3ca5e3df61b82a932ab93a178","unregistered",null],
+      ["src/image_correction/generation_reference_second_look.py::Outcome",1,80,3,"d989068a72f672dd9e2aeb41a5ea55c84402ab9eb9ecdc1b942bc6ec85150b2a","unregistered",null],
+      ["src/image_correction/generation_reference_second_look.py::VERDICTS",1,78,2,"6f0764f9884b9bc90711056196dc01368bcd68f5a53ce28fc0cef402c6ab3f05","unregistered",null],
+      ["src/image_correction/generation_reference_second_look.py::__all__",1,555,7,"7f45e20ebad6fbbf870116c9103b7750a6f58cb8c2483b493b8b2090351f4459","unregistered",null],
+      ["src/image_correction/generation_requirement_verdicts.py::_LOOK_ROW_KEYS",1,43,1,"2f43ddd637744daa83753b1a0bd055714b9d6fc655ec1f41e503f2721d405cbb","unregistered",null],
+      ["tests/unit/test_generation_reference_second_look.py::SETTINGS",1,85,2,"12dc5bcc090d73df7d03e0ebdb4e0fc90e1afff0fdca6ab96ddd2154577336ed","unregistered",null],
+      ["tests/unit/test_generation_retrieval.py::SECOND_LOOK_OFF",1,149,2,"3d027fb410833daa3c72e0e31445e832ab3623326d1092254433ac10bba443e6","unregistered",null]
     ]}
   ]
 }

@@ -583,7 +583,7 @@ def test_the_reference_factory_composes_the_gemini_verifier_with_its_limit_and_a
         return harness.verifier(stage, role_cap=role_cap)
 
     monkeypatch.setattr(gemini_module, "gemini_generation_verifier_from_settings", build)
-    block = SimpleNamespace(mode="on", provider_id="gemini", max_calls_per_job=3)
+    block = SimpleNamespace(mode="on", provider_id="gemini", max_calls_per_job=3, calls_per_job=3)
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=SimpleNamespace(

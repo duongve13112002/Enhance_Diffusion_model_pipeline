@@ -13,6 +13,7 @@ from image_correction.config import load_runtime_settings, runtime_settings_iden
 from tests.support.profile_identity_history import (
     restore_pre_929_930_count_leaves,
     restore_pre_936_reread_leaves,
+    restore_pre_945_second_look,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
@@ -53,6 +54,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     restore_pre_929_930_count_leaves(payload)
     # And the two opt-in leaves b1fix added (both committed off; values checked).
     restore_pre_b1fix_capture_leaves(payload)
+    # And decision 945's second-look block (committed off; value checked).
+    restore_pre_945_second_look(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     # ``current`` carries the cqual-fix rate and the decision-936 reader re-read counts, both

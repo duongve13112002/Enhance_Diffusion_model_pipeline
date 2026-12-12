@@ -6,6 +6,11 @@ what the report said for each requirement: the verdict (``met``, ``not_met``, ``
 issue it raised. Requirement ids only: the requirement text is prompt-derived and never enters a
 record (decision 567); the service holds it in memory for the details route.
 
+A row the second look covered (decision 945) keeps the first verifier's status in
+``verifier_status`` and adds ``second_look`` (its outcome, call and digest ids and closed failure
+code); when the second look lowered the row, ``verdict`` is the lowered one and ``reason`` the
+second look's text.
+
 A COUNT row the verifier satisfied but no configured route attested is ``unknown`` here exactly as
 it is in the verdict's counts, with ``verifier_status`` ``satisfied`` and the route reason codes.
 
@@ -34,6 +39,8 @@ from image_correction.generation_acceptance import (
 _COUNT_REASONS: Final = frozenset(
     {COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_NONE, COUNT_ROUTE_UNQUALIFIED}
 )
+# Protocol-bound: the reading keys the row already carries (id, first status) or holds as reason.
+_LOOK_ROW_KEYS: Final = frozenset({"requirement_id", "first_status", "reason"})
 # Protocol-bound: the verdict word of each verifier status (decision 575, Q5).
 _VERDICT_WORDS: Final = {
     RequirementStatus.SATISFIED: "met",
@@ -80,19 +87,27 @@ def requirement_verdict_record(
     unattested = frozenset(verdict.count_unattested_ids)
     unattested_codes = [code for code in verdict.reason_codes if code in _COUNT_REASONS]
     rows: list[dict[str, Any]] = []
+    looks = {item.requirement_id: item for item in verdict.second_look}
     for check in report.payload.checks:
         reason, cut = cut_text(check.evidence, reason_characters)
         held = check.requirement_id in unattested
-        rows.append(
-            {
-                "requirement_id": check.requirement_id,
-                "verdict": "unknown" if held else _VERDICT_WORDS[check.status],
-                "verifier_status": check.status.value,
-                "reason": reason,
-                "reason_truncated": cut,
-                "reason_codes": list(unattested_codes) if held else [],
+        look = looks.get(check.requirement_id)
+        row: dict[str, Any] = {
+            "requirement_id": check.requirement_id,
+            "verdict": "unknown" if held else _VERDICT_WORDS[check.status],
+            # The first verifier's own status: a second look may have lowered the row's verdict.
+            "verifier_status": check.status.value if look is None else look.first_status,
+            "reason": reason,
+            "reason_truncated": cut,
+            "reason_codes": list(unattested_codes) if held else [],
+        }
+        if look is not None:
+            # Decision 945: what the second look said (ids, outcome and closed codes; its text is
+            # the row's own ``reason`` when it lowered the row).
+            row["second_look"] = {
+                key: value for key, value in look.record().items() if key not in _LOOK_ROW_KEYS
             }
-        )
+        rows.append(row)
     issues: list[dict[str, Any]] = []
     for issue in report.payload.new_issues:
         description, cut = cut_text(issue.description, reason_characters)

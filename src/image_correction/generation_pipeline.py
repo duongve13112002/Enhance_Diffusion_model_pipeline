@@ -4480,7 +4480,7 @@ class GenerationPipelineService:
             result = await self._stage(
                 run,
                 "verification",
-                deadlines.verification_seconds,
+                settings.verification_stage_seconds,
                 lambda: stages.accept(
                     context, plan, candidates=candidates, references=items, cap_reasons=accept_caps
                 ),
@@ -5125,7 +5125,7 @@ class GenerationPipelineService:
         rounds: list[dict[str, Any]] = []
         document: dict[str, Any] = {"seed_policy": reseed.seed_policy, "rounds": rounds}
         run.record["count_reseed"] = document
-        round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
+        round_seconds = deadlines.generation_seconds + self._settings.verification_stage_seconds
         share_seconds = reseed.deadline_share * deadlines.job_seconds
         planned = stages.plan_calls(submission.generator_id, run.n, submission.seed)
         used = [(call.seed, call.n) for call in planned]
@@ -5203,7 +5203,11 @@ class GenerationPipelineService:
             )
             try:
                 second = await self._stage(
-                    run, "verification", deadlines.verification_seconds, verify, heavy=True
+                    run,
+                    "verification",
+                    self._settings.verification_stage_seconds,
+                    verify,
+                    heavy=True,
                 )
             except _StageOverrunError:
                 # The new candidates stay unranked (never selectable); the earlier verdicts

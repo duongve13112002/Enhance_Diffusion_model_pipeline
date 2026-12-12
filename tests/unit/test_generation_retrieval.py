@@ -146,6 +146,16 @@ KNOWLEDGE: dict[str, Any] = {
     "max_total_blob_bytes": 262_144,
     "allowed_media_types": ("image/png", "image/jpeg", "image/webp"),
 }
+SECOND_LOOK_OFF: dict[str, Any] = {
+    "mode": "off",
+    "template_id": "generation_reference_second_look_v01",
+    "max_rows_per_call": 1,
+    "max_calls_per_job": None,
+    "timeout_seconds": 60,
+    "max_reason_characters": 400,
+    "max_image_pixels": 4096 * 4096,
+    "max_image_bytes": 65_536,
+}
 REFERENCE_VERIFICATION: dict[str, Any] = {
     "mode": "on",
     "vlm_stage": "verification",
@@ -159,6 +169,8 @@ REFERENCE_VERIFICATION: dict[str, Any] = {
     "provider_id": "local",
     "max_refills_per_concept": 0,
     "max_calls_per_job": None,
+    # Decision 945: the second look is off in the shared fixture; its tests set their own block.
+    "second_look": SECOND_LOOK_OFF,
 }
 
 

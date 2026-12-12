@@ -84,6 +84,7 @@ from tests.support.profile_identity_history import (
     restore_pre_755,
     restore_pre_760,
     restore_pre_929_930_count_leaves,
+    restore_pre_945_second_look,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
@@ -994,6 +995,8 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
     restore_pre_929_930_count_leaves(payload)
     # b1fix added the opt-in verifier capture and prompt text record leaves (both off).
     restore_pre_b1fix_capture_leaves(payload)
+    # Decision 945 added the required second-look block (committed off; value checked).
+    restore_pre_945_second_look(payload)
     return payload
 
 

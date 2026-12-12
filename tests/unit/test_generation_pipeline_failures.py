@@ -719,6 +719,43 @@ async def test_dl02_acceptance_receives_the_job_deadline(tmp_path: Path) -> None
     await service.aclose()
 
 
+def _with_second_look(settings: Any, mode: str, timeout_seconds: int) -> Any:
+    verification = settings.retrieval.reference_verification
+    second = verification.second_look.model_copy(
+        update={"mode": mode, "timeout_seconds": timeout_seconds}
+    )
+    block = verification.model_copy(update={"second_look": second})
+    return settings.model_copy(
+        update={
+            "retrieval": settings.retrieval.model_copy(update={"reference_verification": block}),
+            "deadlines": short_deadlines(job_seconds=30, verification_seconds=1),
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "completes"), [("on", True), ("off", False)])
+async def test_the_verification_stage_wall_holds_the_second_look_while_it_is_on(
+    tmp_path: Path, mode: str, completes: bool
+) -> None:
+    """Refrv F1: the second look runs inside the verification stage, so the stage wall is the
+    verification deadline plus the second look's timeout; a first look that outlasts the plain
+    deadline is not cancelled with its verdicts while the second look is on, and still is when
+    it is off (a stage overrun stays unverifiable, never a pass)."""
+
+    settings = _with_second_look(pipeline_settings(), mode, 3)
+    stages = ScriptedStages(settings)
+
+    async def slow_accept(_context: Any) -> None:
+        await asyncio.sleep(1.6)  # beyond verification_seconds (1), inside 1 + 3
+
+    stages.on_accept = slow_accept
+    service, _, _ = make_service(tmp_path, stages, settings=settings)
+    job = await finished(service)
+    assert (job.state is State.COMPLETED) is completes
+    await service.aclose()
+
+
 def time_travel(
     stages: ScriptedStages,
     *,

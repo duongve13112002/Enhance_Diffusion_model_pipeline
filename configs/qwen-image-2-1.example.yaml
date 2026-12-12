@@ -926,6 +926,15 @@ generation_pipeline:
       provider_id: local  # local | claude | gemini: the VLM provider of this check (independent of verification.provider_id); local is any OpenAI-compatible server, claude is metered in the primary-VLM arm window (decisions 454, 477), gemini in the gemini_vlm window stage reference_verify (decision 555); claude and gemini need verification.attesting_providers to list them (decision 537)
       max_refills_per_concept: 1  # per concept, approved same-keyword extras that may replace a dropped reference (decision 477); 0 = no refill
       max_calls_per_job: null  # verification calls one job may make, refills included (decision 555); null = unlimited (decision 457); a cloud provider's window caps still hold
+      second_look:  # decision 945: a second look at requirement rows bound to a reference; it uses this block's provider, role and window (needs mode on; claude or gemini must be listed in verification.attesting_providers)
+        mode: "off"  # on | off (quote both): on asks, for each reference-bound row the first verifier called met, whether the candidate shows what the sent reference shows; not_met lowers the row, an unreadable answer leaves it unverifiable (never a pass)
+        template_id: generation_reference_second_look_v01  # code-owned system text (prompts/vlm/generation-reference-second-look.md)
+        max_rows_per_call: 1  # rows that share one call; 1 = one call per row
+        max_calls_per_job: null  # second-look calls one job may make, added to this block's limit in every ceiling check (decision 555); null = unlimited (decision 457)
+        timeout_seconds: 300  # the whole second-look stage per job; counted with the stage deadlines against job_seconds while mode is on
+        max_reason_characters: 400  # reply-length budget of one row's reason (the reply schema's maxLength)
+        max_image_pixels: 16777216  # per image shown (the candidate and each reference); above it the row stays unverifiable
+        max_image_bytes: 16777216  # per image shown; above it the row stays unverifiable
     # Decisions 531, 532: approved references are still retrieved from the raw prompt while the
     # planner ledger is untrusted; the job stays unverified. Inert while retrieval mode is off.
     untrusted_ledger:

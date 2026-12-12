@@ -9284,6 +9284,43 @@ class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings)
     _label: ClassVar[str] = "generation knowledge client"
 
 
+class GenerationReferenceSecondLookSettings(FrozenConfigModel):
+    """The second look at requirement rows bound to a reference (decision 945, R-261).
+
+    ``on`` asks the reference verifier's provider (``reference_verification.provider_id``, its
+    role and window, so ``verification.attesting_providers`` must list it) one more question
+    about each requirement row the first verifier called met and that is bound to a reference:
+    does the generated candidate show what the sent reference image(s) show for that row. A
+    ``not_met`` answer overrides the first ``met``; an unreadable, unknown, refused or
+    over-budget answer leaves the row unverifiable, and nothing here ever turns a row into a
+    pass. ``max_rows_per_call`` rows share one call (1: one call per row), ``max_calls_per_job``
+    is the job's budget for these calls (``null`` is unlimited, decision 457; the cloud windows'
+    own caps still hold, and the reference verification's own limit is added to it in every
+    ceiling check), and ``timeout_seconds`` bounds the whole stage per job (counted in
+    ``deadlines.job_seconds``). ``max_reason_characters`` is the reply-length budget of the
+    chosen model (the reply schema's ``maxLength`` and the parser's bound);
+    ``max_image_pixels`` / ``max_image_bytes`` bound the candidate and each reference shown.
+    ``template_id`` selects the code-owned system text (a test pins it to the registry in
+    ``generation_reference_second_look``, which this module never imports).
+    """
+
+    mode: Literal["off", "on"]
+    template_id: Literal["generation_reference_second_look_v01"]
+    max_rows_per_call: StrictInt = Field(ge=1)
+    max_calls_per_job: CallLimit
+    timeout_seconds: StrictInt = Field(ge=1)
+    max_reason_characters: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("generation reference second look must declare every setting")
+        return value
+
+
 class GenerationReferenceVerificationSettings(FrozenConfigModel):
     """VLM verification of retrieved generation references (R3-REF-VERIFY, R-250).
 
@@ -9331,6 +9368,8 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     # The byte cap of the redacted reply excerpt kept with the closed code of a refused reply
     # (decisions 449, 452; 0: code and digests only); a deployment choice about evidence size.
     reply_excerpt_bytes: StrictInt = Field(ge=0)
+    # Decision 945: the candidate-versus-reference second look; it rides this block's provider.
+    second_look: GenerationReferenceSecondLookSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -9338,6 +9377,27 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
             raise ValueError("generation reference verification must declare every setting")
         return value
+
+    @model_validator(mode="after")
+    def second_look_rides_the_check(self) -> Self:
+        """Decision 945: the second look uses this block's provider, role and window, so it needs
+        the check itself on."""
+
+        if self.second_look.mode == "on" and self.mode != "on":
+            raise ValueError("reference_verification.second_look on requires the check on")
+        return self
+
+    @property
+    def calls_per_job(self) -> int | None:
+        """The calls one job may book under this provider's role: the verification's own limit
+        plus the second look's when it is on (``None``: either is unlimited)."""
+
+        second = self.second_look
+        if second.mode != "on":
+            return self.max_calls_per_job
+        if self.max_calls_per_job is None or second.max_calls_per_job is None:
+            return None
+        return self.max_calls_per_job + second.max_calls_per_job
 
     @field_validator("provider_id", mode="before")
     @classmethod
@@ -11570,12 +11630,13 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             # (decision 246); reseeded seeds are outside that plan.
             raise ValueError("generation count_reseed cannot run with interruption_policy resume")
         deadlines = self.deadlines
-        round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
+        round_seconds = deadlines.generation_seconds + self.verification_stage_seconds
         # Exact arithmetic: ``float * int`` raises OverflowError for an int beyond the float range.
         if round_seconds > Fraction(reseed.deadline_share) * deadlines.job_seconds:
             raise ValueError(
                 "generation count_reseed deadline_share cannot fit one round of "
-                "generation_seconds + verification_seconds"
+                "generation_seconds + verification_seconds (and second_look.timeout_seconds "
+                "while it is on)"
             )
         return self
 
@@ -11663,6 +11724,15 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             generation_correction_output_root(self.store.artifact_root)
         return self
 
+    @property
+    def verification_stage_seconds(self) -> float:
+        """The wall of one verification stage (decision 945): the verification deadline plus the
+        second look's timeout while it is on, since the second look runs inside that stage."""
+
+        second = self.retrieval.reference_verification.second_look
+        extra = second.timeout_seconds if second.mode == "on" else 0
+        return self.deadlines.verification_seconds + extra
+
     @model_validator(mode="after")
     def reference_verification_fits_in_job(self) -> Self:
         verification = self.retrieval.reference_verification
@@ -11676,10 +11746,16 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             + deadlines.enhancement_seconds
             + deadlines.generation_seconds
             + deadlines.verification_seconds
+            + (
+                verification.second_look.timeout_seconds
+                if verification.second_look.mode == "on"
+                else 0
+            )
         )
         if stages > deadlines.job_seconds:
             raise ValueError(
                 "generation stage deadlines with reference_verification.timeout_seconds "
+                "(and second_look.timeout_seconds while it is on) "
                 "cannot exceed generation_pipeline job_seconds"
             )
         return self
@@ -11713,6 +11789,11 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             + selection.stage_seconds
             + deadlines.retrieval_seconds
             + (0 if verification.mode == "off" else verification.timeout_seconds)
+            + (
+                verification.second_look.timeout_seconds
+                if verification.second_look.mode == "on"
+                else 0
+            )
             + deadlines.enhancement_seconds
             + deadlines.generation_seconds
             + deadlines.verification_seconds
@@ -12678,7 +12759,7 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             reference = pipeline.retrieval.reference_verification
             ref_calls = (
-                reference.max_calls_per_job
+                reference.calls_per_job
                 if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID
                 else 0
             )
@@ -12745,8 +12826,13 @@ class RuntimeSettings(FrozenConfigModel):
             self._require_gemini_window(
                 GEMINI_REFERENCE_VERIFY_STAGE,
                 subject="a gemini reference verifier",
-                images=block.max_references_per_call,
-                job_cap=block.max_calls_per_job,
+                images=max(
+                    block.max_references_per_call,
+                    0
+                    if block.second_look.mode == "off" or pipeline is None
+                    else 1 + pipeline.retrieval.total_reference_limit,
+                ),
+                job_cap=block.calls_per_job,
             )
             self._require_reference_provider_listed(block.provider_id)
             return self
@@ -12768,19 +12854,20 @@ class RuntimeSettings(FrozenConfigModel):
         if named is not None and named.grants(CLAUDE_REFERENCE_VERIFY_ROLE):
             # Decision 755 (scenario 24): the named route books against a per-job cap of the
             # profile; the arm's unlimited reference limit has no meaning there.
-            if block.max_calls_per_job is None:
+            if block.calls_per_job is None:
                 raise ValueError(
                     "reference_verification.provider_id claude in a named window needs a finite "
-                    "reference_verification.max_calls_per_job"
+                    "reference_verification.max_calls_per_job (and second_look.max_calls_per_job "
+                    "while the second look is on)"
                 )
             limits = claude.ledger.named_escalation_role_limits
             if limits is None or not admits(
-                block.max_calls_per_job * claude.attempts_per_call,
+                block.calls_per_job * claude.attempts_per_call,
                 limits.reference_verify_primary,
             ):
                 raise ValueError(
                     "reference_verify_primary ceiling cannot hold "
-                    "reference_verification.max_calls_per_job"
+                    "reference_verification.max_calls_per_job plus the second look's"
                 )
         if self.policy.allow_cloud is not True:
             raise ValueError(
@@ -12795,12 +12882,12 @@ class RuntimeSettings(FrozenConfigModel):
         # a finite arm budget (the byte-frozen 439 stack), and the ledger then cuts the job at its
         # cap; a FINITE limit the arm cannot hold would be cut silently, so it is refused (fail
         # closed; decision 565, user: Option A).
-        if block.max_calls_per_job is not None and not fits_within(
-            block.max_calls_per_job, claude.escalation.budget.max_calls_per_job
+        if block.calls_per_job is not None and not fits_within(
+            block.calls_per_job, claude.escalation.budget.max_calls_per_job
         ):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold "
-                "reference_verification.max_calls_per_job"
+                "reference_verification.max_calls_per_job plus the second look's"
             )
         self._require_reference_provider_listed(block.provider_id)
         return self
@@ -14894,20 +14981,36 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation_pipeline.retrieval.reference_verification image bytes exceed the "
                 "VLM connection's image bounds"
             )
+        # Decision 945: a second-look call shows the candidate and, at most, every reference.
+        second = verification.second_look
+        local_second = second.mode == "on" and verification.provider_id == PROVIDER_LOCAL
+        second_images = 1 + pipeline.retrieval.total_reference_limit
+        if local_second and (
+            second.max_image_bytes > vision.max_image_bytes
+            or second_images * second.max_image_bytes > vision.max_total_image_bytes
+        ):
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification.second_look image bytes "
+                "exceed the VLM connection's image bounds"
+            )
         if (
             vision.context_size is None
             or vision.server_parallel_slots is None
             or vision.image_max_tokens is None
         ):
             return
-        needed = (
-            verification.max_references_per_call * vision.image_max_tokens
-            + vision.request_parameters(verification.vlm_stage).max_output_tokens
-        )
-        if needed >= vision.context_size // vision.server_parallel_slots:
+        slot_context = vision.context_size // vision.server_parallel_slots
+        output_tokens = vision.request_parameters(verification.vlm_stage).max_output_tokens
+        needed = verification.max_references_per_call * vision.image_max_tokens + output_tokens
+        if needed >= slot_context:
             raise ValueError(
                 "generation_pipeline.retrieval.reference_verification.max_references_per_call "
                 "does not fit the VLM stage's per-slot context"
+            )
+        if local_second and second_images * vision.image_max_tokens + output_tokens >= slot_context:
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification.second_look does not fit "
+                "the VLM stage's per-slot context (the candidate and every reference)"
             )
 
     def merged_claude_verifier_calls(self) -> tuple[int, int]:
@@ -14953,11 +15056,16 @@ class RuntimeSettings(FrozenConfigModel):
                 reference = retrieval.reference_verification
                 if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
                     group = reference.max_references_per_call
-                    cap = reference.max_calls_per_job
+                    cap = reference.calls_per_job
                     demand = (
                         (retrieval.total_reference_limit + group - 1) // group
                         + reference.max_refills_per_concept
                         * ((retrieval.max_keywords + group - 1) // group)
+                        + (
+                            0
+                            if reference.second_look.mode == "off"
+                            else n * retrieval.total_reference_limit
+                        )
                         if cap is None
                         else cap
                     )
@@ -15165,8 +15273,8 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             reference = pipeline.retrieval.reference_verification
             if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
-                assert reference.max_calls_per_job is not None
-                demand["escalation", CLAUDE_REFERENCE_VERIFY_ROLE] = reference.max_calls_per_job
+                assert reference.calls_per_job is not None
+                demand["escalation", CLAUDE_REFERENCE_VERIFY_ROLE] = reference.calls_per_job
         return demand
 
     def _validate_generation_enhancement(self) -> None:

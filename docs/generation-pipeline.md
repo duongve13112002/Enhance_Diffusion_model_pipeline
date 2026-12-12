@@ -105,6 +105,10 @@ Task: [GEN-VERIFY-ESC](../tasks/R3_GEN_VERIFY_ESC_TASK.md). The approved escalat
 - Cap and day share are shared with correction, planner and enhancer: 3 calls per job (`escalation_job_id` = job id), one rolling day share.
 - The failure-rate window routes once per job (a window-routed job records no local outcome); every other job records one local outcome.
 
+## Reference second look (decision 945, R-261, R-234, R-260)
+
+Optional, `retrieval.reference_verification.second_look.mode: on` (committed `off`). After the first verification and any escalation, a candidate with a report and no violated row has each `satisfied` row that is bound to a reference asked once more: the candidate and only that row's reference image(s) go to the reference verifier's provider, role and window. `met` keeps the row; `not_met` lowers it to violated and overrides the first `met`; any other outcome, or no reading (cap, deadline, cancellation, a guarded automatic reference), leaves it unverifiable, never a pass. The lowered report is what the verdict, the correction targets and `requirement_verdicts` use. The second look runs inside the verification stage, whose wall is `verification_seconds + second_look.timeout_seconds` while it is on, and its call cap and timer are per job (they survive count_reseed rounds). Contract: [prompt](../prompts/vlm/generation-reference-second-look.md); note: [R3-reference-second-look](note/R3-reference-second-look.md).
+
 ## Automatic Haiku planner escalation on the 8 GB profiles (R-236, R-246, decisions 293, 294, 296)
 
 Task: [R3-HAIKU-ESCALATION](../tasks/R3_HAIKU_ESCALATION_TASK.md). The 8 GB generation and correction examples enable `claude.escalation` with the planner role and the per-request trigger, so an untrusted local ledger escalates without a per-job flag. Request `allow_cloud` is `bool | None`; absent means `generation_pipeline.admission.default_allow_cloud` (true in the 8 GB examples, false elsewhere). A Gemini generator still needs an explicit `allow_cloud: true`.
