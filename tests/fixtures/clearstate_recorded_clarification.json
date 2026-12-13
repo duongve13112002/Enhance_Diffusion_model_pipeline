@@ -1,0 +1,676 @@
+{
+  "_note": "Recorded laptop FLUX edit round captures (clearstate): labelled replay data only.",
+  "obj01_r16": {
+    "prompt": "Add a small potted plant on the windowsill.",
+    "ledger": {
+      "contract_version": "3",
+      "planner_payload_version": "6",
+      "stage": "requirement_ledger",
+      "ledger_id": "ledger_4d7820a8c21d390a89e771fa",
+      "original_prompt_id": "lr779-edit-obj-01-r16-edit-obj-01-original",
+      "original_prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "enhanced_prompt_id": null,
+      "enhanced_prompt_sha256": null,
+      "status": "complete",
+      "coverage_verdict": "trusted",
+      "model_coverage_complete": true,
+      "upgraded_from_version": null,
+      "requirements": [
+        {
+          "model_atomic": true,
+          "id": "req_c442d3ed4fdb7a5f66605421",
+          "kind": "attribute",
+          "text": "small",
+          "mandatory": true,
+          "source": {
+            "prompt_id": "lr779-edit-obj-01-r16-edit-obj-01-original",
+            "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+            "locator": "sentence[1][6:11]",
+            "start": 6,
+            "end": 11,
+            "excerpt": "small",
+            "excerpt_sha256": "81db8ebbbbc69c6c6ad4a6aa92b76e0c08af547da236b9e2c9dbe1d8285a8130",
+            "extraction_method": "claude",
+            "provider_id": "claude"
+          },
+          "depends_on": [
+            "req_27bad8c304c7cda0a8db8a61"
+          ],
+          "binding_evidence": "explicit_no_inference",
+          "change_kind": "attribute"
+        },
+        {
+          "model_atomic": true,
+          "id": "req_27bad8c304c7cda0a8db8a61",
+          "kind": "entity",
+          "text": "potted plant",
+          "mandatory": true,
+          "source": {
+            "prompt_id": "lr779-edit-obj-01-r16-edit-obj-01-original",
+            "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+            "locator": "sentence[1][12:24]",
+            "start": 12,
+            "end": 24,
+            "excerpt": "potted plant",
+            "excerpt_sha256": "db36322b883a6fd75ba534f217071142bbda91eb25c5ed849993266e73c86569",
+            "extraction_method": "claude",
+            "provider_id": "claude"
+          },
+          "depends_on": [],
+          "change_kind": "object_add"
+        },
+        {
+          "model_atomic": true,
+          "id": "req_76e05c90fc6eebb84992ac41",
+          "kind": "relation",
+          "text": "on",
+          "mandatory": true,
+          "source": {
+            "prompt_id": "lr779-edit-obj-01-r16-edit-obj-01-original",
+            "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+            "locator": "sentence[1][25:27]",
+            "start": 25,
+            "end": 27,
+            "excerpt": "on",
+            "excerpt_sha256": "b8d31e852725afb1e26d53bab6095b2bff1749c9275be13ed1c05a56ed31ec09",
+            "extraction_method": "claude",
+            "provider_id": "claude"
+          },
+          "depends_on": [
+            "req_27bad8c304c7cda0a8db8a61",
+            "req_b1f7f56fc0061fa8dd321893"
+          ],
+          "binding_evidence": "explicit_no_inference",
+          "change_kind": "layout"
+        },
+        {
+          "model_atomic": true,
+          "id": "req_b1f7f56fc0061fa8dd321893",
+          "kind": "entity",
+          "text": "windowsill",
+          "mandatory": true,
+          "source": {
+            "prompt_id": "lr779-edit-obj-01-r16-edit-obj-01-original",
+            "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+            "locator": "sentence[1][32:42]",
+            "start": 32,
+            "end": 42,
+            "excerpt": "windowsill",
+            "excerpt_sha256": "ee900f58d883ebae7bf4617ceb389d7b1dfeadbfe02df292c0bb0afe93d83b98",
+            "extraction_method": "claude",
+            "provider_id": "claude"
+          },
+          "depends_on": [],
+          "change_kind": "layout"
+        }
+      ],
+      "diagnostics": [],
+      "planner_attempts": [
+        {
+          "provider_id": "claude",
+          "model_id": "claude-haiku-5-5",
+          "runtime_revision": "anthropic-1.12.1",
+          "attempt": "normal",
+          "outcome": "succeeded",
+          "response_sha256": "8df9bbb7f7402bc0cefdf5cd50d8539e766d19a0dfc1a614e504f900da639437",
+          "qwen_failure_code": null,
+          "schema_error_category": null,
+          "schema_error_locations": [],
+          "schema_error_codes": [],
+          "unmatched_excerpt_count": 0,
+          "uncovered_word_segment_count": 0,
+          "detail": {
+            "items": [
+              {
+                "index": 0,
+                "segment": 0,
+                "kind": "entity",
+                "start": 12,
+                "end": 24,
+                "change_kind": "object_add"
+              },
+              {
+                "index": 1,
+                "segment": 0,
+                "kind": "attribute",
+                "start": 6,
+                "end": 11,
+                "change_kind": "attribute",
+                "negative_target": "none",
+                "depends_on": [
+                  0
+                ]
+              },
+              {
+                "index": 2,
+                "segment": 0,
+                "kind": "entity",
+                "start": 32,
+                "end": 42,
+                "change_kind": "layout"
+              },
+              {
+                "index": 3,
+                "segment": 0,
+                "kind": "relation",
+                "start": 25,
+                "end": 27,
+                "change_kind": "layout",
+                "negative_target": "none",
+                "depends_on": [
+                  0,
+                  2
+                ]
+              }
+            ],
+            "issues": [],
+            "uncovered": [],
+            "item_count": 4,
+            "issue_count": 0,
+            "blocking_issue_count": 0,
+            "uncovered_count": 0,
+            "entity_negative_target_count": 0
+          }
+        }
+      ],
+      "clarification": {
+        "interpretation": "none",
+        "question": "No clarification needed; the request is clear."
+      },
+      "edit_job": "edit-v1",
+      "language_fields": {
+        "max_quote_characters": 64,
+        "language": [
+          "en"
+        ],
+        "items": [
+          {
+            "item": 0,
+            "segment": 0,
+            "status": "ok",
+            "reasons": [],
+            "polarity": "affirmative",
+            "start": 12,
+            "end": 24,
+            "plain_noun_phrase": true
+          },
+          {
+            "item": 1,
+            "segment": 0,
+            "status": "ok",
+            "reasons": [],
+            "polarity": "affirmative",
+            "start": 6,
+            "end": 11
+          },
+          {
+            "item": 2,
+            "segment": 0,
+            "status": "ok",
+            "reasons": [],
+            "polarity": "affirmative",
+            "start": 32,
+            "end": 42,
+            "plain_noun_phrase": true
+          },
+          {
+            "item": 3,
+            "segment": 0,
+            "status": "ok",
+            "reasons": [],
+            "polarity": "affirmative",
+            "start": 25,
+            "end": 27,
+            "relation": {
+              "relation": "on",
+              "anchor_start": 32,
+              "anchor_end": 42
+            }
+          }
+        ],
+        "shapes": [
+          {
+            "segment": 0,
+            "shape": "affirmative"
+          }
+        ]
+      }
+    }
+  },
+  "obj02_r4": {
+    "prompt": "Remove the bicycle leaning against the wall.",
+    "ledger": {
+      "contract_version": "3",
+      "planner_payload_version": "6",
+      "stage": "requirement_ledger",
+      "ledger_id": "ledger_fd6471cc26443724c9146e56",
+      "original_prompt_id": "lr779-edit-obj-02-r4-edit-obj-02-original",
+      "original_prompt_sha256": "fd6471cc26443724c9146e569a8498462f9155501a56997ceff4b089a9ce00e0",
+      "enhanced_prompt_id": null,
+      "enhanced_prompt_sha256": null,
+      "status": "complete",
+      "coverage_verdict": "trusted",
+      "model_coverage_complete": true,
+      "upgraded_from_version": null,
+      "requirements": [
+        {
+          "model_atomic": true,
+          "id": "req_aae87903ef9d2630a06acd49",
+          "kind": "entity",
+          "text": "bicycle",
+          "mandatory": true,
+          "source": {
+            "prompt_id": "lr779-edit-obj-02-r4-edit-obj-02-original",
+            "prompt_sha256": "fd6471cc26443724c9146e569a8498462f9155501a56997ceff4b089a9ce00e0",
+            "locator": "sentence[1][11:18]",
+            "start": 11,
+            "end": 18,
+            "excerpt": "bicycle",
+            "excerpt_sha256": "d29af8a2e160dd867fe45a75f70bf805b1b6c1cf92017cf53cdf1d5cf390c916",
+            "extraction_method": "claude",
+            "provider_id": "claude"
+          },
+          "depends_on": [],
+          "change_kind": "object_remove"
+        },
+        {
+          "model_atomic": true,
+          "id": "req_08f50bec048ff3fa78112c90",
+          "kind": "relation",
+          "text": "leaning against the wall",
+          "mandatory": true,
+          "source": {
+            "prompt_id": "lr779-edit-obj-02-r4-edit-obj-02-original",
+            "prompt_sha256": "fd6471cc26443724c9146e569a8498462f9155501a56997ceff4b089a9ce00e0",
+            "locator": "sentence[1][19:43]",
+            "start": 19,
+            "end": 43,
+            "excerpt": "leaning against the wall",
+            "excerpt_sha256": "8c83a9b10e83a0a2e4f0930b874be8c1a5df22b7e8e2a9782bd4a4055ad5256a",
+            "extraction_method": "claude",
+            "provider_id": "claude"
+          },
+          "depends_on": [
+            "req_aae87903ef9d2630a06acd49",
+            "req_2cf6b11aeb4563d16a6636bd"
+          ],
+          "binding_evidence": "explicit_no_inference",
+          "change_kind": "object_remove"
+        },
+        {
+          "model_atomic": true,
+          "id": "req_2cf6b11aeb4563d16a6636bd",
+          "kind": "entity",
+          "text": "wall",
+          "mandatory": true,
+          "source": {
+            "prompt_id": "lr779-edit-obj-02-r4-edit-obj-02-original",
+            "prompt_sha256": "fd6471cc26443724c9146e569a8498462f9155501a56997ceff4b089a9ce00e0",
+            "locator": "sentence[1][39:43]",
+            "start": 39,
+            "end": 43,
+            "excerpt": "wall",
+            "excerpt_sha256": "4d8aaa64f68587b18e27604cd3d3b67aaa66342ef33df2ae755b5524e84cb3d5",
+            "extraction_method": "claude",
+            "provider_id": "claude"
+          },
+          "depends_on": [],
+          "change_kind": "background"
+        }
+      ],
+      "diagnostics": [],
+      "planner_attempts": [
+        {
+          "provider_id": "claude",
+          "model_id": "claude-haiku-5-5",
+          "runtime_revision": "anthropic-1.12.1",
+          "attempt": "normal",
+          "outcome": "succeeded",
+          "response_sha256": "4bc60d6a12edab02d98a1929f323fd03b626058d172ac6158fb1a80bc5856746",
+          "qwen_failure_code": null,
+          "schema_error_category": null,
+          "schema_error_locations": [],
+          "schema_error_codes": [],
+          "unmatched_excerpt_count": 0,
+          "uncovered_word_segment_count": 0,
+          "detail": {
+            "items": [
+              {
+                "index": 0,
+                "segment": 0,
+                "kind": "entity",
+                "start": 11,
+                "end": 18,
+                "change_kind": "object_remove"
+              },
+              {
+                "index": 1,
+                "segment": 0,
+                "kind": "entity",
+                "start": 39,
+                "end": 43,
+                "change_kind": "background"
+              },
+              {
+                "index": 2,
+                "segment": 0,
+                "kind": "relation",
+                "start": 19,
+                "end": 43,
+                "change_kind": "object_remove",
+                "negative_target": "none",
+                "depends_on": [
+                  0,
+                  1
+                ]
+              },
+              {
+                "index": 3,
+                "segment": 0,
+                "kind": "event",
+                "start": 0,
+                "end": 6,
+                "change_kind": "object_remove",
+                "requested_edit": true,
+                "negative_target": "none",
+                "depends_on": [
+                  0
+                ],
+                "covered_by": [
+                  0
+                ]
+              }
+            ],
+            "issues": [],
+            "uncovered": [],
+            "item_count": 4,
+            "issue_count": 0,
+            "blocking_issue_count": 0,
+            "uncovered_count": 0,
+            "entity_negative_target_count": 0
+          }
+        }
+      ],
+      "clarification": {
+        "interpretation": "none",
+        "question": "No clarification needed."
+      },
+      "folded_fragments": [
+        {
+          "reason": "edit_verb_event",
+          "kind": "event",
+          "start": 0,
+          "end": 6,
+          "change_kind": "object_remove",
+          "model_carriers": [
+            "req_aae87903ef9d2630a06acd49"
+          ]
+        }
+      ],
+      "edit_job": "edit-v1",
+      "language_fields": {
+        "max_quote_characters": 64,
+        "language": [
+          "en"
+        ],
+        "items": [
+          {
+            "item": 0,
+            "segment": 0,
+            "status": "ok",
+            "reasons": [],
+            "polarity": "affirmative",
+            "start": 11,
+            "end": 18,
+            "plain_noun_phrase": true
+          },
+          {
+            "item": 1,
+            "segment": 0,
+            "status": "ok",
+            "reasons": [],
+            "polarity": "affirmative",
+            "start": 39,
+            "end": 43,
+            "plain_noun_phrase": true
+          },
+          {
+            "item": 2,
+            "segment": 0,
+            "status": "ok",
+            "reasons": [],
+            "polarity": "affirmative",
+            "start": 19,
+            "end": 43,
+            "relation": {
+              "relation": "other",
+              "anchor_start": 39,
+              "anchor_end": 43
+            }
+          },
+          {
+            "item": 3,
+            "segment": 0,
+            "status": "refused",
+            "reasons": [
+              "requested_edit_beside_affirmative"
+            ],
+            "polarity": "affirmative",
+            "start": 0,
+            "end": 6
+          }
+        ],
+        "shapes": [
+          {
+            "segment": 0,
+            "shape": "refused"
+          }
+        ]
+      }
+    }
+  },
+  "cnt02_reply": {
+    "contract_version": "6",
+    "stage": "requirement_planning",
+    "language": [
+      "en"
+    ],
+    "clarification": {
+      "interpretation": "none",
+      "question": "No clarification needed."
+    },
+    "requirements": [
+      {
+        "segment": 0,
+        "excerpt": "birds",
+        "kind": "entity",
+        "change_kind": "object_remove",
+        "atomic": true,
+        "polarity": "affirmative",
+        "left_context": "one of the ",
+        "right_context": " from the wire.",
+        "role": "final",
+        "plain_noun_phrase": true
+      },
+      {
+        "segment": 0,
+        "excerpt": "wire",
+        "kind": "entity",
+        "change_kind": "attribute",
+        "atomic": true,
+        "polarity": "affirmative",
+        "left_context": "from the ",
+        "right_context": ".",
+        "role": "retained",
+        "plain_noun_phrase": true
+      },
+      {
+        "segment": 0,
+        "excerpt": "from the wire",
+        "kind": "relation",
+        "change_kind": "object_remove",
+        "atomic": true,
+        "depends_on": [
+          0,
+          1
+        ],
+        "negative_target": "none",
+        "requested_edit": false,
+        "polarity": "affirmative",
+        "left_context": "birds ",
+        "right_context": ".",
+        "role": "final",
+        "relation_type": "on",
+        "relation_anchor": 1
+      },
+      {
+        "segment": 0,
+        "excerpt": "one of the birds",
+        "kind": "count",
+        "change_kind": "object_remove",
+        "atomic": true,
+        "depends_on": [
+          0
+        ],
+        "negative_target": "none",
+        "requested_edit": false,
+        "polarity": "affirmative",
+        "left_context": "",
+        "right_context": " from the wire.",
+        "role": "counted_removal",
+        "count_basis": "removed",
+        "count_value": 1,
+        "count_unit": "single",
+        "count_quote": "one",
+        "count_noun_quote": "birds"
+      },
+      {
+        "segment": 0,
+        "excerpt": "Remove",
+        "kind": "event",
+        "change_kind": "object_remove",
+        "atomic": true,
+        "depends_on": [
+          0
+        ],
+        "negative_target": "none",
+        "requested_edit": true,
+        "covered_by": [
+          3
+        ],
+        "polarity": "affirmative",
+        "left_context": "",
+        "right_context": " one of the birds from the wire.",
+        "role": "command"
+      }
+    ],
+    "non_visual": [
+      {
+        "segment": 0,
+        "excerpt": ".",
+        "left_context": "wire",
+        "right_context": ""
+      }
+    ],
+    "coverage_complete": true,
+    "source_selectors": [
+      {
+        "segment": 0,
+        "excerpt": "birds",
+        "edit_carrier": 3,
+        "source_target": 0,
+        "retained_anchors": [
+          1
+        ],
+        "left_context": "one of the ",
+        "right_context": " from the wire."
+      }
+    ]
+  },
+  "vn03_reply": {
+    "clarification": {
+      "interpretation": "usable",
+      "question": "None needed; the request is clear."
+    },
+    "contract_version": "6",
+    "coverage_complete": true,
+    "language": [
+      "en"
+    ],
+    "non_visual": [
+      {
+        "segment": 0,
+        "excerpt": "Put",
+        "left_context": "",
+        "right_context": " Landmark 81 in the background behind her.",
+        "left_context_note": "",
+        "right_context_note": ""
+      },
+      {
+        "segment": 0,
+        "excerpt": "in the",
+        "left_context": "Landmark 81 ",
+        "right_context": " background behind her.",
+        "left_context_note": "",
+        "right_context_note": ""
+      }
+    ],
+    "requirements": [
+      {
+        "segment": 0,
+        "excerpt": "Landmark 81",
+        "kind": "entity",
+        "change_kind": "object_add",
+        "atomic": true,
+        "polarity": "affirmative",
+        "left_context": "Put ",
+        "right_context": " in the background behind her.",
+        "role": "final",
+        "plain_noun_phrase": true
+      },
+      {
+        "segment": 0,
+        "excerpt": "her",
+        "kind": "entity",
+        "change_kind": "identity",
+        "atomic": true,
+        "polarity": "affirmative",
+        "left_context": "behind ",
+        "right_context": ".",
+        "role": "retained",
+        "plain_noun_phrase": false
+      },
+      {
+        "segment": 0,
+        "excerpt": "behind her",
+        "kind": "relation",
+        "change_kind": "layout",
+        "atomic": true,
+        "depends_on": [
+          0,
+          1
+        ],
+        "negative_target": "none",
+        "requested_edit": false,
+        "polarity": "affirmative",
+        "left_context": "background ",
+        "right_context": ".",
+        "role": "final",
+        "relation_type": "other",
+        "relation_anchor": 1
+      },
+      {
+        "segment": 0,
+        "excerpt": "background",
+        "kind": "global",
+        "change_kind": "background",
+        "atomic": true,
+        "polarity": "affirmative",
+        "left_context": "in the ",
+        "right_context": " behind her.",
+        "role": "final"
+      }
+    ],
+    "source_selectors": []
+  }
+}

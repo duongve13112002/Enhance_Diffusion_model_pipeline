@@ -114,11 +114,11 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    # b1fix: the shared planner text (V34) and its illustrations changed.
-    current = "ed75d3a91e1fedd73c3a1b96b5b10dac7f422484ea40afaf33b6e991339a2c37"
+    # clearstate: the shared planner text (V35) changed.
+    current = "f14464b7e7a1f11be4d2a28dc44d16f04ec0a0026e262d41cb337be74a13b21f"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
-    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v18"
+    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v20"
 
 
 def test_the_repair_rule_block_forbids_loosening_and_names_no_deployment_choice() -> None:

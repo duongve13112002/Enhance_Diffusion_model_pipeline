@@ -29,17 +29,17 @@ from tests.unit.test_planner_wf_fix import PROFILES
 from tests.unit.test_requirement_planner import invocation
 
 GOLDENS = {
-    # b1fix (V34): condensed system text with the list and clarification clauses; the schema's
-    # clarification.question gained minLength 1.
+    # clearstate (V35): clarification adds explicit "clear" enum value and three-state prompt
+    # wording; condensed system text keeps byte budget below slot ceiling.
     False: (
-        2789,
-        "ea8ebae3abae5063af7cc3bea58d5a29eb3d48d4f26682fc4288cc11e8ab6a4a",
-        "ef1cccaa73797994ce98b9c5096fe3a98113f94e4afaaa4b3de765402cf1b24f",
+        2772,
+        "0e4c710d69133ff806fdaa10fcf1b30823cf654a4d2137a0270adf65dc02a1fb",
+        "c2e875641433befaa07823522734eff12590868c5c736e6c2a69110786752256",
     ),
     True: (
-        4369,
-        "f3079903686475692e5a538519f1147a5c9e26037b2c29a8636777d2ba67766f",
-        "98fb1b1cfc07a11bccfb08a17f21e4cd9533c4cfa487572f78fc71d57d0c9b6d",
+        4352,
+        "a6cb2a861354181f0237486ecbeb277b73af3ba0163e2c80e56f8ac5363cb4af",
+        "ce6f1f4a70ccd708bf74230d90be83a968e2db8526b8ff575f313f84d0e51dd1",
     ),
 }
 PROBES = ("red cup plate", "蓝色杯子", "cốc xanh")
@@ -115,22 +115,22 @@ def test_planner_prompt_and_v15_schema_goldens(required, record_property):
     )
     record_property("golden", actual)
     record_property("versioned_wire_sha256", versioned_hash)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V34"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V35"
     assert request["output_schema_revision"] == "requirement-planner-wire-v15"
     assert request["output_schema_sha256"] == versioned_hash
     assert (
         rendered.sha256
         == {
-            False: "a7b0efe7e76ac969b21b846f640385a6eb155b28c06d7dce4df1e99117b116d1",
-            True: "57ce9d9f3284ab705d85a7242cd5b8ac251ff6b889d79bc73c3041489e3bd51d",
+            False: "4591ef93a93dc25b15bafe95c04c5763544dc13a5d4c842de6f318f02e05f9f7",
+            True: "088d59c196cc0c55e35f5a97babbc012f789ab82943c9cc63431484b75bb524e",
         }[required]
     )
     assert actual == (size, prompt_hash, wire_hash)
     assert (
         versioned_hash
         == {
-            False: "3a5aaa050aaed97fb22e6903b46e7d4c1cf41bd6e1fc146121b1a00d29edbe80",
-            True: "018e3916fbb4fc36d327caafac8e8bd130f16df1688d97fa9760ed3cc98eb297",
+            False: "bf4b7fa6600388d2a665c52385a618b39218188982b64106546bdff4796b247e",
+            True: "504f6df38be37f8ae84eecb0de63c642e7488504996742c2ca40ea464bdd6463",
         }[required]
     )
 

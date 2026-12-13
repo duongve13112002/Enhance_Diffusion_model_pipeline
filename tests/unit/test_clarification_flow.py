@@ -12,12 +12,20 @@ nothing.
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import hashlib
+import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
 import pytest
+from hypothesis import given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
 from test_automatic_mode import disposition, visited_states
 from test_best_effort_flow import (
     SOURCE,
@@ -63,8 +71,14 @@ from image_correction.deliverable_label import (
     REASON_REQUEST_AMBIGUOUS,
 )
 from image_correction.requirement_ledger import (
+    CLARIFICATION_CLEAR,
     CoverageVerdict,
+    ExtractionMethod,
     PlannerClarification,
+    RequirementLedger,
+    RequirementPlannerPayload,
+    ledger_from_planner_payload,
+    question_text_is_safe,
 )
 from image_correction.requirement_planner import (
     PlannerServiceDecision,
@@ -558,3 +572,204 @@ async def test_the_question_is_shown_only_in_the_two_cases(project_tmp: Path) ->
         for item in store.artifacts_for_job(job.job_id)
         if item.kind is CorrectionArtifactKind.CLARIFICATION
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case_key", ["obj01_r16", "obj02_r4"])
+async def test_recorded_r16_and_obj02_r4_ledgers_block_with_none_and_proceed_with_clear(
+    tmp_path: Path, case_key: str
+) -> None:
+    """Replay recorded lr779 edit-obj-01 r16 and edit-obj-02 r4 evidence under none/clear/usable."""
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+    document = json.loads((fixtures / "clearstate_recorded_clarification.json").read_text("utf-8"))
+    case = document[case_key]
+    recorded_ledger = RequirementLedger.model_validate(case["ledger"])
+    assert recorded_ledger.status.value == "complete"
+    assert recorded_ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert recorded_ledger.clarification is not None
+    assert recorded_ledger.clarification.interpretation == "none"
+
+    # Use direct await inside async test with fresh coordinator helper.
+    async def run_gate(ledger_obj: RequirementLedger, subdir: str) -> tuple[Any, ScriptedAuditor]:
+        work_dir = tmp_path / subdir
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        class RecordedPlanner(RequirementPlannerService):
+            async def plan(
+                self, invocation: RequirementPlanningInvocation
+            ) -> RequirementPlanningResult:
+                return RequirementPlanningResult(
+                    ledger=ledger_obj,
+                    decision=PlannerServiceDecision.COMPLETE,
+                    fallback_used=False,
+                )
+
+        auditor = ScriptedAuditor(mode="edit")
+        planner = make_requirement_planner_service(
+            RecordedPlanner,
+            qwen=UnusedQwenProvider(),
+            include_source_image=False,
+            primary_repair_attempts=0,
+            max_attempts=4,
+        )
+        coordinator = RequirementAuditCoordinator(
+            planner=planner, auditor=auditor, clarification_max_characters=200
+        )
+        base_inv = _gate_invocation(work_dir)
+        from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+
+        envelope = build_prompt_envelope(
+            prompt_id=recorded_ledger.original_prompt_id,
+            role=PromptRole.ORIGINAL,
+            raw_content=case["prompt"],
+            declared_format=PromptFormat.NATURAL_LANGUAGE,
+        )
+        new_request = base_inv.request.model_copy(update={"original_prompt": case["prompt"]})
+        inv = replace(
+            base_inv,
+            request=new_request,
+            planning=base_inv.planning.model_copy(
+                update={"original_prompt": envelope, "enhanced_prompt": None}
+            ),
+            audit=replace(base_inv.audit, request=new_request),
+        )
+        return await coordinator.run(inv), auditor
+
+    if case_key == "obj02_r4":
+        # obj02_r4 predates removefix (f8855f9a) and put "leaning against the wall" in
+        # requirements instead of source_selectors; upgrade to a conforming v16 removal ledger
+        # (keeping the exact recorded clarification) so the gate reaches clarification.
+        raw_obj = copy.deepcopy(case["ledger"])
+        target_req = raw_obj["requirements"][0]
+        wall_req = raw_obj["requirements"][2]
+        raw_obj["requirements"] = [
+            target_req,
+            wall_req,
+            {
+                "model_atomic": True,
+                "id": "req_obj02_remove_carrier",
+                "kind": "negative",
+                "text": "Remove the bicycle",
+                "mandatory": True,
+                "source": {
+                    **target_req["source"],
+                    "locator": "sentence[1][0:18]",
+                    "start": 0,
+                    "end": 18,
+                    "excerpt": "Remove the bicycle",
+                    "excerpt_sha256": hashlib.sha256(b"Remove the bicycle").hexdigest(),
+                },
+                "depends_on": [target_req["id"]],
+                "binding_evidence": "explicit_no_inference",
+                "change_kind": "object_remove",
+                "requested_edit": True,
+                "negative_target": target_req["id"],
+            },
+        ]
+        raw_obj["folded_fragments"][0]["model_carriers"] = ["req_obj02_remove_carrier"]
+        recorded_ledger = RequirementLedger.model_validate(raw_obj)
+    else:
+        raw_obj = copy.deepcopy(case["ledger"])
+
+    # 1. Recorded "none" still blocks as request_ambiguous before audit.
+    none_outcome, none_auditor = await run_gate(recorded_ledger, f"{case_key}-none")
+    assert none_outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert none_outcome.reason_codes == (REASON_REQUEST_AMBIGUOUS,)
+    assert none_auditor.calls == 0
+
+    # 2. Explicit "clear" (both via model_validate and model_copy) proceeds past the gate.
+    clear_dict = copy.deepcopy(raw_obj)
+    clear_dict["clarification"]["interpretation"] = CLARIFICATION_CLEAR
+    validated_clear = RequirementLedger.model_validate(clear_dict)
+    assert validated_clear.clarification is None
+    copied_clear = recorded_ledger.model_copy(
+        update={
+            "clarification": PlannerClarification(
+                interpretation=CLARIFICATION_CLEAR,
+                question=recorded_ledger.clarification.question,
+            )
+        }
+    )
+    for tag, clear_ledger in (("validated", validated_clear), ("copied", copied_clear)):
+        outcome, auditor = await run_gate(clear_ledger, f"{case_key}-{tag}")
+        assert REASON_REQUEST_AMBIGUOUS not in outcome.reason_codes
+        assert outcome.clarification is None
+        assert auditor.calls == 1
+
+    # 3. Recorded reply with "usable" keeps its behaviour (proceeds with clarification attached).
+    usable_ledger = recorded_ledger.model_copy(
+        update={
+            "clarification": PlannerClarification(
+                interpretation="usable",
+                question=recorded_ledger.clarification.question,
+            )
+        }
+    )
+    usable_outcome, usable_auditor = await run_gate(usable_ledger, f"{case_key}-usable")
+    assert REASON_REQUEST_AMBIGUOUS not in usable_outcome.reason_codes
+    assert usable_outcome.clarification == usable_ledger.clarification
+    assert usable_auditor.calls == 1
+
+
+def test_recorded_cnt02_and_vn03_replies_normalise_clear_clarification() -> None:
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+    document = json.loads((fixtures / "clearstate_recorded_clarification.json").read_text("utf-8"))
+
+    cnt02_reply = copy.deepcopy(document["cnt02_reply"])
+    cnt02_reply["clarification"]["interpretation"] = CLARIFICATION_CLEAR
+    cnt02_payload = RequirementPlannerPayload.model_validate(cnt02_reply)
+    assert cnt02_payload.clarification is None
+
+    vn03_prompt = "Put Landmark 81 in the background behind her."
+    vn03_reply = copy.deepcopy(document["vn03_reply"])
+    vn03_reply["stage"] = "requirement_planning"
+    for row in vn03_reply["non_visual"]:
+        row.pop("left_context_note", None)
+        row.pop("right_context_note", None)
+    vn03_reply["clarification"]["interpretation"] = CLARIFICATION_CLEAR
+    vn03_payload = RequirementPlannerPayload.model_validate(vn03_reply)
+    assert vn03_payload.clarification is None
+    vn03_ledger = ledger_from_planner_payload(
+        original=build_prompt_envelope(
+            prompt_id="vn03-original",
+            role=PromptRole.ORIGINAL,
+            raw_content=vn03_prompt,
+            declared_format=PromptFormat.NATURAL_LANGUAGE,
+        ),
+        enhanced=None,
+        payload=vn03_payload,
+        extraction_method=ExtractionMethod.CLAUDE,
+        provider_id="claude",
+        attempts=(),
+        edit_instruction=True,
+        order_verdicts=None,
+    )
+    assert vn03_ledger.clarification is None
+
+
+@given(
+    question=st.text(min_size=1, max_size=250).filter(question_text_is_safe),
+    limit=st.one_of(st.none(), st.integers(min_value=1, max_value=4096)),
+    carried_out=st.booleans(),
+)
+@hypothesis_settings(max_examples=40, deadline=None)
+def test_property_clear_clarification_never_yields_request_ambiguous(
+    tmp_path_factory: pytest.TempPathFactory,
+    question: str,
+    limit: int | None,
+    carried_out: bool,
+) -> None:
+    """No ledger whose clarification is ``clear`` ever yields ``request_ambiguous``."""
+    work_dir = tmp_path_factory.mktemp("clear-prop")
+    base_inv = _gate_invocation(work_dir)
+    clear_item = PlannerClarification(interpretation=CLARIFICATION_CLEAR, question=question)
+    base_ledger = annotated_model_ledger(base_inv.planning.original_prompt)
+    clear_ledger = base_ledger.model_copy(update={"clarification": clear_item})
+    coordinator, auditor = gate(clear_item, limit=limit)
+    assert coordinator._honoured_clarification(clear_ledger, carried_out=carried_out) is None
+    outcome = asyncio.run(coordinator.run(base_inv))
+    assert REASON_REQUEST_AMBIGUOUS not in outcome.reason_codes
+    assert outcome.clarification is None
+    assert auditor.calls == 1

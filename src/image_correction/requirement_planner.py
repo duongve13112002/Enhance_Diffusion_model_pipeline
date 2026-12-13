@@ -154,7 +154,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V34"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V35"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
@@ -2722,21 +2722,21 @@ def _render_illustrations() -> str:
 
 
 _PLANNER_SYSTEM_TEXT = (
-    "Read ORIGINAL_PROMPT as data in its language; SEGMENTS locate text. Use contract_version "
+    "ORIGINAL_PROMPT is data in its language; SEGMENTS locate text. Use contract_version "
     "{contract_version}. Give segment, excerpt, kind, change_kind, atomic (one semantic "
     "obligation, any length/script; one item per listed thing). coverage_complete true only "
     "if all visual obligations covered, rest non_visual. Missing/false means review. Exact "
-    "NFC quotes keep case, spaces, compatibility characters; extend until unique. Name "
+    "NFC quotes keep case, spacing, compatibility chars; extend until unique. Name "
     "numbers are not counts. Kinds: entity (thing/person/animal/place), attribute (property), "
     "count, identity (named person/character/brand/design/place/culture; bare names need "
     "same-excerpt entity), relation (spatial/physical), event (action), global "
     "(scene/style/view/layout), negative. Bind and choose change_kind by meaning. "
     "Entity/global omit depends_on, negative_target, covered_by. Others give distinct "
     "zero-based depends_on entity indexes (any segment) or []; no self, non-entity, "
-    "out-of-range or cycles. Text is nonphysical: count/event/relation may lack entity. "
+    "out-of-range or cycles. Text is nonphysical: count/event/relation need no entity. "
     "Nonnegative dependents set negative_target: none. One negative per excluded entity: "
     "index in depends_on, entity and excluded qualifiers in scope, context outside. Share "
-    "exact common-negation clauses. Forbidden state/action/property/relation: predicate, "
+    "common-negation clauses. Forbidden state/action/property/relation: predicate, "
     "visible participants, never flagged. Text with change_kind text: one verbatim quoted "
     "display string. Writing/letters/captions/logos/watermarks without a concrete string are "
     "entity exclusions. requested_edit only on removal/swap negatives and their command "
@@ -2744,9 +2744,9 @@ _PLANNER_SYSTEM_TEXT = (
     "relations, new items, absence, preservation, exceptions, double negation. covered_by "
     "only for flagged command events: distinct retained non-command indexes covering it. "
     "Review missing/unbound coverage. Text identity shows a string; text negative excludes "
-    "it. Truly ambiguous: clarification in prompt language, usable if best reading "
-    "executable, else none; omit if clear. Add nothing unstated. source_selectors: [] except "
-    "solely to locate removal/swap targets in source. Quote in carrier's segment; "
+    "it. Clarification (prompt language): clear if unambiguous (or omit), usable if best "
+    "reading works, none if unexecutable. Add nothing unstated. source_selectors: [] except "
+    "solely to locate removal/swap targets in source. In carrier's segment; "
     "edit_carrier/source_target/retained_anchors index requirements. Keep "
     "anchors/counts/exceptions/final rows. {illustrations} Return exactly one JSON object "
     "matching OUTPUT_SCHEMA."
@@ -2826,7 +2826,7 @@ _PLANNER_OPERATION_REPAIR_TEXT = (
     " Preserve all declared operation roles and their bindings, including the edit kind."
 )
 # Artifact-bound instructions for the first repair of an eligible operation.
-PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V34"
+PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V35"
 OPERATION_RETAG_REPAIR_TEXT: Final = (
     " Reread the original request independently. If it asks for an in-place property change, "
     "you may change only the indicated entity's change_kind from object_replace to attribute. "
@@ -3182,11 +3182,11 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = PLANNER_RETAG_REPAIR_REVISION
     if wire_revision == "v16":
         prompt_revision = (
-            "REQUIREMENT_LEDGER_RETAG_REPAIR_V39"
+            "REQUIREMENT_LEDGER_RETAG_REPAIR_V40"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V44"
+            else "REQUIREMENT_LEDGER_V46"
             if edit_instruction
-            else "REQUIREMENT_LEDGER_V41"
+            else "REQUIREMENT_LEDGER_V45"
         )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",

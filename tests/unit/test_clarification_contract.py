@@ -33,19 +33,26 @@ from image_correction.deliverable_label import (
     REASON_REQUEST_AMBIGUOUS,
 )
 from image_correction.gemini_flash_lite_planner import _provider_response_json_schema
-from image_correction.merged_vlm_contract import MergedReplyError, validate_merged_payload
+from image_correction.merged_vlm_contract import (
+    MergedReplyError,
+    project_merged_reply_schema,
+    validate_merged_payload,
+)
 from image_correction.planner_wire_schema import (
     excerpt_character_pattern,
     project_requirement_planner_wire_schema,
 )
 from image_correction.requirement_ledger import (
+    CLARIFICATION_CLEAR,
     CLARIFICATION_NONE,
     CLARIFICATION_USABLE,
     ExtractionMethod,
     PlannerClarification,
+    RequirementLedger,
     RequirementPlannerPayload,
     ledger_from_planner_payload,
     question_text_is_safe,
+    raw_selector_baseline,
 )
 from image_correction.requirement_planner import _PLANNER_SYSTEM_TEXT, PLANNER_PROMPT_REVISION
 
@@ -172,7 +179,7 @@ def test_the_wire_schema_admits_the_optional_closed_clarification_object() -> No
     block = schema["properties"]["clarification"]
     assert block["type"] == "object" and block["additionalProperties"] is False
     assert block["required"] == ["interpretation", "question"]
-    assert block["properties"]["interpretation"]["enum"] == ["usable", "none"]
+    assert block["properties"]["interpretation"]["enum"] == ["clear", "usable", "none"]
     assert block["properties"]["question"]["type"] == "string"
 
 
@@ -214,6 +221,11 @@ def test_the_gemini_projection_keeps_the_optional_clarification_property() -> No
         "interpretation",
         "question",
     }
+    assert schema["$defs"]["PlannerClarification"]["properties"]["interpretation"]["enum"] == [
+        "clear",
+        "usable",
+        "none",
+    ]
 
 
 def test_the_two_terminal_tokens_are_the_planned_wire_strings() -> None:
@@ -225,11 +237,11 @@ def test_the_prompt_text_asks_for_a_question_only_when_truly_unclear() -> None:
     prompt = (Path(__file__).resolve().parents[2] / "prompts/vlm/requirement-planner.md").read_text(
         encoding="utf-8"
     )
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V34"
-    assert "## V34 (wire v15)" in prompt.splitlines()
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V35"
+    assert "## V35 (wire v15)" in prompt.splitlines()
     assert (
-        "Truly ambiguous: clarification in prompt language, "
-        "usable if best reading executable, else none; omit if clear."
+        "Clarification (prompt language): clear if unambiguous (or omit), "
+        "usable if best reading works, none if unexecutable."
     ) in _PLANNER_SYSTEM_TEXT
 
 
@@ -322,3 +334,99 @@ def test_an_oversize_or_unparseable_record_reads_as_no_question(project_tmp: Pat
             job.job_id, CorrectionArtifactKind.CLARIFICATION, CLARIFICATION_MEDIA_TYPE, data
         )
         assert read_clarification(store, job.job_id) is None
+
+
+def test_clear_clarification_normalises_to_none_and_matches_omitted_ledger_digest(
+    project_tmp: Path,
+) -> None:
+    plain_payload = RequirementPlannerPayload.model_validate(wire(VASE_ITEMS))
+    clear_payload = RequirementPlannerPayload.model_validate(
+        with_clarification(CLARIFICATION_CLEAR)
+    )
+    assert clear_payload.clarification is None
+    assert clear_payload == plain_payload
+
+    plain_ledger = build(VASE, VASE_ITEMS)
+    clear_ledger = ledger(with_clarification(CLARIFICATION_CLEAR, "No clarification needed."))
+    assert clear_ledger.clarification is None
+    assert clear_ledger.sha256 == plain_ledger.sha256
+
+    direct = RequirementLedger.model_validate(
+        {
+            **plain_ledger.model_dump(mode="json"),
+            "clarification": {"interpretation": CLARIFICATION_CLEAR, "question": QUESTION},
+        }
+    )
+    assert direct.clarification is None
+
+    v2 = {
+        "contract_version": "2",
+        "requirements": [ENTITY],
+        "clarification": {"interpretation": CLARIFICATION_CLEAR, "question": QUESTION},
+    }
+    with pytest.raises(ValidationError, match="planner_binding_version"):
+        RequirementPlannerPayload.model_validate(v2)
+
+    req = request(plan_required=True)
+    merged_schema = project_merged_reply_schema(req)
+    assert merged_schema["properties"]["plan"]["properties"]["clarification"]["properties"][
+        "interpretation"
+    ] == {"type": "string", "enum": ["clear", "usable", "none"]}
+    base = reply_for(req)
+    base["plan"] = {
+        "requirements": [{**ENTITY, "atomic": True}],
+        "coverage_complete": True,
+        "non_visual": [{"segment": 0, "excerpt": "Cho"}],
+        "source_selectors": [],
+        "clarification": {"interpretation": CLARIFICATION_CLEAR, "question": QUESTION},
+    }
+    parsed_merged = validate_merged_payload(base, req, reply_sha256="0" * 64)
+    assert parsed_merged.plan is not None and parsed_merged.plan.clarification is None
+
+    raw_v16 = {
+        "contract_version": "6",
+        "stage": "requirement_planning",
+        "coverage_complete": True,
+        "non_visual": [],
+        "source_selectors": [],
+        "requirements": [
+            {
+                "segment": 0,
+                "excerpt": "vase",
+                "kind": "entity",
+                "change_kind": "object_add",
+                "atomic": True,
+                "role": "final",
+                "left_context": "a ",
+                "right_context": "",
+            }
+        ],
+    }
+    raw_v16_clear = {
+        **raw_v16,
+        "clarification": {"interpretation": CLARIFICATION_CLEAR, "question": "Clear."},
+    }
+    assert raw_selector_baseline(env(VASE), raw_v16_clear) == raw_selector_baseline(
+        env(VASE), raw_v16
+    )
+
+    store, job = seeded(project_tmp, "clar-clear-refused")
+    with pytest.raises(AutomaticReviewError):
+        write_clarification(
+            store, job.job_id, interpretation=CLARIFICATION_CLEAR, question=QUESTION
+        )
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.CLARIFICATION,
+        CLARIFICATION_MEDIA_TYPE,
+        json.dumps(
+            {
+                "schema": CLARIFICATION_SCHEMA,
+                "schema_version": "1",
+                "job_id": job.job_id,
+                "interpretation": CLARIFICATION_CLEAR,
+                "question": QUESTION,
+            }
+        ).encode(),
+    )
+    assert read_clarification(store, job.job_id) is None

@@ -1069,11 +1069,12 @@ def test_each_provider_projects_the_same_v16_binding_fields(language_fields: boo
 
 
 def test_v15_gemini_schema_restores_reviewed_base_bytes() -> None:
-    # The historical byte count and digest prefix are independently recorded in Sonnet F2.
+    # clearstate added "clear" to PlannerClarification.interpretation (and updated its docstring
+    # included in the model JSON schema description).
     encoded = json.dumps(_provider_response_json_schema()).encode()
-    assert len(encoded) == 5017
+    assert len(encoded) == 5107
     assert hashlib.sha256(encoded).hexdigest() == (
-        "83826310705437d43f15e7309a6aad19b84da210cc1cab4f21bf8edff0801544"
+        "99578ea6af9f687f8cca716a309ea03f8716a70b945ec3ec684f15032e6c493c"
     )
 
 
@@ -1118,7 +1119,7 @@ def test_v15_wire_and_claude_prompt_projection_pins() -> None:
             )
     assert (
         digest(canonical(rows))
-        == "9158aea777710620ce612ec9948069768e2b248661a12c62ec6f94fcd7de8d1d"
+        == "4f10909a73f78607217a8c3cea5163b9de6a56df0ab3be9a084c37814fcf978c"
     )
 
 
@@ -1289,8 +1290,8 @@ def test_v16_prompt_guidance_covers_count_boundary_negatives_and_quantifier_spli
         relation=True,
         wire_revision="v15",
     )
-    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V41"
-    assert v15.prompt_revision == "REQUIREMENT_LEDGER_V34"
+    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V45"
+    assert v15.prompt_revision == "REQUIREMENT_LEDGER_V35"
     assert "negative_target predicate" in v16.system_text
     assert "never use an integer negative_target unless that entity" in v16.system_text
     assert "Keep leading quantifiers and classifiers out of entity spans" in v16.system_text

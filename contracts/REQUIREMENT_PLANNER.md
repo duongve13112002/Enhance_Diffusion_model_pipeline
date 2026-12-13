@@ -6,9 +6,16 @@
 (v16.1: the row `anyOf` is split into the cells of the one role rule, each narrowing `kind`,
 `change_kind` and `role`, so a schema reader never sees `negative` on an entity row; the
 validator and the config value `v16` are unchanged, and reports labelled `-v16` carry the
-full seven-role enum) and `REQUIREMENT_LEDGER_V41` (superseding `REQUIREMENT_LEDGER_V40`) for the
-standalone Claude, Gemini and local Qwen planner. Operation-retag repair uses
-`REQUIREMENT_LEDGER_RETAG_REPAIR_V39`. V40 changed only the role guidance, to follow the
+full seven-role enum) and `REQUIREMENT_LEDGER_V45` (generation; supersedes `V41`) /
+`REQUIREMENT_LEDGER_V46` (edit; supersedes `V44`) for the standalone Claude, Gemini and local
+Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V40` (v15 uses
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V35`). V45/V46 update `_PLANNER_SYSTEM_TEXT` so
+`clarification` states all three `interpretation` values (`clear`, `usable`, `none`);
+`PlannerClarification.interpretation` and `REPLY_SCHEMA` accept `["clear", "usable", "none"]`,
+and `RequirementPlannerPayload`, `RequirementLedger`, `ledger_from_planner_payload` and
+`CorrectionGate._honoured_clarification` normalize `"clear"` to `None` (no clarification)
+without reading `question` text (decision 589). Stored `correction-clarification-v1`
+artifacts and job receipts keep strictly `usable` | `none`. V40 changed only the role guidance, to follow the
 validator's row rule: an entity with change kind `object_add` (every depicted entity of a
 generation) is `final`; `retained` is for an entity whose change kind is not add, remove or
 replace. V41 adds one sentence: a negative whose `negative_target` is an entity index states only
@@ -121,8 +128,10 @@ and existing consent, deadline and budget gates. See the
 
 ## Payload v5, wire v15 and shared graph rules
 
-v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V34`
-in both language-field modes.
+v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V35`
+in both language-field modes (`clearstate` updates the shared clarification instruction to name
+`clear`, `usable` and `none` while condensing `_PLANNER_SYSTEM_TEXT` to stay within the
+configured slot byte budget).
 The model can mark a common or proper name of a thing to depict as
 `plain_noun_phrase: true`. Writing the image must show, input image pointers and
 deixis receive `false`. The application checks the model's evidence structurally.

@@ -6,7 +6,17 @@ boundary negatives whose counted noun lies outside `excerpt` to `negative_target
 and keeps quantifiers/classifiers out of `entity` spans when a `count` item owns the phrase. V38 uses
 the same payload for operation-retag repair (V39 with V40's role wording). See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
 
-## V34 (wire v15)
+## V35 (wire v15)
+
+V35 (`clearstate`, R-261/R-260; live effect `not_run`) updates `V34` and the shared
+`_PLANNER_SYSTEM_TEXT` so `clarification` names all three enum states (`"clear"`, `"usable"`,
+`"none"`): `"Clarification (prompt language): clear if unambiguous (or omit), usable if best
+reading works, none if unexecutable."` (`REPLY_SCHEMA` and `PlannerClarification` accept
+`["clear", "usable", "none"]`; `"clear"` is normalized to `None` before `CorrectionGate`).
+Condensed `_PLANNER_SYSTEM_TEXT` (`2772` vs `2789` bytes off; `+10` bytes slot margin) so
+adding `"clear"` to `REPLY_SCHEMA` keeps every committed profile within its byte bound.
+
+## V34 (wire v15, historical)
 
 V34 (b1fix, R-261/R-260; live effect `not_run`) is V33 plus two clauses paid for by condensing,
 no rule dropped. (1) `atomic` reads "one item per listed thing": a relation or event joining one

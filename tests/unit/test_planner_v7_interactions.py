@@ -299,12 +299,12 @@ def test_the_current_prompt_carries_both_instructions_in_the_agreed_order() -> N
     instructions = (
         "requested_edit only on removal/swap negatives and their command events",
         "covered_by only for flagged command events: distinct retained non-command indexes",
-        "Truly ambiguous: clarification in prompt language",
-        "usable if best reading executable, else none; omit if clear",
+        "Clarification (prompt language): clear if unambiguous (or omit)",
+        "usable if best reading works, none if unexecutable",
     )
     offsets = [text.index(instruction) for instruction in instructions]
     assert offsets == sorted(offsets)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V34"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V35"
     assert (
         json.loads(rendered.user_text)["output_schema_revision"] == "requirement-planner-wire-v15"
     )
@@ -315,7 +315,7 @@ def test_the_current_prompt_carries_both_instructions_in_the_agreed_order() -> N
     assert set(clarification["required"]) == {"interpretation", "question"}
     assert clarification["properties"]["interpretation"] == {
         "type": "string",
-        "enum": ["usable", "none"],
+        "enum": ["clear", "usable", "none"],
     }
     # b1fix C1: the wire bound now matches PlannerClarification.question (min_length 1).
     assert clarification["properties"]["question"] == {"type": "string", "minLength": 1}

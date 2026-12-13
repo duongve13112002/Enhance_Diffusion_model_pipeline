@@ -386,8 +386,12 @@ def test_v15_schema_preserves_the_v14_shape_and_adds_source_selectors() -> None:
 
         del schema["properties"]["source_selectors"]
         schema["required"].remove("source_selectors")
-        # b1fix C1 (28c304fb) added ``minLength: 1`` to the clarification question after the v14
-        # digests were frozen; invert exactly that one keyword to recover the historical bytes.
+        # b1fix C1 (28c304fb) added ``minLength: 1`` to the clarification question and clearstate
+        # added ``"clear"`` to clarification.interpretation after the v14 digests were frozen;
+        # invert exactly those two keywords to recover the historical bytes.
+        interpretation = schema["properties"]["clarification"]["properties"]["interpretation"]
+        assert interpretation == {"type": "string", "enum": ["clear", "usable", "none"]}
+        interpretation["enum"] = ["usable", "none"]
         question = schema["properties"]["clarification"]["properties"]["question"]
         assert question == {"type": "string", "minLength": 1}
         del question["minLength"]

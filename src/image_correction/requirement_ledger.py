@@ -964,7 +964,8 @@ class FoldedFragment(LedgerModel):
         return self
 
 
-# Protocol-bound wire vocabulary of ``PlannerClarification.interpretation`` (planner wire v7).
+# Protocol-bound wire vocabulary of ``PlannerClarification.interpretation`` (planner wire v7+).
+CLARIFICATION_CLEAR: Final = "clear"
 CLARIFICATION_USABLE: Final = "usable"
 CLARIFICATION_NONE: Final = "none"
 # Safety-bound: invisible or direction-changing characters would hide or reorder the question a
@@ -995,14 +996,15 @@ def question_text_is_safe(text: str) -> bool:
 
 
 class PlannerClarification(LedgerModel):
-    """The planner's question about an unclear prompt (R-260, planner wire v7).
+    """The planner's question about an unclear prompt (R-260, planner wire v7+).
 
+    ``clear``: the prompt is unambiguous (normalised to ``None`` before the gate).
     ``usable``: the prompt can be carried out on a best reading and the question would still
     help. ``none``: no reading can be carried out. The text is advisory model output shown to
     a person: it is bounded here and again by ``correction.clarification.max_question_characters``.
     """
 
-    interpretation: Literal["usable", "none"]
+    interpretation: Literal["clear", "usable", "none"]
     question: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
 
     @field_validator("question")
@@ -1649,6 +1651,12 @@ class RequirementLedger(LedgerModel):
             raise ValueError("source selector evidence count disagrees")
         if self.source_selectors:
             _validate_stored_selectors(self, by_id)
+        if (
+            self.clarification is not None
+            and self.clarification.interpretation == CLARIFICATION_CLEAR
+        ):
+            # Normalise explicit "clear" to absent so digests and gate match omission.
+            object.__setattr__(self, "clarification", None)
         return self
 
     def _validate_operation_retag(self, rows: Mapping[str, LedgerRequirement]) -> None:
@@ -2028,6 +2036,12 @@ class RequirementPlannerPayload(LedgerModel):
             # The first failure in rule order is the one error (and fixed code) of the refusal.
             error_type, message = planner_binding_error(failures[0][0])
             raise PydanticCustomError(error_type, message)
+        if (
+            self.clarification is not None
+            and self.clarification.interpretation == CLARIFICATION_CLEAR
+        ):
+            # Normalise explicit "clear" to absent so repair digests and ledgers match omission.
+            object.__setattr__(self, "clarification", None)
         return self
 
     def _validate_contextual_roles(self, *, tolerate_row_role_conflicts: bool = False) -> None:
@@ -3235,9 +3249,15 @@ def _scope_free_contextual_declarations(
     bound: dict[int, tuple[PlannerRequirementItem, Span, set[str]]] = {}
     declarations: set[str] = set()
     if protect_root:
-        declarations.update(
-            json.dumps(("root", name, plan.get(name))) for name in CONTEXTUAL_DIGEST_ROOT
-        )
+        for name in CONTEXTUAL_DIGEST_ROOT:
+            value = plan.get(name)
+            if (
+                name == "clarification"
+                and isinstance(value, dict)
+                and value.get("interpretation") == CLARIFICATION_CLEAR
+            ):
+                value = None
+            declarations.add(json.dumps(("root", name, value)))
     for index, value in enumerate(rows):
         unreadable: set[str] = set()
         try:
@@ -5718,7 +5738,12 @@ def ledger_from_planner_payload(
         planner_payload_version=(
             payload.contract_version if payload.contract_version != "2" else None
         ),
-        clarification=payload.clarification,
+        clarification=(
+            None
+            if payload.clarification is None
+            or payload.clarification.interpretation == CLARIFICATION_CLEAR
+            else payload.clarification
+        ),
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
         folded_fragments=() if invalid_binding else admission.folded,
         edit_job=edit_instruction,

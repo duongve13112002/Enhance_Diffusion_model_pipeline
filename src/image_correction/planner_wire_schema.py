@@ -38,8 +38,8 @@ from image_correction.requirement_ledger import (
 # v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
 # v7 carries the two parallel v6 drafts: (F-REMOVAL) the optional boolean ``requested_edit`` on
 # the dependent branch, which is the only one that admits a negative item (a reply that omits it
-# means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
-# clear).
+# means false), and (R-260) the optional root ``clarification`` object (absent or ``clear`` = the
+# prompt is clear).
 PLANNER_WIRE_SCHEMA_REVISION_V14 = "requirement-planner-wire-v14"
 PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v15"
 # v16.1 splits the v16 row branches into the cells of the one role rule (each cell narrows ``kind``,
@@ -321,11 +321,12 @@ def project_requirement_planner_wire_schema(
                 "additionalProperties": False,
                 "required": ["interpretation", "question"],
                 "properties": {
-                    "interpretation": {"type": "string", "enum": ["usable", "none"]},
+                    "interpretation": {"type": "string", "enum": ["clear", "usable", "none"]},
                     # ``minLength`` mirrors ``PlannerClarification.question`` (min_length 1): an
                     # empty question is unrepresentable for a grammar that reads it and visible
-                    # in a prompt-only schema (b1fix C1); a clear prompt omits the object. The
-                    # upper bound and character classes stay enforced locally.
+                    # in a prompt-only schema (b1fix C1); a clear prompt omits the object or sets
+                    # ``interpretation`` to ``"clear"``. The upper bound and character classes stay
+                    # enforced locally.
                     "question": {"type": "string", "minLength": 1},
                 },
             },

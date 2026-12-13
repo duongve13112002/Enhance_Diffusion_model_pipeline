@@ -131,8 +131,8 @@ def minted_noun(prompt: str, payload: dict[str, Any]) -> tuple[str, ...]:
 
 
 def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
-    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v19"
-    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v18"
+    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v21"
+    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v20"
     assert template_identity("merged_vlm_v15") == (
         "merged_vlm_v15",
         "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd",
@@ -141,9 +141,17 @@ def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
         "merged_vlm_v17",
         "7d6a39f6bd649e0febc3acd10e3e59ae4e3b58d7d5497a2e0bcf3cf4c10dbac0",
     )
+    assert template_identity("merged_vlm_v18") == (
+        "merged_vlm_v18",
+        "ed75d3a91e1fedd73c3a1b96b5b10dac7f422484ea40afaf33b6e991339a2c37",
+    )
+    assert template_identity("merged_vlm_v19") == (
+        "merged_vlm_v19",
+        "e9f45f9bcd0179d350113d59effb2b142a197b75f30784b7b900a36799667df8",
+    )
     assert (
         MERGED_VLM_TEMPLATE_SHA256_V2
-        == "e9f45f9bcd0179d350113d59effb2b142a197b75f30784b7b900a36799667df8"
+        == "086a86ae6a93f75702e2f147dec1bfe3c668839db09e18ed94b665d7ae97bf53"
     )
     assert merged_template_sha256(False) != MERGED_VLM_TEMPLATE_SHA256_V2
     for retired in (

@@ -104,7 +104,10 @@ def test_wire_schema_question_bound_matches_the_ledger_model(
 
 
 def test_system_text_says_a_clear_prompt_omits_clarification_and_lists_split() -> None:
-    assert "else none; omit if clear." in _PLANNER_SYSTEM_TEXT
+    assert (
+        "clear if unambiguous (or omit), usable if best reading works, none if unexecutable."
+        in _PLANNER_SYSTEM_TEXT
+    )
     assert "atomic (one semantic obligation, any length/script; one item per listed thing)" in (
         _PLANNER_SYSTEM_TEXT
     )

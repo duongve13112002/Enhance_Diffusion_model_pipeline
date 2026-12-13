@@ -655,22 +655,22 @@ PINNED_DIGESTS: dict[str, str] = {
     "fold-order-check": "c517253e5a63d6c579a477e394db5300bc8987069d6c25dafa6058dc5c8a8dfa",
     "merged-equivalence": "4c37f4e042dffc4a086d425fdd7acb80ca8e7777b996a44c5f1726b2d6e8e347",
     "merged-no-plan": "ab7b86a01966b7e91e8161500100ce2c16abb8632626d43b5d2d77e17b7dc29b",
-    # b1fix C1: the planner schema's clarification.question gained minLength 1.
-    "merged-plan": "a39d7281975155a5ceb5b86d8b4e088481a16ce62e9ff19889cdd74556eceddf",
+    # clearstate: clarification.interpretation enum adds "clear".
+    "merged-plan": "1dafc964cc044a31046409e6fd7ea7becdaf6034b70b43dfa6322627ec7f27aa",
     "model-memory": "7c22f2d71ee747c1b363dc721d7a137b0c3b3406c357f7df78fc17c55e20ecb8",
     "model-text-reading": "6e50f95eb6975bcb9b165679bb00f9b68bd52264ff220357cdc76abb80579e76",
     # Decision 930 re-pin: N/A is offered only to the listed kinds, not entity or negative rows.
     "observation-verdicts": "a527a701e3daf4350f5b26e531818382daffd25924951b07386f8adbf5c74cc8",
     "placement-batch": "67d7c6131c5aa3e6634a9c08ee3f1d4f6fe955e63ad846fc2d75ddc1a48b0c0f",
-    "planner-all-fields": "e31f3a1d3442f150f208584d32d44703bacfa0764c902949ef1b8f8ee5825b22",
+    "planner-all-fields": "7d09d77294f5e3946f08de641856dc6c2e357fae28fe851b55ebb15193d23aaf",
     "planner-candidate-language": (
-        "98fb1b1cfc07a11bccfb08a17f21e4cd9533c4cfa487572f78fc71d57d0c9b6d"
+        "ce6f1f4a70ccd708bf74230d90be83a968e2db8526b8ff575f313f84d0e51dd1"
     ),
-    "planner-candidate-plain": "ef1cccaa73797994ce98b9c5096fe3a98113f94e4afaaa4b3de765402cf1b24f",
-    "planner-count-noun": "e58450caf1d5311131d156420b4659b3f57376a4d3ac6bdf2b1553f47d2cecec",
-    "planner-language": "6e78cf29d36d0313bd5c83752b070b3469e303f0cacef6a1e4778401fe957da9",
-    "planner-plain": "4677ac24e996fcbf947ea649e9b7f3a3cf47bb8b5016c67aa5f193ec18f8314d",
-    "planner-relation": "17e06479e18e14e398e0af1376f812bf965a0cc6b8f90ec775f931e94de1bc48",
+    "planner-candidate-plain": "c2e875641433befaa07823522734eff12590868c5c736e6c2a69110786752256",
+    "planner-count-noun": "df4b9954fd27e14efc336f80e3efbb7b8c0187d157ec198ed5036edc14bab70e",
+    "planner-language": "6fa41600cc082dea9bd1c1523eb9e6e766975254be5bc4b5c662544a6c497187",
+    "planner-plain": "cb829e62f226974712e3f8b48ae3817f9c5ff931c38bf624595686eeacde1384",
+    "planner-relation": "9eae57f6fe7e6f8169c2db85122884236fd8363d9c3c93e1319ca6033eae0420",
     "placement-no-ordinal": "575da545770a5f322f4a6b465dfa0d3cd147006efb88c69cd62f7bd3d0c976af",
     "placement-ordinal": "30faa556c418eb9d0153000604da3289f2734f24882c330304f1f3fe78734343",
     "prompt-enhancement": "fa566b4f081205e691263d15e3d6d262d68caf95081936d30aea14e5861303e4",

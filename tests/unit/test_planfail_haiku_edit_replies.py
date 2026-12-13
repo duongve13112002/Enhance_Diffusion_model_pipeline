@@ -223,7 +223,7 @@ def test_only_a_v16_edit_job_carries_the_reply_rules() -> None:
     assert all(rule in edit for rule in RULES)
     for other in (_render(False, "v16"), _render(True, "v15")):
         assert not any(rule in other.system_text for rule in RULES)
-    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V44"
+    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V46"
 
 
 def test_the_payload_model_keeps_extra_forbid() -> None:

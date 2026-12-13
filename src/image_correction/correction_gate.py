@@ -151,6 +151,7 @@ from image_correction.region_replan import (
     same_requirement_state,
 )
 from image_correction.requirement_ledger import (
+    CLARIFICATION_CLEAR,
     CLARIFICATION_NONE,
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
     OPERATION_RETAG_GRANT_REFUSED,
@@ -719,6 +720,7 @@ class RequirementAuditCoordinator:
         if (
             limit is None
             or found is None
+            or found.interpretation == CLARIFICATION_CLEAR
             or ledger.status is not LedgerStatus.COMPLETE
             or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
             or ledger.upgraded_from_version is not None

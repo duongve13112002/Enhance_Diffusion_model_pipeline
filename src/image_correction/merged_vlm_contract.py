@@ -69,11 +69,13 @@ if TYPE_CHECKING:
 # every ``language_fields`` mode).
 MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v18"
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v19"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v20"
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v21"
 _SELECTOR_TEMPLATE_DIGESTS: Final = {
     "merged_vlm_v15": "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd",
     "merged_vlm_v17": "7d6a39f6bd649e0febc3acd10e3e59ae4e3b58d7d5497a2e0bcf3cf4c10dbac0",
+    "merged_vlm_v18": "ed75d3a91e1fedd73c3a1b96b5b10dac7f422484ea40afaf33b6e991339a2c37",
+    "merged_vlm_v19": "e9f45f9bcd0179d350113d59effb2b142a197b75f30784b7b900a36799667df8",
 }
 MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v15"
 
