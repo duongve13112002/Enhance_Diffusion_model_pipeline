@@ -37,7 +37,7 @@
     "trusted_cwd": ".tmp/cli-workers",
     "git_context_max_bytes": 24000,
     "git_context_timeout_seconds": 20,
-    "allowed_models": ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"],
+    "allowed_models": ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-carbon-medium", "gemini-4-carbon-high"],
     "chat": "resume",
     "idle_close_minutes": 30
   }
