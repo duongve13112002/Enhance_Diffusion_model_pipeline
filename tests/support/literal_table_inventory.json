@@ -165,7 +165,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Dispatch of one configured counter kind to the cloud reading branch versus the sam or vlm branch of _route_readings_attest; the counters belong to the qualified route the profile chose.",
-      "source_sha256": "0f1611df5a1f1029716435a6fa4273f23da5efafad2785b4b42c8070e5bce846"
+      "source_sha256": "81e60bf8f451e7dd619257809005025a66f3c63024a6c86cf1039d9385997cd2"
     },
     {
       "key": "image_correction/candidate_coordinator.py::CandidateCoordinatorSettings.__post_init__::name-set::claude,gemini",
@@ -173,7 +173,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed list of count route kinds the coordinator can execute; settings.count_route comes from the profile and an unknown kind is refused, so the tuple selects no deployment route.",
-      "source_sha256": "0f1611df5a1f1029716435a6fa4273f23da5efafad2785b4b42c8070e5bce846"
+      "source_sha256": "81e60bf8f451e7dd619257809005025a66f3c63024a6c86cf1039d9385997cd2"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude",
@@ -589,7 +589,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Annotation of _CallState.route (local, claude, gemini, or None until a reply is accepted): the stored route label of the merged call; it records the route used and does not pick it.",
-      "source_sha256": "ee1db9db7d4623bcdf91516c6f86adddb514297bf7d4aaed5177edd56336f0af"
+      "source_sha256": "66eaf3d016fd8d504d899f29f8b4e99becb60b2c202bdb6a2ecbee1fb3d8e0e1"
     },
     {
       "key": "image_correction/merged_vlm_service.py::_cloud_route::name-set::claude,gemini",
@@ -597,7 +597,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Return type of _cloud_route, which turns a planner provider descriptor into the stored route label (claude or gemini) and refuses any other kind; the descriptor comes from the profile.",
-      "source_sha256": "ee1db9db7d4623bcdf91516c6f86adddb514297bf7d4aaed5177edd56336f0af"
+      "source_sha256": "66eaf3d016fd8d504d899f29f8b4e99becb60b2c202bdb6a2ecbee1fb3d8e0e1"
     },
     {
       "key": "image_correction/openai_images_editor.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b,qwen-image-2.1,sdxl-inpaint-0.1",
