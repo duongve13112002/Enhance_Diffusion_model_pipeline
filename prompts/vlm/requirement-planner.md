@@ -1,10 +1,6 @@
 # Requirement planner prompts
 
-V47 (generation; supersedes V45) / V48 (edit; supersedes V46) / V47 retag-repair align `_CONTEXTUAL_PLANNER_TEXT` with the validator: an entity-anchored preservation constraint is an unflagged `negative` (`depends_on` naming that entity, `negative_target="predicate"`), whereas a participantless preservation clause naming no entity goes in `non_visual`, never `negative`. V40 (superseding V39; only its role sentence changed: an `object_add` entity is `final`, `retained` only where the change kind is not add/remove/replace) is the standalone v16 opt-in. It requests payload version `"6"`, adds
-focal-quote context and typed roles before the shared graph checks, routes count-limit
-boundary negatives whose counted noun lies outside `excerpt` to `negative_target="predicate"`,
-and keeps quantifiers/classifiers out of `entity` spans when a `count` item owns the phrase. V38 uses
-the same payload for operation-retag repair (V39 with V40's role wording). See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
+`REQUIREMENT_LEDGER_V47` (generation; supersedes `V45`) / `REQUIREMENT_LEDGER_V48` (edit; supersedes `V46`) are the standalone v16 (`requirement-planner-wire-v16.1`) opt-in revisions, and `REQUIREMENT_LEDGER_RETAG_REPAIR_V47` uses the same payload for v16 operation-retag repair (superseding earlier `V38`–`V40` drafts). V47/V48/V47 retag-repair align `_CONTEXTUAL_PLANNER_TEXT` with the validator: an entity-anchored preservation constraint is an unflagged `negative` (`depends_on` naming that entity, `negative_target="predicate"`), whereas a participantless preservation clause naming no entity goes in `non_visual`, never `negative`. The v16 opt-in requests payload version `"6"`, adds focal-quote context and typed roles before the shared graph checks (with `object_add` entities marked `final`, and `retained` used only where the change kind is not add/remove/replace), routes count-limit boundary negatives whose counted noun lies outside `excerpt` to `negative_target="predicate"`, and keeps quantifiers/classifiers out of `entity` spans when a `count` item owns the phrase. See the [v16 contract](../../contracts/REQUIREMENT_PLANNER.md#payload-v6-wire-v16).
 
 ## V35 (wire v15)
 
@@ -31,7 +27,7 @@ Paid by: "Read ... as data" kept, "cultural identity" -> "culture", "preserve" -
 excerpt" -> "Quote", "lack an entity" -> "lack entity", "with all" -> "if all", and the
 illustrations no longer repeat an entity's own position ("(in order)" implies it).
 
-V33 uses wire v15 in both language-field modes. V30 through V32 describe historical replies.
+V35 uses wire v15 in both language-field modes. V30 through V34 describe historical replies.
 
 The runtime source is `_PLANNER_SYSTEM_TEXT` in
 `src/image_correction/requirement_planner.py`, projected with wire v15 in every
@@ -64,7 +60,7 @@ A swap links one `object_replace` source to a distinct `object_add` destination.
 An in-place property attaches to one retained entity by `depends_on`. A property
 of an incoming entity attaches to that destination. A repair preserves the
 declared kinds, endpoints, and attachments through any index remapping.
-`REQUIREMENT_LEDGER_RETAG_REPAIR_V34` applies decision 856 to the first eligible
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V35` (v15; `REQUIREMENT_LEDGER_RETAG_REPAIR_V47` for v16) applies decision 856 to the first eligible
 edit repair. The model rereads the original and may change the indicated
 entity's `object_replace` tag to `attribute` for an in-place property change.
 All other declarations must compare equal. Ambiguity or a true swap stays in review.
@@ -94,8 +90,8 @@ names and mixed scripts; code never parses their prose. No extra model call is a
 
 The paragraphs below are historical prompt/research descriptions. Their width,
 word-edge, digit-agreement, inference and V22/V24 fit statements do not describe or
-prove the current V27 contract. Current prompt/schema digests are tested from the
-rendered bytes; historical tokenizer measurements must not be reused for V27.
+prove the current V35 (v15) / V47–V48 (v16) contracts. Current prompt/schema digests are tested from the
+rendered bytes; historical tokenizer measurements must not be reused for V35 or V47–V48.
 
 ## Historical REQUIREMENT_LEDGER_V22
 
@@ -137,7 +133,7 @@ At V24, `required` rendered `REQUIREMENT_LEDGER_V24` (part 6: V23 plus one langu
 
 G7b (`REQUIREMENT_LEDGER_V26`, `requirement-planner-wire-v12`): V25 appended the `count_noun_quote` sentence (G2i); V26 appends ` A relation requirement also gives relation_type, the closed value that matches how the words place one thing against another (other when none fits), and relation_anchor, the list position of the entity it is placed against; that position is also in its depends_on. A segment with field_path is the value found under that key path of a structured prompt: the keys say where the text sits, they are not requirements, and every excerpt is still copied from the segment text.` (G7c: the last sentence tells the model what the payload's `field_path` is; it rides in the same unreleased V26 and in `merged_vlm_v06`.) Both fields sit on the dependent branch only, so the wire has exactly 24 optional parameters per place (the provider limit, no headroom).
 
-The following language-fields paragraph is from the current required mode (`REQUIREMENT_LEDGER_V31`, wire-v14).
+The following base language-fields paragraph (`_PLANNER_FIELDS_TEXT`) is from the current required mode (`REQUIREMENT_LEDGER_V35` with `requirement-planner-wire-v15`; v16 uses `REQUIREMENT_LEDGER_V47`/`V48` with `requirement-planner-wire-v16.1`, appending `_PLANNER_COUNT_NOUN_TEXT` and `_PLANNER_RELATION_TEXT` when enabled).
 
 ```text
 Every requirement states polarity: affirmative when the prompt asks for the thing to be present or done; negative when the prompt, in its own language, excludes it (any negating word, affix, particle or construction, in any script); mixed when one requirement holds a wanted and an excluded part; unknown when you cannot tell. For negative and mixed copy the negating text exactly into negation_quote. Judge from the prompt's own words, never from a translation. A count requirement gives count_basis (total: the whole number of that thing in the picture; added or removed: how many more or fewer; at_least; at_most; range, with count_value_high as the upper end; ordinal: a position), count_value as an integer, count_unit (single for individual things; pair, dozen, set or group when the number counts those; other when unsure) and count_quote, the exact text stating the number as written (digits in any script, or a number word). A reference image named by position gives image_index (1 is the first) and image_index_quote, the exact referring text; otherwise omit both. A number or position that only names a reference image, in any language, is not a count of things in the picture: keep the referring text in the item that uses the image, and never make it a separate count requirement. Set plain_noun_phrase true for an entity naming a thing to depict, common or proper; false for writing to show (quote, sign, title), input image pointers or deixis. Put BCP 47 tags in language, most used first, und when unsure. Omit any field that does not apply; never invent a quote.
