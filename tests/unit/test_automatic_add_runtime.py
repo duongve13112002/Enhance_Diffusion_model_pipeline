@@ -336,6 +336,12 @@ async def test_attack_06_replan_route_k_preserves_auto_references_and_rereads_bo
     ]
     assert len(routes) >= 2
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), project_tmp)
+    correction = resolved.settings.correction
+    assert correction is not None
+    review = correction.review
+    assert review is not None
+    planner_cfg = resolved.settings.requirement_planner
+    assert planner_cfg is not None
     config_sha = runtime_config_sha256(resolved)
     runtime = automatic_runtime(project_tmp, [])
     try:
@@ -477,11 +483,11 @@ async def test_attack_06_replan_route_k_preserves_auto_references_and_rereads_bo
                 ),
                 planning=resolved.settings.placement_planning,
                 guard=resolved.settings.placement_semantic_guard,
-                limits=resolved.settings.correction.review.automatic_add,  # type: ignore[union-attr]
+                limits=review.automatic_add,
                 config_sha256=config_sha,
                 service_id=routes[0],
                 capability_id="cap-0",
-                editor_seed=resolved.settings.correction.review.placement_editor_seed,  # type: ignore[union-attr]
+                editor_seed=review.placement_editor_seed,
             )
             store.add_artifact(
                 job.job_id,
@@ -554,7 +560,7 @@ async def test_attack_06_replan_route_k_preserves_auto_references_and_rereads_bo
             renderer=VlmPromptRenderer(project_root),
             client_context=fake_ctx,
             protocol="observation_first_v1",
-            not_applicable_kinds=resolved.settings.requirement_planner.audit_not_applicable_kinds,  # type: ignore[union-attr]
+            not_applicable_kinds=planner_cfg.audit_not_applicable_kinds,
             placement=replace(
                 placement_limits(
                     resolved.settings.placement_planning,
@@ -674,6 +680,12 @@ async def test_route_zero_reply_digest_mismatch_rejected_while_replan_route_k_pa
         *raw_cfg["correction"]["candidate_policy"]["fallback_service_ids"],
     ]
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), project_tmp)
+    correction = resolved.settings.correction
+    assert correction is not None
+    review = correction.review
+    assert review is not None
+    planner_cfg = resolved.settings.requirement_planner
+    assert planner_cfg is not None
     config_sha = runtime_config_sha256(resolved)
     runtime = automatic_runtime(project_tmp, [])
     try:
@@ -836,11 +848,11 @@ async def test_route_zero_reply_digest_mismatch_rejected_while_replan_route_k_pa
             outcome=ok_outcome,
             planning=resolved.settings.placement_planning,
             guard=resolved.settings.placement_semantic_guard,
-            limits=resolved.settings.correction.review.automatic_add,  # type: ignore[union-attr]
+            limits=review.automatic_add,
             config_sha256=config_sha,
             service_id=routes[0],
             capability_id="cap-0",
-            editor_seed=resolved.settings.correction.review.placement_editor_seed,  # type: ignore[union-attr]
+            editor_seed=review.placement_editor_seed,
         )
         assert bundle0.auto_references == ok_auto
         assert registry.resolve_placement(ok_job.job_id, actor_id=ok_job.actor_id) is not None
@@ -872,11 +884,11 @@ async def test_route_zero_reply_digest_mismatch_rejected_while_replan_route_k_pa
                     outcome=bad_outcome,
                     planning=resolved.settings.placement_planning,
                     guard=resolved.settings.placement_semantic_guard,
-                    limits=resolved.settings.correction.review.automatic_add,  # type: ignore[union-attr]
+                    limits=review.automatic_add,
                     config_sha256=config_sha,
                     service_id=routes[0],
                     capability_id="cap-0",
-                    editor_seed=resolved.settings.correction.review.placement_editor_seed,  # type: ignore[union-attr]
+                    editor_seed=review.placement_editor_seed,
                 )
             assert (accept_err.value.gate_id, accept_err.value.reason_code) == (
                 "G02",
@@ -950,7 +962,7 @@ async def test_route_zero_reply_digest_mismatch_rejected_while_replan_route_k_pa
             renderer=VlmPromptRenderer(project_root),
             client_context=fake_ctx,
             protocol="observation_first_v1",
-            not_applicable_kinds=resolved.settings.requirement_planner.audit_not_applicable_kinds,  # type: ignore[union-attr]
+            not_applicable_kinds=planner_cfg.audit_not_applicable_kinds,
             placement=replace(
                 placement_limits(
                     resolved.settings.placement_planning,

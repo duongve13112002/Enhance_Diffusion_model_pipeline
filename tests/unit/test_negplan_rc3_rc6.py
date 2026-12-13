@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from pydantic import ValidationError
+
 from image_correction.audit_plan import EditOperationKind, RegionSelection
 from image_correction.automatic_review import (
     AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
@@ -44,7 +46,6 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt_for_envelopes,
 )
 from image_correction.reviewed_authorizations import runtime_config_sha256
-from pydantic import ValidationError
 from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 

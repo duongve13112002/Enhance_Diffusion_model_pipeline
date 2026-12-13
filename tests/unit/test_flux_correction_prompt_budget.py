@@ -1027,8 +1027,8 @@ def test_recorded_removal_prompts_express_removal_and_omit_required_results(
 
     # Check A == Check B parity via real EditRequest bindings.
     requirements, excluded = editor_requirements(plan, plan.edits)  # type: ignore[attr-defined]
-    all_preservation, preservation_ids = preservation_bindings(plan.edits)  # type: ignore[attr-defined]
-    preservation = scope_preservation(all_preservation, excluded)
+    all_pres, preservation_ids = preservation_bindings(plan.edits)  # type: ignore[attr-defined]
+    preservation = scope_preservation(all_pres, excluded)
     retained = {item.preservation_id for item in preservation}
     edits = tuple(
         SimpleNamespace(
