@@ -194,6 +194,7 @@ async def counted_harness(
                 "instruction": proposal.instruction,
                 "action": "existing_object:remove",
                 "target": proposal.target,
+                "selection": "all",
                 "remove_count": proposal.remove_count,
                 "target_quote": proposal.target_quote,
             }

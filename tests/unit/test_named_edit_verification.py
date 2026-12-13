@@ -1797,6 +1797,7 @@ def test_named_edit_claude_audit_service_books_observation_and_edit_calls(
                 "instruction": "Change the scene lighting to red.",
                 "action": "whole_image",
                 "target": "scene",
+                "selection": "one",
             }
         }
     )

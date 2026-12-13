@@ -43,10 +43,9 @@ from image_correction.reference_prompt_compiler import (
     compile_gemini_instruction,
     compile_qwen_indexed_instruction,
 )
-from image_correction.support_assembly import assemble_correction_pipeline_input
+from image_correction.support_assembly import CandidateApproval, assemble_correction_pipeline_input
 from image_correction.support_preview import (
     FrozenSupportPreview,
-    PluralCandidateApproval,
     create_support_preview,
 )
 from tests.unit.test_reference_prompt_compiler import build_request
@@ -78,11 +77,9 @@ def removal_work(*, rewrite: bool = False):
     payload = create_support_preview(request, executor, max_bytes=1_000_000)
     preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
     region_id = plan.regions[0].id
-    approval = PluralCandidateApproval(
-        region_id=region_id,
-        candidate_ids=preview.regions[0].candidate_ids,
+    approval = CandidateApproval(
+        candidate_id=preview.regions[0].candidate_ids[0],
         sam_response_sha256=preview.sam_response_sha256,
-        approve_envelope=False,
     )
     request = replace(
         request,
@@ -91,7 +88,7 @@ def removal_work(*, rewrite: bool = False):
             request.evidence,
             preview_artifact_id="preview-1",
             preview_sha256=hashlib.sha256(payload).hexdigest(),
-            plural_candidates={region_id: approval},
+            accepted_candidates={region_id: approval},
         ),
     )
     if rewrite:
