@@ -40,6 +40,7 @@ from image_correction.editor_contracts import (
 from image_correction.editor_projection import preservation_bindings
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.image_transfer import IMAGE_TRANSFER_CODES, ImageTransferLog
+from image_correction.immutables import deep_thaw
 from image_correction.language_fields import CountReading
 from image_correction.named_edit_manifest import sha256
 from image_correction.named_edit_verification import (
@@ -224,7 +225,9 @@ class ReviewedVisualContext(_ParsedVisualContext):
                 "inapplicable_requirement_ids": plan_inapplicable_requirement_ids(
                     reviewed_plan.plan
                 ),
-                "applicable_knowledge": applicable_knowledge or {},
+                "applicable_knowledge": (
+                    deep_thaw(applicable_knowledge) if applicable_knowledge is not None else {}
+                ),
                 "reviewed": provenance.reviewed,
                 "frozen": provenance.frozen,
             },
@@ -589,6 +592,11 @@ class PipelineVisualVerifier:
                 name: getattr(verification_request, name)
                 for name in VisualVerificationRequest.model_fields
             }
+            fields["applicable_knowledge"] = deep_thaw(verification_request.applicable_knowledge)
+            if "region_scope_summary" not in updates:
+                fields["region_scope_summary"] = deep_thaw(
+                    verification_request.region_scope_summary
+                )
             verification_request = VisualVerificationRequest(**(fields | updates))
         binding = None
         if self._named_edit_runtime is not None:
@@ -802,7 +810,9 @@ def build_visual_verification_request(
         raise TypeError("reviewed_plan must be the bound ReviewedPlanReplay")
     try:
         ReviewedVisualContext.model_validate(
-            context.model_dump(mode="python"), context=(reviewed_plan, authority)
+            context.model_dump(mode="python")
+            | {"applicable_knowledge": deep_thaw(context.applicable_knowledge)},
+            context=(reviewed_plan, authority),
         )
     except ValueError as error:
         mismatch_code = (
@@ -955,7 +965,7 @@ def build_visual_verification_request(
             )
             for item in preservation
         ),
-        applicable_knowledge=context.applicable_knowledge,
+        applicable_knowledge=deep_thaw(context.applicable_knowledge),
         region_scope_summary=region_scope,
         source=request.source,
         candidate=candidate,

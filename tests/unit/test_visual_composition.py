@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier, Lock
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -57,6 +57,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.immutables import deep_thaw
+from image_correction.language_fields import CountReading
 from image_correction.qwen_client import (
     ManagedQwenClientPool,
     QwenClient,
@@ -1162,3 +1163,229 @@ def test_registry_authority_cannot_be_constructed_by_normal_validation() -> None
         TypeAdapter(
             RegistryResolvedReview, config=ConfigDict(arbitrary_types_allowed=True)
         ).validate_python(fields)
+
+
+def test_pipeline_verifier_thaws_nested_frozen_mappings_on_revalidation(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, base_request, result, technical, base_plan = _editor_inputs()
+    raw_plan = base_plan.plan.model_dump(mode="json")
+    source_span = raw_plan["requirements"][0]["source"]
+    raw_plan["requirements"] = [
+        {
+            "id": "q1",
+            "kind": "entity",
+            "text": "The cups.",
+            "source": source_span,
+            "depends_on": [],
+            "status": "violated",
+            "evidence": "The cups need correction.",
+            "observation_type": "visible",
+        },
+        {
+            "id": "q-count",
+            "kind": "count",
+            "text": "Add two more cups.",
+            "source": source_span,
+            "depends_on": ["q1"],
+            "status": "violated",
+            "evidence": "Two more cups are missing.",
+            "observation_type": "visible",
+        },
+        {
+            "id": "q-pending",
+            "kind": "attribute",
+            "text": "The cup is blue.",
+            "source": source_span,
+            "depends_on": [],
+            "status": "violated",
+            "evidence": "The cup color is wrong.",
+            "observation_type": "visible",
+        },
+        {
+            "id": "q-open",
+            "kind": "attribute",
+            "text": "The saucer is ceramic.",
+            "source": source_span,
+            "depends_on": [],
+            "status": "violated",
+            "evidence": "The saucer material is unconfirmed.",
+            "observation_type": "visible",
+        },
+    ]
+    raw_plan["edits"][0]["requirement_ids"] = ["q1", "q-count", "q-pending", "q-open"]
+    plan = AuditPlan.validate_payload(
+        raw_plan,
+        context=AuditPlanValidationContext(
+            original_prompt=base_plan.plan.requirements[0].source.span,
+            policy=_policy("visible"),
+        ),
+    )
+    reviewed_plan = ReviewedPlanReplay.model_validate(
+        {
+            "plan": plan,
+            "provenance": base_plan.provenance.model_copy(
+                update={"plan_sha256": canonical_plan_sha256(plan)}
+            ),
+        }
+    )
+    authority = _review_bundle(reviewed_plan)
+    nested_knowledge: dict[str, Any] = {
+        "standard-1": {
+            "applicability": "applied",
+            "details": {"tags": ["emblem", "cups"], "nested": {"tier": 2}},
+        }
+    }
+    context = ReviewedVisualContext.from_reviewed_plan(
+        reviewed_plan,
+        authority=authority,
+        original_prompt="Fix item",
+        applicable_knowledge=nested_knowledge,
+    )
+    request = base_request.model_copy(
+        update={
+            "plan_sha256": reviewed_plan.provenance.plan_sha256,
+            "requirements": tuple(
+                RequirementBinding(
+                    requirement_id=item.id,
+                    text=item.text,
+                    disposition=RequirementDisposition.REPAIR,
+                    mandatory=True,
+                )
+                for item in plan.requirements
+            ),
+            "regions": (
+                base_request.regions[0].model_copy(
+                    update={"requirement_ids": ("q1", "q-count", "q-pending", "q-open")}
+                ),
+            ),
+            "edits": (
+                base_request.edits[0].model_copy(
+                    update={"requirement_ids": ("q1", "q-count", "q-pending", "q-open")}
+                ),
+            ),
+        }
+    )
+    readings = {
+        "q-count": CountReading("added", 2, None, "single", False, "cups"),
+    }
+
+    built = build_visual_verification_request(
+        context,
+        request,
+        result,
+        technical,
+        reviewed_plan=reviewed_plan,
+        authority=authority,
+        count_readings=readings,
+    )
+    assert isinstance(built.applicable_knowledge, MappingProxyType)
+    assert isinstance(built.applicable_knowledge["standard-1"], MappingProxyType)
+    assert isinstance(built.applicable_knowledge["standard-1"]["details"], MappingProxyType)
+    assert isinstance(built.applicable_knowledge["standard-1"]["details"]["tags"], tuple)
+    assert deep_thaw(built.applicable_knowledge) == nested_knowledge
+    assert isinstance(built.region_scope_summary, MappingProxyType)
+    assert isinstance(built.region_scope_summary["region-1"], MappingProxyType)
+    assert isinstance(built.region_scope_summary["region-1"]["requirement_ids"], tuple)
+
+    pass_output = _valid_output()
+    pass_output["checks"] = [
+        {"requirement_id": "q1", "status": "satisfied", "evidence": "Cups present."},
+        {"requirement_id": "q-count", "status": "satisfied", "evidence": "Count matches."},
+        {"requirement_id": "q-pending", "status": "not_applicable", "evidence": "Deferred."},
+        {"requirement_id": "q-open", "status": "satisfied", "evidence": "Saucer matches."},
+    ]
+    completion = CapturingCompletionTransport(json.dumps(pass_output))
+    transport = QwenVisualVerifierTransport(
+        client_context=_client_context(project_root, completion),
+        expected_model_id="qwen-model",
+    )
+    verifier = VisualVerifier(
+        project_root,
+        VisualVerifierSettings(
+            verifier_provider_id="local",
+            timeout_seconds=90.0,
+            independence_scope="model",
+            protocol="full_payload_v06",
+            verifier_model_id="qwen-model",
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
+        ),
+        transport,
+    )
+    captured: list[VisualVerificationRequest] = []
+    real_verify_live = verifier.verify_live
+
+    async def spy_verify_live(
+        req: VisualVerificationRequest, *, deadline_monotonic: float | None = None
+    ) -> Any:
+        captured.append(req)
+        return await real_verify_live(req, deadline_monotonic=deadline_monotonic)
+
+    monkeypatch.setattr(verifier, "verify_live", spy_verify_live)
+    adapter = PipelineVisualVerifier(
+        context=context,
+        reviewed_plan=reviewed_plan,
+        authority=authority,
+        verifier=verifier,
+        transport=transport,
+        provider_attests=True,
+        count_source_references={"q-count": 3},
+        not_applicable_kinds=frozenset({"attribute"}),
+        count_readings=readings,
+    )
+
+    report = adapter(
+        request,
+        result,
+        technical,
+        verification_suffix="pass-2",
+        pending_requirement_ids=frozenset({"q-pending"}),
+        placer_not_applicable_ids=frozenset({"q-open"}),
+    )
+    assert report.payload.recommendation == "accept"
+    assert len(captured) == 1
+    rebuilt = captured[0]
+    assert rebuilt.request_id == "request-1.pass-2"
+    assert [(item.requirement_id, item.count) for item in rebuilt.count_source_references] == [
+        ("q-count", 3)
+    ]
+    by_id = {item.requirement_id: item for item in rebuilt.requirements}
+    assert by_id["q-pending"].applicable is False
+    assert by_id["q-open"].placer_not_applicable is True
+    assert by_id["q-open"].offer_not_applicable is True
+    assert isinstance(rebuilt.applicable_knowledge, MappingProxyType)
+    assert isinstance(rebuilt.applicable_knowledge["standard-1"], MappingProxyType)
+    assert isinstance(rebuilt.applicable_knowledge["standard-1"]["details"], MappingProxyType)
+    assert isinstance(rebuilt.applicable_knowledge["standard-1"]["details"]["tags"], tuple)
+    assert deep_thaw(rebuilt.applicable_knowledge) == nested_knowledge
+    assert isinstance(rebuilt.region_scope_summary, MappingProxyType)
+    assert isinstance(rebuilt.region_scope_summary["region-1"], MappingProxyType)
+    assert isinstance(rebuilt.region_scope_summary["region-1"]["requirement_ids"], tuple)
+    assert isinstance(rebuilt.region_scope_summary["region-1"]["edit_ids"], tuple)
+
+    whole_output = _valid_output()
+    whole_output["checks"] = [
+        {"requirement_id": "q1", "status": "satisfied", "evidence": "Cups present."},
+        {"requirement_id": "q-count", "status": "satisfied", "evidence": "Count matches."},
+        {"requirement_id": "q-pending", "status": "satisfied", "evidence": "Cup is blue."},
+        {"requirement_id": "q-open", "status": "satisfied", "evidence": "Saucer matches."},
+    ]
+    completion.content = json.dumps(whole_output)
+    whole_report = adapter(
+        request,
+        result,
+        technical,
+        verification_suffix="whole-2",
+        verification_region_inputs=request.regions,
+    )
+    assert whole_report.payload.recommendation == "accept"
+    assert len(captured) == 2
+    whole_rebuilt = captured[1]
+    assert whole_rebuilt.request_id == "request-1.whole-2"
+    assert isinstance(whole_rebuilt.applicable_knowledge, MappingProxyType)
+    assert isinstance(whole_rebuilt.applicable_knowledge["standard-1"]["details"]["tags"], tuple)
+    assert isinstance(whole_rebuilt.region_scope_summary, MappingProxyType)
+    assert isinstance(whole_rebuilt.region_scope_summary["region-1"], MappingProxyType)
+    assert isinstance(whole_rebuilt.region_scope_summary["region-1"]["requirement_ids"], tuple)

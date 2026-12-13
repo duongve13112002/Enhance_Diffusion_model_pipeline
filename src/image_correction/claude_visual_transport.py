@@ -23,6 +23,7 @@ from image_correction.claude_client import (
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import ClaudeEscalationTrigger, ClaudeFallbackTrigger
 from image_correction.image_transfer import ImageTransferLog
+from image_correction.immutables import deep_thaw
 from image_correction.qwen_client import InlineImageAttachment, OwnedRawResponse
 from image_correction.requirement_ledger import PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
@@ -438,6 +439,8 @@ class ClaudeVisualEscalation:
             raise ValueError("a local verification has a report or an error, not both")
         local_ran = local_report is not None or local_error is not None
         fields = {name: getattr(request, name) for name in VisualVerificationRequest.model_fields}
+        fields["applicable_knowledge"] = deep_thaw(request.applicable_knowledge)
+        fields["region_scope_summary"] = deep_thaw(request.region_scope_summary)
         claude_request = VisualVerificationRequest(
             **(
                 fields

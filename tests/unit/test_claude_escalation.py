@@ -2990,3 +2990,73 @@ async def test_a_code_outside_the_vocabulary_is_unknown_and_never_escalates(tmp_
     assert result.enhanced_prompt is None and result.lineage["reason"] == "refused_unknown"
     assert "escalation" not in result.lineage
     assert outcomes(store) == [] and factory.calls == []
+
+
+@pytest.mark.asyncio
+async def test_verification_escalation_preserves_nested_frozen_mappings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import MappingProxyType
+
+    from image_correction.immutables import deep_thaw
+    from image_correction.visual_verifier import VisualVerificationRequest
+
+    base = verification_request()
+    nested_knowledge: dict[str, Any] = {
+        "standard-1": {
+            "applicability": "applied",
+            "rules": ["emblem", "geometry"],
+            "meta": {"tier": 1},
+        }
+    }
+    nested_regions: dict[str, Any] = {
+        "region-1": {
+            "support_kind": "visible",
+            "description": "Visible cap emblem area.",
+            "requirement_ids": ["requirement-1", "requirement-2"],
+            "edit_ids": ["edit-1"],
+        }
+    }
+    fields = {name: getattr(base, name) for name in VisualVerificationRequest.model_fields}
+    fields["applicable_knowledge"] = nested_knowledge
+    fields["region_scope_summary"] = nested_regions
+    rich_request = VisualVerificationRequest(**fields)
+
+    captured: list[VisualVerificationRequest] = []
+    real_verify_live = VisualVerifier.verify_live
+
+    async def spy_verify_live(
+        self: VisualVerifier,
+        req: VisualVerificationRequest,
+        *,
+        deadline_monotonic: float | None = None,
+    ) -> Any:
+        captured.append(req)
+        return await real_verify_live(self, req, deadline_monotonic=deadline_monotonic)
+
+    monkeypatch.setattr(VisualVerifier, "verify_live", spy_verify_live)
+
+    controller, _, _ = controller_for(tmp_path, message(json.dumps(valid_output())))
+    escalation = visual_escalation(controller, tmp_path, VisualEvidenceStore())
+    report = await escalation.verify(
+        rich_request,
+        job_id="job-v",
+        trigger="per_request",
+        local_report=None,
+        local_error=VisualVerifierError("visual_verifier_unavailable", "down"),
+    )
+    assert report.provenance.verifier_provider_id == "claude"
+    assert len(captured) == 1
+    rebuilt = captured[0]
+    assert rebuilt.request_id == "claude-escalation." + digest(rich_request.request_id)[:40]
+    assert rebuilt.allow_cloud is True
+    assert isinstance(rebuilt.applicable_knowledge, MappingProxyType)
+    assert isinstance(rebuilt.applicable_knowledge["standard-1"], MappingProxyType)
+    assert isinstance(rebuilt.applicable_knowledge["standard-1"]["rules"], tuple)
+    assert isinstance(rebuilt.applicable_knowledge["standard-1"]["meta"], MappingProxyType)
+    assert deep_thaw(rebuilt.applicable_knowledge) == nested_knowledge
+    assert isinstance(rebuilt.region_scope_summary, MappingProxyType)
+    assert isinstance(rebuilt.region_scope_summary["region-1"], MappingProxyType)
+    assert isinstance(rebuilt.region_scope_summary["region-1"]["requirement_ids"], tuple)
+    assert isinstance(rebuilt.region_scope_summary["region-1"]["edit_ids"], tuple)
+    assert deep_thaw(rebuilt.region_scope_summary) == nested_regions
