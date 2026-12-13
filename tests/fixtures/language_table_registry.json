@@ -7418,6 +7418,7 @@
   {"file": "tests/support/network_guard.py", "name": "_PAIR_FUNCTIONS", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:58."},
   {"file": "tests/support/ocr_front_probe.py", "name": "FAKE", "class": "test-only", "entries": 2, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:59."},
   {"file": "tests/support/profile_identity_history.py", "name": "POST_PIN_ADDED_KEY_PATHS", "class": "test-only", "entries": 5, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/support/profile_identity_history.py", "name": "_COMMITTED_COUNT_READER_FAILURE_CAPTURE", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/support/qualification.py", "name": "TEST_FIXTURE_PLAN", "class": "test-only", "entries": 15, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:60."},
   {"file": "tests/support/reviewed_fork_profile.py", "name": "JUDGE_READER_FORK_LEAVES", "class": "test-only", "entries": 8, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/support/runtime_settings_dicts.py", "name": "REQUIRED_SERVICE_KEYS", "class": "test-only", "entries": 2, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:62."},
