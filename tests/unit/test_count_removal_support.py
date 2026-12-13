@@ -765,7 +765,12 @@ def test_the_switch_needs_automatic_mode_and_the_observation_first_qwen_audit() 
     review = payload["correction"]["review"]
     review["mode"] = "always_review"
     without_partial_results(payload)
-    for key in ("automatic_protected_evidence", "automatic_global_pass", "automatic_add"):
+    for key in (
+        "automatic_protected_evidence",
+        "automatic_global_pass",
+        "automatic_plural_approval",
+        "automatic_add",
+    ):
         review.pop(key)
     payload["placement_planning"]["max_placements_per_audit"] = 1
     with pytest.raises(ValueError, match="automatic_count_removal review settings require"):

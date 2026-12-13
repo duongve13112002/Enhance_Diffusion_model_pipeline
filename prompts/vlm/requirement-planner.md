@@ -1,6 +1,6 @@
 # Requirement planner prompts
 
-V40 (superseding V39; only its role sentence changed: an `object_add` entity is `final`, `retained` only where the change kind is not add/remove/replace) is the standalone v16 opt-in. It requests payload version `"6"`, adds
+V47 (generation; supersedes V45) / V48 (edit; supersedes V46) / V47 retag-repair align `_CONTEXTUAL_PLANNER_TEXT` with the validator: an entity-anchored preservation constraint is an unflagged `negative` (`depends_on` naming that entity, `negative_target="predicate"`), whereas a participantless preservation clause naming no entity goes in `non_visual`, never `negative`. V40 (superseding V39; only its role sentence changed: an `object_add` entity is `final`, `retained` only where the change kind is not add/remove/replace) is the standalone v16 opt-in. It requests payload version `"6"`, adds
 focal-quote context and typed roles before the shared graph checks, routes count-limit
 boundary negatives whose counted noun lies outside `excerpt` to `negative_target="predicate"`,
 and keeps quantifiers/classifiers out of `entity` spans when a `count` item owns the phrase. V38 uses

@@ -86,7 +86,11 @@ def test_every_committed_profile_declaring_automatic_names_both_keys() -> None:
             continue
         if review.get("mode") == "automatic":
             declared.append(path.relative_to(ROOT).as_posix())
-            assert {"automatic_protected_evidence", "automatic_global_pass"} <= set(review)
+            assert {
+                "automatic_protected_evidence",
+                "automatic_global_pass",
+                "automatic_plural_approval",
+            } <= set(review)
     assert declared == sorted(AUTOMATIC_PROFILES)
 
 
@@ -116,6 +120,9 @@ def test_every_valid_value_loads_and_reaches_the_coordinator_settings(
     [
         ({"automatic_protected_evidence": None}, "requires automatic_protected_evidence"),
         ({"automatic_global_pass": None}, "requires automatic_protected_evidence"),
+        ({"automatic_plural_approval": None}, "requires automatic_protected_evidence"),
+        ({"automatic_plural_approval": "allow"}, "automatic_plural_approval"),
+        ({"automatic_plural_approval": True}, "automatic_plural_approval"),
         ({"automatic_protected_evidence": "attest"}, "automatic_protected_evidence"),
         ({"automatic_global_pass": "always"}, "automatic_global_pass"),
         ({"automatic_global_pass": ""}, "automatic_global_pass"),
@@ -140,6 +147,7 @@ def test_automatic_keys_are_refused_outside_automatic_mode(mode: str) -> None:
         RuntimeSettings.model_validate(payload)
     payload["correction"]["review"].pop("automatic_protected_evidence")
     payload["correction"]["review"].pop("automatic_global_pass")
+    payload["correction"]["review"].pop("automatic_plural_approval")
     payload["correction"]["review"].pop("automatic_add")
     payload["correction"]["review"].pop("automatic_count_removal")
     # Without automatic count reading one object kind is placed (I1, decision 282b).
@@ -155,7 +163,11 @@ def test_overriding_the_default_to_a_human_mode_is_possible_per_profile() -> Non
         payload = without_partial_results(copy.deepcopy(_payload()))
         review = payload["correction"]["review"]
         review["mode"] = mode
-        del review["automatic_protected_evidence"], review["automatic_global_pass"]
+        del (
+            review["automatic_protected_evidence"],
+            review["automatic_global_pass"],
+            review["automatic_plural_approval"],
+        )
         del review["automatic_add"], review["automatic_count_removal"]
         # Without automatic count reading one object kind is placed (I1, decision 282b).
         payload["placement_planning"]["max_placements_per_audit"] = 1

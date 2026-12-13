@@ -64,6 +64,7 @@ def automatic_resolved(project_root: Path, fx: Any) -> Any:
         "mode",
         "automatic_protected_evidence",
         "automatic_global_pass",
+        "automatic_plural_approval",
         "automatic_add",
     ):
         review[key] = declared[key]

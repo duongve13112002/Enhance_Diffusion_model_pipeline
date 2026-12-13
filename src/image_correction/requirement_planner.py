@@ -145,6 +145,7 @@ from image_correction.requirement_ledger import (
     unreadable_text_baseline,
     untyped_planner_segments,
     with_repaired_negative_targets,
+    without_participantless_predicate_negatives,
 )
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -1900,6 +1901,33 @@ class RequirementPlannerService:
             if attempt is PlannerAttemptKind.REPAIR
             else frozenset()
         )
+        first_payload: RequirementPlannerPayload | None = None
+        if attempt is PlannerAttemptKind.REPAIR and previous_content is not None:
+            first_payload = _decode_reply_for_repair_baseline(
+                previous_content,
+                max_response_bytes=self._max_response_bytes,
+                wire_revision=self._wire_revision,
+            )
+            if (
+                not uncarried
+                and attempts
+                and attempts[0].detail is None
+                and first_payload is not None
+                and self._wire_revision == "v16"
+                and invocation.edit_instruction
+            ):
+                first_analysis = analyse_planner_reply(
+                    invocation.original_prompt,
+                    without_participantless_predicate_negatives(first_payload),
+                    edit_instruction=True,
+                )
+                baseline_attempt = attempts[0].model_copy(
+                    update={
+                        "attempt": PlannerAttemptKind.NORMAL,
+                        **first_analysis.evidence_fields(),
+                    }
+                )
+                uncarried = uncarried_removal_targets((baseline_attempt,), ledger.requirements)
         supplied = (
             repair_supplied_negative_targets(
                 negative_scopes, ledger.requirements, uncarried_removals=uncarried
@@ -1940,6 +1968,7 @@ class RequirementPlannerService:
                 invocation.original_prompt,
                 previous_content,
                 max_response_bytes=self._max_response_bytes,
+                wire_revision=self._wire_revision,
             )
             if text is not None and ledger.unbound_text_items:
                 text = text.include(text_baseline(invocation.original_prompt, payload))
@@ -1948,22 +1977,26 @@ class RequirementPlannerService:
                     invocation.original_prompt,
                     previous_content,
                     max_response_bytes=self._max_response_bytes,
+                    wire_revision=self._wire_revision,
                 ),
                 _reply_entity_kinds(
                     invocation.original_prompt,
                     previous_content,
                     max_response_bytes=self._max_response_bytes,
+                    wire_revision=self._wire_revision,
                 ),
                 _reply_flagged_negatives(
                     invocation.original_prompt,
                     previous_content,
                     max_response_bytes=self._max_response_bytes,
+                    wire_revision=self._wire_revision,
                 ),
                 text,
                 flagged_events=_reply_flagged_events(
                     invocation.original_prompt,
                     previous_content,
                     max_response_bytes=self._max_response_bytes,
+                    wire_revision=self._wire_revision,
                 ),
             )
             ledger = _hold_repair_to_first_reply(
@@ -1978,12 +2011,6 @@ class RequirementPlannerService:
                 uncarried_removals=uncarried,
             )
             # The exact graph comparison includes all selector bindings for the approved retag.
-            first_payload: RequirementPlannerPayload | None = None
-            if uncarried and previous_content is not None:
-                with suppress(JsonStructureError, ValidationError, QwenClientError):
-                    first_payload = RequirementPlannerPayload.model_validate(
-                        parse_single_json_object(previous_content, self._max_response_bytes)
-                    )
             uncarried_spans = frozenset(
                 (row.source.start, row.source.end)
                 for row in ledger.requirements
@@ -2000,6 +2027,7 @@ class RequirementPlannerService:
                     payload,
                     first_payload=first_payload,
                     uncarried_removal_spans=uncarried_spans,
+                    edit_instruction=invocation.edit_instruction,
                 )
             ):
                 ledger = _review_ledger(
@@ -2411,11 +2439,32 @@ def _hold_repair_to_first_reply(
     )
 
 
+def _decode_reply_for_repair_baseline(
+    content: str | None,
+    *,
+    max_response_bytes: int,
+    wire_revision: PlannerWireRevision = "v15",
+) -> RequirementPlannerPayload | None:
+    if content is None:
+        return None
+    try:
+        raw = parse_single_json_object(content, max_response_bytes)
+    except (JsonStructureError, QwenClientError):
+        return None
+    try:
+        return RequirementPlannerPayload.model_validate(raw)
+    except ValidationError:
+        if wire_revision == "v16":
+            return decode_contextual_repair_baseline(raw)
+        return None
+
+
 def _reply_obligations(
     original: PromptEnvelope,
     content: str | None,
     *,
     max_response_bytes: int,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> frozenset[ReplyObligation]:
     """Return every obligation a readable model reply bound to the prompt.
 
@@ -2429,7 +2478,15 @@ def _reply_obligations(
         original,
         content,
         max_response_bytes=max_response_bytes,
+        wire_revision=wire_revision,
     ):
+        if (
+            item.kind is RequirementKind.NEGATIVE
+            and item.negative_target == "predicate"
+            and not item.explicit_dependencies
+            and not item.requested_edit
+        ):
+            continue
         obligations.add(
             ReplyObligation(item.start, item.end, item.kind, item.atomic, item.change_kind)
         )
@@ -2441,6 +2498,7 @@ def _reply_entity_kinds(
     content: str | None,
     *,
     max_response_bytes: int,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> frozenset[EntityKindBinding]:
     """Return the change kind the readable reply bound to each of its tagged entity items."""
 
@@ -2450,6 +2508,7 @@ def _reply_entity_kinds(
             original,
             content,
             max_response_bytes=max_response_bytes,
+            wire_revision=wire_revision,
         )
         if item.kind is RequirementKind.ENTITY and item.change_kind is not None
     )
@@ -2460,17 +2519,13 @@ def _reply_flagged_negatives(
     content: str | None,
     *,
     max_response_bytes: int,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> frozenset[tuple[int, int]]:
     """Return the spans of the readable reply's negative items that carry the edit flag."""
 
-    payload: RequirementPlannerPayload | None = None
-    if content is not None:
-        try:
-            payload = RequirementPlannerPayload.model_validate(
-                parse_single_json_object(content, max_response_bytes)
-            )
-        except (JsonStructureError, ValidationError, QwenClientError):
-            payload = None
+    payload = _decode_reply_for_repair_baseline(
+        content, max_response_bytes=max_response_bytes, wire_revision=wire_revision
+    )
     return flagged_negative_spans(original, payload)
 
 
@@ -2511,13 +2566,18 @@ def _reply_negative_scopes(
     if decoded_plan is not None:
         if decoded_plan.source_selectors and not edit_instruction:
             return UNSAFE_SELECTOR_SCOPE
-        bindings = negative_scope_baseline(original, decoded_plan)
+        bindings = negative_scope_baseline(
+            original, decoded_plan, edit_instruction=edit_instruction
+        )
         if bindings is not None:
             return bindings
         if wire_revision == "v16" and plan is None:
             plan = decoded_plan.model_dump(mode="json")
         if wire_revision != "v16":
-            if selector_baseline(original, decoded_plan).state == "unreadable":
+            if (
+                selector_baseline(original, decoded_plan, edit_instruction=edit_instruction).state
+                == "unreadable"
+            ):
                 return UNSAFE_SELECTOR_SCOPE
             return UNSAFE_NEGATIVE_SCOPE
     if wire_revision == "v16":
@@ -2525,7 +2585,7 @@ def _reply_negative_scopes(
             return UNREADABLE_REPAIR_SCOPE
         if "source_selectors" in plan and plan["source_selectors"] != []:
             return UNSAFE_SELECTOR_SCOPE
-        selectors = raw_selector_baseline(original, plan)
+        selectors = raw_selector_baseline(original, plan, edit_instruction=edit_instruction)
         if selectors.protected_declarations is not None:
             return replace(ABSENT_NEGATIVE_SCOPE, selectors=selectors)
         requirements = plan.get("requirements")
@@ -2540,12 +2600,12 @@ def _reply_negative_scopes(
         ):
             return UNSAFE_NEGATIVE_SCOPE
         return UNREADABLE_REPAIR_SCOPE
-    selectors = raw_selector_baseline(original, plan)
+    selectors = raw_selector_baseline(original, plan, edit_instruction=edit_instruction)
     if selectors.state == "unreadable" or (selectors.selectors and not edit_instruction):
         return UNSAFE_SELECTOR_SCOPE
     if not isinstance(plan, dict) or not isinstance(plan.get("requirements"), list):
         return ABSENT_NEGATIVE_SCOPE
-    baseline = raw_negative_scope_baseline(original, plan)
+    baseline = raw_negative_scope_baseline(original, plan, edit_instruction=edit_instruction)
     return UNSAFE_NEGATIVE_SCOPE if baseline is None else replace(baseline, selectors=selectors)
 
 
@@ -2554,17 +2614,13 @@ def _reply_flagged_events(
     content: str | None,
     *,
     max_response_bytes: int,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> frozenset[tuple[int, int]]:
     """Return the spans of the readable reply's event items that carry ``edit_command``."""
 
-    payload: RequirementPlannerPayload | None = None
-    if content is not None:
-        try:
-            payload = RequirementPlannerPayload.model_validate(
-                parse_single_json_object(content, max_response_bytes)
-            )
-        except (JsonStructureError, ValidationError, QwenClientError):
-            payload = None
+    payload = _decode_reply_for_repair_baseline(
+        content, max_response_bytes=max_response_bytes, wire_revision=wire_revision
+    )
     return flagged_event_spans(original, payload)
 
 
@@ -2573,6 +2629,7 @@ def _reply_text_carriers(
     content: str | None,
     *,
     max_response_bytes: int,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> TextBaseline | None:
     """Bind valid replies and retain unresolved declarations from bounded invalid objects."""
 
@@ -2585,6 +2642,10 @@ def _reply_text_carriers(
     try:
         payload = RequirementPlannerPayload.model_validate(raw)
     except ValidationError:
+        if wire_revision == "v16":
+            baseline_payload = decode_contextual_repair_baseline(raw)
+            if baseline_payload is not None:
+                return text_baseline(original, baseline_payload)
         return unreadable_text_baseline(raw)
     return text_baseline(original, payload)
 
@@ -2594,16 +2655,14 @@ def _provider_items(
     content: str | None,
     *,
     max_response_bytes: int,
+    wire_revision: PlannerWireRevision = "v15",
 ) -> list[BoundRequirement]:
     """The provider-authored items a readable reply bound to the prompt (none when unreadable)."""
 
-    if content is None:
-        return []
-    try:
-        payload = RequirementPlannerPayload.model_validate(
-            parse_single_json_object(content, max_response_bytes)
-        )
-    except (JsonStructureError, ValidationError, QwenClientError):
+    payload = _decode_reply_for_repair_baseline(
+        content, max_response_bytes=max_response_bytes, wire_revision=wire_revision
+    )
+    if payload is None:
         return []
     bound, _ = resolve_planner_payload(original, payload)
     return [item for item in bound if item.provider_authored]
@@ -2768,7 +2827,9 @@ _CONTEXTUAL_PLANNER_TEXT = (
     " count uses role final; counted_removal only with change_kind object_remove and"
     " count_basis removed. A requested"
     " replacement event is a command with explicit coverage and both endpoints."
-    " A preservation constraint is an unflagged negative. A negated quantity or count-limit"
+    " A preservation constraint that names an entity is an unflagged negative (depends_on naming"
+    " that entity, negative_target predicate); if it names no entity, list it under"
+    " non_visual instead of negative. A negated quantity or count-limit"
     " boundary clause whose counted noun sits outside its focal excerpt uses kind negative,"
     " negative_target predicate, depends_on naming that entity, and requested_edit false"
     " (role preservation or negative); never use an integer negative_target unless that entity"
@@ -2783,8 +2844,8 @@ _CONTEXTUAL_PLANNER_TEXT = (
     " noun inside that excerpt. A selector references a removal"
     " negative or a counted_removal carrier, never a command. Keep source-only qualifiers"
     " in selectors and represent their retained anchors separately. Keep actual final"
-    " obligations, counts and preservation in requirements. Cover all meaningful edit text"
-    " with bound excerpts, especially constraints on unchanged content."
+    " obligations, counts and entity-anchored preservation in requirements; put participantless"
+    " clauses that keep or forbid change without naming a thing in non_visual."
 )
 # Wire v16 edit jobs only (the validator's undeclared-text rule applies to no other job): the
 # rule as the validator applies it, and where an add command goes (edplan).
@@ -3182,11 +3243,11 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = PLANNER_RETAG_REPAIR_REVISION
     if wire_revision == "v16":
         prompt_revision = (
-            "REQUIREMENT_LEDGER_RETAG_REPAIR_V40"
+            "REQUIREMENT_LEDGER_RETAG_REPAIR_V47"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V46"
+            else "REQUIREMENT_LEDGER_V48"
             if edit_instruction
-            else "REQUIREMENT_LEDGER_V45"
+            else "REQUIREMENT_LEDGER_V47"
         )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",

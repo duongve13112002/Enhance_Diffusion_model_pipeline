@@ -1290,7 +1290,7 @@ def test_v16_prompt_guidance_covers_count_boundary_negatives_and_quantifier_spli
         relation=True,
         wire_revision="v15",
     )
-    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V45"
+    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V47"
     assert v15.prompt_revision == "REQUIREMENT_LEDGER_V35"
     assert "negative_target predicate" in v16.system_text
     assert "never use an integer negative_target unless that entity" in v16.system_text

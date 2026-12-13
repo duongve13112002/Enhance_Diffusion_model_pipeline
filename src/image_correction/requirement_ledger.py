@@ -1955,6 +1955,90 @@ class PlannerSourceSelector(PlannerNonVisualItem):
     retained_anchors: tuple[_SelectorIndex, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
 
 
+def is_participantless_predicate_negative(row: PlannerRequirementItem) -> bool:
+    """Whether ``row`` is an unflagged predicate negative with explicit empty ``depends_on``."""
+    return (
+        row.kind is RequirementKind.NEGATIVE
+        and row.negative_target == "predicate"
+        and not row.requested_edit
+        and row.change_kind is not ChangeKind.TEXT
+        and row.depends_on == ()
+    )
+
+
+def _is_tolerated_negative_baseline_failure(
+    requirements: Sequence[PlannerRequirementItem], failure: tuple[str, int | None, int | None]
+) -> bool:
+    code, index, _ = failure
+    if index is None:
+        return False
+    row = requirements[index]
+    if code == "planner_negative_target_missing":
+        return (
+            "negative_target" not in row.model_fields_set and row.kind is RequirementKind.NEGATIVE
+        )
+    if code == "planner_negative_target_participants":
+        return is_participantless_predicate_negative(row)
+    return False
+
+
+def without_participantless_predicate_negatives(
+    payload: RequirementPlannerPayload,
+) -> RequirementPlannerPayload:
+    """Move unflagged empty-predicate negatives to ``non_visual`` for baseline analysis."""
+    if not any(is_participantless_predicate_negative(row) for row in payload.requirements):
+        return payload
+    kept_indices = [
+        index
+        for index, row in enumerate(payload.requirements)
+        if not is_participantless_predicate_negative(row)
+    ]
+    index_map = {old: new for new, old in enumerate(kept_indices)}
+    kept_rows: list[PlannerRequirementItem] = []
+    for old in kept_indices:
+        row = payload.requirements[old]
+        updates: dict[str, object] = {}
+        for field, indexes in (("depends_on", row.depends_on), ("covered_by", row.covered_by)):
+            if indexes is not None:
+                updates[field] = tuple(index_map.get(item, -1) for item in indexes)
+        if isinstance(row.negative_target, int):
+            updates["negative_target"] = index_map.get(row.negative_target, -1)
+        if isinstance(row.relation_anchor, int):
+            updates["relation_anchor"] = index_map.get(row.relation_anchor, -1)
+        kept_rows.append(row.model_copy(update=updates) if updates else row)
+    extra_non_visual = tuple(
+        PlannerNonVisualItem(
+            segment=row.segment,
+            excerpt=row.excerpt,
+            left_context=row.left_context,
+            right_context=row.right_context,
+        )
+        for row in payload.requirements
+        if is_participantless_predicate_negative(row)
+    )
+    selectors = payload.source_selectors
+    if selectors is not None:
+        selectors = tuple(
+            sel.model_copy(
+                update={
+                    "edit_carrier": index_map.get(sel.edit_carrier, -1),
+                    "source_target": index_map.get(sel.source_target, -1),
+                    "retained_anchors": tuple(
+                        index_map.get(anchor, -1) for anchor in sel.retained_anchors
+                    ),
+                }
+            )
+            for sel in selectors
+        )
+    return payload.model_copy(
+        update={
+            "requirements": tuple(kept_rows),
+            "non_visual": (*payload.non_visual, *extra_non_visual),
+            "source_selectors": selectors,
+        }
+    )
+
+
 class RequirementPlannerPayload(LedgerModel):
     """Strict planner reply shared by local and external planner providers.
 
@@ -2025,12 +2109,7 @@ class RequirementPlannerPayload(LedgerModel):
             failures = tuple(
                 failure
                 for failure in failures
-                if not (
-                    failure[0] == "planner_negative_target_missing"
-                    and failure[1] is not None
-                    and "negative_target" not in self.requirements[failure[1]].model_fields_set
-                    and self.requirements[failure[1]].kind is RequirementKind.NEGATIVE
-                )
+                if not _is_tolerated_negative_baseline_failure(self.requirements, failure)
             )
         if failures:
             # The first failure in rule order is the one error (and fixed code) of the refusal.
@@ -2768,6 +2847,9 @@ class NegativeScopeBaseline:
     # Spans of the first reply's rows whose v6 role the baseline decode tolerated; the repair is
     # asked to fix them, so the declaration digest leaves their role out on both sides.
     role_conflict_spans: frozenset[Span] = frozenset()
+    # Spans of unflagged predicate negatives with empty depends_on tolerated so a repair can move
+    # unanchored preservation/negation prose to non_visual.
+    participantless_predicate_spans: frozenset[Span] = frozenset()
 
     @property
     def repair_evidence(self) -> Literal["absent", "recoverable"] | None:
@@ -2797,15 +2879,19 @@ def selector_baseline(
     missing_negative_spans: frozenset[Span] = frozenset(),
     role_conflict_spans: frozenset[Span] = frozenset(),
     omit_removal_carriers_for: frozenset[Span] = frozenset(),
+    participantless_predicate_spans: frozenset[Span] = frozenset(),
+    include_non_visual: bool = True,
+    edit_instruction: bool | None = None,
 ) -> SelectorBaseline:
     if payload.source_selectors is None:
         return ABSENT_SELECTORS
     contextual = payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
     if not payload.source_selectors and not contextual:
         return SelectorBaseline("present")
-    _, issues, _, trace = _resolve_planner_reply(
-        original, payload, edit_instruction=bool(payload.source_selectors)
+    effective_edit = (
+        bool(payload.source_selectors) if edit_instruction is None else edit_instruction
     )
+    _, issues, _, trace = _resolve_planner_reply(original, payload, edit_instruction=effective_edit)
     if (
         any(
             issue.blocking and (issue.item is not None or issue.selector_index is not None)
@@ -2831,6 +2917,8 @@ def selector_baseline(
         missing_negative_spans=missing_negative_spans,
         role_conflict_spans=role_conflict_spans,
         omit_removal_carriers_for=omit_removal_carriers_for,
+        participantless_predicate_spans=participantless_predicate_spans,
+        include_non_visual=include_non_visual,
     )
     if digest is None:
         return UNREADABLE_SELECTORS
@@ -2846,6 +2934,8 @@ def _planner_declarations_sha256(
     missing_negative_spans: frozenset[Span] = frozenset(),
     role_conflict_spans: frozenset[Span] = frozenset(),
     omit_removal_carriers_for: frozenset[Span] = frozenset(),
+    participantless_predicate_spans: frozenset[Span] = frozenset(),
+    include_non_visual: bool = True,
 ) -> str | None:
     if payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
         return _contextual_declarations_sha256(
@@ -2856,6 +2946,8 @@ def _planner_declarations_sha256(
             missing_negative_spans,
             role_conflict_spans,
             omit_removal_carriers_for,
+            participantless_predicate_spans,
+            include_non_visual,
         )
     keys = [(span, row.kind.value) for span, row in zip(spans, payload.requirements, strict=True)]
     declarations = []
@@ -2936,6 +3028,8 @@ def _contextual_declarations_sha256(
     missing_negative_spans: frozenset[Span],
     role_conflict_spans: frozenset[Span] = frozenset(),
     omit_removal_carriers_for: frozenset[Span] = frozenset(),
+    participantless_predicate_spans: frozenset[Span] = frozenset(),
+    include_non_visual: bool = True,
 ) -> str | None:
     if any(span is None for span in spans):
         return None
@@ -2946,6 +3040,12 @@ def _contextual_declarations_sha256(
     keys = [(span, row.kind.value) for span, row in zip(spans, payload.requirements, strict=True)]
     declarations: list[str] = []
     for index, row in enumerate(payload.requirements):
+        if (
+            participantless_predicate_spans
+            and spans[index] in participantless_predicate_spans
+            and is_participantless_predicate_negative(row)
+        ):
+            continue
         if omit_removal_carriers_for and (
             (
                 row.kind is RequirementKind.EVENT
@@ -3012,7 +3112,7 @@ def _contextual_declarations_sha256(
     graph = {
         "root": payload.model_dump(mode="json", include=set(CONTEXTUAL_DIGEST_ROOT)),
         "rows": sorted(declarations),
-        "non_visual": sorted(non_visual_spans),
+        **({"non_visual": sorted(non_visual_spans)} if include_non_visual else {}),
     }
     return hashlib.sha256(json.dumps(graph, sort_keys=True).encode("ascii")).hexdigest()
 
@@ -3345,13 +3445,19 @@ def _scope_free_contextual_declarations(
     return frozenset(declarations)
 
 
-def raw_selector_baseline(original: PromptEnvelope, plan: object) -> SelectorBaseline:
+def raw_selector_baseline(
+    original: PromptEnvelope, plan: object, *, edit_instruction: bool | None = None
+) -> SelectorBaseline:
     """Read the same declarations from standalone or nested JSON after an unrelated refusal."""
     if not isinstance(plan, dict):
         return ABSENT_SELECTORS
     if plan.get("contract_version") == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
         payload = decode_contextual_repair_baseline(plan)
-        baseline = UNREADABLE_SELECTORS if payload is None else selector_baseline(original, payload)
+        baseline = (
+            UNREADABLE_SELECTORS
+            if payload is None
+            else selector_baseline(original, payload, edit_instruction=edit_instruction)
+        )
         if baseline.state != "unreadable":
             return baseline
         protected = _scope_free_contextual_declarations(original, plan)
@@ -3379,7 +3485,32 @@ def raw_selector_baseline(original: PromptEnvelope, plan: object) -> SelectorBas
         )
     except ValidationError:
         return UNREADABLE_SELECTORS
-    return selector_baseline(original, payload)
+    return selector_baseline(original, payload, edit_instruction=edit_instruction)
+
+
+def _alnum_offsets(raw: str, spans: Iterable[Span]) -> set[int]:
+    return {pos for start, end in spans for pos in range(start, end) if raw[pos].isalnum()}
+
+
+def _non_visual_only_absorbs_predicate_spans(
+    original: PromptEnvelope,
+    first_payload: RequirementPlannerPayload,
+    repaired: RequirementPlannerPayload,
+    participantless_spans: frozenset[Span],
+    *,
+    edit_instruction: bool | None = None,
+) -> bool:
+    before_edit = (
+        bool(first_payload.source_selectors) if edit_instruction is None else edit_instruction
+    )
+    after_edit = bool(repaired.source_selectors) if edit_instruction is None else edit_instruction
+    _, _, _, before = _resolve_planner_reply(original, first_payload, edit_instruction=before_edit)
+    _, _, _, after = _resolve_planner_reply(original, repaired, edit_instruction=after_edit)
+    raw = original.raw_content
+    before_nv = _alnum_offsets(raw, before.non_visual_spans)
+    after_nv = _alnum_offsets(raw, after.non_visual_spans)
+    allowed = before_nv | _alnum_offsets(raw, participantless_spans)
+    return before_nv <= after_nv <= allowed
 
 
 def repair_changes_selectors(
@@ -3389,6 +3520,7 @@ def repair_changes_selectors(
     *,
     first_payload: RequirementPlannerPayload | None = None,
     uncarried_removal_spans: frozenset[Span] = frozenset(),
+    edit_instruction: bool | None = None,
 ) -> bool:
     first = ABSENT_SELECTORS if baseline is None else baseline.selectors
     missing = (
@@ -3401,8 +3533,17 @@ def repair_changes_selectors(
         if baseline is not None and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
         else frozenset()
     )
+    participantless = (
+        baseline.participantless_predicate_spans
+        if baseline is not None and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        else frozenset()
+    )
     after = selector_baseline(
-        original, repaired, missing_negative_spans=missing, role_conflict_spans=role_conflicts
+        original,
+        repaired,
+        missing_negative_spans=missing,
+        role_conflict_spans=role_conflicts,
+        edit_instruction=edit_instruction,
     )
     if after.protected_declarations is not None:
         return True
@@ -3424,7 +3565,7 @@ def repair_changes_selectors(
     if first.declaration_sha256 == after.declaration_sha256:
         return False
     if (
-        uncarried_removal_spans
+        (uncarried_removal_spans or participantless)
         and first_payload is not None
         and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
         and first_payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
@@ -3435,6 +3576,9 @@ def repair_changes_selectors(
             missing_negative_spans=missing,
             role_conflict_spans=role_conflicts,
             omit_removal_carriers_for=uncarried_removal_spans,
+            participantless_predicate_spans=participantless,
+            include_non_visual=not participantless,
+            edit_instruction=edit_instruction,
         )
         after_base = selector_baseline(
             original,
@@ -3442,12 +3586,25 @@ def repair_changes_selectors(
             missing_negative_spans=missing,
             role_conflict_spans=role_conflicts,
             omit_removal_carriers_for=uncarried_removal_spans,
+            include_non_visual=not participantless,
+            edit_instruction=edit_instruction,
         )
-        return (
+        if (
             first_base.state != "present"
             or after_base.state != "present"
             or first_base.declaration_sha256 is None
             or first_base.declaration_sha256 != after_base.declaration_sha256
+        ):
+            return True
+        return bool(
+            participantless
+            and not _non_visual_only_absorbs_predicate_spans(
+                original,
+                first_payload,
+                repaired,
+                participantless,
+                edit_instruction=edit_instruction,
+            )
         )
     return True
 
@@ -3457,6 +3614,7 @@ def negative_scope_baseline(
     payload: RequirementPlannerPayload | None,
     *,
     reply_indices: tuple[int, ...] | None = None,
+    edit_instruction: bool | None = None,
 ) -> NegativeScopeBaseline | None:
     """Bind every first-reply negative by offsets and durable participant identities."""
     if payload is None:
@@ -3479,8 +3637,11 @@ def negative_scope_baseline(
         for index in negative_indices
         for participant in payload.requirements[index].depends_on or ()
     }
+    effective_edit = (
+        bool(payload.source_selectors) if edit_instruction is None else edit_instruction
+    )
     bound, issues, _, trace = _resolve_planner_reply(
-        original, payload, edit_instruction=bool(payload.source_selectors)
+        original, payload, edit_instruction=effective_edit
     )
     counted = {
         issue.item
@@ -3493,7 +3654,7 @@ def negative_scope_baseline(
         # selector declaration), so the only change it may make to these rows is the count.
         payload = _without_negative_counts(payload, counted)
         bound, issues, _, trace = _resolve_planner_reply(
-            original, payload, edit_instruction=bool(payload.source_selectors)
+            original, payload, edit_instruction=effective_edit
         )
     if any(
         issue.blocking and (issue.item in protected or issue.selector_index is not None)
@@ -3503,8 +3664,16 @@ def negative_scope_baseline(
     ids = {_bound_key(item): _bound_requirement_id(original, item) for item in bound}
     declared: set[NegativeScopeBinding] = set()
     untyped: dict[tuple[int, int], UntypedNegativeScope] = {}
+    participantless_spans: set[Span] = set()
     for item in bound:
         if item.kind is not RequirementKind.NEGATIVE:
+            continue
+        if (
+            item.negative_target == "predicate"
+            and item.explicit_dependencies == ()
+            and not item.requested_edit
+        ):
+            participantless_spans.add((item.start, item.end))
             continue
         row = _bound_carrier_row(item, ids[_bound_key(item)], ids)
         metadata = (tuple(sorted(row.depends_on)), row.requested_edit, item.change_kind)
@@ -3538,7 +3707,14 @@ def negative_scope_baseline(
         if payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
         else frozenset()
     )
-    selectors = selector_baseline(original, payload, role_conflict_spans=role_conflict_spans)
+    selectors = selector_baseline(
+        original,
+        payload,
+        role_conflict_spans=role_conflict_spans,
+        participantless_predicate_spans=frozenset(participantless_spans),
+        include_non_visual=not participantless_spans,
+        edit_instruction=edit_instruction,
+    )
     if selectors.state == "unreadable":
         return None
     return NegativeScopeBaseline(
@@ -3546,11 +3722,12 @@ def negative_scope_baseline(
         tuple(missing),
         selectors=selectors,
         role_conflict_spans=role_conflict_spans,
+        participantless_predicate_spans=frozenset(participantless_spans),
     )
 
 
 def raw_negative_scope_baseline(
-    original: PromptEnvelope, raw: object
+    original: PromptEnvelope, raw: object, *, edit_instruction: bool | None = None
 ) -> NegativeScopeBaseline | None:
     """Recover negative declarations from bounded JSON rejected elsewhere in the reply."""
     rows = raw.get("requirements") if isinstance(raw, dict) else None
@@ -3585,13 +3762,8 @@ def raw_negative_scope_baseline(
         protected.update(remapped[position].depends_on or ())
     if any(
         index in protected
-        and not (
-            code == "planner_negative_target_missing"
-            and index is not None
-            and remapped[index].kind is RequirementKind.NEGATIVE
-            and "negative_target" not in remapped[index].model_fields_set
-        )
-        for code, index, _ in planner_binding_failures(remapped, typed_negatives=True)
+        and not _is_tolerated_negative_baseline_failure(remapped, (code, index, target))
+        for code, index, target in planner_binding_failures(remapped, typed_negatives=True)
     ):
         return None
     # This internal projection binds scope only. The entire repaired reply still
@@ -3599,7 +3771,9 @@ def raw_negative_scope_baseline(
     payload = RequirementPlannerPayload.model_construct(
         contract_version="4", requirements=tuple(remapped)
     )
-    return negative_scope_baseline(original, payload, reply_indices=tuple(parsed))
+    return negative_scope_baseline(
+        original, payload, reply_indices=tuple(parsed), edit_instruction=edit_instruction
+    )
 
 
 def record_repair_skip(attempts: list[PlannerAttemptEvidence], reason: RepairSkipReason) -> None:

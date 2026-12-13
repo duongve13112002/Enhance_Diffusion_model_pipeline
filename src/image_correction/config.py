@@ -8552,6 +8552,13 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
     )
+    # RC-6 (negplan): ``refuse`` keeps G29 refusing every non-host RegionSelection.ALL region
+    # (today's behaviour); ``allow_all_within_limits`` admits automatic ALL selections bounded
+    # by ``support_preview.max_plural_candidates`` and existing operation/envelope gates.
+    # Required when ``mode == "automatic"``, no source default, forbidden outside automatic mode.
+    automatic_plural_approval: Literal["refuse", "allow_all_within_limits"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R-028 (decision 512): ``structure_verified`` is refused unless the profile names the
     # calibration that qualified its thresholds (the run id and the sha256 of the calibration
     # report); any other value must not carry one. Omitted from dumps while absent.
@@ -8602,12 +8609,16 @@ class CorrectionReviewSettings(FrozenConfigModel):
             raise ValueError(
                 "automatic_count_removal review settings require review mode automatic"
             )
-        automatic_keys = (self.automatic_protected_evidence, self.automatic_global_pass)
+        automatic_keys = (
+            self.automatic_protected_evidence,
+            self.automatic_global_pass,
+            self.automatic_plural_approval,
+        )
         if self.mode == "automatic":
             if any(value is None for value in automatic_keys):
                 raise ValueError(
-                    "automatic review requires automatic_protected_evidence and "
-                    "automatic_global_pass"
+                    "automatic review requires automatic_protected_evidence, "
+                    "automatic_global_pass and automatic_plural_approval"
                 )
         elif any(value is not None for value in automatic_keys):
             raise ValueError("automatic_* review settings require review mode automatic")

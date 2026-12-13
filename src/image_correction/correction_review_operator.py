@@ -2091,7 +2091,7 @@ def register_automatic_plan(
     host_region_ids = (
         frozenset() if facts is None else frozenset(facts.derived.host_region_ids) - {None}
     )
-    if any(
+    if review_settings.automatic_plural_approval != "allow_all_within_limits" and any(
         item.selection is RegionSelection.ALL and item.id not in host_region_ids
         for item in existing
     ):
@@ -2199,6 +2199,8 @@ def register_automatic_plan(
                 )
                 continue
             if region.selection is RegionSelection.ALL:
+                if len(entry.candidate_ids) > correction.support_preview.max_plural_candidates:
+                    raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
                 plural[region.id] = PluralCandidateApproval(
                     region_id=region.id,
                     candidate_ids=entry.candidate_ids,

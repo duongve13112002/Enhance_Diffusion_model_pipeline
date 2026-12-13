@@ -327,6 +327,7 @@ def test_a_deployment_that_permits_a_partial_result_needs_the_automatic_review_m
     for key in (
         "automatic_protected_evidence",
         "automatic_global_pass",
+        "automatic_plural_approval",
         "automatic_count_pass",
         "automatic_add",
         "automatic_count_removal",

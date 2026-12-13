@@ -933,6 +933,7 @@ correction:
     mode: automatic
     automatic_protected_evidence: deployment_attests_no_masks
     automatic_global_pass: completed_unverified_only
+    automatic_plural_approval: refuse
     optional_check_policy: block
     optional_violation_policy: block
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see

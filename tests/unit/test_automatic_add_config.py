@@ -214,6 +214,7 @@ def test_automatic_add_requires_review_mode_automatic() -> None:
     without_partial_results(data)
     review.pop("automatic_protected_evidence")
     review.pop("automatic_global_pass")
+    review.pop("automatic_plural_approval")
     with pytest.raises(ValueError, match="require review mode automatic"):
         RuntimeSettings.model_validate(data)
 

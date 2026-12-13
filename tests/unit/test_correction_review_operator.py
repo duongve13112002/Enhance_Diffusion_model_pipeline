@@ -185,6 +185,7 @@ def _resolved(project_root: Path, *, language_fields: dict[str, Any] | None = No
     without_partial_results(payload)
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_plural_approval", None)
     review.pop("automatic_add", None)
     review.pop("automatic_count_removal", None)
     # Without automatic count reading one object kind is placed (I1, decision 282b).

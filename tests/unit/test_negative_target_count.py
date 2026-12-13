@@ -277,7 +277,7 @@ def test_the_v16_prompt_states_the_rule_and_the_v15_prompt_is_unchanged() -> Non
         )
 
     v16, v15 = render("v16"), render("v15")
-    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V45"
+    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V47"
     assert "never carries count_basis" in v16.system_text
     assert "never carries count_basis" not in v15.system_text
     assert v15.prompt_revision == "REQUIREMENT_LEDGER_V35"

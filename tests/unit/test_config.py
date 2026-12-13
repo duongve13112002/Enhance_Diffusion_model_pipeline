@@ -2236,6 +2236,7 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     # The automatic_* keys are forbidden outside automatic mode (R3-AUTO-MODE).
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_plural_approval", None)
     review.pop("automatic_add", None)
     review.pop("automatic_count_removal", None)
     placement = payload["placement_planning"]

@@ -1749,6 +1749,7 @@ class MergedVlmService:
                         reply.plan,
                         first_payload=None if first is None else first.plan,
                         uncarried_removal_spans=uncarried_spans,
+                        edit_instruction=step.edit_instruction,
                     )
                     else repair_flag_refusal(
                         step.original,
@@ -1756,6 +1757,7 @@ class MergedVlmService:
                         binding.ledger,
                         negative_scopes=negative_scopes,
                         uncarried_removals=uncarried,
+                        edit_instruction=step.edit_instruction,
                     )
                 ) or repair_text_refusal(
                     step.original,

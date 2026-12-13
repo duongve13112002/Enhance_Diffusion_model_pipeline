@@ -6,10 +6,13 @@
 (v16.1: the row `anyOf` is split into the cells of the one role rule, each narrowing `kind`,
 `change_kind` and `role`, so a schema reader never sees `negative` on an entity row; the
 validator and the config value `v16` are unchanged, and reports labelled `-v16` carry the
-full seven-role enum) and `REQUIREMENT_LEDGER_V45` (generation; supersedes `V41`) /
-`REQUIREMENT_LEDGER_V46` (edit; supersedes `V44`) for the standalone Claude, Gemini and local
-Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V40` (v15 uses
-`REQUIREMENT_LEDGER_RETAG_REPAIR_V35`). V45/V46 update `_PLANNER_SYSTEM_TEXT` so
+full seven-role enum) and `REQUIREMENT_LEDGER_V47` (generation; supersedes `V45`) /
+`REQUIREMENT_LEDGER_V48` (edit; supersedes `V46`) for the standalone Claude, Gemini and local
+Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V47` (v15 uses
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V35`). V47/V48 resolve the `_CONTEXTUAL_PLANNER_TEXT`
+contradiction (`negplan`): an entity-anchored preservation constraint is an unflagged `negative`
+(`depends_on` naming that entity, `negative_target: "predicate"`), whereas a participantless
+preservation clause naming no entity goes in `non_visual` and never `negative`. V45/V46 update `_PLANNER_SYSTEM_TEXT` so
 `clarification` states all three `interpretation` values (`clear`, `usable`, `none`);
 `PlannerClarification.interpretation` and `REPLY_SCHEMA` accept `["clear", "usable", "none"]`,
 and `RequirementPlannerPayload`, `RequirementLedger`, `ledger_from_planner_payload` and
@@ -216,7 +219,11 @@ recoverable baseline. With either baseline, bounded repair can restore an omitte
 negative when it binds to the prompt, passes the typed, text and coverage checks,
 and adds no edit authority. Eligible escalation follows the existing route rules.
 Parser guard refusals and invalid or unbound declared negatives are unsafe and skip
-strict repair. The repaired plan must preserve every declared target, source span,
+strict repair. One exception (`negplan`): an unflagged (`requested_edit: false`, non-`text`)
+`negative` with `negative_target: "predicate"` and explicit `depends_on: []` is tolerated in the
+repair baseline so the one repair may move that unanchored preservation/negation clause into
+`non_visual` (with `non_visual` only absorbing those spans and all other requirements/selectors
+held equal). The repaired plan must preserve every declared target, source span,
 participant and edit flag. Decision 795 allows one repair to supply an omitted target
 on an otherwise bound negative. The redacted repair detail records its original
 zero-based index as `negative_target_from_repair`.

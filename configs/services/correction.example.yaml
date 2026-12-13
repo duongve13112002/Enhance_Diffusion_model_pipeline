@@ -653,6 +653,9 @@ correction:
     # completed_unverified_only: global edits never auto-pass.
     # structure_verified: needs a qualified, calibrated structural metric set.
     automatic_global_pass: completed_unverified_only
+    # refuse keeps G29 refusing every non-host RegionSelection.ALL region; allow_all_within_limits
+    # admits automatic ALL selections bounded by support_preview.max_plural_candidates.
+    automatic_plural_approval: refuse
     # Required (decisions 315, 319(3)): how an OPTIONAL check weighs on the final status.
     # optional_check_policy covers a check the verifier could not read; block sends the
     # result to review, advisory lets it pass as a labelled advisory pass

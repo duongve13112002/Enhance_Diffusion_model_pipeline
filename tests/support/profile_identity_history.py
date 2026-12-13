@@ -61,6 +61,8 @@ def restore_pre_plretry_fresh_leaf(payload: dict[str, Any]) -> dict[str, Any]:
 # ``output_failure_capture``, ``prompt_text_record``; the only changes to these profiles) moved each
 # digest. Removing them from the current payload gives back the earlier pins e983d491, 8c1bd51a,
 # 4dcf89d6, c97918ca, c611dc7d and cea86ce2 in this order (ratchet3 probe, checked per profile).
+# negplan RC-6 added ``correction.review.automatic_plural_approval: refuse`` to automatic
+# profiles (previous digests for the two automatic entries: 05334c81... and ae4dbc28...).
 EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "549ba946040b2744023f816341636f036bf9c4328ad262a955824bcbe63cd3da"
@@ -72,13 +74,13 @@ EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
         "a644da3a2a6c5064cfff0e1b12a4c06a1eadd480b74c08bbf3f808b81f33bb52"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "05334c817185bea039d725deee0d5b6c65053b0b65108927f7f33cf99115df71"
+        "6ea1f316373e538bde96b60242b29bd8d949b6ed973bd26b55a914d814f4aa2b"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
         "6b29d2ef5e774d598f46d8fbfe1aea2aef754cc418f226cc78ea23ee78e831cf"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "ae4dbc280c4076a905dc4a2f8249d9d66526164bb1d0c5dba797688d5bbf84fd"
+        "d7967fbe529fa3cfcf8049bb6f9666121691da6f924784d5ac660f7ca7ea15d2"
     ),
 }
 
@@ -290,8 +292,17 @@ def restore_pre_945_second_look(payload: dict[str, Any]) -> dict[str, Any]:
     if pipeline is not None:
         verification = pipeline["retrieval"]["reference_verification"]
         assert verification.pop("second_look")["mode"] == "off"
-    # Decision 950 came after 945, so every pin that predates 945 predates it too.
-    return restore_pre_950_identity_judge(payload)
+    # Decision 950 and RC-6 came after 945, so every pin that predates 945 predates them too.
+    return restore_pre_rc6_plural_approval(restore_pre_950_identity_judge(payload))
+
+
+def restore_pre_rc6_plural_approval(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove ``correction.review.automatic_plural_approval`` (committed ``refuse``)."""
+    correction = payload.get("correction")
+    review = correction.get("review") if isinstance(correction, dict) else None
+    if isinstance(review, dict) and "automatic_plural_approval" in review:
+        assert review.pop("automatic_plural_approval") == "refuse"
+    return payload
 
 
 def restore_pre_950_identity_judge(payload: dict[str, Any]) -> dict[str, Any]:
@@ -327,7 +338,12 @@ def pre_950_identity_judge_profile_bytes(data: bytes) -> bytes:
         end += 1
     assert end - start == 1 + _IDENTITY_JUDGE_KEY_LINES_950, "the six-line block"
     assert lines[start + 1].startswith(b"      provider_id: local"), "the committed route is local"
-    return b"".join(lines[:start] + lines[end:])
+    result = b"".join(lines[:start] + lines[end:])
+    plural_line = b"\n    automatic_plural_approval: refuse\n"
+    if plural_line in result:
+        assert result.count(plural_line) == 1
+        result = result.replace(plural_line, b"\n")
+    return result
 
 
 _SECOND_LOOK_HEAD_945 = b"      second_look:"

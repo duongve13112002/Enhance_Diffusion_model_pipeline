@@ -210,6 +210,7 @@ def single_route(
     review["mode"] = "policy_selectable"
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_plural_approval", None)
     review.pop("automatic_add", None)
     review.pop("automatic_count_removal", None)
     without_partial_results(raw)  # a partial result needs the automatic review mode
@@ -1288,6 +1289,7 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
                 mode="automatic",
                 automatic_protected_evidence="refuse",
                 automatic_global_pass="completed_unverified_only",
+                automatic_plural_approval="refuse",
             ),
             "automatic candidate acceptance",
         ),

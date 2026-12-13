@@ -1,0 +1,100 @@
+{
+  "_label": "Recorded Haiku edit-planner reply from lr779-edit-neg-01-r3 (runs/planner-schema-failures/49d909096256b242059bc9a773674d8dbce6e6cacec769e53f6eb0e507787948.json). Test data, not live.",
+  "prompt": "Remove all the people from the beach and keep the rest unchanged.",
+  "response_sha256": "49d909096256b242059bc9a773674d8dbce6e6cacec769e53f6eb0e507787948",
+  "reply": {
+    "contract_version": "6",
+    "stage": "requirement_planning",
+    "requirements": [
+      {
+        "segment": 0,
+        "excerpt": "the people",
+        "kind": "entity",
+        "change_kind": "object_remove",
+        "atomic": true,
+        "polarity": "affirmative",
+        "left_context": "Remove all ",
+        "right_context": " from the beach and keep the rest unchanged.",
+        "role": "final",
+        "plain_noun_phrase": true
+      },
+      {
+        "segment": 0,
+        "excerpt": "the beach",
+        "kind": "entity",
+        "change_kind": "background",
+        "atomic": true,
+        "polarity": "affirmative",
+        "left_context": "people from ",
+        "right_context": " and keep the rest unchanged.",
+        "role": "retained",
+        "plain_noun_phrase": true
+      },
+      {
+        "segment": 0,
+        "excerpt": "all the people",
+        "kind": "negative",
+        "change_kind": "object_remove",
+        "atomic": true,
+        "depends_on": [0],
+        "negative_target": 0,
+        "requested_edit": true,
+        "polarity": "affirmative",
+        "left_context": "Remove ",
+        "right_context": " from the beach and keep the rest unchanged.",
+        "role": "negative"
+      },
+      {
+        "segment": 0,
+        "excerpt": "Remove",
+        "kind": "event",
+        "change_kind": "object_remove",
+        "atomic": true,
+        "depends_on": [0],
+        "negative_target": "none",
+        "requested_edit": true,
+        "covered_by": [2],
+        "polarity": "affirmative",
+        "left_context": "",
+        "right_context": " all the people from the beach and keep the rest unchanged.",
+        "role": "command"
+      },
+      {
+        "segment": 0,
+        "excerpt": "keep the rest unchanged",
+        "kind": "negative",
+        "change_kind": "attribute",
+        "atomic": true,
+        "depends_on": [],
+        "negative_target": "predicate",
+        "requested_edit": false,
+        "polarity": "negative",
+        "negation_quote": "unchanged",
+        "left_context": "beach and ",
+        "right_context": ".",
+        "role": "preservation"
+      }
+    ],
+    "non_visual": [
+      {
+        "segment": 0,
+        "excerpt": "from",
+        "left_context": "all the people ",
+        "right_context": " the beach"
+      },
+      {
+        "segment": 0,
+        "excerpt": "and",
+        "left_context": "from the beach ",
+        "right_context": " keep the rest unchanged."
+      }
+    ],
+    "coverage_complete": true,
+    "source_selectors": [],
+    "language": ["en"],
+    "clarification": {
+      "interpretation": "clear",
+      "question": "None needed."
+    }
+  }
+}

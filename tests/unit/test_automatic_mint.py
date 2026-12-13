@@ -87,6 +87,7 @@ def automatic_fixture(
             committed_evidence if evidence is None else evidence
         )
         review["automatic_global_pass"] = "completed_unverified_only"
+        review["automatic_plural_approval"] = "refuse"
         if chain is not None:
             payload["correction"]["candidate_policy"]["ordered_service_ids"] = list(chain)
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
