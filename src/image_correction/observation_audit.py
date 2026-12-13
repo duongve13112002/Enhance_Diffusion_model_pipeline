@@ -29,7 +29,10 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import combinations, pairwise
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, cast
+
+if TYPE_CHECKING:
+    from image_correction.language_fields import LedgerRelation
 
 from pydantic import (
     BaseModel,
@@ -593,7 +596,7 @@ def _added_entities(ledger: RequirementLedger) -> frozenset[str]:
         requirement.id
         for requirement in ledger.requirements
         if requirement.kind is RequirementKind.ENTITY
-        and requirement.change_kind is ChangeKind.OBJECT_ADD
+        and getattr(requirement, "change_kind", None) is ChangeKind.OBJECT_ADD
     )
 
 
@@ -2690,6 +2693,7 @@ class PlacementGroup:
     anchor_name: str | None = None
     # Kept items the verdict call saw as visible: their boxes are mandatory evidence.
     visible_keep_indices: tuple[int, ...] = ()
+    anchor_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2815,6 +2819,293 @@ class _Binding:
 
     relation: PlacementRelation | None
     anchor_name: str | None
+    anchor_id: str | None = None
+
+
+# Modifiers/counters/actions bound strictly to the added subject entity describe the added
+# object itself (already tracked in ``existing_boxes``), never a separate kept object.
+_SUBJECT_DEPENDENT_KINDS = frozenset(
+    {
+        RequirementKind.ATTRIBUTE,
+        RequirementKind.COUNT,
+        RequirementKind.IDENTITY,
+        RequirementKind.EVENT,
+    }
+)
+
+
+def _negated_requirement_ids(
+    ledger: RequirementLedger, *, carriers: frozenset[str] | None = None
+) -> frozenset[str]:
+    """Requirement IDs excluded as negated (carriers, negative polarity, or NEGATIVE scope)."""
+
+    if carriers is None:
+        carriers = (
+            ledger.negative_carrier_ids()
+            if hasattr(ledger, "negative_carrier_ids")
+            else frozenset()
+        )
+    negated = set(carriers)
+    negatives = [item for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE]
+    by_id = {item.id: item for item in ledger.requirements}
+    negated_entities: set[str] = set()
+    # Negatives that already bind a concrete RELATION row (by target/depends_on or span
+    # containment) do not spill over to disjoint sibling relations sharing the same entities.
+    scoped_negatives: set[str] = set()
+    for neg in negatives:
+        neg_target = getattr(neg, "negative_target", None)
+        if neg_target is not None and neg_target in by_id:
+            if by_id[neg_target].kind is RequirementKind.ENTITY:
+                negated_entities.add(neg_target)
+            else:
+                negated.add(neg_target)
+                scoped_negatives.add(neg.id)
+        for dep in getattr(neg, "depends_on", ()):
+            if dep in by_id and by_id[dep].kind is not RequirementKind.ENTITY:
+                negated.add(dep)
+                if by_id[dep].kind is RequirementKind.RELATION:
+                    scoped_negatives.add(neg.id)
+        neg_source = getattr(neg, "source", None)
+        neg_start = None if neg_source is None else neg_source.start
+        neg_end = None if neg_source is None else neg_source.end
+        if neg_start is not None and neg_end is not None:
+            for other in ledger.requirements:
+                if other.kind is not RequirementKind.RELATION:
+                    continue
+                other_source = getattr(other, "source", None)
+                other_start = None if other_source is None else other_source.start
+                other_end = None if other_source is None else other_source.end
+                if (
+                    other_start is not None
+                    and other_end is not None
+                    and neg_start <= other_start
+                    and other_end <= neg_end
+                ):
+                    scoped_negatives.add(neg.id)
+                    break
+
+    record = getattr(ledger, "language_fields", None)
+    lf_items = () if record is None else record.items
+    for item in ledger.requirements:
+        if item.kind is RequirementKind.NEGATIVE or item.id in negated:
+            continue
+        source = getattr(item, "source", None)
+        start = None if source is None else source.start
+        end = None if source is None else source.end
+        if (
+            item.kind is not RequirementKind.ENTITY
+            and lf_items
+            and start is not None
+            and end is not None
+        ):
+            hits = [lf for lf in lf_items if lf.start == start and lf.end == end]
+            if hits and any(lf.polarity == "negative" for lf in hits):
+                negated.add(item.id)
+                continue
+        if item.kind is not RequirementKind.RELATION and item.kind not in _SUBJECT_DEPENDENT_KINDS:
+            continue
+        item_deps = set(getattr(item, "depends_on", ()))
+        if item.kind is RequirementKind.RELATION and negated_entities & item_deps:
+            negated.add(item.id)
+            continue
+        item_entity_deps = {
+            dep
+            for dep in item_deps
+            if getattr(by_id.get(dep), "kind", None) is RequirementKind.ENTITY
+        }
+        for neg in negatives:
+            neg_source = getattr(neg, "source", None)
+            neg_start = None if neg_source is None else neg_source.start
+            neg_end = None if neg_source is None else neg_source.end
+            if (
+                neg_start is not None
+                and neg_end is not None
+                and start is not None
+                and end is not None
+                and neg_start <= start
+                and end <= neg_end
+            ):
+                negated.add(item.id)
+                break
+            neg_target = getattr(neg, "negative_target", None)
+            neg_entity_deps = {
+                dep
+                for dep in getattr(neg, "depends_on", ())
+                if getattr(by_id.get(dep), "kind", None) is RequirementKind.ENTITY
+            }
+            if (
+                neg.id not in scoped_negatives
+                and neg_target in ("predicate", None)
+                and item.kind is RequirementKind.RELATION
+                and bool(item_entity_deps)
+                and (
+                    item_entity_deps <= neg_entity_deps
+                    or (len(neg_entity_deps) >= 2 and neg_entity_deps <= item_entity_deps)
+                )
+            ):
+                negated.add(item.id)
+                break
+    return frozenset(negated)
+
+
+def _relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRelation]:
+    """Checked affirmative relation readings only; non-ok or non-affirmative items stay unread."""
+
+    # Deferred: language_fields imports this module's callers.
+    from image_correction.language_fields import ledger_relation_readings
+
+    raw = ledger_relation_readings(ledger)
+    record = getattr(ledger, "language_fields", None)
+    if not raw or record is None:
+        return raw
+    by_span: dict[tuple[int, int], list[Any]] = {}
+    for lf in getattr(record, "items", ()):
+        if lf.start is not None and lf.end is not None:
+            by_span.setdefault((lf.start, lf.end), []).append(lf)
+    filtered: dict[str, LedgerRelation] = {}
+    for req in ledger.requirements:
+        if req.id not in raw:
+            continue
+        source = getattr(req, "source", None)
+        start = None if source is None else source.start
+        end = None if source is None else source.end
+        if start is None or end is None:
+            continue
+        hits = by_span.get((start, end), ())
+        if hits and all(
+            lf.status == "ok" and not lf.reasons and lf.polarity == "affirmative" for lf in hits
+        ):
+            filtered[req.id] = raw[req.id]
+    return filtered
+
+
+def _subject_candidates(
+    ledger: RequirementLedger,
+    indices: Sequence[int],
+    readings: Mapping[str, LedgerRelation],
+    *,
+    negated: frozenset[str] | None = None,
+) -> tuple[frozenset[str], frozenset[str], tuple[frozenset[str], ...], bool]:
+    """Candidate subject entity IDs (all, single-row, per-RELATION sets, and unbound flag)."""
+
+    is_edit = getattr(ledger, "edit_job", None) is not None
+    is_v6 = getattr(ledger, "planner_payload_version", None) == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+    if is_edit:
+        participants = _added_entities(ledger)
+    else:
+        participants = frozenset(
+            item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+        )
+    if negated is None:
+        negated = _negated_requirement_ids(ledger)
+    claims_by_req = {
+        claim.requirement_id: claim.target_ids for claim in getattr(ledger, "bound_edit_counts", ())
+    }
+    all_subjects: set[str] = set()
+    non_relation_subjects: set[str] = set()
+    rel_subject_sets: list[frozenset[str]] = []
+    has_unbound_dependent = False
+    for index in indices:
+        if index < 0 or index >= len(ledger.requirements):
+            continue
+        item = ledger.requirements[index]
+        if item.kind in _UNPLACEABLE_KINDS or (
+            item.kind is RequirementKind.RELATION and item.id in negated
+        ):
+            continue
+        if item.kind is RequirementKind.ENTITY:
+            if item.id in participants:
+                all_subjects.add(item.id)
+                non_relation_subjects.add(item.id)
+            elif is_edit or is_v6:
+                has_unbound_dependent = True
+        elif item.kind is RequirementKind.RELATION:
+            # Legacy v3 ``make_ledger`` puts all entities into ``RELATION.depends_on``.
+            if is_edit or is_v6:
+                reading = readings.get(item.id)
+                rel_subjects = frozenset(
+                    dep
+                    for dep in getattr(item, "depends_on", ())
+                    if dep in participants and (reading is None or dep != reading.anchor_id)
+                )
+                all_subjects.update(rel_subjects)
+                if len(rel_subjects) == 1:
+                    non_relation_subjects.update(rel_subjects)
+                rel_subject_sets.append(rel_subjects)
+        elif item.kind in _SUBJECT_DEPENDENT_KINDS:
+            dep_subjects = frozenset(
+                target_id
+                for target_id in (
+                    *getattr(item, "depends_on", ()),
+                    *claims_by_req.get(item.id, ()),
+                )
+                if target_id in participants
+            )
+            if dep_subjects:
+                all_subjects.update(dep_subjects)
+                non_relation_subjects.update(dep_subjects)
+            elif is_edit or is_v6:
+                has_unbound_dependent = True
+        elif is_edit or is_v6:
+            has_unbound_dependent = True
+    return (
+        frozenset(all_subjects),
+        frozenset(non_relation_subjects),
+        tuple(rel_subject_sets),
+        has_unbound_dependent,
+    )
+
+
+def _group_subject_ids(
+    ledger: RequirementLedger,
+    indices: Sequence[int],
+    readings: Mapping[str, LedgerRelation] | None = None,
+    *,
+    negated: frozenset[str] | None = None,
+) -> frozenset[str]:
+    """Unambiguous single subject entity ID added by the placement group (else empty)."""
+
+    if readings is None:
+        readings = _relation_readings(ledger)
+    subjects, _, _, _ = _subject_candidates(ledger, indices, readings, negated=negated)
+    return subjects if len(subjects) == 1 else frozenset()
+
+
+def _group_relation_indices(
+    ledger: RequirementLedger,
+    indices: Sequence[int],
+    *,
+    subject_ids: frozenset[str] | None = None,
+    readings: Mapping[str, LedgerRelation] | None = None,
+    negated: frozenset[str] | None = None,
+) -> tuple[int, ...]:
+    """Relation row indices of this group, including satisfied positive subject relations."""
+
+    if readings is None:
+        readings = _relation_readings(ledger)
+    if negated is None:
+        negated = _negated_requirement_ids(ledger)
+    if subject_ids is None:
+        subject_ids = _group_subject_ids(ledger, indices, readings, negated=negated)
+    group_set = set(indices)
+    found: list[int] = []
+    for index, item in enumerate(ledger.requirements):
+        if item.kind is not RequirementKind.RELATION:
+            continue
+        if index in group_set:
+            found.append(index)
+            continue
+        if (
+            item.id in negated
+            or getattr(item, "change_kind", None) is ChangeKind.OBJECT_REPLACE
+            or not subject_ids.intersection(getattr(item, "depends_on", ()))
+        ):
+            continue
+        reading = readings.get(item.id)
+        if reading is not None and reading.anchor_id in subject_ids:
+            continue
+        found.append(index)
+    return tuple(found)
 
 
 def _bind_group(
@@ -2831,15 +3122,25 @@ def _bind_group(
     ):
         return PlacementCode.TARGET_UNBOUND
     relations: set[tuple[PlacementRelation, str, str]] = set()
-    # Deferred: language_fields imports this module's callers.
-    from image_correction.language_fields import ledger_relation_readings
-
-    readings = ledger_relation_readings(ledger)
+    readings = _relation_readings(ledger)
+    negated = _negated_requirement_ids(ledger)
     by_id = {item.id: item for item in ledger.requirements}
-    for index in indices:
+    group_ids = {ledger.requirements[index].id for index in indices}
+    raw_subjects, non_relation_subjects, rel_subject_sets, has_unbound_dependent = (
+        _subject_candidates(ledger, indices, readings, negated=negated)
+    )
+    subject_ids = raw_subjects if len(raw_subjects) == 1 else frozenset()
+    forbidden_anchors = group_ids | raw_subjects
+    for index in _group_relation_indices(
+        ledger,
+        indices,
+        subject_ids=subject_ids,
+        readings=readings,
+        negated=negated,
+    ):
         item = ledger.requirements[index]
-        if item.kind is not RequirementKind.RELATION:
-            continue
+        if item.id in negated:
+            return PlacementCode.RELATION_UNESTABLISHED
         reading = readings.get(item.id)
         if reading is None:
             return PlacementCode.RELATION_UNESTABLISHED
@@ -2847,17 +3148,36 @@ def _bind_group(
             return PlacementCode.RELATION_UNSUPPORTED
         name = by_id[reading.anchor_id].text
         # The object to add is the relation's subject, never its anchor.
-        if not _placement_label_valid(name) or reading.anchor_id in {
-            ledger.requirements[index].id for index in indices
-        }:
+        if not _placement_label_valid(name) or reading.anchor_id in forbidden_anchors:
             return PlacementCode.RELATION_UNESTABLISHED
         relations.add((cast(PlacementRelation, reading.relation), reading.anchor_id, name))
     if len(relations) > 1:
         return PlacementCode.RELATION_UNESTABLISHED
+    if (
+        has_unbound_dependent
+        or len(non_relation_subjects) > 1
+        or any(
+            ledger.requirements[index].kind is not RequirementKind.RELATION
+            and ledger.requirements[index].id in negated
+            for index in indices
+        )
+    ):
+        return PlacementCode.TARGET_AMBIGUOUS
+    is_edit = getattr(ledger, "edit_job", None) is not None
+    if rel_subject_sets:
+        common = frozenset.intersection(*rel_subject_sets)
+        if not common and (
+            is_edit or non_relation_subjects or len(rel_subject_sets) > 1 or len(indices) > 1
+        ):
+            return PlacementCode.TARGET_AMBIGUOUS
+        if non_relation_subjects and not non_relation_subjects <= common:
+            return PlacementCode.TARGET_AMBIGUOUS
+        if not non_relation_subjects and len(rel_subject_sets) > 1:
+            return PlacementCode.TARGET_AMBIGUOUS
     if not relations:
-        return _Binding(None, None)
-    ((relation, _anchor_id, name),) = relations
-    return _Binding(relation, name)
+        return _Binding(None, None, None)
+    ((relation, anchor_id, name),) = relations
+    return _Binding(relation, name, anchor_id)
 
 
 def relation_hosts(
@@ -2865,25 +3185,42 @@ def relation_hosts(
     verdicts: tuple[ObservationVerdict, ...],
     add_indices: Collection[int],
 ) -> dict[int, tuple[int, ...]]:
-    """The hosts of the objects being added: host row -> the add-proposed relation rows it anchors.
+    """The hosts of the objects being added: host row -> the add-proposed rows it anchors.
 
-    A host is an ENTITY row that the planner's checked relation reading names as the anchor of an
-    add-proposed RELATION row (a supported relation) and that the checker saw in SOURCE (observation
+    A host is an ENTITY row that the planner's checked relation reading names as the anchor of a
+    positive, non-negated RELATION row belonging to an add-proposed subject (whether the relation
+    itself was marked violated or satisfied) and that the checker saw in SOURCE (observation
     type VISIBLE). Such a row is the thing the object is added to, never an object to add: its
     ``violated`` status only repeats the relation it anchors, and a host that is not seen stays an
     add candidate, which the binder refuses. Structure only: ids, kinds and verdict types.
     """
 
-    # Deferred: language_fields imports this module's callers.
-    from image_correction.language_fields import ledger_relation_readings
-
-    readings = ledger_relation_readings(ledger)
+    readings = _relation_readings(ledger)
     position = {item.id: index for index, item in enumerate(ledger.requirements)}
     chosen = set(add_indices)
-    found: dict[int, list[int]] = {}
+    negated = _negated_requirement_ids(ledger)
+    subject_owners: dict[str, list[int]] = {}
     for index in sorted(chosen):
-        row = ledger.requirements[index]
-        reading = readings.get(row.id) if row.kind is RequirementKind.RELATION else None
+        for subject_id in _group_subject_ids(ledger, (index,), readings, negated=negated):
+            subject_owners.setdefault(subject_id, []).append(index)
+    found: dict[int, list[int]] = {}
+    for index, row in enumerate(ledger.requirements):
+        if row.kind is not RequirementKind.RELATION or row.id in negated:
+            continue
+        reading = readings.get(row.id)
+        if index in chosen:
+            owners = [index]
+        elif row.change_kind is not ChangeKind.OBJECT_REPLACE and (
+            non_anchor_subjects := (set(row.depends_on) & subject_owners.keys())
+            - ({reading.anchor_id} if reading is not None else set())
+        ):
+            owners = [
+                owner
+                for subject_id in sorted(non_anchor_subjects)
+                for owner in subject_owners[subject_id]
+            ]
+        else:
+            continue
         if reading is None or reading.relation == "other":
             continue
         host = position.get(reading.anchor_id)
@@ -2894,7 +3231,10 @@ def relation_hosts(
             or verdicts[host].observation_type is not ObservationType.VISIBLE
         ):
             continue
-        found.setdefault(host, []).append(index)
+        bucket = found.setdefault(host, [])
+        for owner in owners:
+            if owner not in bucket:
+                bucket.append(owner)
     return {host: tuple(rows) for host, rows in found.items()}
 
 
@@ -2907,13 +3247,18 @@ def _subject_label(ledger: RequirementLedger, index: int, host_ids: frozenset[st
 
     by_id = {item.id: item for item in ledger.requirements}
     row = ledger.requirements[index]
+    is_edit = getattr(ledger, "edit_job", None) is not None
+    added = _added_entities(ledger) if is_edit else None
     if row.kind is RequirementKind.ENTITY:
-        subjects = [row]
+        subjects = [row] if added is None or row.id in added else []
     else:
         subjects = [
             by_id[item]
             for item in row.depends_on
-            if item in by_id and by_id[item].kind is RequirementKind.ENTITY and item not in host_ids
+            if item in by_id
+            and by_id[item].kind is RequirementKind.ENTITY
+            and item not in host_ids
+            and (added is None or item in added)
         ]
     if len(subjects) != 1 or subjects[0].id not in ledger_plain_noun_entities(ledger):
         return None
@@ -3054,12 +3399,32 @@ def _placement_keep_indices(
     ledger: RequirementLedger, target_indices: Sequence[int]
 ) -> tuple[int, ...]:
     carriers = ledger.negative_carrier_ids()
+    readings = _relation_readings(ledger)
+    negated = _negated_requirement_ids(ledger, carriers=carriers)
+    subject_ids = _group_subject_ids(ledger, target_indices, readings, negated=negated)
+    bound_relations = set(
+        _group_relation_indices(
+            ledger,
+            target_indices,
+            subject_ids=subject_ids,
+            readings=readings,
+            negated=negated,
+        )
+    )
     return tuple(
         index
         for index, requirement in enumerate(ledger.requirements)
         if index not in target_indices
+        and index not in bound_relations
         and requirement.kind not in _UNPLACEABLE_KINDS
         and requirement.id not in carriers
+        and requirement.id not in subject_ids
+        and not (
+            requirement.kind in _SUBJECT_DEPENDENT_KINDS
+            and requirement.id not in negated
+            and bool(requirement.depends_on)
+            and set(requirement.depends_on) <= subject_ids
+        )
     )
 
 
@@ -3175,6 +3540,7 @@ def _placement_groups(
                     if ledger.requirements[index].kind in _OBJECT_KINDS
                     and verdicts[index].observation_type is ObservationType.VISIBLE
                 ),
+                anchor_id=bound.anchor_id,
             )
         )
     if failures:
@@ -3773,15 +4139,18 @@ def _verified_host_boxes(
     reply: PlacementReply,
     anchor: PlacementAnchor | None,
     limits: PlacementLimits,
+    *,
+    anchor_id: str | None = None,
 ) -> tuple[Box, ...]:
     """Kept boxes that are the anchor an object rests on or in; all others stay strict."""
 
     index = reply.anchor_keep_index
     if anchor is None or anchor.relation not in _HOST_RELATIONS or index is None:
         return ()
-    # The anchor name is an ENTITY requirement's own text, so the kept item is the host only
-    # when it is that requirement; any other kept item stays protected, in any language.
-    if ledger.requirements[index].text != anchor.name:
+    # The anchor is a single bound ENTITY requirement: match by durable requirement ID (never text
+    # alone) so duplicate-text kept objects cannot be exempted.
+    requirement = ledger.requirements[index]
+    if anchor_id is None or requirement.id != anchor_id or requirement.text != anchor.name:
         return ()
     return tuple(
         box
@@ -3996,7 +4365,9 @@ def _validate_placement(
     bound = _bind_group(ledger, group.indices, group.target)
     if isinstance(bound, PlacementCode):
         return reject(bound)
-    if (bound.relation, bound.anchor_name) != (group.relation, group.anchor_name):
+    if (bound.relation, bound.anchor_name) != (group.relation, group.anchor_name) or (
+        group.anchor_id is not None and bound.anchor_id != group.anchor_id
+    ):
         return reject(PlacementCode.RELATION_UNESTABLISHED)
     # Reply aliases are positional. A group that omits or reorders context cannot establish
     # which ledger obligations the placement model actually considered.
@@ -4105,7 +4476,7 @@ def _validate_placement(
         return reject(
             PlacementCode.SIZE_OUT_OF_BOUNDS, _room_detail(to_add, fitting, "footprint-size")
         )
-    host_boxes = _verified_host_boxes(ledger, reply, anchor, limits)
+    host_boxes = _verified_host_boxes(ledger, reply, anchor, limits, anchor_id=bound.anchor_id)
     protected = tuple(
         box
         for index, boxes in reply.keep_boxes.items()
