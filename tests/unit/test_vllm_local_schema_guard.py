@@ -336,6 +336,56 @@ def _edit(count_removal: bool) -> Callable[[], dict[str, Any]]:
     return build
 
 
+def _edit_add_target() -> dict[str, Any]:
+    from image_correction.language_fields import attach_language_record
+    from image_correction.observation_audit import edit_schema
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+    from image_correction.requirement_ledger import (
+        ExtractionMethod,
+        RequirementPlannerPayload,
+        ledger_from_planner_payload,
+    )
+    from tests.unit.test_observation_audit import policy
+
+    prompt = "a small potted plant"
+    original = build_prompt_envelope(
+        prompt_id="add-target-guard",
+        role=PromptRole.ORIGINAL,
+        raw_content=prompt,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "5",
+            "coverage_complete": True,
+            "source_selectors": [],
+            "requirements": [
+                {
+                    "segment": 0,
+                    "kind": "entity",
+                    "excerpt": prompt,
+                    "atomic": True,
+                    "change_kind": "object_add",
+                    "polarity": "affirmative",
+                    "plain_noun_phrase": True,
+                }
+            ],
+        }
+    )
+    ledger = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.CLAUDE,
+        provider_id="claude",
+        attempts=(),
+        edit_instruction=True,
+        order_verdicts=None,
+    )
+    ledger = attach_language_record(ledger, payload, original, max_quote_characters=64)
+    return edit_schema(ledger, (0,), policy())
+
+
 def _count_removal_selection() -> dict[str, Any]:
     from image_correction.count_removal import removal_task, render_selection_prompt
     from image_correction.language_fields import ledger_count_readings
@@ -599,6 +649,7 @@ PRODUCERS: dict[str, Callable[[], dict[str, Any]]] = {
     "audit-plan-legacy": _audit_plan,
     "observation-verdicts": _observation,
     "edit-proposals": _edit(False),
+    "edit-proposals-add-target": _edit_add_target,
     "edit-proposals-count-removal": _edit(True),
     "edit-proposals-replacement": _replacement_edit,
     "edit-proposals-replacement-review": lambda: _replacement_edit(unsupported_count=True),
@@ -643,6 +694,9 @@ PINNED_DIGESTS: dict[str, str] = {
     "concept-selection": "bb3c64569058ff9a9b4e21852c679f99488dc6cbb399d99bfe12078d909c9a09",
     "count-removal-selection": "5ac9e10fb81b7c068b373974b3d6125b9c0464f0907c3f97aa94bf3f2227e9d6",
     "edit-proposals": "3ddef6d7b66738274635710001d7604542941ca6fc9ff5b1e5290515ff836491",
+    "edit-proposals-add-target": (
+        "0536c061f51781e50021a95a433ca764eaecee3812ee312737c8f8fc324f8a6f"
+    ),
     "edit-proposals-count-removal": (
         "21fd267ab094e73bf632c282dd576d55a3ed06dafe08b412ae8f44f5fb0e81e3"
     ),
@@ -715,6 +769,7 @@ PINNED_STRUCTURE: dict[str, tuple[int, int, int]] = {
     "concept-selection": (0, 0, 0),
     "count-removal-selection": (0, 0, 0),
     "edit-proposals": (0, 0, 0),
+    "edit-proposals-add-target": (0, 0, 0),
     "edit-proposals-count-removal": (0, 0, 0),
     "edit-proposals-replacement": (0, 0, 0),
     "edit-proposals-replacement-review": (0, 0, 0),

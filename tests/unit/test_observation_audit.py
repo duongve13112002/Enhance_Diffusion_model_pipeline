@@ -28,7 +28,9 @@ from image_correction.audit_service import (
     QwenAuditService,
 )
 from image_correction.contracts import CorrectionPolicy
+from image_correction.language_fields import attach_language_record
 from image_correction.observation_audit import (
+    MAX_TARGET_CHARACTERS,
     OBSERVATION_AUDIT_OBSERVE_REVISION,
     OBSERVATION_AUDIT_REVISION,
     EditProposal,
@@ -552,3 +554,315 @@ def test_deployed_threshold_refuses_uncovered_prompt_unit() -> None:
     assert [item.code for item in omitted.diagnostics] == ["planner_segment_uncovered"]
     with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
         _schema(omitted)
+
+
+def _fielded_add_ledger(
+    prompt: str,
+    items: list[dict[str, Any]],
+    *,
+    edit_instruction: bool = True,
+) -> RequirementLedger:
+    original = build_prompt_envelope(
+        prompt_id="add-target-test",
+        role=PromptRole.ORIGINAL,
+        raw_content=prompt,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "5",
+            "coverage_complete": True,
+            "source_selectors": [],
+            "requirements": items,
+        }
+    )
+    built = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.CLAUDE,
+        provider_id="claude",
+        attempts=(),
+        edit_instruction=edit_instruction,
+        order_verdicts=None,
+    )
+    return attach_language_record(built, payload, original, max_quote_characters=128)
+
+
+def test_plain_noun_object_add_pins_target_const_and_rejects_drifted_targets() -> None:
+    prompt = "Add a small potted plant on the windowsill"
+    built = _fielded_add_ledger(
+        prompt,
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "small potted plant",
+                "atomic": True,
+                "change_kind": "object_add",
+                "polarity": "affirmative",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "kind": "event",
+                "excerpt": "Add",
+                "atomic": True,
+                "change_kind": "object_add",
+                "depends_on": [0],
+                "negative_target": "none",
+                "polarity": "affirmative",
+            },
+            {
+                "segment": 0,
+                "kind": "attribute",
+                "excerpt": "small",
+                "atomic": True,
+                "change_kind": "attribute",
+                "depends_on": [0],
+                "negative_target": "none",
+                "polarity": "affirmative",
+            },
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "windowsill",
+                "atomic": True,
+                "change_kind": "layout",
+                "polarity": "affirmative",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "kind": "relation",
+                "excerpt": "on the windowsill",
+                "atomic": True,
+                "change_kind": "object_add",
+                "depends_on": [0, 3],
+                "negative_target": "none",
+                "polarity": "affirmative",
+            },
+        ],
+    )
+    by_text = {row.text: index for index, row in enumerate(built.requirements)}
+    entity_idx = by_text["small potted plant"]
+    event_idx = by_text["Add"]
+    attr_idx = by_text["small"]
+    rel_idx = by_text["on the windowsill"]
+    host_idx = by_text["windowsill"]
+    entity_id = built.requirements[entity_idx].id
+
+    violated = (entity_idx, event_idx, attr_idx, rel_idx, host_idx)
+    schema = edit_schema(built, violated, policy())
+    props = schema["properties"]
+    for idx in (entity_idx, event_idx, attr_idx):
+        row_schema = props[f"r{idx}"]["properties"]
+        assert row_schema["action"]["enum"] == ["add_missing_object", "needs_human"]
+        assert row_schema["target_requirement_id"]["const"] == entity_id
+        assert row_schema["target"] == {"type": "string", "const": "small potted plant"}
+
+    # Relation with two dependencies and untyped host keep unpinned target.
+    assert "const" not in props[f"r{rel_idx}"]["properties"]["target"]
+    assert "const" not in props[f"r{host_idx}"]["properties"]["target"]
+    assert "selection" in props[f"r{host_idx}"]["required"]
+
+    valid_reply = {
+        f"r{entity_idx}": {
+            "requirement": "small potted plant",
+            "instruction": "Add a small potted plant on the windowsill.",
+            "action": "add_missing_object",
+            "target": "small potted plant",
+            "target_requirement_id": entity_id,
+        },
+        f"r{event_idx}": {
+            "requirement": "Add",
+            "instruction": "Add a small potted plant on the windowsill.",
+            "action": "add_missing_object",
+            "target": "small potted plant",
+            "target_requirement_id": entity_id,
+        },
+        f"r{attr_idx}": {
+            "requirement": "small",
+            "instruction": "Add a small potted plant on the windowsill.",
+            "action": "needs_human",
+            "target": "small potted plant",
+            "target_requirement_id": entity_id,
+        },
+        f"r{rel_idx}": {
+            "requirement": "on the windowsill",
+            "instruction": "Add a small potted plant on the windowsill.",
+            "action": "add_missing_object",
+            "target": "small potted plant",
+        },
+        f"r{host_idx}": {
+            "requirement": "windowsill",
+            "instruction": "Keep the windowsill.",
+            "action": "already_ok",
+            "target": "windowsill",
+            "selection": "one",
+        },
+    }
+    parsed = parse_edit_proposals(built, valid_reply, violated, policy())
+    assert parsed[entity_idx].target == "small potted plant"
+    assert parsed[attr_idx].scope == "needs_human"
+
+    for idx in (entity_idx, event_idx, attr_idx):
+        for bad_target in ("windowsill", "background"):
+            drifted = {
+                **valid_reply,
+                f"r{idx}": {**valid_reply[f"r{idx}"], "target": bad_target},
+            }
+            with pytest.raises(ObservationAuditError, match="different target entity"):
+                parse_edit_proposals(built, drifted, violated, policy())
+
+
+@pytest.mark.parametrize("plain_flag", [False, None])
+def test_non_plain_noun_or_untyped_rows_preserve_unpinned_target_and_existing_actions(
+    plain_flag: bool | None,
+) -> None:
+    prompt = "a detailed compound noun object"
+    item: dict[str, Any] = {
+        "segment": 0,
+        "kind": "entity",
+        "excerpt": prompt,
+        "atomic": True,
+        "change_kind": "object_add",
+        "polarity": "affirmative",
+    }
+    if plain_flag is not None:
+        item["plain_noun_phrase"] = plain_flag
+    non_plain = _fielded_add_ledger(prompt, [item])
+    schema_non_plain = edit_schema(non_plain, (0,), policy())["properties"]["r0"]["properties"]
+    assert "const" not in schema_non_plain["target"]
+    reply = {
+        "r0": {
+            "requirement": prompt,
+            "instruction": "Add the object.",
+            "action": "add_missing_object",
+            "target": "background",
+            "target_requirement_id": non_plain.requirements[0].id,
+        }
+    }
+    assert parse_edit_proposals(non_plain, reply, (0,), policy())[0].target == "background"
+
+    # Untyped (intent is None) entity marked plain_noun_phrase=True still offers existing_object:*
+    # and selection without pinning target.
+    untyped = _fielded_add_ledger(
+        prompt,
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": prompt,
+                "atomic": True,
+                "polarity": "affirmative",
+                "plain_noun_phrase": True,
+            }
+        ],
+    )
+    untyped_schema = edit_schema(untyped, (0,), policy())["properties"]["r0"]
+    assert "existing_object:attribute" in untyped_schema["properties"]["action"]["enum"]
+    assert "add_missing_object" in untyped_schema["properties"]["action"]["enum"]
+    assert "selection" in untyped_schema["required"]
+    assert "target_requirement_id" not in untyped_schema["required"]
+    assert "const" not in untyped_schema["properties"]["target"]
+    untyped_reply = {
+        "r0": {
+            "requirement": prompt,
+            "instruction": "Edit the existing object.",
+            "action": "existing_object:attribute",
+            "target": "background",
+            "selection": "one",
+        }
+    }
+    parsed_untyped = parse_edit_proposals(untyped, untyped_reply, (0,), policy())
+    assert parsed_untyped[0].scope == "existing_object" and parsed_untyped[0].target == "background"
+
+
+def test_long_plain_noun_entity_over_target_limit_is_not_pinned_contradictorily() -> None:
+    prompt = "x" * (MAX_TARGET_CHARACTERS + 1)
+    built = _fielded_add_ledger(
+        prompt,
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": prompt,
+                "atomic": True,
+                "change_kind": "object_add",
+                "polarity": "affirmative",
+                "plain_noun_phrase": True,
+            }
+        ],
+    )
+    target_schema = edit_schema(built, (0,), policy())["properties"]["r0"]["properties"]["target"]
+    assert "const" not in target_schema and target_schema["maxLength"] == MAX_TARGET_CHARACTERS
+    reply = {
+        "r0": {
+            "requirement": prompt,
+            "instruction": "Add the object.",
+            "action": "add_missing_object",
+            "target": "short object",
+            "target_requirement_id": built.requirements[0].id,
+        }
+    }
+    assert parse_edit_proposals(built, reply, (0,), policy())[0].target == "short object"
+
+
+def test_replacement_destination_plain_noun_object_add_keeps_unpinned_target() -> None:
+    prompt = "Replace the dog with a cat"
+    built = _fielded_add_ledger(
+        prompt,
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "dog",
+                "atomic": True,
+                "change_kind": "object_replace",
+                "polarity": "affirmative",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "cat",
+                "atomic": True,
+                "change_kind": "object_add",
+                "polarity": "affirmative",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "kind": "relation",
+                "excerpt": "with",
+                "atomic": True,
+                "change_kind": "object_replace",
+                "depends_on": [0, 1],
+                "negative_target": "none",
+                "polarity": "affirmative",
+            },
+        ],
+    )
+    dog_idx = next(i for i, row in enumerate(built.requirements) if row.text == "dog")
+    cat_idx = next(i for i, row in enumerate(built.requirements) if row.text == "cat")
+    cat_schema = edit_schema(built, (cat_idx,), policy())["properties"][f"r{cat_idx}"]
+    assert cat_schema["properties"]["action"]["enum"] == ["existing_object:replace", "needs_human"]
+    assert (
+        cat_schema["properties"]["target_requirement_id"]["const"] == built.requirements[dog_idx].id
+    )
+    assert "const" not in cat_schema["properties"]["target"]
+    assert "selection" in cat_schema["required"]
+    reply = {
+        f"r{cat_idx}": {
+            "requirement": "cat",
+            "instruction": "Replace the dog with a cat.",
+            "action": "existing_object:replace",
+            "target": "dog",
+            "target_requirement_id": built.requirements[dog_idx].id,
+            "selection": "one",
+        }
+    }
+    parsed = parse_edit_proposals(built, reply, (cat_idx,), policy())
+    assert parsed[cat_idx].operation is not None and parsed[cat_idx].operation.value == "replace"
+    assert parsed[cat_idx].target == "dog"

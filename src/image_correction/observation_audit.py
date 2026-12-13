@@ -105,18 +105,18 @@ from image_correction.requirement_reconciliation import (
 )
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
-OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V17"
+OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V22"
 # The observation and edit revisions bind the typed requirement projection.
 OBSERVATION_AUDIT_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V07"
 # Separate edit revisions bind the count-removal and target-quote fields.
-COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_COUNT_V02"
+COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_COUNT_V03"
 # The target quote is offered for eligible language-fields ledgers.
-COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_QUOTE_V02"
+COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_QUOTE_V03"
 # Artifact-bound revisions for the typed, existing-entity attribute projection.
 ATTRIBUTE_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V08"
-ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V20"
+ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V23"
 # Decision 930 (M3): the edit call that carries a verified count (artifact-bound revision).
-COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V21"
+COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V24"
 # Corfix: the edit call that carries an attested-violated negative (artifact-bound revision).
 ATTESTED_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V15"
 # Decision 943, route ``prompt_only``: the attested removal asks for the whole-image action.
@@ -693,6 +693,30 @@ def _selection_offered(
     )
 
 
+def _pinned_add_target(
+    *,
+    target_id: str | None,
+    attribute: str | None,
+    actions: Sequence[str],
+    added_entities: frozenset[str],
+    plain_noun_entities: frozenset[str],
+    by_id: Mapping[str, LedgerRequirement],
+) -> str | None:
+    """Entity text to pin ``target`` to when adding a plain-noun-phrase ``object_add`` entity."""
+
+    if (
+        attribute is not None
+        or target_id is None
+        or target_id not in added_entities
+        or target_id not in plain_noun_entities
+        or "add_missing_object" not in actions
+        or any(action.startswith("existing_object:") for action in actions)
+    ):
+        return None
+    text = by_id[target_id].text
+    return text if len(text) <= MAX_TARGET_CHARACTERS else None
+
+
 def edit_schema(
     ledger: RequirementLedger,
     violated_indices: tuple[int, ...],
@@ -703,11 +727,14 @@ def edit_schema(
 ) -> dict[str, Any]:
     """Grammar-ready schema with one required proposal per violated requirement."""
 
+    from image_correction.language_fields import ledger_plain_noun_entities
+
     _require_complete(ledger)
     if not violated_indices:
         raise ObservationAuditError("edit planning requires violated requirements")
     properties: dict[str, Any] = {}
     added_entities = _added_entities(ledger)
+    plain_noun_entities = ledger_plain_noun_entities(ledger)
     operations = operation_facts(ledger)
     replacements = operations.replacements.sources
     by_id = {row.id: row for row in ledger.requirements}
@@ -758,10 +785,19 @@ def edit_schema(
                 "type": "string",
                 "const": target_id,
             }
-        if attribute is not None:
+        add_target = _pinned_add_target(
+            target_id=target_id,
+            attribute=attribute,
+            actions=actions,
+            added_entities=added_entities,
+            plain_noun_entities=plain_noun_entities,
+            by_id=by_id,
+        )
+        pinned_target = by_id[attribute].text if attribute is not None else add_target
+        if pinned_target is not None:
             properties[_key(index)]["properties"]["target"] = {
                 "type": "string",
-                "const": by_id[attribute].text,
+                "const": pinned_target,
             }
         selectors = _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id))
         if selectors:
@@ -1414,10 +1450,13 @@ def parse_edit_proposals(
 ) -> dict[int, EditProposal]:
     """Validate one proposal per violated requirement."""
 
+    from image_correction.language_fields import ledger_plain_noun_entities
+
     _require_complete(ledger)
     if set(payload) != {_key(index) for index in violated_indices}:
         raise ObservationAuditError("edit proposal keys do not match violated requirements")
     added_entities = _added_entities(ledger)
+    plain_noun_entities = ledger_plain_noun_entities(ledger)
     operations = operation_facts(ledger)
     replacements = operations.replacements.sources
     by_id = {row.id: row for row in ledger.requirements}
@@ -1466,6 +1505,16 @@ def parse_edit_proposals(
             raise ObservationAuditError("edit action conflicts with trusted target binding")
         if attribute is not None and item["target"] != by_id[attribute].text:
             raise ObservationAuditError("attribute action names a different source entity")
+        add_target = _pinned_add_target(
+            target_id=target_id,
+            attribute=attribute,
+            actions=actions,
+            added_entities=added_entities,
+            plain_noun_entities=plain_noun_entities,
+            by_id=by_id,
+        )
+        if add_target is not None and item["target"] != add_target:
+            raise ObservationAuditError("add action names a different target entity")
         action = item["action"]
         if not isinstance(action, str) or action not in _ACTIONS:
             raise ObservationAuditError("edit scope and operation action is invalid")

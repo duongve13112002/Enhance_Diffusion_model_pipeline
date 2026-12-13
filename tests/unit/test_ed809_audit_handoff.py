@@ -101,18 +101,23 @@ def test_recorded_qwen_replies_cannot_retarget_the_trusted_add(tmp_path: Path) -
     assert rows[2]["depends_on"] == [trusted.requirements[1].id]
     choices = schema["properties"]["r2"]["properties"]["action"]["enum"]
     assert "existing_object:attribute" not in choices
+    assert schema["properties"]["r1"]["properties"]["target"]["const"] == "a small potted plant"
+    assert schema["properties"]["r2"]["properties"]["target"]["const"] == "a small potted plant"
 
     # A structurally valid candidate can still contradict the exact recorded binding.
     candidate = {
         key: {
             "requirement": row["requirement"],
             "instruction": "Add a small potted plant on the windowsill.",
-            "target": "potted plant",
+            "target": "a small potted plant",
             "action": "add_missing_object",
             "target_requirement_id": trusted.requirements[1].id,
         }
         for key, row in original_reply.items()
     }
+    drifted_target = {**candidate, "r1": {**candidate["r1"], "target": "potted plant"}}
+    with pytest.raises(ObservationAuditError, match="different target entity"):
+        parse_edit_proposals(trusted, drifted_target, violated, policy())
     candidate["r2"]["action"] = "existing_object:attribute"
     with pytest.raises(ObservationAuditError, match="trusted planner intent"):
         parse_edit_proposals(trusted, candidate, violated, policy())

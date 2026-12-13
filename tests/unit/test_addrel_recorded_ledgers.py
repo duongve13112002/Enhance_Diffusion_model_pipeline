@@ -23,6 +23,7 @@ from image_correction.automatic_placement import automatic_reason_for_codes
 from image_correction.contracts import CorrectionPolicy
 from image_correction.language_fields import ledger_plain_noun_entities
 from image_correction.observation_audit import (
+    ObservationAuditError,
     ObservationType,
     ObservationVerdict,
     PlacementCode,
@@ -81,12 +82,13 @@ def _replay(
     edit_reply = copy.deepcopy(case["edit_reply"])
     schema_props = edit_schema(ledger, violated, policy, count_removal=count_removal)["properties"]
     for key, row in edit_reply.items():
-        if (
-            key in schema_props
-            and "selection" in schema_props[key]["required"]
-            and "selection" not in row
-        ):
+        if key not in schema_props:
+            continue
+        if "selection" in schema_props[key]["required"] and "selection" not in row:
             row["selection"] = "one"
+        pinned_target = schema_props[key]["properties"]["target"].get("const")
+        if pinned_target is not None:
+            row["target"] = pinned_target
     proposals = parse_edit_proposals(
         ledger, edit_reply, violated, policy, count_removal=count_removal
     )
@@ -179,7 +181,16 @@ def test_a_host_the_checker_did_not_see_is_still_refused(host_type: ObservationT
     group is refused as before."""
     _, _, _, plan = _replay("obj01_r9", host_type=host_type)
     assert not plan.groups
-    assert set(plan.failures.values()) == {PlacementCode.RELATION_UNESTABLISHED}
+    assert PlacementCode.RELATION_UNESTABLISHED in set(plan.failures.values())
+    assert set(plan.failures.values()) <= {
+        PlacementCode.RELATION_UNESTABLISHED,
+        PlacementCode.NOT_ATTEMPTED,
+    }
+    assert plan.failures[2] is PlacementCode.RELATION_UNESTABLISHED
+    assert (
+        automatic_reason_for_codes(tuple(code.value for code in plan.failures.values()))
+        == "automatic_add_relation_unestablished"
+    )
 
 
 def test_a_label_that_names_the_host_without_a_stated_subject_is_ambiguous() -> None:
@@ -254,3 +265,59 @@ def test_plain_noun_entities_need_a_checked_item_on_the_exact_span() -> None:
     assert (
         ledger_plain_noun_entities(RequirementLedger.model_validate(case["ledger"])) == frozenset()
     )
+
+
+def _recorded_edit_inputs(
+    name: str, *, count_removal: bool = False
+) -> tuple[
+    RequirementLedger,
+    CorrectionPolicy,
+    tuple[int, ...],
+    dict[str, Any],
+    dict[str, Any],
+]:
+    case = copy.deepcopy(_case(name))
+    ledger = RequirementLedger.model_validate(case["ledger"])
+    policy = CorrectionPolicy.model_validate(case["policy"])
+    verdicts = parse_observations(
+        ledger, case["observation_reply"], not_applicable_kinds=("global",)
+    )
+    violated = violated_indices(verdicts)
+    edit_reply = copy.deepcopy(case["edit_reply"])
+    schema_props = edit_schema(ledger, violated, policy, count_removal=count_removal)["properties"]
+    for key, row in edit_reply.items():
+        if (
+            key in schema_props
+            and "selection" in schema_props[key]["required"]
+            and "selection" not in row
+        ):
+            row["selection"] = "one"
+    return ledger, policy, violated, schema_props, edit_reply
+
+
+@pytest.mark.parametrize("name", ["obj01_r9", "obj01_r4"])
+def test_recorded_drifted_targets_are_rejected_when_plain_noun_object_add_is_pinned(
+    name: str,
+) -> None:
+    """Raw pre-T10 replies that drifted to the host fail parse_edit_proposals directly."""
+    ledger, policy, violated, _schema_props, edit_reply = _recorded_edit_inputs(name)
+    with pytest.raises(ObservationAuditError, match="different target entity"):
+        parse_edit_proposals(ledger, edit_reply, violated, policy)
+
+
+def test_recorded_vn03_shared_entity_identity_span_is_left_unpinned() -> None:
+    """When entity and identity share one span, ledger_plain_noun_entities withholds pinning."""
+    ledger, policy, violated, schema_props, edit_reply = _recorded_edit_inputs("vn03")
+    assert ledger_plain_noun_entities(ledger) == frozenset()
+    assert "const" not in schema_props["r0"]["properties"]["target"]
+    proposals = parse_edit_proposals(ledger, edit_reply, violated, policy)
+    assert proposals[0].target == "background"
+
+
+def test_recorded_cnt01_matching_target_passes_without_target_override() -> None:
+    """Recorded cnt01_r3 already emitted the pinned entity text ``oranges`` on add rows."""
+    ledger, policy, violated, _schema_props, edit_reply = _recorded_edit_inputs(
+        "cnt01_r3", count_removal=True
+    )
+    proposals = parse_edit_proposals(ledger, edit_reply, violated, policy, count_removal=True)
+    assert proposals[0].target == "oranges" and proposals[2].target == "oranges"
