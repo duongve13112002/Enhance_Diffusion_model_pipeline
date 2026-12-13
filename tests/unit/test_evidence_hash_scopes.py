@@ -9,11 +9,13 @@ modules based on an AST assessment of their import-time behavior.
 from __future__ import annotations
 
 import ast
+import functools
 import itertools
 import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -81,44 +83,83 @@ def test_gemini_lazy_imports_are_reviewed() -> None:
     assert lazy == GEMINI_REVIEWED_LAZY_IMPORTS
 
 
-@pytest.mark.parametrize("filename", GEMINI_DIRECT_SCOPE)
-def test_gemini_smoke_hash_binds_every_call_admission(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, filename: str
-) -> None:
-    copied = project_tmp / "gemini-scope"
-    copied.mkdir()
+@pytest.fixture(scope="module")
+def _gemini_scope_copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    copied = tmp_path_factory.mktemp("gemini-scope")
     for source in SOURCE.glob("*.py"):
         shutil.copyfile(source, copied / source.name)
+    return copied
+
+
+@pytest.mark.parametrize("filename", GEMINI_DIRECT_SCOPE)
+def test_gemini_smoke_hash_binds_every_call_admission(
+    _gemini_scope_copy: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
     expected = gemini_smoke._implementation_sha256()
-    monkeypatch.setattr(gemini_smoke, "__file__", str(copied / "gemini_smoke.py"))
+    monkeypatch.setattr(gemini_smoke, "__file__", str(_gemini_scope_copy / "gemini_smoke.py"))
     assert gemini_smoke._implementation_sha256() == expected
-    target = copied / filename
-    target.write_bytes(target.read_bytes() + b"\n# test-only evidence invalidation\n")
+    target = _gemini_scope_copy / filename
+    real_read_bytes = Path.read_bytes
+
+    def mutated_read_bytes(self: Path) -> bytes:
+        data = real_read_bytes(self)
+        if self == target:
+            return data + b"\n# test-only evidence invalidation\n"
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", mutated_read_bytes)
     assert gemini_smoke._implementation_sha256() != expected
+
+
+_AST_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {}
+_IMPORT_NODE_TYPES = (ast.ImportFrom, ast.Import, ast.Call)
+_ENTRY_NODE_TYPES = (ast.List, ast.Tuple, ast.Set, ast.Call)
+_FUNCTION_NODE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+@functools.cache
+def _parsed_tree(source_dir: Path, filename: str) -> ast.AST:
+    return ast.parse((source_dir / filename).read_text(encoding="utf-8"))
+
+
+def _iter_ast(root: ast.AST) -> Iterator[ast.AST]:
+    stack = [root]
+    fields_of = _AST_FIELDS
+    while stack:
+        node = stack.pop()
+        yield node
+        kind = type(node)
+        fields = fields_of.get(kind)
+        if fields is None:
+            fields = fields_of[kind] = kind._fields
+        for field in fields:
+            child = getattr(node, field, None)
+            if isinstance(child, list):
+                stack.extend(item for item in child if isinstance(item, ast.AST))
+            elif isinstance(child, ast.AST):
+                stack.append(child)
 
 
 def test_shared_json_guard_is_scoped_with_every_static_caller() -> None:
     assert Path(json_depth.__file__).parent == SOURCE
-    trees = {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in SOURCE.glob("*.py")}
-    callers = {
-        filename
-        for filename, tree in trees.items()
-        if any(
-            isinstance(node, ast.ImportFrom) and node.module == "image_correction.json_depth"
-            for node in ast.walk(tree)
-        )
-    }
-    for filename, tree in trees.items():
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Tuple | ast.List | ast.Set):
-                continue
-            declared = {
-                item.value
-                for item in node.elts
-                if isinstance(item, ast.Constant) and isinstance(item.value, str)
-            }
-            if declared & callers:
-                assert "json_depth.py" in declared, (filename, node.lineno)
+    callers: set[str] = set()
+    declared_lists: list[tuple[str, int, set[str]]] = []
+    for path in SOURCE.glob("*.py"):
+        filename = path.name
+        for node in _iter_ast(_parsed_tree(SOURCE, filename)):
+            if isinstance(node, ast.ImportFrom) and node.module == "image_correction.json_depth":
+                callers.add(filename)
+            elif isinstance(node, ast.Tuple | ast.List | ast.Set):
+                declared = {
+                    item.value
+                    for item in node.elts
+                    if isinstance(item, ast.Constant) and isinstance(item.value, str)
+                }
+                if declared:
+                    declared_lists.append((filename, node.lineno, declared))
+    for filename, lineno, declared in declared_lists:
+        if declared & callers:
+            assert "json_depth.py" in declared, (filename, lineno)
 
 
 # The Images Edit correction path: a change to any of these must stale HTTP evidence.
@@ -353,27 +394,47 @@ def _entry_targets(node: ast.AST) -> set[str]:
     return found & MODULES
 
 
+@functools.cache
+def _cached_import_edges(
+    source_dir: Path, modules: frozenset[str], stem: str
+) -> dict[str, frozenset[str]]:
+    edges: dict[str, set[str]] = {}
+    fields_of = _AST_FIELDS
+    stack: list[tuple[ast.AST, bool]] = [(_parsed_tree(source_dir, f"{stem}.py"), False)]
+    while stack:
+        node, in_function = stack.pop()
+        kind = type(node)
+        if kind in _IMPORT_NODE_TYPES:
+            for target in _import_targets(node) - {stem}:
+                edges.setdefault(target, set()).add("function" if in_function else "module")
+        if kind in _ENTRY_NODE_TYPES:
+            for target in _entry_targets(node) - {stem}:
+                edges.setdefault(target, set()).add("entry")
+        inner = in_function or kind in _FUNCTION_NODE_TYPES
+        fields = fields_of.get(kind)
+        if fields is None:
+            fields = fields_of[kind] = kind._fields
+        for field in fields:
+            child = getattr(node, field, None)
+            if isinstance(child, list):
+                for item in child:
+                    if isinstance(item, ast.AST):
+                        stack.append((item, inner))
+            elif isinstance(child, ast.AST):
+                stack.append((child, inner))
+    return {target: frozenset(levels) for target, levels in edges.items()}
+
+
 def _import_edges(stem: str) -> dict[str, set[str]]:
     """Every project module ``stem`` reaches, with the levels at which it does.
 
     Include conditional imports without evaluating guards or trusting sentinel names.
     """
 
-    edges: dict[str, set[str]] = {}
-
-    def add(targets: set[str], level: str) -> None:
-        for target in targets - {stem}:
-            edges.setdefault(target, set()).add(level)
-
-    def visit(node: ast.AST, in_function: bool) -> None:
-        add(_import_targets(node), "function" if in_function else "module")
-        add(_entry_targets(node), "entry")
-        inner = in_function or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for descendant in ast.iter_child_nodes(node):
-            visit(descendant, inner)
-
-    visit(ast.parse((SOURCE / f"{stem}.py").read_text(encoding="utf-8")), False)
-    return edges
+    return {
+        target: set(levels)
+        for target, levels in _cached_import_edges(SOURCE, MODULES, stem).items()
+    }
 
 
 def _project_imports(stem: str) -> set[str]:
@@ -588,6 +649,20 @@ def _copy_scope(project_tmp: Path, files: tuple[str, ...]) -> Path:
     return copy
 
 
+def _memory_backed_reads(
+    monkeypatch: pytest.MonkeyPatch, copy: Path, files: tuple[str, ...]
+) -> dict[Path, bytes]:
+    contents = {copy / name: (copy / name).read_bytes() for name in files}
+    real_read_bytes = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        data = contents.get(self)
+        return real_read_bytes(self) if data is None else data
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    return contents
+
+
 def test_qwen_http_digest_changes_with_every_scoped_file(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -604,13 +679,16 @@ def test_qwen_http_digest_changes_with_every_scoped_file(
                 qwen21_qualification, "__file__", str(SOURCE / "qwen21_qualification.py")
             )
             assert qwen21_qualification._files_sha256(files) == before
-        for name in files:
-            original = (copy / name).read_bytes()
-            (copy / name).write_bytes(original + b"\n")
-            try:
-                assert qwen21_qualification._files_sha256(files) != before, name
-            finally:
-                (copy / name).write_bytes(original)
+        with monkeypatch.context() as memory_reads:
+            contents = _memory_backed_reads(memory_reads, copy, files)
+            for name in files:
+                target = copy / name
+                original = contents[target]
+                contents[target] = original + b"\n"
+                try:
+                    assert qwen21_qualification._files_sha256(files) != before, name
+                finally:
+                    contents[target] = original
         assert qwen21_qualification._files_sha256(files) == before
     finally:
         monkeypatch.undo()
@@ -636,13 +714,16 @@ def test_flux_http_digest_changes_with_every_newly_scoped_file(
         with monkeypatch.context() as source:
             source.setattr(flux2_private_http, "__file__", str(SOURCE / "flux2_private_http.py"))
             assert flux2_private_http.implementation_sha256() == before
-        for name in newly:
-            original = (copy / name).read_bytes()
-            (copy / name).write_bytes(original + b"\n")
-            try:
-                assert flux2_private_http.implementation_sha256() != before, name
-            finally:
-                (copy / name).write_bytes(original)
+        with monkeypatch.context() as memory_reads:
+            contents = _memory_backed_reads(memory_reads, copy, files)
+            for name in newly:
+                target = copy / name
+                original = contents[target]
+                contents[target] = original + b"\n"
+                try:
+                    assert flux2_private_http.implementation_sha256() != before, name
+                finally:
+                    contents[target] = original
         assert flux2_private_http.implementation_sha256() == before
     finally:
         monkeypatch.undo()
@@ -652,10 +733,12 @@ def test_flux_http_digest_changes_with_every_newly_scoped_file(
 # Runs in a fresh interpreter: for each entry module (comma-separated first argument) and
 # each blocked module (the other arguments), drop every loaded project module, refuse to
 # import the blocked one and import the entry. The first blocked name is a control that
-# no module matches.
+# no module matches. Compiled project code objects stay cached in memory across iterations,
+# and modules never requested during the clean control import are known unreached.
 _IMPORT_BLOCK_PROBE = """
 import importlib
 import importlib.abc
+import importlib.machinery
 import json
 import os
 import pathlib
@@ -666,15 +749,43 @@ assert pathlib.Path(image_correction.__file__).resolve().parent == (
     pathlib.Path(os.environ["PYTHONPATH"]) / "image_correction"
 )
 
+_code_cache = {}
+
+class _CachingLoader(importlib.machinery.SourceFileLoader):
+    def get_code(self, fullname):
+        code = _code_cache.get(fullname)
+        if code is None:
+            code = super().get_code(fullname)
+            _code_cache[fullname] = code
+        return code
+
+class _CachingFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != "image_correction" and not fullname.startswith("image_correction."):
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+        if spec is not None and isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            spec.loader = _CachingLoader(spec.loader.name, spec.loader.path)
+        return spec
+
+sys.meta_path.insert(0, _CachingFinder())
+control = sys.argv[2]
 results = {}
 for entry in sys.argv[1].split(","):
     results[entry] = {}
+    reached = None
     for blocked in sys.argv[2:]:
+        if reached is not None and f"image_correction.{blocked}" not in reached:
+            results[entry][blocked] = results[entry][control]
+            continue
         for loaded in [name for name in sys.modules if name.split(".")[0] == "image_correction"]:
             del sys.modules[loaded]
+        requested = set()
 
         class Block(importlib.abc.MetaPathFinder):
-            def find_spec(self, name, path=None, target=None, _blocked=blocked):
+            def find_spec(self, name, path=None, target=None, _blocked=blocked, _req=requested):
+                if name.startswith("image_correction."):
+                    _req.add(name)
                 if name == "image_correction." + _blocked:
                     raise ImportError("blocked by the WP12-B2d severity probe: " + name)
                 return None
@@ -688,6 +799,8 @@ for entry in sys.argv[1].split(","):
             results[entry][blocked] = "import_error"
         finally:
             sys.meta_path.remove(finder)
+        if blocked == control:
+            reached = requested
 print(json.dumps(results))
 """
 
