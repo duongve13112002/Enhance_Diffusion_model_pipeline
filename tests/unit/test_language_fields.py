@@ -376,3 +376,51 @@ def test_property_authority_granted_implies_every_invariant(
         assert item.negation_quote is None
         if item.count_quote is not None:
             assert unicodedata.normalize("NFC", item.count_quote) in normalized
+
+
+def test_event_command_affirmative_polarity_does_not_emit_requested_edit_beside_affirmative() -> (
+    None
+):
+    event_eval = check(
+        [
+            entity("apple", polarity="affirmative"),
+            {
+                "segment": 0,
+                "kind": "event",
+                "excerpt": "Remove",
+                "depends_on": [0],
+                "requested_edit": True,
+                "polarity": "affirmative",
+            },
+        ],
+        "Remove apple",
+    )
+    assert event_eval.items[1].status is FieldStatus.OK
+    assert "requested_edit_beside_affirmative" not in event_eval.items[1].reasons
+
+    negative_eval = evaluate_fields(
+        payload(
+            [
+                entity("apple", atomic=True, polarity="affirmative"),
+                {
+                    "segment": 0,
+                    "kind": "negative",
+                    "excerpt": "Remove apple",
+                    "atomic": True,
+                    "depends_on": [0],
+                    "negative_target": 0,
+                    "change_kind": "object_remove",
+                    "requested_edit": True,
+                    "polarity": "affirmative",
+                },
+            ],
+            contract_version="5",
+            source_selectors=[],
+            coverage_complete=True,
+            non_visual=[],
+        ),
+        {0: "Remove apple"},
+        max_quote_characters=64,
+    )
+    assert "requested_edit_beside_affirmative" in negative_eval.items[1].reasons
+    assert "negative_kind_affirmative" in negative_eval.items[1].reasons

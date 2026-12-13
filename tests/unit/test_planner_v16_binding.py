@@ -40,6 +40,7 @@ from image_correction.observation_audit import (
 )
 from image_correction.planner_failure_capture import CAPTURE_SCHEMA_VERSION, reply_sha256
 from image_correction.planner_failure_replay import load_saved_reply, replay_saved_reply
+from image_correction.planner_schema_diagnostics import PlannerSchemaClassification
 from image_correction.planner_wire_schema import (
     EXCERPT_CHARACTER_PATTERN,
     project_requirement_planner_wire_schema,
@@ -55,6 +56,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     RequirementPlannerPayload,
     analyse_planner_reply,
+    decode_contextual_repair_baseline,
     decode_planner_reply,
     ledger_from_planner_payload,
     negative_scope_baseline,
@@ -63,6 +65,9 @@ from image_correction.requirement_ledger import (
     resolve_planner_payload,
 )
 from image_correction.requirement_planner import (
+    PlannerDeploymentMode,
+    PlannerProviderDescriptor,
+    PlannerProviderError,
     PlannerProviderKind,
     PlannerServiceDecision,
     render_requirement_planner_prompt_for_envelopes,
@@ -1440,3 +1445,372 @@ async def test_v16_exact_count_boundary_clause_and_quantifier_split() -> None:
         item.requirement_id == egg.id and item.reason == "negation_scope_unproven"
         for item in extraction.excluded
     )
+
+
+@pytest.mark.asyncio
+async def test_v6_swap_connector_with_source_selectors_passes_and_keeps_spatial_strict() -> None:
+    raw = "Đổi chiếc cốc sứ bên trái thành ly thủy tinh."
+    base_rows = [
+        row(
+            "Đổi",
+            "event",
+            role="command",
+            change_kind="object_replace",
+            requested_edit=True,
+            depends_on=[1],
+            covered_by=[2],
+            negative_target="none",
+            left_context="",
+            right_context=" chiếc",
+        ),
+        row(
+            "chiếc cốc sứ",
+            "entity",
+            role="final",
+            change_kind="object_replace",
+            left_context="Đổi ",
+            right_context=" bên",
+        ),
+        row(
+            "chiếc cốc sứ",
+            "negative",
+            role="negative",
+            change_kind="object_replace",
+            requested_edit=True,
+            negative_target=1,
+            depends_on=[1],
+            left_context="Đổi ",
+            right_context=" bên",
+        ),
+        row(
+            "thành",
+            "relation",
+            role="swap",
+            change_kind="object_replace",
+            depends_on=[1, 4],
+            negative_target="none",
+            left_context="trái ",
+            right_context=" ly",
+        ),
+        row(
+            "ly thủy tinh",
+            "entity",
+            role="final",
+            change_kind="object_add",
+            left_context="thành ",
+            right_context=".",
+        ),
+    ]
+    selector = {
+        "segment": 0,
+        "excerpt": "bên trái",
+        "left_context": "sứ ",
+        "right_context": " thành",
+        "edit_carrier": 2,
+        "source_target": 1,
+        "retained_anchors": [],
+    }
+    valid_body = reply(*base_rows, source_selectors=[selector])
+    service = make_requirement_planner_service(
+        qwen=ScriptedProvider(PlannerProviderKind.LOCAL, [json.dumps(valid_body)]),
+        wire_revision="v16",
+        include_source_image=False,
+        max_attempts=1,
+        primary_repair_attempts=0,
+    )
+    edit_work = invocation("vn-02-swap", raw=raw).model_copy(update={"edit_instruction": True})
+    result = await service.plan(edit_work)
+    assert result.decision is PlannerServiceDecision.COMPLETE, result.ledger.diagnostics
+    assert result.ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert len(result.ledger.source_selectors) == 1
+    source_entity = next(item for item in result.ledger.requirements if item.text == "chiếc cốc sứ")
+    assert source_entity.id in result.ledger.negative_carrier_ids()
+
+    # Negative control A: an object_replace relation lacking an OBJECT_ADD destination is not a
+    # swap connector and must still trigger binding_negative_scope.
+    non_swap_body = deepcopy(valid_body)
+    non_swap_body["source_selectors"] = []
+    non_swap_body["requirements"][4]["change_kind"] = "attribute"
+    _, non_swap_issues = resolve_planner_payload(
+        env(raw),
+        decode_planner_reply(non_swap_body, "v16"),
+        edit_instruction=True,
+    )
+    assert any(issue.code == "binding_negative_scope" for issue in non_swap_issues)
+
+    # Negative control B: a spatial/attribute relation referencing the covered source must still
+    # trigger binding_negative_scope alongside a valid swap connector.
+    spatial_raw = "Đổi chiếc cốc sứ trên bàn thành ly thủy tinh."
+    spatial_rows = [
+        row(
+            "Đổi",
+            "event",
+            role="command",
+            change_kind="object_replace",
+            requested_edit=True,
+            depends_on=[1],
+            covered_by=[2],
+            negative_target="none",
+            left_context="",
+            right_context=" chiếc",
+        ),
+        row(
+            "chiếc cốc sứ",
+            "entity",
+            role="final",
+            change_kind="object_replace",
+            left_context="Đổi ",
+            right_context=" trên",
+        ),
+        row(
+            "chiếc cốc sứ",
+            "negative",
+            role="negative",
+            change_kind="object_replace",
+            requested_edit=True,
+            negative_target=1,
+            depends_on=[1],
+            left_context="Đổi ",
+            right_context=" trên",
+        ),
+        row(
+            "trên",
+            "relation",
+            role="final",
+            change_kind="attribute",
+            depends_on=[1, 4],
+            negative_target="none",
+            left_context="sứ ",
+            right_context=" bàn",
+        ),
+        row(
+            "bàn",
+            "entity",
+            role="retained",
+            change_kind="attribute",
+            left_context="trên ",
+            right_context=" thành",
+        ),
+        row(
+            "thành",
+            "relation",
+            role="swap",
+            change_kind="object_replace",
+            depends_on=[1, 6],
+            negative_target="none",
+            left_context="bàn ",
+            right_context=" ly",
+        ),
+        row(
+            "ly thủy tinh",
+            "entity",
+            role="final",
+            change_kind="object_add",
+            left_context="thành ",
+            right_context=".",
+        ),
+    ]
+    _, spatial_issues = resolve_planner_payload(
+        env(spatial_raw),
+        decode_planner_reply(reply(*spatial_rows), "v16"),
+        edit_instruction=True,
+    )
+    assert any(issue.code == "binding_negative_scope" for issue in spatial_issues)
+
+
+@pytest.mark.asyncio
+async def test_v6_repair_baseline_recovers_count_flag_error_while_refusing_new_flags() -> None:
+    raw = "Remove three red apples."
+    valid_body = reply(
+        row(
+            "three red apples",
+            "entity",
+            role="final",
+            change_kind="object_remove",
+            left_context="Remove ",
+            right_context=".",
+        ),
+        row(
+            "three red apples",
+            "count",
+            role="counted_removal",
+            change_kind="object_remove",
+            count_basis="removed",
+            count_value=3,
+            count_unit="single",
+            count_quote="three",
+            count_noun_quote="apples",
+            depends_on=[0],
+            negative_target="none",
+            left_context="Remove ",
+            right_context=".",
+        ),
+        row(
+            "Remove",
+            "event",
+            role="command",
+            change_kind="object_remove",
+            requested_edit=True,
+            covered_by=[1],
+            depends_on=[0],
+            negative_target="none",
+            left_context="",
+            right_context=" three",
+        ),
+    )
+    flagged_count_body = deepcopy(valid_body)
+    flagged_count_body["requirements"][1]["requested_edit"] = True
+
+    # Strict reply decoder must keep refusing requested_edit on non-flaggable kinds.
+    with pytest.raises(ValidationError):
+        decode_planner_reply(flagged_count_body, "v16")
+
+    # Repair baseline decoder strips only the invalid non-flaggable flag while keeping event flags.
+    baseline = decode_contextual_repair_baseline(flagged_count_body)
+    assert baseline is not None
+    assert baseline.requirements[1].requested_edit is False
+    assert baseline.requirements[2].requested_edit is True
+
+    # Full planner service repair (via local schema failure and Claude-style response failure).
+    bad_json = json.dumps(flagged_count_body)
+    good_json = json.dumps(valid_body)
+    claude_descriptor = PlannerProviderDescriptor(
+        provider_id="claude-planner",
+        provider_kind=PlannerProviderKind.CLAUDE,
+        model_id="claude-haiku-5-5",
+        deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
+        production_eligible=True,
+        structured_repair=True,
+        cloud_first=True,
+        local_runtime=False,
+        credential_ref="claude-service-key",
+    )
+    local_provider = ScriptedProvider(PlannerProviderKind.LOCAL, [bad_json, good_json])
+    local_result = await make_requirement_planner_service(
+        qwen=local_provider,
+        wire_revision="v16",
+        include_source_image=False,
+        max_attempts=2,
+        local_attempts=2,
+        primary_repair_attempts=0,
+        stage_count_review=True,
+    ).plan(invocation("cnt-02-local", raw=raw).model_copy(update={"edit_instruction": True}))
+    assert local_result.decision is PlannerServiceDecision.COMPLETE, local_result.ledger.diagnostics
+    assert local_result.ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert [frag.reason for frag in local_result.ledger.folded_fragments] == ["edit_verb_event"]
+
+    claude_provider = ScriptedProvider(
+        PlannerProviderKind.LOCAL,
+        [
+            PlannerProviderError(
+                PlannerAttemptOutcome.RESPONSE_FAILURE,
+                response_sha256=reply_sha256(bad_json),
+                schema_classification=PlannerSchemaClassification(
+                    category="payload_validation",
+                    codes=("requested_edit_not_negative",),
+                    locations=("requirements.count",),
+                ),
+                refused_content=bad_json,
+            ),
+            good_json,
+        ],
+    )
+    claude_provider.descriptor = claude_descriptor
+    claude_result = await make_requirement_planner_service(
+        qwen=claude_provider,
+        wire_revision="v16",
+        include_source_image=False,
+        max_attempts=2,
+        primary_repair_attempts=1,
+        stage_count_review=True,
+    ).plan(
+        invocation("cnt-02-claude", raw=raw, allow_cloud=True).model_copy(
+            update={"edit_instruction": True}
+        )
+    )
+    assert claude_result.ledger.diagnostics == ()
+    assert claude_result.decision is PlannerServiceDecision.COMPLETE
+    assert claude_result.ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert "planner_repair_dropped_requirement" not in {
+        d.code for d in claude_result.ledger.diagnostics
+    }
+    assert [frag.reason for frag in claude_result.ledger.folded_fragments] == ["edit_verb_event"]
+
+    # Negative control: a repair that introduces a newly flagged command event must still refuse.
+    two_verb_raw = "Remove and erase three red apples."
+    att1_unflagged_erase = reply(
+        row(
+            "three red apples",
+            "entity",
+            role="final",
+            change_kind="object_remove",
+            left_context="erase ",
+            right_context=".",
+        ),
+        row(
+            "three red apples",
+            "count",
+            role="counted_removal",
+            change_kind="object_remove",
+            requested_edit=True,
+            count_basis="removed",
+            count_value=3,
+            count_unit="single",
+            count_quote="three",
+            count_noun_quote="apples",
+            depends_on=[0],
+            negative_target="none",
+            left_context="erase ",
+            right_context=".",
+        ),
+        row(
+            "Remove",
+            "event",
+            role="command",
+            change_kind="object_remove",
+            requested_edit=True,
+            covered_by=[1],
+            depends_on=[0],
+            negative_target="none",
+            left_context="",
+            right_context=" and",
+        ),
+        row(
+            "erase",
+            "event",
+            role="final",
+            change_kind="object_remove",
+            requested_edit=False,
+            depends_on=[0],
+            negative_target="none",
+            left_context="and ",
+            right_context=" three",
+        ),
+        non_visual=[
+            {
+                "segment": 0,
+                "excerpt": "and",
+                "left_context": "Remove ",
+                "right_context": " erase",
+            }
+        ],
+    )
+    att2_new_command_flag = deepcopy(att1_unflagged_erase)
+    del att2_new_command_flag["requirements"][1]["requested_edit"]
+    att2_new_command_flag["requirements"][3].update(
+        role="command", requested_edit=True, covered_by=[1]
+    )
+    rejected = await make_requirement_planner_service(
+        qwen=ScriptedProvider(
+            PlannerProviderKind.LOCAL,
+            [json.dumps(att1_unflagged_erase), json.dumps(att2_new_command_flag)],
+        ),
+        wire_revision="v16",
+        include_source_image=False,
+        max_attempts=2,
+        local_attempts=2,
+        primary_repair_attempts=0,
+        stage_count_review=True,
+    ).plan(invocation("cnt-02-neg", raw=two_verb_raw).model_copy(update={"edit_instruction": True}))
+    assert rejected.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert "planner_repair_dropped_requirement" in {d.code for d in rejected.ledger.diagnostics}

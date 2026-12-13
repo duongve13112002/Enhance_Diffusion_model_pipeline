@@ -1432,7 +1432,12 @@ class RequirementLedger(LedgerModel):
         """
 
         return negative_carrier_rows(
-            map(ledger_carrier_row, self.requirements), include_edit_targets=include_edit_targets
+            self._scope_carrier_rows(), include_edit_targets=include_edit_targets
+        )
+
+    def _scope_carrier_rows(self) -> tuple[CarrierRow, ...]:
+        return _strip_covered_swap_sources(
+            (ledger_carrier_row(item), item.change_kind) for item in self.requirements
         )
 
     @model_validator(mode="before")
@@ -1599,7 +1604,7 @@ class RequirementLedger(LedgerModel):
             ):
                 raise ValueError("explicit binding evidence requires exact source offsets")
         _, negative_conflicts = negative_scope_fold(
-            map(ledger_carrier_row, self.requirements), include_edit_targets=True
+            self._scope_carrier_rows(), include_edit_targets=True
         )
         if (
             negative_conflicts
@@ -1765,6 +1770,54 @@ def ledger_carrier_row(item: LedgerRequirement) -> CarrierRow:
     )
 
 
+def _strip_covered_swap_sources(
+    rows: Iterable[tuple[CarrierRow, ChangeKind | None]],
+) -> tuple[CarrierRow, ...]:
+    """Hide a covered replace source on its swap connector before negative-scope folding.
+
+    A swap connector binds its replaced source entity together with at least one distinct
+    added destination entity. Leaving the covered source in ``depends_on`` causes
+    ``negative_scope_fold`` to misread that connective link as positive reuse of the
+    removed source, while non-swap relations keep every dependency visible.
+    """
+
+    items = tuple(rows)
+    replace_sources = {
+        row.id
+        for row, change_kind in items
+        if row.kind is RequirementKind.ENTITY and change_kind is ChangeKind.OBJECT_REPLACE
+    }
+    add_destinations = {
+        row.id
+        for row, change_kind in items
+        if row.kind is RequirementKind.ENTITY and change_kind is ChangeKind.OBJECT_ADD
+    }
+    covered_sources = {
+        row.negative_target
+        for row, _ in items
+        if row.kind is RequirementKind.NEGATIVE
+        and row.requested_edit
+        and row.negative_target in replace_sources
+    }
+    if not (covered_sources and add_destinations):
+        return tuple(row for row, _ in items)
+    projected: list[CarrierRow] = []
+    for row, change_kind in items:
+        if (
+            row.kind in {RequirementKind.RELATION, RequirementKind.EVENT}
+            and change_kind is ChangeKind.OBJECT_REPLACE
+        ):
+            deps = set(row.depends_on)
+            destinations = deps & add_destinations
+            strippable = {target for target in deps & covered_sources if destinations - {target}}
+            if strippable:
+                row = row._replace(
+                    depends_on=tuple(dep for dep in row.depends_on if dep not in strippable)
+                )
+        projected.append(row)
+    return tuple(projected)
+
+
 def negative_requirement_label(
     text: str, target: str | None, participants: Iterable[str], texts: Mapping[str, str]
 ) -> str:
@@ -1854,6 +1907,9 @@ _OptionalImageIndex = Annotated[
 
 # Protocol-bound: the two kinds the wire flag ``requested_edit`` may sit on (decision 561).
 _FLAGGABLE_KINDS: Final = frozenset({RequirementKind.NEGATIVE, RequirementKind.EVENT})
+_NON_FLAGGABLE_KIND_VALUES: Final = frozenset(
+    kind.value for kind in RequirementKind if kind not in _FLAGGABLE_KINDS
+)
 
 
 class PlannerSourceContext(LedgerModel):
@@ -2200,8 +2256,30 @@ def decode_contextual_repair_baseline(raw: object) -> RequirementPlannerPayload 
         return None
     try:
         return RequirementPlannerPayload.model_validate(raw, context=_V6_REPAIR_BASELINE)
-    except ValidationError:
-        return None
+    except ValidationError as error:
+        if not any(
+            item.get("type") == "planner_item_flag" for item in error.errors(include_input=False)
+        ):
+            return None
+        rows = raw.get("requirements")
+        if not isinstance(rows, list):
+            return None
+        cleaned = [
+            {k: v for k, v in row.items() if k != "requested_edit"}
+            if isinstance(row, dict)
+            and row.get("requested_edit") is True
+            and isinstance(row.get("kind"), str)
+            and row["kind"] in _NON_FLAGGABLE_KIND_VALUES
+            else row
+            for row in rows
+        ]
+        try:
+            return RequirementPlannerPayload.model_validate(
+                {**raw, "requirements": cleaned},
+                context=_V6_REPAIR_BASELINE,
+            )
+        except ValidationError:
+            return None
 
 
 RoleNeed = Literal["covered_by", "count_basis_removed"]
@@ -4685,9 +4763,9 @@ def _scope_issues(
             row = row._replace(
                 depends_on=tuple(dep for dep in row.depends_on if dep not in targets)
             )
-        rows.append(row)
+        rows.append((row, item.change_kind))
     _, conflicts = negative_scope_fold(
-        rows,
+        _strip_covered_swap_sources(rows),
         include_edit_targets=True,
     )
     return tuple(

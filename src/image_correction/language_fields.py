@@ -430,7 +430,11 @@ def evaluate_fields(
             reasons.append("item_not_located")
         if raw is not None and status in {FieldStatus.OK, FieldStatus.MIXED} and item.polarity:
             negative = item.polarity in {"negative", "mixed"}
-            if item.requested_edit and item.polarity == "affirmative":
+            if (
+                item.kind is RequirementKind.NEGATIVE
+                and item.requested_edit
+                and item.polarity == "affirmative"
+            ):
                 reasons.append("requested_edit_beside_affirmative")
             if item.kind is RequirementKind.NEGATIVE and item.polarity == "affirmative":
                 reasons.append("negative_kind_affirmative")
