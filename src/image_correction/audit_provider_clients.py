@@ -23,6 +23,7 @@ import hashlib
 import io
 import json
 import re
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
@@ -532,8 +533,10 @@ class ClaudeAuditClient(_CloudAuditClient):
             )
         except ClaudeSetupError:
             raise _error("audit_setup_refused") from None
-        loop = asyncio.get_running_loop()
-        deadline = None if timeout_seconds is None else loop.time() + timeout_seconds
+        remaining = getattr(self._stage.settings, "request_timeout_seconds", None)
+        if timeout_seconds is not None:
+            remaining = timeout_seconds if remaining is None else min(remaining, timeout_seconds)
+        deadline = None if remaining is None else time.monotonic() + remaining
         with capturing() as seen:
             try:
                 completion = await self._stage.complete(request, checked, deadline=deadline)

@@ -525,7 +525,7 @@ def requirement_audit_runtime_from_settings(
     audit_client_context: Callable[[], AbstractContextManager[Any]] = client_context
     audit_model_id: str | None = None
     if audit_provider == PROVIDER_CLAUDE:
-        if claude_ledger is None or claude_settings is None:
+        if claude_settings is None or (not named_edit and claude_ledger is None):
             raise ValueError("the Claude audit requires the enabled claude block")
         audit_client_context = claude_audit_context_factory(
             resolved,

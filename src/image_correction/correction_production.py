@@ -89,6 +89,7 @@ from image_correction.managed_service_server import (
     _verified_evidence,
 )
 from image_correction.merged_vlm_service import MergedTarget
+from image_correction.named_edit_verification import bind_edit_audit_slot
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteExecutor,
 )
@@ -834,6 +835,41 @@ def _count_removal_enabled(resolved: ResolvedRuntimeSettings) -> bool:
     return settings is not None and settings.enabled
 
 
+def _spent_audit_calls(store: Any, job_id: str) -> int:
+    """Audit slots already consumed during planning for ``job_id``."""
+    planning = [
+        item
+        for item in store.artifacts_for_job(job_id)
+        if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+    ]
+    if len(planning) != 1:
+        return 2
+    try:
+        payload = loads_bounded(
+            store.read_artifact(planning[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return 2
+    if not isinstance(payload, dict):
+        return 2
+    bundle = payload.get("review_bundle")
+    receipt = bundle.get("audit_receipt") if isinstance(bundle, dict) else None
+    calls = receipt.get("calls") if isinstance(receipt, dict) else None
+    base_calls = len(calls) if isinstance(calls, list) and calls else 2
+    replan = payload.get("region_replan")
+    attempts = replan.get("attempts") if isinstance(replan, dict) else None
+    replan_calls = (
+        sum(
+            1
+            for item in attempts
+            if isinstance(item, dict) and type(item.get("index")) is int and item["index"] > 0
+        )
+        if isinstance(attempts, list)
+        else 0
+    )
+    return base_calls + replan_calls
+
+
 def _count_selector(
     runtime: DurableCorrectionRuntime, requirement_runtime: RequirementAuditRuntime, job_id: str
 ) -> CountSelector:
@@ -887,7 +923,8 @@ def _count_selector(
             trusted_requirement_ledger=ledger,
             change_kind_ceiling=runtime.change_kind_ceiling,
         )
-        return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
+        with bind_edit_audit_slot(_spent_audit_calls(store, job_id)):
+            return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
 
     return select
 

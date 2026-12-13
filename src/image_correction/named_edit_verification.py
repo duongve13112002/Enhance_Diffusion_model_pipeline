@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from image_correction.claude_client import ClaudeStageRequest
     from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 
-Phase = Literal["planner", "reader", "verification"]
+Phase = Literal["planner", "audit", "reader", "verification"]
 
 
 def validate_named_edit_profile(settings: RuntimeSettings) -> None:
@@ -89,8 +89,8 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
         or images is None
         or images.flux_prompt_contract is None
         or planner.gemini_fallback.enabled
-        or planner.audit_provider_id != "local"
-        or claude.roles.audit.enabled
+        or planner.audit_provider_id not in {"local", CLAUDE_PROVIDER_ID}
+        or claude.roles.audit.enabled != (planner.audit_provider_id == CLAUDE_PROVIDER_ID)
         or claude.roles.planner_fallback.enabled
         or planner.edit_fold_check.mode != "off"
     ):
@@ -112,6 +112,7 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
     if any(reader.mode == "judge" and reader.provider_id == "gemini" for _, reader, _ in readers):
         raise ValueError("named edit profile contains a Gemini reader")
     flux = next((grant for grant in block.slots if grant.arm == "flux"), None)
+    claude_audit = planner.audit_provider_id == CLAUDE_PROVIDER_ID
     if flux is not None:
         expected = {
             surface: count
@@ -125,9 +126,10 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
             # A named-edit slot has no name for a further normal call.
             or claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply
             or flux.readers != expected
+            or (flux.audit > 0) != claude_audit
         ):
             raise ValueError("named edit slots do not cover the configured planner and readers")
-    elif planner.chain_kinds not in {("local_vlm",), ("claude",)}:
+    elif claude_audit or planner.chain_kinds not in {("local_vlm",), ("claude",)}:
         raise ValueError("named edit profile contains an unsupported planner")
 
 
@@ -155,6 +157,7 @@ _source_binding: ContextVar[EditSourceBinding | None] = ContextVar(
 _candidate_binding: ContextVar[EditCandidateBinding | None] = ContextVar(
     "named_edit_candidate", default=None
 )
+_audit_slot: ContextVar[int | None] = ContextVar("named_edit_audit_slot", default=None)
 
 
 @contextmanager
@@ -173,6 +176,19 @@ def bind_edit_candidate(binding: EditCandidateBinding | None) -> Iterator[None]:
         yield
     finally:
         _candidate_binding.reset(token)
+
+
+@contextmanager
+def bind_edit_audit_slot(slot: int | None) -> Iterator[None]:
+    token = _audit_slot.set(slot)
+    try:
+        yield
+    finally:
+        _audit_slot.reset(token)
+
+
+def current_edit_audit_slot() -> int | None:
+    return _audit_slot.get()
 
 
 def admit_edit_source(
@@ -286,7 +302,7 @@ def admit_edit_call(
         or source.manifest_sha256 != block.manifest.sha256
         or source.window != block.window.reader_window
         or block.window != window_identity(settings)
-        or phase not in {"planner", "reader", "verification"}
+        or phase not in {"planner", "audit", "reader", "verification"}
         or request.role != phase
         or not claude.enabled
         or not claude.roles.allows(phase)
@@ -325,6 +341,12 @@ def admit_edit_call(
         offset = named_edit_planner_normal_index(len(source.job.planner_rerun_grants))
         cap = offset + grant.planner
         index = offset + int(request.attempt == "repair")
+        if images:
+            expected = (("SOURCE", source.job.source_sha256),)
+    elif phase == "audit":
+        audit_slot = _audit_slot.get()
+        cap = grant.audit
+        index = 0 if audit_slot is None else audit_slot
         if images:
             expected = (("SOURCE", source.job.source_sha256),)
     else:

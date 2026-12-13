@@ -610,6 +610,11 @@
       "key": "scripts-cap::scripts/r3_e2e/test_ui_launch.py::StateEntry::port::le=65535",
       "class": "protocol-bound",
       "reason": "tcp-port-wire"
+    },
+    {
+      "key": "default-number::image_correction/named_edit_manifest.py::NamedEditSlots::audit::default=0",
+      "class": "safety-bound",
+      "reason": "zero-paid-budget"
     }
   ],
   "sampled_opened": [

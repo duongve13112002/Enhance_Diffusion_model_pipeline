@@ -59,6 +59,15 @@ def claude_audit_context_factory(
             client_factory=factory,
             secret_loader=secret_loader,
         )
+    elif resolved.settings.named_edit_verification is not None:
+        if role != "audit" or ledger is not None:
+            raise ValueError("named edit audit has ambiguous booking")
+        stage_client = NamedEditStageClient(
+            resolved,
+            phase="audit",
+            client_factory=factory,
+            secret_loader=secret_loader,
+        )
     else:
         stage_client = claude_stage_client_from_settings(
             resolved, ledger=ledger, client_factory=factory, secret_loader=secret_loader

@@ -1816,7 +1816,7 @@ class ClaudeCallLedger:
                 or binding.get("receipt_sha256") is not None
             ):
                 return False
-        elif reservation.role not in {"planner", "reader"} or arm != "flux":
+        elif reservation.role not in {"planner", "audit", "reader"} or arm != "flux":
             return False
         return (
             set(binding) == keys

@@ -1315,7 +1315,9 @@ class ClaudeStageClient:
             escalation is not None
             or (
                 request.role != "verification"
-                and (named_edit_binding is None or request.role not in {"planner", "reader"})
+                and (
+                    named_edit_binding is None or request.role not in {"planner", "audit", "reader"}
+                )
             )
             or self.settings.ledger.reader_window is None
         ):

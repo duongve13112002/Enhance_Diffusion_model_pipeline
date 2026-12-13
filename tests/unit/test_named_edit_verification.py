@@ -43,6 +43,7 @@ from image_correction.named_edit_manifest import (
     NamedEditJob,
     NamedEditManifest,
     NamedEditSettings,
+    NamedEditSlots,
     create_edit_document,
     edit_document,
     load_edit_manifest,
@@ -56,9 +57,11 @@ from image_correction.named_edit_verification import (
     EditSourceBinding,
     admit_edit_call,
     admit_edit_source,
+    bind_edit_audit_slot,
     bind_edit_candidate,
     bind_edit_source,
     named_edit_call_id,
+    validate_named_edit_profile,
 )
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
@@ -121,8 +124,7 @@ def register(
     return block.model_copy(update={"manifest": ArtifactPin(path=path, sha256=digest)})
 
 
-@pytest.fixture
-def owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
+def _make_owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
     source, candidate = png("black"), png("red")
     write(tmp_path, SOURCE_PATH, source)
     approval = write(
@@ -221,6 +223,11 @@ def owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
     )
     resolved = ResolvedRuntimeSettings(edit, paths(tmp_path), {}, {}, {})
     return resolved, source, candidate
+
+
+@pytest.fixture
+def owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
+    return _make_owned_edit(tmp_path)
 
 
 def with_planner_reruns(
@@ -1387,3 +1394,598 @@ async def test_shared_error_stop_refuses_named_slot_before_credentials(
     with bind_edit_source(binding), pytest.raises(PlannerProviderError):
         await planner.complete(request(), dict, deadline=time.monotonic() + 30)
     assert loader.calls == 0 and not fake.calls
+
+
+def _fit_ledger_total(ledger_dict: dict[str, Any], minimum: int = 0) -> None:
+    role_sum = sum(v for v in ledger_dict["role_limits"].values() if isinstance(v, int))
+    named = ledger_dict.get("named_escalation_role_limits") or {}
+    esc_sum = sum(
+        v for k, v in named.items() if k != "role_ceilings_partition" and isinstance(v, int)
+    )
+    ledger_dict["max_successful_calls"] = max(minimum, role_sum + esc_sum)
+
+
+def _named_edit_audit_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    audit_slots: int = 0,
+    audit_provider_id: str = "local",
+    audit_role_enabled: bool = False,
+    audit_limit: int = 6,
+    max_successful_calls: int | None = None,
+    attempts_per_call: int = 1,
+    role_cap: int | None = None,
+    jobs: list[NamedEditJob] | None = None,
+    flux_only: bool = False,
+    manifest_path: str = "configs/edit-audit-jobs.json",
+    gen_path: str = "configs/edit-audit-gen.json",
+) -> tuple[RuntimeSettings, dict[str, Any]]:
+    """Build a real ``RuntimeSettings`` for named-edit profile and audit validation."""
+    block = resolved.settings.named_edit_verification
+    assert block is not None
+    root = resolved.project_paths.root
+    gen_raw = json.loads((root / block.generation_profile.path).read_bytes())
+    gen_raw["claude"]["ledger"]["role_limits"]["audit"] = audit_limit
+    if role_cap is not None:
+        for role_name in ("planner", "verification", "reader"):
+            gen_raw["claude"]["ledger"]["role_limits"][role_name] = role_cap
+    if max_successful_calls is not None:
+        gen_raw["claude"]["ledger"]["max_successful_calls"] = max_successful_calls
+    else:
+        _fit_ledger_total(
+            gen_raw["claude"]["ledger"],
+            minimum=gen_raw["claude"]["ledger"]["max_successful_calls"],
+        )
+    gen_pin_tmp = RuntimeSettings.model_validate(gen_raw)
+    assert (
+        gen_pin_tmp.claude is not None
+        and gen_pin_tmp.claude.escalation.named_primary_roles is not None
+    )
+    grant = gen_pin_tmp.claude.escalation.named_primary_roles
+    gen_manifest_path = f"{gen_path}.manifest.json"
+    gen_manifest = write(
+        root,
+        gen_manifest_path,
+        named_primary_manifest_document(
+            grant.authorizing_decision,
+            [("generate", sha256(b"generation fixture"))],
+            gen_pin_tmp.claude,
+        ),
+    )
+    gen_raw["claude"]["escalation"]["named_primary_roles"]["job_manifest_path"] = gen_manifest_path
+    gen_raw["claude"]["escalation"]["named_primary_roles"]["job_manifest_sha256"] = (
+        gen_manifest.sha256
+    )
+    gen_pin = write(root, gen_path, json.dumps(gen_raw).encode())
+    gen_settings = RuntimeSettings.model_validate(gen_raw)
+
+    raw = copy.deepcopy(gen_raw)
+    raw["verification"] = raw["generation_pipeline"][SELECTOR]
+    raw["generation_pipeline"] = None
+    raw["merged_vlm"]["mode"] = "off"
+    raw["vlm"]["enhancement"].update(provider_id="local", mode="off")
+    raw["vlm"]["enhancement"]["same_intent"]["enabled"] = False
+    if raw.get("editor", {}).get("gemini") is not None:
+        raw["editor"]["gemini"]["enabled"] = False
+    planner = raw["requirement_planner"]
+    planner["chain"] = [{"member": "claude"}]
+    planner["audit_provider_id"] = audit_provider_id
+    planner["language_fields"]["model_text_reader"]["max_calls"] = 1
+    planner["language_fields"]["model_text_reader"]["max_unbound_rereads"] = 0
+    claude = raw["claude"]
+    claude["sdk_max_retries"] = attempts_per_call - 1
+    claude["escalation"].pop("named_primary_roles")
+    claude["escalation"]["enabled"] = False
+    claude["roles"]["audit"]["enabled"] = audit_role_enabled
+    claude["roles"]["planner_primary"]["max_fresh_attempts_after_unusable_reply"] = 0
+    flux_slot = next(s for s in block.slots if s.arm == "flux").model_copy(
+        update={
+            "audit": audit_slots,
+            "readers": {"model_text_reader": 1, "reviewed_second_reader": 1},
+        }
+    )
+    slots = [
+        flux_slot,
+        *(() if flux_only else tuple(s for s in block.slots if s.arm != "flux")),
+    ]
+    manifest_jobs = jobs
+    if manifest_jobs is None:
+        loaded_manifest, _ = load_edit_manifest(resolved.project_paths, block)
+        manifest_jobs = [
+            job for job in loaded_manifest.jobs if not (flux_only and job.arm == "codex")
+        ]
+    updated_block = block.model_copy(
+        update={
+            "editor_route": "flux2-klein-images-edit",
+            "generation_profile": gen_pin,
+            "window": window_identity(gen_settings),
+            "slots": tuple(slots),
+        }
+    )
+    updated_block = register(root, updated_block, manifest_jobs, path=manifest_path)
+    raw["named_edit_verification"] = updated_block.model_dump(mode="json")
+    return RuntimeSettings.model_validate(raw), raw
+
+
+def test_named_edit_profile_audit_validation_and_refusals(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, _, _ = owned_edit
+    local_settings, _ = _named_edit_audit_settings(
+        resolved,
+        audit_slots=0,
+        audit_provider_id="local",
+        audit_role_enabled=False,
+        manifest_path="configs/edit-audit-local.json",
+    )
+    validate_named_edit_profile(local_settings)
+    validate_edit_capacity(resolved.project_paths, local_settings)
+
+    claude_settings, _ = _named_edit_audit_settings(
+        resolved,
+        audit_slots=2,
+        audit_provider_id="claude",
+        audit_role_enabled=True,
+        audit_limit=6,
+        manifest_path="configs/edit-audit-claude.json",
+    )
+    validate_named_edit_profile(claude_settings)
+    validate_edit_capacity(resolved.project_paths, claude_settings)
+
+    # Audit claude without a declared slot must be refused.
+    no_slot, _ = _named_edit_audit_settings(
+        resolved,
+        audit_slots=0,
+        audit_provider_id="claude",
+        audit_role_enabled=True,
+        audit_limit=6,
+        manifest_path="configs/edit-audit-noslot.json",
+    )
+    with pytest.raises(ValueError, match="named edit slots"):
+        validate_named_edit_profile(no_slot)
+
+    # Codex-only manifest (no FLUX slot) cannot enable Claude audit.
+    codex_only_block = no_slot.named_edit_verification
+    assert codex_only_block is not None
+    loaded_manifest, _ = load_edit_manifest(resolved.project_paths, codex_only_block)
+    codex_jobs = [job for job in loaded_manifest.jobs if job.arm == "codex"]
+    codex_only = register(
+        resolved.project_paths.root,
+        codex_only_block.model_copy(
+            update={"slots": (next(s for s in codex_only_block.slots if s.arm == "codex"),)}
+        ),
+        codex_jobs,
+        path="configs/edit-audit-codex-only.json",
+    )
+    with pytest.raises(ValueError, match="unsupported planner"):
+        validate_named_edit_profile(
+            no_slot.model_copy(update={"named_edit_verification": codex_only})
+        )
+
+    # Slot declared without an enabled audit role must be refused.
+    slot_local, _ = _named_edit_audit_settings(
+        resolved,
+        audit_slots=2,
+        audit_provider_id="local",
+        audit_role_enabled=False,
+        manifest_path="configs/edit-audit-slot-local.json",
+    )
+    with pytest.raises(ValueError, match="named edit slots"):
+        validate_named_edit_profile(slot_local)
+
+    assert no_slot.requirement_planner is not None and no_slot.claude is not None
+    slot_role_off = claude_settings.model_copy(
+        update={
+            "claude": claude_settings.claude.model_copy(  # type: ignore[union-attr]
+                update={
+                    "roles": claude_settings.claude.roles.model_copy(  # type: ignore[union-attr]
+                        update={
+                            "audit": claude_settings.claude.roles.audit.model_copy(
+                                update={"enabled": False}
+                            )
+                        }  # type: ignore[union-attr]
+                    )
+                }
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="unsupported planning or editor route"):
+        validate_named_edit_profile(slot_role_off)
+
+    # Unknown or non-Claude/local audit providers must be refused.
+    for other in ("gemini", "other"):
+        bad_planner = claude_settings.requirement_planner.model_copy(  # type: ignore[union-attr]
+            update={"audit_provider_id": other}
+        )
+        with pytest.raises(ValueError, match="unsupported planning or editor route"):
+            validate_named_edit_profile(
+                claude_settings.model_copy(update={"requirement_planner": bad_planner})
+            )
+
+    # Codex arm refuses any audit slot grant.
+    with pytest.raises(ValueError, match="Codex intake grants one verification"):
+        NamedEditSlots(arm="codex", verification=1, planner=0, audit=1, readers={})
+
+
+def _with_claude_audit_runtime(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    audit_slots: int,
+    audit_limit: int = 6,
+) -> ResolvedRuntimeSettings:
+    assert (
+        resolved.settings.claude is not None and resolved.settings.requirement_planner is not None
+    )
+    assert resolved.settings.named_edit_verification is not None
+    block = resolved.settings.named_edit_verification
+    manifest, _ = load_edit_manifest(resolved.project_paths, block)
+    claude_dict = resolved.settings.claude.model_dump(mode="python")
+    claude_dict["roles"]["audit"]["enabled"] = True
+    claude_dict["ledger"]["role_limits"]["audit"] = audit_limit
+    _fit_ledger_total(claude_dict["ledger"], minimum=claude_dict["ledger"]["max_successful_calls"])
+    updated_claude = ClaudeSettings.model_validate(
+        claude_dict, context=CLAUDE_NAMED_EDIT_PROFILE_CONTEXT
+    )
+    slots = tuple(
+        slot.model_copy(update={"audit": audit_slots}) if slot.arm == "flux" else slot
+        for slot in block.slots
+    )
+    updated_block = register(
+        resolved.project_paths.root,
+        block.model_copy(
+            update={
+                "window": window_identity(
+                    resolved.settings.model_copy(update={"claude": updated_claude})
+                ),
+                "slots": slots,
+            }
+        ),
+        list(manifest.jobs),
+        path="configs/edit-audit-runtime.json",
+    )
+    updated_planner = resolved.settings.requirement_planner.model_copy(
+        update={"audit_provider_id": "claude"}
+    )
+    updated_settings = resolved.settings.model_copy(
+        update={
+            "claude": updated_claude,
+            "requirement_planner": updated_planner,
+            "named_edit_verification": updated_block,
+        }
+    )
+    return replace(resolved, settings=updated_settings)
+
+
+@pytest.mark.asyncio
+async def test_named_edit_audit_slots_book_role_audit_and_enforce_cap(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, source, _ = owned_edit
+    varied = _with_claude_audit_runtime(resolved, audit_slots=3, audit_limit=6)
+    bound = admit(varied, source)
+    deadline = time.monotonic() + 30
+
+    with bind_edit_source(bound):
+        audit_ids = [
+            admit_edit_call(varied, request(role="audit"), phase="audit", deadline=deadline)[0]
+        ]
+        for slot in (1, 2):
+            with bind_edit_audit_slot(slot):
+                audit_ids.append(
+                    admit_edit_call(
+                        varied, request(role="audit"), phase="audit", deadline=deadline
+                    )[0]
+                )
+        for bad_slot in (3, -1, True):
+            with (
+                bind_edit_audit_slot(bad_slot),
+                pytest.raises(ClaudeSetupError, match="slot_refused"),
+            ):
+                admit_edit_call(varied, request(role="audit"), phase="audit", deadline=deadline)
+        planner_id = admit_edit_call(varied, request(), phase="planner", deadline=deadline)[0]
+        reader_id = admit_edit_call(
+            varied,
+            request(role="reader"),
+            phase="reader",
+            deadline=deadline,
+            reader="reviewed_second_reader",
+        )[0]
+    assert len(set(audit_ids)) == 3
+    assert set(audit_ids).isdisjoint({planner_id, reader_id})
+
+    fake = FakeClient()
+    loader = DummySecretLoader()
+    stage = NamedEditStageClient(
+        varied,
+        phase="audit",
+        client_factory=FakeFactory(fake),
+        secret_loader=cast(SecretLoader, loader),
+    )
+    audit_req = request(role="audit", images=(checked_image("SOURCE", source),))
+    with bind_edit_source(bound):
+        await stage.complete(audit_req, dict, deadline=time.monotonic() + 30)
+        with bind_edit_audit_slot(1):
+            await stage.complete(audit_req, dict, deadline=time.monotonic() + 30)
+        with pytest.raises(ClaudeNamedEditSlotReservedError):
+            await stage.complete(audit_req, dict, deadline=time.monotonic() + 30)
+    assert loader.calls == len(fake.calls) == 2
+    assert varied.settings.claude is not None
+    ledger_cfg = varied.settings.claude.ledger
+    assert read_named_edit_counts(varied.project_paths.root / ledger_cfg.path, ledger_cfg) == {
+        "audit_succeeded": 2
+    }
+    assert (
+        ClaudeCallLedger(varied.project_paths, ledger_cfg).escalation_counts()["successful_24h"]
+        == 0
+    )
+
+
+def test_named_edit_claude_audit_service_books_observation_and_edit_calls(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    import base64
+
+    from image_correction.audit_receipt import ConfiguredAuditIdentity, verify_audit_receipt
+    from image_correction.audit_service import (
+        UNGATED_CHANGE_KINDS,
+        AuditExecutionError,
+        AuditInvocation,
+        QwenAuditService,
+        execution_audit_receipt,
+    )
+    from image_correction.claude_audit import claude_audit_context_factory
+    from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+    from image_correction.qwen_client import LocalImageAttachment
+    from image_correction.requirement_ledger import (
+        ExtractionMethod,
+        RequirementPlannerPayload,
+        ledger_from_planner_payload,
+    )
+    from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
+    from tests.support.audit_kinds import audit_kinds_for
+    from tests.unit.audit_provider_rig import ROOT as REPO_ROOT
+    from tests.unit.audit_provider_rig import ScriptedClaude
+
+    resolved, source, _ = owned_edit
+    varied = _with_claude_audit_runtime(resolved, audit_slots=2, audit_limit=4)
+    assert varied.settings.claude is not None
+    root = varied.project_paths.root
+    source_file = root / "runs" / "audit-named" / "source.png"
+    source_file.parent.mkdir(parents=True, exist_ok=True)
+    source_file.write_bytes(source)
+
+    original = build_prompt_envelope(
+        prompt_id="original_prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=PROMPT,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "3",
+            "coverage_complete": True,
+            "stage": "requirement_planning",
+            "requirements": [
+                {"segment": 0, "kind": "global", "excerpt": PROMPT, "atomic": True},
+            ],
+        }
+    )
+    req_ledger = ledger_from_planner_payload(
+        edit_instruction=False,
+        order_verdicts=None,
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.CLAUDE,
+        provider_id="claude",
+        attempts=(),
+    )
+    obs_reply = json.dumps(
+        {
+            "r0": {
+                "requirement": PROMPT,
+                "evidence": "It is black instead of red.",
+                "answer": "no - shown but different",
+            }
+        }
+    )
+    edit_reply = json.dumps(
+        {
+            "r0": {
+                "requirement": PROMPT,
+                "instruction": "Change the scene lighting to red.",
+                "action": "whole_image",
+                "target": "scene",
+            }
+        }
+    )
+    scripted = ScriptedClaude([obs_reply, edit_reply], model=varied.settings.claude.model_id)
+    loader = DummySecretLoader()
+    context_factory = claude_audit_context_factory(
+        varied,
+        ledger=None,
+        client_factory=FakeFactory(scripted),
+        secret_loader=cast(SecretLoader, loader),
+        role="audit",
+    )
+    service = QwenAuditService(
+        paths=varied.project_paths,
+        renderer=VlmPromptRenderer(REPO_ROOT),
+        client_context=context_factory,
+        protocol="observation_first_v1",
+        provider_id="claude",
+        configured_model_id=varied.settings.claude.model_id,
+        not_applicable_kinds=audit_kinds_for("observation_first_v1"),
+    )
+    req = CorrectionRequest(
+        request_id="audit-named-1",
+        original_prompt=PROMPT,
+        enhanced_prompt=None,
+        source_image_id="src-1",
+        source_sha256=sha256(source),
+        source_size=ImageSize(width=32, height=32),
+        user_selections={},
+        explicit_reference_ids=(),
+        policy=CorrectionPolicy.model_validate(
+            {"allow_cloud": True, "allow_global_edit": True, "max_extra_vlm_calls": 0}
+        ),
+        provider_profile_id="flux2-klein-images-edit",
+        output_dir="runs/audit-named",
+        upstream_metadata={"generator": "fixture"},
+        edit_job="edit-v1",
+    )
+    invocation = AuditInvocation(
+        request=req,
+        source_image=LocalImageAttachment(
+            ImageManifestEntry(
+                label="SOURCE",
+                image_id="src-1",
+                sha256=sha256(source),
+                width=32,
+                height=32,
+            ),
+            source_file,
+        ),
+        change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        trusted_requirement_ledger=req_ledger,
+    )
+    with bind_edit_source(admit(varied, source)):
+        execution = service.audit(invocation)
+        receipt = execution_audit_receipt(execution)
+        assert receipt is not None
+        view = verify_audit_receipt(
+            varied.project_paths,
+            receipt,
+            "runs/audit-named",
+            expected=ConfiguredAuditIdentity(
+                "claude",
+                "claude_live",
+                varied.settings.claude.model_id,
+                varied.settings.claude.max_response_bytes,
+            ),
+        )
+        assert view.stages == ("observations", "edit_proposals")
+        assert loader.calls == len(scripted.calls) == 2
+        assert scripted.closed
+        sent_bytes = base64.b64decode(
+            next(
+                item["source"]["data"]
+                for item in scripted.calls[0]["messages"][0]["content"]
+                if item["type"] == "image"
+            )
+        )
+        assert sent_bytes == source
+
+        # Re-running the audit on the same registered case cannot re-spend slot 0.
+        with pytest.raises(AuditExecutionError) as re_run_error:
+            service.audit(invocation)
+        assert re_run_error.value.code == "audit_provider_failure"
+    assert loader.calls == len(scripted.calls) == 2
+    ledger_cfg = varied.settings.claude.ledger
+    assert read_named_edit_counts(root / ledger_cfg.path, ledger_cfg) == {"audit_succeeded": 2}
+
+
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=20)
+@given(
+    jobs_count=st.integers(min_value=1, max_value=4),
+    audit_slots=st.sampled_from([0, 2, 3, 4, 5]),
+    attempts_per_call=st.integers(min_value=1, max_value=3),
+    extra_headroom=st.integers(min_value=0, max_value=4),
+)
+def test_named_edit_audit_slot_accounting_invariant(
+    tmp_path: Path,
+    jobs_count: int,
+    audit_slots: int,
+    attempts_per_call: int,
+    extra_headroom: int,
+) -> None:
+    from uuid import uuid4
+
+    example_root = tmp_path / f"ex-{uuid4().hex[:8]}"
+    example_root.mkdir(parents=True, exist_ok=True)
+    resolved, source, _ = _make_owned_edit(example_root)
+    block = resolved.settings.named_edit_verification
+    assert block is not None
+    approval = block.approvals[0]
+    root = resolved.project_paths.root
+    jobs = []
+    for index in range(jobs_count):
+        case_id = f"case-prop-{index}"
+        prompt_text = f"{PROMPT} ({index})"
+        rel_img = f"data/prop-{index}.png"
+        if not (root / rel_img).exists():
+            write(root, rel_img, source)
+        jobs.append(
+            NamedEditJob(
+                mode="edit",
+                arm="flux",
+                case_id=case_id,
+                source_sha256=sha256(source),
+                prompt_sha256=sha256(prompt_text.encode("utf-8")),
+                approval_sha256=approval.sha256,
+            )
+        )
+    approval_pin = write(
+        root,
+        "data/prop-approvals.json",
+        json.dumps(
+            {
+                "schema": "r3-e2e-edit-source-approval/1",
+                "approved_by": "fixture-owner",
+                "approved_at": "2026-11-29T09:43:36+07:00",
+                "entries": [
+                    {
+                        "case_id": f"case-prop-{index}",
+                        "source_image": f"data/prop-{index}.png",
+                        "source_sha256": sha256(source),
+                        "origin": "codex-image-tool",
+                        "approved": True,
+                    }
+                    for index in range(jobs_count)
+                ],
+            }
+        ).encode(),
+    )
+    jobs = [job.model_copy(update={"approval_sha256": approval_pin.sha256}) for job in jobs]
+    booked_audit = jobs_count * audit_slots * attempts_per_call
+    audit_limit = booked_audit + extra_headroom
+
+    # Keep non-audit role ceilings comfortably above generation + edit demand.
+    from uuid import uuid4
+
+    role_cap = booked_audit + 80
+
+    def build_profile(limit: int, *, tag: str) -> RuntimeSettings:
+        nonce = uuid4().hex[:8]
+        settings_built, _raw = _named_edit_audit_settings(
+            resolved,
+            audit_slots=audit_slots,
+            audit_provider_id="claude" if audit_slots > 0 else "local",
+            audit_role_enabled=audit_slots > 0,
+            audit_limit=limit,
+            attempts_per_call=attempts_per_call,
+            role_cap=role_cap,
+            jobs=jobs,
+            flux_only=True,
+            manifest_path=f"configs/prop-audit-jobs-{tag}-{nonce}.json",
+            gen_path=f"configs/prop-gen-{tag}-{nonce}.json",
+        )
+        assert settings_built.named_edit_verification is not None
+        updated_block = settings_built.named_edit_verification.model_copy(
+            update={"approvals": (approval_pin,)}
+        )
+        updated_block = register(
+            root, updated_block, jobs, path=f"configs/prop-audit-jobs-{tag}-final-{nonce}.json"
+        )
+        return settings_built.model_copy(update={"named_edit_verification": updated_block})
+
+    accepted = build_profile(audit_limit, tag="ok")
+    validate_edit_capacity(resolved.project_paths, accepted)
+    assert accepted.claude is not None and accepted.claude.ledger.role_limits.audit is not None
+    assert booked_audit <= accepted.claude.ledger.role_limits.audit
+
+    if booked_audit >= 2 * attempts_per_call + 1:
+        under_audit = build_profile(booked_audit - 1, tag="under")
+        with pytest.raises(ValueError, match="audit ceiling"):
+            validate_edit_capacity(resolved.project_paths, under_audit)

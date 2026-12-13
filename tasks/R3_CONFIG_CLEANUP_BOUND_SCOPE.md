@@ -2,7 +2,7 @@
 
 Generated from `tests/support/bound_scope_inventory.json` (the reviewed source of truth) by `tests/support/bound_scope_inventory.py`; `tests/unit/test_bound_scope_ratchet.py` fails when this table, the JSON and the scan (`tests/support/bound_scan.py`) disagree. Edit the JSON, then regenerate this file; never edit the table by hand. The `le=` caps of `src/image_correction` are in `R3_CONFIG_CLEANUP_LE_INVENTORY.md`.
 
-Total: **118** rows. Kinds: src-lt 29, scripts-cap 72, default-number 17. Classes: protocol-bound 62, safety-bound 7, test-only 49.
+Total: **119** rows. Kinds: src-lt 29, scripts-cap 72, default-number 18. Classes: protocol-bound 62, safety-bound 8, test-only 49.
 
 Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`lt=` in `scripts/`; `default-number` a numeric `Field(default=N)` (a hidden default of a validated model). Every other bound or default of these kinds was dropped or moved to the profile in A4.
 
@@ -128,6 +128,7 @@ Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`l
 | 116 | scripts-cap | `tools/agent-workflow/tests/test_agy_review_guard.py` | `test_l7_install_refuses_a_snapshot_over_the_profile_file_count_or_size_and_admits_it_with_a_larger_one` | `-` | `max_bytes=1000` | test-only | Keyword argument of a test helper, test-local model or Hypothesis strategy defined under tests/ or tools/agent-workflow/tests/; it never reaches runtime source and carries no deployment meaning. |
 | 117 | scripts-cap | `scripts/r3_e2e/test_ui_launch.py` | `ServiceSpec` | `port` | `le=65535` | protocol-bound | A TCP port is a 16-bit wire field: 65535 is the protocol maximum, not a deployment ceiling; the port itself stays a required validated profile value (lower bound 1 excludes the unassigned port 0). |
 | 118 | scripts-cap | `scripts/r3_e2e/test_ui_launch.py` | `StateEntry` | `port` | `le=65535` | protocol-bound | A TCP port is a 16-bit wire field: 65535 is the protocol maximum, not a deployment ceiling; the port itself stays a required validated profile value (lower bound 1 excludes the unassigned port 0). |
+| 119 | default-number | `named_edit_manifest.py` | `NamedEditSlots` | `audit` | `default=0` | safety-bound | Default zero of a paid-call cap: no paid or ledger-window call is authorised unless the operator passes a number (the option is documented as required for the live arm); fail closed. |
 
 ## Sample opened in full (class-by-class verification)
 

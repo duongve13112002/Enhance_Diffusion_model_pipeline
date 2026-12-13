@@ -141,7 +141,7 @@
       "action": "keep",
       "owner": "",
       "reason": "A cast that narrows the audit service's configured provider id to the receipt's literal when it builds the v2 receipt; the provider comes from validated service settings and this annotation selects nothing.",
-      "source_sha256": "69f35886bbc147b65a156197be26a23a9a55664eb77fbd0cdfc48e1bd03cb9f6"
+      "source_sha256": "2d2f414c5e155c26c176486dcb8010ff22ae39774e3b71edfce7f3ee51b16aa8"
     },
     {
       "key": "image_correction/auto_reference_judge_receipt.py::JudgeExecutionReceipt::name-set::claude,gemini",
@@ -405,7 +405,7 @@
       "action": "keep",
       "owner": "",
       "reason": "In _merged_edit_target, labels a FLUX route's token limit with its family flux2; the limit is the profile route's own counter and the chain order comes from candidate_policy.route_chain.",
-      "source_sha256": "b1064ef726511e4d53ff302fb7c52a6cefd1e19e7bbd202a236d3d28f3da5feb"
+      "source_sha256": "0b07b7e2600d38757821274b3f6908d032f405e6a1bbfbafd0c29a087c327f46"
     },
     {
       "key": "image_correction/count_qualification.py::<module>::name-set::claude",
@@ -805,7 +805,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed arm discriminators in the named edit receipt format; the receipt is checked against the reservation already authorized by the manifest.",
-      "source_sha256": "ef4a09a96a90f16ed2623f6f37f2a09150753cfc3857098590690f44fe60b06e"
+      "source_sha256": "f2918eab6af693812fda238471d453f63c7379e0a807e2b153b71d12276419b6"
     },
     {
       "key": "image_correction/named_edit_manifest.py::<module>::name-set::flux",
@@ -813,7 +813,7 @@
       "action": "keep",
       "owner": "",
       "reason": "EditArm is the on-disk manifest discriminator for registered Flux and Codex artifacts. The profile and manifest supply the active arms.",
-      "source_sha256": "3f667d8fd7bd0c648394376df8df7012b9e4658b91558cda1c53ef2920e446d5"
+      "source_sha256": "1ccc1e1477a845e56dca3cb95a9b03f520154d99a93107d1d67bfa3995a127b9"
     },
     {
       "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude",
@@ -821,7 +821,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The registered Flux arm uses its named Claude planner slots. Profile admission refuses any chain that could bypass the manifest's planner and reader accounting.",
-      "source_sha256": "81832f58475534aed894c7c4ce2b069c7be355288c6b9a5e462d125c19dd4508"
+      "source_sha256": "9f81d4d1917183bc1f34b7ac8d9cc806e9c533886ac5487d58401278e632d852"
     },
     {
       "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude#2",
@@ -829,7 +829,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The diagnostic-only arm admits local planning or the same Claude-only chain; a fallback chain could dispatch work outside its registered authority.",
-      "source_sha256": "81832f58475534aed894c7c4ce2b069c7be355288c6b9a5e462d125c19dd4508"
+      "source_sha256": "9f81d4d1917183bc1f34b7ac8d9cc806e9c533886ac5487d58401278e632d852"
     },
     {
       "key": "image_correction/config.py::OcrSettings::name-set::gemini,claude",

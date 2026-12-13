@@ -16,7 +16,7 @@
   {"file": "src/image_correction/named_edit_manifest.py", "name": "EditArm", "class": "protocol-bound", "entries": 2, "reason": "Closed arm discriminators in the registered edit artifact schema."},
   {"file": "src/image_correction/named_edit_manifest.py", "name": "EditDocument.model_config", "class": "protocol-bound", "entries": 1, "reason": "Strict Pydantic object options for named edit documents."},
   {"file": "src/image_correction/named_edit_manifest.py", "name": "NamedEditManifest.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned named edit manifest."},
-  {"file": "src/image_correction/named_edit_verification.py", "name": "Phase", "class": "protocol-bound", "entries": 3, "reason": "Closed phase discriminators for the registered edit call receipt."},
+  {"file": "src/image_correction/named_edit_verification.py", "name": "Phase", "class": "protocol-bound", "entries": 4, "reason": "Closed phase discriminators for the registered edit call receipt."},
   {"file": "src/image_correction/codex_edit_verification.py", "name": "FrozenEditPlan.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned frozen edit plan."},
   {"file": "src/image_correction/codex_edit_verification.py", "name": "CodexEditReceipt.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned diagnostic edit receipt."},
   {"file": "src/image_correction/codex_edit_verification.py", "name": "CodexIntakeIndex.schema_id", "class": "protocol-bound", "entries": 1, "reason": "Schema alias for the versioned diagnostic intake index."},

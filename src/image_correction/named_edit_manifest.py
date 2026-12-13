@@ -65,10 +65,13 @@ class NamedEditSlots(EditDocument):
     verification: Positive
     planner: Nonnegative
     readers: dict[ReaderSurface, Positive]
+    audit: Nonnegative = Field(default=0, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_roles(self) -> NamedEditSlots:
-        if self.arm == "codex" and (self.planner or self.readers or self.verification != 1):
+        if self.arm == "codex" and (
+            self.planner or self.audit or self.readers or self.verification != 1
+        ):
             raise ValueError("Codex intake grants one verification per registered case")
         if any(count != 1 for count in self.readers.values()):
             raise ValueError("a named edit reader supports one slot per registered case")
@@ -335,6 +338,7 @@ def validate_edit_capacity(paths: ProjectPaths, settings: RuntimeSettings) -> No
         for role, calls in (
             ("verification", len(jobs) * grant.verification),
             ("planner", planner_generations * grant.planner),
+            ("audit", len(jobs) * grant.audit),
             ("reader", len(jobs) * sum(grant.readers.values())),
         ):
             key = ("evaluation", role)

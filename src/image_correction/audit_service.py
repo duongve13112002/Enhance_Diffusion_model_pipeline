@@ -74,6 +74,7 @@ from image_correction.count_removal import (
 )
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
+from image_correction.named_edit_verification import bind_edit_audit_slot, current_edit_audit_slot
 from image_correction.observation_audit import (
     AttestedRemovalRoute,
     AttestedViolation,
@@ -595,20 +596,21 @@ class QwenAuditService:
                         raise AuditExecutionError("duplicate-active-audit")
                     self._active_clients[request_id] = client
                 try:
-                    result = self._ask(
-                        client,
-                        STAGE_FULL_AUDIT,
-                        prompt=prompt,
-                        images=invocation.images,
-                        owner_run_id=request_id,
-                        validator=lambda payload: AuditPlan.validate_model_reply(
-                            payload,
-                            context=context,
-                        ),
-                        repair_renderer=self._renderer,
-                        expected_schema=AuditPlan.model_json_schema(),
-                        extra_call_budget=_repair_budget(invocation.request.policy),
-                    )
+                    with bind_edit_audit_slot(0):
+                        result = self._ask(
+                            client,
+                            STAGE_FULL_AUDIT,
+                            prompt=prompt,
+                            images=invocation.images,
+                            owner_run_id=request_id,
+                            validator=lambda payload: AuditPlan.validate_model_reply(
+                                payload,
+                                context=context,
+                            ),
+                            repair_renderer=self._renderer,
+                            expected_schema=AuditPlan.model_json_schema(),
+                            extra_call_budget=_repair_budget(invocation.request.policy),
+                        )
                 finally:
                     with self._active_lock:
                         self._active_clients.pop(request_id, None)
@@ -673,17 +675,18 @@ class QwenAuditService:
                         source=source,
                         not_applicable_kinds=kinds,
                     )
-                    observed = self._ask(
-                        client,
-                        STAGE_OBSERVATIONS,
-                        prompt=prompt,
-                        images=(invocation.source_image,),
-                        owner_run_id=request.request_id,
-                        validator=lambda payload: parse_observations(
-                            ledger, payload, not_applicable_kinds=kinds
-                        ),
-                        expected_schema=schema,
-                    )
+                    with bind_edit_audit_slot(0):
+                        observed = self._ask(
+                            client,
+                            STAGE_OBSERVATIONS,
+                            prompt=prompt,
+                            images=(invocation.source_image,),
+                            owner_run_id=request.request_id,
+                            validator=lambda payload: parse_observations(
+                                ledger, payload, not_applicable_kinds=kinds
+                            ),
+                            expected_schema=schema,
+                        )
                     responses.extend(observed.raw_responses)
                     # Decision 930: a COUNT row the qualified route measured wrong is violated.
                     verdicts = apply_count_repair(ledger, observed.value, invocation.count_repair)
@@ -707,22 +710,23 @@ class QwenAuditService:
                             count_repair=invocation.count_repair,
                             attested_removals=removals,
                         )
-                        planned = self._ask(
-                            client,
-                            STAGE_EDIT_PROPOSALS,
-                            prompt=prompt,
-                            images=(invocation.source_image,),
-                            owner_run_id=request.request_id,
-                            validator=lambda payload: parse_edit_proposals(
-                                ledger,
-                                payload,
-                                violated,
-                                request.policy,
-                                count_removal=count_removal,
-                                attested_removals=removals,
-                            ),
-                            expected_schema=schema,
-                        )
+                        with bind_edit_audit_slot(1):
+                            planned = self._ask(
+                                client,
+                                STAGE_EDIT_PROPOSALS,
+                                prompt=prompt,
+                                images=(invocation.source_image,),
+                                owner_run_id=request.request_id,
+                                validator=lambda payload: parse_edit_proposals(
+                                    ledger,
+                                    payload,
+                                    violated,
+                                    request.policy,
+                                    count_removal=count_removal,
+                                    attested_removals=removals,
+                                ),
+                                expected_schema=schema,
+                            )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
                         read_counts(proposals, violated, placement=False)
@@ -748,6 +752,7 @@ class QwenAuditService:
                                 read_placement_counts=lambda: read_counts(
                                     planned.value, violated, placement=True
                                 ),
+                                placement_slot_base=2,
                             )
                     else:
                         placements = None
@@ -873,22 +878,23 @@ class QwenAuditService:
                         count_repair=invocation.count_repair,
                         attested_removals=removals,
                     )
-                    planned = self._ask(
-                        client,
-                        STAGE_EDIT_PROPOSALS,
-                        prompt=prompt,
-                        images=(invocation.source_image,),
-                        owner_run_id=request.request_id,
-                        validator=lambda payload: parse_edit_proposals(
-                            ledger,
-                            payload,
-                            violated,
-                            request.policy,
-                            attested_removals=removals,
-                        ),
-                        expected_schema=schema,
-                        timeout_seconds=timeout_seconds,
-                    )
+                    with bind_edit_audit_slot(1 + attempt):
+                        planned = self._ask(
+                            client,
+                            STAGE_EDIT_PROPOSALS,
+                            prompt=prompt,
+                            images=(invocation.source_image,),
+                            owner_run_id=request.request_id,
+                            validator=lambda payload: parse_edit_proposals(
+                                ledger,
+                                payload,
+                                violated,
+                                request.policy,
+                                attested_removals=removals,
+                            ),
+                            expected_schema=schema,
+                            timeout_seconds=timeout_seconds,
+                        )
                     responses.extend(planned.raw_responses)
                 finally:
                     with self._active_lock:
@@ -1085,18 +1091,24 @@ class QwenAuditService:
                         raise AuditExecutionError("duplicate-active-audit")
                     self._active_clients[request.request_id] = client
                 try:
-                    selected = self._ask(
-                        client,
-                        STAGE_COUNT_SELECTION,
-                        prompt=prompt,
-                        images=(invocation.source_image,),
-                        owner_run_id=request.request_id,
-                        validator=lambda payload: parse_selection(task, payload),
-                        repair_renderer=self._renderer,
-                        expected_schema=schema,
-                        extra_call_budget=repairs,
-                        timeout_seconds=timeout,
+                    slot_ctx = (
+                        bind_edit_audit_slot(2)
+                        if current_edit_audit_slot() is None
+                        else nullcontext()
                     )
+                    with slot_ctx:
+                        selected = self._ask(
+                            client,
+                            STAGE_COUNT_SELECTION,
+                            prompt=prompt,
+                            images=(invocation.source_image,),
+                            owner_run_id=request.request_id,
+                            validator=lambda payload: parse_selection(task, payload),
+                            repair_renderer=self._renderer,
+                            expected_schema=schema,
+                            extra_call_budget=repairs,
+                            timeout_seconds=timeout,
+                        )
                 finally:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
@@ -1143,6 +1155,7 @@ class QwenAuditService:
         budget_seconds: float | None = None,
         count_verdicts: tuple[PromptCountVerdict, ...] = (),
         read_placement_counts: Callable[[], tuple[PromptCountVerdict, ...]] | None = None,
+        placement_slot_base: int | None = None,
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
         """Spend the placement calls of the plan, each with at most the configured repair.
 
@@ -1188,6 +1201,7 @@ class QwenAuditService:
         # Repairs share the request's extra-call budget across every placement call.
         remaining_extra_calls = extra_call_budget
         budget = limits.planning_budget_seconds if budget_seconds is None else budget_seconds
+        slot_offset = 0
         while (call := session.next_call()) is not None:
             # The request policy may lower, never raise, the configured repairs.
             repairs = (
@@ -1227,19 +1241,26 @@ class QwenAuditService:
                 captured_payload = deep_freeze(payload)
                 return replies
 
+            slot_ctx = (
+                bind_edit_audit_slot(placement_slot_base + slot_offset)
+                if placement_slot_base is not None
+                else nullcontext()
+            )
+            slot_offset += 1
             try:
-                placed = self._ask(
-                    client,
-                    STAGE_PLACEMENT,
-                    prompt=prompt,
-                    images=(invocation.source_image,),
-                    owner_run_id=request.request_id,
-                    validator=capture_reply,
-                    repair_renderer=self._renderer,
-                    expected_schema=schema,
-                    extra_call_budget=repairs,
-                    timeout_seconds=limits.request_timeout_seconds,
-                )
+                with slot_ctx:
+                    placed = self._ask(
+                        client,
+                        STAGE_PLACEMENT,
+                        prompt=prompt,
+                        images=(invocation.source_image,),
+                        owner_run_id=request.request_id,
+                        validator=capture_reply,
+                        repair_renderer=self._renderer,
+                        expected_schema=schema,
+                        extra_call_budget=repairs,
+                        timeout_seconds=limits.request_timeout_seconds,
+                    )
             except QwenClientError as error:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise

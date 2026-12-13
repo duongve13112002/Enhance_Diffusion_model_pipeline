@@ -593,8 +593,10 @@ BASE_LEDGER_STACK: Final = {
     # Old rows remain readable and keep their evaluation or escalation quotas. The row
     # compatibility test below and the OCR configured-role test exercise both behaviors.
     # Decisions 869/870 add the run-439 standalone binding on each admission and reservation.
+    # Decision 958 adds the named edit "audit" role for FLUX receipts while keeping existing
+    # tables and row rules unchanged.
     "src/image_correction/claude_call_ledger.py": (
-        "ef4a09a96a90f16ed2623f6f37f2a09150753cfc3857098590690f44fe60b06e"
+        "f2918eab6af693812fda238471d453f63c7379e0a807e2b153b71d12276419b6"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"
