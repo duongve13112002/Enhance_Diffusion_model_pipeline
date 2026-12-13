@@ -45,6 +45,7 @@ from image_correction.merged_vlm_service import (
 )
 from image_correction.requirement_planner import PlannerImage, PlannerProviderError
 from image_correction.secrets import SecretLoadError
+from tests.support.call_waits import CALL_WAIT_SECONDS
 from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import (
@@ -377,23 +378,45 @@ async def test_an_already_passed_deadline_is_a_closed_deadline_code(project_tmp:
 @pytest.mark.asyncio
 async def test_cancelling_during_the_call_settles_the_ledger_row(project_tmp: Path) -> None:
     # Catalogue 2.5/4.3.
-    route, _, store, _ = stack(project_tmp, ScriptedClaude(30.0))
+    entered = asyncio.Event()
+    release = asyncio.Event()
 
-    task = asyncio.create_task(complete(route))
-    # The reservation commits on a worker thread, so on a loaded runner it can take well over the
-    # old 2 s poll. Cancelling before any row exists would test nothing (the cleanup then has no
-    # reservation to settle), so wait for the row against a generous deadline and fail loudly.
-    deadline = asyncio.get_running_loop().time() + 60.0
-    while not rows(store) and asyncio.get_running_loop().time() < deadline:
-        await asyncio.sleep(0.01)
-    assert rows(store), "the call never reserved a ledger row before the cancel"
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    class HangingClaude(FakeClient):
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls.append(kwargs)
+            entered.set()
+            await release.wait()
+            return message()
 
-    assert [state for _, _, state in rows(store)] and all(
-        state != "dispatch_started" for _, _, state in rows(store)
+    fake = HangingClaude()
+    route, _, store, _ = stack(project_tmp, fake)
+
+    task = asyncio.create_task(
+        complete(route, deadline=asyncio.get_running_loop().time() + CALL_WAIT_SECONDS * 2)
     )
+    started = asyncio.create_task(entered.wait())
+    try:
+        done, _ = await asyncio.wait(
+            (started, task), timeout=CALL_WAIT_SECONDS, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done and not task.cancelled():
+            task.result()
+        assert started in done and task not in done, "the call never dispatched before the cancel"
+
+        task.cancel()
+        done, _ = await asyncio.wait((task,), timeout=CALL_WAIT_SECONDS)
+        assert task in done, "cancelled call did not finish"
+        with pytest.raises(asyncio.CancelledError):
+            task.result()
+    finally:
+        release.set()
+        for pending in (started, task):
+            if not pending.done():
+                pending.cancel()
+        await asyncio.gather(started, task, return_exceptions=True)
+
+    assert [state for _, _, state in rows(store)] == ["ambiguous"]
+    assert fake.closed and len(fake.calls) == 1
 
 
 # ----------------------------------------------------------------------------- ids and resume
