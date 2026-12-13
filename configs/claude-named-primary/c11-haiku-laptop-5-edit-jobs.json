@@ -16,7 +16,7 @@
       "prompt_enhancement_primary",
       "reference_verify_primary"
     ],
-    "ledger_budget_sha256": "d843d37a1fb9cd8b73f2b347b75c19a19611bfdb98330728920e8701a3b68475",
+    "ledger_budget_sha256": "28a4db408efddba21b194e284bde959bdb96972392efa9a9623160a8ca77e222",
     "ledger_path": "runs/claude-provider/c11-haiku-laptop-5-edit.sqlite3",
     "max_api_errors": 20,
     "reader_window": "c11-haiku-laptop-5-edit",
