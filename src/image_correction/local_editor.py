@@ -34,8 +34,8 @@ from .editor_contracts import (
     MaskTransport,
     RawCandidateProvenance,
     ReferenceSupport,
-    RequirementDisposition,
     TorchExecutionPrecision,
+    requirement_is_positive_repair,
 )
 from .editor_progress import pipeline_step_total, report_denoise_step
 from .image_headers import displayed_image, read_image_orientation, require_single_frame_image
@@ -785,7 +785,7 @@ def sdxl_native_prompt(request: EditRequest) -> str:
         dict.fromkeys(
             " ".join(item.text.split())
             for item in request.requirements
-            if item.disposition is RequirementDisposition.REPAIR
+            if requirement_is_positive_repair(item)
         )
     )
     parts = [targets] if targets else []

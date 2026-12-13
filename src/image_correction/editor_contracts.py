@@ -213,6 +213,9 @@ class RequirementBinding(EditorContractModel):
     text: str = Field(min_length=1, max_length=MAX_TEXT)
     disposition: RequirementDisposition
     mandatory: StrictBool
+    # Structured operation role (RC-1): true when this repair requirement names a target to
+    # remove or replace away, so editor compilers never render it as a required result.
+    removal: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("text")
     @classmethod
@@ -220,6 +223,29 @@ class RequirementBinding(EditorContractModel):
         if not value.strip():
             raise ValueError("requirement text must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def removal_requires_repair_disposition(self) -> Self:
+        if self.removal and self.disposition is not RequirementDisposition.REPAIR:
+            raise ValueError("only repair requirements can be removal targets")
+        return self
+
+    @property
+    def is_absence(self) -> bool:
+        """True when this projected requirement obliges absence rather than a present state."""
+        return requirement_is_absence(self)
+
+
+def requirement_is_absence(item: RequirementBinding | Any) -> bool:
+    """True when a projected requirement obliges absence rather than a present state."""
+    return item.disposition is RequirementDisposition.CONSTRAINT or bool(
+        getattr(item, "removal", False)
+    )
+
+
+def requirement_is_positive_repair(item: RequirementBinding | Any) -> bool:
+    """True when a projected requirement is a repair whose obligation is a present state."""
+    return item.disposition is RequirementDisposition.REPAIR and not requirement_is_absence(item)
 
 
 class PreservationBinding(EditorContractModel):

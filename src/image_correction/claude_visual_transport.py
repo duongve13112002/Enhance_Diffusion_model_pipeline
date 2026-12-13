@@ -181,9 +181,13 @@ class ClaudeVisualVerifierTransport:
                     reserve_before_credentials=True,
                 )
             elif escalation is None:
-                completed = await self._client.complete(request, dict)
+                completed = await self._client.complete(
+                    request, dict, deadline=call.deadline_monotonic
+                )
             else:
-                completed = await self._complete_escalated(request, escalation)
+                completed = await self._complete_escalated(
+                    request, escalation, deadline=call.deadline_monotonic
+                )
             if self._transfers is not None:
                 self._transfers.add(
                     call.request_id,
@@ -216,7 +220,11 @@ class ClaudeVisualVerifierTransport:
                 self._active.pop(task, None)
 
     async def _complete_escalated(
-        self, request: ClaudeStageRequest, escalation: ClaudeVisualEscalationBinding
+        self,
+        request: ClaudeStageRequest,
+        escalation: ClaudeVisualEscalationBinding,
+        *,
+        deadline: float | None = None,
     ) -> ClaudeStageCompletion[dict[str, Any]]:
         """One call booked through the controller; a refused reservation maps when asked to.
 
@@ -231,6 +239,7 @@ class ClaudeVisualVerifierTransport:
                 dict,
                 job_id=escalation.job_id,
                 trigger=escalation.trigger,
+                deadline=deadline,
                 role_cap=escalation.role_cap,
             )
         except PlannerProviderError as error:
@@ -308,7 +317,8 @@ class ClaudeVisualVerifierTransport:
                 if remaining <= 0:
                     raise TimeoutError("Claude identity deadline expired")
                 return await asyncio.wait_for(
-                    self._client.complete(request, dict), timeout=remaining
+                    self._client.complete(request, dict, deadline=deadline_monotonic),
+                    timeout=remaining,
                 )
             finally:
                 with self._lock:

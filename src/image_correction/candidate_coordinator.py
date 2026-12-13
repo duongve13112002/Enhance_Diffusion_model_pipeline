@@ -1170,7 +1170,9 @@ class CandidateCoordinator:
                     and self._requires_final_count(job_id, route.service_id)
                     and (placement_judgement is None or placement_judgement.verified)
                 ):
-                    route_readings = await self._read_count_route(route, job_id, result)
+                    route_readings = await self._read_count_route(
+                        route, job_id, result, deadline_monotonic=work_deadline
+                    )
                     count_attested = self._count_attested(route, job_id, result, route_readings)
                 gate_counted = gate_counted or count_attested
                 if (
@@ -1805,7 +1807,12 @@ class CandidateCoordinator:
         return ()
 
     async def _read_count_route(
-        self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
+        self,
+        route: CandidateRoute,
+        job_id: str,
+        result: CorrectionPipelineResult,
+        *,
+        deadline_monotonic: float | None = None,
     ) -> CountRouteReadings | None:
         """The reading route's readings of this result, or ``None`` (verifier route, no plan).
 
@@ -1853,6 +1860,7 @@ class CandidateCoordinator:
             planner_provider_id=provenance.planner_provider_id,
             planner_model_id=provenance.planner_model_id,
             allow_cloud=allow_cloud,
+            deadline_monotonic=deadline_monotonic,
             original_prompt_sha256=original_prompt_sha256,
         )
 

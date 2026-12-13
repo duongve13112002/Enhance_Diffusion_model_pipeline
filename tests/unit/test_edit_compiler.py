@@ -287,3 +287,27 @@ def test_compiler_keeps_protected_requirements_and_each_binding_exactly_visible(
     assert f"Requirement [{protected.requirement_id}]: {protected.text}" in compiled.text
     assert "REGION:region-1" in compiled.text
     assert "Preserve: preserve-1." in compiled.text
+
+
+def test_v06_labels_removal_requirements_and_contract_rejects_non_repair_removal() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="only repair requirements can be removal targets"):
+        RequirementBinding(
+            requirement_id="req-bad",
+            text="hat",
+            disposition=RequirementDisposition.PROTECT,
+            mandatory=True,
+            removal=True,
+        )
+
+    payload = request_payload()
+    requirements = list(payload["requirements"])  # type: ignore[arg-type]
+    requirements[0] = requirements[0].model_copy(  # type: ignore[union-attr]
+        update={"text": "chiếc xe máy ở góc trái", "removal": True}
+    )
+    payload["requirements"] = tuple(requirements)
+    compiled = compile_edit_instruction(EditorRequest.model_validate(payload))
+    assert "- [requirement-1] (remove, mandatory) Remove: chiếc xe máy ở góc trái" in compiled.text
+    assert "(repair, mandatory) chiếc xe máy ở góc trái" not in compiled.text

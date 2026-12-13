@@ -9,9 +9,11 @@ from image_correction.audit_plan import (
     AuditPlan,
     EditOperation,
     EditOperationKind,
+    Requirement,
     RequirementKind,
     RequirementStatus,
 )
+from image_correction.change_kinds import ChangeKind
 from image_correction.editor_contracts import (
     PreservationBinding,
     RequirementBinding,
@@ -38,10 +40,28 @@ def membership_targets(edit: EditOperation) -> tuple[str, ...]:
     return ()
 
 
+def _edit_is_removal(item: Requirement, edit: EditOperation) -> bool:
+    change_kind = getattr(edit, "change_kind", None)
+    if change_kind is not None:
+        return change_kind is ChangeKind.OBJECT_REMOVE
+    return edit.operation is EditOperationKind.REMOVE and item.kind is not RequirementKind.COUNT
+
+
+def _is_removal_requirement(item: Requirement, bound_edits: Collection[EditOperation]) -> bool:
+    """True when a repair requirement names a target to remove rather than a present state."""
+    if item.kind is RequirementKind.NEGATIVE:
+        return True
+    return bool(bound_edits) and all(_edit_is_removal(item, edit) for edit in bound_edits)
+
+
 def editor_requirements(
     plan: AuditPlan, edits: tuple[EditOperation, ...], *, withheld: Collection[str] = ()
 ) -> tuple[tuple[RequirementBinding, ...], frozenset[str]]:
     repair_ids = {identifier for edit in edits for identifier in edit.requirement_ids}
+    edits_by_requirement: dict[str, list[EditOperation]] = {}
+    for edit in edits:
+        for identifier in edit.requirement_ids:
+            edits_by_requirement.setdefault(identifier, []).append(edit)
     membership_change = any(membership_targets(edit) for edit in edits)
     excluded = frozenset(withheld)
     if membership_change:
@@ -66,15 +86,21 @@ def editor_requirements(
     for item in plan.requirements:
         if item.id in excluded:
             continue
+        removal = False
         if item.id in repair_ids:
             disposition = RequirementDisposition.REPAIR
+            removal = _is_removal_requirement(item, edits_by_requirement.get(item.id, ()))
         elif membership_change and item.kind is RequirementKind.NEGATIVE:
             disposition = RequirementDisposition.CONSTRAINT
         else:
             disposition = RequirementDisposition.PROTECT
         bindings.append(
             RequirementBinding(
-                requirement_id=item.id, text=item.text, disposition=disposition, mandatory=True
+                requirement_id=item.id,
+                text=item.text,
+                disposition=disposition,
+                mandatory=True,
+                removal=removal,
             )
         )
     return tuple(bindings), excluded

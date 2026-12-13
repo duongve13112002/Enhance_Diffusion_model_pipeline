@@ -13,10 +13,11 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    requirement_is_absence,
 )
 from image_correction.flux_correction_prompt import (
     compile_flux_correction_instruction,
-    flux_correction_template,
+    flux_correction_template_for_request,
 )
 
 EDIT_INSTRUCTION_V06 = """TASK
@@ -182,9 +183,7 @@ def compile_flux_correction_edit_instruction(request: EditRequest) -> CompiledEd
         appendix_id=EditorAppendixId.NONE,
         text=text,
         template_sha256=hashlib.sha256(
-            flux_correction_template(
-                request.selected_mask_transport, rewritten=request.rewritten_intent is not None
-            ).encode("utf-8")
+            flux_correction_template_for_request(request).encode("utf-8")
         ).hexdigest(),
         sha256=hashlib.sha256(encoded).hexdigest(),
         utf8_bytes=len(encoded),
@@ -196,9 +195,17 @@ def _render_requirements(request: EditRequest) -> str:
     lines = []
     for item in request.requirements:
         authority = "mandatory" if item.mandatory else "optional"
-        lines.append(
-            f"- [{item.requirement_id}] ({item.disposition.value}, {authority}) {item.text}"
-        )
+        if item.disposition is RequirementDisposition.CONSTRAINT:
+            lines.append(
+                f"- [{item.requirement_id}] ({item.disposition.value}, {authority}) "
+                f"Keep absent: {item.text}"
+            )
+        elif requirement_is_absence(item):
+            lines.append(f"- [{item.requirement_id}] (remove, {authority}) Remove: {item.text}")
+        else:
+            lines.append(
+                f"- [{item.requirement_id}] ({item.disposition.value}, {authority}) {item.text}"
+            )
     return "\n".join(lines)
 
 

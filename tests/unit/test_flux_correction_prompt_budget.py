@@ -7,6 +7,7 @@ import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import yaml
@@ -884,3 +885,961 @@ def test_declared_tokenizer_files_equal_the_approved_component_manifest() -> Non
         if item["role"] == "tokenizer"
     }
     assert observed == FLUX_TOKENIZER_FILES
+
+
+def _required_results_section(prompt: str) -> str:
+    marker = "Required results:\n"
+    if marker not in prompt:
+        return ""
+    after = prompt.split(marker, 1)[1]
+    return after.split("\nChanges and permitted areas:", 1)[0]
+
+
+def _recorded_removal_plan(
+    *,
+    prompt: str,
+    target_span: str,
+    entity_span: str,
+    change_instruction: str,
+    region_purpose: str,
+) -> object:
+    from image_correction.audit_plan import (
+        AuditPlan,
+        AuditPlanValidationContext,
+        ObservationType,
+        RegionSelection,
+    )
+    from image_correction.change_kinds import (
+        ChangeKind,
+        ChangeKindGate,
+        ChangeScope,
+        grants_from_pairs,
+    )
+    from image_correction.contracts import CorrectionPolicy
+    from image_correction.observation_audit import (
+        EditProposal,
+        ObservationVerdict,
+        assemble_audit_plan,
+    )
+    from tests.support.planner_payload import model_item, model_ledger
+
+    rows = [
+        model_item(
+            prompt,
+            target_span,
+            "negative",
+            change_kind="object_remove",
+            requested_edit=True,
+            depends_on=(1,),
+            negative_target=1,
+        ),
+        model_item(
+            prompt,
+            entity_span,
+            "entity",
+            change_kind="object_add",
+        ),
+    ]
+    trusted = model_ledger(prompt, rows, edit_instruction=True)
+    verdicts = (
+        ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Seen."),
+        ObservationVerdict(RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Seen."),
+    )
+    proposals = {
+        0: EditProposal(
+            "existing_object",
+            target_span,
+            EditOperationKind.REMOVE,
+            change_instruction,
+            selection=RegionSelection.ONE,
+        )
+    }
+    payload = assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals)
+    payload["regions"][0]["purpose"] = region_purpose
+    allowed = grants_from_pairs([(ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET)])
+    gate = ChangeKindGate(
+        requested=allowed,
+        ceiling=allowed,
+        requirement_kinds={item.id: item.change_kind for item in trusted.requirements},
+        negative_requirement_ids=frozenset(
+            item.id for item in trusted.requirements if item.kind.value == "negative"
+        ),
+        requested_edit_requirement_ids=frozenset(
+            item.id for item in trusted.requirements if item.requested_edit
+        ),
+    )
+    return AuditPlan.validate_payload(
+        payload,
+        context=AuditPlanValidationContext(
+            original_prompt=prompt,
+            policy=CorrectionPolicy(max_extra_vlm_calls=0, change_kinds=()),
+            change_kind_gate=gate,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("prompt", "target_span", "entity_span", "instruction", "purpose"),
+    [
+        (
+            "Chỉ xóa chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác.",
+            "chiếc xe máy ở góc trái",
+            "xe máy",
+            "Remove the black and red scooter parked against the left wall, including its "
+            "kickstand and shadow, and fill the area with the matching wall and pavement.",
+            "Visible black and red scooter parked against the left wall selected for the edit.",
+        ),
+        (
+            "Remove the bicycle leaning against the wall.",
+            "the bicycle leaning against the wall",
+            "bicycle",
+            "Remove the red vintage bicycle with the wicker basket leaning against the white "
+            "brick wall, and fill the area with the matching white brick wall and cobblestone "
+            "pavement.",
+            "Visible red vintage bicycle with wicker basket leaning against the white brick wall "
+            "selected for the edit.",
+        ),
+    ],
+)
+def test_recorded_removal_prompts_express_removal_and_omit_required_results(
+    prompt: str, target_span: str, entity_span: str, instruction: str, purpose: str
+) -> None:
+    from image_correction.editor_projection import (
+        editor_requirements,
+        membership_targets,
+        preservation_bindings,
+        scope_preservation,
+    )
+
+    plan = _recorded_removal_plan(
+        prompt=prompt,
+        target_span=target_span,
+        entity_span=entity_span,
+        change_instruction=instruction,
+        region_purpose=purpose,
+    )
+    rendered = compile_flux_correction_plan(plan)  # type: ignore[arg-type]
+    assert "Required results:" not in rendered
+    assert f"- {target_span}" not in rendered
+    assert f"  For: {target_span}" not in rendered
+    assert f"  Remove: {target_span}" in rendered
+    assert f"- {instruction}" in rendered
+
+    # Check A == Check B parity via real EditRequest bindings.
+    requirements, excluded = editor_requirements(plan, plan.edits)  # type: ignore[attr-defined]
+    all_preservation, preservation_ids = preservation_bindings(plan.edits)  # type: ignore[attr-defined]
+    preservation = scope_preservation(all_preservation, excluded)
+    retained = {item.preservation_id for item in preservation}
+    edits = tuple(
+        SimpleNamespace(
+            edit_id=edit.id,
+            change_instruction=edit.change_instruction,
+            requirement_ids=edit.requirement_ids,
+            region_ids=edit.region_ids,
+            reference_ids=edit.reference_ids,
+            preservation_ids=tuple(
+                preservation_ids[text]
+                for text in edit.preserve_content
+                if preservation_ids[text] in retained
+            ),
+            membership_target_ids=membership_targets(edit),
+        )
+        for edit in plan.edits  # type: ignore[attr-defined]
+    )
+    regions = tuple(
+        SimpleNamespace(
+            region_id=region.id,
+            support_kind=RegionSupportKind.VISIBLE,
+            description=region.purpose,
+            edit_ids=(plan.edits[0].id,),  # type: ignore[attr-defined]
+            requirement_ids=plan.edits[0].requirement_ids,  # type: ignore[attr-defined]
+        )
+        for region in plan.regions  # type: ignore[attr-defined]
+    )
+    req_double = SimpleNamespace(
+        requirements=requirements,
+        regions=regions,
+        edits=edits,
+        preservation=preservation,
+        references=(),
+        region_guide=None,
+        native_mask=None,
+        selected_mask_transport=MaskTransport.NATIVE_MASK,
+        source=SimpleNamespace(descriptor=SimpleNamespace()),
+        prompt_revision="V06",
+        rewritten_intent=None,
+    )
+    compiled = compile_flux_correction_edit_instruction(req_double)  # type: ignore[arg-type]
+    assert compiled.text == rendered
+    assert (
+        compiled.template_sha256 != hashlib.sha256(b"Edit the SOURCE image in place.").hexdigest()
+    )
+
+
+def test_flux_prompt_class_sweep_across_operations_and_keep_constraints() -> None:
+    from image_correction.change_kinds import ChangeKind
+    from image_correction.editor_projection import editor_requirements
+
+    def row(
+        identifier: str,
+        kind: RequirementKind,
+        text: str,
+        *,
+        status: RequirementStatus = RequirementStatus.VIOLATED,
+        depends_on: tuple[str, ...] = (),
+        requested_edit: bool = False,
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=identifier,
+            kind=kind,
+            text=text,
+            status=status,
+            depends_on=depends_on,
+            requested_edit=requested_edit,
+            negative_target=None,
+            source=SimpleNamespace(start=None, end=None),
+        )
+
+    def _plan_ns(**fields: object) -> SimpleNamespace:
+        ns = SimpleNamespace(**fields)
+        ns.model_copy = lambda *, update: _plan_ns(**{**fields, **update})
+        return ns
+
+    # 1. Replace: old removed negative excluded from Required results, new item kept there.
+    replace_plan = _plan_ns(
+        edit_job="edit-v1",
+        requirements=[
+            row("r-old-neg", RequirementKind.NEGATIVE, "bát mì trên bàn", requested_edit=True),
+            row("r-new-ent", RequirementKind.ENTITY, "một bát phở bò"),
+            row(
+                "r-keep-neg",
+                RequirementKind.NEGATIVE,
+                "no extra bowls",
+                status=RequirementStatus.SATISFIED,
+            ),
+        ],
+        edits=[
+            SimpleNamespace(
+                id="ed-replace",
+                requirement_ids=("r-old-neg", "r-new-ent"),
+                operation=EditOperationKind.REPLACE,
+                change_kind=ChangeKind.OBJECT_REPLACE,
+                target_entity_ids=("e1",),
+                region_ids=("reg1",),
+                reference_ids=(),
+                change_instruction="Replace the noodle bowl with beef pho.",
+                preserve_content=("table surface",),
+                preserve_requirement_ids=None,
+                replacement_source_id=None,
+            )
+        ],
+        regions=[SimpleNamespace(id="reg1", kind="existing", purpose="Bowl area.")],
+    )
+    replace_text = compile_flux_correction_plan(replace_plan)  # type: ignore[arg-type]
+    required = _required_results_section(replace_text)
+    assert "một bát phở bò" in required
+    assert "bát mì trên bàn" not in required
+    assert "no extra bowls" not in required
+    assert "  Remove: bát mì trên bàn" in replace_text
+    assert "  For: một bát phở bò" in replace_text
+    assert "Keep absent:\n- no extra bowls\n" in replace_text
+
+    # 2. Counted removal (`kind=COUNT`, `operation=REMOVE`, `change_kind=OBJECT_REMOVE`).
+    cnt_plan = _plan_ns(
+        edit_job="edit-v1",
+        requirements=[row("r-cnt", RequirementKind.COUNT, "one of the birds")],
+        edits=[
+            SimpleNamespace(
+                id="ed-cnt",
+                requirement_ids=("r-cnt",),
+                operation=EditOperationKind.REMOVE,
+                change_kind=ChangeKind.OBJECT_REMOVE,
+                target_entity_ids=("e1",),
+                region_ids=("reg1",),
+                reference_ids=(),
+                change_instruction="Remove the middle sparrow from the wire.",
+                preserve_content=("wire and sky",),
+                preserve_requirement_ids=None,
+                replacement_source_id=None,
+            )
+        ],
+        regions=[SimpleNamespace(id="reg1", kind="existing", purpose="Middle sparrow.")],
+    )
+    cnt_text = compile_flux_correction_plan(cnt_plan)  # type: ignore[arg-type]
+    assert "Required results:" not in cnt_text
+    assert "  Remove: one of the birds" in cnt_text
+
+    # 3. Positive ADD and GLOBAL operations stay in Required results / For.
+    for op, ck, label_text, region_kind in (
+        (EditOperationKind.ADD, ChangeKind.OBJECT_ADD, "a small potted plant", "placement"),
+        (EditOperationKind.GLOBAL, ChangeKind.BACKGROUND, "Ha Long Bay background", "global"),
+    ):
+        pos_plan = _plan_ns(
+            edit_job="edit-v1",
+            requirements=[row("r-pos", RequirementKind.ENTITY, label_text)],
+            edits=[
+                SimpleNamespace(
+                    id="ed-pos",
+                    requirement_ids=("r-pos",),
+                    operation=op,
+                    change_kind=ck,
+                    target_entity_ids=("e1",) if op is not EditOperationKind.GLOBAL else (),
+                    region_ids=("reg1",),
+                    reference_ids=(),
+                    change_instruction=f"Update scene for {label_text}.",
+                    preserve_content=("subject pose",),
+                    preserve_requirement_ids=None,
+                    replacement_source_id=None,
+                )
+            ],
+            regions=[SimpleNamespace(id="reg1", kind=region_kind, purpose="Target area.")],
+        )
+        bindings, _ = editor_requirements(pos_plan, pos_plan.edits)  # type: ignore[arg-type]
+        assert not bindings[0].removal
+        pos_text = compile_flux_correction_plan(
+            pos_plan,  # type: ignore[arg-type]
+            mask_transport=(
+                MaskTransport.NONE if op is EditOperationKind.GLOBAL else MaskTransport.NATIVE_MASK
+            ),
+        )
+        assert label_text in _required_results_section(pos_text)
+        assert f"  For: {label_text}" in pos_text
+
+
+def _safe_target_strategy():
+    import unicodedata
+
+    from hypothesis import strategies as st
+
+    return (
+        st.text(
+            alphabet=st.characters(
+                whitelist_categories=("Ll", "Lu"),
+                whitelist_characters=" ",
+            ),
+            min_size=3,
+            max_size=24,
+        )
+        .map(lambda s: unicodedata.normalize("NFC", " ".join(s.split())))
+        .filter(
+            lambda s: (
+                len(s) >= 3
+                and "the" not in s.lower()
+                and "remove" not in s.lower()
+                and "add" not in s.lower()
+                and "green" not in s.lower()
+                and "lamp" not in s.lower()
+                and s not in "remove the , add green lamp"
+            )
+        )
+    )
+
+
+def _hypothesis_object_remove_property() -> None:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    @given(entity=_safe_target_strategy(), add_positive=st.booleans())
+    def _check(entity: str, add_positive: bool) -> None:
+        from image_correction.audit_plan import (
+            AuditPlan,
+            AuditPlanValidationContext,
+            ObservationType,
+            RegionSelection,
+        )
+        from image_correction.change_kinds import (
+            ChangeKind,
+            ChangeKindGate,
+            ChangeScope,
+            grants_from_pairs,
+        )
+        from image_correction.contracts import CorrectionPolicy
+        from image_correction.observation_audit import (
+            EditProposal,
+            ObservationVerdict,
+            assemble_audit_plan,
+        )
+        from tests.support.planner_payload import model_item, model_ledger
+
+        target = f"the {entity}"
+        add_text = "green lamp"
+        if add_positive:
+            prompt = f"remove {target}, {add_text}"
+            rows = [
+                model_item(
+                    prompt,
+                    target,
+                    "negative",
+                    change_kind="object_remove",
+                    requested_edit=True,
+                    depends_on=(2,),
+                    negative_target=2,
+                ),
+                model_item(
+                    prompt,
+                    add_text,
+                    "attribute",
+                    change_kind="attribute",
+                    depends_on=(3,),
+                ),
+                model_item(prompt, entity, "entity", change_kind="object_add"),
+                model_item(prompt, "lamp", "entity", change_kind="object_add"),
+            ]
+        else:
+            prompt = f"remove {target}"
+            rows = [
+                model_item(
+                    prompt,
+                    target,
+                    "negative",
+                    change_kind="object_remove",
+                    requested_edit=True,
+                    depends_on=(1,),
+                    negative_target=1,
+                ),
+                model_item(prompt, entity, "entity", change_kind="object_add"),
+            ]
+        trusted = model_ledger(prompt, rows, edit_instruction=True)
+        verdict_by_text = {
+            target: ObservationVerdict(
+                RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Seen."
+            ),
+            entity: ObservationVerdict(
+                RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Seen."
+            ),
+        }
+        proposal_by_text = {
+            target: EditProposal(
+                "existing_object",
+                target,
+                EditOperationKind.REMOVE,
+                "Remove target.",
+                selection=RegionSelection.ONE,
+            ),
+        }
+        if add_positive:
+            verdict_by_text[add_text] = ObservationVerdict(
+                RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Blue."
+            )
+            verdict_by_text["lamp"] = ObservationVerdict(
+                RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Seen."
+            )
+            proposal_by_text[add_text] = EditProposal(
+                "existing_object",
+                "lamp",
+                EditOperationKind.ATTRIBUTE,
+                "Paint lamp green.",
+                selection=RegionSelection.ONE,
+            )
+        verdicts = tuple(verdict_by_text[item.text] for item in trusted.requirements)
+        proposals = {
+            index: proposal_by_text[item.text]
+            for index, item in enumerate(trusted.requirements)
+            if item.text in proposal_by_text
+        }
+        payload = assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals)
+        allowed = grants_from_pairs(
+            [
+                (ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET),
+                (ChangeKind.OBJECT_ADD, ChangeScope.TARGET),
+                (ChangeKind.ATTRIBUTE, ChangeScope.TARGET),
+            ]
+        )
+        gate = ChangeKindGate(
+            requested=allowed,
+            ceiling=allowed,
+            requirement_kinds={item.id: item.change_kind for item in trusted.requirements},
+            negative_requirement_ids=frozenset(
+                item.id for item in trusted.requirements if item.kind.value == "negative"
+            ),
+            requested_edit_requirement_ids=frozenset(
+                item.id for item in trusted.requirements if item.requested_edit
+            ),
+        )
+        plan = AuditPlan.validate_payload(
+            payload,
+            context=AuditPlanValidationContext(
+                original_prompt=prompt,
+                policy=CorrectionPolicy(max_extra_vlm_calls=0, change_kinds=()),
+                change_kind_gate=gate,
+            ),
+        )
+        assert plan.edits
+        rendered = compile_flux_correction_plan(plan)
+        assert target not in _required_results_section(rendered)
+        assert f"  Remove: {target}" in rendered
+        if add_positive:
+            assert add_text in _required_results_section(rendered)
+        else:
+            assert "Required results:" not in rendered
+
+    _check()
+
+
+def test_hypothesis_object_remove_target_never_in_required_results() -> None:
+    _hypothesis_object_remove_property()
+
+
+def _section_between(text: str, start_marker: str, stop_markers: tuple[str, ...]) -> str:
+    if start_marker not in text:
+        return ""
+    after = text.split(start_marker, 1)[1]
+    end = len(after)
+    for marker in stop_markers:
+        pos = after.find(marker)
+        if pos != -1 and pos < end:
+            end = pos
+    return after[:end]
+
+
+def _compile_all_routes(request: Any) -> dict[str, str]:
+    from image_correction.edit_compiler import compile_edit_instruction
+    from image_correction.local_editor import compile_sdxl_clip_instruction
+    from image_correction.openai_images_editor import compile_images_edit_instruction
+    from image_correction.reference_prompt_compiler import (
+        ROUTE_PROMPT_IDS,
+        compile_gemini_instruction,
+    )
+
+    masked = request.model_copy(
+        update={
+            "selected_mask_transport": MaskTransport.NATIVE_MASK,
+            "region_guide": None,
+        }
+    )
+    unmasked = request.model_copy(
+        update={
+            "selected_mask_transport": MaskTransport.NONE,
+            "native_mask": None,
+            "region_guide": None,
+        }
+    )
+    compiled = {
+        "FLUX_CORRECTION_COMPACT_V1": compile_images_edit_instruction(
+            masked, projection="flux_correction_compact_v1", reference_tag_style=None
+        ).text,
+        "FLUX_REFERENCE_COMPACT_V2": compile_images_edit_instruction(
+            masked, projection="flux_reference_compact_v2", reference_tag_style=None
+        ).text,
+        "QWEN_IMAGE_INDEXED_V1": compile_images_edit_instruction(
+            unmasked, projection="qwen_image_indexed_v1", reference_tag_style="qwen_angle"
+        ).text,
+        "GEMINI_INDEXED_V1": compile_gemini_instruction(unmasked).text,
+        "EDIT_INSTRUCTION_V06": compile_edit_instruction(masked).text,
+        "SDXL_CLIP_V1": compile_sdxl_clip_instruction(masked).text,
+    }
+    assert frozenset(compiled) == ROUTE_PROMPT_IDS
+    return compiled
+
+
+@pytest.mark.parametrize(
+    ("count_text", "entity_text", "instruction"),
+    [
+        ("Three red apples", "red apple", "Remove the extra apple so three red apples remain."),
+        ("3 quả táo đỏ", "quả táo đỏ", "Xóa bớt một quả táo để còn lại 3 quả táo đỏ."),
+    ],
+)
+def test_t1_count_surplus_remove_stays_positive_across_all_route_compilers(
+    count_text: str, entity_text: str, instruction: str
+) -> None:
+    from image_correction.change_kinds import ChangeKind
+    from image_correction.editor_contracts import (
+        EditBinding,
+        RegionBinding,
+        RegionSupportKind,
+        RequirementBinding,
+        RequirementDisposition,
+        requirement_is_absence,
+        requirement_is_positive_repair,
+    )
+    from image_correction.editor_projection import editor_requirements
+    from tests.unit.test_reference_prompt_compiler import build_request
+
+    plan = SimpleNamespace(
+        requirements=[
+            SimpleNamespace(
+                id="r-count",
+                kind=RequirementKind.COUNT,
+                text=count_text,
+                status=RequirementStatus.VIOLATED,
+                depends_on=("r-ent",),
+                requested_edit=False,
+            ),
+            SimpleNamespace(
+                id="r-ent",
+                kind=RequirementKind.ENTITY,
+                text=entity_text,
+                status=RequirementStatus.SATISFIED,
+                depends_on=(),
+                requested_edit=False,
+            ),
+        ],
+        edits=[
+            SimpleNamespace(
+                id="ed-count",
+                requirement_ids=("r-count",),
+                operation=EditOperationKind.REMOVE,
+                change_kind=ChangeKind.COUNT,
+                target_entity_ids=("e-apple",),
+                region_ids=("reg1",),
+                reference_ids=(),
+                change_instruction=instruction,
+                preserve_content=("wooden bowl",),
+                preserve_requirement_ids=None,
+                replacement_source_id=None,
+            )
+        ],
+        regions=[SimpleNamespace(id="reg1", kind="existing", purpose="One surplus red apple.")],
+    )
+    plan.model_copy = lambda *, update: plan
+    bindings, _ = editor_requirements(plan, tuple(plan.edits))  # type: ignore[arg-type]
+    by_id = {item.requirement_id: item for item in bindings}
+    assert by_id["r-count"].disposition is RequirementDisposition.REPAIR
+    assert not by_id["r-count"].removal
+    assert not requirement_is_absence(by_id["r-count"])
+    assert requirement_is_positive_repair(by_id["r-count"])
+
+    base = build_request(transport=MaskTransport.NATIVE_MASK)
+    req = base.model_copy(
+        update={
+            "requirements": (
+                RequirementBinding(
+                    requirement_id="r-count",
+                    text=count_text,
+                    disposition=RequirementDisposition.REPAIR,
+                    mandatory=True,
+                    removal=by_id["r-count"].removal,
+                ),
+                RequirementBinding(
+                    requirement_id="r-ent",
+                    text=entity_text,
+                    disposition=RequirementDisposition.PROTECT,
+                    mandatory=True,
+                ),
+            ),
+            "regions": (
+                RegionBinding(
+                    region_id="reg1",
+                    support_kind=RegionSupportKind.VISIBLE,
+                    requirement_ids=("r-count",),
+                    edit_ids=("ed-count",),
+                    source_sha256=base.source.descriptor.sha256,
+                    description="One surplus red apple.",
+                ),
+            ),
+            "edits": (
+                EditBinding(
+                    edit_id="ed-count",
+                    requirement_ids=("r-count",),
+                    region_ids=("reg1",),
+                    preservation_ids=("preserve-1",),
+                    change_instruction=instruction,
+                ),
+            ),
+            "native_mask": base.native_mask.model_copy(  # type: ignore[union-attr]
+                update={"region_ids": ("reg1",), "edit_ids": ("ed-count",)}
+            ),
+        }
+    )
+    rendered = _compile_all_routes(req)
+    assert f"- {count_text}" in _required_results_section(rendered["FLUX_CORRECTION_COMPACT_V1"])
+    assert f"  For: {count_text}" in rendered["FLUX_CORRECTION_COMPACT_V1"]
+    assert f"Remove: {count_text}" not in rendered["FLUX_CORRECTION_COMPACT_V1"]
+    for prompt_id in ("FLUX_REFERENCE_COMPACT_V2", "QWEN_IMAGE_INDEXED_V1", "GEMINI_INDEXED_V1"):
+        outcomes = _section_between(rendered[prompt_id], "Required outcomes:\n", ("\nChanges:",))
+        assert f"- {count_text}" in outcomes
+        assert f"For: {count_text}" in rendered[prompt_id]
+        assert f"Remove: {count_text}" not in rendered[prompt_id]
+    assert f"- [r-count] (repair, mandatory) {count_text}" in rendered["EDIT_INSTRUCTION_V06"]
+    assert f"Remove: {count_text}" not in rendered["EDIT_INSTRUCTION_V06"]
+    assert rendered["SDXL_CLIP_V1"].startswith(count_text)
+
+
+def test_constraint_negatives_and_sdxl_removals_across_all_route_compilers() -> None:
+    from image_correction.editor_contracts import (
+        EditBinding,
+        RegionBinding,
+        RegionSupportKind,
+        RequirementBinding,
+        RequirementDisposition,
+    )
+    from tests.unit.test_reference_prompt_compiler import build_request
+
+    removed_target = "the bicycle leaning against the wall."
+    text_constraint = '"SALE"'
+    vi_constraint = "không có người đi bộ"
+    instruction = "Clean brick wall filling the left edge."
+    base = build_request(transport=MaskTransport.NATIVE_MASK)
+    req = base.model_copy(
+        update={
+            "requirements": (
+                RequirementBinding(
+                    requirement_id="req-rem",
+                    text=removed_target,
+                    disposition=RequirementDisposition.REPAIR,
+                    mandatory=True,
+                    removal=True,
+                ),
+                RequirementBinding(
+                    requirement_id="req-sale",
+                    text=text_constraint,
+                    disposition=RequirementDisposition.CONSTRAINT,
+                    mandatory=True,
+                ),
+                RequirementBinding(
+                    requirement_id="req-vi",
+                    text=vi_constraint,
+                    disposition=RequirementDisposition.CONSTRAINT,
+                    mandatory=True,
+                ),
+                RequirementBinding(
+                    requirement_id="req-keep",
+                    text="Brick wall stays intact.",
+                    disposition=RequirementDisposition.PROTECT,
+                    mandatory=True,
+                ),
+            ),
+            "regions": (
+                RegionBinding(
+                    region_id="reg1",
+                    support_kind=RegionSupportKind.VISIBLE,
+                    requirement_ids=("req-rem",),
+                    edit_ids=("ed1",),
+                    source_sha256=base.source.descriptor.sha256,
+                    description="Left brick wall area.",
+                ),
+            ),
+            "edits": (
+                EditBinding(
+                    edit_id="ed1",
+                    requirement_ids=("req-rem",),
+                    region_ids=("reg1",),
+                    preservation_ids=("preserve-1",),
+                    change_instruction=instruction,
+                ),
+            ),
+            "native_mask": base.native_mask.model_copy(  # type: ignore[union-attr]
+                update={"region_ids": ("reg1",), "edit_ids": ("ed1",)}
+            ),
+        }
+    )
+    rendered = _compile_all_routes(req)
+    compact = rendered["FLUX_CORRECTION_COMPACT_V1"]
+    assert "Required results:" not in compact
+    assert f"  Remove: {removed_target}" in compact
+    assert f"Keep absent:\n- {text_constraint}\n- {vi_constraint}\n" in compact
+
+    for prompt_id in ("FLUX_REFERENCE_COMPACT_V2", "QWEN_IMAGE_INDEXED_V1", "GEMINI_INDEXED_V1"):
+        text = rendered[prompt_id]
+        assert "Required outcomes:" not in text
+        assert f"Remove: {removed_target}" in text
+        keep_absent = _section_between(text, "Keep absent:\n", ("\nReturn ", "\nKeep "))
+        assert f"- {text_constraint}" in keep_absent
+        assert f"- {vi_constraint}" in keep_absent
+    for negative in ("do not", "don't", "never", "avoid", "no "):
+        assert negative not in rendered["FLUX_REFERENCE_COMPACT_V2"].casefold()
+
+    v06 = rendered["EDIT_INSTRUCTION_V06"]
+    assert f"- [req-rem] (remove, mandatory) Remove: {removed_target}" in v06
+    assert f"- [req-sale] (constraint, mandatory) Keep absent: {text_constraint}" in v06
+    assert f"- [req-vi] (constraint, mandatory) Keep absent: {vi_constraint}" in v06
+    assert f"(constraint, mandatory) {text_constraint}" not in v06
+
+    sdxl = rendered["SDXL_CLIP_V1"]
+    assert removed_target.rstrip(".") not in sdxl
+    assert text_constraint not in sdxl
+    assert vi_constraint not in sdxl
+    assert sdxl == f"{instruction.rstrip('.')}."
+
+
+def test_hypothesis_polarity_across_all_route_prompt_ids() -> None:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    from image_correction.change_kinds import ChangeKind
+    from image_correction.editor_contracts import (
+        EditBinding,
+        RegionBinding,
+        RegionSupportKind,
+        RequirementBinding,
+        RequirementDisposition,
+        requirement_is_absence,
+        requirement_is_positive_repair,
+    )
+    from image_correction.editor_projection import editor_requirements
+    from tests.unit.test_reference_prompt_compiler import build_request
+
+    base = build_request(transport=MaskTransport.NATIVE_MASK)
+
+    @given(
+        kind=st.sampled_from(tuple(RequirementKind)),
+        disposition=st.sampled_from(tuple(RequirementDisposition)),
+        operation=st.sampled_from(tuple(EditOperationKind)),
+        change_kind=st.sampled_from((None, *tuple(ChangeKind))),
+        vi_mode=st.booleans(),
+    )
+    def _check(
+        kind: RequirementKind,
+        disposition: RequirementDisposition,
+        operation: EditOperationKind,
+        change_kind: ChangeKind | None,
+        vi_mode: bool,
+    ) -> None:
+        item_text = "mục tiêu thử nghiệm độc nhất" if vi_mode else "unique target token xyz"
+        pos_text = "kết quả dương tính cố định" if vi_mode else "baseline positive state abc"
+
+        if disposition is RequirementDisposition.REPAIR:
+            plan_req = SimpleNamespace(
+                id="r-subject",
+                kind=kind,
+                text=item_text,
+                status=RequirementStatus.VIOLATED,
+                depends_on=(),
+                requested_edit=(kind is RequirementKind.NEGATIVE),
+            )
+            plan_edit = SimpleNamespace(
+                id="ed-1",
+                requirement_ids=("r-subject",),
+                operation=operation,
+                change_kind=change_kind,
+                target_entity_ids=("e-1",) if operation is not EditOperationKind.GLOBAL else (),
+                region_ids=("reg-1",),
+                reference_ids=(),
+                change_instruction="Perform the requested visual change.",
+                preserve_content=("scene background",),
+                preserve_requirement_ids=None,
+                replacement_source_id=None,
+            )
+            plan = SimpleNamespace(
+                requirements=[plan_req],
+                edits=[plan_edit],
+                regions=[SimpleNamespace(id="reg-1", kind="existing", purpose="Target region.")],
+            )
+            plan.model_copy = lambda *, update: plan
+            bindings, _ = editor_requirements(plan, (plan_edit,))  # type: ignore[arg-type]
+            subject_binding = bindings[0]
+            expected_removal = (
+                kind is RequirementKind.NEGATIVE
+                or change_kind is ChangeKind.OBJECT_REMOVE
+                or (
+                    change_kind is None
+                    and operation is EditOperationKind.REMOVE
+                    and kind is not RequirementKind.COUNT
+                )
+            )
+            assert subject_binding.disposition is RequirementDisposition.REPAIR
+            assert subject_binding.removal is expected_removal
+            expected_absence = expected_removal
+        else:
+            subject_binding = RequirementBinding(
+                requirement_id="r-subject",
+                text=item_text,
+                disposition=disposition,
+                mandatory=True,
+                removal=False,
+            )
+            expected_absence = disposition is RequirementDisposition.CONSTRAINT
+
+        assert requirement_is_absence(subject_binding) is expected_absence
+        assert requirement_is_positive_repair(subject_binding) is (
+            disposition is RequirementDisposition.REPAIR and not expected_absence
+        )
+
+        # Keep one independent positive repair so every EditRequest stays valid across compilers.
+        pos_binding = RequirementBinding(
+            requirement_id="r-pos",
+            text=pos_text,
+            disposition=RequirementDisposition.REPAIR,
+            mandatory=True,
+            removal=False,
+        )
+        edit_reqs = (
+            ("r-pos", "r-subject") if disposition is RequirementDisposition.REPAIR else ("r-pos",)
+        )
+        req = base.model_copy(
+            update={
+                "requirements": (pos_binding, subject_binding),
+                "regions": (
+                    RegionBinding(
+                        region_id="reg-1",
+                        support_kind=RegionSupportKind.VISIBLE,
+                        requirement_ids=edit_reqs,
+                        edit_ids=("ed-1",),
+                        source_sha256=base.source.descriptor.sha256,
+                        description="Target region.",
+                    ),
+                ),
+                "edits": (
+                    EditBinding(
+                        edit_id="ed-1",
+                        requirement_ids=edit_reqs,
+                        region_ids=("reg-1",),
+                        preservation_ids=("preserve-1",),
+                        change_instruction="Perform the requested visual change.",
+                    ),
+                ),
+                "native_mask": base.native_mask.model_copy(  # type: ignore[union-attr]
+                    update={"region_ids": ("reg-1",), "edit_ids": ("ed-1",)}
+                ),
+            }
+        )
+        rendered = _compile_all_routes(req)
+
+        compact = rendered["FLUX_CORRECTION_COMPACT_V1"]
+        compact_req = _required_results_section(compact)
+        compact_absent = _section_between(compact, "Keep absent:\n", ("\nMatch ",))
+        if requirement_is_positive_repair(subject_binding):
+            assert f"- {item_text}" in compact_req
+            assert f"  For: {item_text}" in compact
+            assert item_text not in compact_absent
+        elif disposition is RequirementDisposition.CONSTRAINT:
+            assert item_text not in compact_req
+            assert f"- {item_text}" in compact_absent
+        elif expected_absence:
+            assert item_text not in compact_req
+            assert f"  Remove: {item_text}" in compact
+            assert item_text not in compact_absent
+        else:
+            assert item_text not in compact_req
+            assert item_text not in compact_absent
+
+        for prompt_id in (
+            "FLUX_REFERENCE_COMPACT_V2",
+            "QWEN_IMAGE_INDEXED_V1",
+            "GEMINI_INDEXED_V1",
+        ):
+            text = rendered[prompt_id]
+            outcomes = _section_between(text, "Required outcomes:\n", ("\nChanges:",))
+            keep_absent = _section_between(text, "Keep absent:\n", ("\nReturn ",))
+            if requirement_is_positive_repair(subject_binding):
+                assert f"- {item_text}" in outcomes
+                assert f"For: {item_text}" in text
+                assert item_text not in keep_absent
+            elif disposition is RequirementDisposition.CONSTRAINT:
+                assert item_text not in outcomes
+                assert f"- {item_text}" in keep_absent
+            elif expected_absence:
+                assert item_text not in outcomes
+                assert f"Remove: {item_text}" in text
+                assert item_text not in keep_absent
+            else:
+                assert item_text not in outcomes
+                assert item_text not in keep_absent
+
+        v06 = rendered["EDIT_INSTRUCTION_V06"]
+        if disposition is RequirementDisposition.CONSTRAINT:
+            assert f"- [r-subject] (constraint, mandatory) Keep absent: {item_text}" in v06
+        elif expected_absence:
+            assert f"- [r-subject] (remove, mandatory) Remove: {item_text}" in v06
+        elif disposition is RequirementDisposition.REPAIR:
+            assert f"- [r-subject] (repair, mandatory) {item_text}" in v06
+        else:
+            assert f"- [r-subject] (protect, mandatory) {item_text}" in v06
+
+        sdxl = rendered["SDXL_CLIP_V1"]
+        if requirement_is_positive_repair(subject_binding):
+            assert item_text in sdxl
+        else:
+            assert item_text not in sdxl
+
+    _check()

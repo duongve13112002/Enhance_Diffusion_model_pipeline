@@ -16,6 +16,8 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    requirement_is_absence,
+    requirement_is_positive_repair,
 )
 
 FLUX_CORRECTION_PROJECTION: Final[Literal["flux_correction_compact_v1"]] = (
@@ -38,11 +40,18 @@ FLUX_CORRECTION_UNMASKED_TEMPLATE_V1: Final = FLUX_CORRECTION_TEMPLATE_V1.replac
 )
 
 
-def flux_correction_template(mask_transport: MaskTransport, *, rewritten: bool = False) -> str:
+def flux_correction_template(
+    mask_transport: MaskTransport,
+    *,
+    rewritten: bool = False,
+    has_repairs: bool = True,
+    has_constraints: bool = False,
+) -> str:
     """Select only the two FLUX transport modes this projection can express.
 
-    ``rewritten`` adds the bound-rewrite marker after the preservation list; without it the
-    template is exactly the committed one, so every earlier template digest is unchanged.
+    ``rewritten`` adds the bound-rewrite marker after preservation/constraints; without
+    ``rewritten``, ``not has_repairs`` or ``has_constraints``, the template is the committed
+    one so earlier template digests stay unchanged.
     """
 
     if mask_transport is MaskTransport.NATIVE_MASK:
@@ -51,16 +60,47 @@ def flux_correction_template(mask_transport: MaskTransport, *, rewritten: bool =
         template = FLUX_CORRECTION_UNMASKED_TEMPLATE_V1
     else:
         raise ValueError("the FLUX correction projection cannot describe a visual guide")
+    if not has_repairs:
+        template = template.replace("Required results:\n{{REPAIRS}}\n", "", 1)
+    if has_constraints:
+        template = template.replace(
+            "{{PRESERVATION}}\n", "{{PRESERVATION}}\nKeep absent:\n{{CONSTRAINTS}}\n", 1
+        )
     if rewritten:
-        template = template.replace("{{PRESERVATION}}\n", "{{PRESERVATION}}\n{{REWRITE}}\n", 1)
+        anchor = "{{CONSTRAINTS}}\n" if has_constraints else "{{PRESERVATION}}\n"
+        template = template.replace(anchor, f"{anchor}{{{{REWRITE}}}}\n", 1)
     return template
+
+
+def _positive_repairs(request: EditRequest) -> tuple[str, ...]:
+    return tuple(item.text for item in request.requirements if requirement_is_positive_repair(item))
+
+
+def _negative_constraints(request: EditRequest) -> tuple[str, ...]:
+    return tuple(
+        item.text
+        for item in request.requirements
+        if item.disposition is RequirementDisposition.CONSTRAINT
+    )
+
+
+def flux_correction_template_for_request(request: EditRequest) -> str:
+    """Return the exact template string used when compiling ``request``."""
+
+    return flux_correction_template(
+        request.selected_mask_transport,
+        rewritten=request.rewritten_intent is not None,
+        has_repairs=bool(_positive_repairs(request)),
+        has_constraints=bool(_negative_constraints(request)),
+    )
 
 
 def _render(
     *,
     repairs: tuple[str, ...],
+    constraints: tuple[str, ...],
     protected: tuple[str, ...],
-    changes: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...],
+    changes: tuple[tuple[str, tuple[tuple[str, bool], ...], tuple[str, ...]], ...],
     preservation: tuple[str, ...],
     mask_transport: MaskTransport,
     rewrite_lines: list[str],
@@ -68,31 +108,43 @@ def _render(
     change_lines = []
     for change, requirements, areas in changes:
         change_lines.append(f"- {change}")
-        change_lines.extend(f"  For: {requirement}" for requirement in requirements)
+        for requirement_text, is_removal in requirements:
+            label = "Remove" if is_removal else "For"
+            change_lines.append(f"  {label}: {requirement_text}")
         change_lines.extend(f"  Area: {area}" for area in areas)
     # One shared preservation clause, with exact reviewed texts and no repeated IDs.
-    values = {
-        "{{REPAIRS}}": "\n".join(f"- {text}" for text in repairs),
+    values: dict[str, str] = {
         "{{CHANGES}}": "\n".join(change_lines),
         "{{PRESERVATION}}": "\n".join(
             f"- {text}" for text in dict.fromkeys((*protected, *preservation))
         ),
     }
+    if repairs:
+        values["{{REPAIRS}}"] = "\n".join(f"- {text}" for text in repairs)
+    if constraints:
+        values["{{CONSTRAINTS}}"] = "\n".join(f"- {text}" for text in constraints)
     if rewrite_lines:
         values["{{REWRITE}}"] = "\n".join(rewrite_lines)
-    template = flux_correction_template(mask_transport, rewritten=bool(rewrite_lines))
+    template = flux_correction_template(
+        mask_transport,
+        rewritten=bool(rewrite_lines),
+        has_repairs=bool(repairs),
+        has_constraints=bool(constraints),
+    )
     if any(template.count(marker) != 1 for marker in values):
         raise ValueError("compact FLUX instruction lost a reviewed requirement")
     result = re.sub(
-        r"\{\{(?:REPAIRS|CHANGES|PRESERVATION|REWRITE)\}\}",
+        r"\{\{(?:REPAIRS|CONSTRAINTS|CHANGES|PRESERVATION|REWRITE)\}\}",
         lambda match: values[match.group()],
         template,
     )
     required_texts = (
         *repairs,
+        *constraints,
         *protected,
         *preservation,
         *(change for change, _, _ in changes),
+        *(req_text for _, requirements, _ in changes for req_text, _ in requirements),
         *(area for _, _, areas in changes for area in areas),
         *rewrite_lines,
     )
@@ -126,13 +178,10 @@ def compile_flux_correction_instruction(request: EditRequest) -> str:
         region.region_id: f"{region.support_kind.value}: {region.description}"
         for region in request.regions
     }
-    requirements = {item.requirement_id: item.text for item in request.requirements}
+    requirements = {item.requirement_id: item for item in request.requirements}
     return _render(
-        repairs=tuple(
-            item.text
-            for item in request.requirements
-            if item.disposition is not RequirementDisposition.PROTECT
-        ),
+        repairs=_positive_repairs(request),
+        constraints=_negative_constraints(request),
         protected=tuple(
             item.text
             for item in request.requirements
@@ -141,7 +190,10 @@ def compile_flux_correction_instruction(request: EditRequest) -> str:
         changes=tuple(
             (
                 edit.change_instruction,
-                tuple(requirements[item] for item in edit.requirement_ids),
+                tuple(
+                    (requirements[item].text, requirement_is_absence(requirements[item]))
+                    for item in edit.requirement_ids
+                ),
                 tuple(regions[item] for item in edit.region_ids),
             )
             for edit in request.edits

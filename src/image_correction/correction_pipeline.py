@@ -1952,17 +1952,11 @@ class CorrectionPipeline:
                             deadline_monotonic=work.deadline_monotonic,
                             **_withheld_kwargs(work),
                         )
-                elif composite is None:
-                    with self._timed("visual_verify"):
-                        visual = self._use(
-                            work,
-                            self._visual_verifier,
-                            request,
-                            editor_result,
-                            technical,
-                            **_withheld_kwargs(work),
-                        )
                 else:
+                    verify_kwargs = _single_pass_verify_kwargs(
+                        work,
+                        final_candidate=None if composite is None else composite.final,
+                    )
                     with self._timed("visual_verify"):
                         visual = self._use(
                             work,
@@ -1970,8 +1964,7 @@ class CorrectionPipeline:
                             request,
                             editor_result,
                             technical,
-                            final_candidate=composite.final,
-                            **_withheld_kwargs(work),
+                            **verify_kwargs,
                         )
             except AutoReferenceRevokedError as error:
                 return _revoked(
@@ -2858,6 +2851,24 @@ class _WithheldKwargs(TypedDict, total=False):
     withheld_requirement_ids: tuple[str, ...]
     withheld_preservation_ids: tuple[str, ...]
     placer_not_applicable_ids: frozenset[str]
+
+
+class _SinglePassVerifyKwargs(_WithheldKwargs, total=False):
+    final_candidate: ImagePayload
+    deadline_monotonic: float
+
+
+def _single_pass_verify_kwargs(
+    work: CorrectionPipelineInput,
+    *,
+    final_candidate: ImagePayload | None,
+) -> _SinglePassVerifyKwargs:
+    values: _SinglePassVerifyKwargs = dict(_withheld_kwargs(work))  # type: ignore[assignment]
+    if final_candidate is not None:
+        values["final_candidate"] = final_candidate
+    if work.deadline_monotonic is not None:
+        values["deadline_monotonic"] = work.deadline_monotonic
+    return values
 
 
 def _withheld_kwargs(work: CorrectionPipelineInput) -> _WithheldKwargs:

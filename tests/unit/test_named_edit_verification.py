@@ -1989,3 +1989,359 @@ def test_named_edit_audit_slot_accounting_invariant(
         under_audit = build_profile(booked_audit - 1, tag="under")
         with pytest.raises(ValueError, match="audit ceiling"):
             validate_edit_capacity(resolved.project_paths, under_audit)
+
+
+def test_single_pass_correction_pipeline_admits_named_edit_with_deadline_and_refuses_without(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RC-7 regression: single-pass CorrectionPipeline forwards work.deadline_monotonic to
+    PipelineVisualVerifier -> NamedEditStageClient, and refuses cleanly when None."""
+
+    from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+    from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+    from image_correction.correction_pipeline import (
+        CorrectionPipeline,
+        PipelineStatus,
+    )
+    from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+    from image_correction.evaluation_replay import (
+        ReplayExpectations,
+        canonical_plan_sha256,
+        import_reviewed_plan_replay,
+    )
+    from image_correction.visual_composition import (
+        PipelineVisualVerifier,
+        ReviewedVisualContext,
+        VisualEvidenceStore,
+        visual_verifier_settings_from_runtime,
+    )
+    from image_correction.visual_verifier import VisualVerifier
+    from tests.registry_authority_fixtures import review_registry
+    from tests.unit.claude_fixtures import message as fake_message
+    from tests.unit.test_correction_pipeline import (
+        CONFIG_SHA256 as CP_CONFIG_SHA256,
+    )
+    from tests.unit.test_correction_pipeline import (
+        audit_context as cp_audit_context,
+    )
+    from tests.unit.test_correction_pipeline import (
+        edit_plan_payload as cp_edit_plan_payload,
+    )
+    from tests.unit.test_correction_pipeline import (
+        edit_request as cp_edit_request,
+    )
+    from tests.unit.test_correction_pipeline import (
+        editor_result as cp_editor_result,
+    )
+    from tests.unit.test_correction_pipeline import (
+        pipeline_input as cp_pipeline_input,
+    )
+    from tests.unit.test_correction_pipeline import (
+        technical_report as cp_technical_report,
+    )
+
+    resolved, source, candidate = owned_edit
+    import shutil
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if not (resolved.project_paths.root / "prompts").exists():
+        shutil.copytree(repo_root / "prompts", resolved.project_paths.root / "prompts")
+    source_binding = admit(resolved, source)
+    prompt_sha = sha256(PROMPT.encode())
+    source_sha = sha256(source)
+    plan_payload = cp_edit_plan_payload()
+    plan_payload["requirements"][0]["source"]["span"] = "màu đỏ"  # type: ignore[index]
+    named_audit_ctx = AuditPlanValidationContext.model_validate(
+        cp_audit_context().model_dump(mode="python") | {"original_prompt": PROMPT}
+    )
+    validated_plan = AuditPlan.validate_payload(plan_payload, context=named_audit_ctx)
+    replay = import_reviewed_plan_replay(
+        {
+            "plan": plan_payload,
+            "provenance": {
+                "replay_id": "replay-1",
+                "plan_id": "plan-1",
+                "evidence_source": "qwen_live",
+                "planner_provider_id": "qwen",
+                "planner_model_id": "qwen3.5-2b",
+                "prompt_revision": "V06",
+                "prompt_sha256": prompt_sha,
+                "source_sha256": source_sha,
+                "config_sha256": CP_CONFIG_SHA256,
+                "plan_sha256": canonical_plan_sha256(validated_plan),
+                "reviewed": True,
+                "frozen": True,
+                "reviewed_by": "reviewer-1",
+            },
+        },
+        context=named_audit_ctx,
+        expected=ReplayExpectations(
+            evidence_source="qwen_live",
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            reviewed_by="reviewer-1",
+            prompt_revision="V06",
+            prompt_sha256=prompt_sha,
+            source_sha256=source_sha,
+            config_sha256=CP_CONFIG_SHA256,
+        ),
+    )
+    base_req = cp_edit_request(replay)
+    source_payload = base_req.source.model_copy(
+        update={
+            "descriptor": base_req.source.descriptor.model_copy(
+                update={
+                    "sha256": source_sha,
+                    "byte_count": len(source),
+                    "size": base_req.source.descriptor.size.model_copy(
+                        update={"width": 32, "height": 32}
+                    ),
+                }
+            ),
+            "data": source,
+        }
+    )
+    req = base_req.model_copy(
+        update={
+            "source": source_payload,
+            "regions": tuple(
+                r.model_copy(update={"source_sha256": source_sha}) for r in base_req.regions
+            ),
+        }
+    )
+    cand_payload = source_payload.model_copy(
+        update={
+            "descriptor": source_payload.descriptor.model_copy(
+                update={
+                    "image_id": "candidate-1",
+                    "role": source_payload.descriptor.role.__class__.CANDIDATE,
+                    "sha256": sha256(candidate),
+                    "byte_count": len(candidate),
+                }
+            ),
+            "data": candidate,
+        }
+    )
+    base_ed = cp_editor_result()
+    ed_result = base_ed.model_copy(
+        update={
+            "candidate": cand_payload,
+            "provenance": base_ed.provenance.model_copy(
+                update={
+                    "raw_candidate_sha256": sha256(candidate),
+                    "raw_candidate_byte_count": len(candidate),
+                }
+            ),
+        }
+    )
+    tech_report = cp_technical_report().model_copy(
+        update={"source_sha256": source_sha, "candidate_sha256": sha256(candidate)}
+    )
+    monkeypatch.setattr("tests.registry_authority_fixtures.review_context", lambda: named_audit_ctx)
+    authority = review_registry(resolved.project_paths.root, replay, source_bytes=source)[1]
+    context = ReviewedVisualContext.from_reviewed_plan(
+        replay,
+        authority=authority,
+        original_prompt=PROMPT,
+        applicable_knowledge={},
+    )
+    monkeypatch.setattr(
+        "image_correction.codex_edit_verification.freeze_flux_plan",
+        lambda *_a, **_k: None,
+    )
+
+    def make_pipeline(fake: FakeClient) -> CorrectionPipeline:
+        stage_client = NamedEditStageClient(
+            resolved,
+            phase="verification",
+            client_factory=FakeFactory(fake),
+            secret_loader=cast(SecretLoader, DummySecretLoader()),
+        )
+        transport = ClaudeVisualVerifierTransport(
+            stage_client,
+            VisualEvidenceStore(),
+            allow_cloud=True,
+            reserve_before_credentials=True,
+        )
+        settings_v = visual_verifier_settings_from_runtime(resolved.settings)
+        verifier = VisualVerifier(resolved.project_paths.root, settings_v, transport)
+        pipeline_verifier = PipelineVisualVerifier(
+            context=context,
+            reviewed_plan=replay,
+            authority=authority,
+            verifier=verifier,
+            transport=transport,
+            provider_attests=True,
+            allow_cloud=True,
+            named_edit_runtime=resolved,
+        )
+        return CorrectionPipeline(
+            editor=lambda _request, _instruction: ed_result,
+            technical_verifier=lambda _request, _result: tech_report,
+            visual_verifier=pipeline_verifier,
+            preservation=NATIVE_ONLY_PRESERVATION,
+        )
+
+    # First: without a deadline -> fails closed cleanly before dispatch (named_edit_call_refused).
+    fake_no_deadline = FakeClient()
+    no_deadline_work = cp_pipeline_input(replay=replay, request=req, deadline=None)
+    with bind_edit_source(source_binding):
+        res_none = make_pipeline(fake_no_deadline).run(no_deadline_work)
+    assert res_none.status is PipelineStatus.NEEDS_REVIEW
+    assert res_none.visual_report is None
+    assert "visual_verification_missing" in res_none.reason_codes
+    assert "named_edit_call_refused" in res_none.reason_codes
+    assert fake_no_deadline.calls == []
+
+    # Second: with a job deadline -> admitted and completes verification call.
+    class _SchemaFakeClient(FakeClient):
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls.append(kwargs)
+            schema = kwargs["output_config"]["format"]["schema"]
+            reply = {}
+            for key, item in schema["properties"].items():
+                props = item["properties"]
+                entry = {"evidence": "Edited and preserved.", "answer": props["answer"]["enum"][0]}
+                if "requirement" in props:
+                    entry = {"requirement": props["requirement"]["const"], **entry}
+                reply[key] = entry
+            return fake_message(json.dumps(reply))
+
+    fake_with_deadline = _SchemaFakeClient()
+    with_deadline_work = cp_pipeline_input(
+        replay=replay, request=req, deadline=time.monotonic() + 30.0
+    )
+    with bind_edit_source(source_binding):
+        res_ok = make_pipeline(fake_with_deadline).run(with_deadline_work)
+    assert res_ok.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, res_ok.reason_codes
+    assert res_ok.visual_report is not None
+    assert len(fake_with_deadline.calls) == 1
+    assert resolved.settings.claude is not None
+    ledger_cfg = resolved.settings.claude.ledger
+    assert read_named_edit_counts(resolved.project_paths.root / ledger_cfg.path, ledger_cfg) == {
+        "verification_succeeded": 1
+    }
+
+
+@pytest.mark.asyncio
+async def test_claude_visual_transport_forwards_deadline_on_standard_and_escalated_calls(
+    tmp_path: Path,
+) -> None:
+    from image_correction.claude_visual_transport import (
+        ClaudeVisualEscalationBinding,
+        ClaudeVisualVerifierTransport,
+    )
+    from image_correction.visual_composition import VisualEvidenceStore
+    from image_correction.visual_verifier import VisualVerifierCall
+
+    seen_standard: list[float | None] = []
+    seen_escalated: list[float | None] = []
+
+    ok_sha = sha256(b'{"ok":true}')
+
+    class _FakeClient:
+        settings = SimpleNamespace(model_id="claude-haiku-test")
+
+        async def complete(
+            self, _req: Any, _validator: Any, *, deadline: float | None = None, **_kwargs: Any
+        ) -> Any:
+            seen_standard.append(deadline)
+            return SimpleNamespace(
+                content='{"ok":true}',
+                sha256=ok_sha,
+                receipt={"images": []},
+            )
+
+    class _FakeController:
+        client = _FakeClient()
+
+        async def complete(
+            self,
+            _req: Any,
+            _validator: Any,
+            *,
+            deadline: float | None = None,
+            **_kwargs: Any,
+        ) -> Any:
+            seen_escalated.append(deadline)
+            return SimpleNamespace(
+                content='{"ok":true}',
+                sha256=ok_sha,
+                receipt={"images": []},
+            )
+
+    call = VisualVerifierCall(
+        request_id="req-1",
+        evidence_source="claude_live",
+        model_id="claude-haiku-test",
+        prompt_revision="V06",
+        system_text="sys",
+        user_text="user",
+        response_schema={"type": "object"},
+        prompt_sha256="c" * 64,
+        image_manifest_sha256="d" * 64,
+        images=(),
+        allow_cloud=True,
+        deadline_monotonic=999.5,
+    )
+    std_transport = ClaudeVisualVerifierTransport(
+        cast(Any, _FakeClient()), VisualEvidenceStore(), allow_cloud=True
+    )
+    controller = _FakeController()
+    esc_transport = ClaudeVisualVerifierTransport(
+        cast(Any, controller.client),
+        VisualEvidenceStore(),
+        allow_cloud=True,
+        escalation=ClaudeVisualEscalationBinding(
+            cast(Any, controller), "job-1", "per_request", "verification"
+        ),
+    )
+    try:
+        await std_transport(call)
+        await esc_transport(call)
+    finally:
+        std_transport.close()
+        esc_transport.close()
+    assert seen_standard == [999.5]
+    assert seen_escalated == [999.5]
+
+
+def test_claude_visual_transport_complete_inline_forwards_deadline() -> None:
+    from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+    from image_correction.visual_composition import VisualEvidenceStore
+
+    seen_deadlines: list[float | None] = []
+    ok_sha = sha256(b'{"answer":"ok"}')
+
+    class _FakeClient:
+        settings = SimpleNamespace(model_id="claude-haiku-test")
+
+        async def complete(
+            self, _req: Any, _validator: Any, *, deadline: float | None = None, **_kwargs: Any
+        ) -> Any:
+            seen_deadlines.append(deadline)
+            return SimpleNamespace(
+                content='{"answer":"ok"}',
+                sha256=ok_sha,
+                receipt={"images": []},
+            )
+
+    transport = ClaudeVisualVerifierTransport(
+        cast(Any, _FakeClient()), VisualEvidenceStore(), allow_cloud=True
+    )
+    try:
+        deadline = time.monotonic() + 30.0
+        content, digest = transport.complete_inline(
+            system_text="sys",
+            user_text="user",
+            images=(),
+            owner_run_id="inline-1",
+            response_schema={"type": "object"},
+            deadline_monotonic=deadline,
+        )
+    finally:
+        transport.close()
+    assert content == '{"answer":"ok"}'
+    assert digest == ok_sha
+    assert seen_deadlines == [deadline]

@@ -916,3 +916,177 @@ def test_whole_request_structure_requirement_follows_the_verification_scope() ->
     # Whole-request regions replace the request regions, exactly as the verifier receives them.
     assert _requires_global_structure(visible, (glob,))
     assert not _requires_global_structure(visible.model_copy(update={"regions": (glob,)}), ())
+
+
+def test_single_pass_visual_verifier_receives_deadline_monotonic_and_omits_when_none() -> None:
+    seen_deadlines: list[float | None] = []
+
+    def visual(_request, _result, _technical, **kwargs):
+        seen_deadlines.append(kwargs.get("deadline_monotonic"))
+        return visual_report()
+
+    pipeline = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=visual,
+        preservation=NATIVE_ONLY_PRESERVATION,
+        monotonic=lambda: 100.0,
+    )
+    with_deadline = pipeline.run(pipeline_input(deadline=250.0))
+    without_deadline = pipeline.run(pipeline_input(deadline=None))
+
+    assert with_deadline.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert without_deadline.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert seen_deadlines == [250.0, None]
+
+
+def test_single_pass_composite_visual_verifier_receives_deadline_monotonic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from PIL import Image
+
+    from image_correction.correction_pipeline import CompositeRecord
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        CompositeProvenance,
+        PreservationStrategy,
+    )
+
+    seen_deadlines: list[float | None] = []
+
+    def visual(_request, _result, _technical, **kwargs):
+        seen_deadlines.append(kwargs.get("deadline_monotonic"))
+        report = visual_report()
+        return report.model_copy(
+            update={"provenance": report.provenance.model_copy(update={"source_sha256": src_sha})}
+        )
+
+    src_buf = io.BytesIO()
+    Image.new("RGB", (4, 3), (10, 20, 30)).save(src_buf, format="PNG")
+    src_png = src_buf.getvalue()
+    mask_img = Image.new("L", (4, 3), 0)
+    mask_img.putpixel((0, 0), 255)
+    mask_buf = io.BytesIO()
+    mask_img.save(mask_buf, format="PNG")
+    mask_png = mask_buf.getvalue()
+    src_sha = hashlib.sha256(src_png).hexdigest()
+
+    validated = AuditPlan.validate_payload(edit_plan_payload(), context=audit_context())
+    artifact = {
+        "plan": edit_plan_payload(),
+        "provenance": {
+            "replay_id": "replay-1",
+            "plan_id": "plan-1",
+            "evidence_source": "qwen_live",
+            "planner_provider_id": "qwen",
+            "planner_model_id": "qwen3.5-2b",
+            "prompt_revision": "V06",
+            "prompt_sha256": PROMPT_SHA256,
+            "source_sha256": src_sha,
+            "config_sha256": CONFIG_SHA256,
+            "plan_sha256": canonical_plan_sha256(validated),
+            "reviewed": True,
+            "frozen": True,
+            "reviewed_by": "reviewer-1",
+        },
+    }
+    replay = import_reviewed_plan_replay(
+        artifact,
+        context=audit_context(),
+        expected=ReplayExpectations(
+            evidence_source="qwen_live",
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            reviewed_by="reviewer-1",
+            prompt_revision="V06",
+            prompt_sha256=PROMPT_SHA256,
+            source_sha256=src_sha,
+            config_sha256=CONFIG_SHA256,
+        ),
+    )
+    base_req = edit_request(replay)
+    req = base_req.model_copy(
+        update={
+            "source": image_payload("source-image", ImageRole.SOURCE, src_png),
+            "regions": tuple(
+                r.model_copy(update={"source_sha256": src_sha}) for r in base_req.regions
+            ),
+            "preservation_mode": PreservationMode.SEMANTIC,
+        }
+    )
+    ed = editor_result()
+    assert ed.candidate is not None
+    tech = technical_report().model_copy(update={"source_sha256": src_sha})
+    mask_sha = hashlib.sha256(mask_png).hexdigest()
+    strategy = PreservationStrategy(
+        mask_dilation_px=0,
+        max_resolution=None,
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=1024 * 1024,
+        max_image_pixels=64,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+    )
+    total_pixels = ed.candidate.descriptor.size.width * ed.candidate.descriptor.size.height
+    provenance = CompositeProvenance(
+        outcome="composited",
+        source_sha256=req.source.descriptor.sha256,
+        support_mask_sha256=mask_sha,
+        raw_candidate_sha256=ed.candidate.descriptor.sha256,
+        final_sha256=ed.candidate.descriptor.sha256,
+        final_byte_count=ed.candidate.descriptor.byte_count,
+        width=ed.candidate.descriptor.size.width,
+        height=ed.candidate.descriptor.size.height,
+        decoder="pillow",
+        source_decoded_mode="RGB",
+        candidate_decoded_mode="RGB",
+        final_decoded_mode="RGB",
+        color_chunks=(),
+        color_signature_sha256="0" * 64,
+        source_resample="bicubic",
+        inner_feather_px=0,
+        png_compress_level=6,
+        support_pixels=1,
+        outside_pixels=total_pixels - 1,
+        feather_band_pixels=0,
+        inside_changed_pixels=0,
+        raw_outside_changed_pixels=0,
+    )
+    composite = CompositeRecord(
+        final=ed.candidate,
+        provenance=provenance,
+        raw_technical_report=tech,
+        support_mask_png=mask_png,
+    )
+    pipeline = CorrectionPipeline(
+        editor=lambda _request, _instruction: ed,
+        technical_verifier=lambda _request, _result: tech,
+        visual_verifier=visual,
+        preservation=strategy,
+        monotonic=lambda: 100.0,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_build_composite",
+        lambda *_args, **_kwargs: composite,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_verify_composite_final",
+        lambda *_args, **_kwargs: tech,
+    )
+    work = pipeline_input(replay=replay, request=req, deadline=300.0).model_copy(
+        update={
+            "preservation_strategy": PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+            "diagnostic_support_mask_png": mask_png,
+        }
+    )
+    res = pipeline.run(work)
+    assert res.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert seen_deadlines == [300.0]

@@ -45,6 +45,8 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
     RequirementDisposition,
     editor_rewrite_lines,
+    requirement_is_absence,
+    requirement_is_positive_repair,
     rewritten_intent_lines,
 )
 from image_correction.references import ReferenceRole
@@ -116,6 +118,7 @@ _RENDER_LINE: Final = (
     "content, including the background, faces, pose and camera angle, comes from {CANVAS}."
 )
 _OUTCOMES: Final = "Required outcomes:"
+_KEEP_ABSENT: Final = "Keep absent:"
 _CHANGES: Final = "Changes:"
 _USE_LINE: Final = "Use {ITEMS}."
 _USE_ITEM: Final = "the {NAME} from {TAG}"
@@ -370,10 +373,12 @@ def compile_gemini_instruction(request: EditRequest) -> CompiledEditorInstructio
     lines.extend(_change_lines(request, named, "image_n"))
     if total == 1:
         lines.extend(_keep_lines(request, _GEMINI_KEEP_ONE, _GEMINI_KEEP_CLOSING_ONE))
+        lines.extend(_constraint_lines(request))
         lines.extend(editor_rewrite_lines(request))
         lines.append(_PLAIN_RETURN)
     else:
         lines.extend(_keep_lines(request, _GEMINI_KEEP_MANY, _GEMINI_KEEP_CLOSING_MANY))
+        lines.extend(_constraint_lines(request))
         lines.extend(editor_rewrite_lines(request))
         lines.append(_GEMINI_RETURN_MANY)
     text = "\n".join(lines)
@@ -482,12 +487,14 @@ def _render_indexed(request: EditRequest, *, style: str, plain_without_reference
     lines.extend(_change_lines(request, named, style))
     if plain:
         lines.extend(_keep_lines(request, _PLAIN_KEEP, _INDEXED_KEEP_CLOSING))
+        lines.extend(_constraint_lines(request))
         lines.extend(editor_rewrite_lines(request))
         lines.append(_PLAIN_RETURN)
     else:
         lines.extend(
             _keep_lines(request, _INDEXED_KEEP.format(CANVAS=canvas), _INDEXED_KEEP_CLOSING)
         )
+        lines.extend(_constraint_lines(request))
         lines.extend(editor_rewrite_lines(request))
         lines.append(_INDEXED_RETURN.format(CANVAS=canvas))
     text = "\n".join(lines)
@@ -584,9 +591,18 @@ def _outcome_lines(request: EditRequest) -> list[str]:
     outcomes = [
         f"- {item.text}{_optional(item.mandatory)}"
         for item in request.requirements
-        if item.disposition is not RequirementDisposition.PROTECT
+        if requirement_is_positive_repair(item)
     ]
     return [_OUTCOMES, *outcomes] if outcomes else []
+
+
+def _constraint_lines(request: EditRequest) -> list[str]:
+    constraints = [
+        f"- {item.text}{_optional(item.mandatory)}"
+        for item in request.requirements
+        if item.disposition is RequirementDisposition.CONSTRAINT
+    ]
+    return [_KEEP_ABSENT, *constraints] if constraints else []
 
 
 def _change_lines(request: EditRequest, named: Sequence[_NamedReference], style: str) -> list[str]:
@@ -607,7 +623,8 @@ def _change_lines(request: EditRequest, named: Sequence[_NamedReference], style:
         parts = [f"{number}. {edit.change_instruction}"]
         for requirement_id in edit.requirement_ids:
             requirement = requirements[requirement_id]
-            parts.append(f"For: {requirement.text}{_optional(requirement.mandatory)}")
+            label = "Remove" if requirement_is_absence(requirement) else "For"
+            parts.append(f"{label}: {requirement.text}{_optional(requirement.mandatory)}")
         for region_id in edit.region_ids:
             region = regions[region_id]
             parts.append(f"{_area_label(region.support_kind)}: {region.description}")
@@ -695,21 +712,31 @@ def _manifest(
 def _template_source(
     prompt_id: str, style: str, template: Sequence[str], request: EditRequest | None = None
 ) -> str:
-    """The hashed template; a bound rewrite adds its fixed section text, otherwise unchanged."""
+    """The hashed template; bound rewrite/constraints add their fixed lines, else unchanged."""
 
     section: tuple[str, ...] = ()
-    if request is not None and request.rewritten_intent is not None:
-        # The fixed lines of the section (heading, closing, keep lines), never the model text.
-        section = tuple(
-            line
-            for line in rewritten_intent_lines(
-                request.rewritten_intent.model_copy(
-                    update={"text": "{{rewritten_intent}}", "keep_pose": True, "keep_layout": True}
-                ),
-                membership_change=any(edit.membership_target_ids for edit in request.edits),
+    extra: tuple[str, ...] = ()
+    if request is not None:
+        if any(
+            item.disposition is RequirementDisposition.CONSTRAINT for item in request.requirements
+        ):
+            extra = (_KEEP_ABSENT,)
+        if request.rewritten_intent is not None:
+            # The fixed lines of the section (heading, closing, keep lines), never the model text.
+            section = tuple(
+                line
+                for line in rewritten_intent_lines(
+                    request.rewritten_intent.model_copy(
+                        update={
+                            "text": "{{rewritten_intent}}",
+                            "keep_pose": True,
+                            "keep_layout": True,
+                        }
+                    ),
+                    membership_change=any(edit.membership_target_ids for edit in request.edits),
+                )
             )
-        )
-    return "\n".join((prompt_id, style, *template, *section))
+    return "\n".join((prompt_id, style, *template, *extra, *section))
 
 
 def _is_entity(item: PlanRequirementView) -> bool:
