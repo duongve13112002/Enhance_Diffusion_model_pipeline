@@ -194,6 +194,7 @@ def repair_flag_refusal(
     repaired: RequirementLedger,
     *,
     negative_scopes: NegativeScopeBaseline | None = None,
+    uncarried_removals: frozenset[str] = frozenset(),
 ) -> str | None:
     """``repair_raised_edit_flag`` when the repaired plan flags a span the first reply did not.
 
@@ -208,6 +209,7 @@ def repair_flag_refusal(
         if negative_scopes is None
         else negative_scopes,
         repaired.requirements,
+        uncarried_removals=uncarried_removals,
     ):
         return "repair_changed_negative_scope"
     spans = flagged_negative_spans(original, first_plan)

@@ -13,11 +13,11 @@ validator's row rule: an entity with change kind `object_add` (every depicted en
 generation) is `final`; `retained` is for an entity whose change kind is not add, remove or
 replace. V41 adds one sentence: a negative whose `negative_target` is an entity index states only
 that entity's absence and carries no `count_*` field. The validator rule is the next paragraph.
-An edit job of this planner takes `REQUIREMENT_LEDGER_V42`: V41 plus one sentence stating the
+`REQUIREMENT_LEDGER_V42` (edit jobs; superseded by `V43` then `V44`) added one sentence stating the
 validator's undeclared-text rule (every letter and digit of an edit prompt lies in a requirement
 excerpt or a `non_visual` row, the command word and articles included; an add command is a
 `non_visual` row, not a flagged event). A generation job keeps V41.
-An edit job now takes `REQUIREMENT_LEDGER_V43` (planfail): V42 plus three restated validator rules,
+`REQUIREMENT_LEDGER_V43` (planfail; superseded by `V44`): V42 plus three restated validator rules,
 because a planner without a grammar (`prompt_only`) broke each of them in recorded replies: a clause
 that keeps or forbids change without naming a thing has no entity participant, so it is a
 `non_visual` row and never a negative (`planner_negative_target_participants`); a selector quote is
@@ -26,6 +26,22 @@ an object carries only the schema's keys and every required key, `stage` include
 (`field_extra`, `planner_binding_version`). No validator, role or repair rule changed. A refused
 declared negative or selector baseline still skips the one repair (decision 795 supplies only an
 omitted `negative_target`), and `field_extra` stays final.
+An edit job now takes `REQUIREMENT_LEDGER_V44` (removefix): V43 plus the removal-carrier rule
+requiring every `object_remove` edit to emit either a `negative` row (`role: "negative"`,
+`change_kind: "object_remove"`, `requested_edit: true`, `negative_target` and `depends_on`
+naming the target entity index, excerpt containing that entity) or a `counted_removal` `count` row
+(`role: "counted_removal"`, `change_kind: "object_remove"`, `count_basis: "removed"`,
+`depends_on` naming the target entity index), and point any removal command event's `covered_by`
+at that carrier. Ledger admission and `operation_facts` refuse uncarried `object_remove` rows or
+folded `edit_verb_event` fragments with `operation_removal_carrier_missing` (`NEEDS_REVIEW`, never
+`planning_no_op`), while an existing unflagged `negative` targeting the entity (`negative_target`
+in `depends_on`, no `object_remove` command `event`) keeps its absence-constraint semantics so
+`admit_operation_retag` and `ChangeKindGate` enforce their own refusals. On V44 (`contract_version`
+`"6"`), `object_replace` and `attribute` command events also require a carrier of their class to
+fold (`object_add` / `object_replace` negative, or `attribute` / `global` / `attribute` negative);
+legacy `"3"` ledgers are unaffected. The one-repair path only supplies the missing removal `negative`
+(`depends_on == (target,)`) for targets explicitly named by `operation_removal_carrier_missing`
+issues in a non-truncated, unambiguous first reply.
 
 **Undeclared edit text (edplan).** `segment_uncovered` carries the offsets of each run of prompt
 text no excerpt or `non_visual` row covers: `trace.uncovered` and `detail.uncovered` hold one

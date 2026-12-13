@@ -207,6 +207,10 @@ _ATTRIBUTE_OBSERVE_TEXT = (
     " For attribute_target_id, judge the bound entity's presence separately from whether "
     "its requested property is visible."
 )
+_COUNTED_REMOVAL_OBSERVE_TEXT = (
+    ' A requirement that starts with "must remove" is violated while the targets to remove '
+    "are still visible in SOURCE; it is satisfied only when that count has been removed."
+)
 _ATTRIBUTE_EDIT_TEXT = (
     " For attribute_target_id, use an existing-object attribute edit on that entity alone. "
     "Use needs_human if the source is absent or cannot be identified uniquely."
@@ -406,7 +410,25 @@ def _answers_for(
     return answers
 
 
+def _counted_removal_label(ledger: RequirementLedger, item: LedgerRequirement) -> str:
+    counts = getattr(ledger, "bound_edit_counts", ()) or ()
+    claim = next(
+        (row for row in counts if row.requirement_id == item.id and row.basis == "removed"),
+        None,
+    )
+    by_id = {row.id: row.text for row in ledger.requirements}
+    target_ids = claim.target_ids if claim is not None else item.depends_on
+    targets = ", ".join(by_id[target_id] for target_id in target_ids if target_id in by_id)
+    if claim is not None and targets:
+        return f"must remove {claim.value} of {targets}: {item.text}"
+    if targets:
+        return f"must remove of {targets}: {item.text}"
+    return f"must remove: {item.text}"
+
+
 def _requirement_label(ledger: RequirementLedger, item: LedgerRequirement) -> str:
+    if item.kind is RequirementKind.COUNT and item.change_kind is ChangeKind.OBJECT_REMOVE:
+        return _counted_removal_label(ledger, item)
     if item.kind is not RequirementKind.NEGATIVE:
         return item.text
     if item.negative_target is None:
@@ -1124,6 +1146,11 @@ def render_observation_prompt(
     if any("attribute_target_id" in row for row in payload["requirements"]):
         payload["protocol_revision"] = ATTRIBUTE_OBSERVE_REVISION
         system_text += _ATTRIBUTE_OBSERVE_TEXT
+    if any(
+        item.kind is RequirementKind.COUNT and item.change_kind is ChangeKind.OBJECT_REMOVE
+        for item in ledger.requirements
+    ):
+        system_text += _COUNTED_REMOVAL_OBSERVE_TEXT
     return (
         _render(stage="audit_plan", system_text=system_text, payload=payload, source=source),
         schema,

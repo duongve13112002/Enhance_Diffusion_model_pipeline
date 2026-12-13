@@ -309,6 +309,7 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "repair_changed_source_selectors": _MODEL,
     "operation_repair_changed_binding": _MODEL,
     **{f"planner_{code}": _MODEL for code in OPERATION_ISSUE_CODES},
+    "planner_operation_removal_carrier_missing": _MODEL,
     "planner_binding_negative_target_span": _MODEL,
     "planner_binding_negative_target_count": _MODEL,
     "planner_repair_dropped_requirement": _MODEL,

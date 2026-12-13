@@ -87,13 +87,41 @@ def test_a_participantless_predicate_negative_is_still_refused(name: str, moved:
 
 
 @pytest.mark.parametrize(
-    ("name", "quote"),
-    [("neg-01-r2", "keep the rest unchanged"), ("neg-03-r4", "đừng thêm hay đổi gì khác")],
+    ("name", "quote", "removal_phrase"),
+    [
+        ("neg-01-r2", "keep the rest unchanged", "Remove all the people"),
+        ("neg-03-r4", "đừng thêm hay đổi gì khác", "xóa chiếc xe máy ở góc trái"),
+    ],
 )
-def test_the_conforming_encoding_is_a_non_visual_row_and_binds(name: str, quote: str) -> None:
+def test_the_conforming_encoding_is_a_non_visual_row_and_binds(
+    name: str, quote: str, removal_phrase: str
+) -> None:
     body, prompt = _case(name)
     body["requirements"] = [r for r in body["requirements"] if r["kind"] != "negative"]
     body["non_visual"].append(_non_visual(prompt, quote))
+    uncarried = _outcome(body, prompt)
+    assert "operation_removal_carrier_missing" in [issue.code for issue in uncarried.detail.issues]
+    neg_index = len(body["requirements"])
+    start = prompt.index(removal_phrase)
+    body["requirements"].append(
+        {
+            "segment": 0,
+            "excerpt": removal_phrase,
+            "kind": "negative",
+            "change_kind": "object_remove",
+            "atomic": True,
+            "depends_on": [0],
+            "negative_target": 0,
+            "requested_edit": True,
+            "polarity": "negative",
+            "left_context": prompt[:start],
+            "right_context": prompt[start + len(removal_phrase) :],
+            "role": "negative",
+        }
+    )
+    for row in body["requirements"]:
+        if row["kind"] == "event" and row["change_kind"] == "object_remove":
+            row["covered_by"] = [0, neg_index]
     analysis = _outcome(body, prompt)
     assert analysis.outcome is PlannerAttemptOutcome.SUCCEEDED
     assert analysis.detail.issues == ()
@@ -185,6 +213,7 @@ def _render(edit: bool, wire: str) -> Any:
 RULES = (
     "make it a non_visual row, never a negative",
     "never quote the target's own words",
+    "An object_remove edit needs a removal carrier",
     "every key it requires, stage included",
 )
 
@@ -194,7 +223,7 @@ def test_only_a_v16_edit_job_carries_the_reply_rules() -> None:
     assert all(rule in edit for rule in RULES)
     for other in (_render(False, "v16"), _render(True, "v15")):
         assert not any(rule in other.system_text for rule in RULES)
-    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V43"
+    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V44"
 
 
 def test_the_payload_model_keeps_extra_forbid() -> None:

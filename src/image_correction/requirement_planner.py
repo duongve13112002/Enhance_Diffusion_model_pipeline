@@ -140,6 +140,7 @@ from image_correction.requirement_ledger import (
     resolve_planner_payload,
     selector_baseline,
     text_baseline,
+    uncarried_removal_targets,
     unparsed_domain_reason,
     unreadable_text_baseline,
     untyped_planner_segments,
@@ -1894,8 +1895,15 @@ class RequirementPlannerService:
             evidence = evidence.model_copy(update={"outcome": outcome})
             _record_attempt(attempts, evidence)
             return outcome, None, completion.content, issues
+        uncarried = (
+            uncarried_removal_targets(attempts, ledger.requirements)
+            if attempt is PlannerAttemptKind.REPAIR
+            else frozenset()
+        )
         supplied = (
-            repair_supplied_negative_targets(negative_scopes, ledger.requirements)
+            repair_supplied_negative_targets(
+                negative_scopes, ledger.requirements, uncarried_removals=uncarried
+            )
             if attempt is PlannerAttemptKind.REPAIR
             else None
         )
@@ -1967,12 +1975,32 @@ class RequirementPlannerService:
                 retag=proof,
                 edit_instruction=invocation.edit_instruction,
                 declarations=None if proof is None else analysis.declared_requirements(),
+                uncarried_removals=uncarried,
             )
             # The exact graph comparison includes all selector bindings for the approved retag.
+            first_payload: RequirementPlannerPayload | None = None
+            if uncarried and previous_content is not None:
+                with suppress(JsonStructureError, ValidationError, QwenClientError):
+                    first_payload = RequirementPlannerPayload.model_validate(
+                        parse_single_json_object(previous_content, self._max_response_bytes)
+                    )
+            uncarried_spans = frozenset(
+                (row.source.start, row.source.end)
+                for row in ledger.requirements
+                if row.id in uncarried
+                and row.source.start is not None
+                and row.source.end is not None
+            )
             if (
                 _trusted(ledger)
                 and proof is None
-                and repair_changes_selectors(negative_scopes, invocation.original_prompt, payload)
+                and repair_changes_selectors(
+                    negative_scopes,
+                    invocation.original_prompt,
+                    payload,
+                    first_payload=first_payload,
+                    uncarried_removal_spans=uncarried_spans,
+                )
             ):
                 ledger = _review_ledger(
                     ledger,
@@ -2136,11 +2164,41 @@ def _unmet_obligations(
     requirements: Iterable[LedgerRequirement],
     *,
     retagged_entity: str | None = None,
+    folded_fragments: Iterable[Any] = (),
+    uncarried_removals: frozenset[str] = frozenset(),
+    flagged_events: frozenset[tuple[int, int]] = frozenset(),
 ) -> frozenset[ReplyObligation]:
+    requirement_rows = tuple(requirements)
     kept = [
         (item.source.start, item.source.end, item.kind, item.change_kind, item.id)
-        for item in requirements
+        for item in requirement_rows
         if item.source.start is not None and item.source.end is not None
+    ]
+    folded_remove_events = {
+        (fragment.start, fragment.end)
+        for fragment in folded_fragments
+        if getattr(fragment, "reason", None) == "edit_verb_event"
+        and getattr(fragment, "kind", None) is RequirementKind.EVENT
+        and getattr(fragment, "change_kind", None) is ChangeKind.OBJECT_REMOVE
+    }
+    absorbed_remove_carriers = [
+        (item.source.start, item.source.end)
+        for item in requirement_rows
+        if uncarried_removals
+        and item.change_kind is ChangeKind.OBJECT_REMOVE
+        and item.source.start is not None
+        and item.source.end is not None
+        and (
+            (
+                item.kind is RequirementKind.NEGATIVE
+                and item.requested_edit
+                and item.negative_target in uncarried_removals
+            )
+            or (
+                item.kind is RequirementKind.COUNT
+                and any(dep in uncarried_removals for dep in item.depends_on)
+            )
+        )
     ]
 
     def tag_ok(obligation: ReplyObligation, tag: ChangeKind | None, identifier: str) -> bool:
@@ -2156,11 +2214,25 @@ def _unmet_obligations(
         )
 
     def met(obligation: ReplyObligation) -> bool:
-        return any(
+        if any(
             (start, end, kind) == (obligation.start, obligation.end, obligation.kind)
             and tag_ok(obligation, tag, identifier)
             for start, end, kind, tag, identifier in kept
-        )
+        ):
+            return True
+        if (
+            obligation.kind is RequirementKind.EVENT
+            and obligation.change_kind is ChangeKind.OBJECT_REMOVE
+            and (obligation.start, obligation.end) in flagged_events
+        ):
+            if (obligation.start, obligation.end) in folded_remove_events:
+                return True
+            if any(
+                start <= obligation.start and obligation.end <= end
+                for start, end in absorbed_remove_carriers
+            ):
+                return True
+        return False
 
     return frozenset(obligation for obligation in obligations if not met(obligation))
 
@@ -2203,10 +2275,20 @@ def _repair_drops_bindings(
     requirements: tuple[LedgerRequirement, ...],
     retag: OperationRetagEvidence | None,
     edit_instruction: bool,
+    *,
+    folded_fragments: Iterable[Any] = (),
+    uncarried_removals: frozenset[str] = frozenset(),
 ) -> bool:
     target = retag.entity_id if edit_instruction and retag is not None else None
     return bool(
-        _unmet_obligations(bindings.obligations, requirements, retagged_entity=target)
+        _unmet_obligations(
+            bindings.obligations,
+            requirements,
+            retagged_entity=target,
+            folded_fragments=folded_fragments,
+            uncarried_removals=uncarried_removals,
+            flagged_events=bindings.flagged_events,
+        )
         or _retagged_entities(bindings.entity_kinds, requirements, retagged_entity=target)
     )
 
@@ -2219,6 +2301,7 @@ def merged_repair_drops_bindings(
     *,
     edit_instruction: bool,
     declarations: tuple[LedgerRequirement, ...] | None = None,
+    uncarried_removals: frozenset[str] = frozenset(),
 ) -> bool:
     """Apply the standalone obligation and entity-tag hold to a parsed hosted first reply."""
     if first is None:
@@ -2238,12 +2321,19 @@ def merged_repair_drops_bindings(
             and row.change_kind is not None
         ),
         frozenset(),
+        flagged_events=frozenset(
+            (row.start, row.end)
+            for row in rows
+            if row.provider_authored and row.kind is RequirementKind.EVENT and row.edit_command
+        ),
     )
     return _repair_drops_bindings(
         bindings,
         declarations if declarations is not None else repaired.requirements,
         retag,
         edit_instruction,
+        folded_fragments=repaired.folded_fragments,
+        uncarried_removals=uncarried_removals,
     )
 
 
@@ -2257,6 +2347,7 @@ def _hold_repair_to_first_reply(
     retag: OperationRetagEvidence | None = None,
     edit_instruction: bool = False,
     declarations: tuple[LedgerRequirement, ...] | None = None,
+    uncarried_removals: frozenset[str] = frozenset(),
 ) -> RequirementLedger:
     """Trust a repaired ledger only if it keeps every obligation of the first reply.
 
@@ -2284,6 +2375,8 @@ def _hold_repair_to_first_reply(
             declarations if declarations is not None else repaired.requirements,
             retag,
             edit_instruction,
+            folded_fragments=repaired.folded_fragments,
+            uncarried_removals=uncarried_removals,
         )
         or repair_raises_edit_flag(
             bindings.flagged_negatives,
@@ -2711,8 +2804,14 @@ _PLANNER_EDIT_REPLY_TEXT = (
     " A clause that keeps or forbids change without naming a thing has no entity to be its"
     " participant: make it a non_visual row, never a negative. A selector quote is source-only"
     " qualifier text that overlaps no row except the retained anchors it lists: never quote the"
-    " target's own words and never give the qualifier a relation row. Each object has only the"
-    " keys OUTPUT_SCHEMA lists and every key it requires, stage included."
+    " target's own words and never give the qualifier a relation row. An object_remove edit"
+    " needs a removal carrier, not just an entity and a command event: emit a negative row (role"
+    " negative, change_kind object_remove, requested_edit true, negative_target naming the target"
+    " entity index, depends_on naming it, excerpt containing that target entity) or a"
+    " counted_removal count row (role counted_removal, change_kind object_remove, count_basis"
+    " removed, depends_on naming the target entity index), and point any removal event's"
+    " covered_by at it. Each object has only the keys OUTPUT_SCHEMA"
+    " lists and every key it requires, stage included."
 )
 
 
@@ -2912,6 +3011,15 @@ def _feedback_text(
             f"{where}: {issue.code}: two items on the same span and kind name different "
             "change_kind or requested_edit values; give both the same values or drop one"
         )
+    if issue.code == "operation_removal_carrier_missing":
+        return (
+            f"{where}: {issue.code}: every object_remove edit needs a negative row "
+            "(role negative, change_kind object_remove, requested_edit true, negative_target "
+            "naming the target entity index, depends_on naming that entity index, excerpt "
+            "containing that target entity) or a counted_removal count row (role counted_removal, "
+            "change_kind object_remove, count_basis removed, depends_on naming that entity "
+            "index); point any removal command event's covered_by at that carrier"
+        )
     if issue.code.startswith("binding_") or issue.code in OPERATION_ISSUE_CODES:
         return f"{where}: {issue.code}: {issue.detail}"
     if issue.code == "segment_not_atomic":
@@ -3076,7 +3184,7 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = (
             "REQUIREMENT_LEDGER_RETAG_REPAIR_V39"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V43"
+            else "REQUIREMENT_LEDGER_V44"
             if edit_instruction
             else "REQUIREMENT_LEDGER_V41"
         )

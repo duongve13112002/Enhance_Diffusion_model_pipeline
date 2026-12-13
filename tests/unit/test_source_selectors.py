@@ -30,6 +30,7 @@ from image_correction.observation_audit import (
     EditProposal,
     ObservationAuditError,
     ObservationVerdict,
+    _requirement_label,
     assemble_audit_plan,
     parse_edit_proposals,
 )
@@ -977,7 +978,7 @@ def test_counted_selector_empty_box_and_echoed_count_route_to_review(
         "image_correction.observation_audit.remove_count_offered", lambda *a, **k: True
     )
     row = {
-        "requirement": ledger.requirements[index].text,
+        "requirement": _requirement_label(ledger, ledger.requirements[index]),
         "instruction": "Check the anchor.",
         "action": "needs_human",
         "target": "birds",

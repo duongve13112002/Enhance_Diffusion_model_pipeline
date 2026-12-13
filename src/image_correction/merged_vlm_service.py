@@ -100,6 +100,7 @@ from image_correction.requirement_ledger import (
     repair_supplied_negative_targets,
     require_attempt_evidence,
     text_baseline,
+    uncarried_removal_targets,
     unparsed_domain_reason,
     with_repaired_negative_targets,
 )
@@ -1690,8 +1691,17 @@ class MergedVlmService:
                 order_check=order_run,
                 escalation_trigger=trigger,
             )
+            uncarried = (
+                uncarried_removal_targets(state.attempts, binding.ledger.requirements)
+                if hold and binding.ledger is not None
+                else frozenset()
+            )
             supplied = (
-                repair_supplied_negative_targets(negative_scopes, binding.ledger.requirements)
+                repair_supplied_negative_targets(
+                    negative_scopes,
+                    binding.ledger.requirements,
+                    uncarried_removals=uncarried,
+                )
                 if hold and binding.ledger is not None
                 else None
             )
@@ -1723,15 +1733,29 @@ class MergedVlmService:
             if hold and binding.trusted and binding.ledger is not None:
                 # F-REMOVAL: a repair may keep an edit flag of the first reply, never raise one;
                 # Scope and text must stay bound to the exact declarations in the first reply.
+                uncarried_spans = frozenset(
+                    (row.source.start, row.source.end)
+                    for row in binding.ledger.requirements
+                    if row.id in uncarried
+                    and row.source.start is not None
+                    and row.source.end is not None
+                )
                 refusal = (
                     "repair_changed_source_selectors"
                     if proof is None
-                    and repair_changes_selectors(negative_scopes, step.original, reply.plan)
+                    and repair_changes_selectors(
+                        negative_scopes,
+                        step.original,
+                        reply.plan,
+                        first_payload=None if first is None else first.plan,
+                        uncarried_removal_spans=uncarried_spans,
+                    )
                     else repair_flag_refusal(
                         step.original,
                         first,
                         binding.ledger,
                         negative_scopes=negative_scopes,
+                        uncarried_removals=uncarried,
                     )
                 ) or repair_text_refusal(
                     step.original,
@@ -1746,6 +1770,7 @@ class MergedVlmService:
                     proof,
                     edit_instruction=step.edit_instruction,
                     declarations=binding.analysis.declared_requirements(),
+                    uncarried_removals=uncarried,
                 ):
                     refusal = REPAIR_DROPPED_BINDING
                 if refusal is not None:

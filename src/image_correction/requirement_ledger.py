@@ -259,6 +259,7 @@ PlannerIssueCode = Literal[
     "change_kind_conflict",
     "text_unbound",
     OperationIssueCode,
+    "operation_removal_carrier_missing",
 ]
 # An entity-targeted negative states that entity's absence. The only count group it may carry is
 # the same statement in numbers (wire enum members, protocol-bound): a total or at-most of zero.
@@ -285,6 +286,7 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_entity_in_identity",
         "change_kind_conflict",
         *OPERATION_ISSUE_CODES,
+        "operation_removal_carrier_missing",
     }
 )
 # Size bounds of one attempt's detail record (an evidence-schema limit, not a deployment choice).
@@ -2572,6 +2574,7 @@ class BoundRequirement:
     atomic: bool = False
     explicit_carriers: tuple[RequirementKey, ...] | None = None
     negative_target: tuple[int, int, RequirementKind] | Literal["predicate", "text"] | None = None
+    count_basis: CountBasisName | None = None
 
 
 RequirementKey = tuple[int, int, RequirementKind] | tuple[int, int, RequirementKind, str]
@@ -2779,6 +2782,7 @@ def selector_baseline(
     *,
     missing_negative_spans: frozenset[Span] = frozenset(),
     role_conflict_spans: frozenset[Span] = frozenset(),
+    omit_removal_carriers_for: frozenset[Span] = frozenset(),
 ) -> SelectorBaseline:
     if payload.source_selectors is None:
         return ABSENT_SELECTORS
@@ -2812,6 +2816,7 @@ def selector_baseline(
         non_visual_spans=trace.non_visual_spans,
         missing_negative_spans=missing_negative_spans,
         role_conflict_spans=role_conflict_spans,
+        omit_removal_carriers_for=omit_removal_carriers_for,
     )
     if digest is None:
         return UNREADABLE_SELECTORS
@@ -2826,6 +2831,7 @@ def _planner_declarations_sha256(
     non_visual_spans: tuple[Span, ...] = (),
     missing_negative_spans: frozenset[Span] = frozenset(),
     role_conflict_spans: frozenset[Span] = frozenset(),
+    omit_removal_carriers_for: frozenset[Span] = frozenset(),
 ) -> str | None:
     if payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
         return _contextual_declarations_sha256(
@@ -2835,6 +2841,7 @@ def _planner_declarations_sha256(
             retagged_item,
             missing_negative_spans,
             role_conflict_spans,
+            omit_removal_carriers_for,
         )
     keys = [(span, row.kind.value) for span, row in zip(spans, payload.requirements, strict=True)]
     declarations = []
@@ -2914,6 +2921,7 @@ def _contextual_declarations_sha256(
     retagged_item: int | None,
     missing_negative_spans: frozenset[Span],
     role_conflict_spans: frozenset[Span] = frozenset(),
+    omit_removal_carriers_for: frozenset[Span] = frozenset(),
 ) -> str | None:
     if any(span is None for span in spans):
         return None
@@ -2924,6 +2932,22 @@ def _contextual_declarations_sha256(
     keys = [(span, row.kind.value) for span, row in zip(spans, payload.requirements, strict=True)]
     declarations: list[str] = []
     for index, row in enumerate(payload.requirements):
+        if omit_removal_carriers_for and (
+            (
+                row.kind is RequirementKind.EVENT
+                and row.requested_edit
+                and row.change_kind is ChangeKind.OBJECT_REMOVE
+            )
+            or (
+                row.kind is RequirementKind.NEGATIVE
+                and row.requested_edit
+                and row.change_kind is ChangeKind.OBJECT_REMOVE
+                and isinstance(row.negative_target, int)
+                and 0 <= row.negative_target < len(spans)
+                and spans[row.negative_target] in omit_removal_carriers_for
+            )
+        ):
+            continue
         item = row.model_dump(mode="json", include=set(CONTEXTUAL_DIGEST_SCALARS))
         if index == retagged_item:
             item["change_kind"] = ChangeKind.ATTRIBUTE.value
@@ -3342,6 +3366,9 @@ def repair_changes_selectors(
     baseline: NegativeScopeBaseline | None,
     original: PromptEnvelope,
     repaired: RequirementPlannerPayload,
+    *,
+    first_payload: RequirementPlannerPayload | None = None,
+    uncarried_removal_spans: frozenset[Span] = frozenset(),
 ) -> bool:
     first = ABSENT_SELECTORS if baseline is None else baseline.selectors
     missing = (
@@ -3368,12 +3395,41 @@ def repair_changes_selectors(
             or protected is None
             or not first.protected_declarations <= protected
         )
-    return (
+    if (
         first.state == "unreadable"
         or after.state == "unreadable"
         or first.selectors != after.selectors
-        or first.declaration_sha256 != after.declaration_sha256
-    )
+    ):
+        return True
+    if first.declaration_sha256 == after.declaration_sha256:
+        return False
+    if (
+        uncarried_removal_spans
+        and first_payload is not None
+        and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        and first_payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+    ):
+        first_base = selector_baseline(
+            original,
+            first_payload,
+            missing_negative_spans=missing,
+            role_conflict_spans=role_conflicts,
+            omit_removal_carriers_for=uncarried_removal_spans,
+        )
+        after_base = selector_baseline(
+            original,
+            repaired,
+            missing_negative_spans=missing,
+            role_conflict_spans=role_conflicts,
+            omit_removal_carriers_for=uncarried_removal_spans,
+        )
+        return (
+            first_base.state != "present"
+            or after_base.state != "present"
+            or first_base.declaration_sha256 is None
+            or first_base.declaration_sha256 != after_base.declaration_sha256
+        )
+    return True
 
 
 def negative_scope_baseline(
@@ -3531,16 +3587,86 @@ def record_repair_skip(attempts: list[PlannerAttemptEvidence], reason: RepairSki
     attempts[-1] = attempts[-1].model_copy(update={"repair_skip_reason": reason})
 
 
+def uncarried_removal_targets(
+    attempts: Iterable[PlannerAttemptEvidence],
+    requirements: Iterable[LedgerRequirement],
+) -> frozenset[str]:
+    """Return entity IDs whose first-reply ``object_remove`` lacked a removal carrier."""
+    first = next(iter(attempts), None)
+    if (
+        first is None
+        or first.attempt is not PlannerAttemptKind.NORMAL
+        or first.detail is None
+        or first.detail.truncation is not None
+    ):
+        return frozenset()
+    missing_issues = [
+        issue for issue in first.detail.issues if issue.code == "operation_removal_carrier_missing"
+    ]
+    if not missing_issues:
+        return frozenset()
+    items_by_index = {item.index: item for item in first.detail.items}
+    flagged_indices: set[int] = set()
+    remove_spans: set[Span] = set()
+    for issue in missing_issues:
+        if issue.item is None or issue.item not in items_by_index:
+            return frozenset()
+        item = items_by_index[issue.item]
+        flagged_indices.add(item.index)
+        if item.kind is RequirementKind.ENTITY and item.change_kind is ChangeKind.OBJECT_REMOVE:
+            if (
+                item.start is None
+                or item.end is None
+                or item.duplicate_of is not None
+                or (
+                    (issue.start is not None or issue.end is not None)
+                    and (issue.start, issue.end) != (item.start, item.end)
+                )
+            ):
+                return frozenset()
+            remove_spans.add((item.start, item.end))
+    if not remove_spans:
+        return frozenset()
+    if any(
+        item.index not in flagged_indices
+        and item.kind is RequirementKind.ENTITY
+        and item.change_kind is ChangeKind.OBJECT_REMOVE
+        and item.start is not None
+        and item.end is not None
+        and (item.start, item.end) in remove_spans
+        for item in first.detail.items
+    ):
+        return frozenset()
+    return frozenset(
+        row.id
+        for row in requirements
+        if row.kind is RequirementKind.ENTITY
+        and row.change_kind is ChangeKind.OBJECT_REMOVE
+        and row.source.start is not None
+        and row.source.end is not None
+        and (row.source.start, row.source.end) in remove_spans
+    )
+
+
 def repair_changes_negative_scope(
     baseline: NegativeScopeBaseline | None,
     requirements: Iterable[LedgerRequirement],
+    *,
+    uncarried_removals: frozenset[str] = frozenset(),
 ) -> bool:
-    return repair_supplied_negative_targets(baseline, requirements) is None
+    return (
+        repair_supplied_negative_targets(
+            baseline, requirements, uncarried_removals=uncarried_removals
+        )
+        is None
+    )
 
 
 def repair_supplied_negative_targets(
     baseline: NegativeScopeBaseline | None,
     requirements: Iterable[LedgerRequirement],
+    *,
+    uncarried_removals: frozenset[str] = frozenset(),
 ) -> dict[str, tuple[int, ...]] | None:
     """Match repaired negative rows to first-reply indices. Fresh rows have no prior indices."""
     if baseline is None or baseline.state == "unsafe":
@@ -3578,6 +3704,15 @@ def repair_supplied_negative_targets(
         matched = [scope for scope in matching if scope in missing]
         if len(matched) == 1:
             supplied[item.id] = tuple(missing.pop(matched[0]))
+        elif (
+            not matched
+            and item.requested_edit
+            and item.change_kind is ChangeKind.OBJECT_REMOVE
+            and target in uncarried_removals
+            and item.depends_on == (target,)
+        ):
+            # Repair may add the missing negative carrier for an uncarried remove entity.
+            supplied[item.id] = ()
         elif matched or item.requested_edit:
             return None
         else:
@@ -3816,6 +3951,7 @@ def _resolve_planner_reply(
             if item.covered_by is None
             else tuple(sorted({keys[target] for target in item.covered_by})),
             negative_target=targets.get(index),
+            count_basis=item.count_basis,
         )
         key = keys[index]
         bound_items.add(index)
@@ -3854,7 +3990,7 @@ def _resolve_planner_reply(
             issues.append(_text_unbound(item.segment, index))
     ordered = tuple(sorted(bound.values(), key=_bound_key))
     discharged = (
-        _discharged_commands(ordered, order_verdicts)
+        _discharged_commands(ordered, order_verdicts, contract_version=payload.contract_version)
         if edit_instruction and not any(issue.blocking for issue in issues)
         else ()
     )
@@ -4433,8 +4569,12 @@ def _prepare_planner_admission(
     folded: tuple[FoldedFragment, ...] = ()
     if edit_instruction:
         if fold_edit and not any(issue.blocking for issue in issues):
-            requirements, _, folded = fold_edit_fragments(
-                original, requirements, credited, order_verdicts=order_verdicts
+            requirements, _, folded = _fold_edit_fragments(
+                original,
+                requirements,
+                credited,
+                order_verdicts=order_verdicts,
+                contract_version=payload.contract_version,
             )
         if not any(issue.blocking and issue.code.startswith("binding_") for issue in issues):
             issues += _planner_operation_issues(original, payload, requirements, folded, trace)
@@ -4459,7 +4599,21 @@ def _planner_operation_issues(
     trace: PlannerReplyTrace,
 ) -> tuple[PlannerIssue, ...]:
     rows = _mint_requirements(original, requirements, ExtractionMethod.STRUCTURED, None)
-    facts = _operation_facts(rows, folded, payload.contract_version)
+    row_by_key = {
+        (row.source.start, row.source.end, row.kind): row.id
+        for row in rows
+        if row.source.start is not None and row.source.end is not None
+    }
+    count_removals = frozenset(
+        row_by_key[(req.start, req.end, req.kind)]
+        for req in requirements
+        if req.kind is RequirementKind.COUNT
+        and req.change_kind is ChangeKind.OBJECT_REMOVE
+        and req.count_basis == "removed"
+        and req.explicit_dependencies
+        and (req.start, req.end, req.kind) in row_by_key
+    )
+    facts = _operation_facts(rows, folded, payload.contract_version, count_removals=count_removals)
     if not facts.problems:
         return ()
     coordinates = {
@@ -4973,7 +5127,7 @@ class ReplacementBindings:
 
 @dataclass(frozen=True, slots=True)
 class OperationProblem:
-    code: OperationIssueCode
+    code: OperationIssueCode | Literal["operation_removal_carrier_missing"]
     row_id: str | None
     role: OperationIssueRole
     related_id: str | None = None
@@ -4984,6 +5138,30 @@ class OperationFacts:
     replacements: ReplacementBindings
     attribute_targets: dict[str, str]
     problems: tuple[OperationProblem, ...]
+
+
+def _ledger_removed_count_ids(ledger: RequirementLedger) -> frozenset[str]:
+    removed: set[str] = {
+        claim.requirement_id for claim in ledger.bound_edit_counts if claim.basis == "removed"
+    }
+    removed.update(
+        selector.edit_carrier
+        for selector in ledger.source_selectors
+        if selector.remove_count is not None
+    )
+    if (
+        ledger.planner_payload_version in {"3", "4", "5", None}
+        and not ledger.bound_edit_counts
+        and ledger.language_fields is None
+    ):
+        removed.update(
+            row.id
+            for row in ledger.requirements
+            if row.kind is RequirementKind.COUNT
+            and row.change_kind is ChangeKind.OBJECT_REMOVE
+            and row.depends_on
+        )
+    return frozenset(removed)
 
 
 def operation_facts(ledger: RequirementLedger, *, edit_instruction: bool = False) -> OperationFacts:
@@ -5000,7 +5178,10 @@ def operation_facts(ledger: RequirementLedger, *, edit_instruction: bool = False
     ):
         return OperationFacts(ReplacementBindings({}, False), {}, ())
     return _operation_facts(
-        ledger.requirements, ledger.folded_fragments, ledger.planner_payload_version
+        ledger.requirements,
+        ledger.folded_fragments,
+        ledger.planner_payload_version,
+        count_removals=_ledger_removed_count_ids(ledger),
     )
 
 
@@ -5012,6 +5193,8 @@ def _operation_facts(
     requirements: Sequence[LedgerRequirement],
     folded_fragments: Sequence[FoldedFragment],
     payload_version: str | None,
+    *,
+    count_removals: frozenset[str] = frozenset(),
 ) -> OperationFacts:
     """Resolve typed claims and attached obligations without inferring edit kinds."""
     by_id = {row.id: row for row in requirements}
@@ -5226,6 +5409,97 @@ def _operation_facts(
             )
         elif entity.id not in destinations:
             attributes[row.id] = entity.id
+    removal_edit_negatives = {
+        row.id: row.negative_target
+        for row in requirements
+        if row.kind is RequirementKind.NEGATIVE
+        and row.change_kind is ChangeKind.OBJECT_REMOVE
+        and row.requested_edit
+        and row.negative_target in by_id
+        and by_id[row.negative_target].kind is RequirementKind.ENTITY
+        and row.negative_target in row.depends_on
+    }
+    removal_unflagged_negatives = {
+        row.id: row.negative_target
+        for row in requirements
+        if row.kind is RequirementKind.NEGATIVE
+        and not row.requested_edit
+        and row.change_kind in {None, ChangeKind.OBJECT_REMOVE}
+        and row.negative_target in by_id
+        and by_id[row.negative_target].kind is RequirementKind.ENTITY
+        and row.negative_target in row.depends_on
+    }
+    removal_counts = {
+        row.id: deps
+        for row in requirements
+        if row.kind is RequirementKind.COUNT
+        and row.change_kind is ChangeKind.OBJECT_REMOVE
+        and row.id in count_removals
+        for deps in (
+            tuple(
+                dep
+                for dep in row.depends_on
+                if dep in by_id and by_id[dep].kind is RequirementKind.ENTITY
+            ),
+        )
+        if deps
+    }
+    edit_carried_removals = set(removal_edit_negatives.values()) | {
+        dep for deps in removal_counts.values() for dep in deps
+    }
+    unflagged_carried_removals = set(removal_unflagged_negatives.values())
+    carried_removals = edit_carried_removals | unflagged_carried_removals
+    removal_edit_carriers = set(removal_edit_negatives) | set(removal_counts)
+    remove_entities = {
+        row.id
+        for row in requirements
+        if row.kind is RequirementKind.ENTITY and row.change_kind is ChangeKind.OBJECT_REMOVE
+    }
+    for row in requirements:
+        if row.change_kind is not ChangeKind.OBJECT_REMOVE:
+            continue
+        if row.kind is RequirementKind.ENTITY:
+            carried = row.id in carried_removals
+        elif row.kind is RequirementKind.COUNT:
+            carried = row.id in removal_counts
+        elif row.kind is RequirementKind.NEGATIVE:
+            carried = row.id in removal_edit_negatives or row.id in removal_unflagged_negatives
+        elif row.kind is RequirementKind.EVENT:
+            remove_deps = tuple(
+                dep
+                for dep in row.depends_on
+                if dep in by_id and by_id[dep].change_kind is ChangeKind.OBJECT_REMOVE
+            )
+            if remove_deps:
+                carried = any(
+                    dep in edit_carried_removals or dep in removal_edit_carriers
+                    for dep in remove_deps
+                )
+            else:
+                carried = bool(edit_carried_removals) and remove_entities <= edit_carried_removals
+        elif row.kind in {RequirementKind.RELATION, RequirementKind.ATTRIBUTE}:
+            carried = any(
+                dep in carried_removals or dep in removal_edit_carriers for dep in row.depends_on
+            )
+        else:
+            carried = False
+        if not carried:
+            problems.append(
+                OperationProblem("operation_removal_carrier_missing", row.id, "operation_source")
+            )
+    for fragment in folded_fragments:
+        if (
+            fragment.reason == "edit_verb_event"
+            and fragment.change_kind is ChangeKind.OBJECT_REMOVE
+            and not (set(fragment.model_carriers or ()) & removal_edit_carriers)
+        ):
+            problems.append(
+                OperationProblem(
+                    "operation_removal_carrier_missing",
+                    min(fragment.model_carriers or (), default=None),
+                    "operation_source",
+                )
+            )
     return OperationFacts(replacements, attributes, tuple(problems))
 
 
@@ -5399,7 +5673,7 @@ def ledger_from_planner_payload(
             code=f"planner_{code}",
             message=(
                 "The planner reply has an unresolved explicit binding refusal."
-                if code.startswith("binding_") or code in OPERATION_ISSUE_CODES
+                if code.startswith("binding_") or code.startswith("operation_")
                 else "The planner reply left a prompt segment without an atomic requirement."
             ),
         )
@@ -5459,6 +5733,8 @@ def _model_command_carried(
     command: BoundRequirement,
     requirements: tuple[BoundRequirement, ...],
     order_verdicts: OrderCheckVerdicts | None,
+    *,
+    contract_version: str | None = None,
 ) -> bool:
     """Validate explicit model coverage IDs; never infer which obligation carries intent."""
 
@@ -5468,6 +5744,11 @@ def _model_command_carried(
     by_key = {_bound_key(item): item for item in requirements}
     if any(
         key not in by_key or not by_key[key].atomic or by_key[key].edit_command for key in carriers
+    ):
+        return False
+    carrier_rows = tuple(by_key[key] for key in carriers)
+    if not _operation_carriers_valid(
+        command.change_kind, carrier_rows, requirements, contract_version=contract_version
     ):
         return False
     if order_verdicts is not None:
@@ -5480,9 +5761,83 @@ def _model_command_carried(
     return True
 
 
+def _is_removal_carrier_row(row: BoundRequirement, *, contract_version: str | None = None) -> bool:
+    has_binding = (
+        isinstance(row.negative_target, tuple) or bool(row.explicit_dependencies)
+        if contract_version in TYPED_NEGATIVE_PAYLOAD_VERSIONS
+        else True
+    )
+    return (
+        row.kind is RequirementKind.NEGATIVE
+        and row.requested_edit
+        and row.change_kind is ChangeKind.OBJECT_REMOVE
+        and has_binding
+    ) or (
+        row.kind is RequirementKind.COUNT
+        and row.change_kind is ChangeKind.OBJECT_REMOVE
+        and row.count_basis == "removed"
+        and bool(row.explicit_dependencies)
+    )
+
+
+def _operation_carriers_valid(
+    change_kind: ChangeKind | None,
+    carriers: tuple[BoundRequirement, ...],
+    requirements: tuple[BoundRequirement, ...],
+    *,
+    contract_version: str | None = None,
+) -> bool:
+    """Require an edit verb's carriers to include or bind a real operation carrier of its class."""
+    if change_kind is ChangeKind.OBJECT_REMOVE:
+        carrier_keys = {_bound_key(row) for row in carriers}
+        return any(
+            _is_removal_carrier_row(row, contract_version=contract_version)
+            and (
+                _bound_key(row) in carrier_keys
+                or row.negative_target in carrier_keys
+                or any(dep in carrier_keys for dep in row.explicit_dependencies or ())
+            )
+            for row in requirements
+        )
+    if change_kind is ChangeKind.OBJECT_REPLACE:
+        if contract_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+            return True
+        return any(
+            row.change_kind is ChangeKind.OBJECT_ADD
+            or (
+                row.kind is RequirementKind.NEGATIVE
+                and row.requested_edit
+                and row.change_kind is ChangeKind.OBJECT_REPLACE
+                and isinstance(row.negative_target, tuple)
+            )
+            for row in carriers
+        )
+    if change_kind is ChangeKind.ATTRIBUTE:
+        if contract_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+            return True
+        return any(
+            (
+                row.kind is RequirementKind.ATTRIBUTE
+                and row.change_kind is ChangeKind.ATTRIBUTE
+                and bool(row.explicit_dependencies)
+            )
+            or (row.kind is RequirementKind.GLOBAL and row.change_kind is ChangeKind.ATTRIBUTE)
+            or (
+                row.kind is RequirementKind.NEGATIVE
+                and row.requested_edit
+                and row.change_kind is ChangeKind.ATTRIBUTE
+                and isinstance(row.negative_target, tuple)
+            )
+            for row in carriers
+        )
+    return True
+
+
 def _discharged_commands(
     requirements: tuple[BoundRequirement, ...],
     order_verdicts: OrderCheckVerdicts | None,
+    *,
+    contract_version: str | None = None,
 ) -> tuple[BoundRequirement, ...]:
     declared = {_bound_key(item) for item in requirements}
     return tuple(
@@ -5499,20 +5854,23 @@ def _discharged_commands(
             (item.start, item.end, item.kind) in (other.explicit_dependencies or ())
             for other in requirements
         )
-        and _model_command_carried(item, requirements, order_verdicts)
+        and _model_command_carried(
+            item, requirements, order_verdicts, contract_version=contract_version
+        )
     )
 
 
-def fold_edit_fragments(
+def _fold_edit_fragments(
     original: PromptEnvelope,
     requirements: tuple[BoundRequirement, ...],
     credited: tuple[CreditedSpan, ...],
     *,
     order_verdicts: OrderCheckVerdicts | None,
+    contract_version: str | None = None,
 ) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
     """Fold only explicit model edit-command events; never narrow negative obligations."""
 
-    dropped = _discharged_commands(requirements, order_verdicts)
+    dropped = _discharged_commands(requirements, order_verdicts, contract_version=contract_version)
     if not dropped or len(dropped) == len(requirements):
         return requirements, credited, ()
     fragments: list[FoldedFragment] = []
@@ -5540,6 +5898,17 @@ def fold_edit_fragments(
         (*credited, *((item.segment.index, item.start, item.end) for item in dropped)),
         tuple(fragments),
     )
+
+
+def fold_edit_fragments(
+    original: PromptEnvelope,
+    requirements: tuple[BoundRequirement, ...],
+    credited: tuple[CreditedSpan, ...],
+    *,
+    order_verdicts: OrderCheckVerdicts | None,
+) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
+    """Fold only explicit model edit-command events; never narrow negative obligations."""
+    return _fold_edit_fragments(original, requirements, credited, order_verdicts=order_verdicts)
 
 
 @dataclass(frozen=True, slots=True)

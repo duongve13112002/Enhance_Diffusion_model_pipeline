@@ -706,8 +706,11 @@ def test_alternate_replace_bindings(direction: str) -> None:
         ),
         (
             "take cup",
-            (("cup", "entity", "object_remove", None), ("take", "event", "object_remove", (0,))),
-            "take",
+            (
+                ("cup", "entity", "object_remove", None),
+                ("take cup", "negative", "object_remove", (0,)),
+            ),
+            "take cup",
             "remove",
         ),
         ("night", (("night", "global", "lighting_or_time", None),), "night", "global"),
@@ -725,7 +728,15 @@ def test_neighboring_action_sets_keep_their_own_policy(
     focus: str,
     expected: str,
 ) -> None:
-    ledger = shapes.ledger(prompt, shapes.spans(prompt, *rows), edit_instruction=True)
+    span_rows = shapes.spans(prompt, *rows)
+    if expected == "remove":
+        span_rows = (span_rows[0], (*span_rows[1][:4], True, span_rows[1][5]))
+    ledger = shapes.ledger(
+        prompt,
+        span_rows,
+        edit_instruction=True,
+        negative_targets={1: 0} if expected == "remove" else None,
+    )
     assert not replacement_sources(ledger)
     (index,) = (index for index, row in enumerate(ledger.requirements) if row.text == focus)
     schema = edit_schema(ledger, (index,), CorrectionPolicy(allow_global_edit=True))

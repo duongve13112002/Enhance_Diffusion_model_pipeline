@@ -1,0 +1,94 @@
+{
+  "job_id": "lr779-edit-neg-03-r8",
+  "source": "runs/corrections-8071/lr779-edit-neg-03-r8-edit-neg-03/planning_evidence-74c00968f2501348ca381dd7e5232f216bbed6511275f6c8dd68730a76e6f040.blob",
+  "prompt": "Chỉ xóa chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác.",
+  "language": ["vi"],
+  "reply": {
+    "contract_version": "6",
+    "stage": "requirement_planning",
+    "language": ["vi"],
+    "coverage_complete": true,
+    "requirements": [
+      {
+        "atomic": true,
+        "change_kind": "object_remove",
+        "depends_on": [],
+        "excerpt": "xe máy",
+        "kind": "entity",
+        "left_context": "Chỉ xóa chiếc ",
+        "plain_noun_phrase": true,
+        "polarity": "affirmative",
+        "requested_edit": false,
+        "right_context": " ở góc trái",
+        "role": "final",
+        "segment": 0
+      },
+      {
+        "atomic": true,
+        "change_kind": "layout",
+        "depends_on": [],
+        "excerpt": "góc trái",
+        "kind": "entity",
+        "left_context": "xe máy ở ",
+        "plain_noun_phrase": true,
+        "polarity": "affirmative",
+        "requested_edit": false,
+        "right_context": ", đừng thêm",
+        "role": "retained",
+        "segment": 0
+      },
+      {
+        "atomic": true,
+        "change_kind": "layout",
+        "depends_on": [0, 1],
+        "excerpt": "ở",
+        "kind": "relation",
+        "left_context": "xe máy ",
+        "negative_target": "none",
+        "polarity": "affirmative",
+        "relation_anchor": 1,
+        "relation_type": "other",
+        "requested_edit": false,
+        "right_context": " góc trái",
+        "role": "final",
+        "segment": 0
+      },
+      {
+        "atomic": true,
+        "change_kind": "object_remove",
+        "covered_by": [0],
+        "depends_on": [0],
+        "excerpt": "xóa",
+        "kind": "event",
+        "left_context": "Chỉ ",
+        "negative_target": "none",
+        "polarity": "affirmative",
+        "requested_edit": true,
+        "right_context": " chiếc xe máy",
+        "role": "command",
+        "segment": 0
+      }
+    ],
+    "non_visual": [
+      {
+        "segment": 0,
+        "excerpt": "Chỉ",
+        "left_context": "",
+        "right_context": " xóa"
+      },
+      {
+        "segment": 0,
+        "excerpt": "chiếc",
+        "left_context": "xóa ",
+        "right_context": " xe máy"
+      },
+      {
+        "segment": 0,
+        "excerpt": "đừng thêm hay đổi gì khác.",
+        "left_context": "góc trái, ",
+        "right_context": ""
+      }
+    ],
+    "source_selectors": []
+  }
+}
