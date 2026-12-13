@@ -1282,6 +1282,7 @@ def _scripted_cat_calls(target: str = "cat") -> list[str]:
             "instruction": "Add a cat sitting on the grass.",
             "action": "add_missing_object",
             "target": target,
+            "selection": "one",
         }
     }
     return [json.dumps(observed), json.dumps(proposed)]
@@ -1428,6 +1429,7 @@ def _bench_and_cat_calls() -> list[str]:
         "instruction": "Add a park bench.",
         "action": "add_missing_object",
         "target": "bench",
+        "selection": "one",
     }
     return [json.dumps(observed), json.dumps(proposed)]
 

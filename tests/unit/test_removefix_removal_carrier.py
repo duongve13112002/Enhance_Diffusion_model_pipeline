@@ -294,6 +294,7 @@ async def test_repair_path_supplies_removal_carrier_and_plans_remove_edit(mode: 
                 "action": "existing_object:remove",
                 "target": "xe máy",
                 "target_requirement_id": req.negative_target,
+                "selection": "one",
             }
         else:
             obs_payload[key] = {

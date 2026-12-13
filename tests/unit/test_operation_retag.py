@@ -715,6 +715,7 @@ def test_retag_retains_the_ordinary_visual_and_target_scope_checks() -> None:
         "target_requirement_id": proof.entity_id,
         "instruction": "Make the jacket dark green.",
         "action": "existing_object:attribute",
+        "selection": "one",
     }
     for change in (
         {"target": "his shirt"},

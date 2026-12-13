@@ -28,6 +28,7 @@ from image_correction.observation_audit import (
     PlacementCode,
     RequirementStatus,
     assemble_audit_plan,
+    edit_schema,
     finalize_placements,
     parse_edit_proposals,
     parse_observations,
@@ -76,8 +77,18 @@ def _replay(
             ObservationVerdict(v.status, host_type, v.evidence) if i == host else v
             for i, v in enumerate(verdicts)
         )
+    violated = violated_indices(verdicts)
+    edit_reply = copy.deepcopy(case["edit_reply"])
+    schema_props = edit_schema(ledger, violated, policy, count_removal=count_removal)["properties"]
+    for key, row in edit_reply.items():
+        if (
+            key in schema_props
+            and "selection" in schema_props[key]["required"]
+            and "selection" not in row
+        ):
+            row["selection"] = "one"
     proposals = parse_edit_proposals(
-        ledger, case["edit_reply"], violated_indices(verdicts), policy, count_removal=count_removal
+        ledger, edit_reply, violated, policy, count_removal=count_removal
     )
     plan = placement_proposal_groups(
         ledger=ledger, verdicts=verdicts, proposals=proposals, policy=policy, limits=_LIMITS

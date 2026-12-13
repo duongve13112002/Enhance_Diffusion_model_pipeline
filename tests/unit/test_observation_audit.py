@@ -18,6 +18,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     ObservationType,
     Recommendation,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.audit_service import (
@@ -252,7 +253,11 @@ def test_whole_image_and_existing_object_proposals_become_bound_edits() -> None:
         3: EditProposal("whole_image", "scene", None, "Change the lighting to twilight."),
     }
     proposals[0] = EditProposal(
-        "existing_object", "fox", parse_operation("attribute"), "Make the fox red."
+        "existing_object",
+        "fox",
+        parse_operation("attribute"),
+        "Make the fox red.",
+        selection=RegionSelection.ONE,
     )
     plan = validate(
         assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals), trusted
@@ -261,7 +266,7 @@ def test_whole_image_and_existing_object_proposals_become_bound_edits() -> None:
     assert plan.recommendation is Recommendation.EDIT
     assert {region.kind.value for region in plan.regions} == {"global", "existing"}
     existing = next(region for region in plan.regions if region.kind.value == "existing")
-    assert existing.sam_text == "fox" and existing.selection.value == "all"
+    assert existing.sam_text == "fox" and existing.selection is RegionSelection.ONE
     assert all(edit.preserve_content == ("fox",) for edit in plan.edits)
     reconciliation = reconcile_audit_plan(trusted, plan)
     assert reconciliation.outcome is ReconciliationOutcome.EDIT
@@ -313,6 +318,7 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
+            "selection": "one",
         }
     }
     assert parse_edit_proposals(trusted, reply, (3,), policy())[3].operation.value == "global"
@@ -336,6 +342,7 @@ def test_existing_object_scope_requires_a_known_operation_in_the_wire_action() -
         "instruction": "Change the animal's coat to red.",
         "action": "existing_object",
         "target": "animal",
+        "selection": "one",
     }
     with pytest.raises(ObservationAuditError, match="operation"):
         parse_edit_proposals(trusted, {"r0": row}, (0,), policy())
@@ -411,6 +418,7 @@ def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
+            "selection": "one",
         }
     }
     transport = ScriptedTransport(

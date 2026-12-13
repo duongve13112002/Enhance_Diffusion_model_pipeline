@@ -41,6 +41,7 @@ from image_correction.audit_plan import (
     EditOperationKind,
     ObservationType,
     PlacementPlanData,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
@@ -171,6 +172,7 @@ class PlacementEdit(_PlacementData):
     target: str = Field(min_length=1, max_length=4_096)
     operation: EditOperationKind | None
     instruction: str = Field(min_length=1, max_length=65_536)
+    selection: RegionSelection | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PendingPlacementEvidence(_PlacementData):
@@ -236,6 +238,7 @@ class PendingPlacementEvidence(_PlacementData):
                     target=item.target,
                     operation=item.operation,
                     instruction=item.instruction,
+                    selection=item.selection,
                 )
                 for index, item in sorted(evidence.proposals.items())
             ),
@@ -399,7 +402,13 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
         for item in evidence.observations
     )
     edits = {
-        item.index: EditProposal(item.scope, item.target, item.operation, item.instruction)
+        item.index: EditProposal(
+            item.scope,
+            item.target,
+            item.operation,
+            item.instruction,
+            selection=item.selection,
+        )
         for item in evidence.edits
     }
     limits = proposal_limits(proposal)
@@ -1102,7 +1111,13 @@ def placement_support_masks(proposal: PlacementProposal) -> tuple[bytes, ...]:
             for i in evidence.observations
         ),
         proposals={
-            i.index: EditProposal(i.scope, i.target, i.operation, i.instruction)
+            i.index: EditProposal(
+                i.scope,
+                i.target,
+                i.operation,
+                i.instruction,
+                selection=i.selection,
+            )
             for i in evidence.edits
         },
         policy=proposal.parent_request.policy,

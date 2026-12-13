@@ -402,11 +402,16 @@ class PerQuerySam(SamExecutor):
 def mixed_count_request(other_mask: bytes, *, selected: tuple[str, ...] = ("cand-02",)) -> Any:
     """A count removal plus an approved local edit of the red cup, from one frozen preview."""
 
+    from image_correction.audit_plan import RegionSelection
     from image_correction.observation_audit import EditProposal, assemble_audit_plan
 
     ledger = t1_ledger()
     other = EditProposal(
-        "existing_object", "red cup", EditOperationKind.ATTRIBUTE, "Make the red cup blue."
+        "existing_object",
+        "red cup",
+        EditOperationKind.ATTRIBUTE,
+        "Make the red cup blue.",
+        selection=RegionSelection.ALL,
     )
     plan = validate_plan(
         assemble_audit_plan(

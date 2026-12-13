@@ -21,6 +21,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
@@ -285,7 +286,15 @@ def validate(plan: dict[str, Any], gate: ChangeKindGate | None) -> AuditPlan:
 
 
 def fox_edit(operation: str = "attribute") -> dict[int, EditProposal]:
-    return {0: EditProposal("existing_object", "fox", EditOperationKind(operation), "Make it red.")}
+    return {
+        0: EditProposal(
+            "existing_object",
+            "fox",
+            EditOperationKind(operation),
+            "Make it red.",
+            selection=RegionSelection.ONE,
+        )
+    }
 
 
 def test_assembly_stamps_the_common_kind_of_the_bound_requirements() -> None:
@@ -390,7 +399,15 @@ def test_a_whole_image_permission_is_not_a_target_permission_and_back() -> None:
 
 def test_a_violated_negative_requirement_authorises_no_kind() -> None:
     trusted = ledger(hat="object_remove")
-    proposals = {2: EditProposal("existing_object", "hat", EditOperationKind.REMOVE, "Remove it.")}
+    proposals = {
+        2: EditProposal(
+            "existing_object",
+            "hat",
+            EditOperationKind.REMOVE,
+            "Remove it.",
+            selection=RegionSelection.ONE,
+        )
+    }
     plan = make_plan(trusted, proposals, (SAT, SAT, WRONG, SAT, SAT))
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
         validate(plan, gate_for(trusted))

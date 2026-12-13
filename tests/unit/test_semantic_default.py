@@ -114,6 +114,8 @@ def test_planner_whole_image_offered_only_for_untargeted_gl(
             "target": "scene",
         }
     }
+    if "selection" in schema["properties"]["r3"]["properties"]:
+        reply["r3"]["selection"] = "one"
     if allowed:
         operation = parse_edit_proposals(trusted, reply, (3,), policy())[3].operation
         assert operation is not None and operation.value == "global"

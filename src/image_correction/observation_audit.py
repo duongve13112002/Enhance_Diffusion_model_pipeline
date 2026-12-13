@@ -102,18 +102,18 @@ from image_correction.requirement_reconciliation import (
 )
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
-OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V10"
+OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V17"
 # The observation and edit revisions bind the typed requirement projection.
 OBSERVATION_AUDIT_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V07"
 # Separate edit revisions bind the count-removal and target-quote fields.
-COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V11"
+COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V18"
 # The target quote is offered for eligible language-fields ledgers.
-COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_EDIT_V12"
+COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_EDIT_V19"
 # Artifact-bound revisions for the typed, existing-entity attribute projection.
 ATTRIBUTE_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V08"
-ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V13"
+ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V20"
 # Decision 930 (M3): the edit call that carries a verified count (artifact-bound revision).
-COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V14"
+COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V21"
 # Corfix: the edit call that carries an attested-violated negative (artifact-bound revision).
 ATTESTED_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V15"
 # Decision 943, route ``prompt_only``: the attested removal asks for the whole-image action.
@@ -306,6 +306,11 @@ _REGION_HINT_TEXT = (
     " targets_not_allowed, which lie outside it. Choose a target that is visible inside"
     " allowed_region; never repeat a target from targets_not_allowed."
 )
+# Appended only when a proposal asks ``selection`` (D1), so other calls keep bytes.
+_SELECTION_TEXT = (
+    " selection, where it is asked, chooses which visible instances of target must be "
+    'edited: "one" for a single object instance, or "all" for every visible matching instance.'
+)
 # Used only when no satisfied requirement exists to name what must stay unchanged.
 _DEFAULT_PRESERVE = "all image content that the change instruction does not name"
 
@@ -333,6 +338,7 @@ class EditProposal:
     target_quote: str | None = None
     source_selector_box: NormalizedBox | None = None
     attribute_target_id: str | None = None
+    selection: RegionSelection | None = None
 
 
 _SOURCE_SELECTOR_BOX = "source_selector_box_xyxy_norm"
@@ -639,6 +645,49 @@ def _global_action_allowed(
     )
 
 
+def _row_actions(
+    ledger: RequirementLedger,
+    index: int,
+    policy: CorrectionPolicy,
+    *,
+    added_entities: frozenset[str],
+    replacements: Mapping[str, str | None],
+    attribute: str | None,
+    allow_attribute: bool,
+    removal: ChangeScope | None,
+) -> list[str]:
+    requirement = ledger.requirements[index]
+    intent = _intent_actions(
+        requirement,
+        added_entities,
+        replacements,
+        bound_attribute=attribute is not None,
+        allow_attribute=allow_attribute,
+        attested_removal=removal,
+    )
+    allow_global = _global_action_allowed(ledger, index, policy, removal)
+    return [
+        action
+        for action in _ACTIONS
+        if (intent is None or action in intent) and (action != "whole_image" or allow_global)
+    ]
+
+
+def _selection_offered(
+    actions: Sequence[str],
+    *,
+    has_selectors: bool,
+    attested_removal: ChangeScope | None,
+) -> bool:
+    """Whether the edit row asks the audit model for ``selection`` (``one`` | ``all``)."""
+
+    return (
+        not has_selectors
+        and attested_removal is not ChangeScope.TARGET
+        and any(action.startswith("existing_object:") for action in actions)
+    )
+
+
 def edit_schema(
     ledger: RequirementLedger,
     violated_indices: tuple[int, ...],
@@ -662,20 +711,16 @@ def edit_schema(
         requirement = ledger.requirements[index]
         attribute = operations.attribute_targets.get(requirement.id)
         removal = attested_removals.get(requirement.id)
-        intent = _intent_actions(
-            requirement,
-            added_entities,
-            replacements,
-            bound_attribute=attribute is not None,
+        actions = _row_actions(
+            ledger,
+            index,
+            policy,
+            added_entities=added_entities,
+            replacements=replacements,
+            attribute=attribute,
             allow_attribute=allow_attribute,
-            attested_removal=removal,
+            removal=removal,
         )
-        allow_global = _global_action_allowed(ledger, index, policy, removal)
-        actions = [
-            action
-            for action in _ACTIONS
-            if (intent is None or action in intent) and (action != "whole_image" or allow_global)
-        ]
         properties[_key(index)] = {
             "type": "object",
             "additionalProperties": False,
@@ -713,12 +758,19 @@ def edit_schema(
                 "type": "string",
                 "const": by_id[attribute].text,
             }
-        if _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id)):
+        selectors = _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id))
+        if selectors:
             properties[_key(index)]["required"].append(_SOURCE_SELECTOR_BOX)
             properties[_key(index)]["properties"][_SOURCE_SELECTOR_BOX] = {
                 "type": "array",
                 "maxItems": 4,
                 "items": {"type": "number"},
+            }
+        if _selection_offered(actions, has_selectors=bool(selectors), attested_removal=removal):
+            properties[_key(index)]["required"].append("selection")
+            properties[_key(index)]["properties"]["selection"] = {
+                "type": "string",
+                "enum": [RegionSelection.ONE.value, RegionSelection.ALL.value],
             }
         if remove_count_offered(ledger, index, count_removal=count_removal):
             properties[_key(index)]["required"].append("remove_count")
@@ -1230,6 +1282,8 @@ def render_edit_prompt(
     if bound_context:
         payload["binding_context"] = _requirement_rows(ledger, bound_context)
     system_text = _EDIT_SYSTEM_TEXT + _REMOVE_COUNT_TEXT if offers_count else _EDIT_SYSTEM_TEXT
+    if any("selection" in body["properties"] for body in schema["properties"].values()):
+        system_text += _SELECTION_TEXT
     selector_context = _source_selector_context(ledger, violated_indices)
     if selector_context:
         payload["source_selectors"] = selector_context
@@ -1375,10 +1429,25 @@ def parse_edit_proposals(
             requirement, added_entities, replacements, attested_removal=removal
         )
         selectors = _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id))
+        actions = _row_actions(
+            ledger,
+            index,
+            policy,
+            added_entities=added_entities,
+            replacements=replacements,
+            attribute=attribute,
+            allow_attribute=allow_attribute,
+            removal=removal,
+        )
+        offers_selection = _selection_offered(
+            actions, has_selectors=bool(selectors), attested_removal=removal
+        )
         if selectors:
             expected_keys.add(_SOURCE_SELECTOR_BOX)
         if target_id is not None:
             expected_keys.add("target_requirement_id")
+        if offers_selection:
+            expected_keys.add("selection")
         quoted = offered and target_quote_offered(ledger)
         if offered:
             expected_keys.add("remove_count")
@@ -1434,6 +1503,18 @@ def parse_edit_proposals(
                 raise ObservationAuditError("unresolved source selector requires review")
             # A refusal may echo the bound count. It carries no removal authority.
             remove_count = None
+        selection: RegionSelection | None = None
+        if offers_selection:
+            raw_selection = item["selection"]
+            if not isinstance(raw_selection, str) or raw_selection not in {
+                RegionSelection.ONE.value,
+                RegionSelection.ALL.value,
+            }:
+                raise ObservationAuditError("edit selection cardinality is invalid")
+            if scope == "existing_object":
+                selection = RegionSelection(raw_selection)
+        elif removal is ChangeScope.TARGET and scope == "existing_object":
+            selection = RegionSelection.ALL
         proposals[index] = EditProposal(
             scope=scope,
             target=_text(item["target"], limit=MAX_TARGET_CHARACTERS, label="target"),
@@ -1444,6 +1525,7 @@ def parse_edit_proposals(
             remove_count=remove_count,
             source_selector_box=selector_box,
             attribute_target_id=attribute,
+            selection=selection,
             target_quote=(
                 _text(item["target_quote"], limit=MAX_TARGET_CHARACTERS, label="target_quote")
                 if quoted
@@ -1905,7 +1987,7 @@ def assemble_audit_plan(
                 **_edit_change_kind(ledger, global_indices),
             }
         )
-    targets: dict[tuple[bool, str, NormalizedBox | None], int] = {}
+    targets: dict[tuple[bool, str, NormalizedBox | None, RegionSelection], int] = {}
     for index in violated:
         proposal = proposals[index]
         if proposal.scope != "existing_object" or proposal.operation is None:
@@ -1930,10 +2012,37 @@ def assemble_audit_plan(
         if index != edit_members[0]:
             continue
         grounding = proposals.get(by_id[source], proposal) if source is not None else proposal
+        if (
+            source is not None
+            and grounding.source_selector_box is None
+            and any(
+                proposals[member].selection != grounding.selection
+                for member in edit_members
+                if member in proposals
+            )
+        ):
+            base.update(
+                recommendation=Recommendation.REVIEW.value,
+                open_questions=["Replacement rows disagree on target selection cardinality."],
+            )
+            return base
+        if grounding.source_selector_box is not None:
+            region_selection = RegionSelection.ROI
+        elif attested_removals.get(ledger.requirements[index].id) is ChangeScope.TARGET:
+            region_selection = RegionSelection.ALL
+        elif grounding.selection in {RegionSelection.ONE, RegionSelection.ALL}:
+            region_selection = grounding.selection
+        else:
+            raise ObservationAuditError("existing-object edit requires selection cardinality")
         attribute = attributes.get(ledger.requirements[index].id)
         bound_target = source or attribute
         identity = bound_target or _target_key(grounding.target)
-        target_key = (bound_target is not None, identity, grounding.source_selector_box)
+        target_key = (
+            bound_target is not None,
+            identity,
+            grounding.source_selector_box,
+            region_selection,
+        )
         slot = targets.setdefault(target_key, len(targets))
         entity_id = f"entity_target_{slot}"
         region_id = f"region_target_{slot}"
@@ -1952,11 +2061,7 @@ def assemble_audit_plan(
                     "kind": "existing",
                     "target_entity_ids": [entity_id],
                     "sam_text": grounding.target,
-                    "selection": (
-                        RegionSelection.ROI.value
-                        if grounding.source_selector_box is not None
-                        else RegionSelection.ALL.value
-                    ),
+                    "selection": region_selection.value,
                     "selector_box_xyxy_norm": grounding.source_selector_box,
                     **(
                         {_SOURCE_SELECTOR_BOX: grounding.source_selector_box}

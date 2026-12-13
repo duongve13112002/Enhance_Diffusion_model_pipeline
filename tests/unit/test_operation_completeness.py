@@ -56,6 +56,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import PlannerProviderError, PlannerProviderKind
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.support_assembly import (
+    CandidateApproval,
     SupportAssemblyRequest,
     assemble_correction_pipeline_input,
 )
@@ -70,6 +71,8 @@ from tests.support.planner_payload import prompt_envelope
 from tests.unit.merged_vlm_escalation_doubles import RouteCall, RouteDouble, oracle_reply
 from tests.unit.test_correction_gate import ScriptedAuditor, _gate_invocation
 from tests.unit.test_correction_gate_prior import coordinator, with_prior
+from tests.unit.test_count_removal import T1_PROMPT as _T1_PROMPT
+from tests.unit.test_count_removal import t1_ledger as _t1_ledger
 from tests.unit.test_merged_vlm_escalation_service import execute, outage, run
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 from tests.unit.test_source_selectors import _count_reply, _replacement_reply, _reply, _row
@@ -531,6 +534,7 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
         "action": "existing_object:attribute",
         "target": "her jacket",
         "target_requirement_id": target,
+        "selection": "one",
     }
     for wrong in (
         {"target": "a shirt"},
@@ -579,13 +583,13 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
     )
     assert json.loads(observation.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_OBSERVE_V08"
     assert (
-        json.loads(proposal_prompt.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_EDIT_V13"
+        json.loads(proposal_prompt.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_EDIT_V20"
     )
     plan = AuditPlan.validate_payload(payload, context=context)
     (edit,) = plan.edits
     (region,) = plan.regions
     assert edit.operation is EditOperationKind.ATTRIBUTE
-    assert (region.selection, region.sam_text) == (RegionSelection.ALL, "her jacket")
+    assert (region.selection, region.sam_text) == (RegionSelection.ONE, "her jacket")
     assert reconcile_audit_plan(ledger, plan).edit_authorized
 
     forged = plan.model_copy(update={"regions": (region.model_copy(update={"sam_text": "shirt"}),)})
@@ -607,7 +611,37 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
     masks = (_mask((0, 0, 3, 8)), _mask((5, 0, 8, 8)))[:candidates]
     sam = SamExecutor(masks, status="detected" if masks else "not_detected")
     if candidates == 1:
-        request = _with_plural_approval(request, sam)
+        sam_response = sam.response_for(
+            type(
+                "Work",
+                (),
+                {
+                    "request": type(
+                        "Req",
+                        (),
+                        {
+                            "request_id": f"support-{digest[:24]}",
+                            "image_id": request.source_image_id,
+                            "queries": [type("Q", (), {"query_id": region.id})()],
+                        },
+                    )()
+                },
+            )()
+        )
+        from image_correction.support_assembly import _sam_response_sha256
+
+        request = replace(
+            request,
+            evidence=replace(
+                request.evidence,
+                accepted_candidates={
+                    region.id: CandidateApproval(
+                        candidate_id="candidate-1",
+                        sam_response_sha256=_sam_response_sha256(sam_response),
+                    )
+                },
+            ),
+        )
     work = assemble_correction_pipeline_input(
         request, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
     )
@@ -619,7 +653,7 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
     else:
         assert sam.calls == 0
         assert work.support_status is SupportStatus.NEEDS_REVIEW
-        assert work.support_reason_code == "sam_frozen_preview_missing"
+        assert work.support_reason_code == "candidate_approval_incomplete"
         assert work.edit_request is None
 
 
@@ -652,7 +686,10 @@ def _with_plural_approval(
 
 
 def _attribute_payload(
-    ledger: RequirementLedger, *, box: tuple[float, float, float, float] | None = None
+    ledger: RequirementLedger,
+    *,
+    box: tuple[float, float, float, float] | None = None,
+    selection: str = "one",
 ) -> dict[str, Any]:
     (attribute, target) = next(iter(operation_facts(ledger).attribute_targets.items()))
     by_id = {row.id: row for row in ledger.requirements}
@@ -663,6 +700,7 @@ def _attribute_payload(
         "action": "existing_object:attribute",
         "target": by_id[target].text,
         "target_requirement_id": target,
+        "selection": selection,
     }
     proposals = parse_edit_proposals(ledger, {f"r{index}": proposal}, (index,), CorrectionPolicy())
     if box is not None:
@@ -679,19 +717,38 @@ def _attribute_payload(
 
 
 @pytest.mark.parametrize(
-    "raw,target,property_name,count,roi",
+    "raw,target,property_name,count,roi,expected_selection",
     [
-        (ATTR_02, "her jacket", "dark green", None, False),
-        ("Make all red cars blue.", "red cars", "blue", None, False),
-        ("Make the three red cars blue.", "three red cars", "blue", "three", False),
-        ("Make the two red cars in front blue.", "red cars in front", "blue", "two", False),
-        ("Doi ca ba xe do sang xanh.", "ba xe do", "xanh", "ba", False),
-        (ATTR_02, "her jacket", "dark green", None, True),
+        (ATTR_02, "her jacket", "dark green", None, False, RegionSelection.ONE),
+        ("Make all red cars blue.", "red cars", "blue", None, False, RegionSelection.ALL),
+        (
+            "Make the three red cars blue.",
+            "three red cars",
+            "blue",
+            "three",
+            False,
+            RegionSelection.ALL,
+        ),
+        (
+            "Make the two red cars in front blue.",
+            "red cars in front",
+            "blue",
+            "two",
+            False,
+            RegionSelection.ALL,
+        ),
+        ("Doi ca ba xe do sang xanh.", "ba xe do", "xanh", "ba", False, RegionSelection.ALL),
+        (ATTR_02, "her jacket", "dark green", None, True, RegionSelection.ROI),
     ],
     ids=["singular", "all", "three-car-replay", "bound-subgroup", "vietnamese", "roi"],
 )
 def test_bound_attribute_region_preserves_grounded_scope(
-    raw: str, target: str, property_name: str, count: str | None, roi: bool
+    raw: str,
+    target: str,
+    property_name: str,
+    count: str | None,
+    roi: bool,
+    expected_selection: RegionSelection,
 ) -> None:
     rows = [
         _row(target, "entity", "attribute"),
@@ -702,13 +759,17 @@ def test_bound_attribute_region_preserves_grounded_scope(
     ledger = _bind(raw, _payload(*rows))
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics
     box = (0.0, 0.0, 0.375, 1.0) if roi else None
-    payload = _attribute_payload(ledger, box=box)
+    payload = _attribute_payload(
+        ledger,
+        box=box,
+        selection="one" if expected_selection is RegionSelection.ONE else "all",
+    )
     request = support_request()
     context = AuditPlanValidationContext(original_prompt=raw, policy=request.policy)
     plan = AuditPlan.validate_payload(payload, context=context)
     (region,) = plan.regions
     assert region.sam_text == target
-    assert region.selection is (RegionSelection.ROI if roi else RegionSelection.ALL)
+    assert region.selection is expected_selection
     assert region.selector_box_xyxy_norm == region.source_selector_box_xyxy_norm == box
     assert reconcile_audit_plan(ledger, plan).edit_authorized
     if roi:
@@ -791,7 +852,13 @@ def test_global_attribute_uses_global_requirement_and_policy() -> None:
     grant = grants_from_pairs({(ChangeKind.ATTRIBUTE, ChangeScope.WHOLE_IMAGE)})
     allowed = CorrectionPolicy(allow_global_edit=True, change_kinds=grant)
     reply = {
-        "r0": {"requirement": raw, "target": "scene", "instruction": raw, "action": "whole_image"}
+        "r0": {
+            "requirement": raw,
+            "target": "scene",
+            "instruction": raw,
+            "action": "whole_image",
+            "selection": "one",
+        }
     }
     denied = CorrectionPolicy(allow_global_edit=False)
     with pytest.raises(ObservationAuditError, match="global_edit_not_permitted"):
@@ -856,3 +923,360 @@ def test_attribute_owned_by_add_or_swap_keeps_its_action(swap: bool) -> None:
     )
     proposals = parse_edit_proposals(ledger, {f"r{index}": reply}, (index,), CorrectionPolicy())
     assert proposals[index].attribute_target_id is None
+
+
+_ATTR_02_R4_LEDGER: dict[str, Any] = {
+    "contract_version": "3",
+    "planner_payload_version": "6",
+    "stage": "requirement_ledger",
+    "ledger_id": "ledger_027f0d0d5a32907003ed45c0",
+    "original_prompt_id": "lr779-edit-attr-02-r4-edit-attr-02-original",
+    "original_prompt_sha256": "027f0d0d5a32907003ed45c005eb68a9ed8a2830ea75134bcd1943dcd4465c3a",
+    "enhanced_prompt_id": None,
+    "enhanced_prompt_sha256": None,
+    "status": "complete",
+    "coverage_verdict": "trusted",
+    "model_coverage_complete": True,
+    "upgraded_from_version": None,
+    "requirements": [
+        {
+            "model_atomic": True,
+            "id": "req_135fdf3ef008ca8cb76dbbe5",
+            "kind": "entity",
+            "text": "jacket",
+            "mandatory": True,
+            "source": {
+                "prompt_id": "lr779-edit-attr-02-r4-edit-attr-02-original",
+                "prompt_sha256": "027f0d0d5a32907003ed45c005eb68a9ed8a2830ea75134bcd1943dcd4465c3a",
+                "locator": "sentence[1][11:17]",
+                "start": 11,
+                "end": 17,
+                "excerpt": "jacket",
+                "excerpt_sha256": (
+                    "554f4d3dafc80844871aa1654e0a7af8c15ff07f5b6a53b5a7de79324747c6dc"
+                ),
+                "extraction_method": "claude",
+                "provider_id": "claude",
+            },
+            "depends_on": [],
+            "change_kind": "attribute",
+        },
+        {
+            "model_atomic": True,
+            "id": "req_4b9af749048fdd47958ca13a",
+            "kind": "attribute",
+            "text": "dark green",
+            "mandatory": True,
+            "source": {
+                "prompt_id": "lr779-edit-attr-02-r4-edit-attr-02-original",
+                "prompt_sha256": "027f0d0d5a32907003ed45c005eb68a9ed8a2830ea75134bcd1943dcd4465c3a",
+                "locator": "sentence[1][31:41]",
+                "start": 31,
+                "end": 41,
+                "excerpt": "dark green",
+                "excerpt_sha256": (
+                    "bacd15b55be48339ef074e8c3431d4b1968516dc97351dac44387c5d36a82ed9"
+                ),
+                "extraction_method": "claude",
+                "provider_id": "claude",
+            },
+            "depends_on": ["req_135fdf3ef008ca8cb76dbbe5"],
+            "binding_evidence": "explicit_no_inference",
+            "change_kind": "attribute",
+        },
+    ],
+    "diagnostics": [],
+    "folded_fragments": [
+        {
+            "reason": "edit_verb_event",
+            "kind": "event",
+            "start": 0,
+            "end": 6,
+            "change_kind": "attribute",
+            "model_carriers": ["req_135fdf3ef008ca8cb76dbbe5"],
+        }
+    ],
+    "edit_job": "edit-v1",
+}
+
+
+def test_recorded_attr_02_r4_replay_selects_one_and_refuses_v13_without_selection() -> None:
+    ledger = RequirementLedger.model_validate(_ATTR_02_R4_LEDGER)
+    verdicts = (
+        ObservationVerdict(
+            RequirementStatus.SATISFIED,
+            ObservationType.VISIBLE,
+            "A woman wears a blue hooded rain jacket with a zip front.",
+        ),
+        ObservationVerdict(
+            RequirementStatus.VIOLATED,
+            ObservationType.VISIBLE,
+            "The jacket is a bright-to-medium navy blue, not a dark green color.",
+        ),
+    )
+    legacy_reply = {
+        "r1": {
+            "action": "existing_object:attribute",
+            "instruction": (
+                "Change the color of the woman's jacket from navy blue to dark green, "
+                "leaving everything else unchanged."
+            ),
+            "requirement": "dark green",
+            "target": "jacket",
+            "target_requirement_id": "req_135fdf3ef008ca8cb76dbbe5",
+        }
+    }
+    with pytest.raises(ObservationAuditError, match="edit proposal shape is invalid"):
+        parse_edit_proposals(ledger, legacy_reply, (1,), CorrectionPolicy())
+
+    v20_reply = {"r1": {**legacy_reply["r1"], "selection": "one"}}
+    proposals = parse_edit_proposals(ledger, v20_reply, (1,), CorrectionPolicy())
+    assert proposals[1].selection is RegionSelection.ONE
+    plan = AuditPlan.validate_payload(
+        assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=proposals),
+        context=AuditPlanValidationContext(
+            original_prompt="Change her jacket from blue to dark green.",
+            policy=CorrectionPolicy(),
+        ),
+    )
+    assert len(plan.regions) == 1
+    assert plan.regions[0].selection is RegionSelection.ONE
+
+
+def test_plural_removal_proposal_selects_all() -> None:
+    raw = "Remove the people."
+    ledger = _bind(
+        raw,
+        _payload(
+            _row("people", "entity", "object_remove"),
+            _row(
+                "Remove the people",
+                "negative",
+                "object_remove",
+                depends_on=[0],
+                requested_edit=True,
+                negative_target=0,
+            ),
+            _row(
+                "Remove",
+                "event",
+                "object_remove",
+                depends_on=[0],
+                requested_edit=True,
+                negative_target="none",
+                covered_by=[1],
+            ),
+        ),
+    )
+    fields = edit_schema(ledger, (0,), CorrectionPolicy())["properties"]["r0"]["properties"]
+    required_fields = edit_schema(ledger, (0,), CorrectionPolicy())["properties"]["r0"]["required"]
+    row: dict[str, Any] = {
+        "requirement": fields["requirement"]["const"],
+        "action": "existing_object:remove",
+        "target": "people",
+        "selection": "all",
+        "instruction": "Remove all visible people cleanly.",
+    }
+    if "target_requirement_id" in required_fields:
+        row["target_requirement_id"] = fields["target_requirement_id"]["const"]
+    proposals = parse_edit_proposals(ledger, {"r0": row}, (0,), CorrectionPolicy())
+    assert proposals[0].selection is RegionSelection.ALL
+    verdicts = (
+        ObservationVerdict(
+            RequirementStatus.VIOLATED,
+            ObservationType.VISIBLE,
+            "Several people are visible in the image.",
+        ),
+        ObservationVerdict(
+            RequirementStatus.SATISFIED,
+            ObservationType.VISIBLE,
+            "People entity observed.",
+        ),
+    )
+    plan = AuditPlan.validate_payload(
+        assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=proposals),
+        context=AuditPlanValidationContext(original_prompt=raw, policy=CorrectionPolicy()),
+    )
+    assert plan.regions[0].selection is RegionSelection.ALL
+
+
+def test_counted_removal_keeps_count_selection() -> None:
+    from image_correction.observation_audit import EditProposal
+
+    ledger = _t1_ledger()
+    verdicts = tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED if i == 0 else RequirementStatus.SATISFIED,
+            ObservationType.VISIBLE,
+            "Three cups are on the table.",
+        )
+        for i in range(len(ledger.requirements))
+    )
+    proposals = {
+        0: EditProposal(
+            "existing_object",
+            "cups",
+            EditOperationKind.REMOVE,
+            "Remove one extra cup.",
+            remove_count=1,
+            selection=RegionSelection.ALL,
+        )
+    }
+    plan = AuditPlan.validate_payload(
+        assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=proposals),
+        context=AuditPlanValidationContext(original_prompt=_T1_PROMPT, policy=CorrectionPolicy()),
+    )
+    assert plan.regions[0].selection is RegionSelection.COUNT
+
+
+def _count_selection_for_property(remove_count: int, selection: str) -> RegionSelection:
+    from image_correction.observation_audit import EditProposal
+
+    ledger = _t1_ledger()
+    verdicts = tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED if i == 0 else RequirementStatus.SATISFIED,
+            ObservationType.VISIBLE,
+            "Four cups are on the table.",
+        )
+        for i in range(len(ledger.requirements))
+    )
+    proposals = {
+        0: EditProposal(
+            "existing_object",
+            "cups",
+            EditOperationKind.REMOVE,
+            "Remove two extra cups.",
+            remove_count=remove_count,
+            selection=RegionSelection(selection),
+        )
+    }
+    plan = AuditPlan.validate_payload(
+        assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=proposals),
+        context=AuditPlanValidationContext(original_prompt=_T1_PROMPT, policy=CorrectionPolicy()),
+    )
+    return plan.regions[0].selection
+
+
+@given(
+    selection=st.sampled_from(["one", "all"]),
+    has_box=st.booleans(),
+    attested_target=st.booleans(),
+)
+def test_selection_mapping_property(selection: str, has_box: bool, attested_target: bool) -> None:
+    if attested_target:
+        raw = "A table with no hat."
+        ledger = _bind(
+            raw,
+            _payload(
+                _row("hat", "entity", None),
+                _row("no hat", "negative", None, depends_on=[0], negative_target=0),
+            ),
+            edit=False,
+        )
+        hat_id = next(row.id for row in ledger.requirements if row.text == "hat")
+        target_index = next(
+            i for i, row in enumerate(ledger.requirements) if row.kind.value == "negative"
+        )
+        policy = CorrectionPolicy(
+            change_kinds=grants_from_pairs({(ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET)})
+        )
+        action = "existing_object:remove"
+        attested_removals = {ledger.requirements[target_index].id: ChangeScope.TARGET}
+        verdicts = tuple(
+            ObservationVerdict(
+                RequirementStatus.VIOLATED if i == target_index else RequirementStatus.SATISFIED,
+                ObservationType.VISIBLE,
+                "A hat is visible.",
+            )
+            for i in range(len(ledger.requirements))
+        )
+    else:
+        raw = "Change the hat to blue."
+        ledger = _bind(
+            raw,
+            _payload(
+                _row("hat", "entity", "attribute"),
+                _row("blue", "attribute", "attribute", depends_on=[0], negative_target="none"),
+            ),
+        )
+        hat_id = next(row.id for row in ledger.requirements if row.text == "hat")
+        target_index = next(
+            i for i, row in enumerate(ledger.requirements) if row.kind.value == "attribute"
+        )
+        policy = CorrectionPolicy()
+        action = "existing_object:attribute"
+        attested_removals = {}
+        verdicts = tuple(
+            ObservationVerdict(
+                RequirementStatus.VIOLATED if i == target_index else RequirementStatus.SATISFIED,
+                ObservationType.VISIBLE,
+                "The hat is red.",
+            )
+            for i in range(len(ledger.requirements))
+        )
+    target_req_id = ledger.requirements[target_index].id
+    if has_box:
+        from image_correction.requirement_ledger import BoundSourceSelector
+
+        start = raw.index("hat")
+        ledger = ledger.model_copy(
+            update={
+                "source_selectors": (
+                    BoundSourceSelector(
+                        segment=0,
+                        start=start,
+                        end=start + 3,
+                        excerpt="hat",
+                        edit_carrier=target_req_id,
+                        source_target=hat_id,
+                        retained_anchors=(),
+                    ),
+                )
+            }
+        )
+    fields = edit_schema(ledger, (target_index,), policy, attested_removals=attested_removals)[
+        "properties"
+    ][f"r{target_index}"]["properties"]
+    required_fields = edit_schema(
+        ledger, (target_index,), policy, attested_removals=attested_removals
+    )["properties"][f"r{target_index}"]["required"]
+    row: dict[str, Any] = {
+        "requirement": fields["requirement"]["const"],
+        "action": action,
+        "target": "hat",
+        "instruction": "Apply edit to the hat.",
+    }
+    if "target_requirement_id" in required_fields:
+        row["target_requirement_id"] = hat_id
+    if "source_selector_box_xyxy_norm" in required_fields:
+        row["source_selector_box_xyxy_norm"] = [0.1, 0.1, 0.5, 0.5]
+    if "selection" in required_fields:
+        row["selection"] = selection
+    proposals = parse_edit_proposals(
+        ledger,
+        {f"r{target_index}": row},
+        (target_index,),
+        policy,
+        attested_removals=attested_removals,
+    )
+    plan = AuditPlan.validate_payload(
+        assemble_audit_plan(
+            ledger=ledger,
+            verdicts=verdicts,
+            proposals=proposals,
+            attested_removals=attested_removals,
+        ),
+        context=AuditPlanValidationContext(
+            original_prompt=raw,
+            policy=policy,
+            attested_requirement_ids=frozenset(attested_removals),
+        ),
+    )
+    if has_box:
+        assert plan.regions[0].selection is RegionSelection.ROI
+    elif attested_target:
+        assert plan.regions[0].selection is RegionSelection.ALL
+    else:
+        assert plan.regions[0].selection is RegionSelection(selection)
+    assert _count_selection_for_property(2, selection) is RegionSelection.COUNT

@@ -808,3 +808,31 @@ async def test_restart_settles_a_pre_existing_fork_child_without_a_person(
     finally:
         await dispatcher.close()
         await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_singular_attribute_edit_passes_g29_and_queues_candidate(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.audit_plan import EditOperationKind
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    _wire_authorizer(h, SamDouble(count=1))
+    monkeypatch.setattr(
+        operator_module,
+        "_durable_review_bundle",
+        _mutated_bundle(
+            operator_module._durable_review_bundle,
+            lambda region: region.model_copy(
+                update={
+                    "selection": RegionSelection.ONE,
+                    "operation": EditOperationKind.ATTRIBUTE,
+                }
+            ),
+        ),
+    )
+    try:
+        queued = h.runtime.authorize_automatically(h.parent_id)
+        assert queued.state is CorrectionJobState.CANDIDATE_QUEUED, queued.reason_code
+    finally:
+        await h.runtime.close()

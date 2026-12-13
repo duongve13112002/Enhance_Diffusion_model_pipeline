@@ -23,6 +23,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.auto_reference_evidence import (
@@ -133,7 +134,11 @@ def _plan(ledger: Any, prompt: str, policy: CorrectionPolicy) -> AuditPlan:
         ),
         proposals={
             0: EditProposal(
-                "existing_object", "girl", EditOperationKind.ATTRIBUTE, "Correct the outfit."
+                "existing_object",
+                "girl",
+                EditOperationKind.ATTRIBUTE,
+                "Correct the outfit.",
+                selection=RegionSelection.ONE,
             )
         },
     )

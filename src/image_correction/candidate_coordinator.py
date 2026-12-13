@@ -604,7 +604,11 @@ class CandidateCoordinator:
             with self._admission_lock:
                 self._admitted -= 1
             current = self._store.get_job(job_id)
-            if current is None or current.state.is_terminal or current.state.is_review_pause:
+            if (
+                current is None
+                or current.state.is_terminal
+                or (current.state.is_review_pause and current.candidate_review_mode != "automatic")
+            ):
                 self._cancel_events.pop(job_id, None)
 
     async def _run_admitted(

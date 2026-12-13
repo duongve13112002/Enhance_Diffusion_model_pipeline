@@ -2042,7 +2042,9 @@ def run_job(
         if current.job_id != job_id or current.version < receipt.version:
             raise LauncherError("response_invalid")
         state = CorrectionJobState(current.state)
-        if state.is_terminal or state.is_review_pause:
+        if state.is_terminal or (
+            state.is_review_pause and current.candidate_review_mode != "automatic"
+        ):
             return JobCheck(job_id=job_id, state=state.value, durable_readback=True)
         abort.wait(
             bounded_wait(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))

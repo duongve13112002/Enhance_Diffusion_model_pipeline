@@ -271,7 +271,11 @@ def test_a_pre_07_plan_keeps_its_canonical_bytes() -> None:
     ledger = t1_ledger()
     states = (WRONG, *([SAT] * (len(ledger.requirements) - 1)))
     proposal = EditProposal(
-        "existing_object", "cups", EditOperationKind.REMOVE, "Remove the extra cup."
+        "existing_object",
+        "cups",
+        EditOperationKind.REMOVE,
+        "Remove the extra cup.",
+        selection=RegionSelection.ONE,
     )
     plan = validate_plan(
         assemble_audit_plan(ledger=ledger, verdicts=verdicts(*states), proposals={0: proposal}),

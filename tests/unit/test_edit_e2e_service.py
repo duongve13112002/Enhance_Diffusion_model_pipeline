@@ -62,7 +62,14 @@ IMAGE = _png(shade=200)
 IMAGE_SHA = hashlib.sha256(IMAGE).hexdigest()
 
 
-def _durable(job_id: str, state: _State, *, actor: str = ACTOR, etag: str = "1" * 64) -> Any:
+def _durable(
+    job_id: str,
+    state: _State,
+    *,
+    actor: str = ACTOR,
+    etag: str = "1" * 64,
+    mode: str | None = "automatic",
+) -> Any:
     """A ``DurableCorrectionJob`` double with the fields the adapter reads."""
 
     return SimpleNamespace(
@@ -77,7 +84,7 @@ def _durable(job_id: str, state: _State, *, actor: str = ACTOR, etag: str = "1" 
         deadline_at=_MOMENT,
         cancel_requested=False,
         request_sha256="a" * 64,
-        candidate_review_mode="automatic",
+        candidate_review_mode=mode,
     )
 
 
@@ -128,6 +135,7 @@ class FakeDispatcher:
         self.submitted: list[tuple[Any, bytes, str]] = []
         self.submit_error: Exception | None = None
         self.leave_job: _State | None = None
+        self.leave_mode: str | None = "automatic"
         self.created = True
         self.cancel_errors: list[Exception] = []
         self.cancel_etags: list[str] = []
@@ -138,7 +146,7 @@ class FakeDispatcher:
         job_id = envelope.request.request_id
         if self.submit_error is not None:
             if self.leave_job is not None:
-                self.store.jobs[job_id] = _durable(job_id, self.leave_job)
+                self.store.jobs[job_id] = _durable(job_id, self.leave_job, mode=self.leave_mode)
             raise self.submit_error
         job = _durable(job_id, _State.QUEUED)
         self.store.jobs[job_id] = job
@@ -371,14 +379,36 @@ def test_a_dispatcher_refusal_with_no_job_left_running_is_a_refusal(
     assert caught.value.code == code
 
 
-@pytest.mark.parametrize("left", [_State.FAILED, _State.AWAITING_CANDIDATE_REVIEW])
-def test_a_refusal_that_left_a_settled_job_is_still_a_refusal(left: _State) -> None:
+@pytest.mark.parametrize(
+    ("left", "mode"),
+    [(_State.FAILED, "automatic"), (_State.AWAITING_CANDIDATE_REVIEW, "always_review")],
+)
+def test_a_refusal_that_left_a_settled_job_is_still_a_refusal(left: _State, mode: str) -> None:
     service, _store, dispatcher, _runtime, _lifespan = _service()
     dispatcher.submit_error = CorrectionRuntimeError("start failed")
     dispatcher.leave_job = left
+    dispatcher.leave_mode = mode
     with pytest.raises(EditRefusedError) as caught:
         _submit(service)
     assert caught.value.code == "edit_submission_refused"
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        _State.AWAITING_PLAN_REVIEW,
+        _State.AWAITING_ROUTE_AUTHORIZATION,
+        _State.AWAITING_CANDIDATE_REVIEW,
+    ],
+)
+def test_a_refusal_that_left_an_automatic_review_pause_is_ambiguous(left: _State) -> None:
+    service, _store, dispatcher, _runtime, _lifespan = _service()
+    dispatcher.submit_error = CorrectionRuntimeError("start failed")
+    dispatcher.leave_job = left
+    dispatcher.leave_mode = "automatic"
+    with pytest.raises(EditServiceError) as caught:
+        _submit(service)
+    assert caught.value.code == "edit_submission_ambiguous"
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
@@ -426,12 +456,22 @@ def test_get_reads_only_this_actors_job() -> None:
     assert caught.value.code == "edit_job_unreadable"
 
 
-@pytest.mark.parametrize("state", [_State.COMPLETED, _State.AWAITING_PLAN_REVIEW])
-def test_cancel_returns_a_settled_job_without_a_cancel(state: _State) -> None:
+@pytest.mark.parametrize(
+    ("state", "mode"),
+    [(_State.COMPLETED, "automatic"), (_State.AWAITING_PLAN_REVIEW, "always_review")],
+)
+def test_cancel_returns_a_settled_job_without_a_cancel(state: _State, mode: str) -> None:
     service, store, dispatcher, _runtime, _lifespan = _service()
-    store.jobs[JOB] = _durable(JOB, state)
+    store.jobs[JOB] = _durable(JOB, state, mode=mode)
     assert asyncio.run(service.cancel(ACTOR, JOB)).state is state
     assert dispatcher.cancel_etags == []
+
+
+def test_cancel_still_cancels_an_automatic_job_in_awaiting_plan_review() -> None:
+    service, store, dispatcher, _runtime, _lifespan = _service()
+    store.jobs[JOB] = _durable(JOB, _State.AWAITING_PLAN_REVIEW, mode="automatic")
+    assert asyncio.run(service.cancel(ACTOR, JOB)).state is _State.CANCELLED
+    assert dispatcher.cancel_etags == ["1" * 64]
 
 
 def test_cancel_retries_with_the_fresh_etag_after_a_conflict() -> None:

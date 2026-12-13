@@ -16,6 +16,7 @@ import pytest
 from image_correction.audit_plan import (
     EditOperationKind,
     ObservationType,
+    RegionSelection,
     RequirementKind,
     RequirementStatus,
 )
@@ -272,7 +273,11 @@ def assembled(
     verdicts = tuple(ObservationVerdict(s, o, "Seen.") for s, o in states)
     proposals = {
         n: EditProposal(
-            "existing_object", ledger.requirements[n].text, EditOperationKind.ATTRIBUTE, "Edit it."
+            "existing_object",
+            ledger.requirements[n].text,
+            EditOperationKind.ATTRIBUTE,
+            "Edit it.",
+            selection=RegionSelection.ONE,
         )
         for n, (s, _) in enumerate(states)
         if s is V.VIOLATED

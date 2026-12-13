@@ -32,6 +32,7 @@ FIRST_EDIT = {
         "instruction": "Make the fox red.",
         "action": "existing_object:attribute",
         "target": "fox",
+        "selection": "one",
     }
 }
 

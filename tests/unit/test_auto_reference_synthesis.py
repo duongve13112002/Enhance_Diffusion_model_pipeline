@@ -27,6 +27,7 @@ from image_correction.audit_plan import (
     PlacementPlanData,
     Recommendation,
     RegionKind,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.auto_reference_evidence import (
@@ -129,7 +130,15 @@ PARK_EDIT = _plan(
 )
 BENCH_EDIT = _plan(
     (WRONG, SAT, SAT, ABSENT),
-    {0: EditProposal("existing_object", "bench", EditOperationKind.REPLACE, "Fix the bench.")},
+    {
+        0: EditProposal(
+            "existing_object",
+            "bench",
+            EditOperationKind.REPLACE,
+            "Fix the bench.",
+            selection=RegionSelection.ONE,
+        )
+    },
 )
 
 
@@ -665,7 +674,11 @@ def test_a_negative_or_unsatisfied_dependent_refuses_synthesis() -> None:
         _pairs(ledger, **{red: WRONG}),
         {
             red_index: EditProposal(
-                "existing_object", "cat", EditOperationKind.ATTRIBUTE, "Make it red."
+                "existing_object",
+                "cat",
+                EditOperationKind.ATTRIBUTE,
+                "Make it red.",
+                selection=RegionSelection.ONE,
             )
         },
         ledger=ledger,
@@ -1015,7 +1028,15 @@ def test_excluded_requirements_are_never_synthesized(
         index = [item.id for item in ledger.requirements].index(excluded_id)
         plan = _plan(
             _pairs(ledger, **{excluded_id: WRONG}),
-            {index: EditProposal("existing_object", "cat", EditOperationKind.REMOVE, "Remove it.")},
+            {
+                index: EditProposal(
+                    "existing_object",
+                    "cat",
+                    EditOperationKind.REMOVE,
+                    "Remove it.",
+                    selection=RegionSelection.ONE,
+                )
+            },
             ledger=ledger,
             context=context,
         )
@@ -1078,7 +1099,11 @@ def test_a_keyword_bound_to_a_remove_edit_is_refused_t7() -> None:
         _pairs(ledger, **{cat: WRONG}),
         {
             index: EditProposal(
-                "existing_object", "cat", EditOperationKind.REMOVE, "Remove the cat."
+                "existing_object",
+                "cat",
+                EditOperationKind.REMOVE,
+                "Remove the cat.",
+                selection=RegionSelection.ONE,
             )
         },
         ledger=ledger,

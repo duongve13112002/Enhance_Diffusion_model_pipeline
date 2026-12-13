@@ -435,7 +435,13 @@ def planning_readings(
         for item in evidence.observations
     )
     edits = {
-        item.index: EditProposal(item.scope, item.target, item.operation, item.instruction)
+        item.index: EditProposal(
+            item.scope,
+            item.target,
+            item.operation,
+            item.instruction,
+            selection=item.selection,
+        )
         for item in evidence.edits
     }
     return verdicts, edits

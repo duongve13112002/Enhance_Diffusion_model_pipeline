@@ -77,6 +77,8 @@ def _placement_reply(
         }
         if "target_requirement_id" in fields:
             wire[f"r{index}"]["target_requirement_id"] = fields["target_requirement_id"]["const"]
+        if "selection" in fields:
+            wire[f"r{index}"]["selection"] = "one"
         verdicts.append(
             ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Visible")
         )
@@ -545,6 +547,8 @@ def test_replace_graph_produces_one_edit_without_placement(
             "action": "existing_object:replace",
             "target_requirement_id": source.id,
         }
+        if "selection" in fields:
+            reply[key]["selection"] = "one"
     proposals = parse_edit_proposals(ledger, reply, violated, policy)
     verdicts = tuple(
         ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "Missing")
@@ -656,6 +660,8 @@ def test_replace_graph_action_and_binding_property(
                     "action": "add_missing_object",
                 }
             }
+            if "selection" in fields:
+                bad_reply[f"r{index}"]["selection"] = "one"
             with pytest.raises(ObservationAuditError, match="conflicts with trusted"):
                 parse_edit_proposals(ledger, bad_reply, (index,), policy)
 

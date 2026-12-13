@@ -24,6 +24,7 @@ from image_correction.audit_plan import (
     COUNT_REMOVAL_SAME_ENTITY,
     AuditPlan,
     EditOperationKind,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation, QwenAuditService
@@ -222,7 +223,11 @@ def test_a_counted_removal_shares_the_plan_with_another_edit(target: str) -> Non
     # another edit of the same kind of object; the task still derives from its own region.
     ledger = t1_ledger()
     other = EditProposal(
-        "existing_object", target, EditOperationKind.ATTRIBUTE, f"Make the {target} blue."
+        "existing_object",
+        target,
+        EditOperationKind.ATTRIBUTE,
+        f"Make the {target} blue.",
+        selection=RegionSelection.ONE,
     )
     payload = assemble_audit_plan(
         ledger=ledger,
@@ -1001,6 +1006,7 @@ def _audit_calls(remove_count: object = 1) -> list[str]:
             "instruction": "Remove one of the cups.",
             "action": "existing_object:remove",
             "target": "cups",
+            "selection": "all",
             "remove_count": remove_count,
             # A fielded ledger asks the target's source words with the number (G2h).
             "target_quote": "cups",

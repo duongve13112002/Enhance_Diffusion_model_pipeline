@@ -391,13 +391,16 @@ class InProcessGenerationCorrector:
     # --- waiting and reading back ----------------------------------------------------
 
     async def _wait(self, job_id: str) -> DurableCorrectionJob:
-        """Poll the durable row until the job is terminal or paused for a person."""
+        """Poll the durable row until the job is terminal or paused for a non-automatic review."""
 
         while True:
             job = await asyncio.to_thread(self._store.get_job, job_id)
             if job is None:
                 raise GenerationCorrectionError("correction_job_missing")
-            if job.state.is_terminal or job.state.is_review_pause:
+            if job.state.is_terminal or (
+                job.state.is_review_pause
+                and getattr(job, "candidate_review_mode", None) != "automatic"
+            ):
                 return job
             await asyncio.sleep(self._poll_seconds)
 
@@ -405,7 +408,14 @@ class InProcessGenerationCorrector:
         """Request a cancel of a job that is neither terminal nor paused (best effort)."""
 
         job = await asyncio.to_thread(self._store.get_job, job_id)
-        if job is None or job.state.is_terminal or job.state.is_review_pause:
+        if (
+            job is None
+            or job.state.is_terminal
+            or (
+                job.state.is_review_pause
+                and getattr(job, "candidate_review_mode", None) != "automatic"
+            )
+        ):
             return
         try:
             await self._dispatcher.cancel(job_id, expected_etag=job.etag, actor_id=actor_id)

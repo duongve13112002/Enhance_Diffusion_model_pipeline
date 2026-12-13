@@ -24,6 +24,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    RegionSelection,
     RequirementKind,
     RequirementStatus,
 )
@@ -266,7 +267,13 @@ def folded_payload(
     ]
     verdicts = tuple(ObservationVerdict(status, seen, "Seen.") for status, seen in states)
     proposals = {
-        index: EditProposal("existing_object", target, EditOperationKind.REPLACE, "Swap it.")
+        index: EditProposal(
+            "existing_object",
+            target,
+            EditOperationKind.REPLACE,
+            "Swap it.",
+            selection=RegionSelection.ONE,
+        )
         for index, (status, _) in enumerate(states)
         if status is RequirementStatus.VIOLATED
     }

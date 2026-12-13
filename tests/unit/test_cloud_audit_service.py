@@ -61,6 +61,7 @@ EDIT_REPLY = {
         "instruction": "Change the lighting to twilight.",
         "action": "whole_image",
         "target": "scene",
+        "selection": "one",
     }
 }
 CAPTURE_DIRECTORY = "runs/audit-failure-capture"

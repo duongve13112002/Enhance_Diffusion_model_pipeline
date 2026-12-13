@@ -251,12 +251,15 @@ def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: P
         "no - shown but different",
     )
     edit = {
-        "r3": audit_proposal_row(
-            requirement="twilight",
-            instruction="Change the lighting to twilight.",
-            action="whole_image",
-            target="scene",
-        )
+        "r3": {
+            **audit_proposal_row(
+                requirement="twilight",
+                instruction="Change the lighting to twilight.",
+                action="whole_image",
+                target="scene",
+            ),
+            "selection": "one",
+        }
     }
     audit = claude_audit(tmp_path, [json.dumps(wrong), json.dumps(edit)])
     receipt = audit.service.audit(cloud_invocation(tmp_path)).audit_receipt

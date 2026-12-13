@@ -33,6 +33,7 @@ def _reply(index: int, action: Any) -> dict[str, Any]:
             "instruction": "Change the lighting to twilight.",
             "action": action,
             "target": "scene",
+            "selection": "one",
         }
     }
 

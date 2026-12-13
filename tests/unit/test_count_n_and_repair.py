@@ -790,7 +790,7 @@ def test_the_edit_call_keeps_its_bytes_without_a_count_and_pins_v14_with_one() -
 
     repaired, repaired_schema = _edit(ledger, (CountRepairFact(count, 3, 2),))
     document = json.loads(repaired.user_text)
-    assert COUNT_REPAIR_EDIT_REVISION == "OBSERVATION_AUDIT_EDIT_V14" != OBSERVATION_AUDIT_REVISION
+    assert COUNT_REPAIR_EDIT_REVISION == "OBSERVATION_AUDIT_EDIT_V21" != OBSERVATION_AUDIT_REVISION
     assert document["protocol_revision"] == COUNT_REPAIR_EDIT_REVISION
     rows = [row for row in document["violated_requirements"] if "observed_count" in row]
     assert [(row["observed_count"], row["required_count"]) for row in rows] == [(3, 2)]

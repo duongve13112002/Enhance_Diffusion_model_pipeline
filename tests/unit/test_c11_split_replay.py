@@ -28,6 +28,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.auto_reference_evidence import (
@@ -220,7 +221,11 @@ def split_run(
         ),
         proposals={
             index: EditProposal(
-                "existing_object", "person", EditOperationKind.ATTRIBUTE, "Correct it."
+                "existing_object",
+                "person",
+                EditOperationKind.ATTRIBUTE,
+                "Correct it.",
+                selection=RegionSelection.ONE,
             )
             for index in range(len(ids))
         },

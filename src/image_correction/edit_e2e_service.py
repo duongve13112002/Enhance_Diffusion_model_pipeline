@@ -125,9 +125,11 @@ class EditJob:
 
     @property
     def terminal(self) -> bool:
-        """Settled for the driver: terminal, or paused for a person (never waited on)."""
+        """Settled for the driver: terminal, or paused for a non-automatic review."""
 
-        return self.state.is_terminal or self.state.is_review_pause
+        return self.state.is_terminal or (
+            self.state.is_review_pause and self.candidate_review_mode != "automatic"
+        )
 
     @classmethod
     def from_durable(cls, job: DurableCorrectionJob) -> EditJob:
@@ -317,7 +319,10 @@ class CorrectionEditService:
             job = await asyncio.to_thread(self._store.get_job, job_id)
         except CorrectionJobStoreError:
             raise EditServiceError("edit_submission_ambiguous") from None
-        if job is not None and not (job.state.is_terminal or job.state.is_review_pause):
+        if job is not None and not (
+            job.state.is_terminal
+            or (job.state.is_review_pause and job.candidate_review_mode != "automatic")
+        ):
             raise EditServiceError("edit_submission_ambiguous")
 
     def _owned_job(self, actor_id: str, job_id: str) -> DurableCorrectionJob:

@@ -20,6 +20,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.change_kinds import (
@@ -112,7 +113,13 @@ def plan(
 
 
 def remove(target: str, instruction: str) -> EditProposal:
-    return EditProposal("existing_object", target, EditOperationKind.REMOVE, instruction)
+    return EditProposal(
+        "existing_object",
+        target,
+        EditOperationKind.REMOVE,
+        instruction,
+        selection=RegionSelection.ONE,
+    )
 
 
 def exclusion_items(entity: str, clause: str, target: str, change: str) -> list[Item]:

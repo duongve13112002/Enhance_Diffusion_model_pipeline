@@ -21,7 +21,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.audit_plan import EditOperationKind, RequirementKind
+from image_correction.audit_plan import EditOperationKind, RegionSelection, RequirementKind
 from image_correction.change_kinds import (
     ALLOWED_NEGATIVE_CHANGE_KINDS,
     CHANGE_KIND_NOT_PERMITTED,
@@ -342,7 +342,9 @@ def test_pre_mortem_2_3_a_flagged_negative_cannot_drive_an_add_or_attribute_edit
     trusted = flagged_ledger(prompt, entity, ask)
     where = next(i for i, item in enumerate(trusted.requirements) if item.text == ask)
     states = tuple(WRONG if i == where else SAT for i in range(len(trusted.requirements)))
-    proposal = EditProposal("existing_object", "hat", operation, "Change it.")
+    proposal = EditProposal(
+        "existing_object", "hat", operation, "Change it.", selection=RegionSelection.ONE
+    )
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
         plan(trusted, prompt, {where: proposal}, states, gate(trusted))
 

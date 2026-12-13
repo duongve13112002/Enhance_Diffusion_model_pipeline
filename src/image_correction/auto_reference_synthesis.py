@@ -50,6 +50,7 @@ from image_correction.audit_plan import (
     ObservationType,
     PlacementPlanData,
     RegionKind,
+    RegionSelection,
     RequirementKind,
     RequirementStatus,
 )
@@ -1203,6 +1204,7 @@ def _placement_proposals(
     template = instruction_for(EditOperationKind.ADD, subject)
     edits = list(payload["edits"])
     entities = {entity["id"]: entity for entity in payload["entities"]}
+    regions = {region["id"]: region for region in payload["regions"]}
     statuses = {entry["id"]: entry["status"] for entry in payload["requirements"]}
     proposals: dict[int, EditProposal] = {}
     for index, requirement in enumerate(ledger.requirements):
@@ -1229,11 +1231,19 @@ def _placement_proposals(
             )
             continue
         targets = [entities[entity_id]["description"] for entity_id in edit["target_entity_ids"]]
+        region = regions.get(edit["region_ids"][0]) if edit["region_ids"] else None
+        raw_selection = None if region is None else region.get("selection")
+        selection = (
+            RegionSelection(raw_selection)
+            if raw_selection in {RegionSelection.ONE.value, RegionSelection.ALL.value}
+            else None
+        )
         proposals[index] = EditProposal(
             scope="existing_object",
             target=targets[0] if targets else subject_noun(subject),
             operation=operation,
             instruction=edit["change_instruction"],
+            selection=selection,
         )
     return proposals
 

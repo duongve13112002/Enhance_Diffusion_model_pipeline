@@ -192,14 +192,14 @@ def planned_case(
     return PlannedCase(KIND_EDIT, digest, str(source))
 
 
-def _settled(kind: str, state: str) -> bool:
+def _settled(kind: str, state: str, *, candidate_review_mode: object = None) -> bool:
     if kind == KIND_GENERATION:
         return state in TERMINAL_STATES
     try:
         value = CorrectionJobState(state)
     except ValueError:
         return False
-    return value.is_terminal or value.is_review_pause
+    return value.is_terminal or (value.is_review_pause and candidate_review_mode != "automatic")
 
 
 def _bind_generation_prompt(job: Mapping[str, Any], record: Mapping[str, Any], digest: str) -> None:
@@ -241,7 +241,7 @@ def bind_receipt(
     # After a cancellation timeout, the driver's final read may observe a settled state.
     if (
         not isinstance(state, str)
-        or not _settled(kind, state)
+        or not _settled(kind, state, candidate_review_mode=job.get("candidate_review_mode"))
         or terminal.get("state") != state
         or terminal.get("status") not in (state, EVIDENCE_INCOMPLETE, *DEADLINE_STATUSES)
     ):

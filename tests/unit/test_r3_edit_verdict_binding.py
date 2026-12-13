@@ -520,6 +520,26 @@ def test_matching_nonterminal_state_and_status_cannot_bind(
     assert failure.value.detail["error"] == "terminal_status_unsettled"
 
 
+@pytest.mark.parametrize("review_mode", ["automatic", "always_review"])
+def test_review_pause_binding_depends_on_review_mode(tmp_path: Path, review_mode: str) -> None:
+    job = fixture(tmp_path, early=False)
+    modify(
+        job / "job.json",
+        lambda d: d.update(state="awaiting_plan_review", candidate_review_mode=review_mode),
+    )
+    modify(
+        job / "terminal.json",
+        lambda d: d.update(state="awaiting_plan_review", status="awaiting_plan_review"),
+    )
+    if review_mode == "automatic":
+        with pytest.raises(gate.RefusalError) as failure:
+            gate.job_facts(job, gate_config())
+        assert failure.value.detail["error"] == "terminal_status_unsettled"
+    else:
+        facts = gate.job_facts(job, gate_config())
+        assert facts.job_id == REQUEST
+
+
 @pytest.mark.parametrize("early", [True, False], ids=["generation", "edit"])
 @pytest.mark.parametrize(
     ("status", "binds"),

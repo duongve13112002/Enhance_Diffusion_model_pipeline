@@ -156,6 +156,8 @@ class MethodEditService:
         self.refuse: dict[str, Exception] = {}
         self.hold: set[str] = set()
         self.pause: dict[str, _State] = {}
+        self.review_mode: str | None = "automatic"
+        self.transient_polls: dict[str, tuple[int, _State]] = {}
         self.cancel_settles = True
         self.outputs_error: Exception | None = None
         self.outputs_change: Callable[[EditOutputs], EditOutputs] | None = None
@@ -236,6 +238,10 @@ class MethodEditService:
         case_id = self._case[job_id]
         if job_id in self._cancelled and self.cancel_settles:
             return _State.CANCELLED
+        if case_id in self.transient_polls:
+            until_poll, transient_state = self.transient_polls[case_id]
+            if self._polls[job_id] <= until_poll:
+                return transient_state
         if self._polls[job_id] == 0 or case_id in self.hold:
             return _State.CANDIDATE_RUNNING
         if case_id in self.pause:
@@ -255,7 +261,7 @@ class MethodEditService:
             deadline_at=_MOMENT,
             cancel_requested=job_id in self._cancelled,
             request_sha256="a" * 64,
-            candidate_review_mode="automatic",
+            candidate_review_mode=self.review_mode,
         )
 
 
@@ -665,12 +671,28 @@ def test_a_job_paused_for_a_person_settles_its_case_unverified(
 ) -> None:
     _write_source(tmp_path)
     service = MethodEditService(SAM_CROSS_CHECK)
+    service.review_mode = "always_review"
     service.pause["edit-a"] = state
     _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
     row = _rows(summary)["edit-a"]
     assert (row["status"], row["pipeline_passed"]) == (state.value, False)
-    # Settled on the first poll: a pause is never waited on.
+    # Settled on the first poll in manual review mode: a person's pause is never waited on.
     assert row["driver_wall_seconds"] == 5.0 and service.cancels == []
+
+
+def test_automatic_mode_keeps_waiting_past_transient_awaiting_plan_review(
+    tmp_path: Path,
+) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.review_mode = "automatic"
+    service.transient_polls["edit-a"] = (2, _State.AWAITING_PLAN_REVIEW)
+    code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
+    row = _rows(summary)["edit-a"]
+    assert code == 0 and service.cancels == []
+    assert (row["state"], row["status"], row["pipeline_passed"]) == ("completed", "completed", True)
+    # Polled at t=5s (awaiting_plan_review), t=10s (awaiting_plan_review), t=15s (completed).
+    assert row["driver_wall_seconds"] == 15.0
 
 
 @pytest.mark.parametrize("settles", [True, False])

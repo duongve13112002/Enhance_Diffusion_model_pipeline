@@ -2031,7 +2031,11 @@ class DurableCorrectionRuntime:
                 extra={"exception_class": type(error).__name__},
             )
             current = self._store.get_job(job_id)
-            if current is None or current.state.is_terminal or current.state.is_review_pause:
+            if (
+                current is None
+                or current.state.is_terminal
+                or (current.state.is_review_pause and current.candidate_review_mode != "automatic")
+            ):
                 raise
             if current.cancel_requested:
                 return self._store.transition(

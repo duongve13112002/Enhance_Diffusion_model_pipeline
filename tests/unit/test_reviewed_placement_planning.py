@@ -213,12 +213,15 @@ def test_mixed_existing_edit_cannot_inherit_placement_acceptance(project_tmp: Pa
     proposed = json.loads(replies[1])
     from tests.support.model_ledger_fixtures import audit_proposal_row
 
-    proposed["r0"] = audit_proposal_row(
-        requirement="a bench",
-        instruction="Correct the bench.",
-        action="existing_object:attribute",
-        target="bench",
-    )
+    proposed["r0"] = {
+        **audit_proposal_row(
+            requirement="a bench",
+            instruction="Correct the bench.",
+            action="existing_object:attribute",
+            target="bench",
+        ),
+        "selection": "one",
+    }
     transport = ScriptedTransport(
         [json.dumps(observed), json.dumps(proposed), json.dumps(fixture.cat_reply())]
     )

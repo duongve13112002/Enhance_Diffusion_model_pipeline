@@ -24,6 +24,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    RegionSelection,
     RequirementStatus,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
@@ -230,7 +231,15 @@ class Harness:
                 ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Seen."),
                 ObservationVerdict(RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Seen."),
             ),
-            proposals={0: EditProposal("existing_object", "hat", operation, "Correct the hat.")},
+            proposals={
+                0: EditProposal(
+                    "existing_object",
+                    "hat",
+                    operation,
+                    "Correct the hat.",
+                    selection=RegionSelection.ONE,
+                )
+            },
         )
         payload["edits"][0]["id"] = "edit-hat"
         prompt = ", ".join(item.source.excerpt for item in self.ledger.requirements)

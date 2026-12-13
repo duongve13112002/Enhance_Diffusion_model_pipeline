@@ -109,6 +109,19 @@ def _offered_keys(trusted: RequirementLedger, index: int, reply: dict[str, Any])
     current["action"] = f"{scope}:{operation}" if scope == "existing_object" else scope
     if "remove_count" in current and not remove_count_offered(trusted, index, count_removal=True):
         current.pop("remove_count")
+    if "selection" not in current and scope in {
+        "existing_object",
+        "whole_image",
+        "needs_human",
+        "already_ok",
+    }:
+        from image_correction.observation_audit import edit_schema
+
+        fields = edit_schema(trusted, (index,), policy(), count_removal=True)["properties"][
+            f"r{index}"
+        ]["properties"]
+        if "selection" in fields:
+            current["selection"] = "one"
     return current
 
 
