@@ -16,6 +16,7 @@ import pytest
 from image_correction import count_observation as _observation
 from image_correction import count_removal as _removal
 from image_correction import count_source as _source
+from image_correction.contracts import CountRemovalTieBreakPolicy
 from image_correction.count_observation import CountBound, CountObservation
 from image_correction.count_removal import CountBinding
 from image_correction.language_fields import CountReading
@@ -219,6 +220,7 @@ def plan_oracle_readings(monkeypatch: pytest.MonkeyPatch) -> dict[str, CountRead
         width: int,
         height: int,
         readings: Mapping[str, CountReading] | None = None,
+        tie_break_policy: CountRemovalTieBreakPolicy,
     ) -> Any:
         return _PRODUCTION_REMOVAL_TASK(
             plan,
@@ -227,6 +229,7 @@ def plan_oracle_readings(monkeypatch: pytest.MonkeyPatch) -> dict[str, CountRead
             width=width,
             height=height,
             readings=plan_readings(plan, registered if readings is None else readings),
+            tie_break_policy=tie_break_policy,
         )
 
     monkeypatch.setattr(_removal, "removal_task", task)
@@ -242,6 +245,7 @@ def removal_task(
     width: int,
     height: int,
     readings: Mapping[str, CountReading] | None = None,
+    tie_break_policy: CountRemovalTieBreakPolicy,
 ) -> Any:
     return _PRODUCTION_REMOVAL_TASK(
         plan,
@@ -250,6 +254,7 @@ def removal_task(
         width=width,
         height=height,
         readings=plan_readings(plan, {} if readings is None else readings),
+        tie_break_policy=tie_break_policy,
     )
 
 

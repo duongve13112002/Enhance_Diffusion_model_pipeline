@@ -351,6 +351,7 @@ def _count_removal_selection() -> dict[str, Any]:
         width=SIDE,
         height=SIDE,
         readings=ledger_count_readings(ledger),
+        tie_break_policy="refuse_ambiguous",
     )
     _, schema = render_selection_prompt(task, SOURCE)
     return schema

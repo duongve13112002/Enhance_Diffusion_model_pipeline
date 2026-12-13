@@ -91,6 +91,10 @@ from image_correction.count_reader import (
     StagedCountReview,
     count_targets,
 )
+from image_correction.count_reader_failure_capture import (
+    CountReaderFailureCapture,
+    FailedCountReaderReply,
+)
 from image_correction.deliverable_label import (
     REASON_REQUEST_AMBIGUOUS,
     REASON_VERIFIER_VIOLATION_UNPLANNED,
@@ -578,11 +582,13 @@ class RequirementAuditCoordinator:
         count_reader: NegationJudgeCallable | None = None,
         count_reader_identity: Mapping[str, Any] | None = None,
         count_reader_settings: RequirementPlannerSettings | None = None,
+        count_reader_capture: CountReaderFailureCapture | None = None,
     ) -> None:
         self._transfer_window_check = transfer_window_check
         self._count_reader = count_reader
         self._count_reader_identity = count_reader_identity
         self._count_reader_settings = count_reader_settings
+        self._count_reader_capture = count_reader_capture
         # Reader 2 of a model-stated image number (decision 589): ``None`` settings is the off
         # state (``language_fields.image_reader.mode`` off or ``language_fields`` off); with
         # settings in mode ``judge`` a missing ``image_reader`` sends a request with attached
@@ -800,6 +806,7 @@ class RequirementAuditCoordinator:
                 for index, proposal in proposals.items()
                 if proposal.scope == "add_missing_object"
             ),
+            original=original,
         )
         if not targets or original.sha256 != ledger.original_prompt_sha256:
             return None
@@ -865,13 +872,52 @@ class RequirementAuditCoordinator:
                 template_id=COUNT_READER_REVISION,
                 template_sha256=reader.template_sha256,
             )
+        timed_out = deadline <= time.monotonic()
+        codes = list(reader.rejection_codes)
+        if result.failure is not None and result.failure not in codes:
+            codes.append(result.failure)
+        if timed_out and "deadline_exceeded" not in codes:
+            codes.append("deadline_exceeded")
+        capture_label: str | None = None
+        capture_sha256: str | None = None
+        failed_content = reader.failed_reply_content
+        if (
+            failed_content is None
+            and (reader.rejection_codes or result.failure is not None)
+            and result.replies
+        ):
+            failed_content = result.replies[-1].content
+        if (
+            self._count_reader_capture is not None
+            and (reader.rejection_codes or result.failure is not None)
+            and isinstance(failed_content, str)
+        ):
+            captured = self._count_reader_capture.save(
+                FailedCountReaderReply(
+                    content=failed_content,
+                    model_id=identity["model_id"],
+                    model_identity=(result.replies[-1].model_identity if result.replies else None),
+                    prompt_revision=COUNT_READER_REVISION,
+                    prompt_sha256=reader.user_sha256 or "",
+                    rejection_codes=tuple(codes),
+                    abstained_ids=reader.abstained_ids,
+                ),
+                output_directory=request.output_dir,
+            )
+            capture_label = captured.label
+            capture_sha256 = captured.response_sha256
+        succeeded = result.failure is None and not timed_out and not reader.rejection_codes
         return StagedCountReview(
             questions,
             result,
-            reader.verdicts if result.failure is None and deadline > time.monotonic() else (),
-            reader.request_sha256,
-            reader.reply_sha256,
+            reader.verdicts if succeeded else (),
+            reader.request_sha256 if succeeded else None,
+            reader.reply_sha256 if succeeded else None,
             identity["model_id"],
+            rejection_codes=tuple(codes),
+            abstained_ids=reader.abstained_ids,
+            capture_label=capture_label,
+            capture_sha256=capture_sha256,
         )
 
     async def _run(

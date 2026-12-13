@@ -449,7 +449,7 @@ def test_placement_without_a_named_host_becomes_a_bounded_add_edit() -> None:
     assert region.kind is RegionKind.PLACEMENT and region.parent_region_id is None
     assert region.box_xyxy_norm == (0.6, 0.55, 0.8, 0.8)
     assert "lower right" in region.purpose
-    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V11"
+    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V12"
     assert PLACEMENT_REVISION in plan.coverage_notes
     reconciliation = reconcile_audit_plan(ledger, plan)
     assert reconciliation.outcome is ReconciliationOutcome.EDIT and reconciliation.edit_authorized

@@ -48,6 +48,7 @@ from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_negation_judge import (
     NegationJudgeCallable,
+    NegationJudgeReply,
     run_negation_judgement,
 )
 from image_correction.call_limits import admits
@@ -65,7 +66,11 @@ from image_correction.config import (
     RequirementPlannerSettings,
     ResolvedRuntimeSettings,
 )
-from image_correction.count_reader import CountReader, count_targets
+from image_correction.count_reader import COUNT_READER_REVISION, CountReader, count_targets
+from image_correction.count_reader_failure_capture import (
+    CountReaderFailureCapture,
+    FailedCountReaderReply,
+)
 from image_correction.dino_identity_client import DinoIdentityClient, DinoIdentityClientError
 from image_correction.gemini_generator import (
     GeminiGenerator,
@@ -520,11 +525,13 @@ class ProductionGenerationStages:
         transfer_reader_policy: StoreReaderPolicy | None = None,
         transfer_window_check: Callable[[], None] | None = None,
         identity_route: IdentityJudgeRoute | None = None,
+        count_reader_capture: CountReaderFailureCapture | None = None,
     ) -> None:
         self._settings = settings
         # Decision 950: the configured identity judge route; when present it replaces ``judge``
         # and is bound to each job (admission, per-job call cap, per-call timeout, provenance).
         self._identity_route = identity_route
+        self._count_reader_capture = count_reader_capture
         self._transfer_reader_policy = transfer_reader_policy
         self._transfer_window_check = transfer_window_check
         # Reader 2 of a model-stated image number (``language_fields.image_reader``, decision 589);
@@ -868,8 +875,47 @@ class ProductionGenerationStages:
                 cancelled=context.cancelled,
                 count_enabled=True,
             )
-        if result.failure is not None or context.deadline_monotonic <= time.monotonic():
+        self._capture_count_reader_failure(
+            reader, failure=result.failure, replies=result.replies or reader.replies
+        )
+        if (
+            result.failure is not None
+            or reader.rejection_codes
+            or context.deadline_monotonic <= time.monotonic()
+        ):
             reader.discard_verdict()
+
+    def _capture_count_reader_failure(
+        self,
+        reader: CountReader,
+        *,
+        failure: str | None,
+        replies: tuple[NegationJudgeReply, ...],
+    ) -> None:
+        capture = self._count_reader_capture
+        if capture is None or not (reader.rejection_codes or failure is not None):
+            return
+        content = reader.failed_reply_content
+        if content is None and replies:
+            content = replies[-1].content
+        if not isinstance(content, str):
+            return
+        identity = self._second_reader_identity
+        codes = list(reader.rejection_codes)
+        if failure is not None and failure not in codes:
+            codes.append(failure)
+        capture.save(
+            FailedCountReaderReply(
+                content=content,
+                model_id=identity["model_id"] if identity is not None else "",
+                model_identity=(replies[-1].model_identity if replies else None),
+                prompt_revision=COUNT_READER_REVISION,
+                prompt_sha256=reader.user_sha256 or "",
+                rejection_codes=tuple(codes),
+                abstained_ids=reader.abstained_ids,
+            ),
+            output_directory=None,
+        )
 
     def _span_splitter(
         self, context: StageContext, merged: MergedGenerationPlan | None
@@ -933,10 +979,16 @@ class ProductionGenerationStages:
         first = await run_non_abandonable_thread(
             partial(self._reader_outcome, context, before, frozenset(), count_reader=count_reader)
         )
-        if count_reader is not None and (
-            first.failure is not None or context.deadline_monotonic <= time.monotonic()
-        ):
-            count_reader.discard_verdict()
+        if count_reader is not None:
+            self._capture_count_reader_failure(
+                count_reader, failure=first.failure, replies=count_reader.replies
+            )
+            if (
+                first.failure is not None
+                or count_reader.rejection_codes
+                or context.deadline_monotonic <= time.monotonic()
+            ):
+                count_reader.discard_verdict()
         after = apply_judgement(before, first, exposed=frozenset(), unknown_policy="exclude")
         record = judgement_record(
             before, after, first, policy="exclude", ledger_mode=TRUSTED_JUDGE_MODE
@@ -2505,6 +2557,7 @@ def build_production_stages(
         second_reader_identity=getattr(requirement_runtime, "second_reader_identity", None),
         image_reader=getattr(requirement_runtime, "image_reader", None),
         image_reader_identity=getattr(requirement_runtime, "image_reader_identity", None),
+        count_reader_capture=getattr(requirement_runtime, "count_reader_capture", None),
         model_memory=model_memory_stage_from_settings(
             resolved,
             stage_contexts={"verification": verification_context, "audit": audit_context},

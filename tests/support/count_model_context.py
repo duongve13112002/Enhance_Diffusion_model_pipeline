@@ -53,7 +53,7 @@ def model_readings(plan):
     return result
 
 
-def removal_task(plan, region_id, candidates, *, width, height, readings=None):
+def removal_task(plan, region_id, candidates, *, width, height, readings=None, tie_break_policy):
     return _REMOVAL_TASK(
         plan,
         region_id,
@@ -61,6 +61,7 @@ def removal_task(plan, region_id, candidates, *, width, height, readings=None):
         width=width,
         height=height,
         readings=model_readings(plan) if readings is None else readings,
+        tie_break_policy=tie_break_policy,
     )
 
 

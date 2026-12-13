@@ -79,6 +79,7 @@ from .contracts import (
     ENHANCER_REWRITE_CALLS,
     LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    CountRemovalTieBreakPolicy,
     PlannerWireRevision,
     RegistryId,
     Sha256Digest,
@@ -5548,6 +5549,16 @@ class VerifierOutputFailureCaptureSettings(AuditFailureCaptureSettings):
     """
 
 
+class CountReaderFailureCaptureSettings(AuditFailureCaptureSettings):
+    """Opt-in saved copy of a prompt count-reader reply that failed validation (RC-4).
+
+    Same rules as the audit capture: a project-local ``runs/`` subdirectory apart from every
+    owned store and other capture, written once per response digest, never read back, its record
+    bounded by ``max_bytes``. Required in every ``requirement_planner`` block (``enabled: false``
+    in committed profiles); refused or invalid replies record closed rejection codes either way.
+    """
+
+
 class PlannerCountVerdictSettings(FrozenConfigModel):
     """Select the configured prompt reader for contextual edit quantities."""
 
@@ -5606,6 +5617,7 @@ class RequirementPlannerSettings(SqliteSettings):
     # and the opt-in capture of an audit reply that failed validation. Both required.
     audit_provider_id: str
     audit_failure_capture: AuditFailureCaptureSettings
+    count_reader_failure_capture: CountReaderFailureCaptureSettings
     # T-FOLD-RISKS (decision 562): the fold's second key; required, ``off`` in every committed
     # profile until the PM and the user adopt ``cross_check`` on measured numbers.
     edit_fold_check: EditFoldCheckSettings
@@ -5694,14 +5706,28 @@ class RequirementPlannerSettings(SqliteSettings):
 
     @model_validator(mode="after")
     def validate_capture_directories_are_apart(self) -> RequirementPlannerSettings:
-        # A record of one capture must never overwrite, or be mistaken for, the other's.
-        planner = _directory_parts(self.schema_failure_capture.directory)
-        audit = _directory_parts(self.audit_failure_capture.directory)
-        if parts_overlap(planner, audit):
-            raise ValueError(
-                "requirement_planner.audit_failure_capture.directory and "
-                "schema_failure_capture.directory must not be equal or nested"
-            )
+        # A record of one capture must never overwrite, or be mistaken for, another capture's.
+        captures = (
+            (
+                "schema_failure_capture.directory",
+                _directory_parts(self.schema_failure_capture.directory),
+            ),
+            (
+                "audit_failure_capture.directory",
+                _directory_parts(self.audit_failure_capture.directory),
+            ),
+            (
+                "count_reader_failure_capture.directory",
+                _directory_parts(self.count_reader_failure_capture.directory),
+            ),
+        )
+        for index, (left_key, left_parts) in enumerate(captures):
+            for right_key, right_parts in captures[index + 1 :]:
+                if parts_overlap(left_parts, right_parts):
+                    raise ValueError(
+                        f"requirement_planner.{right_key} and "
+                        f"{left_key} must not be equal or nested"
+                    )
         return self
 
     @property
@@ -8150,6 +8176,16 @@ class AutomaticCountRemovalSettings(FrozenConfigModel):
     # would be ignored and its worst-case call weight (``1 + repairs``) would be wrong.
     # Protocol-bound (R3-CEILING-SWEEP Q3); ``count_removal.MAX_SCHEMA_REPAIRS`` repeats it.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
+    tie_break_policy: CountRemovalTieBreakPolicy
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError(
+                "automatic count removal profile must declare every setting explicitly"
+            )
+        return value
 
 
 # Protocol-bound parser limit: the labelled cases one count-verifier set may hold.
@@ -16503,6 +16539,10 @@ class RuntimeSettings(FrozenConfigModel):
                     (
                         "requirement_planner.audit_failure_capture.directory",
                         planner.audit_failure_capture.directory,
+                    ),
+                    (
+                        "requirement_planner.count_reader_failure_capture.directory",
+                        planner.count_reader_failure_capture.directory,
                     ),
                 )
             )

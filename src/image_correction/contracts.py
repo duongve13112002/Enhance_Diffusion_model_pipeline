@@ -43,6 +43,9 @@ WIRE_SCHEMA_VERSION_V06: Literal["0.6"] = "0.6"
 PLANNER_ATTEMPT_PROTOCOL_LIMIT = 4
 LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES = 1_048_576
 PlannerWireRevision = Literal["v15", "v16"]
+# Protocol-bound choice names for automatic counted-removal candidate tie handling.
+COUNT_REMOVAL_TIE_BREAK_POLICIES: Final = ("refuse_ambiguous", "select_eligible")
+CountRemovalTieBreakPolicy = Literal["refuse_ambiguous", "select_eligible"]
 # Capability-bound (decision 322): the cloud planner fallback and each cloud editor route
 # execute one ledger-reserved logical call per job or candidate and have no multi-call loop,
 # so a configured count above this is refused by name instead of being accepted without

@@ -340,6 +340,18 @@ class AuditInvocation:
         )
 
     def validation_context(self) -> AuditPlanValidationContext:
+        removed_count_ids: frozenset[str] = frozenset()
+        if self.trusted_requirement_ledger is not None:
+            from image_correction.language_fields import ledger_count_readings
+
+            readings = ledger_count_readings(self.trusted_requirement_ledger)
+            removed_count_ids = frozenset(
+                row.id
+                for row in self.trusted_requirement_ledger.requirements
+                if row.kind is RequirementKind.COUNT
+                and row.id in readings
+                and readings[row.id].basis == "removed"
+            )
         return AuditPlanValidationContext(
             original_prompt=self.request.original_prompt,
             user_selection_sources=self.user_selection_sources,
@@ -350,6 +362,7 @@ class AuditInvocation:
             reference_requirement_allowlist=self.reference_requirement_allowlist,
             policy=self.request.policy,
             change_kind_gate=self.change_kind_gate(),
+            removed_count_requirement_ids=removed_count_ids,
         )
 
 
@@ -807,6 +820,7 @@ class QwenAuditService:
                             if EDIT_COUNT_VERDICT_REQUIRED in plan.open_questions
                             else ()
                         ),
+                        *self._count_review_diagnostic_codes(count_review),
                     )
                 )
             ),
@@ -1062,6 +1076,7 @@ class QwenAuditService:
             self._protocol != "observation_first_v1"
             or limits is None
             or not isinstance(task, CountRemovalTask)
+            or task.tie_break_policy != limits.tie_break_policy
             or ledger is None
             or ledger.status is not LedgerStatus.COMPLETE
             or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
@@ -1329,6 +1344,26 @@ class QwenAuditService:
             details=outcome.details,
         )
         return stopped, prompt, evidence
+
+    @staticmethod
+    def _count_review_diagnostic_codes(
+        count_review: StagedCountReview | None,
+    ) -> tuple[str, ...]:
+        if count_review is None:
+            return ()
+        codes: list[str] = [f"count_reader:{code}" for code in count_review.rejection_codes]
+        if count_review.run is not None and count_review.run.failure is not None:
+            codes.append(f"count_reader:{count_review.run.failure}")
+        if count_review.capture_label is not None:
+            codes.append(f"count_reader_capture:{count_review.capture_label}")
+        return tuple(
+            dict.fromkeys(
+                code
+                for code in codes
+                if isinstance(code, str)
+                and re.fullmatch(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", code)
+            )
+        )
 
     def _finish(
         self,

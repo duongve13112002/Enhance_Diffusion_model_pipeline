@@ -516,6 +516,76 @@ def excerpt_occurrences(
     )
 
 
+def _is_clean_span_cut(text: str, pos: int) -> bool:
+    if pos <= 0 or pos >= len(text):
+        return True
+    right_cat = unicodedata.category(text[pos])
+    if right_cat.startswith("M"):
+        return False
+    index = pos - 1
+    while index > 0 and unicodedata.category(text[index]).startswith("M"):
+        index -= 1
+    left_cat = unicodedata.category(text[index])
+    if left_cat in {"Ll", "Lu", "Lt"} and right_cat in {"Ll", "Lu", "Lt"}:
+        return False
+    return not (left_cat.startswith("N") and right_cat.startswith("N"))
+
+
+def spans_coincide(
+    left: tuple[int, int],
+    right: tuple[int, int],
+    *,
+    owner: tuple[int, int] | None = None,
+    text: str | None = None,
+) -> bool:
+    """Return whether two non-empty half-open spans structurally contain one another."""
+
+    left_start, left_end = left
+    right_start, right_end = right
+    if left_start < 0 or left_start >= left_end or right_start < 0 or right_start >= right_end:
+        return False
+    if text is not None and (left_end > len(text) or right_end > len(text)):
+        return False
+    if owner is not None:
+        owner_start, owner_end = owner
+        if (
+            owner_start < 0
+            or owner_start >= owner_end
+            or left_start < owner_start
+            or left_end > owner_end
+            or right_start < owner_start
+            or right_end > owner_end
+        ):
+            return False
+    if left == right:
+        if text is None:
+            return True
+        return _is_clean_span_cut(text, left_start) and _is_clean_span_cut(text, left_end)
+    if left_start <= right_start and right_end <= left_end:
+        outer_start, outer_end, inner_start, inner_end = (
+            left_start,
+            left_end,
+            right_start,
+            right_end,
+        )
+    elif right_start <= left_start and left_end <= right_end:
+        outer_start, outer_end, inner_start, inner_end = (
+            right_start,
+            right_end,
+            left_start,
+            left_end,
+        )
+    else:
+        return False
+    if text is None:
+        return True
+    if outer_start < inner_start and not _is_clean_span_cut(text, inner_start):
+        return False
+    if inner_end < outer_end and not _is_clean_span_cut(text, inner_end):
+        return False
+    return _is_clean_span_cut(text, outer_start) and _is_clean_span_cut(text, outer_end)
+
+
 __all__ = [
     "DECLARED_KIND_KEYS",
     "PromptSegment",
@@ -524,4 +594,5 @@ __all__ = [
     "excerpt_occurrences",
     "locate_excerpt",
     "segment_prompt",
+    "spans_coincide",
 ]

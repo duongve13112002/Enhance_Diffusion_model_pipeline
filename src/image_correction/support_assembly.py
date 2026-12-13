@@ -34,7 +34,12 @@ from .auto_reference_evidence import AutoReferenceOverlay
 from .automatic_review import AUTOMATIC_REVIEWER_ID
 from .candidate_text import Box, TextMarkShadow
 from .config import ObjectFitSettings, SupportPreviewSettings
-from .contracts import CorrectionPolicy, ImageSize
+from .contracts import (
+    COUNT_REMOVAL_TIE_BREAK_POLICIES,
+    CorrectionPolicy,
+    CountRemovalTieBreakPolicy,
+    ImageSize,
+)
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
 from .count_reading_carrier import CountReadingApproval, check_carrier
@@ -403,10 +408,18 @@ class SupportAssemblyRequest:
     # R3-OBJECT-FIT (decisions 473, 474): the profile's ``correction.object_fit``, set by the
     # review operator. ``None`` and a disabled block both leave every support untouched.
     object_fit_settings: ObjectFitSettings | None = None
+    # RC-5 (decision 315): ``correction.review.automatic_count_removal.tie_break_policy``.
+    # ``None`` when automatic count removal is disabled/manual; refused when a count region runs.
+    count_removal_tie_break_policy: CountRemovalTieBreakPolicy | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if (
+            self.count_removal_tie_break_policy is not None
+            and self.count_removal_tie_break_policy not in COUNT_REMOVAL_TIE_BREAK_POLICIES
+        ):
+            raise ValueError("support assembly count removal tie-break policy is invalid")
         # A disabled block is the same request as none, so an authorization that omits it
         # (off keeps today's stored bytes) reloads equal to the request that was stored.
         if self.object_fit_settings is not None and not self.object_fit_settings.enabled:
@@ -1166,6 +1179,8 @@ def _count_selection_problem(
     assert request.evidence is not None
     approval = request.evidence.plural_candidates[region_id].count_selection
     assert approval is not None
+    if request.count_removal_tie_break_policy is None:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_removal_unconfigured")
     try:
         # The carried readings were bound to the authorization at mint time (never from the plan);
         # absent ones leave the removal count untyped (nothing is read from the words).
@@ -1181,6 +1196,7 @@ def _count_selection_problem(
                 if carried or request.evidence.count_languages
                 else None
             ),
+            tie_break_policy=request.count_removal_tie_break_policy,
         )
         if task.request_sha256 != approval.request_sha256:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_request_mismatch")

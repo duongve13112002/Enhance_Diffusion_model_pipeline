@@ -318,6 +318,7 @@ def task(  # type: ignore[no-untyped-def]
         width=SIDE,
         height=SIDE,
         readings=readings,
+        tie_break_policy="refuse_ambiguous",
     )
 
 

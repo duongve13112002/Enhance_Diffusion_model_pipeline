@@ -63,7 +63,7 @@ class ReaderDouble:
         elif self.defect == "range":
             proof["unit"] = "range"
         elif self.defect == "span":
-            proof["quantity_quote"] = "ne"
+            proof["quantity_quote"] = "of"
         elif self.defect == "wrong_basis":
             proof["basis"] = "total"
         elif self.defect == "wrong_value":

@@ -87,6 +87,7 @@ from image_correction.config import (
 from image_correction.contracts import (
     CorrectionRequest,
     CorrectionRequestV06,
+    CountRemovalTieBreakPolicy,
     ReferenceBundleIdentity,
     RegistryId,
     Sha256Digest,
@@ -1704,6 +1705,7 @@ def register_human_reviewed_plan(
         and plan_has_global_removal(replay.plan),
     )
     support_timeout = correction.service.support_timeout_seconds
+    count_removal_settings = correction.review.automatic_count_removal
     support = SupportAssemblyRequest(
         job_id=decision.job_id,
         source_image_id=request.source_image_id,
@@ -1720,6 +1722,11 @@ def register_human_reviewed_plan(
         deadline_monotonic=None,
         support_preview_settings=correction.support_preview,
         object_fit_settings=correction.object_fit,
+        count_removal_tie_break_policy=(
+            count_removal_settings.tie_break_policy
+            if automatic and count_removal_settings is not None and count_removal_settings.enabled
+            else None
+        ),
     )
     if evidence.preview_artifact_id is not None:
         payload = load_stored_preview(composition.runtime.store, support)
@@ -1840,6 +1847,7 @@ def _count_selection_approval(
     width: int,
     height: int,
     deadline_seconds: float,
+    tie_break_policy: CountRemovalTieBreakPolicy,
 ) -> CountSelectionApproval:
     """Select and bind the k instances of one counted region on the frozen SAM response.
 
@@ -1876,6 +1884,7 @@ def _count_selection_approval(
             width=width,
             height=height,
             readings=carried.by_requirement() if carried.present else None,
+            tie_break_policy=tie_break_policy,
         )
         outcome, evidence_sha256 = selector(task, ledger, deadline_seconds)
         if outcome.refusal is not None:
@@ -2180,6 +2189,7 @@ def register_automatic_plan(
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_NO_CANDIDATES)
             if region.selection is RegionSelection.COUNT:
                 assert count_selector is not None
+                assert count_settings is not None
                 remaining = (job.deadline_at - evaluated_at).total_seconds()
                 plural[region.id] = PluralCandidateApproval(
                     region_id=region.id,
@@ -2195,6 +2205,7 @@ def register_automatic_plan(
                         width=request.source_size.width,
                         height=request.source_size.height,
                         deadline_seconds=remaining,
+                        tie_break_policy=count_settings.tie_break_policy,
                     ),
                 )
                 continue
@@ -2455,7 +2466,7 @@ def require_reviewed_second_reader(
             raise OperatorReviewError("reviewed_second_reader_not_affirmed")
         if any(
             not any(
-                claim.agrees_with(ledger.original_prompt_sha256, verdict)
+                claim.agrees_with(ledger.original_prompt_sha256, verdict, request_text)
                 for verdict in reader.verdicts
             )
             for claim in ledger.bound_edit_counts

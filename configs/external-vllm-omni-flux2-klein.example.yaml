@@ -414,6 +414,11 @@ requirement_planner:
     enabled: false
     directory: ./runs/audit-failure-capture
     max_bytes: 262144
+  # Opt-in copy of a count-reader reply the contract refused (RC-4; off in committed profiles).
+  count_reader_failure_capture:
+    enabled: false
+    directory: ./runs/count-reader-failures
+    max_bytes: 262144
   # Second key of the edit-fragment fold (T-FOLD-RISKS, decision 562); see configs/dev.yaml.
   edit_fold_check:
     mode: "off"

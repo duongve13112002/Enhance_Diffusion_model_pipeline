@@ -113,7 +113,14 @@ def merged_plan(ks: tuple[int, ...] = (1, 2)) -> tuple[AuditPlan, RequirementLed
 
 def task(plan: AuditPlan, instances: int) -> Any:
     candidates = sam_candidates(column_masks(instances))
-    return removal_task(plan, COUNT_REGION, candidates, width=SIDE, height=SIDE)
+    return removal_task(
+        plan,
+        COUNT_REGION,
+        candidates,
+        width=SIDE,
+        height=SIDE,
+        tie_break_policy="refuse_ambiguous",
+    )
 
 
 def test_two_t2_removals_of_one_target_are_one_counted_removal() -> None:

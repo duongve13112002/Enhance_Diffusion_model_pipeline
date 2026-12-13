@@ -122,7 +122,14 @@ def count_request(
     preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
     assert preview.response is not None
     candidates = preview.response.results[0].candidates
-    task = removal_task(plan, COUNT_REGION, candidates, width=SIDE, height=SIDE)
+    task = removal_task(
+        plan,
+        COUNT_REGION,
+        candidates,
+        width=SIDE,
+        height=SIDE,
+        tie_break_policy="refuse_ambiguous",
+    )
     binding = bind_selection(
         task, selected, candidates, width=SIDE, height=SIDE, selection_evidence_sha256=EVIDENCE
     )
@@ -151,7 +158,16 @@ def count_request(
         preview_sha256=hashlib.sha256(payload).hexdigest(),
         plural_candidates={COUNT_REGION: approval},
     )
-    return replace(request, evidence=evidence, frozen_support_preview=payload), executor, preview
+    return (
+        replace(
+            request,
+            evidence=evidence,
+            frozen_support_preview=payload,
+            count_removal_tie_break_policy="refuse_ambiguous",
+        ),
+        executor,
+        preview,
+    )
 
 
 def assemble(request: Any, strategy: Any = NATIVE_ONLY_PRESERVATION) -> Any:
@@ -445,6 +461,7 @@ def mixed_count_request(other_mask: bytes, *, selected: tuple[str, ...] = ("cand
         width=SIDE,
         height=SIDE,
         readings=ledger_count_readings(ledger),
+        tie_break_policy="refuse_ambiguous",
     )
     binding = bind_selection(
         task,
@@ -476,7 +493,15 @@ def mixed_count_request(other_mask: bytes, *, selected: tuple[str, ...] = ("cand
         preview_sha256=hashlib.sha256(payload).hexdigest(),
         plural_candidates=approvals,
     )
-    return replace(request, evidence=evidence, frozen_support_preview=payload), preview
+    return (
+        replace(
+            request,
+            evidence=evidence,
+            frozen_support_preview=payload,
+            count_removal_tie_break_policy="refuse_ambiguous",
+        ),
+        preview,
+    )
 
 
 def test_a_mixed_count_plan_edits_the_count_union_and_an_overlapping_region() -> None:
@@ -572,6 +597,7 @@ def _approve(selector: Any, *, candidates: Any = None, region_id: str = COUNT_RE
         width=SIDE,
         height=SIDE,
         deadline_seconds=37.5,
+        tie_break_policy="refuse_ambiguous",
     )
 
 
@@ -699,8 +725,17 @@ def test_the_committed_default_is_on_with_explicit_values() -> None:
     assert settings_.correction is not None
     count = settings_.correction.review.automatic_count_removal
     assert count is not None and count.enabled
-    assert (count.request_timeout_seconds, count.max_schema_repairs) == (120.0, 1)
-    assert {"enabled", "request_timeout_seconds", "max_schema_repairs"} <= count.model_fields_set
+    assert (count.request_timeout_seconds, count.max_schema_repairs, count.tie_break_policy) == (
+        120.0,
+        1,
+        "refuse_ambiguous",
+    )
+    assert {
+        "enabled",
+        "request_timeout_seconds",
+        "max_schema_repairs",
+        "tie_break_policy",
+    } <= count.model_fields_set
 
 
 def test_a_non_default_override_reaches_the_settings() -> None:
@@ -709,15 +744,22 @@ def test_a_non_default_override_reaches_the_settings() -> None:
         "enabled": False,
         "request_timeout_seconds": 45.5,
         "max_schema_repairs": 0,
+        "tie_break_policy": "select_eligible",
     }
     loaded = RuntimeSettings.model_validate(payload)
     assert loaded.correction is not None
     count = loaded.correction.review.automatic_count_removal
     assert count is not None
-    assert (count.enabled, count.request_timeout_seconds, count.max_schema_repairs) == (
+    assert (
+        count.enabled,
+        count.request_timeout_seconds,
+        count.max_schema_repairs,
+        count.tie_break_policy,
+    ) == (
         False,
         45.5,
         0,
+        "select_eligible",
     )
 
 
@@ -753,7 +795,7 @@ def test_request_timeout_has_no_source_ceiling(value: float) -> None:
 
 
 def test_missing_values_are_refused_never_defaulted() -> None:
-    for field in ("enabled", "request_timeout_seconds", "max_schema_repairs"):
+    for field in ("enabled", "request_timeout_seconds", "max_schema_repairs", "tie_break_policy"):
         payload = _dev_review()
         del payload["correction"]["review"]["automatic_count_removal"][field]
         with pytest.raises(ValueError):
@@ -831,7 +873,10 @@ def _counted(region: Any) -> Any:
 
 
 ON = AutomaticCountRemovalSettings(
-    enabled=True, request_timeout_seconds=120.0, max_schema_repairs=1
+    enabled=True,
+    request_timeout_seconds=120.0,
+    max_schema_repairs=1,
+    tie_break_policy="refuse_ambiguous",
 )
 
 

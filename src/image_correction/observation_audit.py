@@ -79,7 +79,7 @@ from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
-from image_correction.prompt_segments import nfc_occurrences
+from image_correction.prompt_segments import nfc_occurrences, spans_coincide
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
@@ -109,9 +109,9 @@ OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V17"
 # The observation and edit revisions bind the typed requirement projection.
 OBSERVATION_AUDIT_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V07"
 # Separate edit revisions bind the count-removal and target-quote fields.
-COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V18"
+COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_COUNT_V02"
 # The target quote is offered for eligible language-fields ledgers.
-COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_EDIT_V19"
+COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_QUOTE_V02"
 # Artifact-bound revisions for the typed, existing-entity attribute projection.
 ATTRIBUTE_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V08"
 ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V20"
@@ -294,13 +294,15 @@ _REMOVE_COUNT_TEXT = (
     " remove_count, where it is asked, is how many of the visible target objects must be "
     "removed so that the requirement becomes true, for existing_object with operation "
     'remove when only some of them must go; otherwise "none", including when every '
-    "visible one must go."
+    "visible one must go. When remove_count is a number, target must name the whole "
+    "countable group so every visible instance can be segmented, not only the extra subset."
 )
 # Appended only when a proposal asks ``target_quote`` (G2h, a language-fields ledger): the reply
 # row that writes the English ``target`` also says which source words it renders.
 _TARGET_QUOTE_TEXT = (
-    " target_quote, where it is asked, copies exactly from the requirement the words target "
-    "renders in English, with their modifiers and without any number; never translated."
+    " target_quote, where it is asked, copies verbatim from the requirement the source "
+    "words for that whole countable group (what target renders in English), with their "
+    "determiner or modifiers if present and without any number; never translated."
 )
 # Appended only to a region re-plan (B4b): the user allows edits only inside one area of SOURCE.
 _REGION_HINT_TEXT = (
@@ -2181,6 +2183,11 @@ def _mergeable(
         and all(change is not None and change < 0 for change in changes)
         and all(
             ledger.requirements[index].kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
+            or (
+                ledger.requirements[index].kind is RequirementKind.COUNT
+                and ledger.requirements[index].id in readings
+                and readings[ledger.requirements[index].id].basis == "removed"
+            )
             for index in cluster
         )
         and all(count >= 1 for count in counts)
@@ -2475,7 +2482,7 @@ def location_phrase(box: Box) -> str:
     return f"in the {vertical} {horizontal} part of the image"
 
 
-PLACEMENT_REVISION = "PLACEMENT_REFINE_V11"
+PLACEMENT_REVISION = "PLACEMENT_REFINE_V12"
 # Protocol-bound: boxes travel as integers on a 0..1000 grid; 0 is the left or top
 # edge and 1000 the right or bottom edge. Integer bounds keep the grammar simple.
 PLACEMENT_COORDINATE_SCALE = 1000
@@ -3738,10 +3745,13 @@ _PLACE_SYSTEM_TEXT = (
     "for how many of the object it asks for. count_form is delta when it asks to add a "
     "number of them (add 3 mugs: 3 more, whatever is visible), total when it asks for the "
     "image to show a number of them in the end (make it 3 mugs), ordinal when it asks for "
-    "the n-th one (a second mug: count_value is n), and unquantified only when no quantity "
-    "is specified (add some mugs). Read the same quantity meaning whether expressed by "
+    "the n-th one (a second mug: count_value is n), and unquantified when no numeric quantity "
+    "is specified, including an unquantified singular object (add a mug: count_form is "
+    "unquantified and count_value is 1) or an unspecified plural (add some mugs: choose a "
+    "plausible count). Read the same quantity meaning whether expressed by "
     "digits, words or another construction in any language. count_value is the integer "
-    "you read; for unquantified choose a plausible count for the scene. count_span copies, "
+    "you read; for an unspecified plural unquantified choose a plausible count for the scene, "
+    "and for an unquantified singular use 1. count_span copies, "
     "verbatim from ORIGINAL_PROMPT, the shortest phrase that states the count and the "
     "object; names containing numeric characters do not change the quantity you read. "
     "A box is [x0, y0, x1, y1] in integers from 0 to 1000, where 0 is the left or "
@@ -4179,21 +4189,24 @@ def _placement_count_authorized(
         for row in rows
         if ledger.edit_job is None and row.kind is RequirementKind.COUNT and row.id in declared
     )
-    if reading.form is CountForm.UNQUANTIFIED:
-        return (
-            reading.value == 1
-            and not claims
-            and not generation_counts
-            and not any(effective_count_edit(row, declared) for row in rows)
+    explicit_quantitative = bool(
+        claims
+        or generation_counts
+        or any(
+            row.kind is RequirementKind.COUNT
+            or row.change_kind is ChangeKind.COUNT
+            or (
+                row.id in declared
+                and (
+                    declared[row.id].basis != "total"
+                    or declared[row.id].value != 1
+                    or declared[row.id].unit != "single"
+                    or declared[row.id].value_high is not None
+                )
+            )
+            for row in rows
         )
-    if (
-        not verdicts
-        or hashlib.sha256(original_prompt.encode()).hexdigest() != ledger.original_prompt_sha256
-    ):
-        return False
-    locations = nfc_occurrences(original_prompt, reading.span)
-    if len(locations) != 1:
-        return False
+    )
     participants = _added_entities(ledger) | {
         row.id
         for row in ledger.requirements
@@ -4207,6 +4220,21 @@ def _placement_count_authorized(
         if target in participants
         and (row.id not in relations or target != relations[row.id].anchor_id)
     }
+    matching_verdicts = tuple(
+        verdict
+        for verdict in verdicts
+        if len(targets) == 1 and verdict.target_ids == (next(iter(targets)),)
+    )
+    if reading.form is CountForm.UNQUANTIFIED:
+        return not explicit_quantitative and not matching_verdicts and reading.value == 1
+    if (
+        not verdicts
+        or hashlib.sha256(original_prompt.encode()).hexdigest() != ledger.original_prompt_sha256
+    ):
+        return False
+    locations = nfc_occurrences(original_prompt, reading.span)
+    if len(locations) != 1:
+        return False
     if len(targets) != 1:
         return False
     target_id = next(iter(targets))
@@ -4228,8 +4256,11 @@ def _placement_count_authorized(
         )
         and target.start is not None
         and target.end is not None
-        and target.start <= verdict.noun_span[0] < verdict.noun_span[1] <= target.end
-        and all(claim.agrees_with(ledger.original_prompt_sha256, verdict) for claim in claims)
+        and spans_coincide((target.start, target.end), verdict.noun_span, text=original_prompt)
+        and all(
+            claim.agrees_with(ledger.original_prompt_sha256, verdict, original_prompt)
+            for claim in claims
+        )
         for verdict in verdicts
     )
 
@@ -4289,24 +4320,41 @@ def _audit_counts_authorized(
         ):
             return False
         quote = proposal.target_quote
-        if (
-            quote is None
-            or (declared is not None and quote != declared.noun)
-            or not any(
-                verdict.matches(
-                    prompt_sha256=ledger.original_prompt_sha256,
-                    target_ids=tuple(sorted(row.depends_on)),
-                    basis="removed",
-                    value=count,
-                    owner=(row.source.start, row.source.end),
-                )
-                and nfc_occurrences(original_prompt, quote).count(verdict.noun_span) == 1
-                and (
-                    row.id not in claims
-                    or claims[row.id].agrees_with(ledger.original_prompt_sha256, verdict)
-                )
-                for verdict in verdicts
+        if quote is None:
+            return False
+        owner = (row.source.start, row.source.end)
+        owner_text = original_prompt[owner[0] : owner[1]]
+        quote_hits = [
+            (owner[0] + start, owner[0] + end) for start, end in nfc_occurrences(owner_text, quote)
+        ]
+        if len(quote_hits) != 1:
+            return False
+        quote_span = quote_hits[0]
+        if declared is not None and declared.noun is not None:
+            declared_hits = [
+                (owner[0] + start, owner[0] + end)
+                for start, end in nfc_occurrences(owner_text, declared.noun)
+            ]
+            if len(declared_hits) != 1 or not spans_coincide(
+                quote_span, declared_hits[0], owner=owner, text=original_prompt
+            ):
+                return False
+        if not any(
+            verdict.matches(
+                prompt_sha256=ledger.original_prompt_sha256,
+                target_ids=tuple(sorted(row.depends_on)),
+                basis="removed",
+                value=count,
+                owner=owner,
             )
+            and spans_coincide(quote_span, verdict.noun_span, owner=owner, text=original_prompt)
+            and (
+                row.id not in claims
+                or claims[row.id].agrees_with(
+                    ledger.original_prompt_sha256, verdict, original_prompt
+                )
+            )
+            for verdict in verdicts
         ):
             return False
     return True

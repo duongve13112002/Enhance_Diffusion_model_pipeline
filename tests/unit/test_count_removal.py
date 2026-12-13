@@ -88,7 +88,11 @@ T1_PROMPT = "two cups, the red cup on the table"
 T2_PROMPT = "Remove one of the cups, the red cup on the table"
 KEEP = ("relation", "the red cup on the table")
 COUNT_REGION = "region_count_0"
-LIMITS = CountRemovalLimits(request_timeout_seconds=30.0, max_schema_repairs=1)
+LIMITS = CountRemovalLimits(
+    request_timeout_seconds=30.0,
+    max_schema_repairs=1,
+    tie_break_policy="refuse_ambiguous",
+)
 SOURCE = ImageManifestEntry(label="SOURCE", image_id="source-1", sha256="a" * 64, width=8, height=8)
 
 
@@ -181,7 +185,12 @@ def count_plan(
 
 def task_for(plan: AuditPlan, instances: int = 3) -> CountRemovalTask:
     return removal_task(
-        plan, COUNT_REGION, sam_candidates(column_masks(instances)), width=SIDE, height=SIDE
+        plan,
+        COUNT_REGION,
+        sam_candidates(column_masks(instances)),
+        width=SIDE,
+        height=SIDE,
+        tie_break_policy="refuse_ambiguous",
     )
 
 
@@ -203,7 +212,9 @@ def test_t1_exact_surplus_derives_k_labels_and_a_stable_request_digest() -> None
     assert task_for(plan).request_sha256 == task.request_sha256
     # Any change to a bound mask digest changes the request digest.
     shifted = sam_candidates((_mask((0, 0, 2, SIDE)), *column_masks(3)[1:]))
-    other = removal_task(plan, COUNT_REGION, shifted, width=SIDE, height=SIDE)
+    other = removal_task(
+        plan, COUNT_REGION, shifted, width=SIDE, height=SIDE, tie_break_policy="refuse_ambiguous"
+    )
     assert other.request_sha256 != task.request_sha256
 
 
@@ -297,7 +308,9 @@ def pair_plan(
 
 def pair_task(plan: AuditPlan, region_id: str, instances: int = 3) -> CountRemovalTask:
     candidates = sam_candidates(column_masks(instances), region_id)
-    return removal_task(plan, region_id, candidates, width=SIDE, height=SIDE)
+    return removal_task(
+        plan, region_id, candidates, width=SIDE, height=SIDE, tie_break_policy="refuse_ambiguous"
+    )
 
 
 def test_two_counted_removals_of_different_targets_are_two_plan_edits() -> None:
@@ -461,7 +474,14 @@ def test_overlapping_removals_each_bind_their_own_selection(
         chosen = data.draw(st.sampled_from(columns))
         masks = tuple(_mask((column, 0, column + 1, SIDE)) for column in columns)
         candidates = sam_candidates(masks, region_id)
-        task = removal_task(plan, region_id, candidates, width=SIDE, height=SIDE)
+        task = removal_task(
+            plan,
+            region_id,
+            candidates,
+            width=SIDE,
+            height=SIDE,
+            tie_break_policy="refuse_ambiguous",
+        )
         selected = (candidates[columns.index(chosen)].candidate_id,)
         binding = bind_selection(
             task, selected, candidates, width=SIDE, height=SIDE, selection_evidence_sha256="e" * 64
@@ -638,6 +658,7 @@ def test_t2_takes_its_k_from_a_removed_reading_whatever_the_wording(text: str, n
         width=SIDE,
         height=SIDE,
         readings=readings,
+        tie_break_policy="refuse_ambiguous",
     )
     assert task.selection_count == 1
 
@@ -663,6 +684,7 @@ def test_t2_refuses_a_reading_that_does_not_state_its_removal(reading: Any) -> N
             width=SIDE,
             height=SIDE,
             readings=readings,
+            tie_break_policy="refuse_ambiguous",
         )
     assert caught.value.code in {"count_removal_count_untyped", "count_removal_count_mismatch"}
 
@@ -689,7 +711,14 @@ def test_task_refuses_invalid_plan_state_and_inputs() -> None:
     ]
     for item, region_id, given_candidates, width, height in cases:
         with pytest.raises(CountRemovalError) as caught:
-            removal_task(item, region_id, given_candidates, width=width, height=height)
+            removal_task(
+                item,
+                region_id,
+                given_candidates,
+                width=width,
+                height=height,
+                tie_break_policy="refuse_ambiguous",
+            )
         assert caught.value.code == "count_removal_plan_invalid"
 
 
@@ -811,7 +840,12 @@ def test_binding_names_the_selected_masks_and_their_union() -> None:
     masks = column_masks(3)
     candidates = sam_candidates(masks)
     task = removal_task(
-        count_plan(t1_ledger(), T1_PROMPT), COUNT_REGION, candidates, width=SIDE, height=SIDE
+        count_plan(t1_ledger(), T1_PROMPT),
+        COUNT_REGION,
+        candidates,
+        width=SIDE,
+        height=SIDE,
+        tie_break_policy="refuse_ambiguous",
     )
     binding = bind(task, ("cand-02",), candidates)
     assert binding.selected_mask_sha256s == (candidates[1].mask_sha256,)
@@ -826,7 +860,12 @@ def test_binding_names_the_selected_masks_and_their_union() -> None:
 def test_binding_refuses_a_changed_set_selection_or_mask() -> None:
     candidates = sam_candidates(column_masks(3))
     task = removal_task(
-        count_plan(t1_ledger(), T1_PROMPT), COUNT_REGION, candidates, width=SIDE, height=SIDE
+        count_plan(t1_ledger(), T1_PROMPT),
+        COUNT_REGION,
+        candidates,
+        width=SIDE,
+        height=SIDE,
+        tie_break_policy="refuse_ambiguous",
     )
     corrupt = candidates[0].model_copy(update={"mask_png_base64": "not base64!"})
     forged = candidates[0].model_copy(update={"mask_sha256": "f" * 64})
@@ -854,6 +893,7 @@ def test_binding_refuses_an_unsorted_selection() -> None:
         candidates,
         width=SIDE,
         height=SIDE,
+        tie_break_policy="refuse_ambiguous",
     )
     with pytest.raises(CountRemovalError, match="count_removal_selection_invalid"):
         bind(task, ("cand-03", "cand-01"), candidates)
@@ -867,7 +907,12 @@ def test_overlap_with_kept_instance_binds_and_a_lost_kept_instance_fails() -> No
     masks = (_mask((0, 0, 3, SIDE)), _mask((2, 0, 5, SIDE)), _mask((6, 0, 8, SIDE)))
     candidates = sam_candidates(masks)
     task = removal_task(
-        count_plan(t1_ledger(), T1_PROMPT), COUNT_REGION, candidates, width=SIDE, height=SIDE
+        count_plan(t1_ledger(), T1_PROMPT),
+        COUNT_REGION,
+        candidates,
+        width=SIDE,
+        height=SIDE,
+        tie_break_policy="refuse_ambiguous",
     )
     binding = bind(task, ("cand-01",), candidates)
     assert binding.selected_candidate_ids == ("cand-01",)
@@ -909,6 +954,7 @@ def test_approval_is_exactly_k_and_edits_nothing_outside_property(
         candidates,
         width=SIDE,
         height=SIDE,
+        tie_break_policy="refuse_ambiguous",
     )
     labels = [f"c{item}" for item in picked]
     outcome = parse_selection(task, {"visible_count": instances, "remove": labels})
@@ -934,17 +980,27 @@ def test_approval_is_exactly_k_and_edits_nothing_outside_property(
 )
 def test_limits_refuse_values_outside_their_bounds(timeout: Any, repairs: Any) -> None:
     with pytest.raises(ValueError):
-        CountRemovalLimits(request_timeout_seconds=timeout, max_schema_repairs=repairs)
+        CountRemovalLimits(
+            request_timeout_seconds=timeout,
+            max_schema_repairs=repairs,
+            tie_break_policy="refuse_ambiguous",
+        )
+    with pytest.raises(ValueError):
+        CountRemovalLimits(
+            request_timeout_seconds=30.0,
+            max_schema_repairs=1,
+            tie_break_policy="pick_any",  # type: ignore[arg-type]
+        )
 
 
 def test_limits_accept_the_bounds() -> None:
-    assert CountRemovalLimits(600.0, 0).max_schema_repairs == 0
-    assert CountRemovalLimits(0.5, 1).request_timeout_seconds == 0.5
+    assert CountRemovalLimits(600.0, 0, "refuse_ambiguous").max_schema_repairs == 0
+    assert CountRemovalLimits(0.5, 1, "select_eligible").request_timeout_seconds == 0.5
 
 
 @pytest.mark.parametrize("timeout", [600.5, 1e9, 1e18])
 def test_limits_have_no_source_ceiling_on_the_request_timeout(timeout: float) -> None:
-    assert CountRemovalLimits(timeout, 1).request_timeout_seconds == timeout
+    assert CountRemovalLimits(timeout, 1, "refuse_ambiguous").request_timeout_seconds == timeout
 
 
 def _service(root: Path, transport: ScriptedTransport, limits: CountRemovalLimits | None) -> Any:

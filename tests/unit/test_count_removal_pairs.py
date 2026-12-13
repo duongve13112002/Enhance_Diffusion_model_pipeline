@@ -82,7 +82,14 @@ def pair_request(
     approvals = {}
     for item in preview.regions:
         candidates = found[item.region_id]
-        task = removal_task(plan, item.region_id, candidates, width=SIDE, height=SIDE)
+        task = removal_task(
+            plan,
+            item.region_id,
+            candidates,
+            width=SIDE,
+            height=SIDE,
+            tie_break_policy="refuse_ambiguous",
+        )
         binding = bind_selection(
             task,
             selected[item.region_id],
@@ -106,7 +113,15 @@ def pair_request(
         preview_sha256=hashlib.sha256(payload).hexdigest(),
         plural_candidates=approvals,
     )
-    return replace(request, evidence=evidence, frozen_support_preview=payload), preview
+    return (
+        replace(
+            request,
+            evidence=evidence,
+            frozen_support_preview=payload,
+            count_removal_tie_break_policy="refuse_ambiguous",
+        ),
+        preview,
+    )
 
 
 # PerQuerySam names query n's candidates ``cand-n1..``: the cups set is cand-0*, plates cand-1*.

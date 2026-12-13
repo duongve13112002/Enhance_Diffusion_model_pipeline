@@ -585,6 +585,9 @@ class AuditPlanValidationContext(AuditModel):
     attested_requirement_ids: frozenset[RegistryId] = Field(
         default=frozenset(), exclude_if=lambda value: not value
     )
+    removed_count_requirement_ids: frozenset[RegistryId] = Field(
+        default=frozenset(), exclude_if=lambda value: not value
+    )
 
     @field_validator("original_prompt")
     @classmethod
@@ -963,7 +966,7 @@ class _PlanData(AuditModel):
                     raise ValueError("global operations and global regions must be used together")
 
         _validate_editor_placed(self, context, entity_by_id)
-        _validate_count_regions(self)
+        _validate_count_regions(self, removed_count_ids=context.removed_count_requirement_ids)
 
         from image_correction.global_edits import approved_global_regions
 
@@ -1061,7 +1064,9 @@ def _validate_editor_placed(
         raise ValueError("every editor_placed region belongs to exactly one edit")
 
 
-def _validate_count_regions(plan: _PlanData) -> None:
+def _validate_count_regions(
+    plan: _PlanData, *, removed_count_ids: frozenset[str] = frozenset()
+) -> None:
     """Fail-closed allowlist for ``count`` selections (F2, decision 295).
 
     Admitted only on schema 0.7 and only in an executable AuditPlan. Each is owned by
@@ -1105,7 +1110,8 @@ def _validate_count_regions(plan: _PlanData) -> None:
             len(members) > 1
             and len(set(edit.requirement_ids)) == len(members)
             and all(
-                item.kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
+                item.kind is not RequirementKind.NEGATIVE
+                and (item.kind is not RequirementKind.COUNT or item.id in removed_count_ids)
                 for item in members
             )
         )

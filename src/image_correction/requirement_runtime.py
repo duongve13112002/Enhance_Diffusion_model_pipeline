@@ -68,6 +68,10 @@ from image_correction.config import (
 )
 from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
+from image_correction.count_reader_failure_capture import (
+    CountReaderFailureCapture,
+    count_reader_failure_capture_from_settings,
+)
 from image_correction.count_removal import CountRemovalLimits
 from image_correction.editor_contracts import RewrittenIntent
 from image_correction.fold_order_check import MergedOrderCheck
@@ -168,6 +172,7 @@ class RequirementAuditRuntime:
     # relation to the planner chain, ``same_model``); None while that reader is off.
     second_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
     image_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
+    count_reader_capture: CountReaderFailureCapture | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
     _closed: bool = field(init=False, repr=False, default=False)
@@ -695,6 +700,9 @@ def requirement_audit_runtime_from_settings(
             profile_allow_cloud=settings.policy.allow_cloud is True,
             max_envelope_bytes=planner_settings.max_response_bytes,
         )
+    count_reader_capture = count_reader_failure_capture_from_settings(
+        resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
+    )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
             planner=planner,
@@ -734,6 +742,7 @@ def requirement_audit_runtime_from_settings(
             count_reader_settings=(
                 planner_settings if planner_settings.count_verdict.route == "reader" else None
             ),
+            count_reader_capture=count_reader_capture,
         ),
         planner=planner,
         auditor=auditor,
@@ -745,6 +754,7 @@ def requirement_audit_runtime_from_settings(
         model_text_reader=model_text_reader,
         second_reader_identity=second_reader_identity,
         image_reader_identity=image_reader_identity,
+        count_reader_capture=count_reader_capture,
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
     )
@@ -1292,6 +1302,7 @@ def _count_removal_limits(resolved: ResolvedRuntimeSettings) -> CountRemovalLimi
     return CountRemovalLimits(
         request_timeout_seconds=count.request_timeout_seconds,
         max_schema_repairs=count.max_schema_repairs,
+        tie_break_policy=count.tie_break_policy,
     )
 
 

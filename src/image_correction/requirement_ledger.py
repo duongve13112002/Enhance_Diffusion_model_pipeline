@@ -38,12 +38,14 @@ from image_correction.contracts import (
 from image_correction.fold_order_types import OrderCheckVerdicts, Span
 from image_correction.prompt_segments import (
     PromptSegment,
+    _is_clean_span_cut,
     contextual_excerpt_occurrences,
     excerpt_is_ambiguous,
     excerpt_occurrences,
     locate_excerpt,
     nfc_occurrences,
     segment_prompt,
+    spans_coincide,
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
 from image_correction.text_carriers import (
@@ -1330,16 +1332,23 @@ class BoundEditCount(LedgerModel):
     quantity_span: tuple[StrictInt, StrictInt]
     noun_span: tuple[StrictInt, StrictInt]
 
-    def agrees_with(self, digest: str, verdict: PromptCountVerdict) -> bool:
-        return type(verdict.value) is int and verdict == PromptCountVerdict(
-            digest,
-            self.target_ids,
-            self.basis,
-            "single",
-            self.value,
-            None,
-            self.quantity_span,
-            self.noun_span,
+    def agrees_with(self, digest: str, verdict: PromptCountVerdict, prompt: str) -> bool:
+        return (
+            isinstance(prompt, str)
+            and hashlib.sha256(prompt.encode("utf-8")).hexdigest() == digest
+            and type(verdict.value) is int
+            and verdict.prompt_sha256 == digest
+            and verdict.target_ids == self.target_ids
+            and verdict.basis == self.basis
+            and verdict.unit == "single"
+            and verdict.value == self.value
+            and verdict.value_high is None
+            and (
+                verdict.quantity_span[1] <= verdict.noun_span[0]
+                or verdict.noun_span[1] <= verdict.quantity_span[0]
+            )
+            and spans_coincide(self.quantity_span, verdict.quantity_span, text=prompt)
+            and spans_coincide(self.noun_span, verdict.noun_span, text=prompt)
         )
 
 
@@ -5788,6 +5797,15 @@ def _bound_edit_counts(admission: _PlannerAdmission) -> tuple[BoundEditCount, ..
         noun = nfc_occurrences(excerpt, row.count_noun_quote)
         if len(quantity) != 1 or len(noun) != 1 or _selector_overlap(quantity[0], noun[0]):
             return None
+        quantity_span = (span[0] + quantity[0][0], span[0] + quantity[0][1])
+        noun_span = (span[0] + noun[0][0], span[0] + noun[0][1])
+        if not (
+            _is_clean_span_cut(original.raw_content, quantity_span[0])
+            and _is_clean_span_cut(original.raw_content, quantity_span[1])
+            and _is_clean_span_cut(original.raw_content, noun_span[0])
+            and _is_clean_span_cut(original.raw_content, noun_span[1])
+        ):
+            return None
         requirement_id = ids.get((*span, row.kind))
         if requirement_id is None or not target_ids:
             return None
@@ -5797,8 +5815,8 @@ def _bound_edit_counts(admission: _PlannerAdmission) -> tuple[BoundEditCount, ..
                 target_ids=tuple(sorted(target_ids)),
                 basis=row.count_basis,
                 value=row.count_value,
-                quantity_span=(span[0] + quantity[0][0], span[0] + quantity[0][1]),
-                noun_span=(span[0] + noun[0][0], span[0] + noun[0][1]),
+                quantity_span=quantity_span,
+                noun_span=noun_span,
             )
         )
     return tuple(counts)
@@ -5877,7 +5895,10 @@ def ledger_from_planner_payload(
     if bound_edit_counts is None or (
         not stage_count_review
         and any(
-            not any(claim.agrees_with(original.sha256, verdict) for verdict in count_verdicts)
+            not any(
+                claim.agrees_with(original.sha256, verdict, original.raw_content)
+                for verdict in count_verdicts
+            )
             for claim in bound_edit_counts
         )
     ):
