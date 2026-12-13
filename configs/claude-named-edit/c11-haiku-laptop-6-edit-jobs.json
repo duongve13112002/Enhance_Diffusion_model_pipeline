@@ -9,7 +9,8 @@
       "planner_rerun_grants": [
         "952",
         "956",
-        "958"
+        "958",
+        "962"
       ],
       "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
       "source_sha256": "918a6218ca56f39bc1d662d38c372504bd9273fd0ee97c1498ba520aa32dc008"
@@ -28,7 +29,8 @@
       "case_id": "edit-attr-02",
       "mode": "edit",
       "planner_rerun_grants": [
-        "958"
+        "958",
+        "962"
       ],
       "prompt_sha256": "027f0d0d5a32907003ed45c005eb68a9ed8a2830ea75134bcd1943dcd4465c3a",
       "source_sha256": "a3d7d4ad50d9c53b54ce018cbf415e6af2734f230fe44b44a20d505c9218c778"
