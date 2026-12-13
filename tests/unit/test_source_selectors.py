@@ -963,6 +963,7 @@ def test_stored_selector_count_is_held_without_an_independent_prompt_verdict() -
             width=10,
             height=10,
             deadline_seconds=1,
+            tie_break_policy="refuse_ambiguous",
         )
 
 
