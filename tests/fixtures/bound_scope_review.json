@@ -2103,6 +2103,18 @@
       "class": "test-only",
       "reason": "The reply-parser test passes a fixed 4096-byte read budget so its tiny synthetic compare reply fits; the runtime reader takes the validated profile budget.",
       "call_sha256": "83e23e9c178556e808491de3ac6b41ae1f655213cdc340b653a9f0bdda37fa0a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_t19_count_reader_and_removal.py::test_count_reader_failure_capture_disabled_written_exists_too_large_and_redacted::enabled_settings::max_bytes=1024",
+      "class": "test-only",
+      "reason": "The unit test supplies a synthetic 1024-byte capture limit to test CountReaderFailureCaptureSettings and oversized-reply refusal; no runtime limit is pinned.",
+      "call_sha256": "79d2c232e5741fb759223f8bda4af808a00e4a804dc27dcd2cee6465d81bf6a6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_t19_count_reader_and_removal.py::test_count_reader_failure_capture_disabled_written_exists_too_large_and_redacted::capture::max_bytes=1024",
+      "class": "test-only",
+      "reason": "The unit test passes a 1024-byte capture limit from its fixture settings to verify written, deduplicated, and too_large capture outcomes; no runtime limit.",
+      "call_sha256": "cab839e1cb52382086d7db9e94c40231009df8e0372817990c961c08f50741e4"
     }
   ]
 }

@@ -914,7 +914,7 @@
    "file": "src/image_correction/auto_reference_synthesis.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 5,
+   "entries": 6,
    "reason": "exports"
   },
   {
@@ -9926,7 +9926,9 @@
   {"file": "tests/unit/test_r3_pm_claude_fresh_resolution.py", "name": "_KINDS", "class": "test-only", "entries": 5, "reason": "Test-only planner attempt-kind wire labels (normal, repair, fresh, fallback, reevaluation) the strategy draws to probe the resolver; protocol identifiers, not natural-language words, and they restrict no deployment value."},
   {"file": "tests/unit/test_r3_pm_claude_reply_resolution.py", "name": "_CATEGORIES", "class": "test-only", "entries": 2, "reason": "Test-only reply-category vocabulary: the strategy draws a closed set of reply category labels plus arbitrary text to probe the Claude reply resolver; it restricts no deployment value."},
   {"file": "tests/unit/test_r3_pm_pool_resolution.py", "name": "_OUTCOMES", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
-  {"file": "tests/unit/test_vast_flow_profile.py", "name": "DINO_FLOWS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
+  {"file": "tests/unit/test_vast_flow_profile.py", "name": "DINO_FLOWS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_negplan_rc3_rc6.py", "name": "NEG01_FIXTURE", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_negplan_rc3_rc6.py", "name": "PLANFAIL_FIXTURE", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
  ],
  "data_files": [],
  "reasons": {
