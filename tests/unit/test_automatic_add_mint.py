@@ -7,6 +7,7 @@ double.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -17,7 +18,16 @@ import pytest
 from fastapi import FastAPI
 
 import image_correction.correction_review_operator as operator
-from image_correction.audit_receipt import audit_receipt_view
+from image_correction.audit_plan import AuditPlanValidationContext, PlacementPlanData
+from image_correction.audit_receipt import (
+    STAGE_PLACEMENT,
+    AuditCallRecord,
+    AuditExecutionReceiptV2,
+    audit_receipt_view,
+)
+from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.auto_reference_artifacts import StoredReply, purge_and_report, store_replies
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.automatic_placement import accept_automatic_placement, planning_inputs
 from image_correction.automatic_review import AutomaticRefusal
 from image_correction.config import (
@@ -41,9 +51,13 @@ from image_correction.correction_review_operator import (
 )
 from image_correction.correction_runtime import correction_request_sha256
 from image_correction.reviewed_authorizations import (
+    ReviewedAuthorizationError,
     ReviewedExecutionRegistry,
     runtime_config_sha256,
 )
+from tests.support.model_text import enable_fixture_reader, fixture_plan_reading
+from tests.unit.auto_reference_doubles import Ref, build_bundle
+from tests.unit.claude_fixtures import profile as claude_profile
 from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
 from tests.unit.test_automatic_dispatch import automatic_runtime
 from tests.unit.test_correction_review_operator import _resolved
@@ -227,7 +241,9 @@ async def test_the_mint_authorizes_one_route_for_an_automatic_add(
     try:
         minted.stub_receipt_reread()
         settled = minted.settle()
-        assert settled.state is CorrectionJobState.AWAITING_PLAN_REVIEW
+        assert settled.state is CorrectionJobState.AWAITING_PLAN_REVIEW, (
+            f"reason={settled.reason_code}"
+        )
         result = minted.mint(SamDouble(count=1))
         assert len(minted.verified) == 1 and minted.verified[0].model_id
         assert result.service_ids == (SERVICE,)
@@ -368,3 +384,414 @@ async def test_a_receipt_for_another_stopped_plan_refuses_the_mint(
         assert CorrectionArtifactKind.REVIEWED_AUTHORIZATION not in minted.kinds()
     finally:
         await minted.runtime.close()
+
+
+def _setup_auto_reference_minted(
+    tmp_path: Path,
+    project_tmp: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    provider: str = "local",
+    store_reply: bool = True,
+    locator_override: str | None = None,
+    include_auto_references: bool = True,
+    store_bundle_artifacts: bool = True,
+) -> tuple[Minted, Any]:
+    minted = Minted(tmp_path, project_tmp, project_root, monkeypatch)
+    fx = minted.fx
+    request = fx.proposal.parent_request
+    payload = minted.resolved.settings.model_dump(mode="python")
+    enable_fixture_reader(payload)
+    if provider == "claude":
+        claude = claude_profile()
+        claude["enabled"] = True
+        claude["roles"]["planner_primary"]["enabled"] = False
+        claude["roles"]["audit"]["enabled"] = True
+        claude["roles"]["verification"]["enabled"] = False
+        payload["claude"] = claude
+        payload["requirement_planner"]["audit_provider_id"] = "claude"
+        payload["policy"]["allow_cloud"] = True
+        request = request.model_copy(
+            update={"policy": request.policy.model_copy(update={"allow_cloud": True})}
+        )
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    config_sha = runtime_config_sha256(resolved)
+    minted.resolved = resolved
+    minted.config = config_sha
+    minted.registry = ReviewedExecutionRegistry(
+        minted.store, config_sha256=config_sha, resolved=resolved
+    )
+    minted.composition = CorrectionProductionComposition(
+        FastAPI(),
+        minted.runtime,
+        minted.registry,
+        resolved,
+        {SERVICE: _capabilities().capability_id},
+    )
+    new_job_id = f"{minted.job_id}-auto-{provider}"
+    request = request.model_copy(update={"request_id": new_job_id})
+    req_sha = correction_request_sha256(
+        request, source_bytes=fx.source_bytes, reference_bundle=None
+    )
+    fresh_job, _ = minted.store.create_job(
+        new_job_id,
+        actor_id=fx.proposal.parent_actor_id,
+        idempotency_key=f"auto-mint-{new_job_id}",
+        request_sha256=req_sha,
+        candidate_review_mode="automatic",
+        deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    for state in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
+        fresh_job = minted.store.transition(fresh_job.job_id, state, expected_etag=fresh_job.etag)
+    minted.job_id = fresh_job.job_id
+    minted.store.add_artifact(
+        minted.job_id,
+        CorrectionArtifactKind.REQUEST,
+        "application/json",
+        request.model_dump_json().encode("utf-8"),
+    )
+    minted.store.add_artifact(
+        minted.job_id,
+        CorrectionArtifactKind.SOURCE_IMAGE,
+        fx.proposal.source_media_type,
+        fx.source_bytes,
+    )
+    raw = json.loads(fx.stopped_evidence_bytes)
+    evidence = fx.proposal.evidence
+    ledger = fx.proposal.ledger
+    req_id = ledger.requirements[0].id
+    data = PlacementPlanData.validate_payload(
+        evidence.candidate_plan_payload,
+        context=AuditPlanValidationContext(
+            original_prompt=request.original_prompt, policy=request.policy
+        ),
+    )
+    edit_id = data.edits[0].id
+    built = build_bundle(
+        [(req_id, "a hat", [Ref("hat-1", raw=0.9)])],
+        job_id=minted.job_id,
+        ledger_sha256=ledger.sha256,
+        frozen_at=datetime.now(UTC),
+        max_age_seconds=3600,
+        destination="local",
+    )
+    if store_bundle_artifacts:
+        minted.store.add_artifact(
+            minted.job_id,
+            CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+            "application/json",
+            built.bundle_bytes,
+        )
+        for blob_bytes in built.blobs.values():
+            minted.store.add_artifact(
+                minted.job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_IMAGE,
+                "image/png",
+                blob_bytes,
+            )
+    reply_content = json.dumps(evidence.reply_payload)
+    reply_sha = hashlib.sha256(reply_content.encode("utf-8")).hexdigest()
+    if store_reply:
+        store_replies(
+            minted.store,
+            minted.job_id,
+            (StoredReply(stage="placement", sha256=reply_sha, content=reply_content),),
+        )
+    roster = (request.source_sha256, *built.blobs.keys())
+    if provider == "claude":
+        from image_correction.auto_reference_synthesis import read_plan_texts
+        from image_correction.model_text_reader import bound_model_text_job
+        from image_correction.reader_judges import ReaderIdentity
+        from tests.support.model_text import configured_clear_reader
+
+        model_id = resolved.settings.claude.model_id  # type: ignore[union-attr]
+        with bound_model_text_job(
+            request_id=request.request_id,
+            request_sha256=hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest(),
+            allow_cloud=True,
+            cancelled=lambda: False,
+            remaining_seconds=lambda: 30.0,
+            replay=False,
+        ):
+            reading = read_plan_texts(
+                data,
+                {edit_id: [(req_id, None)]},
+                model_text_reader=configured_clear_reader(resolved),
+                model_writer=ReaderIdentity("claude", model_id),
+                reference_roster=roster,
+            )
+        locator = locator_override or f"auto-reference-reply/01-{reply_sha}"
+        receipt_obj: Any = AuditExecutionReceiptV2(
+            provider_id="claude",
+            evidence_source="claude_live",
+            request_id=request.request_id,
+            source_sha256=request.source_sha256,
+            original_prompt_sha256=ledger.original_prompt_sha256,
+            plan_sha256=raw["audit_plan_sha256"],
+            model_id=model_id,
+            protocol="observation_first_v1",
+            calls=(
+                AuditCallRecord(
+                    stage=STAGE_PLACEMENT,
+                    prompt_revision="PLACEMENT_V1",
+                    call_id_sha256="1" * 64,
+                    request_sha256="2" * 64,
+                    response_sha256=reply_sha,
+                    response_artifact_relative_path=locator,
+                    answering_model_id=model_id,
+                    identity_verified=True,
+                ),
+            ),
+        )
+    else:
+        reading = fixture_plan_reading(
+            data,
+            {edit_id: [req_id]},
+            original=request.original_prompt,
+            roster=roster,
+            resolved=resolved,
+            allow_cloud=False,
+        )
+        model_id = "qwen35-2b"
+        locator = locator_override or f"auto-reference-reply/{reply_sha}"
+        receipt_obj = QwenAuditExecutionReceipt(
+            request_id=request.request_id,
+            source_sha256=request.source_sha256,
+            original_prompt_sha256=ledger.original_prompt_sha256,
+            plan_sha256=raw["audit_plan_sha256"],
+            model_id=model_id,
+            response_stage="audit_plan",
+            response_sha256=reply_sha,
+            response_artifact_relative_path=locator,
+        )
+    auto_ev: AutoReferenceEvidence | None = None
+    if include_auto_references:
+        auto_ev = AutoReferenceEvidence.model_validate(
+            {
+                "schema_version": "auto-reference-evidence-v1",
+                "trigger": "on_vlm_mismatch",
+                "ledger_sha256": ledger.sha256,
+                "destination": "local",
+                "bundle_id": built.bundle.bundle_id,
+                "bundle_sha256": built.bundle.bundle_sha256,
+                "threshold_set_digest": built.bundle.threshold_set_digest,
+                "request_sha256": built.bundle.request_sha256,
+                "keywords": [
+                    {
+                        "keyword_id": "K1",
+                        "requirement_id": req_id,
+                        "query": "a hat",
+                        "stated_attributes": (),
+                        "stated_facets": (),
+                        "facet_constraint": "facet_unconstrained",
+                        "resolution": "matched",
+                        "audit_verdict": "absent",
+                        "reference_consistency": "consistent",
+                        "decision": "reference_edit",
+                        "decision_reason": "covered_edit",
+                        "edit_ids": (edit_id,),
+                    }
+                ],
+                "excluded": (),
+                "retrieval_failure": None,
+                "audit_calls": 0,
+                "audit_response_sha256s": (),
+                "placement_response_sha256s": (reply_sha,),
+                "plan_synthesis": None,
+                "model_text_reading": reading.model_dump(mode="python"),
+                "cap_reasons": (),
+            }
+        )
+        raw["auto_references"] = auto_ev.model_dump(mode="json")
+    raw["placement_receipt"] = receipt_obj.model_dump(mode="json")
+    raw["placement_response_sha256s"] = [reply_sha]
+    raw["placement_answerers"] = [model_id]
+    minted.store.add_artifact(
+        minted.job_id,
+        CorrectionArtifactKind.PLANNING_EVIDENCE,
+        "application/json",
+        json.dumps(raw, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+    )
+    minted.outcome = PreEditorOutcome.model_construct(
+        status=PreEditorStatus.NEEDS_REVIEW,
+        placement_proposal=evidence,
+        ledger=ledger,
+        auto_references=auto_ev,
+        review_bundle=None,
+        reason_codes=(),
+        placement_receipt=receipt_obj,
+        placement_answerers=(model_id,),
+        placement_response_sha256s=(reply_sha,),
+    )
+    correction = resolved.settings.correction
+    assert correction is not None
+    minted.runtime._automatic_placement_acceptor = lambda settled, stopped: (
+        accept_automatic_placement(
+            store=minted.store,
+            registry=minted.registry,
+            request=request,
+            job=settled,
+            outcome=stopped,
+            planning=resolved.settings.placement_planning,
+            guard=resolved.settings.placement_semantic_guard,
+            limits=correction.review.automatic_add,
+            config_sha256=config_sha,
+            service_id=SERVICE,
+            capability_id=_capabilities().capability_id,
+            editor_seed=correction.review.placement_editor_seed,
+        )
+    )
+    return minted, built
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["local", "claude"])
+async def test_path_b_auto_reference_mint_and_material_resolution_succeed(
+    tmp_path: Path,
+    project_tmp: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    minted, built = _setup_auto_reference_minted(
+        tmp_path, project_tmp, project_root, monkeypatch, provider=provider
+    )
+    try:
+        settled = minted.settle()
+        assert settled.state is CorrectionJobState.AWAITING_PLAN_REVIEW, (
+            f"reason={settled.reason_code}"
+        )
+        result = minted.mint(SamDouble(count=1))
+        assert result.service_ids == (SERVICE,)
+        auth = minted.registry.resolve(
+            result.authorization_ids[0], actor_id=minted.fx.proposal.parent_actor_id
+        )
+        material = minted.registry.auto_reference_material(auth)
+        assert material is not None and material.bundle is not None
+        assert material.bundle.bundle_sha256 == built.bundle.bundle_sha256
+        assert set(material.blobs) == set(built.blobs)
+    finally:
+        await minted.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_attack_04_missing_or_purged_auto_ref_artifacts_refuse_mint_and_material(
+    tmp_path: Path, project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_reply, _ = _setup_auto_reference_minted(
+        tmp_path / "missing-reply",
+        project_tmp,
+        project_root,
+        monkeypatch,
+        store_reply=False,
+    )
+    try:
+        settled = missing_reply.settle()
+        assert settled.state is CorrectionJobState.FAILED
+        assert settled.reason_code == "automatic_add_proposal_invalid"
+    finally:
+        await missing_reply.runtime.close()
+
+    # An auto-reference-reply/ locator without auto_references in PLANNING_EVIDENCE refuses G36.
+    no_auto_ref, _ = _setup_auto_reference_minted(
+        tmp_path / "no-auto-ref",
+        project_tmp,
+        project_root,
+        monkeypatch,
+        include_auto_references=False,
+    )
+    try:
+        no_auto_ref.settle()
+        with pytest.raises(AutomaticRefusal) as raised_plain:
+            no_auto_ref.mint(SamDouble(count=1))
+        assert raised_plain.value.gate_id == "G36"
+    finally:
+        await no_auto_ref.runtime.close()
+
+    oversized_reply, _ = _setup_auto_reference_minted(
+        tmp_path / "oversized-reply",
+        project_tmp,
+        project_root,
+        monkeypatch,
+    )
+    try:
+        oversized_reply.settle()
+        payload = oversized_reply.resolved.settings.model_dump(mode="python")
+        payload["vision"]["max_response_bytes"] = 8
+        tighter = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+        oversized_reply.composition = CorrectionProductionComposition(
+            FastAPI(),
+            oversized_reply.runtime,
+            ReviewedExecutionRegistry(
+                oversized_reply.store, config_sha256=oversized_reply.config, resolved=tighter
+            ),
+            tighter,
+            {SERVICE: _capabilities().capability_id},
+        )
+        with pytest.raises(AutomaticRefusal) as raised:
+            oversized_reply.mint(SamDouble(count=1))
+        assert raised.value.gate_id == "G36"
+    finally:
+        await oversized_reply.runtime.close()
+
+    purged_job, _ = _setup_auto_reference_minted(
+        tmp_path / "purged",
+        project_tmp,
+        project_root,
+        monkeypatch,
+    )
+    try:
+        purged_job.settle()
+        result = purged_job.mint(SamDouble(count=1))
+        auth = purged_job.registry.resolve(
+            result.authorization_ids[0], actor_id=purged_job.fx.proposal.parent_actor_id
+        )
+        purge_and_report(purged_job.store, purged_job.job_id, reason="job_ended")
+        with pytest.raises(ReviewedAuthorizationError):
+            purged_job.registry.auto_reference_material(auth)
+    finally:
+        await purged_job.runtime.close()
+
+    missing_bundle, _ = _setup_auto_reference_minted(
+        tmp_path / "missing-bundle",
+        project_tmp,
+        project_root,
+        monkeypatch,
+        store_bundle_artifacts=False,
+    )
+    try:
+        missing_bundle.settle()
+        result = missing_bundle.mint(SamDouble(count=1))
+        auth = missing_bundle.registry.resolve(
+            result.authorization_ids[0], actor_id=missing_bundle.fx.proposal.parent_actor_id
+        )
+        with pytest.raises(ReviewedAuthorizationError):
+            missing_bundle.registry.auto_reference_material(auth)
+    finally:
+        await missing_bundle.runtime.close()
+
+    f4_job, _ = _setup_auto_reference_minted(
+        tmp_path / "f4-isolation",
+        project_tmp,
+        project_root,
+        monkeypatch,
+    )
+    try:
+        f4_job.settle()
+        f4_job.mint(SamDouble(count=1))
+        assert f4_job.store.placement_for_child(f4_job.job_id) is None
+        kinds = f4_job.kinds()
+        assert CorrectionArtifactKind.PLACEMENT_PROPOSAL not in kinds
+        assert CorrectionArtifactKind.PLACEMENT_ATTESTATION not in kinds
+        person = object.__new__(HumanPlanReview)
+        for name, value in (
+            ("reviewer_id", "human-operator"),
+            ("authorization_id", "human-auth-1"),
+            ("job_id", f4_job.job_id),
+        ):
+            object.__setattr__(person, name, value)
+        with pytest.raises(OperatorReviewError, match="accepts only the automatic mint"):
+            register_human_reviewed_plan(f4_job.composition, person, evaluated_at=datetime.now(UTC))
+    finally:
+        await f4_job.runtime.close()

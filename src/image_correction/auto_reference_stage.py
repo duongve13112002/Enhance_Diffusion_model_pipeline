@@ -79,6 +79,7 @@ from image_correction.auto_reference_evidence import (
     AuditVerdict,
     AutoCatalogueReference,
     AutoExcludedRequirement,
+    AutoKeywordOutcome,
     AutoMixedSpanOutcome,
     AutoMixedSpanRepair,
     AutoMixedSpanSubSpan,
@@ -121,6 +122,7 @@ from image_correction.auto_reference_synthesis import (
     PlacementTransport,
     PlannedKeyword,
     SynthesisSettings,
+    plan_placement_references,
     plan_reference_edits,
 )
 from image_correction.auto_references import (
@@ -157,6 +159,7 @@ from image_correction.knowledge_auto_bundles import (
     SERVICE_PRINCIPAL_ID,
     AutoBundleEntry,
     AutoBundleError,
+    AutoReferenceBundle,
     normalize_ingress_text,
 )
 from image_correction.language_fields import (
@@ -246,10 +249,41 @@ class AutoReferenceStageResult:
     calls: tuple[AutoReferenceCallRecord, ...] = ()
     placement_proposal: PendingPlacementEvidence | None = None
     placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
+    placement_answerers: tuple[str, ...] = ()
     placement_prompt_sha256: str | None = None
     # T-LANG-MODEL-FIRST: the authority each segment earns from the ledger's language fields and
     # the keyword negation judge as second reader; ``None`` unless the profile asks for it.
     language_decisions: Mapping[int, AuthorityDecision] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedAudit:
+    """Shared pre-synthesis outputs of ``AutoReferenceStage``."""
+
+    retrieved: RetrievedBundle | None
+    bundle: AutoReferenceBundle | None
+    material_blobs: Mapping[str, bytes]
+    planned: tuple[PlannedKeyword, ...]
+    excluded: tuple[AutoExcludedRequirement, ...]
+    failure: str | None
+    failure_detail: AutoRetrievalFailureDetail | None
+    audit_template: str | None
+    audit_calls: int
+    audit_digests: tuple[str, ...]
+    negation: AutoNegationJudgement | None
+    negation_replies: tuple[StoredReply, ...]
+    replies: tuple[StoredReply, ...]
+    repair: _EditRepair
+    merged: MergedConceptInput | None
+    frozen_unproven_ids: tuple[str, ...]
+    frozen_reuse_refused: bool
+    catalogue_outcomes: dict[str, str] | None
+    catalogue_references: tuple[AutoCatalogueReference, ...] | None
+    model_writer: ReaderIdentity | None
+    model_contributors: tuple[ReaderIdentity, ...]
+    language_decisions: Mapping[int, AuthorityDecision] | None
+    repair_spent: int
+    audit_extra_spent: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,9 +457,10 @@ class AutoReferenceStage:
         model_writer: ReaderIdentity | None = None,
         count_review: StagedCountReview | None = None,
     ) -> AutoReferenceStageResult:
-        cloud = self._cloud
-        if cloud is None:
-            return self._run(
+        return self._execute_with_cloud_judge(
+            request=request,
+            ledger=ledger,
+            runner=lambda: self._run(
                 request=request,
                 original=original,
                 source=source,
@@ -438,7 +473,60 @@ class AutoReferenceStage:
                 merged=merged,
                 model_writer=model_writer,
                 count_review=count_review,
-            )
+            ),
+        )
+
+    def run_for_placement(
+        self,
+        *,
+        request: CorrectionRequest,
+        original: PromptEnvelope,
+        source: LocalImageAttachment,
+        explicit_references: bool,
+        ledger: RequirementLedger,
+        stopped_plan: AuditPlan,
+        placement_proposal: PendingPlacementEvidence,
+        context: AuditPlanValidationContext,
+        cancelled: Callable[[], bool] = lambda: False,
+        frozen: FrozenBundleInput | None = None,
+        merged: MergedConceptInput | None = None,
+        model_writer: ReaderIdentity | None = None,
+        placement_answerers: tuple[str, ...] = (),
+        count_review: StagedCountReview | None = None,
+    ) -> AutoReferenceStageResult:
+        """Bind automatic references to an auditor-planned Path A placement proposal."""
+
+        return self._execute_with_cloud_judge(
+            request=request,
+            ledger=ledger,
+            runner=lambda: self._run_for_placement(
+                request=request,
+                original=original,
+                source=source,
+                explicit_references=explicit_references,
+                ledger=ledger,
+                stopped_plan=stopped_plan,
+                placement_proposal=placement_proposal,
+                context=context,
+                cancelled=cancelled,
+                frozen=frozen,
+                merged=merged,
+                model_writer=model_writer,
+                placement_answerers=placement_answerers,
+                count_review=count_review,
+            ),
+        )
+
+    def _execute_with_cloud_judge(
+        self,
+        *,
+        request: CorrectionRequest,
+        ledger: RequirementLedger,
+        runner: Callable[[], AutoReferenceStageResult],
+    ) -> AutoReferenceStageResult:
+        cloud = self._cloud
+        if cloud is None:
+            return runner()
         prompt_sha256 = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
         if prompt_sha256 != ledger.original_prompt_sha256:
             raise ValueError("the request prompt differs from its ledger")
@@ -449,20 +537,7 @@ class AutoReferenceStage:
             allow_cloud=request.policy.allow_cloud is True,
         )
         with bound_judge_session(session):
-            result = self._run(
-                request=request,
-                original=original,
-                source=source,
-                explicit_references=explicit_references,
-                ledger=ledger,
-                plan=plan,
-                context=context,
-                cancelled=cancelled,
-                frozen=frozen,
-                merged=merged,
-                model_writer=model_writer,
-                count_review=count_review,
-            )
+            result = runner()
         receipt = cloud.finish(session)
         evidence = result.evidence
         negation = evidence.negation_judgement
@@ -784,7 +859,7 @@ class AutoReferenceStage:
             repaired, evidence, tuple(split_replies), calls + rejudge_calls, tuple(call_records)
         )
 
-    def _run(
+    def _prepare_stage_audit(
         self,
         *,
         request: CorrectionRequest,
@@ -793,13 +868,12 @@ class AutoReferenceStage:
         explicit_references: bool,
         ledger: RequirementLedger,
         plan: AuditPlan,
-        context: AuditPlanValidationContext,
         cancelled: Callable[[], bool],
         frozen: FrozenBundleInput | None,
         merged: MergedConceptInput | None,
         model_writer: ReaderIdentity | None,
         count_review: StagedCountReview | None,
-    ) -> AutoReferenceStageResult:
+    ) -> AutoReferenceStageResult | _PreparedAudit:
         settings = self._settings
         if merged is not None:
             # R3-MERGED-VLM: the merged concept judgement and the keyword negation judge never
@@ -1136,6 +1210,276 @@ class AutoReferenceStage:
             )
             for candidate in extraction.candidates
         )
+        contributors = ledger_model_authors(ledger) if self._model_text_reader is not None else ()
+        if contributors is None:
+            model_writer = None
+        return _PreparedAudit(
+            retrieved=retrieved,
+            bundle=bundle,
+            material_blobs=material_blobs,
+            planned=planned,
+            excluded=extraction.excluded,
+            failure=failure,
+            failure_detail=failure_detail,
+            audit_template=audit_template,
+            audit_calls=len(audit_digests),
+            audit_digests=audit_digests,
+            negation=negation,
+            negation_replies=negation_replies,
+            replies=tuple(replies),
+            repair=repair,
+            merged=merged,
+            frozen_unproven_ids=extraction.frozen_unproven_ids,
+            frozen_reuse_refused=frozen_reuse_refused,
+            catalogue_outcomes=catalogue_outcomes,
+            catalogue_references=catalogue_references,
+            model_writer=model_writer,
+            model_contributors=tuple(contributors or ()),
+            language_decisions=language_decisions,
+            repair_spent=repair_spent,
+            audit_extra_spent=audit_extra_spent,
+        )
+
+    def _build_evidence(
+        self,
+        *,
+        request: CorrectionRequest,
+        ledger: RequirementLedger,
+        prepared: _PreparedAudit,
+        outcomes: tuple[AutoKeywordOutcome, ...],
+        placement_response_sha256s: tuple[str, ...],
+        plan_synthesis: Any,
+        model_text_reading: Any,
+        placement_extra_spent: int,
+    ) -> AutoReferenceEvidence:
+        settings = self._settings
+        bundle = prepared.bundle
+        extra_left = request.policy.extra_vlm_calls_left(
+            prepared.repair_spent + prepared.audit_extra_spent + placement_extra_spent
+        )
+        return AutoReferenceEvidence(
+            schema_version=evidence_version(prepared.repair.evidence),
+            trigger=settings.trigger,
+            ledger_sha256=ledger.sha256,
+            destination="local",
+            bundle_id=None if bundle is None else bundle.bundle_id,
+            bundle_sha256=None if bundle is None else bundle.bundle_sha256,
+            threshold_set_digest=None if bundle is None else bundle.threshold_set_digest,
+            request_sha256=None if bundle is None else bundle.request_sha256,
+            keywords=outcomes,
+            excluded=prepared.excluded,
+            retrieval_failure=prepared.failure,
+            retrieval_failure_detail=prepared.failure_detail,
+            audit_template_sha256=prepared.audit_template,
+            audit_calls=prepared.audit_calls,
+            execution_extra_vlm_calls_remaining=extra_left if settings.multipass.enabled else None,
+            execution_extra_vlm_calls_unlimited=settings.multipass.enabled
+            and request.policy.extra_vlm_calls_limit() is None,
+            audit_response_sha256s=prepared.audit_digests,
+            placement_response_sha256s=placement_response_sha256s,
+            plan_synthesis=plan_synthesis,
+            model_text_reading=model_text_reading,
+            cap_reasons=cap_reasons_for(
+                outcomes,
+                retrieval_failure=prepared.failure,
+                excluded=prepared.excluded,
+                frozen_reused_under_unproven_negation=bool(prepared.frozen_unproven_ids),
+                catalogue_selection=prepared.catalogue_outcomes,
+            ),
+            negation_judgement=prepared.negation,
+            frozen_reused_under_unproven_negation=bool(prepared.frozen_unproven_ids),
+            frozen_reuse_refused_under_unproven_negation=prepared.frozen_reuse_refused,
+            frozen_unproven_requirement_ids=prepared.frozen_unproven_ids,
+            merged_concepts=None if prepared.merged is None else prepared.merged.evidence,
+            mixed_span_repair=prepared.repair.evidence,
+            catalogue_selection=prepared.catalogue_outcomes,
+            catalogue_references=prepared.catalogue_references,
+            frozen_candidate_count=(
+                None if bundle is None else sum(len(row.entries) for row in bundle.keywords)
+            ),
+            empty_pool_requirement_ids=(
+                ()
+                if bundle is None
+                else tuple(
+                    row.requirement_id for row in bundle.keywords if row.above_threshold_count == 0
+                )
+            ),
+        )
+
+    def _has_editor_entries(
+        self,
+        bundle: AutoReferenceBundle | None,
+        catalogue_references: tuple[AutoCatalogueReference, ...] | None,
+    ) -> Callable[[str], bool]:
+        return lambda requirement_id: (
+            bundle is not None
+            and (
+                bool(editor_entries(bundle, requirement_id))
+                if catalogue_references is None
+                else any(
+                    row.requirement_id == requirement_id and row.verified
+                    for row in catalogue_references
+                )
+            )
+        )
+
+    def _blobs_mapping(
+        self, retrieved: RetrievedBundle, material_blobs: Mapping[str, bytes]
+    ) -> Mapping[str, tuple[str, bytes]]:
+        media = {
+            entry.blob.blob_id: entry.blob.media_type
+            for keyword in retrieved.bundle.keywords
+            for entry in keyword.entries
+        }
+        return MappingProxyType(
+            {blob_id: (media[blob_id], data) for blob_id, data in material_blobs.items()}
+        )
+
+    def _run_for_placement(
+        self,
+        *,
+        request: CorrectionRequest,
+        original: PromptEnvelope,
+        source: LocalImageAttachment,
+        explicit_references: bool,
+        ledger: RequirementLedger,
+        stopped_plan: AuditPlan,
+        placement_proposal: PendingPlacementEvidence,
+        context: AuditPlanValidationContext,
+        cancelled: Callable[[], bool],
+        frozen: FrozenBundleInput | None,
+        merged: MergedConceptInput | None,
+        model_writer: ReaderIdentity | None,
+        placement_answerers: tuple[str, ...],
+        count_review: StagedCountReview | None,
+    ) -> AutoReferenceStageResult:
+        prepared = self._prepare_stage_audit(
+            request=request,
+            original=original,
+            source=source,
+            explicit_references=explicit_references,
+            ledger=ledger,
+            plan=stopped_plan,
+            cancelled=cancelled,
+            frozen=frozen,
+            merged=merged,
+            model_writer=model_writer,
+            count_review=count_review,
+        )
+        if isinstance(prepared, AutoReferenceStageResult):
+            return replace(
+                prepared,
+                plan=stopped_plan,
+                placement_proposal=placement_proposal,
+                placement_answerers=placement_answerers,
+            )
+        contributors: tuple[ReaderIdentity, ...] = (
+            *prepared.model_contributors,
+            *(
+                (
+                    ReaderIdentity(prepared.model_writer.provider_id, ans)
+                    for ans in placement_answerers
+                )
+                if prepared.model_writer is not None
+                else ()
+            ),
+        )
+        decided = plan_placement_references(
+            prepared.planned,
+            proposal=placement_proposal,
+            ledger=ledger,
+            request=request,
+            bundle=prepared.bundle,
+            settings=self._synthesis,
+            context=context,
+            has_editor_entries=self._has_editor_entries(
+                prepared.bundle, prepared.catalogue_references
+            ),
+            placement_limits=self._placement_limits,
+            cancelled=cancelled,
+            model_text_reader=self._model_text_reader,
+            model_writer=prepared.model_writer,
+            model_contributors=contributors,
+            reference_roster=(
+                source.manifest.sha256,
+                *(hashlib.sha256(value).hexdigest() for value in prepared.material_blobs.values()),
+            ),
+        )
+        evidence = self._build_evidence(
+            request=request,
+            ledger=ledger,
+            prepared=prepared,
+            outcomes=decided.outcomes,
+            placement_response_sha256s=(),
+            plan_synthesis=None,
+            model_text_reading=decided.model_text_reading,
+            placement_extra_spent=0,
+        )
+        stored = (
+            *prepared.negation_replies,
+            *(() if prepared.merged is None else prepared.merged.replies),
+            *prepared.replies,
+        )
+        replay_split_repair(
+            evidence,
+            prompt=original.raw_content,
+            ledger=ledger,
+            replies=(*stored, *prepared.repair.calls),
+            identity=_ledger_identity(ledger),
+            records_format=AUTO_REFERENCE_RECORDS_CURRENT,
+            limits=SplitLimits.optional(
+                self._planner_settings.language_fields.mixed_span_repair_max_split_items,
+                self._planner_settings.max_stated_items,
+            ),
+        )
+        retrieved = prepared.retrieved
+        return AutoReferenceStageResult(
+            evidence=evidence,
+            plan=stopped_plan,
+            language_decisions=prepared.language_decisions,
+            bundle_bytes=None if retrieved is None else retrieved.bundle_bytes,
+            blobs=(
+                MappingProxyType({})
+                if retrieved is None
+                else self._blobs_mapping(retrieved, prepared.material_blobs)
+            ),
+            replies=stored,
+            calls=prepared.repair.calls,
+            placement_proposal=decided.proposal,
+            placement_answerers=placement_answerers,
+        )
+
+    def _run(
+        self,
+        *,
+        request: CorrectionRequest,
+        original: PromptEnvelope,
+        source: LocalImageAttachment,
+        explicit_references: bool,
+        ledger: RequirementLedger,
+        plan: AuditPlan,
+        context: AuditPlanValidationContext,
+        cancelled: Callable[[], bool],
+        frozen: FrozenBundleInput | None,
+        merged: MergedConceptInput | None,
+        model_writer: ReaderIdentity | None,
+        count_review: StagedCountReview | None,
+    ) -> AutoReferenceStageResult:
+        prepared = self._prepare_stage_audit(
+            request=request,
+            original=original,
+            source=source,
+            explicit_references=explicit_references,
+            ledger=ledger,
+            plan=plan,
+            cancelled=cancelled,
+            frozen=frozen,
+            merged=merged,
+            model_writer=model_writer,
+            count_review=count_review,
+        )
+        if isinstance(prepared, AutoReferenceStageResult):
+            return prepared
         placement = None
         placement_extra_spent = 0
         transport = self._placement_transport
@@ -1160,7 +1504,7 @@ class AutoReferenceStage:
                 original_prompt=request.original_prompt,
                 owner_run_id=f"{request.request_id}.auto-reference-placement"[:256],
                 max_extra_calls=request.policy.extra_vlm_calls_left(
-                    repair_spent + audit_extra_spent
+                    prepared.repair_spent + prepared.audit_extra_spent
                 ),
                 writer_provider_id=self._placement_writer_provider_id,
             )
@@ -1170,37 +1514,29 @@ class AutoReferenceStage:
             hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
         )
         cloud_token = PLACEMENT_ALLOW_CLOUD.set(request.policy.allow_cloud is True)
-        contributors = ledger_model_authors(ledger) if self._model_text_reader is not None else ()
-        if contributors is None:
-            model_writer = None
         try:
             decided = plan_reference_edits(
-                planned,
+                prepared.planned,
                 plan=plan,
                 ledger=ledger,
-                bundle=bundle,
+                bundle=prepared.bundle,
                 settings=self._synthesis,
                 context=context,
                 policy=request.policy,
-                has_editor_entries=lambda requirement_id: (
-                    bundle is not None
-                    and (
-                        bool(editor_entries(bundle, requirement_id))
-                        if catalogue_references is None
-                        else any(
-                            row.requirement_id == requirement_id and row.verified
-                            for row in catalogue_references
-                        )
-                    )
+                has_editor_entries=self._has_editor_entries(
+                    prepared.bundle, prepared.catalogue_references
                 ),
                 placement=placement,
                 cancelled=cancelled,
                 model_text_reader=self._model_text_reader,
-                model_writer=model_writer,
-                model_contributors=contributors or (),
+                model_writer=prepared.model_writer,
+                model_contributors=prepared.model_contributors,
                 reference_roster=(
                     source.manifest.sha256,
-                    *(hashlib.sha256(value).hexdigest() for value in material_blobs.values()),
+                    *(
+                        hashlib.sha256(value).hexdigest()
+                        for value in prepared.material_blobs.values()
+                    ),
                 ),
             )
         finally:
@@ -1210,61 +1546,20 @@ class AutoReferenceStage:
             StoredReply(stage="placement", sha256=item.sha256, content=item.content)
             for item in decided.placement_replies
         )
-        extra_left = request.policy.extra_vlm_calls_left(
-            repair_spent + audit_extra_spent + placement_extra_spent
-        )
-        evidence = AutoReferenceEvidence(
-            schema_version=evidence_version(repair.evidence),
-            trigger=settings.trigger,
-            ledger_sha256=ledger.sha256,
-            destination="local",
-            bundle_id=None if bundle is None else bundle.bundle_id,
-            bundle_sha256=None if bundle is None else bundle.bundle_sha256,
-            threshold_set_digest=None if bundle is None else bundle.threshold_set_digest,
-            request_sha256=None if bundle is None else bundle.request_sha256,
-            keywords=decided.outcomes,
-            excluded=extraction.excluded,
-            retrieval_failure=failure,
-            retrieval_failure_detail=failure_detail,
-            audit_template_sha256=audit_template,
-            audit_calls=len(audit_digests),
-            execution_extra_vlm_calls_remaining=extra_left if settings.multipass.enabled else None,
-            execution_extra_vlm_calls_unlimited=settings.multipass.enabled
-            and request.policy.extra_vlm_calls_limit() is None,
-            audit_response_sha256s=audit_digests,
+        evidence = self._build_evidence(
+            request=request,
+            ledger=ledger,
+            prepared=prepared,
+            outcomes=decided.outcomes,
             placement_response_sha256s=tuple(item.sha256 for item in placement_replies),
             plan_synthesis=decided.synthesis,
             model_text_reading=decided.model_text_reading,
-            cap_reasons=cap_reasons_for(
-                decided.outcomes,
-                retrieval_failure=failure,
-                excluded=extraction.excluded,
-                frozen_reused_under_unproven_negation=bool(extraction.frozen_unproven_ids),
-                catalogue_selection=catalogue_outcomes,
-            ),
-            negation_judgement=negation,
-            frozen_reused_under_unproven_negation=bool(extraction.frozen_unproven_ids),
-            frozen_reuse_refused_under_unproven_negation=frozen_reuse_refused,
-            frozen_unproven_requirement_ids=extraction.frozen_unproven_ids,
-            merged_concepts=None if merged is None else merged.evidence,
-            mixed_span_repair=repair.evidence,
-            catalogue_selection=catalogue_outcomes,
-            catalogue_references=catalogue_references,
-            frozen_candidate_count=(
-                None if bundle is None else sum(len(row.entries) for row in bundle.keywords)
-            ),
-            empty_pool_requirement_ids=(
-                ()
-                if bundle is None
-                else tuple(
-                    row.requirement_id for row in bundle.keywords if row.above_threshold_count == 0
-                )
-            ),
+            placement_extra_spent=placement_extra_spent,
         )
         stored = (
-            *negation_replies,
-            *(() if merged is None else merged.replies),
-            *replies,
+            *prepared.negation_replies,
+            *(() if prepared.merged is None else prepared.merged.replies),
+            *prepared.replies,
             *placement_replies,
         )
         # F1 self-check: the evidence this stage writes must replay from the bytes it stores.
@@ -1272,7 +1567,7 @@ class AutoReferenceStage:
             evidence,
             prompt=original.raw_content,
             ledger=ledger,
-            replies=(*stored, *repair.calls),
+            replies=(*stored, *prepared.repair.calls),
             identity=_ledger_identity(ledger),
             # This code writes the current record format (the store stamps new jobs with it).
             records_format=AUTO_REFERENCE_RECORDS_CURRENT,
@@ -1288,6 +1583,7 @@ class AutoReferenceStage:
         )
         receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
         prompt_digest = None
+        placement_answerers: tuple[str, ...] = ()
         if pending is not None:
             assert decided.placement_prompt is not None and decided.placement_replies
             response = decided.placement_replies[-1]
@@ -1304,7 +1600,7 @@ class AutoReferenceStage:
                     source_sha256=request.source_sha256,
                     original_prompt_sha256=ledger.original_prompt_sha256,
                     plan_sha256=canonical_plan_sha256(plan),
-                    model_id=response.model,
+                    model_id=response.model_identity or response.model,
                     response_stage="schema_repair"
                     if response.stage == "schema_repair"
                     else "audit_plan",
@@ -1312,36 +1608,42 @@ class AutoReferenceStage:
                     # Protocol-bound locator of the exact stored reply, not a filesystem path.
                     response_artifact_relative_path="auto-reference-reply/" + response.sha256,
                 )
+            placement_answerers = tuple(
+                dict.fromkeys(
+                    item.model_identity or item.model for item in decided.placement_replies
+                )
+            )
+            if (
+                not placement_answerers
+                or any(not item for item in placement_answerers)
+                or (receipt.model_id not in placement_answerers)
+            ):
+                raise ValueError("placement answerers are empty or unbound")
             prompt_digest = hashlib.sha256(
                 (
                     decided.placement_prompt.system_text + "\0" + decided.placement_prompt.user_text
                 ).encode()
             ).hexdigest()
+        retrieved = prepared.retrieved
         if retrieved is None:
             return AutoReferenceStageResult(
                 evidence=evidence,
                 plan=decided.plan,
                 replies=stored,
-                calls=repair.calls,
-                language_decisions=language_decisions,
+                calls=prepared.repair.calls,
+                language_decisions=prepared.language_decisions,
             )
-        media = {
-            entry.blob.blob_id: entry.blob.media_type
-            for keyword in retrieved.bundle.keywords
-            for entry in keyword.entries
-        }
         return AutoReferenceStageResult(
             evidence=evidence,
             plan=decided.plan,
-            language_decisions=language_decisions,
+            language_decisions=prepared.language_decisions,
             bundle_bytes=retrieved.bundle_bytes,
-            blobs=MappingProxyType(
-                {blob_id: (media[blob_id], data) for blob_id, data in material_blobs.items()}
-            ),
+            blobs=self._blobs_mapping(retrieved, prepared.material_blobs),
             replies=stored,
-            calls=repair.calls,
+            calls=prepared.repair.calls,
             placement_proposal=pending,
             placement_receipt=receipt,
+            placement_answerers=placement_answerers,
             placement_prompt_sha256=prompt_digest,
         )
 
@@ -1803,11 +2105,13 @@ def _cloud_placement_receipt(
     provider = first.provider_id
     if provider not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
         raise ValueError("placement replies carry no cloud audit provider")
+    first_model = first.model_identity or first.model
     calls: list[AuditCallRecord] = []
     for index, response in enumerate(responses, start=1):
+        answering_model = response.model_identity or response.model
         if (
             response.provider_id != provider
-            or response.model != first.model
+            or answering_model != first_model
             or response.request_sha256 is None
             or response.call_id_sha256 is None
             or response.prompt_revision is None
@@ -1824,7 +2128,7 @@ def _cloud_placement_receipt(
                 response_artifact_relative_path=(
                     f"auto-reference-reply/{index:02d}-{response.sha256}"
                 ),
-                answering_model_id=response.model,
+                answering_model_id=answering_model,
                 identity_verified=True,
             )
         )
@@ -1837,7 +2141,7 @@ def _cloud_placement_receipt(
         source_sha256=request.source_sha256,
         original_prompt_sha256=ledger.original_prompt_sha256,
         plan_sha256=canonical_plan_sha256(plan),
-        model_id=first.model,
+        model_id=first_model,
         protocol="observation_first_v1",
         calls=tuple(calls),
     )

@@ -1068,3 +1068,578 @@ async def test_review_bundle_integrity_rejects_forged_typed_claims(tmp_path: Pat
                 bundle=invalid_bundle,
                 request=request,
             )
+
+
+def _real_png_bytes(width: int = 8, height: int = 8) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), (30, 60, 90)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_validate_bundle_integrity_checks_placement_receipt_writers(tmp_path: Path) -> None:
+    from image_correction.correction_gate import BundleRefusalError, _validate_bundle_integrity
+    from tests.unit.test_automatic_add_record import _auto_reference_job
+
+    value, auto_ev = _auto_reference_job(tmp_path)
+    bundle = value.accept()
+    receipt = value.outcome.placement_receipt
+    assert receipt is not None and auto_ev.model_text_reading is not None
+    bundle = bundle.model_copy(update={"placement_receipt": receipt})
+    _validate_bundle_integrity(bundle)
+
+    # Mismatched placement_receipt.model_id (while auto_references is signed) fails writer check.
+    with pytest.raises(BundleRefusalError, match="model-text reading writer differs"):
+        _validate_bundle_integrity(
+            bundle.model_copy(
+                update={"placement_receipt": receipt.model_copy(update={"model_id": "other-model"})}
+            )
+        )
+
+    with pytest.raises(BundleRefusalError, match="audit receipt does not match"):
+        _validate_bundle_integrity(
+            bundle.model_copy(
+                update={"placement_receipt": receipt.model_copy(update={"request_id": "other"})}
+            )
+        )
+
+    with pytest.raises(BundleRefusalError, match="two audit receipts"):
+        _validate_bundle_integrity(bundle.model_copy(update={"qwen_live_receipt": receipt}))
+
+
+@pytest.mark.asyncio
+async def test_path_b_automatic_placement_review_forwards_placement_answerers(
+    tmp_path: Path,
+) -> None:
+    from image_correction.audit_service import QwenAuditExecutionReceipt
+    from image_correction.auto_reference_evidence import AutoReferenceEvidence
+    from image_correction.auto_reference_stage import AutoReferenceStage, AutoReferenceStageResult
+    from image_correction.config import load_runtime_settings
+    from tests.unit.reviewed_placement_fixtures import placement_fixture
+
+    root = Path(__file__).resolve().parents[2]
+    fx = placement_fixture("A3")
+    raw = json.loads(fx.stopped_evidence_bytes)
+    dev = load_runtime_settings("configs/dev.yaml", root).settings
+    assert dev.correction is not None
+    receipt = QwenAuditExecutionReceipt.model_validate(raw["placement_receipt"])
+
+    class StubPlacementStage(AutoReferenceStage):
+        def run(self, **kwargs: Any) -> AutoReferenceStageResult:
+            ledger = kwargs["ledger"]
+            stopped_sha = canonical_plan_sha256(kwargs["plan"])
+            bound_receipt = receipt.model_copy(
+                update={
+                    "request_id": "gate-job",
+                    "source_sha256": SOURCE_SHA,
+                    "original_prompt_sha256": ledger.original_prompt_sha256,
+                    "plan_sha256": stopped_sha,
+                }
+            )
+            ev = AutoReferenceEvidence.model_validate(
+                {
+                    "schema_version": "auto-reference-evidence-v1",
+                    "trigger": "on_vlm_mismatch",
+                    "ledger_sha256": ledger.sha256,
+                    "destination": "local",
+                    "bundle_id": None,
+                    "bundle_sha256": None,
+                    "threshold_set_digest": None,
+                    "request_sha256": None,
+                    "keywords": (),
+                    "excluded": (),
+                    "retrieval_failure": None,
+                    "audit_calls": 0,
+                    "audit_response_sha256s": (),
+                    "placement_response_sha256s": (bound_receipt.response_sha256,),
+                    "plan_synthesis": None,
+                    "model_text_reading": None,
+                    "cap_reasons": (),
+                }
+            )
+            return AutoReferenceStageResult(
+                evidence=ev,
+                plan=kwargs["plan"],
+                placement_proposal=fx.proposal.evidence.model_copy(
+                    update={"stopped_plan_sha256": stopped_sha}
+                ),
+                placement_receipt=bound_receipt,
+                placement_answerers=("qwen35-2b", "qwen35-2b-repair"),
+                placement_prompt_sha256="1" * 64,
+            )
+
+    stub_stage = object.__new__(StubPlacementStage)
+    coordinator = RequirementAuditCoordinator(
+        planner=make_requirement_planner_service(
+            include_source_image=False,
+            qwen=UnusedQwenProvider(),
+            primary_repair_attempts=0,
+            max_attempts=4,
+        ),
+        auditor=ScriptedAuditor(mode="no_op"),
+        auto_references=stub_stage,
+    )
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == ("placement_attestation_required",)
+    assert outcome.placement_answerers == ("qwen35-2b", "qwen35-2b-repair")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retrieval_unavailable", [False, True])
+async def test_path_a_placement_with_auto_references_rewrites_and_settles(
+    tmp_path: Path, project_tmp: Path, project_root: Path, retrieval_unavailable: bool
+) -> None:
+    import time
+    from contextlib import contextmanager
+    from datetime import UTC, datetime, timedelta
+
+    import httpx
+
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.audit_service import QwenAuditService
+    from image_correction.auto_reference_artifacts import store_replies
+    from image_correction.auto_reference_stage import AutoReferenceStage
+    from image_correction.auto_reference_synthesis import canonical_sha256, edit_instruction
+    from image_correction.automatic_placement import (
+        accept_automatic_placement,
+        decode_record,
+        placement_limits,
+    )
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+    from image_correction.correction_jobs import (
+        CorrectionArtifactKind,
+        CorrectionJobState,
+        CorrectionJobStore,
+        CorrectionStoreLimits,
+    )
+    from image_correction.correction_runtime import correction_request_sha256
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_client import QwenClient
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+    from image_correction.vlm_prompts import VlmPromptRenderer
+    from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+    from tests.integration.test_qwen_audit_service import response as qwen_response
+    from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
+    from tests.support.generation_polarity import stated_ledger
+    from tests.support.model_ledger_fixtures import annotated_model_ledger
+    from tests.support.model_text import configured_clear_reader, enable_fixture_reader
+    from tests.unit.auto_reference_doubles import Ref, ScriptedJudge, build_bundle
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD
+    from tests.unit.test_auto_reference_client import Service
+    from tests.unit.test_auto_reference_client import _client as knowledge_client
+    from tests.unit.test_auto_reference_stage import Harness
+
+    png = _real_png_bytes(8, 8)
+    png_sha = hashlib.sha256(png).hexdigest()
+    runs_dir = project_tmp / "runs" / "path-a-gate"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    source_path = runs_dir / "source.png"
+    source_path.write_bytes(png)
+
+    prompt_text = "entity:a hat, entity:a cat"
+    original = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=prompt_text,
+        declared_format=PromptFormat.TAGS,
+    )
+    raw_ledger = annotated_model_ledger(original)
+    ledger = stated_ledger(
+        raw_ledger.model_copy(
+            update={
+                "requirements": tuple(
+                    item.model_copy(
+                        update={"source": item.source.model_copy(update={"provider_id": "local"})}
+                    )
+                    for item in raw_ledger.requirements
+                )
+            }
+        )
+    )
+    req_id = ledger.requirements[0].id
+    cat_req_id = ledger.requirements[1].id
+
+    class ExactLedgerPlanner(RequirementPlannerService):
+        async def plan(
+            self, _invocation: RequirementPlanningInvocation
+        ) -> RequirementPlanningResult:
+            return RequirementPlanningResult(
+                ledger=ledger, decision=PlannerServiceDecision.COMPLETE, fallback_used=False
+            )
+
+    policy = CorrectionPolicy(
+        allow_global_edit=True,
+        placement_approval="review_required",
+        preservation_mode="semantic",
+        max_extra_vlm_calls=1,
+    )
+    request = CorrectionRequest(
+        request_id="path-a-gate-job",
+        original_prompt=prompt_text,
+        enhanced_prompt=None,
+        source_image_id="source-1",
+        source_sha256=png_sha,
+        source_size=ImageSize(width=8, height=8),
+        user_selections={},
+        explicit_reference_ids=(),
+        policy=policy,
+        provider_profile_id="test-profile",
+        output_dir="runs/path-a-gate",
+        upstream_metadata={"fixture": "path-a-gate"},
+    )
+    attachment = LocalImageAttachment(
+        ImageManifestEntry(label="SOURCE", image_id="source-1", sha256=png_sha, width=8, height=8),
+        source_path,
+    )
+    invocation = CorrectionGateInvocation(
+        request=request,
+        planning=RequirementPlanningInvocation(
+            edit_instruction=False,
+            request_id=request.request_id,
+            allow_cloud=False,
+            original_prompt=original,
+            source_image=PlannerImage(
+                image_id="source-1",
+                sha256=png_sha,
+                media_type="image/png",
+                width=8,
+                height=8,
+                data=png,
+            ),
+        ),
+        audit=AuditInvocation(
+            request=request,
+            source_image=attachment,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        ),
+        deadline_monotonic=time.monotonic() + 60.0,
+    )
+
+    class GateScriptedTransport:
+        def __init__(self) -> None:
+            self.replies = [
+                json.dumps(
+                    {
+                        "r0": {
+                            "requirement": ledger.requirements[0].text,
+                            "evidence": "The hat is missing.",
+                            "answer": "no - missing",
+                        },
+                        "r1": {
+                            "requirement": ledger.requirements[1].text,
+                            "evidence": "The cat is visible.",
+                            "answer": "yes - clearly shown",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "r0": {
+                            "requirement": ledger.requirements[0].text,
+                            "instruction": "Initial vague add hat instruction.",
+                            "action": "add_missing_object",
+                            "target": "hat",
+                            "selection": "one",
+                        }
+                    }
+                ),
+                json.dumps(
+                    {
+                        "object": "hat",
+                        "count_form": "unquantified",
+                        "count_value": 1,
+                        "count_span": "a hat",
+                        "existing_boxes": [],
+                        "visible_count": 0,
+                        "keep": {
+                            "k0": {
+                                "item": ledger.requirements[1].text,
+                                "boxes": [[700, 700, 900, 900]],
+                            }
+                        },
+                        "scene_objects": [],
+                        "new_boxes": [[100, 100, 400, 400]],
+                        "status": "proposed",
+                    }
+                ),
+            ]
+            self.index = 0
+
+        def create_completion(self, **_kwargs: Any) -> dict[str, Any]:
+            content = self.replies[self.index]
+            self.index += 1
+            return qwen_response(content)
+
+        def close(self) -> None:
+            return None
+
+    transport = GateScriptedTransport()
+
+    @contextmanager
+    def qwen_client_context() -> Any:
+        with QwenClient(
+            project_root=project_tmp,
+            config=QwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1", expected_model="qwen35-2b"
+            ),
+            transport=transport,
+        ) as client:
+            yield client
+
+    raw_cfg = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    raw_cfg["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
+    raw_cfg["correction"]["review"]["automatic_add"]["placement_fallback"] = "primary_only"
+    enable_fixture_reader(raw_cfg)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), project_tmp)
+
+    auditor = QwenAuditService(
+        paths=ProjectPaths(project_tmp),
+        renderer=VlmPromptRenderer(project_root),
+        client_context=qwen_client_context,
+        protocol="observation_first_v1",
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
+        placement=replace(
+            placement_limits(
+                resolved.settings.placement_planning,
+                resolved.settings.placement_semantic_guard,
+                automatic=True,
+            ),
+            planning_budget_seconds=600.0,
+        ),
+    )
+
+    harness = Harness(project_tmp, ledger)
+    built = build_bundle(
+        [
+            (req_id, "a hat", [Ref("hat-1", raw=0.9)]),
+            (cat_req_id, "a cat", [Ref("cat-1", raw=0.2)]),
+        ],
+        job_id=request.request_id,
+        ledger_sha256=ledger.sha256,
+        request_k=2,
+        frozen_at=harness.stage._clock(),
+        max_age_seconds=3600,
+    )
+    service = Service(built)
+    if retrieval_unavailable:
+        service.override = lambda _req: httpx.Response(503)
+
+    stage_kwargs: dict[str, Any] = {
+        "settings": harness.stage._settings,
+        "planner_settings": harness.stage._planner_settings,
+        "client_factory": lambda: knowledge_client(service),
+        "judge": ScriptedJudge(default="absent"),
+        "model_text_reader": configured_clear_reader(resolved),
+        "project_root": project_tmp,
+        "max_source_bytes": 16_777_216,
+        "clock": harness.stage._clock,
+    }
+    stage = AutoReferenceStage(**stage_kwargs)
+
+    coordinator = RequirementAuditCoordinator(
+        planner=make_requirement_planner_service(
+            ExactLedgerPlanner,
+            qwen=UnusedQwenProvider(),
+            include_source_image=False,
+            primary_repair_attempts=0,
+            max_attempts=4,
+        ),
+        auditor=auditor,
+        auto_references=stage,
+    )
+    outcome = await coordinator.run(invocation)
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == ("placement_not_permitted",)
+    assert outcome.placement_proposal is not None
+    assert outcome.auto_references is not None
+    assert outcome.placement_answerers == ("qwen35-2b",)
+    if retrieval_unavailable:
+        assert outcome.auto_references.cap_reasons == ("auto_reference_retrieval_unavailable",)
+        assert (
+            outcome.placement_proposal.edits[0].instruction == "Initial vague add hat instruction."
+        )
+        assert outcome.auto_references.model_text_reading is None
+    else:
+        assert outcome.auto_references.cap_reasons == ()
+        assert outcome.placement_proposal.edits[0].instruction == edit_instruction(
+            EditOperationKind.ADD, ("a hat",)
+        )
+        assert outcome.auto_references.model_text_reading is not None
+        assert outcome.auto_references.model_text_reading.writers
+
+    # End-to-end settlement through accept_automatic_placement and registry lookup.
+    store_dir = runs_dir / "store"
+    store_dir.mkdir(parents=True, exist_ok=True)
+    store = CorrectionJobStore(
+        project_tmp,
+        store_dir / "jobs.sqlite3",
+        store_dir / "artifacts",
+        CorrectionStoreLimits(
+            busy_timeout_ms=1000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
+            max_transaction_records=3,
+            max_recovery_jobs=10,
+            retention_seconds=0,
+        ),
+    )
+    job, _ = store.create_job(
+        request.request_id,
+        actor_id="actor-1",
+        idempotency_key="path-a-gate",
+        request_sha256=correction_request_sha256(request, source_bytes=png, reference_bundle=None),
+        candidate_review_mode="automatic",
+        deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    for st_val in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
+        job = store.transition(job.job_id, st_val, expected_etag=job.etag)
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.REQUEST,
+        "application/json",
+        request.model_dump_json().encode("utf-8"),
+    )
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", png)
+    assert outcome.placement_receipt is not None and outcome.auto_reference_payload is not None
+    if outcome.auto_reference_payload.replies:
+        store_replies(store, job.job_id, outcome.auto_reference_payload.replies)
+    if outcome.auto_reference_payload.bundle_bytes is not None:
+        store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+            "application/json",
+            outcome.auto_reference_payload.bundle_bytes,
+        )
+        for blob_id in sorted(outcome.auto_reference_payload.blobs):
+            media_type, blob_bytes = outcome.auto_reference_payload.blobs[blob_id]
+            store.add_artifact(
+                job.job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, media_type, blob_bytes
+            )
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.PLANNING_EVIDENCE,
+        "application/json",
+        outcome.model_dump_json().encode("utf-8"),
+    )
+    config_sha = runtime_config_sha256(resolved)
+    registry = ReviewedExecutionRegistry(store, config_sha256=config_sha, resolved=resolved)
+    correction = resolved.settings.correction
+    assert correction is not None
+    bundle = accept_automatic_placement(
+        store=store,
+        registry=registry,
+        request=request,
+        job=job,
+        outcome=outcome,
+        planning=resolved.settings.placement_planning,
+        guard=resolved.settings.placement_semantic_guard,
+        limits=correction.review.automatic_add,  # type: ignore[arg-type]
+        config_sha256=config_sha,
+        service_id=correction.candidate_policy.ordered_service_ids[0],
+        capability_id="cap-path-a",
+        editor_seed=correction.review.placement_editor_seed,
+    )
+    assert bundle.auto_references == outcome.auto_references
+    rec_bytes = next(
+        store.read_artifact(item.artifact_id)
+        for item in store.artifacts_for_job(job.job_id)
+        if item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+    )
+    assert decode_record(rec_bytes).auto_references_sha256 == canonical_sha256(
+        outcome.auto_references.model_dump(mode="json")
+    )
+    assert registry.resolve_placement(job.job_id, actor_id=job.actor_id) is not None
+
+
+def test_auto_reference_configuration_override_and_refusals(project_root: Path) -> None:
+    from pydantic import ValidationError
+
+    from image_correction.config import RuntimeSettings, load_runtime_settings
+    from image_correction.requirement_runtime import auto_reference_stage_from_settings
+    from tests.support.model_text import enable_fixture_reader
+
+    base = load_runtime_settings("configs/dev.yaml", project_root)
+    raw = base.settings.model_dump(mode="python")
+    enable_fixture_reader(raw)
+    knowledge_cfg = {
+        "base_url": "http://127.0.0.1:8095",
+        "allow_remote_endpoint": False,
+        "api_key_file": ".secrets/correction-retrieval.key",
+        "tls_ca_bundle_file": None,
+        "connect_timeout_seconds": 5.0,
+        "read_timeout_seconds": 30.0,
+        "total_deadline_seconds": 120.0,
+        "max_attempts": 3,
+        "retry_backoff_seconds": 0.5,
+        "cancel_poll_interval_seconds": 0.05,
+        "max_bundle_bytes": 8388608,
+        "max_blob_bytes": 16777216,
+        "max_total_blob_bytes": 67108864,
+        "allowed_media_types": ["image/png", "image/jpeg", "image/webp"],
+    }
+    raw["correction"]["references"]["mode"] = "auto"
+    raw["correction"]["references"]["knowledge"] = knowledge_cfg
+    raw["correction"]["references"]["negation_judgement"] = {"mode": "vlm", "timeout_seconds": 30}
+    raw["correction"]["references"]["total_reference_limit"] = 4
+    overridden = RuntimeSettings.model_validate(raw)
+    assert overridden.correction is not None
+    assert overridden.correction.references.mode == "auto"
+    assert overridden.correction.references.total_reference_limit == 4
+
+    # Refusal 1a: mode auto + negation_judgement ledger without authority or vlm refused.
+    bad_ledger = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    enable_fixture_reader(bad_ledger)
+    bad_ledger["correction"]["references"]["mode"] = "auto"
+    bad_ledger["correction"]["references"]["knowledge"] = knowledge_cfg
+    bad_ledger["correction"]["references"]["negation_judgement"] = {
+        "mode": "ledger",
+        "timeout_seconds": None,
+    }
+    with pytest.raises(ValidationError, match="frozen_reuse_unproven_negation refuse"):
+        RuntimeSettings.model_validate(bad_ledger)
+
+    # Refusal 1b: mode auto + negation_judgement ledger + listed planner authority refused.
+    planner_role = bad_ledger["vlm"]["roles"]["planner"]
+    bad_ledger["requirement_planner"]["language_fields"]["authority"] = [
+        {
+            "provider_id": "local",
+            "model": bad_ledger["vlm"]["providers"][planner_role]["model_id"],
+            "report_path": "runs/double.json",
+            "report_sha256": "0" * 64,
+        }
+    ]
+    with pytest.raises(ValidationError, match=r"language_fields\.authority must be empty"):
+        RuntimeSettings.model_validate(bad_ledger)
+
+    # Refusal 2: mode auto without knowledge block refused.
+    bad_knowledge = dict(raw)
+    bad_knowledge["correction"] = {
+        **raw["correction"],
+        "references": {**raw["correction"]["references"], "knowledge": None},
+    }
+    with pytest.raises(ValidationError, match="knowledge"):
+        RuntimeSettings.model_validate(bad_knowledge)
+
+    # Refusal 3: placement_fallback replan without fallback_service_ids refused.
+    bad_replan = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    bad_replan["correction"]["review"]["automatic_add"]["placement_fallback"] = "replan"
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(bad_replan)
+    assert auto_reference_stage_from_settings is not None

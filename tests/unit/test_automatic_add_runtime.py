@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -278,3 +278,717 @@ async def test_no_fallback_note_without_a_fallback_or_a_placement(
     assert calls == [f"route{index}" for index in range(len(kinds))]
     assert set(event_reasons(store, job.job_id, CorrectionJobState.CANDIDATE_RUNNING)) == {None}
     assert PLACEMENT_FALLBACK_NOT_APPLICABLE not in disposition(store, job.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
+async def test_attack_06_replan_route_k_preserves_auto_references_and_rereads_boxes(
+    project_tmp: Path, project_root: Path
+) -> None:
+    import json
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from image_correction.audit_plan import AuditPlanValidationContext, PlacementPlanData
+    from image_correction.audit_service import QwenAuditExecutionReceipt, QwenAuditService
+    from image_correction.auto_reference_artifacts import StoredReply, store_replies
+    from image_correction.auto_reference_evidence import AutoReferenceEvidence
+    from image_correction.auto_reference_synthesis import canonical_sha256
+    from image_correction.automatic_placement import (
+        REASON_PROPOSAL_INVALID,
+        accept_automatic_placement,
+        decode_record,
+        replan_artifacts,
+    )
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+    from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+    from image_correction.correction_production import _replan_automatic_placement
+    from image_correction.correction_runtime import correction_request_sha256
+    from image_correction.qwen_client import OwnedRawResponse, QwenValidatedResult
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+    from image_correction.vlm_prompts import VlmPromptRenderer
+    from tests.support.model_text import (
+        configured_clear_reader,
+        enable_fixture_reader,
+        fixture_plan_reading,
+    )
+    from tests.unit.auto_reference_doubles import Ref, build_bundle
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
+
+    fx = placement_fixture("A3")
+    raw_cfg = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    raw_cfg["placement_planning"] = fx.proposal.placement_settings.model_dump(mode="python")
+    raw_cfg["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
+    raw_cfg["correction"]["candidate_policy"]["fallback_service_ids"] = ["sdxl-images-edit"]
+    raw_cfg["correction"]["review"]["automatic_add"]["placement_fallback"] = "replan"
+    enable_fixture_reader(raw_cfg)
+    routes = [
+        *raw_cfg["correction"]["candidate_policy"]["ordered_service_ids"],
+        *raw_cfg["correction"]["candidate_policy"]["fallback_service_ids"],
+    ]
+    assert len(routes) >= 2
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), project_tmp)
+    config_sha = runtime_config_sha256(resolved)
+    runtime = automatic_runtime(project_tmp, [])
+    try:
+        store = runtime.store
+        registry = ReviewedExecutionRegistry(store, config_sha256=config_sha, resolved=resolved)
+
+        def setup_replan_job(suffix: str) -> tuple[Any, Any, Any]:
+            job_id = f"{fx.proposal.parent_job_id}-{suffix}"
+            request_obj = fx.proposal.parent_request.model_copy(
+                update={"request_id": job_id, "output_dir": f"runs/{job_id}"}
+            )
+            req_sha = correction_request_sha256(
+                request_obj, source_bytes=fx.source_bytes, reference_bundle=None
+            )
+            job, _ = store.create_job(
+                job_id,
+                actor_id=fx.proposal.parent_actor_id,
+                idempotency_key=f"atk-06-{suffix}",
+                request_sha256=req_sha,
+                candidate_review_mode="automatic",
+                deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+            for state in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
+                job = store.transition(job.job_id, state, expected_etag=job.etag)
+            run_dir = project_tmp / request_obj.output_dir
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "source.png").write_bytes(fx.source_bytes)
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.REQUEST,
+                "application/json",
+                request_obj.model_dump_json().encode("utf-8"),
+            )
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.SOURCE_IMAGE,
+                fx.proposal.source_media_type,
+                fx.source_bytes,
+            )
+            evidence = fx.proposal.evidence
+            ledger = fx.proposal.ledger
+            req_id = ledger.requirements[0].id
+            built = build_bundle(
+                [(req_id, "a hat", [Ref("hat-1", raw=0.9)])],
+                job_id=job.job_id,
+                ledger_sha256=ledger.sha256,
+                frozen_at=datetime.now(UTC),
+                max_age_seconds=3600,
+            )
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+                "application/json",
+                built.bundle_bytes,
+            )
+            for blob in built.blobs.values():
+                store.add_artifact(
+                    job.job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, "image/png", blob
+                )
+            reply_text = json.dumps(evidence.reply_payload)
+            reply_sha = hashlib.sha256(reply_text.encode("utf-8")).hexdigest()
+            store_replies(store, job.job_id, (StoredReply("placement", reply_sha, reply_text),))
+            data0 = PlacementPlanData.validate_payload(
+                evidence.candidate_plan_payload,
+                context=AuditPlanValidationContext(
+                    original_prompt=request_obj.original_prompt, policy=request_obj.policy
+                ),
+            )
+            reading0 = fixture_plan_reading(
+                data0,
+                {data0.edits[0].id: [req_id]},
+                original=request_obj.original_prompt,
+                roster=(request_obj.source_sha256, *built.blobs.keys()),
+                resolved=resolved,
+                allow_cloud=False,
+            )
+            raw0 = json.loads(fx.stopped_evidence_bytes)
+            receipt0 = QwenAuditExecutionReceipt.model_validate(
+                raw0["placement_receipt"]
+            ).model_copy(update={"request_id": job.job_id})
+            raw0["placement_receipt"] = receipt0.model_dump(mode="json")
+            auto0 = AutoReferenceEvidence.model_validate(
+                {
+                    "schema_version": "auto-reference-evidence-v1",
+                    "trigger": "on_vlm_mismatch",
+                    "ledger_sha256": ledger.sha256,
+                    "destination": "local",
+                    "bundle_id": built.bundle.bundle_id,
+                    "bundle_sha256": built.bundle.bundle_sha256,
+                    "threshold_set_digest": built.bundle.threshold_set_digest,
+                    "request_sha256": built.bundle.request_sha256,
+                    "keywords": [
+                        {
+                            "keyword_id": "K1",
+                            "requirement_id": req_id,
+                            "query": "a hat",
+                            "stated_attributes": (),
+                            "stated_facets": (),
+                            "facet_constraint": "facet_unconstrained",
+                            "resolution": "matched",
+                            "audit_verdict": "absent",
+                            "reference_consistency": "consistent",
+                            "decision": "reference_edit",
+                            "decision_reason": "covered_edit",
+                            "edit_ids": (data0.edits[0].id,),
+                        }
+                    ],
+                    "excluded": (),
+                    "retrieval_failure": None,
+                    "audit_calls": 0,
+                    "audit_response_sha256s": (),
+                    "placement_response_sha256s": (reply_sha,),
+                    "plan_synthesis": None,
+                    "model_text_reading": reading0.model_dump(mode="python"),
+                    "cap_reasons": (),
+                }
+            )
+            raw0["auto_references"] = auto0.model_dump(mode="json")
+            raw0["placement_answerers"] = ["qwen35-2b"]
+            raw0_bytes = json.dumps(raw0, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.PLANNING_EVIDENCE,
+                "application/json",
+                raw0_bytes,
+            )
+            bundle0 = accept_automatic_placement(
+                store=store,
+                registry=registry,
+                request=request_obj,
+                job=job,
+                outcome=PreEditorOutcome.model_construct(
+                    status=PreEditorStatus.NEEDS_REVIEW,
+                    placement_proposal=evidence,
+                    ledger=ledger,
+                    auto_references=auto0,
+                    placement_receipt=receipt0,
+                    placement_answerers=("qwen35-2b",),
+                ),
+                planning=resolved.settings.placement_planning,
+                guard=resolved.settings.placement_semantic_guard,
+                limits=resolved.settings.correction.review.automatic_add,  # type: ignore[union-attr]
+                config_sha256=config_sha,
+                service_id=routes[0],
+                capability_id="cap-0",
+                editor_seed=resolved.settings.correction.review.placement_editor_seed,  # type: ignore[union-attr]
+            )
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+                "application/json",
+                bundle0.model_dump_json().encode("utf-8"),
+            )
+            job = store.transition(
+                job.job_id, CorrectionJobState.AWAITING_PLAN_REVIEW, expected_etag=job.etag
+            )
+            job = store.transition(
+                job.job_id, CorrectionJobState.CANDIDATE_QUEUED, expected_etag=job.etag
+            )
+            job = store.transition(
+                job.job_id,
+                CorrectionJobState.CANDIDATE_RUNNING,
+                expected_etag=job.etag,
+                candidate_index=0,
+            )
+            job = store.transition(
+                job.job_id,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                expected_etag=job.etag,
+                candidate_index=1,
+            )
+            job = store.transition(
+                job.job_id,
+                CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                expected_etag=job.etag,
+                reason_code="placement_replan_required",
+                candidate_index=1,
+            )
+            return job, request_obj, reading0
+
+        evidence = fx.proposal.evidence
+        # Fake QwenClient returns route-1 boxes at a new position so plan_sha256 differs.
+        route1_reply = {**dict(evidence.reply_payload), "new_boxes": [[100, 100, 400, 400]]}
+        route1_content = json.dumps(route1_reply)
+        route1_sha = hashlib.sha256(route1_content.encode("utf-8")).hexdigest()
+
+        class FakeQwenClient:
+            def request_validated(self, **kwargs: Any) -> Any:
+                parsed = kwargs["validator"](route1_reply)
+                return QwenValidatedResult(
+                    value=parsed,
+                    repaired=False,
+                    raw_responses=(
+                        OwnedRawResponse(
+                            owner_run_id=kwargs["owner_run_id"],
+                            stage=kwargs["prompt"].stage,
+                            content=route1_content,
+                            sha256=route1_sha,
+                            utf8_bytes=len(route1_content.encode("utf-8")),
+                            response_id=None,
+                            model="qwen35-2b",
+                            model_identity="qwen35-2b",
+                            finish_reason="stop",
+                        ),
+                    ),
+                )
+
+        @contextmanager
+        def fake_ctx() -> Any:
+            yield FakeQwenClient()
+
+        from image_correction.automatic_placement import placement_limits
+
+        auditor = QwenAuditService(
+            paths=resolved.project_paths,
+            renderer=VlmPromptRenderer(project_root),
+            client_context=fake_ctx,
+            protocol="observation_first_v1",
+            not_applicable_kinds=resolved.settings.requirement_planner.audit_not_applicable_kinds,  # type: ignore[union-attr]
+            placement=replace(
+                placement_limits(
+                    resolved.settings.placement_planning,
+                    resolved.settings.placement_semantic_guard,
+                    automatic=True,
+                ),
+                planning_budget_seconds=120.0,
+            ),
+        )
+        # Missing model_text_reader must refuse closed (G25) when route 1 boxes differ.
+        job_fail, _, _ = setup_replan_job("no-reader")
+        with pytest.raises(AutomaticRefusal) as no_reader_err:
+            _replan_automatic_placement(
+                resolved,
+                runtime,
+                registry,
+                SimpleNamespace(auditor=auditor, model_text_reader=None),  # type: ignore[arg-type]
+                config_sha,
+                {routes[0]: "cap-0", routes[1]: "cap-1"},
+                job_fail,
+            )
+        assert no_reader_err.value.gate_id == "G25"
+        assert no_reader_err.value.reason_code == REASON_PROPOSAL_INVALID
+
+        # Clean replan job with reader present:
+        job_ok, request_ok, reading0 = setup_replan_job("ok")
+        ok_runtime: Any = SimpleNamespace(
+            auditor=auditor, model_text_reader=configured_clear_reader(resolved)
+        )
+        bundle1 = _replan_automatic_placement(
+            resolved,
+            runtime,
+            registry,
+            ok_runtime,
+            config_sha,
+            {routes[0]: "cap-0", routes[1]: "cap-1"},
+            job_ok,
+        )
+        assert bundle1.auto_references is not None
+        assert bundle1.auto_references.model_text_reading is not None
+        assert bundle1.auto_references.model_text_reading.plan_sha256 != reading0.plan_sha256
+        _, replan_rec_bytes = replan_artifacts(
+            store, job_ok.job_id, route_index=1, service_id=routes[1]
+        )
+        rec1 = decode_record(replan_rec_bytes)
+        assert rec1.auto_references_sha256 == canonical_sha256(
+            bundle1.auto_references.model_dump(mode="json")
+        )
+        resolved1 = registry.resolve_placement(job_ok.job_id, actor_id=job_ok.actor_id)
+        assert resolved1 is not None and resolved1.service_id == routes[1]
+        binding1 = registry._stored_review_binding(
+            job_ok.job_id,
+            AuditPlanValidationContext(
+                original_prompt=request_ok.original_prompt, policy=request_ok.policy
+            ),
+        )
+        assert binding1["auto_references"] == bundle1.auto_references
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_route_zero_reply_digest_mismatch_rejected_while_replan_route_k_passes(
+    project_tmp: Path, project_root: Path
+) -> None:
+    """F3 regression: route-0 store receipt enforces digest equality while replan route 1 passes."""
+    import json
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from image_correction.audit_plan import AuditPlanValidationContext, PlacementPlanData
+    from image_correction.audit_service import QwenAuditExecutionReceipt, QwenAuditService
+    from image_correction.auto_reference_artifacts import StoredReply, store_replies
+    from image_correction.auto_reference_evidence import AutoReferenceEvidence
+    from image_correction.automatic_placement import (
+        REASON_PROPOSAL_INVALID,
+        AutomaticPlacementError,
+        AutomaticRefusal,
+        _verify_auto_reference_placement_binding,
+        accept_automatic_placement,
+        decode_record,
+        replan_artifacts,
+    )
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+    from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+    from image_correction.correction_production import _replan_automatic_placement
+    from image_correction.correction_runtime import correction_request_sha256
+    from image_correction.qwen_client import OwnedRawResponse, QwenValidatedResult
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+    from image_correction.vlm_prompts import VlmPromptRenderer
+    from tests.support.model_text import (
+        configured_clear_reader,
+        enable_fixture_reader,
+        fixture_plan_reading,
+    )
+    from tests.unit.auto_reference_doubles import Ref, build_bundle
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
+
+    fx = placement_fixture("A3")
+    raw_cfg = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    raw_cfg["placement_planning"] = fx.proposal.placement_settings.model_dump(mode="python")
+    raw_cfg["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
+    raw_cfg["correction"]["candidate_policy"]["fallback_service_ids"] = ["sdxl-images-edit"]
+    raw_cfg["correction"]["review"]["automatic_add"]["placement_fallback"] = "replan"
+    enable_fixture_reader(raw_cfg)
+    routes = [
+        *raw_cfg["correction"]["candidate_policy"]["ordered_service_ids"],
+        *raw_cfg["correction"]["candidate_policy"]["fallback_service_ids"],
+    ]
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), project_tmp)
+    config_sha = runtime_config_sha256(resolved)
+    runtime = automatic_runtime(project_tmp, [])
+    try:
+        store = runtime.store
+        registry = ReviewedExecutionRegistry(store, config_sha256=config_sha, resolved=resolved)
+        evidence = fx.proposal.evidence
+        ledger = fx.proposal.ledger
+        req_id = ledger.requirements[0].id
+        reply_text = json.dumps(evidence.reply_payload)
+        reply_sha = hashlib.sha256(reply_text.encode("utf-8")).hexdigest()
+
+        def make_job(
+            suffix: str,
+            *,
+            auto_digests: tuple[str, ...],
+            raw_digests: list[str],
+        ) -> tuple[Any, Any, Any, Any, Any, Any]:
+            job_id = f"{fx.proposal.parent_job_id}-f3-{suffix}"
+            request_obj = fx.proposal.parent_request.model_copy(
+                update={"request_id": job_id, "output_dir": f"runs/{job_id}"}
+            )
+            req_sha = correction_request_sha256(
+                request_obj, source_bytes=fx.source_bytes, reference_bundle=None
+            )
+            job, _ = store.create_job(
+                job_id,
+                actor_id=fx.proposal.parent_actor_id,
+                idempotency_key=f"f3-{suffix}",
+                request_sha256=req_sha,
+                candidate_review_mode="automatic",
+                deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+            for state in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
+                job = store.transition(job.job_id, state, expected_etag=job.etag)
+            run_dir = project_tmp / request_obj.output_dir
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "source.png").write_bytes(fx.source_bytes)
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.REQUEST,
+                "application/json",
+                request_obj.model_dump_json().encode("utf-8"),
+            )
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.SOURCE_IMAGE,
+                fx.proposal.source_media_type,
+                fx.source_bytes,
+            )
+            built = build_bundle(
+                [(req_id, "a hat", [Ref("hat-1", raw=0.9)])],
+                job_id=job.job_id,
+                ledger_sha256=ledger.sha256,
+                frozen_at=datetime.now(UTC),
+                max_age_seconds=3600,
+            )
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+                "application/json",
+                built.bundle_bytes,
+            )
+            for blob in built.blobs.values():
+                store.add_artifact(
+                    job.job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, "image/png", blob
+                )
+            store_replies(store, job.job_id, (StoredReply("placement", reply_sha, reply_text),))
+            data0 = PlacementPlanData.validate_payload(
+                evidence.candidate_plan_payload,
+                context=AuditPlanValidationContext(
+                    original_prompt=request_obj.original_prompt, policy=request_obj.policy
+                ),
+            )
+            reading0 = fixture_plan_reading(
+                data0,
+                {data0.edits[0].id: [req_id]},
+                original=request_obj.original_prompt,
+                roster=(request_obj.source_sha256, *built.blobs.keys()),
+                resolved=resolved,
+                allow_cloud=False,
+            )
+            raw0 = json.loads(fx.stopped_evidence_bytes)
+            receipt0 = QwenAuditExecutionReceipt(
+                request_id=job.job_id,
+                source_sha256=request_obj.source_sha256,
+                original_prompt_sha256=ledger.original_prompt_sha256,
+                plan_sha256=fx.proposal.stopped_plan_sha256,
+                model_id="qwen35-2b",
+                response_stage="audit_plan",
+                response_sha256=reply_sha,
+                response_artifact_relative_path="auto-reference-reply/" + reply_sha,
+            )
+            raw0["placement_receipt"] = receipt0.model_dump(mode="json")
+            raw0["placement_response_sha256s"] = list(raw_digests)
+            raw0["placement_answerers"] = ["qwen35-2b"]
+            auto0 = AutoReferenceEvidence.model_validate(
+                {
+                    "schema_version": "auto-reference-evidence-v1",
+                    "trigger": "on_vlm_mismatch",
+                    "ledger_sha256": ledger.sha256,
+                    "destination": "local",
+                    "bundle_id": built.bundle.bundle_id,
+                    "bundle_sha256": built.bundle.bundle_sha256,
+                    "threshold_set_digest": built.bundle.threshold_set_digest,
+                    "request_sha256": built.bundle.request_sha256,
+                    "keywords": [
+                        {
+                            "keyword_id": "K1",
+                            "requirement_id": req_id,
+                            "query": "a hat",
+                            "stated_attributes": (),
+                            "stated_facets": (),
+                            "facet_constraint": "facet_unconstrained",
+                            "resolution": "matched",
+                            "audit_verdict": "absent",
+                            "reference_consistency": "consistent",
+                            "decision": "reference_edit",
+                            "decision_reason": "covered_edit",
+                            "edit_ids": (data0.edits[0].id,),
+                        }
+                    ],
+                    "excluded": (),
+                    "retrieval_failure": None,
+                    "audit_calls": 0,
+                    "audit_response_sha256s": (),
+                    "placement_response_sha256s": auto_digests,
+                    "plan_synthesis": None,
+                    "model_text_reading": reading0.model_dump(mode="python"),
+                    "cap_reasons": (),
+                }
+            )
+            raw0["auto_references"] = auto0.model_dump(mode="json")
+            raw0_bytes = json.dumps(raw0, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.PLANNING_EVIDENCE,
+                "application/json",
+                raw0_bytes,
+            )
+            outcome0 = PreEditorOutcome.model_construct(
+                status=PreEditorStatus.NEEDS_REVIEW,
+                placement_proposal=evidence,
+                ledger=ledger,
+                auto_references=auto0,
+                placement_receipt=receipt0,
+                placement_answerers=("qwen35-2b",),
+                placement_response_sha256s=tuple(raw_digests),
+            )
+            return job, request_obj, raw0, raw0_bytes, auto0, outcome0
+
+        # Case 2 first produces a real validated CorrectionReviewBundle for Case 1 receipt checks.
+        ok_job, ok_req, _, _, ok_auto, ok_outcome = make_job(
+            "valid-replan", auto_digests=(reply_sha,), raw_digests=[reply_sha]
+        )
+        bundle0 = accept_automatic_placement(
+            store=store,
+            registry=registry,
+            request=ok_req,
+            job=ok_job,
+            outcome=ok_outcome,
+            planning=resolved.settings.placement_planning,
+            guard=resolved.settings.placement_semantic_guard,
+            limits=resolved.settings.correction.review.automatic_add,  # type: ignore[union-attr]
+            config_sha256=config_sha,
+            service_id=routes[0],
+            capability_id="cap-0",
+            editor_seed=resolved.settings.correction.review.placement_editor_seed,  # type: ignore[union-attr]
+        )
+        assert bundle0.auto_references == ok_auto
+        assert registry.resolve_placement(ok_job.job_id, actor_id=ok_job.actor_id) is not None
+
+        # Case 1: probe_01c (auto_references.placement_response_sha256s == ()) & mismatch rejected.
+        for label, auto_digests, raw_digests in (
+            ("empty-auto-digests", (), [reply_sha]),
+            ("mismatched-digest", (reply_sha,), ["f" * 64]),
+        ):
+            bad_job, bad_req, _bad_raw, bad_bytes, bad_auto, bad_outcome = make_job(
+                label, auto_digests=auto_digests, raw_digests=raw_digests
+            )
+            with pytest.raises(AutomaticPlacementError) as bind_err:
+                _verify_auto_reference_placement_binding(
+                    planning_bytes=bad_bytes,
+                    request=bad_req,
+                    ledger=ledger,
+                    stopped_plan_sha256=fx.proposal.stopped_plan_sha256,
+                    auto_references=bad_auto,
+                )
+            assert bind_err.value.reason_code == REASON_PROPOSAL_INVALID
+
+            with pytest.raises(AutomaticRefusal) as accept_err:
+                accept_automatic_placement(
+                    store=store,
+                    registry=registry,
+                    request=bad_req,
+                    job=bad_job,
+                    outcome=bad_outcome,
+                    planning=resolved.settings.placement_planning,
+                    guard=resolved.settings.placement_semantic_guard,
+                    limits=resolved.settings.correction.review.automatic_add,  # type: ignore[union-attr]
+                    config_sha256=config_sha,
+                    service_id=routes[0],
+                    capability_id="cap-0",
+                    editor_seed=resolved.settings.correction.review.placement_editor_seed,  # type: ignore[union-attr]
+                )
+            assert (accept_err.value.gate_id, accept_err.value.reason_code) == (
+                "G02",
+                REASON_PROPOSAL_INVALID,
+            )
+        store.add_artifact(
+            ok_job.job_id,
+            CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+            "application/json",
+            bundle0.model_dump_json().encode("utf-8"),
+        )
+        ok_job = store.transition(
+            ok_job.job_id, CorrectionJobState.AWAITING_PLAN_REVIEW, expected_etag=ok_job.etag
+        )
+        ok_job = store.transition(
+            ok_job.job_id, CorrectionJobState.CANDIDATE_QUEUED, expected_etag=ok_job.etag
+        )
+        ok_job = store.transition(
+            ok_job.job_id,
+            CorrectionJobState.CANDIDATE_RUNNING,
+            expected_etag=ok_job.etag,
+            candidate_index=0,
+        )
+        ok_job = store.transition(
+            ok_job.job_id,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            expected_etag=ok_job.etag,
+            candidate_index=1,
+        )
+        ok_job = store.transition(
+            ok_job.job_id,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+            expected_etag=ok_job.etag,
+            reason_code="placement_replan_required",
+            candidate_index=1,
+        )
+
+        route1_reply = {**dict(evidence.reply_payload), "new_boxes": [[100, 100, 400, 400]]}
+        route1_content = json.dumps(route1_reply)
+        route1_sha = hashlib.sha256(route1_content.encode("utf-8")).hexdigest()
+
+        class FakeRoute1Client:
+            def request_validated(self, **kwargs: Any) -> Any:
+                parsed = kwargs["validator"](route1_reply)
+                return QwenValidatedResult(
+                    value=parsed,
+                    repaired=False,
+                    raw_responses=(
+                        OwnedRawResponse(
+                            owner_run_id=kwargs["owner_run_id"],
+                            stage=kwargs["prompt"].stage,
+                            content=route1_content,
+                            sha256=route1_sha,
+                            utf8_bytes=len(route1_content.encode("utf-8")),
+                            response_id=None,
+                            model="qwen35-2b",
+                            model_identity="qwen35-2b",
+                            finish_reason="stop",
+                        ),
+                    ),
+                )
+
+        @contextmanager
+        def fake_ctx() -> Any:
+            yield FakeRoute1Client()
+
+        from image_correction.automatic_placement import placement_limits
+
+        auditor = QwenAuditService(
+            paths=resolved.project_paths,
+            renderer=VlmPromptRenderer(project_root),
+            client_context=fake_ctx,
+            protocol="observation_first_v1",
+            not_applicable_kinds=resolved.settings.requirement_planner.audit_not_applicable_kinds,  # type: ignore[union-attr]
+            placement=replace(
+                placement_limits(
+                    resolved.settings.placement_planning,
+                    resolved.settings.placement_semantic_guard,
+                    automatic=True,
+                ),
+                planning_budget_seconds=120.0,
+            ),
+        )
+        req_runtime = SimpleNamespace(
+            auditor=auditor,
+            auto_references=None,
+            model_text_reader=configured_clear_reader(resolved),
+        )
+        _replan_automatic_placement(
+            resolved,
+            runtime,
+            registry,
+            req_runtime,  # type: ignore[arg-type]
+            config_sha,
+            {service_id: f"cap-{index}" for index, service_id in enumerate(routes)},
+            ok_job,
+        )
+        replan_bytes, replan_rec_bytes = replan_artifacts(
+            store, ok_job.job_id, route_index=1, service_id=routes[1]
+        )
+        replan_raw = json.loads(replan_bytes)
+        assert replan_raw["placement_response_sha256s"] == [route1_sha]
+        assert replan_raw["auto_references"]["placement_response_sha256s"] == [reply_sha]
+        assert route1_sha != reply_sha
+        resolved1 = registry.resolve_placement(ok_job.job_id, actor_id=ok_job.actor_id)
+        assert resolved1 is not None and resolved1.service_id == routes[1]
+        assert resolved1.plan_sha256 != bundle0.audit_plan_sha256
+        from image_correction.auto_reference_synthesis import canonical_sha256
+
+        assert bundle0.auto_references is not None
+        assert decode_record(replan_rec_bytes).auto_references_sha256 == canonical_sha256(
+            replan_raw["auto_references"]
+        )
+    finally:
+        await runtime.close()

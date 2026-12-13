@@ -71,7 +71,7 @@ from image_correction.auto_reference_evidence import (
 )
 from image_correction.auto_reference_keywords import KeywordCandidate
 from image_correction.auto_reference_safety import free_text_is_safe, subject_is_safe
-from image_correction.contracts import CorrectionPolicy
+from image_correction.contracts import CorrectionPolicy, CorrectionRequest
 from image_correction.editor_projection import UnboundPreservationError
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.knowledge_auto_bundles import AutoReferenceBundle
@@ -88,6 +88,7 @@ from image_correction.model_text_reader import (
     ModelTextReadingError,
     current_model_text_session,
 )
+from image_correction.named_edit_verification import bind_edit_audit_slot
 from image_correction.observation_audit import (
     _DEFAULT_PRESERVE,
     EditProposal,
@@ -96,6 +97,7 @@ from image_correction.observation_audit import (
     PlacementLimits,
     PlacementProposalEvidence,
     PlacementReply,
+    PlacementSession,
     assemble_audit_plan,
     finalize_placements,
     parse_placement_reply,
@@ -118,6 +120,7 @@ from image_correction.requirement_reconciliation import (
     pending_ids_from_rows,
     replaced_entity_ids,
 )
+from image_correction.reviewed_placement import PendingPlacementEvidence, PlacementEdit
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
@@ -325,6 +328,15 @@ class PlannedReferences:
     model_text_reading: PlanTextReading | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PlannedPlacementReferences:
+    """Path A keyword outcomes, optional rewritten ADD proposal and model-text proof."""
+
+    outcomes: tuple[AutoKeywordOutcome, ...]
+    proposal: PendingPlacementEvidence
+    model_text_reading: PlanTextReading | None = None
+
+
 @dataclass(slots=True)
 class _Intent:
     keyword: PlannedKeyword
@@ -340,7 +352,9 @@ class _Intent:
 
 
 def covering_edit_ids(
-    plan: AuditPlan, requirement_id: str, operations: frozenset[EditOperationKind]
+    plan: AuditPlan | PlacementPlanData,
+    requirement_id: str,
+    operations: frozenset[EditOperationKind],
 ) -> tuple[str, ...]:
     """Edits of an allowed operation that name the ENTITY requirement id (limit L6)."""
 
@@ -409,6 +423,255 @@ def edit_instruction(operation: EditOperationKind, subjects: Sequence[str]) -> s
 
 def _owner(candidate: KeywordCandidate | AutoKeywordOutcome) -> EditOwner:
     return (candidate.ledger_id, candidate.subject)
+
+
+def read_plan_texts(
+    plan: AuditPlan | PlacementPlanData,
+    owners: Mapping[str, Sequence[EditOwner]],
+    *,
+    model_text_reader: ModelTextReader | None,
+    model_writer: ReaderIdentity | None,
+    reference_roster: tuple[str, ...],
+    model_contributors: Sequence[ReaderIdentity] = (),
+) -> PlanTextReading:
+    """Run the model-text reader over every editor-bound field of an audit or placement plan."""
+
+    if model_text_reader is None or model_writer is None:
+        raise ModelTextReadingError("model_text_reader_unavailable")
+    contributors = list(dict.fromkeys(item for item in model_contributors if item != model_writer))
+    fields = _plan_text_fields(plan, owners, model_writer)
+    fields = tuple(
+        ModelTextField(item.path, item.text, item.writer, (), tuple(contributors))
+        for item in fields
+    )
+    receipt = model_text_reader.read(fields, reference_roster)
+    session = current_model_text_session()
+    session.require_active()
+    return PlanTextReading(
+        receipt=receipt,
+        settings=model_text_reader.settings,
+        plan_sha256=canonical_sha256(plan.model_dump(mode="json")),
+        max_envelope_bytes=model_text_reader.max_envelope_bytes,
+        roster=reference_roster,
+        allow_cloud=session.allow_cloud,
+        writers=tuple(
+            FieldWriter(
+                path=item.path,
+                provider_id=item.writer.provider_id,
+                model_id=item.writer.model_id,
+                additional_writers=tuple(
+                    WriterIdentity(provider_id=author.provider_id, model_id=author.model_id)
+                    for author in item.additional_writers
+                ),
+            )
+            for item in fields
+        ),
+    )
+
+
+def _reference_owners(intents: Sequence[_Intent]) -> dict[str, list[EditOwner]]:
+    owners: dict[str, list[EditOwner]] = {}
+    for item in intents:
+        if item.decision == "reference_edit":
+            for edit_id in item.edit_ids:
+                owners.setdefault(edit_id, []).append(_owner(item.keyword.candidate))
+    return owners
+
+
+def plan_placement_references(
+    keywords: Sequence[PlannedKeyword],
+    *,
+    proposal: PendingPlacementEvidence,
+    ledger: RequirementLedger,
+    request: CorrectionRequest,
+    bundle: AutoReferenceBundle | None,
+    settings: SynthesisSettings,
+    context: AuditPlanValidationContext,
+    has_editor_entries: Callable[[str], bool],
+    placement_limits: PlacementLimits | None,
+    cancelled: Callable[[], bool] = lambda: False,
+    model_text_reader: ModelTextReader | None = None,
+    model_writer: ReaderIdentity | None = None,
+    reference_roster: tuple[str, ...] = (),
+    model_contributors: Sequence[ReaderIdentity] = (),
+) -> PlannedPlacementReferences:
+    """Bind automatic references to an auditor-planned Path A placement proposal."""
+
+    base_data = PlacementPlanData.validate_payload(proposal.candidate_plan_payload, context=context)
+    intents = [
+        _intent(
+            item,
+            plan=base_data,
+            ledger=ledger,
+            settings=settings,
+            bundle=bundle,
+            has_entries=has_editor_entries,
+            allow_synthesis=False,
+        )
+        for item in keywords
+    ]
+    updated_proposal = proposal
+    reading_data = base_data
+    rewritten_instructions = _resolve_covering_instructions(intents, base_data)
+    if rewritten_instructions and cancelled():
+        for item in intents:
+            if item.reason == "covered_edit" and item.edit_ids:
+                item.refuse("instruction_unsupported", _STAGE_CANCELLED)
+        rewritten_instructions = {}
+    if rewritten_instructions:
+        plan_edits = {edit.id: edit for edit in base_data.edits}
+        instruction_by_req = {
+            requirement_id: instruction
+            for edit_id, instruction in rewritten_instructions.items()
+            for requirement_id in plan_edits[edit_id].requirement_ids
+        }
+        updated_edits = tuple(
+            entry.model_copy(
+                update={"instruction": instruction_by_req[ledger.requirements[entry.index].id]}
+            )
+            if ledger.requirements[entry.index].id in instruction_by_req
+            else entry
+            for entry in proposal.edits
+        )
+        candidate = _reassemble_pending_placement(
+            proposal=proposal,
+            updated_edits=updated_edits,
+            ledger=ledger,
+            request=request,
+            limits=placement_limits,
+            rewritten_instructions=rewritten_instructions,
+        )
+        if candidate is None:
+            for item in intents:
+                if item.reason == "covered_edit" and item.edit_ids:
+                    item.refuse("instruction_unsupported", _PLAN_INVALID)
+        else:
+            rewritten_data = PlacementPlanData.validate_payload(candidate, context=context)
+            if not _prompt_texts_safe(rewritten_data, intents):
+                for item in intents:
+                    if item.decision == "reference_edit":
+                        item.refuse("prompt_names_image")
+            else:
+                updated_proposal = proposal.model_copy(
+                    update={"edits": updated_edits, "candidate_plan_payload": candidate}
+                )
+                reading_data = rewritten_data
+    reading: PlanTextReading | None = None
+    if any(item.decision == "reference_edit" for item in intents):
+        owners = _reference_owners(intents)
+        try:
+            reading = read_plan_texts(
+                reading_data,
+                owners,
+                model_text_reader=model_text_reader,
+                model_writer=model_writer,
+                reference_roster=reference_roster,
+                model_contributors=model_contributors,
+            )
+        except (ModelTextReadingError, ValueError) as error:
+            for item in intents:
+                if item.decision == "reference_edit":
+                    item.refuse(
+                        "prompt_names_image",
+                        error.code
+                        if isinstance(error, ModelTextReadingError)
+                        else "model_text_reading_invalid",
+                    )
+            updated_proposal = proposal
+            reading = None
+    return PlannedPlacementReferences(
+        outcomes=tuple(_outcome(item) for item in intents),
+        proposal=updated_proposal,
+        model_text_reading=reading,
+    )
+
+
+def _reassemble_pending_placement(
+    *,
+    proposal: PendingPlacementEvidence,
+    updated_edits: tuple[PlacementEdit, ...],
+    ledger: RequirementLedger,
+    request: CorrectionRequest,
+    limits: PlacementLimits | None,
+    rewritten_instructions: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
+    if len(proposal.observations) != len(ledger.requirements):
+        return None
+    if limits is None:
+        if not rewritten_instructions:
+            return dict(proposal.candidate_plan_payload)
+        raw_edits = proposal.candidate_plan_payload.get("edits")
+        if not isinstance(raw_edits, list):
+            return None
+        payload = dict(proposal.candidate_plan_payload)
+        new_edits: list[Any] = []
+        for edit in raw_edits:
+            if (
+                isinstance(edit, Mapping)
+                and isinstance(edit_id := edit.get("id"), str)
+                and edit_id in rewritten_instructions
+            ):
+                new_edits.append({**edit, "change_instruction": rewritten_instructions[edit_id]})
+            else:
+                new_edits.append(edit)
+        payload["edits"] = new_edits
+        return payload
+    verdicts = tuple(
+        ObservationVerdict(item.status, item.observation_type, item.evidence)
+        for item in proposal.observations
+    )
+    proposals_map = {
+        item.index: EditProposal(
+            item.scope,
+            item.target,
+            item.operation,
+            item.instruction,
+            selection=item.selection,
+        )
+        for item in updated_edits
+    }
+    grouped = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=proposals_map,
+        policy=request.policy,
+        limits=limits,
+    )
+    if not grouped.groups or grouped.failures:
+        return None
+    try:
+        count_verdicts = proposal.count_verdicts(request, ledger)
+    except ValueError:
+        return None
+    session = PlacementSession(
+        ledger=ledger,
+        plan=grouped,
+        limits=limits,
+        original_prompt=request.original_prompt,
+        count_verdicts=count_verdicts,
+    )
+    pending = list(proposal.reply_payloads)
+    while (call := session.next_call()) is not None:
+        if not pending:
+            return None
+        try:
+            parsed = session.parse(call, pending.pop(0))
+        except (ValidationError, ValueError, TypeError):
+            return None
+        session.record(call, parsed)
+    if pending:
+        return None
+    outcome = session.outcome()
+    if outcome.failures or len(outcome.accepted()) != len(grouped.groups):
+        return None
+    return assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=proposals_map,
+        placements=outcome,
+        original_prompt=request.original_prompt,
+        count_verdicts=count_verdicts,
+    )
 
 
 def plan_reference_edits(
@@ -509,14 +772,8 @@ def plan_reference_edits(
                 proposal.candidate_plan_payload, context=context
             )
         )
-        owners: dict[str, list[EditOwner]] = {}
-        for item in intents:
-            if item.decision == "reference_edit":
-                for edit_id in item.edit_ids:
-                    owners.setdefault(edit_id, []).append(_owner(item.keyword.candidate))
+        owners = _reference_owners(intents)
         try:
-            if model_text_reader is None or model_writer is None:
-                raise ModelTextReadingError("model_text_reader_unavailable")
             contributors = list(model_contributors)
             if replies:
                 if placement is None or not placement.writer_provider_id:
@@ -527,36 +784,13 @@ def plan_reference_edits(
                     contributors.append(
                         ReaderIdentity(placement.writer_provider_id, reply.model_identity)
                     )
-            contributors = list(
-                dict.fromkeys(item for item in contributors if item != model_writer)
-            )
-            fields = _plan_text_fields(reading_plan, owners, model_writer)
-            fields = tuple(
-                ModelTextField(item.path, item.text, item.writer, (), tuple(contributors))
-                for item in fields
-            )
-            receipt = model_text_reader.read(fields, reference_roster)
-            session = current_model_text_session()
-            session.require_active()
-            reading = PlanTextReading(
-                receipt=receipt,
-                settings=model_text_reader.settings,
-                plan_sha256=canonical_sha256(reading_plan.model_dump(mode="json")),
-                max_envelope_bytes=model_text_reader.max_envelope_bytes,
-                roster=reference_roster,
-                allow_cloud=session.allow_cloud,
-                writers=tuple(
-                    FieldWriter(
-                        path=item.path,
-                        provider_id=item.writer.provider_id,
-                        model_id=item.writer.model_id,
-                        additional_writers=tuple(
-                            WriterIdentity(provider_id=author.provider_id, model_id=author.model_id)
-                            for author in item.additional_writers
-                        ),
-                    )
-                    for item in fields
-                ),
+            reading = read_plan_texts(
+                reading_plan,
+                owners,
+                model_text_reader=model_text_reader,
+                model_writer=model_writer,
+                reference_roster=reference_roster,
+                model_contributors=contributors,
             )
         except (ModelTextReadingError, ValueError) as error:
             for item in intents:
@@ -582,11 +816,12 @@ def plan_reference_edits(
 def _intent(
     item: PlannedKeyword,
     *,
-    plan: AuditPlan,
+    plan: AuditPlan | PlacementPlanData,
     ledger: RequirementLedger,
     settings: SynthesisSettings,
     bundle: AutoReferenceBundle | None,
     has_entries: Callable[[str], bool],
+    allow_synthesis: bool = True,
 ) -> _Intent:
     candidate = item.candidate
     # Covering edits name the ledger requirement; bundle entries use the keyword key (C11 r2).
@@ -628,7 +863,7 @@ def _intent(
         )
         if edit_ids:
             intent = _Intent(item, "reference_edit", "covered_edit", edit_ids)
-        elif enabled and candidate.subject is None:
+        elif allow_synthesis and enabled and candidate.subject is None:
             kind: SynthesisKind = "mismatch" if verdict == "mismatch" else "absent"
             intent = _Intent(item, "reference_edit", "synthesized_edit", (), kind)
         else:
@@ -847,8 +1082,10 @@ class _Changes:
             return None
 
 
-def _rewrite_covering(intents: Sequence[_Intent], plan: AuditPlan, changes: _Changes) -> None:
-    """Compose the instruction of every covering edit that will carry a reference (T3)."""
+def _resolve_covering_instructions(
+    intents: Sequence[_Intent], plan: AuditPlan | PlacementPlanData
+) -> dict[str, str]:
+    """Resolve T3 template instructions for covered edits, refusing invalid scope/subject."""
 
     owners: dict[str, list[_Intent]] = {}
     for item in intents:
@@ -875,13 +1112,22 @@ def _rewrite_covering(intents: Sequence[_Intent], plan: AuditPlan, changes: _Cha
         if item.reason == "covered_edit":
             for edit_id in item.edit_ids:
                 composed.setdefault(edit_id, []).append(item)
+    instructions: dict[str, str] = {}
     for edit_id, items in composed.items():
         subjects = edit_subjects(plan, [_owner(item.keyword.candidate) for item in items])
         if subjects is None:
             for item in items:
                 item.refuse("subject_unsupported")
             continue
-        changes.rewrite_instruction(edit_id, edit_instruction(edits[edit_id].operation, subjects))
+        instructions[edit_id] = edit_instruction(edits[edit_id].operation, subjects)
+    return instructions
+
+
+def _rewrite_covering(intents: Sequence[_Intent], plan: AuditPlan, changes: _Changes) -> None:
+    """Compose the instruction of every covering edit that will carry a reference (T3)."""
+
+    for edit_id, instruction in _resolve_covering_instructions(intents, plan).items():
+        changes.rewrite_instruction(edit_id, instruction)
 
 
 def _closure(plan: AuditPlan | PlacementPlanData, requirement_id: str) -> set[str]:
@@ -1118,20 +1364,22 @@ def _synthesize_absent(
         return reply
 
     try:
-        placed = placement.transport(
-            prompt=prompt,
-            images=(placement.source,),
-            owner_run_id=placement.owner_run_id,
-            validator=capture,
-            expected_schema=schema,
-            # The request policy may lower, never raise, the configured repairs; None is no limit.
-            extra_call_budget=(
-                limits.max_schema_repairs
-                if placement.max_extra_calls is None
-                else min(limits.max_schema_repairs, placement.max_extra_calls)
-            ),
-            timeout_seconds=limits.request_timeout_seconds,
-        )
+        with bind_edit_audit_slot(2):
+            placed = placement.transport(
+                prompt=prompt,
+                images=(placement.source,),
+                owner_run_id=placement.owner_run_id,
+                validator=capture,
+                expected_schema=schema,
+                # The request policy may lower, never raise, the configured repairs;
+                # None is no limit.
+                extra_call_budget=(
+                    limits.max_schema_repairs
+                    if placement.max_extra_calls is None
+                    else min(limits.max_schema_repairs, placement.max_extra_calls)
+                ),
+                timeout_seconds=limits.request_timeout_seconds,
+            )
     except QwenClientError as error:
         # The audit service routes a refused reply to review; so does this stage, and
         # every reply the client received stays evidence (T9).
@@ -1644,13 +1892,16 @@ __all__ = [
     "PlacementSupport",
     "PlacementTransport",
     "PlannedKeyword",
+    "PlannedPlacementReferences",
     "PlannedReferences",
     "SynthesisSettings",
     "covering_edit_ids",
     "instruction_for",
     "keyword_subject",
+    "plan_placement_references",
     "plan_reference_edits",
     "qwen_placement_transport",
+    "read_plan_texts",
     "reverse_plan_payload",
     "subject_noun",
     "verify_auto_plan",

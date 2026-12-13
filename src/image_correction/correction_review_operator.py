@@ -40,6 +40,8 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.audit_receipt import (
+    AUDIT_EVIDENCE_SOURCES,
+    STAGE_PLACEMENT,
     AuditExecutionReceiptV2,
     AuditReceiptError,
     AuditReceiptView,
@@ -52,6 +54,11 @@ from image_correction.audit_receipt import (
     verify_audit_receipt,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.auto_reference_artifacts import (
+    StoredReplyError,
+    stored_replies,
+    verify_stored_replies,
+)
 from image_correction.auto_reference_negation_judge import (
     NegationJudgeCallable,
     run_reviewed_second_reader,
@@ -200,6 +207,7 @@ from image_correction.reviewed_ledger import (
     require_qwen_failure_proof,
     require_reviewed_negative_operations,
 )
+from image_correction.reviewed_placement import placement_replies_bound
 from image_correction.reviewed_plan_lineage import (
     LEDGER_LINEAGE_MEDIA_TYPE,
     LINEAGE_MEDIA_TYPE,
@@ -3617,11 +3625,12 @@ def _verify_automatic_placement_receipt(
         raw = _strict_json(planning_bytes)
         receipt = parse_audit_receipt(raw["placement_receipt"])
         stopped_plan_sha256 = raw["audit_plan_sha256"]
+        view = audit_receipt_view(receipt)
     except (KeyError, TypeError, ValueError) as error:
         raise OperatorReviewError("automatic placement receipt is unavailable") from error
     try:
         bind_audit_receipt(
-            audit_receipt_view(receipt),
+            view,
             request_id=request.request_id,
             source_sha256=bundle.source_sha256,
             original_prompt_sha256=bundle.original_prompt_sha256,
@@ -3631,6 +3640,80 @@ def _verify_automatic_placement_receipt(
         raise OperatorReviewError(
             "automatic placement receipt does not bind this request"
         ) from error
+    store_prefix = "auto-reference-reply/"
+    uses_store = bool(view.artifacts) and all(
+        relative.startswith(store_prefix) for relative, _ in view.artifacts
+    )
+    mixed_store = bool(view.artifacts) and any(
+        relative.startswith(store_prefix) for relative, _ in view.artifacts
+    )
+    if mixed_store and not uses_store:
+        raise OperatorReviewError("automatic placement receipt artifacts are mixed")
+    if uses_store:
+        if route_index > 0 or raw.get("auto_references") is None or bundle.auto_references is None:
+            raise OperatorReviewError(
+                "automatic placement store receipt requires route 0 automatic references"
+            )
+        try:
+            expected = configured_audit_identity(resolved)
+        except AuditReceiptError as error:
+            raise OperatorReviewError("configured audit identity is unavailable") from error
+        if (
+            view.provider_id != expected.provider_id
+            or view.evidence_source != expected.evidence_source
+            or AUDIT_EVIDENCE_SOURCES.get(view.provider_id) != view.evidence_source
+            or view.model_id != expected.model_id
+        ):
+            raise OperatorReviewError("automatic placement receipt identity mismatch")
+        raw_digests = raw.get("placement_response_sha256s")
+        if (
+            not isinstance(raw_digests, list)
+            or not raw_digests
+            or any(not isinstance(item, str) for item in raw_digests)
+        ):
+            raise OperatorReviewError("automatic placement response digests are unavailable")
+        response_sha256s = tuple(raw_digests)
+        if bundle.auto_references.placement_response_sha256s != response_sha256s:
+            raise OperatorReviewError(
+                "automatic placement response digests disagree with automatic references"
+            )
+        if view.protocol is None:
+            if (
+                len(view.artifacts) != 1
+                or view.artifacts[0][0] != store_prefix + view.artifacts[0][1]
+                or not placement_replies_bound(view, response_sha256s)
+            ):
+                raise OperatorReviewError("automatic placement store receipt does not bind replies")
+        else:
+            if (
+                view.protocol != "observation_first_v1"
+                or len(view.artifacts)
+                != len(view.stages)
+                != len(view.answering_models)
+                != len(response_sha256s)
+                or any(stage != STAGE_PLACEMENT for stage in view.stages)
+                or any(model != expected.model_id for model in view.answering_models)
+                or any(
+                    relative != f"{store_prefix}{index:02d}-{digest}" or digest != expected_digest
+                    for index, ((relative, digest), expected_digest) in enumerate(
+                        zip(view.artifacts, response_sha256s, strict=True), start=1
+                    )
+                )
+            ):
+                raise OperatorReviewError("automatic placement cloud store receipt invalid")
+        try:
+            verify_stored_replies(store, job_id, {"placement": response_sha256s})
+            stored_placement = [
+                item for item in stored_replies(store, job_id) if item.stage == "placement"
+            ]
+        except (StoredReplyError, CorrectionJobStoreError) as error:
+            raise OperatorReviewError("automatic placement stored replies changed") from error
+        if any(
+            not item.content or len(item.content.encode("utf-8")) > expected.max_response_bytes
+            for item in stored_placement
+        ):
+            raise OperatorReviewError("automatic placement stored reply exceeds configured bound")
+        return view
     if route_index > 0:
         return _verify_planner_receipt(
             resolved, receipt, request.output_dir, replan_route=route_index

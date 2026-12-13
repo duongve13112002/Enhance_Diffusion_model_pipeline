@@ -159,7 +159,7 @@
   },
   {
     "file": "automatic_placement.py",
-    "function": "planning_inputs",
+    "function": "_decode_planning_dict",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique)",
@@ -169,14 +169,14 @@
   },
   {
     "file": "automatic_placement.py",
-    "function": "planning_inputs",
+    "function": "planning_inputs_with_references",
     "parser": "image_correction.reviewed_placement.PendingPlacementEvidence.model_validate_json",
     "ordinal": 1,
     "call": "PendingPlacementEvidence.model_validate_json(canonical_data(raw['placement_proposal']))",
     "bounded": false,
     "class": "GENERATED-from-bounded-source",
     "reason": "Re-serialized canonical form of a mapping already decoded by loads_bounded.",
-    "upstream": "planning_inputs: raw = loads_bounded(planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, ...); canonical_data(raw['placement_proposal']) re-encodes that bounded value."
+    "upstream": "planning_inputs_with_references: raw = _decode_planning_dict(planning_evidence); canonical_data(raw['placement_proposal']) re-encodes that bounded value."
   },
   {
     "file": "automatic_placement.py",

@@ -2346,3 +2346,220 @@ def test_claude_visual_transport_complete_inline_forwards_deadline() -> None:
     assert content == '{"answer":"ok"}'
     assert digest == ok_sha
     assert seen_deadlines == [deadline]
+
+
+def test_attack_08_synthesize_absent_binds_audit_slot_two_without_slot_zero_collision(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes], tmp_path: Path
+) -> None:
+    from image_correction.audit_plan import (
+        AuditPlan,
+        AuditPlanValidationContext,
+        EditOperationKind,
+    )
+    from image_correction.auto_reference_keywords import KeywordCandidate
+    from image_correction.auto_reference_synthesis import (
+        PlacementSupport,
+        PlannedKeyword,
+        SynthesisSettings,
+        plan_reference_edits,
+    )
+    from image_correction.contracts import CorrectionPolicy
+    from image_correction.named_edit_verification import _audit_slot
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+    from image_correction.qwen_client import LocalImageAttachment
+    from image_correction.vlm_prompts import ImageManifestEntry
+    from tests.support.generation_polarity import required_planner, stated_ledger
+    from tests.support.model_text import FIXTURE_WRITER, clear_reader, reading_job
+    from tests.unit.auto_reference_doubles import Ref, build_bundle
+    from tests.unit.test_missing_object_placement import LIMITS
+    from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
+
+    resolved, source, _ = owned_edit
+    prompt_env = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content="entity:a hat",
+        declared_format=PromptFormat.TAGS,
+    )
+    from tests.support.model_ledger_fixtures import annotated_model_ledger
+
+    planner_cfg = required_planner(planner_settings())
+    raw_ledger = annotated_model_ledger(prompt_env)
+    ledger = stated_ledger(
+        raw_ledger.model_copy(
+            update={
+                "requirements": tuple(
+                    item.model_copy(
+                        update={"source": item.source.model_copy(update={"provider_id": "local"})}
+                    )
+                    for item in raw_ledger.requirements
+                )
+            }
+        )
+    )
+    assert planner_cfg is not None
+    req_id = ledger.requirements[0].id
+    policy = CorrectionPolicy(max_extra_vlm_calls=1)
+    context = AuditPlanValidationContext(original_prompt=prompt_env.raw_content, policy=policy)
+    no_op = AuditPlan.validate_payload(
+        {
+            "schema_version": "0.5",
+            "stage": "audit_plan",
+            "requirements": [
+                {
+                    "id": req_id,
+                    "kind": "entity",
+                    "text": ledger.requirements[0].text,
+                    "depends_on": [],
+                    "source": {
+                        "kind": "user_prompt",
+                        "ref": "original_prompt",
+                        "span": ledger.requirements[0].source.excerpt,
+                    },
+                    "status": "satisfied",
+                    "observation_type": "visible",
+                    "evidence": "Seen.",
+                }
+            ],
+            "knowledge_decisions": [],
+            "entities": [],
+            "regions": [],
+            "edits": [],
+            "open_questions": [],
+            "retrieval_requests": [],
+            "recommendation": "unchanged",
+            "coverage_notes": "All satisfied.",
+        },
+        context=context,
+    )
+    built = build_bundle([(req_id, "a hat", [Ref("hat-1", raw=0.9)])], ledger_sha256=ledger.sha256)
+    src_path = tmp_path / "source.png"
+    src_path.write_bytes(source)
+    attachment = LocalImageAttachment(
+        ImageManifestEntry(
+            label="SOURCE",
+            image_id="src-1",
+            sha256=sha256(source),
+            width=32,
+            height=32,
+        ),
+        src_path,
+    )
+    old_settings = resolved.settings
+    assert old_settings.claude is not None and old_settings.requirement_planner is not None
+    old_block = old_settings.named_edit_verification
+    assert old_block is not None
+    audit_claude = old_settings.claude.model_copy(
+        update={
+            "roles": old_settings.claude.roles.model_copy(
+                update={
+                    "audit": old_settings.claude.roles.audit.model_copy(update={"enabled": True})
+                }
+            )
+        }
+    )
+    audit_planner = old_settings.requirement_planner.model_copy(
+        update={"audit_provider_id": "claude"}
+    )
+    audit_base = old_settings.model_copy(
+        update={"claude": audit_claude, "requirement_planner": audit_planner}
+    )
+    audit_window = window_identity(audit_base)
+    manifest, _ = load_edit_manifest(resolved.project_paths, old_block)
+    audit3_slots = tuple(
+        s.model_copy(update={"audit": 3}) if s.arm == "flux" else s for s in old_block.slots
+    )
+    audit3_block = register(
+        resolved.project_paths.root,
+        old_block.model_copy(update={"window": audit_window, "slots": audit3_slots}),
+        manifest.jobs,
+        path="configs/edit-audit3.json",
+    )
+    audit_resolved = replace(
+        resolved, settings=audit_base.model_copy(update={"named_edit_verification": audit3_block})
+    )
+    bound = admit(audit_resolved, source)
+    deadline = time.monotonic() + 30.0
+    seen_slots: list[tuple[int | None, str]] = []
+
+    with bind_edit_source(bound):
+        slot0_id, _, _ = admit_edit_call(
+            audit_resolved, request(role="audit"), phase="audit", deadline=deadline
+        )
+        assert slot0_id == named_edit_call_id(bound, "audit", 0, None)
+
+        def transport(**kwargs: Any) -> Any:
+            call_id, _, _ = admit_edit_call(
+                audit_resolved, request(role="audit"), phase="audit", deadline=deadline
+            )
+            seen_slots.append((_audit_slot.get(), call_id))
+            raise RuntimeError("labelled stop after verifying slot")
+
+        assert _audit_slot.get() is None
+        with reading_job(prompt_env.raw_content):
+            plan_reference_edits(
+                (
+                    PlannedKeyword(
+                        candidate=KeywordCandidate(
+                            keyword_id="K1",
+                            requirement_id=req_id,
+                            query="a hat",
+                            status="request",
+                        ),
+                        resolution="matched",
+                        audit_verdict="absent",
+                        consistency="consistent",
+                    ),
+                ),
+                plan=no_op,
+                ledger=ledger,
+                bundle=built.bundle,
+                settings=SynthesisSettings(
+                    trigger="on_vlm_mismatch",
+                    synthesize_mismatch_edits=False,
+                    mismatch_edit_operation=EditOperationKind.REPLACE,
+                    synthesize_absent_add=True,
+                ),
+                context=context,
+                policy=policy,
+                has_editor_entries=lambda _req_id: True,
+                placement=PlacementSupport(
+                    limits=LIMITS,
+                    transport=transport,
+                    source=attachment,
+                    original_prompt=prompt_env.raw_content,
+                    owner_run_id="slot2-test",
+                    max_extra_calls=0,
+                    writer_provider_id="local",
+                ),
+                model_text_reader=clear_reader(),
+                model_writer=FIXTURE_WRITER,
+                reference_roster=(sha256(source),),
+            )
+        assert _audit_slot.get() is None
+        assert seen_slots == [(2, named_edit_call_id(bound, "audit", 2, None))]
+        assert seen_slots[0][1] != slot0_id
+
+        # If a manifest grants only 2 audit slots (0 and 1), slot 2 fails closed.
+        narrowed_slots = tuple(
+            s.model_copy(update={"audit": 2}) if s.arm == "flux" else s for s in old_block.slots
+        )
+        narrowed_block = register(
+            resolved.project_paths.root,
+            audit3_block.model_copy(update={"slots": narrowed_slots}),
+            manifest.jobs,
+            path="configs/edit-narrow-audit.json",
+        )
+        narrowed_resolved = replace(
+            audit_resolved,
+            settings=audit_base.model_copy(update={"named_edit_verification": narrowed_block}),
+        )
+        narrowed_bound = admit(narrowed_resolved, source)
+        with (
+            bind_edit_source(narrowed_bound),
+            bind_edit_audit_slot(2),
+            pytest.raises(ClaudeSetupError, match="named_edit_slot_refused"),
+        ):
+            admit_edit_call(
+                narrowed_resolved, request(role="audit"), phase="audit", deadline=deadline
+            )

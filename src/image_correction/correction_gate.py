@@ -40,8 +40,10 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.audit_receipt import (
+    STAGE_PLACEMENT,
     AuditExecutionReceiptV2,
     AuditReceiptError,
+    AuditReceiptView,
     audit_receipt_view,
     bind_audit_receipt,
 )
@@ -122,6 +124,7 @@ from image_correction.merged_vlm_edit import (
     apply_rewrite_fit,
     withdraw_rewrite,
 )
+from image_correction.merged_vlm_references import MergedConceptInput
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.model_text_reader import bound_model_text_job
 from image_correction.observation_audit import (
@@ -285,6 +288,11 @@ class CorrectionReviewBundle(GateModel):
     image_reading: ImageReadingEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Process-local verification input when ``qwen_live_receipt`` and ``audit_receipt`` stay None
+    # (automatic ADD / placement bundles whose placement receipt lives in PLANNING_EVIDENCE).
+    placement_receipt: (
+        SkipValidation[QwenAuditExecutionReceipt | AuditExecutionReceiptV2] | None
+    ) = Field(default=None, exclude=True, repr=False)
 
     @model_validator(mode="after")
     def require_complete_edit_authority(self) -> CorrectionReviewBundle:
@@ -1197,6 +1205,29 @@ class RequirementAuditCoordinator:
                     and review.verdicts
                     else None
                 )
+                pending_placement = PendingPlacementEvidence.from_execution(
+                    execution.placement_proposal, prompt_counts=placement_counts
+                )
+                auto = await self._run_auto_references_for_placement(
+                    invocation,
+                    ledger,
+                    execution,
+                    pending_placement,
+                    placement_receipt,
+                    merged_plan,
+                )
+                if isinstance(auto, PreEditorOutcome):
+                    return auto
+                final_proposal = (
+                    pending_placement
+                    if auto is None or auto.placement_proposal is None
+                    else auto.placement_proposal
+                )
+                answerers = (
+                    execution.answerers
+                    if auto is None or not auto.placement_answerers
+                    else auto.placement_answerers
+                )
                 return PreEditorOutcome(
                     status=PreEditorStatus.NEEDS_REVIEW,
                     reason_codes=("placement_not_permitted",),
@@ -1204,11 +1235,9 @@ class RequirementAuditCoordinator:
                     ledger_sha256=ledger.sha256,
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
-                    placement_proposal=PendingPlacementEvidence.from_execution(
-                        execution.placement_proposal, prompt_counts=placement_counts
-                    ),
+                    placement_proposal=final_proposal,
                     placement_receipt=placement_receipt,
-                    placement_answerers=execution.answerers,
+                    placement_answerers=answerers,
                     placement_prompt_sha256=hashlib.sha256(
                         (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
                     ).hexdigest(),
@@ -1218,6 +1247,8 @@ class RequirementAuditCoordinator:
                     placement_response_paths=tuple(
                         item.relative_path for item in execution.raw_response_artifacts
                     ),
+                    auto_references=None if auto is None else auto.evidence,
+                    auto_reference_payload=auto,
                 )
             # Placement codes say which check stopped an added object; they are fixed
             # application identifiers, filtered again so no other text can pass.
@@ -1561,6 +1592,7 @@ class RequirementAuditCoordinator:
             audit_plan_sha256=canonical_plan_sha256(execution.plan),
             placement_proposal=auto.placement_proposal,
             placement_receipt=auto.placement_receipt,
+            placement_answerers=auto.placement_answerers,
             placement_prompt_sha256=auto.placement_prompt_sha256,
             placement_response_sha256s=auto.evidence.placement_response_sha256s,
             auto_references=auto.evidence,
@@ -1698,39 +1730,40 @@ class RequirementAuditCoordinator:
             image_reading=image_reading,
         )
 
-    async def _run_auto_references(
+    async def _run_auto_stage_call(
         self,
+        *,
         invocation: CorrectionGateInvocation,
         ledger: RequirementLedger,
-        execution: AuditExecution,
-        merged_plan: MergedEditPlan | None = None,
+        plan: AuditPlan,
+        merged_plan: MergedEditPlan | None,
+        receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None,
+        call: Callable[
+            [
+                AutoReferenceStage,
+                ReaderIdentity | None,
+                MergedConceptInput | None,
+                Callable[[], bool],
+            ],
+            AutoReferenceStageResult,
+        ],
+        require_placement: bool = False,
     ) -> AutoReferenceStageResult | PreEditorOutcome | None:
-        """Run the R3-A3 stage in a worker thread; None when references are off.
-
-        Caller cancellation sets the stage's cancel flag and waits for its thread, so
-        no HTTP client or Qwen lease outlives the request. Any unexpected stage
-        error blocks the job (``auto_reference_stage_failed``). A merged plan hands the
-        stage its concept verdicts; building them is part of the guarded work.
-        """
-
         stage = self._auto_references
         if stage is None:
             return None
-        plan = execution.plan
         request = invocation.request
+        plan_sha256 = canonical_plan_sha256(plan)
         try:
-            receipt = execution_audit_receipt(execution)
             view = None if receipt is None else audit_receipt_view(receipt)
             writer = None if view is None else ReaderIdentity(view.provider_id, view.model_id)
         except Exception as error:
-            # The audit author is a stage input; a receipt that cannot be read stops the job
-            # with its closed class instead of escaping the gate unnamed.
             return _blocked(
                 request.request_id,
                 "auto_reference_stage_failed",
                 _auto_reference_failure_detail("stage_run", error),
                 ledger=ledger,
-                audit_plan_sha256=canonical_plan_sha256(plan),
+                audit_plan_sha256=plan_sha256,
             )
         merged_input = None
         if merged_plan is not None and self._merged is not None:
@@ -1742,31 +1775,11 @@ class RequirementAuditCoordinator:
                     "auto_reference_stage_failed",
                     _auto_reference_failure_detail("concept_input", error),
                     ledger=ledger,
-                    audit_plan_sha256=canonical_plan_sha256(plan),
+                    audit_plan_sha256=plan_sha256,
                 )
         cancel = threading.Event()
         task = asyncio.create_task(
-            asyncio.to_thread(
-                stage.run,
-                request=request,
-                original=invocation.planning.original_prompt,
-                source=invocation.audit.source_image,
-                # D17 and T6: explicit ids, audited reference images or a curator
-                # reference bundle each keep the explicit-reference path.
-                explicit_references=bool(
-                    request.explicit_reference_ids
-                    or invocation.audit.reference_images
-                    or invocation.curator_reference_bundle
-                ),
-                ledger=ledger,
-                plan=plan,
-                context=invocation.audit.validation_context(),
-                cancelled=cancel.is_set,
-                frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
-                merged=merged_input,
-                model_writer=writer,
-                count_review=execution.count_review,
-            )
+            asyncio.to_thread(call, stage, writer, merged_input, cancel.is_set)
         )
         try:
             result = await asyncio.shield(task)
@@ -1784,22 +1797,127 @@ class RequirementAuditCoordinator:
                 "auto_reference_stage_failed",
                 _auto_reference_failure_detail("stage_run", error),
                 ledger=ledger,
-                audit_plan_sha256=canonical_plan_sha256(plan),
+                audit_plan_sha256=plan_sha256,
             )
         if (
             not isinstance(result, AutoReferenceStageResult)
             or result.evidence.ledger_sha256 != ledger.sha256
             or not isinstance(result.plan, AuditPlan)
             or (result.plan is not plan) != (result.evidence.plan_synthesis is not None)
+            or (
+                require_placement
+                and not isinstance(result.placement_proposal, PendingPlacementEvidence)
+            )
         ):
             return _blocked(
                 request.request_id,
                 "auto_reference_stage_failed",
                 _auto_reference_failure_detail("stage_result"),
                 ledger=ledger,
-                audit_plan_sha256=canonical_plan_sha256(plan),
+                audit_plan_sha256=plan_sha256,
             )
         return result
+
+    async def _run_auto_references(
+        self,
+        invocation: CorrectionGateInvocation,
+        ledger: RequirementLedger,
+        execution: AuditExecution,
+        merged_plan: MergedEditPlan | None = None,
+    ) -> AutoReferenceStageResult | PreEditorOutcome | None:
+        """Run the R3-A3 stage in a worker thread; None when references are off.
+
+        Caller cancellation sets the stage's cancel flag and waits for its thread, so
+        no HTTP client or Qwen lease outlives the request. Any unexpected stage
+        error blocks the job (``auto_reference_stage_failed``). A merged plan hands the
+        stage its concept verdicts; building them is part of the guarded work.
+        """
+
+        plan = execution.plan
+        request = invocation.request
+        try:
+            receipt = execution_audit_receipt(execution)
+        except Exception as error:
+            # The audit author is a stage input; a receipt that cannot be read stops the job
+            # with its closed class instead of escaping the gate unnamed.
+            return _blocked(
+                request.request_id,
+                "auto_reference_stage_failed",
+                _auto_reference_failure_detail("stage_run", error),
+                ledger=ledger,
+                audit_plan_sha256=canonical_plan_sha256(plan),
+            )
+        explicit_references = bool(
+            request.explicit_reference_ids
+            or invocation.audit.reference_images
+            or invocation.curator_reference_bundle
+        )
+        return await self._run_auto_stage_call(
+            invocation=invocation,
+            ledger=ledger,
+            plan=plan,
+            merged_plan=merged_plan,
+            receipt=receipt,
+            call=lambda stage, writer, merged_input, is_cancelled: stage.run(
+                request=request,
+                original=invocation.planning.original_prompt,
+                source=invocation.audit.source_image,
+                # D17 and T6: explicit ids, audited reference images or a curator
+                # reference bundle each keep the explicit-reference path.
+                explicit_references=explicit_references,
+                ledger=ledger,
+                plan=plan,
+                context=invocation.audit.validation_context(),
+                cancelled=is_cancelled,
+                frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
+                merged=merged_input,
+                model_writer=writer,
+                count_review=execution.count_review,
+            ),
+        )
+
+    async def _run_auto_references_for_placement(
+        self,
+        invocation: CorrectionGateInvocation,
+        ledger: RequirementLedger,
+        execution: AuditExecution,
+        pending_placement: PendingPlacementEvidence,
+        placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2,
+        merged_plan: MergedEditPlan | None = None,
+    ) -> AutoReferenceStageResult | PreEditorOutcome | None:
+        """Bind automatic references to an auditor-planned Path A placement proposal."""
+
+        plan = execution.plan
+        request = invocation.request
+        explicit_references = bool(
+            request.explicit_reference_ids
+            or invocation.audit.reference_images
+            or invocation.curator_reference_bundle
+        )
+        return await self._run_auto_stage_call(
+            invocation=invocation,
+            ledger=ledger,
+            plan=plan,
+            merged_plan=merged_plan,
+            receipt=placement_receipt,
+            require_placement=True,
+            call=lambda stage, writer, merged_input, is_cancelled: stage.run_for_placement(
+                request=request,
+                original=invocation.planning.original_prompt,
+                source=invocation.audit.source_image,
+                explicit_references=explicit_references,
+                ledger=ledger,
+                stopped_plan=plan,
+                placement_proposal=pending_placement,
+                context=invocation.audit.validation_context(),
+                cancelled=is_cancelled,
+                frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
+                merged=merged_input,
+                model_writer=writer,
+                placement_answerers=execution.answerers,
+                count_review=execution.count_review,
+            ),
+        )
 
 
 class GatedReviewedCorrectionComposer:
@@ -2121,6 +2239,9 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
         raise BundleRefusalError("audit_receipt", "review bundle carries two audit receipts")
     receipt = bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt
+    if receipt is not None and bundle.placement_receipt is not None:
+        raise BundleRefusalError("audit_receipt", "review bundle carries two audit receipts")
+    author_receipt = receipt if receipt is not None else bundle.placement_receipt
     proof = None if bundle.auto_references is None else bundle.auto_references.model_text_reading
     if proof is not None:
         if not proof.roster or proof.roster[0] != bundle.source_sha256:
@@ -2128,8 +2249,8 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
                 "model_text_reading",
                 "model-text reading source roster differs from the review bundle",
             )
-        if receipt is not None:
-            author = audit_receipt_view(receipt)
+        if author_receipt is not None:
+            author = audit_receipt_view(author_receipt)
             if any(
                 (item.provider_id, item.model_id) != (author.provider_id, author.model_id)
                 for item in proof.writers
@@ -2138,6 +2259,19 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
                     "model_text_reading",
                     "model-text reading writer differs from the actual audit author",
                 )
+    if bundle.placement_receipt is not None:
+        try:
+            bind_placement_receipt(
+                audit_receipt_view(bundle.placement_receipt),
+                request_id=bundle.request_id,
+                source_sha256=bundle.source_sha256,
+                original_prompt_sha256=bundle.original_prompt_sha256,
+                plan_sha256=None,
+            )
+        except AuditReceiptError as error:
+            raise BundleRefusalError(
+                "audit_receipt", "audit receipt does not match the frozen review bundle"
+            ) from error
     if receipt is not None:
         try:
             bind_audit_receipt(
@@ -2151,6 +2285,41 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
             raise BundleRefusalError(
                 "audit_receipt", "audit receipt does not match the frozen review bundle"
             ) from error
+
+
+def bind_placement_receipt(
+    receipt: AuditReceiptView,
+    *,
+    request_id: str,
+    source_sha256: str,
+    original_prompt_sha256: str,
+    plan_sha256: str | None,
+) -> None:
+    """Bind a Path A (full audit) or Path B (auto-reference placement-only) receipt to the job."""
+    if (
+        receipt.stages
+        and receipt.protocol == "observation_first_v1"
+        and all(stage == STAGE_PLACEMENT for stage in receipt.stages)
+        and receipt.artifacts
+        and all(path.startswith("auto-reference-reply/") for path, _ in receipt.artifacts)
+    ):
+        if (
+            receipt.request_id != request_id
+            or receipt.source_sha256 != source_sha256
+            or receipt.original_prompt_sha256 != original_prompt_sha256
+            or (plan_sha256 is not None and receipt.plan_sha256 != plan_sha256)
+            or len(receipt.answering_models) != len(receipt.stages)
+            or any(model != receipt.model_id for model in receipt.answering_models)
+        ):
+            raise AuditReceiptError("placement receipt does not match the job binding")
+        return
+    bind_audit_receipt(
+        receipt,
+        request_id=request_id,
+        source_sha256=source_sha256,
+        original_prompt_sha256=original_prompt_sha256,
+        plan_sha256=plan_sha256,
+    )
 
 
 def _validate_auto_reference_binding(

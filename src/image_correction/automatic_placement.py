@@ -28,7 +28,18 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     PlacementPlanData,
     RegionKind,
+    RequirementKind,
 )
+from image_correction.audit_receipt import (
+    AuditExecutionReceiptV2,
+    AuditReceiptError,
+    audit_receipt_view,
+    parse_audit_receipt,
+)
+from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.auto_reference_artifacts import StoredReplyError, verify_stored_replies
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
+from image_correction.auto_reference_synthesis import verify_auto_plan
 from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, AutomaticRefusal
 from image_correction.config import (
     AutomaticAddSettings,
@@ -41,7 +52,11 @@ from image_correction.contracts import (
     RegistryId,
     Sha256Digest,
 )
-from image_correction.correction_gate import CorrectionReviewBundle, PreEditorOutcome
+from image_correction.correction_gate import (
+    CorrectionReviewBundle,
+    PreEditorOutcome,
+    bind_placement_receipt,
+)
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionJobStore,
@@ -222,6 +237,11 @@ class AutomaticPlacementRecord(_RecordData):
     editor_seed: Annotated[int, Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)] | None
     # The frozen limits in force; the registry compares them with the live configuration.
     limits: AutomaticAddSettings
+    # Decision 804: SHA-256 of canonical ``AutoReferenceEvidence`` JSON; omitted when None so
+    # records without automatic references keep their exact serialized bytes.
+    auto_references_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,6 +476,7 @@ def derive_selection(
     planning: PlacementPlanningSettings,
     guard: PlacementSemanticGuardSettings | None,
     limits: AutomaticAddSettings,
+    auto_references: AutoReferenceEvidence | None = None,
 ) -> DerivedSelection:
     """Re-run C2 on the stored evidence, then apply the automatic limits.
 
@@ -481,6 +502,18 @@ def derive_selection(
         or enhanced_sha256 != ledger.enhanced_prompt_sha256
     ):
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    if auto_references is not None:
+        if (
+            guard is None
+            or auto_references.ledger_sha256 != ledger.sha256
+            or auto_references.plan_synthesis is not None
+        ):
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        entities = {item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY}
+        recorded = {item.ledger_id for item in auto_references.keywords}
+        recorded |= {item.requirement_id for item in auto_references.excluded}
+        if not recorded <= entities:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     verdicts, edits = planning_readings(ledger, evidence)
     placement_limit = placement_limits(
         planning, guard, ordinal_requests=limits.ordinal_requests, automatic=True
@@ -554,6 +587,23 @@ def derive_selection(
         )
     except (ValidationError, ValueError) as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    if auto_references is not None:
+        try:
+            verify_auto_plan(auto_references, data)
+        except (KeyError, TypeError, ValueError) as error:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+        has_ref_edit = any(item.decision == "reference_edit" for item in auto_references.keywords)
+        proof = auto_references.model_text_reading
+        if has_ref_edit:
+            if (
+                auto_references.bundle_sha256 is None
+                or proof is None
+                or not proof.roster
+                or proof.roster[0] != request.source_sha256
+            ):
+                raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        elif proof is not None:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     placement_regions = tuple(item for item in data.regions if item.kind is RegionKind.PLACEMENT)
     if not placement_regions or len(data.edits) != len(decisions):
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
@@ -657,7 +707,13 @@ def build_record(
     service_id: str,
     capability_id: str,
     editor_seed: int | None,
+    auto_references: AutoReferenceEvidence | None = None,
 ) -> AutomaticPlacementRecord:
+    auto_digest = (
+        None
+        if auto_references is None
+        else hashlib.sha256(canonical_data(auto_references.model_dump(mode="json"))).hexdigest()
+    )
     return AutomaticPlacementRecord(
         schema_version=AUTOMATIC_PLACEMENT_SCHEMA,
         actor_id=AUTOMATIC_REVIEWER_ID,
@@ -689,14 +745,11 @@ def build_record(
         capability_id=capability_id,
         editor_seed=editor_seed,
         limits=limits,
+        auto_references_sha256=auto_digest,
     )
 
 
-def planning_inputs(
-    planning_evidence: bytes,
-) -> tuple[RequirementLedger, PendingPlacementEvidence, str]:
-    """Decode the stored PLANNING_EVIDENCE of a stopped ADD plan; any doubt raises."""
-
+def _decode_planning_dict(planning_evidence: bytes) -> dict[str, Any]:
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
@@ -709,13 +762,33 @@ def planning_inputs(
         raw = loads_bounded(
             planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique
         )
-        if not isinstance(raw, dict) or raw.get("status") != "needs_review":
-            raise ValueError("planning evidence is not a stopped placement plan")
+    except (UnicodeDecodeError, RecursionError) as error:
+        raise ValueError("planning evidence is not decodable") from error
+    if not isinstance(raw, dict) or raw.get("status") != "needs_review":
+        raise ValueError("planning evidence is not a stopped placement plan")
+    return raw
+
+
+def planning_inputs_with_references(
+    planning_evidence: bytes,
+) -> tuple[RequirementLedger, PendingPlacementEvidence, str, AutoReferenceEvidence | None]:
+    """Decode the stored PLANNING_EVIDENCE of a stopped ADD plan including ``auto_references``."""
+
+    try:
+        raw = _decode_planning_dict(planning_evidence)
         ledger = RequirementLedger.model_validate(raw["ledger"])
         if canonical_data(raw["ledger"]) != canonical_data(ledger.model_dump(mode="json")):
             raise ValueError("planning ledger wire representation changed")
-        if raw.get("ledger_sha256") != ledger.sha256 or raw.get("auto_references") is not None:
+        if raw.get("ledger_sha256") != ledger.sha256:
             raise ValueError("planning ledger digest differs")
+        raw_auto = raw.get("auto_references")
+        auto_references: AutoReferenceEvidence | None = None
+        if raw_auto is not None:
+            auto_references = AutoReferenceEvidence.model_validate(raw_auto)
+            if canonical_data(raw_auto) != canonical_data(auto_references.model_dump(mode="json")):
+                raise ValueError("planning automatic reference representation changed")
+            if auto_references.ledger_sha256 != ledger.sha256:
+                raise ValueError("planning automatic reference ledger digest differs")
         evidence = PendingPlacementEvidence.model_validate_json(
             canonical_data(raw["placement_proposal"])
         )
@@ -724,7 +797,85 @@ def planning_inputs(
             raise ValueError("planning plan digest is missing")
     except (KeyError, TypeError, ValidationError, UnicodeDecodeError, RecursionError) as error:
         raise ValueError("planning evidence is not decodable") from error
+    return ledger, evidence, stopped, auto_references
+
+
+def planning_inputs(
+    planning_evidence: bytes,
+) -> tuple[RequirementLedger, PendingPlacementEvidence, str]:
+    """Decode the stored PLANNING_EVIDENCE of a stopped ADD plan; any doubt raises."""
+
+    ledger, evidence, stopped, _ = planning_inputs_with_references(planning_evidence)
     return ledger, evidence, stopped
+
+
+def _verify_auto_reference_placement_binding(
+    *,
+    planning_bytes: bytes,
+    request: CorrectionRequest | CorrectionRequestV06,
+    ledger: RequirementLedger,
+    stopped_plan_sha256: str,
+    auto_references: AutoReferenceEvidence,
+) -> tuple[QwenAuditExecutionReceipt | AuditExecutionReceiptV2, tuple[str, ...]]:
+    """Bind ``auto_references`` receipt, answerers and model-text writers to planning bytes."""
+
+    try:
+        raw = _decode_planning_dict(planning_bytes)
+        receipt = parse_audit_receipt(raw["placement_receipt"])
+        author = audit_receipt_view(receipt)
+        bind_placement_receipt(
+            author,
+            request_id=request.request_id,
+            source_sha256=request.source_sha256,
+            original_prompt_sha256=ledger.original_prompt_sha256,
+            plan_sha256=stopped_plan_sha256,
+        )
+    except (KeyError, TypeError, ValueError, AuditReceiptError) as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    is_route_zero = raw.get(PLACEMENT_ROUTE_KEY) is None
+    uses_store = bool(author.artifacts) and all(
+        relative.startswith("auto-reference-reply/") for relative, _ in author.artifacts
+    )
+    if uses_store:
+        raw_digests = raw.get("placement_response_sha256s")
+        if (
+            not is_route_zero
+            or not isinstance(raw_digests, list)
+            or not raw_digests
+            or any(not isinstance(item, str) for item in raw_digests)
+            or tuple(raw_digests) != auto_references.placement_response_sha256s
+        ):
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    raw_answerers = raw.get("placement_answerers")
+    if (
+        not isinstance(raw_answerers, list)
+        or not raw_answerers
+        or len(set(raw_answerers)) != len(raw_answerers)
+        or any(
+            not isinstance(item, str)
+            or not 1 <= len(item) <= 256
+            or any(char in item for char in "\r\n\x00")
+            for item in raw_answerers
+        )
+        or author.model_id not in raw_answerers
+    ):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    answerers = tuple(raw_answerers)
+    proof = auto_references.model_text_reading
+    if proof is not None:
+        if not proof.roster or proof.roster[0] != request.source_sha256 or not proof.writers:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        expected_answerers = {(author.provider_id, item) for item in answerers}
+        for writer in proof.writers:
+            if (writer.provider_id, writer.model_id) != (author.provider_id, author.model_id):
+                raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+            present = {
+                (writer.provider_id, writer.model_id),
+                *((extra.provider_id, extra.model_id) for extra in writer.additional_writers),
+            }
+            if not expected_answerers <= present:
+                raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    return receipt, answerers
 
 
 # Protocol-bound: the top-level key of a re-planned route's planning evidence naming its route.
@@ -912,9 +1063,19 @@ def verify_stored_record(
 
     try:
         record = decode_record(record_bytes)
-        ledger, evidence, stopped = planning_inputs(planning_evidence)
+        ledger, evidence, stopped, auto_references = planning_inputs_with_references(
+            planning_evidence
+        )
     except ValueError as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    if auto_references is not None:
+        _verify_auto_reference_placement_binding(
+            planning_bytes=planning_evidence,
+            request=request,
+            ledger=ledger,
+            stopped_plan_sha256=stopped,
+            auto_references=auto_references,
+        )
     derived = derive_selection(
         request=request,
         ledger=ledger,
@@ -923,6 +1084,7 @@ def verify_stored_record(
         planning=planning,
         guard=guard,
         limits=limits,
+        auto_references=auto_references,
     )
     expected = build_record(
         job_id=job_id,
@@ -939,6 +1101,7 @@ def verify_stored_record(
         service_id=record.service_id,
         capability_id=record.capability_id,
         editor_seed=record.editor_seed,
+        auto_references=auto_references,
     )
     if record != expected:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
@@ -1002,8 +1165,6 @@ def accept_automatic_placement(
     candidate exists (R-190). Nothing here is a human attestation.
     """
 
-    if outcome.auto_references is not None:
-        raise AutomaticRefusal("G02", REASON_AUTO_REFERENCE_UNSUPPORTED)
     if outcome.placement_proposal is None or outcome.ledger is None:
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
     evidence_records = [
@@ -1013,12 +1174,35 @@ def accept_automatic_placement(
     ]
     if len(evidence_records) != 1:
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    planning_bytes = store.read_artifact(evidence_records[0].artifact_id)
+    try:
+        raw = _decode_planning_dict(planning_bytes)
+        _, _, _, stored_auto = planning_inputs_with_references(planning_bytes)
+    except ValueError:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
+    if stored_auto != outcome.auto_references:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    if outcome.auto_references is not None:
+        try:
+            stored_receipt = parse_audit_receipt(raw["placement_receipt"])
+        except (KeyError, TypeError, ValueError):
+            raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
+        if (
+            stored_receipt != outcome.placement_receipt
+            or tuple(raw.get("placement_answerers") or ()) != outcome.placement_answerers
+            or (
+                bool(outcome.placement_response_sha256s)
+                and tuple(raw.get("placement_response_sha256s") or ())
+                != outcome.placement_response_sha256s
+            )
+        ):
+            raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
     return _record_selection(
         store=store,
         registry=registry,
         request=request,
         job=job,
-        planning_bytes=store.read_artifact(evidence_records[0].artifact_id),
+        planning_bytes=planning_bytes,
         planning=planning,
         guard=guard,
         limits=limits,
@@ -1146,7 +1330,22 @@ def _record_selection(
     from image_correction.support_assembly import policy_sha256 as policy_digest
 
     try:
-        ledger, evidence, stopped = planning_inputs(planning_bytes)
+        ledger, evidence, stopped, auto_references = planning_inputs_with_references(planning_bytes)
+        placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
+        if auto_references is not None:
+            placement_receipt, _ = _verify_auto_reference_placement_binding(
+                planning_bytes=planning_bytes,
+                request=request,
+                ledger=ledger,
+                stopped_plan_sha256=stopped,
+                auto_references=auto_references,
+            )
+            if auto_references.placement_response_sha256s:
+                verify_stored_replies(
+                    store,
+                    job.job_id,
+                    {"placement": auto_references.placement_response_sha256s},
+                )
         derived = derive_selection(
             request=request,
             ledger=ledger,
@@ -1155,10 +1354,11 @@ def _record_selection(
             planning=planning,
             guard=guard,
             limits=limits,
+            auto_references=auto_references,
         )
     except AutomaticPlacementError as error:
         raise AutomaticRefusal("G02", error.reason_code, error.detail) from None
-    except ValueError:
+    except (StoredReplyError, ValueError):
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
     record = build_record(
         job_id=job.job_id,
@@ -1175,6 +1375,7 @@ def _record_selection(
         service_id=service_id,
         capability_id=capability_id,
         editor_seed=editor_seed,
+        auto_references=auto_references,
     )
     try:
         record_bytes = encode_record(record)
@@ -1221,5 +1422,6 @@ def _record_selection(
         # The placement receipt binds the stopped plan and stays in PLANNING_EVIDENCE;
         # as in the human child bundle, the bundle's own receipt slot stays empty.
         qwen_live_receipt=None,
-        auto_references=None,
+        auto_references=auto_references,
+        placement_receipt=placement_receipt,
     )

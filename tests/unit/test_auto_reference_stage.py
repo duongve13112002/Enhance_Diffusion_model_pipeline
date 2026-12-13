@@ -952,3 +952,577 @@ def test_audit_splits_reduce_the_placement_repair_budget(
     _run(harness, ledger, original, _source(tmp_path))
     assert captured == [0]
     assert len(harness.judge.calls) == 2
+
+
+def test_wire_alias_path_b_end_to_end_records_and_verifies_model_identity(
+    tmp_path: Path, project_root: Path
+) -> None:
+    """F1 regression: GGUF wire-alias replies still record canonical model_identity in Path B."""
+    from contextlib import nullcontext
+    from datetime import timedelta
+
+    from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+    from image_correction.audit_receipt import configured_audit_identity
+    from image_correction.auto_reference_artifacts import StoredReply, store_replies
+    from image_correction.auto_reference_stage import (
+        AutoReferenceStage,
+        _cloud_placement_receipt,
+    )
+    from image_correction.automatic_placement import accept_automatic_placement
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+    from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+    from image_correction.correction_jobs import (
+        CorrectionArtifactKind,
+        CorrectionJobState,
+        CorrectionJobStore,
+        CorrectionStoreLimits,
+    )
+    from image_correction.correction_runtime import correction_request_sha256
+    from image_correction.evaluation_replay import canonical_plan_sha256
+    from image_correction.placement_verification import stored_placer_identities
+    from image_correction.qwen_client import OwnedRawResponse, QwenValidatedResult
+    from image_correction.requirement_runtime import auto_reference_stage_from_settings
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+    from tests.support.model_text import (
+        FIXTURE_WRITER,
+        configured_clear_reader,
+        enable_fixture_reader,
+        reading_job,
+    )
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD
+    from tests.unit.test_missing_object_placement import SAT, approved, verdicts
+
+    knowledge_cfg = {
+        "base_url": "http://127.0.0.1:8095",
+        "allow_remote_endpoint": False,
+        "api_key_file": ".secrets/correction-retrieval.key",
+        "tls_ca_bundle_file": None,
+        "connect_timeout_seconds": 5.0,
+        "read_timeout_seconds": 30.0,
+        "total_deadline_seconds": 120.0,
+        "max_attempts": 3,
+        "retry_backoff_seconds": 0.5,
+        "cancel_poll_interval_seconds": 0.05,
+        "max_bundle_bytes": 8388608,
+        "max_blob_bytes": 16777216,
+        "max_total_blob_bytes": 67108864,
+        "allowed_media_types": ["image/png", "image/jpeg", "image/webp"],
+    }
+    raw_cfg = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    planner_role = raw_cfg["vlm"]["roles"]["planner"]
+    raw_cfg["vlm"]["providers"][planner_role]["model_id"] = "qwen35-2b"
+    raw_cfg["vision"]["model_alias"] = "Qwen3.5-2B-Q4_K_M.gguf"
+    raw_cfg["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
+    raw_cfg["correction"]["references"]["mode"] = "auto"
+    raw_cfg["correction"]["references"]["synthesize_absent_add"] = True
+    raw_cfg["correction"]["references"]["knowledge"] = knowledge_cfg
+    raw_cfg["correction"]["references"]["negation_judgement"] = {
+        "mode": "vlm",
+        "timeout_seconds": 30,
+    }
+    enable_fixture_reader(raw_cfg)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), project_root)
+    assert configured_audit_identity(resolved).model_id == "qwen35-2b"
+
+    original, ledger = _ledger("entity:hat")
+    prompt = original.raw_content
+    req_id = ledger.requirements[0].id
+    correction = resolved.settings.correction
+    planner_settings = resolved.settings.requirement_planner
+    assert correction is not None and planner_settings is not None
+    base_req = _request()
+    built = _stage_bundle(
+        [(req_id, "hat", [Ref("hat-1", raw=0.9)])],
+        job_id=base_req.request_id,
+        ledger_sha256=ledger.sha256,
+    )
+    service = Service(built)
+    reply_payload = {
+        "object": "hat",
+        "count_form": "unquantified",
+        "count_value": 1,
+        "count_span": "hat",
+        "visible_count": 0,
+        "existing_boxes": [],
+        "scene_objects": [],
+        "new_boxes": [[250, 250, 750, 750]],
+        "status": "proposed",
+    }
+    reply_text = json.dumps(reply_payload, sort_keys=True)
+    reply_sha = hashlib.sha256(reply_text.encode("utf-8")).hexdigest()
+
+    def wire_alias_transport(**kwargs: Any) -> QwenValidatedResult[Any]:
+        parsed = kwargs["validator"](reply_payload)
+        raw = OwnedRawResponse(
+            owner_run_id=kwargs["owner_run_id"],
+            stage="placement",
+            content=reply_text,
+            sha256=reply_sha,
+            utf8_bytes=len(reply_text.encode("utf-8")),
+            response_id=None,
+            model="Qwen3.5-2B-Q4_K_M.gguf",
+            model_identity="qwen35-2b",
+            finish_reason="stop",
+        )
+        return QwenValidatedResult(value=parsed, raw_responses=(raw,), repaired=False)
+
+    stage_from_settings = auto_reference_stage_from_settings(
+        resolved,
+        planner_settings=planner_settings,
+        client_context=lambda: nullcontext(),  # type: ignore[arg-type,return-value]
+    )
+    stage_refs = _references(trigger="on_vlm_mismatch").model_copy(
+        update={"synthesize_absent_add": True}
+    )
+    stage = AutoReferenceStage(
+        settings=stage_refs,
+        planner_settings=PLANNER,
+        client_factory=lambda: knowledge_client(service),
+        judge=ScriptedJudge(default="absent"),
+        project_root=tmp_path,
+        max_source_bytes=1_000_000,
+        clock=lambda: NOW,
+        model_text_reader=configured_clear_reader(resolved),
+        placement_limits=stage_from_settings._placement_limits,
+        placement_transport=wire_alias_transport,
+        placement_writer_provider_id=stage_from_settings._placement_writer_provider_id,
+    )
+
+    from image_correction.observation_audit import PlacementOutcome, assemble_audit_plan
+
+    request = base_req.model_copy(
+        update={
+            "original_prompt": prompt,
+            "enhanced_prompt": None,
+            "policy": approved(placement_approval="review_required", max_extra_vlm_calls=1),
+        }
+    )
+    context = AuditPlanValidationContext(original_prompt=prompt, policy=request.policy)
+    stopped_plan = AuditPlan.validate_payload(
+        assemble_audit_plan(
+            ledger=ledger,
+            verdicts=verdicts(SAT),
+            proposals={},
+            placements=PlacementOutcome(),
+        ),
+        context=context,
+    )
+    with reading_job(prompt):
+        result = stage.run(
+            request=request,
+            original=original,
+            source=_source(tmp_path),
+            explicit_references=False,
+            ledger=ledger,
+            plan=stopped_plan,
+            context=context,
+            model_writer=FIXTURE_WRITER,
+        )
+
+    assert result.evidence.retrieval_failure is None, result.evidence
+    assert result.evidence.cap_reasons == (), (
+        result.evidence.keywords[0].decision,
+        result.evidence.keywords[0].decision_reason,
+        result.evidence.keywords[0].detail,
+        result.evidence.keywords[0].audit_verdict,
+        request.policy,
+        result.evidence.cap_reasons,
+    )
+    assert result.evidence.keywords[0].decision == "reference_edit", result.evidence.keywords
+    assert result.placement_receipt is not None, result.evidence
+    assert result.placement_receipt.model_id == "qwen35-2b"
+    assert result.placement_answerers == ("qwen35-2b",)
+    assert result.placement_proposal is not None
+
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    store = CorrectionJobStore(
+        tmp_path,
+        store_dir / "jobs.sqlite3",
+        store_dir / "artifacts",
+        CorrectionStoreLimits(
+            busy_timeout_ms=1000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
+            max_transaction_records=3,
+            max_recovery_jobs=10,
+            retention_seconds=0,
+        ),
+    )
+    req_sha = correction_request_sha256(request, source_bytes=SOURCE_PNG, reference_bundle=None)
+    job, _ = store.create_job(
+        request.request_id,
+        actor_id="wire-actor",
+        idempotency_key="wire-idem",
+        request_sha256=req_sha,
+        candidate_review_mode="automatic",
+        deadline_at=NOW + timedelta(minutes=5),
+    )
+    for state in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
+        job = store.transition(job.job_id, state, expected_etag=job.etag)
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.REQUEST,
+        "application/json",
+        request.model_dump_json().encode("utf-8"),
+    )
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE_PNG)
+    assert result.bundle_bytes is not None
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+        "application/json",
+        result.bundle_bytes,
+    )
+    for media_type, blob_bytes in result.blobs.values():
+        store.add_artifact(
+            job.job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, media_type, blob_bytes
+        )
+    store_replies(store, job.job_id, (StoredReply("placement", reply_sha, reply_text),))
+    outcome = PreEditorOutcome(
+        status=PreEditorStatus.NEEDS_REVIEW,
+        reason_codes=("placement_acceptance_required",),
+        request_id=request.request_id,
+        ledger_sha256=ledger.sha256,
+        ledger=ledger,
+        audit_plan_sha256=canonical_plan_sha256(stopped_plan),
+        placement_proposal=result.placement_proposal,
+        placement_receipt=result.placement_receipt,
+        placement_prompt_sha256=result.placement_prompt_sha256,
+        placement_answerers=result.placement_answerers,
+        placement_response_sha256s=result.evidence.placement_response_sha256s,
+        auto_references=result.evidence,
+    )
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.PLANNING_EVIDENCE,
+        "application/json",
+        outcome.model_dump_json().encode("utf-8"),
+    )
+    config_sha = runtime_config_sha256(resolved)
+    registry = ReviewedExecutionRegistry(
+        store, config_sha256=config_sha, resolved=resolved, now=lambda: NOW
+    )
+    routes = correction.candidate_policy.route_chain
+    bundle = accept_automatic_placement(
+        store=store,
+        registry=registry,
+        request=request,
+        job=job,
+        outcome=outcome,
+        planning=resolved.settings.placement_planning,
+        guard=resolved.settings.placement_semantic_guard,
+        limits=correction.review.automatic_add,
+        config_sha256=config_sha,
+        service_id=routes[0],
+        capability_id="cap-wire",
+        editor_seed=correction.review.placement_editor_seed,
+    )
+    assert bundle.auto_references == result.evidence
+    resolved_placement = registry.resolve_placement(job.job_id, actor_id=job.actor_id)
+    assert resolved_placement is not None
+    assert stored_placer_identities(
+        store, job.job_id, route_index=0, service_id=routes[0]
+    ).placers == frozenset({("local", "qwen35-2b")})
+
+    cloud_reply = OwnedRawResponse(
+        owner_run_id="wire-alias-job.cloud",
+        stage="placement",
+        content=reply_text,
+        sha256=reply_sha,
+        utf8_bytes=len(reply_text.encode("utf-8")),
+        response_id="msg-1",
+        model="claude-wire-alias",
+        model_identity="claude-haiku-5-5",
+        finish_reason="stop",
+        provider_id="claude",
+        request_sha256="a" * 64,
+        call_id_sha256="b" * 64,
+        prompt_revision="obs-v1",
+        identity_verified=True,
+    )
+    cloud_receipt = _cloud_placement_receipt(
+        request=request,
+        ledger=ledger,
+        plan=stopped_plan,
+        responses=(cloud_reply,),
+    )
+    assert cloud_receipt.model_id == "claude-haiku-5-5"
+    assert cloud_receipt.calls[0].answering_model_id == "claude-haiku-5-5"
+
+
+@pytest.mark.asyncio
+async def test_two_kind_path_a_with_auto_reference_stage_from_settings_under_max_one(
+    tmp_path: Path, project_root: Path
+) -> None:
+    """F2 regression: auto_reference_stage_from_settings propagates automatic/ordinal limits."""
+    from contextlib import contextmanager, nullcontext
+    from dataclasses import replace
+
+    from image_correction.audit_plan import AuditPlanValidationContext, PlacementPlanData
+    from image_correction.audit_service import QwenAuditService
+    from image_correction.auto_reference_stage import AutoReferenceStage
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+    from image_correction.correction_gate import PreEditorStatus, RequirementAuditCoordinator
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_client import QwenClient
+    from image_correction.requirement_planner import RequirementPlannerService
+    from image_correction.requirement_runtime import (
+        auto_reference_stage_from_settings,
+        placement_limits_from_settings,
+    )
+    from image_correction.vlm_prompts import VlmPromptRenderer
+    from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+    from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
+    from tests.support.model_text import (
+        configured_clear_reader,
+        enable_fixture_reader,
+        reading_job,
+    )
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD
+    from tests.unit.test_missing_object_placement import approved
+    from tests.unit.test_observation_audit import ScriptedTransport
+
+    knowledge_cfg = {
+        "base_url": "http://127.0.0.1:8095",
+        "allow_remote_endpoint": False,
+        "api_key_file": ".secrets/correction-retrieval.key",
+        "tls_ca_bundle_file": None,
+        "connect_timeout_seconds": 5.0,
+        "read_timeout_seconds": 30.0,
+        "total_deadline_seconds": 120.0,
+        "max_attempts": 3,
+        "retry_backoff_seconds": 0.5,
+        "cancel_poll_interval_seconds": 0.05,
+        "max_bundle_bytes": 8388608,
+        "max_blob_bytes": 16777216,
+        "max_total_blob_bytes": 67108864,
+        "allowed_media_types": ["image/png", "image/jpeg", "image/webp"],
+    }
+    raw_cfg = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    assert raw_cfg["placement_planning"]["max_placements_per_audit"] == 1
+    raw_cfg["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
+    raw_cfg["correction"]["references"]["mode"] = "auto"
+    raw_cfg["correction"]["references"]["synthesize_absent_add"] = True
+    raw_cfg["correction"]["references"]["knowledge"] = knowledge_cfg
+    raw_cfg["correction"]["references"]["negation_judgement"] = {
+        "mode": "vlm",
+        "timeout_seconds": 30,
+    }
+    raw_cfg["correction"]["review"]["mode"] = "automatic"
+    raw_cfg["correction"]["review"]["automatic_add"]["enabled"] = True
+    raw_cfg["correction"]["review"]["automatic_add"]["ordinal_requests"] = True
+    enable_fixture_reader(raw_cfg)
+
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), project_root)
+    planner_settings = resolved.settings.requirement_planner
+    assert planner_settings is not None
+    stage_from_settings = auto_reference_stage_from_settings(
+        resolved,
+        planner_settings=planner_settings,
+        client_context=lambda: nullcontext(),  # type: ignore[arg-type,return-value]
+    )
+    assert resolved.settings.correction is not None
+    expected_auditor_limits = placement_limits_from_settings(
+        resolved.settings.placement_planning,
+        resolved.settings.placement_semantic_guard,
+        ordinal_requests=True,
+        automatic=True,
+        planning_budget_seconds=resolved.settings.correction.service.planning_timeout_seconds,
+    )
+    assert stage_from_settings._placement_limits is not None
+    assert stage_from_settings._placement_limits == expected_auditor_limits
+    assert stage_from_settings._placement_limits.max_placements_per_audit == 1
+    assert stage_from_settings._placement_limits.automatic is True
+    assert stage_from_settings._placement_limits.ordinal_requests is True
+
+    # Non-default profile override must propagate rather than pinning True in source (dec. 315).
+    raw_off = {**raw_cfg, "correction": json.loads(json.dumps(raw_cfg["correction"]))}
+    raw_off["correction"]["review"]["automatic_add"]["enabled"] = False
+    raw_off["correction"]["review"]["automatic_add"]["ordinal_requests"] = False
+    resolved_off = resolve_runtime_settings(RuntimeSettings.model_validate(raw_off), project_root)
+    planner_off = resolved_off.settings.requirement_planner
+    assert planner_off is not None
+    off_limits = auto_reference_stage_from_settings(
+        resolved_off,
+        planner_settings=planner_off,
+        client_context=lambda: nullcontext(),  # type: ignore[arg-type,return-value]
+    )._placement_limits
+    assert off_limits is not None
+    assert off_limits.automatic is False
+    assert off_limits.ordinal_requests is False
+
+    original_env, ledger = _ledger("entity:hat, entity:scarf")
+    prompt = original_env.raw_content
+    r_hat, r_scarf = ledger.requirements
+    base_invocation = _auditable_gate_invocation(tmp_path)
+    built = _stage_bundle(
+        [
+            (r_hat.id, "hat", [Ref("hat-1", raw=0.9)]),
+            (r_scarf.id, "scarf", [Ref("scarf-1", raw=0.9)]),
+        ],
+        job_id=base_invocation.request.request_id,
+        ledger_sha256=ledger.sha256,
+    )
+    service = Service(built)
+    limits = stage_from_settings._placement_limits
+    policy = approved(placement_approval="review_required", max_extra_vlm_calls=2)
+    observed = {
+        "r0": {"requirement": "hat", "evidence": "No hat.", "answer": "no - missing"},
+        "r1": {"requirement": "scarf", "evidence": "No scarf.", "answer": "no - missing"},
+    }
+    proposed = {
+        "r0": {
+            "requirement": "hat",
+            "instruction": "Add a hat.",
+            "action": "add_missing_object",
+            "target": "hat",
+            "selection": "one",
+        },
+        "r1": {
+            "requirement": "scarf",
+            "instruction": "Add a scarf.",
+            "action": "add_missing_object",
+            "target": "scarf",
+            "selection": "one",
+        },
+    }
+    reply_hat = {
+        "object": "hat",
+        "count_form": "unquantified",
+        "count_value": 1,
+        "count_span": "hat",
+        "visible_count": 0,
+        "existing_boxes": [],
+        "scene_objects": [],
+        "keep": {"k0": {"item": "scarf", "boxes": []}},
+        "new_boxes": [[100, 100, 300, 300]],
+        "status": "proposed",
+    }
+    reply_scarf = {
+        "object": "scarf",
+        "count_form": "unquantified",
+        "count_value": 1,
+        "count_span": "scarf",
+        "visible_count": 0,
+        "existing_boxes": [],
+        "scene_objects": [],
+        "keep": {"k0": {"item": "hat", "boxes": []}},
+        "new_boxes": [[400, 400, 650, 650]],
+        "status": "proposed",
+    }
+    transport = ScriptedTransport(
+        [
+            json.dumps(observed),
+            json.dumps(proposed),
+            json.dumps({"kind_0": reply_hat, "kind_1": reply_scarf}),
+        ]
+    )
+
+    @contextmanager
+    def audit_ctx() -> Any:
+        with QwenClient(
+            project_root=tmp_path,
+            config=QwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1", expected_model="qwen35-2b"
+            ),
+            transport=transport,
+        ) as client:
+            yield client
+
+    auditor = QwenAuditService(
+        paths=ProjectPaths(tmp_path),
+        renderer=VlmPromptRenderer(project_root),
+        client_context=audit_ctx,
+        protocol="observation_first_v1",
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
+        placement=limits,
+    )
+
+    request = base_invocation.request.model_copy(
+        update={"original_prompt": prompt, "enhanced_prompt": None, "policy": policy}
+    )
+    invocation = replace(
+        base_invocation,
+        request=request,
+        planning=base_invocation.planning.model_copy(
+            update={"original_prompt": original_env, "enhanced_prompt": None}
+        ),
+        audit=replace(base_invocation.audit, request=request),
+    )
+
+    class _TwoKindPlanner(RequirementPlannerService):
+        def __init__(self, inner: RequirementPlannerService) -> None:
+            self._inner = inner
+
+        async def plan(self, planner_invocation: Any) -> Any:
+            result = await self._inner.plan(planner_invocation)
+            return result.model_copy(
+                update={"ledger": ledger, "decision": type(result.decision).COMPLETE}
+            )
+
+    correction = resolved.settings.correction
+    assert correction is not None
+    stage_refs = correction.references.model_copy(
+        update={
+            "knowledge": _references().knowledge,
+            "negation_judgement": _references().negation_judgement,
+            "frozen_reuse_unproven_negation": _references().frozen_reuse_unproven_negation,
+        }
+    )
+    stage = AutoReferenceStage(
+        settings=stage_refs,
+        planner_settings=PLANNER,
+        client_factory=lambda: knowledge_client(service),
+        judge=ScriptedJudge(default="absent"),
+        project_root=tmp_path,
+        max_source_bytes=1_000_000,
+        clock=lambda: NOW,
+        model_text_reader=configured_clear_reader(resolved),
+        placement_limits=limits,
+        placement_transport=stage_from_settings._placement_transport,
+        placement_writer_provider_id=stage_from_settings._placement_writer_provider_id,
+    )
+    coordinator = RequirementAuditCoordinator(
+        planner=_TwoKindPlanner(_coordinator(ScriptedAuditor(mode="edit"))._planner),
+        auditor=auditor,  # type: ignore[arg-type]
+        auto_references=stage,
+    )
+    with reading_job(prompt):
+        outcome = await coordinator.run(invocation)
+
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.auto_references is not None, outcome
+    assert [
+        (item.decision, item.decision_reason, item.edit_ids)
+        for item in outcome.auto_references.keywords
+    ] == [
+        ("reference_edit", "covered_edit", ("edit_add_0",)),
+        ("reference_edit", "covered_edit", ("edit_add_1",)),
+    ]
+    assert outcome.placement_proposal is not None
+    context = AuditPlanValidationContext(original_prompt=prompt, policy=policy)
+    synthesized_plan = PlacementPlanData.validate_payload(
+        outcome.placement_proposal.candidate_plan_payload,
+        context=context,
+    )
+    assert [(edit.id, edit.requirement_ids) for edit in synthesized_plan.edits] == [
+        ("edit_add_0", (r_hat.id,)),
+        ("edit_add_1", (r_scarf.id,)),
+    ]
+    assert outcome.auto_references.cap_reasons == ()

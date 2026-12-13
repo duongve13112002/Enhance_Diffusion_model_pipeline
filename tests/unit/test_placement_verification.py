@@ -1027,3 +1027,144 @@ def test_a_merged_escalation_counts_the_local_member_too() -> None:
     facts = pv.verifier_facts(double)  # type: ignore[arg-type]
     assert facts is not None and facts.members == (HAIKU, PLACER)
     assert judge(verifier=facts).reasons == (pv.REASON_NOT_INDEPENDENT,)
+
+
+def test_attack_05_stored_placer_identities_requires_answerers_for_independent_check(
+    tmp_path: Any,
+) -> None:
+    import hashlib
+    import json
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+
+    from image_correction.automatic_placement import (
+        AUTOMATIC_PLACEMENT_MEDIA_TYPE,
+        AutomaticPlacementRecord,
+        encode_record,
+    )
+    from image_correction.correction_jobs import (
+        CorrectionArtifactKind,
+        CorrectionJobState,
+        CorrectionJobStore,
+        CorrectionStoreLimits,
+    )
+
+    root = Path(__file__).resolve().parents[2]
+    store = CorrectionJobStore(
+        root,
+        tmp_path / "jobs.sqlite3",
+        tmp_path / "artifacts",
+        CorrectionStoreLimits(
+            busy_timeout_ms=1000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
+            max_transaction_records=3,
+            max_recovery_jobs=10,
+            retention_seconds=0,
+        ),
+    )
+    from image_correction.config import load_runtime_settings
+    from tests.unit.reviewed_placement_fixtures import placement_fixture
+
+    dev_add_limits = load_runtime_settings("configs/dev.yaml", root).settings.correction
+    assert dev_add_limits is not None and dev_add_limits.review.automatic_add is not None
+    fx = placement_fixture("A3")
+    raw = json.loads(fx.stopped_evidence_bytes)
+    raw["placement_answerers"] = ["qwen35-2b"]
+    bound_bytes = json.dumps(raw, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    job, _ = store.create_job(
+        fx.proposal.parent_job_id,
+        actor_id="actor-1",
+        idempotency_key="atk-05-bound",
+        request_sha256="1" * 64,
+        candidate_review_mode="automatic",
+        deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    job = store.transition(job.job_id, CorrectionJobState.QUEUED, expected_etag=job.etag)
+    job = store.transition(job.job_id, CorrectionJobState.PLANNING, expected_etag=job.etag)
+    store.add_artifact(
+        job.job_id, CorrectionArtifactKind.PLANNING_EVIDENCE, "application/json", bound_bytes
+    )
+    rec = AutomaticPlacementRecord(
+        schema_version="correction-automatic-placement-v1",
+        actor_id="automatic-mode",
+        job_id=job.job_id,
+        job_actor_id="actor-1",
+        request_sha256="1" * 64,
+        planning_evidence_sha256=hashlib.sha256(bound_bytes).hexdigest(),
+        stopped_plan_sha256=raw["audit_plan_sha256"],
+        plan_sha256="2" * 64,
+        reply_sha256="3" * 64,
+        source_sha256=fx.proposal.parent_request.source_sha256,
+        source_width=8,
+        source_height=8,
+        config_sha256="4" * 64,
+        policy_sha256="5" * 64,
+        ledger_sha256=raw["ledger_sha256"],
+        boxes=((250, 250, 750, 750),),
+        host_region_id=None,
+        service_id="sdxl",
+        capability_id="cap",
+        editor_seed=None,
+        limits=dev_add_limits.review.automatic_add,
+        auto_references_sha256="6" * 64,
+    )
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.AUTOMATIC_PLACEMENT,
+        AUTOMATIC_PLACEMENT_MEDIA_TYPE,
+        encode_record(rec),
+    )
+    stored = pv.stored_placer_identities(store, job.job_id, route_index=0, service_id="sdxl")
+    assert stored is not None and stored.placers == frozenset({PLACER})
+    assert pv.judge_placement_verification(
+        policy=POLICY, placers=stored.placers, verifier=verifier_facts(), checks=check_facts()
+    ).verified
+    assert pv.judge_placement_verification(
+        policy=pv.PlacementVerificationPolicy("independent", (pv.ListedVerifier(*PLACER),)),
+        placers=stored.placers,
+        verifier=verifier_facts(verifier=PLACER, members=(PLACER,), relation="same_model"),
+        checks=check_facts(),
+    ).reasons == (pv.REASON_NOT_INDEPENDENT,)
+
+    # Missing or empty placement_answerers returns None -> REASON_IDENTITY_UNBOUND.
+    for index, bad_answerers in enumerate((None, [], ["other-model"])):
+        bad_raw = dict(raw)
+        if bad_answerers is None:
+            bad_raw.pop("placement_answerers", None)
+        else:
+            bad_raw["placement_answerers"] = bad_answerers
+        bad_bytes = json.dumps(bad_raw, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        bad_job, _ = store.create_job(
+            f"{job.job_id}-bad-{index}",
+            actor_id="actor-1",
+            idempotency_key=f"atk-05-bad-{index}",
+            request_sha256="1" * 64,
+            candidate_review_mode="automatic",
+            deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+        bad_rec = rec.model_copy(
+            update={
+                "job_id": bad_job.job_id,
+                "planning_evidence_sha256": hashlib.sha256(bad_bytes).hexdigest(),
+            }
+        )
+        store.add_artifact(
+            bad_job.job_id, CorrectionArtifactKind.PLANNING_EVIDENCE, "application/json", bad_bytes
+        )
+        store.add_artifact(
+            bad_job.job_id,
+            CorrectionArtifactKind.AUTOMATIC_PLACEMENT,
+            AUTOMATIC_PLACEMENT_MEDIA_TYPE,
+            encode_record(bad_rec),
+        )
+        missing = pv.stored_placer_identities(
+            store, bad_job.job_id, route_index=0, service_id="sdxl"
+        )
+        assert missing is None
+        assert pv.judge_placement_verification(
+            policy=POLICY,
+            placers=None,
+            verifier=verifier_facts(),
+            checks=check_facts(),
+        ).reasons == (pv.REASON_IDENTITY_UNBOUND,)

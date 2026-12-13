@@ -47,14 +47,24 @@ from image_correction.audit_plan import (
     RegionKind,
     RegionSelection,
 )
-from image_correction.audit_receipt import planner_evidence_source
+from image_correction.audit_receipt import parse_audit_receipt, planner_evidence_source
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     AutoReferenceBlob,
     dispatch_scope,
 )
+from image_correction.auto_reference_artifacts import StoredReplyError, verify_stored_replies
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
-from image_correction.automatic_placement import VerifiedAutomaticPlacement
+from image_correction.automatic_placement import (
+    AutomaticPlacementError,
+    VerifiedAutomaticPlacement,
+    _decode_planning_dict,
+    _verify_auto_reference_placement_binding,
+    active_placement_route,
+    planning_inputs_with_references,
+    replan_artifacts,
+    verify_stored_record,
+)
 from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, automatic_grant_expiry
 from image_correction.config import (
     CorrectionReferenceSettings,
@@ -795,13 +805,7 @@ class ReviewedExecutionRegistry:
         bytes are never trusted: the request, the stored planning evidence and the live
         configuration rebuild the expected record, which the stored bytes must equal.
         """
-        from image_correction.automatic_placement import (
-            AUTOMATIC_PLACEMENT_MEDIA_TYPE,
-            AutomaticPlacementError,
-            active_placement_route,
-            replan_artifacts,
-            verify_stored_record,
-        )
+        from image_correction.automatic_placement import AUTOMATIC_PLACEMENT_MEDIA_TYPE
 
         kinds = frozenset(item.kind for item in self._store.artifacts_for_job(job_id))
         if CorrectionArtifactKind.AUTOMATIC_PLACEMENT not in kinds:
@@ -888,7 +892,14 @@ class ReviewedExecutionRegistry:
                 config_sha256=self._config_sha256,
                 policy_sha256=policy_sha256(request.policy),
             )
-        except (AutomaticPlacementError, ValueError, TypeError) as error:
+            _, _, _, auto_references = planning_inputs_with_references(planning_bytes)
+            if auto_references is not None and auto_references.placement_response_sha256s:
+                verify_stored_replies(
+                    self._store,
+                    job_id,
+                    {"placement": auto_references.placement_response_sha256s},
+                )
+        except (AutomaticPlacementError, StoredReplyError, ValueError, TypeError) as error:
             raise ReviewedAuthorizationError("automatic placement binding changed") from error
         if (
             verified.record.service_id != route_chain[route_index]
@@ -2484,6 +2495,55 @@ class ReviewedExecutionRegistry:
                 resolved=self._resolved,
                 allow_cloud=audit_context.policy.allow_cloud is True,
             )
+            placement_receipt = None
+            kinds = frozenset(item.kind for item in self._store.artifacts_for_job(job_id))
+            if CorrectionArtifactKind.AUTOMATIC_PLACEMENT in kinds:
+                correction = (
+                    self._resolved.settings.correction
+                    if isinstance(self._resolved, ResolvedRuntimeSettings)
+                    else None
+                )
+                automatic_add = None if correction is None else correction.review.automatic_add
+                route_index = (
+                    0
+                    if automatic_add is None
+                    else active_placement_route(
+                        job,
+                        kinds,
+                        replan=automatic_add.placement_fallback == "replan",
+                    )
+                )
+                if route_index == 0:
+                    planning_bytes, _ = self._artifact_bytes(
+                        job_id, CorrectionArtifactKind.PLANNING_EVIDENCE
+                    )
+                else:
+                    verified = self._verified_automatic(job_id, actor_id=job.actor_id)
+                    if verified is None:
+                        raise ReviewedAuthorizationError("automatic placement binding changed")
+                    planning_bytes = verified[0].planning_evidence
+                raw_planning = _decode_planning_dict(planning_bytes)
+                placement_receipt = parse_audit_receipt(raw_planning["placement_receipt"])
+                _, _, stopped_plan_sha256, expected_auto = planning_inputs_with_references(
+                    planning_bytes
+                )
+                payload_auto = (
+                    None
+                    if payload.get("auto_references") is None
+                    else AutoReferenceEvidence.model_validate(payload["auto_references"])
+                )
+                if payload_auto != expected_auto:
+                    raise ReviewedAuthorizationError(
+                        "automatic reference evidence differs from planning evidence"
+                    )
+                if expected_auto is not None:
+                    _verify_auto_reference_placement_binding(
+                        planning_bytes=planning_bytes,
+                        request=self._stored_request_without_references(job_id),
+                        ledger=ledger,
+                        stopped_plan_sha256=stopped_plan_sha256,
+                        auto_references=expected_auto,
+                    )
             bundle = CorrectionReviewBundle.model_validate(
                 {
                     **payload,
@@ -2492,6 +2552,7 @@ class ReviewedExecutionRegistry:
                     "reconciliation": ObservationReconciliation.model_validate(
                         payload["reconciliation"]
                     ),
+                    "placement_receipt": placement_receipt,
                 }
             )
             if (

@@ -1022,10 +1022,18 @@ def _replan_automatic_placement(
     job deadline)`` and the repairs left by earlier plans. A resumed re-plan reuses its
     stored evidence. Every refusal is a named ``AutomaticRefusal``.
     """
+    from image_correction.audit_plan import AuditPlanValidationContext, PlacementPlanData
+    from image_correction.audit_receipt import audit_receipt_view
     from image_correction.audit_service import (
         AuditExecutionError,
         QwenAuditService,
         execution_audit_receipt,
+    )
+    from image_correction.auto_reference_evidence import AutoReferenceEvidence
+    from image_correction.auto_reference_synthesis import (
+        _verify_plan_reading,
+        read_plan_texts,
+        verify_auto_plan,
     )
     from image_correction.automatic_placement import (
         PLACEMENT_REPLAN_UNAVAILABLE,
@@ -1036,13 +1044,15 @@ def _replan_automatic_placement(
         PlacementRoute,
         accept_replanned_placement,
         automatic_reason_for_codes,
-        planning_inputs,
+        planning_inputs_with_references,
         planning_readings,
         replan_evidence_bytes,
         stored_replan_evidence,
     )
     from image_correction.automatic_review import AutomaticRefusal
     from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+    from image_correction.model_text_reader import ModelTextReadingError, bound_model_text_job
+    from image_correction.reader_judges import ReaderIdentity, ledger_model_authors
     from image_correction.reviewed_placement import PendingPlacementEvidence
 
     settings = resolved.settings
@@ -1081,7 +1091,7 @@ def _replan_automatic_placement(
             if i.kind is CorrectionArtifactKind.REPLAN_PLANNING_EVIDENCE
         ]
         try:
-            ledger, evidence, _ = planning_inputs(earlier[0])
+            ledger, evidence, _, auto_references = planning_inputs_with_references(earlier[0])
             verdicts, proposals = planning_readings(ledger, evidence)
             spent = _repairs_spent(earlier)
         except (ValueError, UnicodeDecodeError, RecursionError):
@@ -1133,6 +1143,81 @@ def _replan_automatic_placement(
                 automatic_reason_for_codes(execution.review_reason_codes, ledger)
                 or REASON_PROPOSAL_INVALID,
             )
+        pending_proposal = PendingPlacementEvidence.from_execution(execution.placement_proposal)
+        route_k_auto_references = auto_references
+        if auto_references is not None:
+            try:
+                route_k_plan = PlacementPlanData.validate_payload(
+                    pending_proposal.candidate_plan_payload,
+                    context=AuditPlanValidationContext(
+                        original_prompt=assets.request.original_prompt,
+                        policy=assets.request.policy,
+                    ),
+                )
+                proof = auto_references.model_text_reading
+                if proof is None:
+                    if any(item.decision == "reference_edit" for item in auto_references.keywords):
+                        raise ValueError("reference edit requires model-text reading")
+                    verify_auto_plan(auto_references, route_k_plan)
+                else:
+                    owners: dict[str, list[tuple[str, str | None]]] = {}
+                    for item in auto_references.keywords:
+                        if item.decision == "reference_edit":
+                            for edit_id in item.edit_ids:
+                                owners.setdefault(edit_id, []).append(
+                                    (item.ledger_id, item.subject)
+                                )
+                    author = audit_receipt_view(placement_receipt)
+                    answerer_set = {(author.provider_id, ans) for ans in execution.answerers}
+                    writers_match = bool(proof.writers) and all(
+                        (w.provider_id, w.model_id) == (author.provider_id, author.model_id)
+                        and answerer_set
+                        <= {
+                            (w.provider_id, w.model_id),
+                            *((a.provider_id, a.model_id) for a in w.additional_writers),
+                        }
+                        for w in proof.writers
+                    )
+                    if not (_verify_plan_reading(proof, route_k_plan, owners) and writers_match):
+                        reader = requirement_runtime.model_text_reader
+                        if reader is None:
+                            raise ModelTextReadingError("model_text_reader_unavailable")
+                        contributors = (
+                            *(ledger_model_authors(ledger) or ()),
+                            *(
+                                ReaderIdentity(author.provider_id, ans)
+                                for ans in execution.answerers
+                            ),
+                        )
+                        with bound_model_text_job(
+                            request_id=request.request_id,
+                            request_sha256=ledger.original_prompt_sha256,
+                            allow_cloud=request.policy.allow_cloud is True,
+                            cancelled=lambda: (
+                                (job.deadline_at - datetime.now(UTC)).total_seconds() <= 0
+                            ),
+                            remaining_seconds=lambda: (
+                                job.deadline_at - datetime.now(UTC)
+                            ).total_seconds(),
+                            replay=False,
+                        ):
+                            new_reading = read_plan_texts(
+                                route_k_plan,
+                                owners,
+                                model_text_reader=reader,
+                                model_writer=ReaderIdentity(author.provider_id, author.model_id),
+                                reference_roster=proof.roster,
+                                model_contributors=contributors,
+                            )
+                        route_k_auto_references = AutoReferenceEvidence.model_validate(
+                            {
+                                **auto_references.model_dump(mode="python"),
+                                "model_text_reading": new_reading,
+                            }
+                        )
+                        verify_auto_plan(route_k_auto_references, route_k_plan)
+            except (ModelTextReadingError, TypeError, ValueError):
+                raise AutomaticRefusal("G25", REASON_PROPOSAL_INVALID) from None
         outcome = PreEditorOutcome(
             status=PreEditorStatus.NEEDS_REVIEW,
             reason_codes=("placement_not_permitted",),
@@ -1140,9 +1225,7 @@ def _replan_automatic_placement(
             ledger_sha256=ledger.sha256,
             ledger=ledger,
             audit_plan_sha256=placement_receipt.plan_sha256,
-            placement_proposal=PendingPlacementEvidence.from_execution(
-                execution.placement_proposal
-            ),
+            placement_proposal=pending_proposal,
             placement_receipt=placement_receipt,
             placement_answerers=execution.answerers,
             placement_prompt_sha256=hashlib.sha256(
@@ -1154,6 +1237,7 @@ def _replan_automatic_placement(
             placement_response_paths=tuple(
                 item.relative_path for item in execution.raw_response_artifacts
             ),
+            auto_references=route_k_auto_references,
         )
         planning_bytes = replan_evidence_bytes(outcome, route)
         if len(planning_bytes) > correction.service.max_metadata_bytes:

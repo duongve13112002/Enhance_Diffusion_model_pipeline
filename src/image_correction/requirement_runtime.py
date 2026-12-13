@@ -1175,7 +1175,11 @@ def auto_reference_stage_from_settings(
         raise ValueError("references mode auto requires the knowledge client block")
     placement_limits = (
         placement_limits_from_settings(
-            resolved.settings.placement_planning, resolved.settings.placement_semantic_guard
+            resolved.settings.placement_planning,
+            resolved.settings.placement_semantic_guard,
+            ordinal_requests=_ordinal_requests_enabled(resolved),
+            automatic=_automatic_add_on(resolved),
+            planning_budget_seconds=_placement_budget_seconds(resolved),
         )
         if references.synthesize_absent_add
         and resolved.settings.placement_semantic_guard is not None
