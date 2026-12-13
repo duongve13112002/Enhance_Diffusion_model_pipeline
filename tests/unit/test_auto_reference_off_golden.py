@@ -115,7 +115,11 @@ from typing import Any
 import pytest
 from test_correction_gate import ScriptedAuditor, _coordinator, _gate_invocation
 
-from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    runtime_settings_identity_payload,
+)
 from image_correction.reviewed_authorizations import (
     _canonical_json,
     runtime_config_sha256,
@@ -123,7 +127,9 @@ from image_correction.reviewed_authorizations import (
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.profile_identity_history import (
     EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
+    PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     pre_candidate_check_profile_payload,
+    restore_pre_t19_count_reader_and_tie_break,
 )
 from tests.support.qualification_migration import (
     without_fixture_plan,
@@ -872,6 +878,13 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_mismatch_edits is False
     if profile in EMBEDDING_LISTENER_RETIREMENT_DIGESTS:
         assert runtime_config_sha256(resolved) == EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
+        pre_t19 = restore_pre_t19_count_reader_and_tie_break(
+            runtime_settings_identity_payload(resolved.settings)
+        )
+        assert (
+            hashlib.sha256(_canonical_json(pre_t19)).hexdigest()
+            == PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
+        )
     # Decision 638: EXPECTED_PROFILE_DIGESTS pin the A2 (cbebd5be) tree; the listed moves alone
     # rebuild that tree's payload from the current one, whose identity is the row's ``new``.
     current = pre_candidate_check_profile_payload(resolved.settings, profile)

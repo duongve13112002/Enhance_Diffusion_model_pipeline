@@ -63,7 +63,11 @@ def restore_pre_plretry_fresh_leaf(payload: dict[str, Any]) -> dict[str, Any]:
 # 4dcf89d6, c97918ca, c611dc7d and cea86ce2 in this order (ratchet3 probe, checked per profile).
 # negplan RC-6 added ``correction.review.automatic_plural_approval: refuse`` to automatic
 # profiles (previous digests for the two automatic entries: 05334c81... and ae4dbc28...).
-EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
+# T19 added ``requirement_planner.count_reader_failure_capture`` and (for automatic profiles)
+# ``correction.review.automatic_count_removal.tie_break_policy: refuse_ambiguous``; stripping
+# only those T19 keys via ``restore_pre_t19_count_reader_and_tie_break`` reproduces the pre-T19
+# digests below.
+PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "549ba946040b2744023f816341636f036bf9c4328ad262a955824bcbe63cd3da"
     ),
@@ -81,6 +85,26 @@ EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
         "d7967fbe529fa3cfcf8049bb6f9666121691da6f924784d5ac660f7ca7ea15d2"
+    ),
+}
+EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "ccb94791e53a1ef595de5a8da463756ed706845d835e9f3b10077c34f81fcf0b"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "03b9999991b25b73cbbd6fdb9d72898db95340aae96df53ea39cdf89a6f01c13"
+    ),
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "b1cda025df4775f84f05d01ed565c3317f41abb1a1febd54d706bbb20c572b2d"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "8ebf456792dbaf1018c6961810a5627eed478269eb12cbaf1b53cb68fc303a27"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "5553da2ba0523c041382500dbff8a6c9c16fed0c9bdbe2a0d77a65d464f61703"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
+        "33b74f648a01cea2261a33c333f4c78f7ec5d0d2d382a001ca1968e0ed4701f2"
     ),
 }
 
@@ -292,8 +316,37 @@ def restore_pre_945_second_look(payload: dict[str, Any]) -> dict[str, Any]:
     if pipeline is not None:
         verification = pipeline["retrieval"]["reference_verification"]
         assert verification.pop("second_look")["mode"] == "off"
-    # Decision 950 and RC-6 came after 945, so every pin that predates 945 predates them too.
-    return restore_pre_rc6_plural_approval(restore_pre_950_identity_judge(payload))
+    # Decision 950, RC-6, and T19 came after 945, so every pin that predates 945 predates them too.
+    return restore_pre_t19_count_reader_and_tie_break(
+        restore_pre_rc6_plural_approval(restore_pre_950_identity_judge(payload))
+    )
+
+
+_COMMITTED_COUNT_READER_FAILURE_CAPTURE = {
+    "enabled": False,
+    "directory": "./runs/count-reader-failures",
+    "max_bytes": 262144,
+}
+
+
+def restore_pre_t19_count_reader_and_tie_break(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove T19 committed defaults before comparing against pre-T19 pins.
+
+    Asserts the committed values (``count_reader_failure_capture`` off and
+    ``automatic_count_removal.tie_break_policy == "refuse_ambiguous"``) before
+    popping them so unexpected drift still fails.
+    """
+    planner = payload.get("requirement_planner")
+    if isinstance(planner, dict) and "count_reader_failure_capture" in planner:
+        assert (
+            planner.pop("count_reader_failure_capture") == _COMMITTED_COUNT_READER_FAILURE_CAPTURE
+        )
+    correction = payload.get("correction")
+    review = correction.get("review") if isinstance(correction, dict) else None
+    removal = review.get("automatic_count_removal") if isinstance(review, dict) else None
+    if isinstance(removal, dict) and "tie_break_policy" in removal:
+        assert removal.pop("tie_break_policy") == "refuse_ambiguous"
+    return payload
 
 
 def restore_pre_rc6_plural_approval(payload: dict[str, Any]) -> dict[str, Any]:
@@ -344,6 +397,26 @@ def pre_950_identity_judge_profile_bytes(data: bytes) -> bytes:
         assert result.count(plural_line) == 1
         result = result.replace(plural_line, b"\n")
     return result
+
+
+_T19_COUNT_READER_FAILURE_CAPTURE_BYTES = (
+    b"\n  # Opt-in copy of a count-reader reply the contract refused "
+    b"(RC-4; off in committed profiles).\n"
+    b"  count_reader_failure_capture:\n"
+    b"    enabled: false\n"
+    b"    directory: ./runs/count-reader-failures\n"
+    b"    max_bytes: 262144\n"
+)
+_T19_TIE_BREAK_LINE_BYTES = b"\n      tie_break_policy: refuse_ambiguous\n"
+
+
+def pre_t19_base_profile_bytes(data: bytes) -> bytes:
+    """Remove T19 committed lines (``count_reader_failure_capture`` and
+    ``automatic_count_removal.tie_break_policy: refuse_ambiguous``) from raw base YAML bytes."""
+    assert data.count(_T19_COUNT_READER_FAILURE_CAPTURE_BYTES) == 1
+    result = data.replace(_T19_COUNT_READER_FAILURE_CAPTURE_BYTES, b"\n")
+    assert result.count(_T19_TIE_BREAK_LINE_BYTES) == 1
+    return result.replace(_T19_TIE_BREAK_LINE_BYTES, b"\n")
 
 
 _SECOND_LOOK_HEAD_945 = b"      second_look:"
