@@ -163,7 +163,7 @@ def test_protocol_copies_equal_the_merged_c2_code() -> None:
     # the current implementation.
     assert ACCEPTED_PLACEMENT_REVISION == "PLACEMENT_REFINE_V09"
     assert wp8_grounding.c2_code_revision() == observation_audit.PLACEMENT_REVISION
-    assert observation_audit.PLACEMENT_REVISION == "PLACEMENT_REFINE_V11"
+    assert observation_audit.PLACEMENT_REVISION == "PLACEMENT_REFINE_V12"
 
 
 class TrustedLedgerPlanner(RequirementPlannerService):

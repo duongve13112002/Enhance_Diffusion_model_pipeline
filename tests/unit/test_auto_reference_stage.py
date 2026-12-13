@@ -67,7 +67,7 @@ from tests.unit.test_correction_gate import (
     _gate_invocation,
     _reviewed_request,
 )
-from tests.unit.test_missing_object_placement import LIMITS
+from tests.unit.test_missing_object_placement import LIMITS, SAT, approved, verdicts
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
 
@@ -997,7 +997,6 @@ def test_wire_alias_path_b_end_to_end_records_and_verifies_model_identity(
         reading_job,
     )
     from tests.unit.reviewed_placement_fixtures import TEST_GUARD
-    from tests.unit.test_missing_object_placement import SAT, approved, verdicts
 
     knowledge_cfg = {
         "base_url": "http://127.0.0.1:8095",
@@ -1293,7 +1292,6 @@ async def test_two_kind_path_a_with_auto_reference_stage_from_settings_under_max
         reading_job,
     )
     from tests.unit.reviewed_placement_fixtures import TEST_GUARD
-    from tests.unit.test_missing_object_placement import approved
     from tests.unit.test_observation_audit import ScriptedTransport
 
     knowledge_cfg = {

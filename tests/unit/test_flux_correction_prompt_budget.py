@@ -39,6 +39,7 @@ from image_correction.flux_prompt_tokens import (
 from image_correction.paths import ProjectPaths
 from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.references import ReferenceRole
+from tests.unit.test_reference_prompt_compiler import build_request
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKENIZER = ROOT / "models/editors/flux2-klein-native-mask/components/tokenizer"
@@ -1453,7 +1454,6 @@ def test_t1_count_surplus_remove_stays_positive_across_all_route_compilers(
         requirement_is_positive_repair,
     )
     from image_correction.editor_projection import editor_requirements
-    from tests.unit.test_reference_prompt_compiler import build_request
 
     plan = SimpleNamespace(
         requirements=[
@@ -1563,7 +1563,6 @@ def test_constraint_negatives_and_sdxl_removals_across_all_route_compilers() -> 
         RequirementBinding,
         RequirementDisposition,
     )
-    from tests.unit.test_reference_prompt_compiler import build_request
 
     removed_target = "the bicycle leaning against the wall."
     text_constraint = '"SALE"'
@@ -1667,7 +1666,6 @@ def test_hypothesis_polarity_across_all_route_prompt_ids() -> None:
         requirement_is_positive_repair,
     )
     from image_correction.editor_projection import editor_requirements
-    from tests.unit.test_reference_prompt_compiler import build_request
 
     base = build_request(transport=MaskTransport.NATIVE_MASK)
 

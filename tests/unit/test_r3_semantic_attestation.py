@@ -1134,7 +1134,7 @@ def test_r3_wire_codes_and_current_placement_revision() -> None:
 
     assert set(wp8_grounding.PLACEMENT_WIRE_CODES) == {code.value for code in PlacementCode}
     assert PlacementCode.NOT_PERMITTED.value == "placement_not_permitted"
-    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V11"
+    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V12"
 
 
 def test_r3_record_media_types_are_versioned() -> None:

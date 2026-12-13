@@ -92,7 +92,7 @@ def test_slow_shadow_cannot_spend_the_editor_deadline(monkeypatch) -> None:
         return CorrectionPipeline(
             editor=lambda *_: correction.editor_result(),
             technical_verifier=lambda *_: correction.technical_report(),
-            visual_verifier=lambda *_: correction.visual_report(),
+            visual_verifier=lambda *_, **_kwargs: correction.visual_report(),
             preservation=correction.NATIVE_ONLY_PRESERVATION,
             monotonic=lambda: clock[0],
             timing_clock=lambda: clock[0],
@@ -922,7 +922,7 @@ async def test_shadow_awaits_slow_source_after_editor_dispatch_and_judges_candid
         editor_dispatched.set()
         return correction.editor_result()
 
-    def visual(*_args: object):
+    def visual(*_args: object, **_kwargs: object):
         assert candidate_read.wait(2)
         return correction.visual_report()
 
@@ -989,7 +989,7 @@ async def test_slow_shadow_jobs_drain_independently_on_terminal_and_cancellation
         pipeline = CorrectionPipeline(
             editor=edit,
             technical_verifier=lambda *_: correction.technical_report(),
-            visual_verifier=lambda *_: correction.visual_report(),
+            visual_verifier=lambda *_, **_kwargs: correction.visual_report(),
             preservation=correction.NATIVE_ONLY_PRESERVATION,
             monotonic=lambda: 0.0,
             timing_clock=lambda: 0.0,

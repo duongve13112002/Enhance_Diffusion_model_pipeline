@@ -1416,8 +1416,8 @@ def test_attack_a6_kind_count_total_never_enters_t2_removed_branch() -> None:
 
 def test_tie_break_policy_config_prompt_digest_mismatch_and_audit_revisions() -> None:
     assert COUNT_REMOVAL_TIE_BREAK_POLICIES == ("refuse_ambiguous", "select_eligible")
-    assert COUNT_REMOVAL_EDIT_REVISION == "OBSERVATION_AUDIT_COUNT_V02"
-    assert COUNT_REMOVAL_QUOTE_REVISION == "OBSERVATION_AUDIT_QUOTE_V02"
+    assert COUNT_REMOVAL_EDIT_REVISION == "OBSERVATION_AUDIT_COUNT_V03"
+    assert COUNT_REMOVAL_QUOTE_REVISION == "OBSERVATION_AUDIT_QUOTE_V03"
     assert "whole countable group" in _REMOVE_COUNT_TEXT
     assert "whole countable group" in _TARGET_QUOTE_TEXT
 

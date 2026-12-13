@@ -3149,6 +3149,9 @@ def _encode_authorization(
     if not _object_fit_enabled(authorization.support_request):
         # R3-OBJECT-FIT: an off profile leaves the stored bytes unchanged.
         support.pop("object_fit_settings", None)
+    if support.get("count_removal_tie_break_policy") is None:
+        # T19: absent policy leaves legacy v2/v3 authorization bytes unchanged.
+        support.pop("count_removal_tie_break_policy", None)
     encoded_support = _encode_bytes(support)
     encoded_evidence = encoded_support.get("evidence")
     if isinstance(encoded_evidence, dict) and relation:

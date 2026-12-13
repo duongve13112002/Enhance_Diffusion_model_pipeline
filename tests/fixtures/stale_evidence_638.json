@@ -9,7 +9,7 @@
       "artifact": "image_correction.wp8_grounding.ACCEPTED_PLACEMENT_REVISION",
       "identity": "PLACEMENT_REFINE_V09",
       "running": "image_correction.observation_audit.PLACEMENT_REVISION",
-      "running_identity": "PLACEMENT_REFINE_V11",
+      "running_identity": "PLACEMENT_REFINE_V12",
       "status": "stale",
       "moved_by_commit": "cbebd5be",
       "moved_by_decision": "628-633",

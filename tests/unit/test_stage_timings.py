@@ -59,7 +59,7 @@ def pipeline(
     return CorrectionPipeline(
         editor=editor or (lambda _request, _instruction: editor_result()),
         technical_verifier=technical or (lambda _request, _result: technical_report()),
-        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        visual_verifier=lambda _request, _result, _technical, **_kwargs: visual_report(),
         preservation=NATIVE_ONLY_PRESERVATION,
         timing_clock=clock,
     )

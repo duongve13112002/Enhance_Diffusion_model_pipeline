@@ -868,6 +868,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # R3-OBJECT-FIT: serialized only when enabled; off keeps today's authorization bytes
         # (tests/unit/test_object_fit.py).
         "object_fit_settings",
+        # T19: omitted when None so legacy v2/v3 authorization bytes stay unchanged;
+        # serialized, digest-bound, and strictly validated when set.
+        "count_removal_tie_break_policy",
         # A3 route overlays are ephemeral: nonempty values cannot be persisted,
         # and empty values are omitted from the v2/v3 authorization bytes.
         "auto_references",
@@ -942,6 +945,11 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # stored request's digest-bound attestation text and refuses any difference
         # (tests/unit/test_attested_global_removal_revalidation.py).
         "attested_requirement_ids",
+        # T19: COUNT requirement ids with CountReading.basis == "removed" permitted in merged
+        # schema 0.7 COUNT removal edits (audit_service.AuditInvocation.validation_context);
+        # omitted while empty (exclude_if) so legacy bytes stay unchanged, and validated on
+        # AuditPlanValidationContext round-trip when set.
+        "removed_count_requirement_ids",
         "approved_standard_sources",
         "system_default_sources",
         "knowledge_candidate_ids",

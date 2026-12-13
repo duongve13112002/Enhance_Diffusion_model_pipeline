@@ -1203,3 +1203,24 @@ def test_cancelled_preparation_token_is_not_retained():
     gc.collect()
     assert reference() is None
     assert not registry._dispatch_admissions
+
+
+@pytest.mark.parametrize("policy", ["refuse_ambiguous", "select_eligible"])
+def test_t19_count_removal_tie_break_policy_codec_round_trip_and_refusal(policy):
+    _, _, authorization, _ = _stored_review_probe()
+    baseline = encode_reviewed_execution_authorization(authorization)
+    assert b"count_removal_tie_break_policy" not in baseline
+    updated = replace(
+        authorization,
+        support_request=replace(
+            authorization.support_request, count_removal_tie_break_policy=policy
+        ),
+    )
+    encoded = encode_reviewed_execution_authorization(updated)
+    assert encoded != baseline and b"count_removal_tie_break_policy" in encoded
+    restored = decode_reviewed_execution_authorization(encoded)
+    assert restored.support_request.count_removal_tie_break_policy == policy
+    raw = json.loads(encoded)
+    raw["support_request"]["count_removal_tie_break_policy"] = "bogus"
+    with pytest.raises(ReviewedAuthorizationError, match="payload is invalid"):
+        decode_reviewed_execution_authorization(json.dumps(raw).encode())

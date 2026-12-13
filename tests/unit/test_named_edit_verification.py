@@ -67,7 +67,9 @@ from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
 from image_correction.visual_verifier import VisualVerifierError
 from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory, paths, request
+from tests.unit.test_missing_object_placement import LIMITS
 from tests.unit.test_named_generation_verifier import MANIFEST, SELECTOR, raw_profile
+from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
 CASE = "case-a"
 PROMPT = "Đổi thành màu đỏ."
@@ -2371,8 +2373,6 @@ def test_attack_08_synthesize_absent_binds_audit_slot_two_without_slot_zero_coll
     from tests.support.generation_polarity import required_planner, stated_ledger
     from tests.support.model_text import FIXTURE_WRITER, clear_reader, reading_job
     from tests.unit.auto_reference_doubles import Ref, build_bundle
-    from tests.unit.test_missing_object_placement import LIMITS
-    from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
     resolved, source, _ = owned_edit
     prompt_env = build_prompt_envelope(

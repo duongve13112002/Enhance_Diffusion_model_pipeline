@@ -908,7 +908,7 @@ class _ClaudeDouble:
         self.settings = SimpleNamespace(model_id=model_id)
         self.completed = 0
 
-    async def complete(self, request: object, kind: object) -> object:
+    async def complete(self, request: object, kind: object, **_kwargs: object) -> object:
         self.completed += 1
         raise RuntimeError("claude unavailable (test double)")
 
