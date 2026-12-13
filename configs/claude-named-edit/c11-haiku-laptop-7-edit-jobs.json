@@ -1,0 +1,103 @@
+{
+  "authorizing_decision": "967",
+  "jobs": [
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-obj-01",
+      "mode": "edit",
+      "prompt_sha256": "4d7820a8c21d390a89e771fa8df71ab13b5ba114ef486b0c761659365c055e24",
+      "source_sha256": "918a6218ca56f39bc1d662d38c372504bd9273fd0ee97c1498ba520aa32dc008"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-obj-02",
+      "mode": "edit",
+      "prompt_sha256": "fd6471cc26443724c9146e569a8498462f9155501a56997ceff4b089a9ce00e0",
+      "source_sha256": "f39d9e0be05d20d62e0f4b6d0295c08e847a040714e64d9506be5c4c9f522e7a"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-attr-02",
+      "mode": "edit",
+      "prompt_sha256": "027f0d0d5a32907003ed45c005eb68a9ed8a2830ea75134bcd1943dcd4465c3a",
+      "source_sha256": "a3d7d4ad50d9c53b54ce018cbf415e6af2734f230fe44b44a20d505c9218c778"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-cnt-01",
+      "mode": "edit",
+      "prompt_sha256": "9be7bac42d08e855d2e1d276cbedd93a230c87c2903696d6351e410dd5c37a6e",
+      "source_sha256": "741e4749d59b607fe721341a34ae88820da8262239d32881c941d42b2faf0ca4"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-cnt-02",
+      "mode": "edit",
+      "prompt_sha256": "70054c4cc5337f710e64a6e4a5a7ef4649a6df031242f88b32fe1fa155ab7ca1",
+      "source_sha256": "521aac7ff4b39859ff993684a873bf54e4eec186936356e528f1d3ce1dcc1979"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-neg-01",
+      "mode": "edit",
+      "prompt_sha256": "6613635656007f0fc80c402aece7f018a51afb97a53853c8da75b62ca8c17e45",
+      "source_sha256": "3d2a9969c2d0453b98c9c84b0e3d555bc46e59bb2174582a36a013a9b254d988"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-neg-03",
+      "mode": "edit",
+      "prompt_sha256": "4b29c29885af3422033058e37ae8dce1ad878d654c1201fba7843e5a7dffc5ef",
+      "source_sha256": "09c248de3a0d3541cec62c19362fd9983a4cf1e0b4e79c5d50e69ba43480f7f0"
+    },
+    {
+      "approval_sha256": "c9671fb8f652b349fbc26123e49ac404c560fc5e14914a9ba69e7e14656c5ef8",
+      "arm": "flux",
+      "case_id": "edit-vn-02",
+      "mode": "edit",
+      "prompt_sha256": "e15d727b33373477157f06f4de65bd2bf1aaef1a0b38eb6429b30e3b7d38d00b",
+      "source_sha256": "7631791d7307fba056966710222b37d777d49140b7093e7a141e244149b09693"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-vn-03",
+      "mode": "edit",
+      "prompt_sha256": "54da0dfba695cd0a71a1b59ec11766012e18fe789f174192e4690e403f10a71c",
+      "source_sha256": "c109a6e4c610ced4c8628653073653e704a5a304b7c3894a87ab5e7dd04a63bb"
+    },
+    {
+      "approval_sha256": "b9768d41d236901a6bf57cf2f66429919a867c27bce361fa4fc002d50448d7d4",
+      "arm": "flux",
+      "case_id": "edit-vn-04",
+      "mode": "edit",
+      "prompt_sha256": "9b07bf33ac40cca70d826ac6d09ffafdc289915decf4a9f0b5af5c216b6312f4",
+      "source_sha256": "2767aa88b989e3f492392186604493a1fe597d6100575aba9bc9c282ab39fe1b"
+    }
+  ],
+  "schema": "claude-named-edit-manifest-v1",
+  "slots": [
+    {
+      "arm": "flux",
+      "audit": 3,
+      "planner": 2,
+      "readers": {
+        "model_text_reader": 1,
+        "reviewed_second_reader": 1
+      },
+      "verification": 2
+    }
+  ],
+  "window": {
+    "reader_window": "c11-haiku-laptop-7-edit",
+    "ledger_path": "runs/claude-provider/c11-haiku-laptop-7-edit.sqlite3",
+    "budget_sha256": "dc287e46ec86c283467abe031d9e09a313dfc838661cddc93af5bf22394d664c"
+  }
+}

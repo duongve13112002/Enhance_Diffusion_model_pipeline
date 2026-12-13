@@ -1,0 +1,38 @@
+{
+  "authorizing_decision": "967",
+  "jobs": [
+    {
+      "mode": "generate",
+      "original_sha256": "dd9327d965441d1105b832ed6a7b4fc6b9f0be8c37433c1625be87ae60c8dd44"
+    }
+  ],
+  "limits": {
+    "attempts_per_call": 1,
+    "calls_per_day": 160,
+    "calls_per_job": 10,
+    "calls_per_key_per_day": 160,
+    "day_window_seconds": 86400,
+    "granted_roles": [
+      "prompt_enhancement_primary",
+      "reference_verify_primary"
+    ],
+    "ledger_budget_sha256": "dc287e46ec86c283467abe031d9e09a313dfc838661cddc93af5bf22394d664c",
+    "ledger_path": "runs/claude-provider/c11-haiku-laptop-7-edit.sqlite3",
+    "max_api_errors": 20,
+    "reader_window": "c11-haiku-laptop-7-edit",
+    "rewrite_inference": {
+      "effort": null,
+      "thinking_budget_tokens": null,
+      "thinking_display": "omitted",
+      "thinking_mode": "adaptive"
+    },
+    "rewrite_max_calls_per_job": 1,
+    "rewrite_max_output_tokens": 1024,
+    "role_ceilings": {
+      "prompt_enhancement_primary": 50,
+      "reference_verify_primary": 50
+    },
+    "role_ceilings_partition": true
+  },
+  "schema": "claude-named-primary-manifest-v1"
+}
