@@ -7,6 +7,8 @@ characters and malformed wire shapes; model-text receipt tests cover semantic pr
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -123,15 +125,67 @@ def test_a_non_string_is_never_safe(bad: object) -> None:
     assert not transfer_text_is_safe(bad)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("subject", ["hat", "Hut ohne Federn", "O'Neil", "Anne-Marie", "mũ đỏ"])
+@pytest.mark.parametrize(
+    "subject",
+    ["hat", "Hut ohne Federn", "O'Neil", "Anne-Marie", "mũ đỏ", "x" * MAX_REFERENCE_SUBJECT],
+)
 def test_a_letter_subject_is_safe(subject: str) -> None:
     assert subject_is_safe(subject)
 
 
 @pytest.mark.parametrize(
-    "subject", [None, "", "hat 2", "hat.", "hat/cap", "x" * (MAX_REFERENCE_SUBJECT + 1)]
+    "subject",
+    [
+        "hat 2",
+        "Landmark 81",
+        "B52",
+        "東京 101",
+        "Tower ٢",
+        "hat ２",
+        "tower २",
+        "gate ๓",
+        "81",
+        "2",
+        unicodedata.normalize("NFC", "Phở 81"),
+        unicodedata.normalize("NFD", "Phở 81"),
+        unicodedata.normalize("NFD", "mũ ２"),
+    ],
 )
-def test_a_subject_with_a_digit_punctuation_or_excess_length_is_not_safe(
+def test_a_subject_with_unicode_decimal_digits_is_safe(subject: str) -> None:
+    assert subject_is_safe(subject)
+
+
+@pytest.mark.parametrize("subject", ["fig Ⅷ", "hat ²", "hat ½", "image⑴"])
+def test_a_subject_with_non_decimal_numeric_glyphs_is_not_safe(subject: str) -> None:
+    assert not subject_is_safe(subject)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        None,
+        "",
+        "   ",
+        "\n",
+        "hat.",
+        "hat/cap",
+        "hat:2",
+        "<image2>",
+        "hat_2",
+        "hat(2)",
+        "hat+2",
+        "hat\n2",
+        "hat\t2",
+        "hat\r2",
+        "hat\x002",
+        "hat\u200b2",
+        "hat\u202e2",
+        "hat\u00a02",
+        "hat\u28002",
+        "x" * (MAX_REFERENCE_SUBJECT + 1),
+    ],
+)
+def test_a_subject_with_punctuation_symbols_controls_blank_or_excess_length_is_not_safe(
     subject: str | None,
 ) -> None:
     assert not subject_is_safe(subject)
@@ -167,3 +221,18 @@ def test_numbers_never_become_a_language_dependent_semantic_checker(
 ) -> None:
     text = f"{digits} {base}" if side else f"{base} {digits}"
     assert free_text_is_safe(text)
+
+
+@given(
+    st.text(alphabet=st.characters(categories=("Nd",)), min_size=1, max_size=4),
+    st.sampled_from(["hat", "Landmark", "mũ đỏ", "Tower", "東京", "шляпа", ""]),
+    st.integers(min_value=0, max_value=1),
+)
+def test_decimal_digits_never_require_language_specific_subject_rules(
+    digits: str, base: str, side: int
+) -> None:
+    assert all(unicodedata.category(char) == "Nd" for char in digits)
+    subject = f"{digits} {base}".strip() if side else f"{base} {digits}".strip()
+    assert subject_is_safe(subject)
+    assert subject_is_safe(unicodedata.normalize("NFC", subject))
+    assert subject_is_safe(unicodedata.normalize("NFD", subject))

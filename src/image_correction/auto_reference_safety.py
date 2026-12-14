@@ -21,17 +21,23 @@ def free_text_is_safe(text: str) -> bool:
     return not has_invisible(text)
 
 
-def subject_is_safe(subject: str | None) -> bool:
-    """A subject is letters (with marks), spaces, hyphens and apostrophes only.
+def _is_subject_char(char: str) -> bool:
+    category = unicodedata.category(char)
+    return category[0] in {"L", "M"} or category == "Nd" or char in " '-"
 
-    This is the roster subject's wire shape, not a semantic safety verdict. Mixed scripts use
-    the same grammar; only the model reading decides whether the phrase names an image.
+
+def subject_is_safe(subject: str | None) -> bool:
+    """A subject is letters (with marks), decimal digits, spaces, hyphens and apostrophes only.
+
+    This is the roster subject's wire shape, not a semantic safety verdict. Mixed scripts and
+    decimal digits use the same grammar; only the model reading decides whether the phrase names
+    an image.
     """
 
     return (
         isinstance(subject, str)
         and len(subject) <= MAX_REFERENCE_SUBJECT
-        and all(unicodedata.category(char)[0] in {"L", "M"} or char in " '-" for char in subject)
+        and all(_is_subject_char(char) for char in subject)
         and free_text_is_safe(subject)
     )
 
