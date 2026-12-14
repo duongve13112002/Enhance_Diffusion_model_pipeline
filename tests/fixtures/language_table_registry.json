@@ -9930,7 +9930,6 @@
   {"file": "tests/unit/test_vast_flow_profile.py", "name": "DINO_FLOWS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_negplan_rc3_rc6.py", "name": "NEG01_FIXTURE", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_negplan_rc3_rc6.py", "name": "PLANFAIL_FIXTURE", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
-  {"file": "src/image_correction/deterministic_composite.py", "name": "PreservationStrategy.mask_dilation_scope", "class": "protocol-bound", "entries": 1, "reason": "Closed schema discriminator vocabulary ('all', 'remove_only') for PreservationStrategy.mask_dilation_scope (decision 973); user profiles explicitly configure the scope and native_only refuses 'remove_only'."},
   {"file": "src/image_correction/deterministic_composite.py", "name": "NATIVE_ONLY_PRESERVATION", "class": "protocol-bound", "entries": 1, "reason": "Immutable protocol sentinel instance for PreservationStrategyName.NATIVE_ONLY with composite settings unset and mask_dilation_scope='all' (decision 973); profiles select native_only explicitly."}
  ],
  "data_files": [],
