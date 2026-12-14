@@ -1531,7 +1531,7 @@ class QwenAuditService:
                 **arguments,
             )
         except QwenClientError as error:
-            if kind == STAGE_PLACEMENT:
+            if kind == STAGE_PLACEMENT and error.code not in _PLACEMENT_REPLY_FAILURES:
                 record_edit_provider_failure(
                     provider=self._provider_id,
                     role="placement",

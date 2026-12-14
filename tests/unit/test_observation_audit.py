@@ -13,15 +13,20 @@ from typing import Any
 
 import pytest
 
+from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
+    EditOperationKind,
     ObservationType,
     Recommendation,
     RegionSelection,
+    RequirementKind,
     RequirementStatus,
 )
+from image_correction.audit_receipt import STAGE_EDIT_PROPOSALS, STAGE_PLACEMENT
 from image_correction.audit_service import (
+    _PLACEMENT_REPLY_FAILURES,
     UNGATED_CHANGE_KINDS,
     AuditExecutionError,
     AuditInvocation,
@@ -36,21 +41,29 @@ from image_correction.observation_audit import (
     EditProposal,
     ObservationAuditError,
     ObservationVerdict,
+    PlacementCode,
+    PlacementLimits,
+    PlacementOutcome,
+    _audit_counts_authorized,
     assemble_audit_plan,
     edit_schema,
     observation_schema,
     parse_edit_proposals,
     parse_observations,
+    placement_proposal_groups,
     preservation_goals,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.planner_attribution import collect_edit_provider_failures
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.qwen_client import QwenClient
+from image_correction.qwen_client import QwenClient, QwenClientError
 from image_correction.requirement_ledger import (
+    BoundEditCount,
     ExtractionMethod,
     LedgerStatus,
     RequirementLedger,
     RequirementPlannerPayload,
+    decode_planner_reply,
     ledger_from_planner_payload,
 )
 from image_correction.requirement_reconciliation import (
@@ -313,6 +326,7 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
     denied = edit_schema(trusted, (3,), policy(allow_global_edit=False))
     assert "whole_image" in allowed["properties"]["r3"]["properties"]["action"]["enum"]
     assert "whole_image" not in denied["properties"]["r3"]["properties"]["action"]["enum"]
+    assert "selection" not in allowed["properties"]["r3"]["required"]
     assert allowed["properties"]["r3"]["properties"]["requirement"]["const"] == "twilight"
     reply = {
         "r3": {
@@ -320,7 +334,6 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
-            "selection": "one",
         }
     }
     assert parse_edit_proposals(trusted, reply, (3,), policy())[3].operation.value == "global"
@@ -420,7 +433,6 @@ def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
-            "selection": "one",
         }
     }
     transport = ScriptedTransport(
@@ -561,6 +573,9 @@ def _fielded_add_ledger(
     items: list[dict[str, Any]],
     *,
     edit_instruction: bool = True,
+    contract_version: str = "5",
+    non_visual: list[dict[str, Any]] | None = None,
+    stage_count_review: bool = False,
 ) -> RequirementLedger:
     original = build_prompt_envelope(
         prompt_id="add-target-test",
@@ -568,14 +583,27 @@ def _fielded_add_ledger(
         raw_content=prompt,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    payload = RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "5",
-            "coverage_complete": True,
-            "source_selectors": [],
-            "requirements": items,
-        }
-    )
+    payload_dict: dict[str, Any] = {
+        "contract_version": contract_version,
+        "coverage_complete": True,
+        "source_selectors": [],
+        "requirements": items,
+    }
+    if contract_version == "6":
+        payload_dict.update(
+            {
+                "stage": "requirement_planning",
+                "language": ["en"],
+                "clarification": {
+                    "interpretation": "none",
+                    "question": "No clarification needed.",
+                },
+                "non_visual": non_visual or [],
+            }
+        )
+        payload = decode_planner_reply(payload_dict, "v16")
+    else:
+        payload = RequirementPlannerPayload.model_validate(payload_dict)
     built = ledger_from_planner_payload(
         original=original,
         enhanced=None,
@@ -585,8 +613,21 @@ def _fielded_add_ledger(
         attempts=(),
         edit_instruction=edit_instruction,
         order_verdicts=None,
+        stage_count_review=stage_count_review,
     )
-    return attach_language_record(built, payload, original, max_quote_characters=128)
+    source_spans = (
+        tuple(
+            (row.source.start, row.source.end)
+            if row.source.start is not None and row.source.end is not None
+            else None
+            for row in built.requirements
+        )
+        if contract_version == "6"
+        else None
+    )
+    return attach_language_record(
+        built, payload, original, max_quote_characters=128, source_spans=source_spans
+    )
 
 
 def test_plain_noun_object_add_pins_target_const_and_rejects_drifted_targets() -> None:
@@ -866,3 +907,487 @@ def test_replacement_destination_plain_noun_object_add_keeps_unpinned_target() -
     parsed = parse_edit_proposals(built, reply, (cat_idx,), policy())
     assert parsed[cat_idx].operation is not None and parsed[cat_idx].operation.value == "replace"
     assert parsed[cat_idx].target == "dog"
+
+
+def test_placement_reply_failures_are_not_recorded_as_placement_transport_refused(
+    project_tmp: Path,
+) -> None:
+    service = _service(project_tmp, ScriptedTransport([]), "observation_first_v1")
+
+    class _FailingClient:
+        def __init__(self, code: str) -> None:
+            self._code = code
+
+        def request_validated(self, **_kwargs: Any) -> Any:
+            raise QwenClientError(self._code, f"failure:{self._code}")
+
+    for reply_code in sorted(_PLACEMENT_REPLY_FAILURES):
+        with (
+            collect_edit_provider_failures() as failures,
+            pytest.raises(QwenClientError) as caught,
+        ):
+            service._ask(_FailingClient(reply_code), STAGE_PLACEMENT)  # type: ignore[arg-type]
+        assert caught.value.code == reply_code
+        assert failures == []
+
+    with (
+        collect_edit_provider_failures() as edit_failures,
+        pytest.raises(QwenClientError),
+    ):
+        service._ask(_FailingClient("request_failed"), STAGE_EDIT_PROPOSALS)  # type: ignore[arg-type]
+    assert edit_failures == []
+
+    with (
+        collect_edit_provider_failures() as transport_failures,
+        pytest.raises(QwenClientError) as caught_transport,
+    ):
+        service._ask(_FailingClient("request_failed"), STAGE_PLACEMENT)  # type: ignore[arg-type]
+    assert caught_transport.value.code == "request_failed"
+    assert len(transport_failures) == 1
+    assert transport_failures[0].reason == "placement_transport_refused"
+    assert transport_failures[0].role == "placement"
+    assert transport_failures[0].phase == "placement"
+
+
+def test_relation_only_object_add_pins_subject_target_and_resolves_satisfied_host() -> None:
+    prompt = "Add a small potted plant on the windowsill."
+    limits = PlacementLimits(
+        max_placements_per_audit=1,
+        min_box_area_fraction=0.002,
+        max_box_area_fraction=0.25,
+        max_occlusion_fraction=0.3,
+        min_host_contact_fraction=0.2,
+        host_match_min_iou=0.9,
+        max_adjacency_gap_fraction=0.05,
+        max_instance_scale_ratio=3.0,
+        max_schema_repairs=1,
+        request_timeout_seconds=30.0,
+        max_placement_context_bytes=4096,
+        automatic=True,
+        ordinal_requests=True,
+    )
+    items = [
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": "a small potted plant",
+            "atomic": True,
+            "change_kind": "object_add",
+            "role": "final",
+            "left_context": "Add ",
+            "right_context": " on",
+            "plain_noun_phrase": True,
+            "polarity": "affirmative",
+        },
+        {
+            "segment": 0,
+            "kind": "relation",
+            "excerpt": "on the windowsill",
+            "atomic": True,
+            "change_kind": "object_add",
+            "role": "final",
+            "left_context": "plant ",
+            "right_context": ".",
+            "depends_on": [0, 2],
+            "negative_target": "none",
+            "requested_edit": False,
+            "relation_type": "on",
+            "relation_anchor": 2,
+            "polarity": "affirmative",
+        },
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": "the windowsill",
+            "atomic": True,
+            "change_kind": "layout",
+            "role": "final",
+            "left_context": "on ",
+            "right_context": ".",
+            "plain_noun_phrase": True,
+            "polarity": "affirmative",
+        },
+    ]
+    nv = [
+        {"segment": 0, "excerpt": "Add", "left_context": "", "right_context": " a small"},
+        {"segment": 0, "excerpt": ".", "left_context": "windowsill", "right_context": ""},
+    ]
+    built = _fielded_add_ledger(prompt, items, contract_version="6", non_visual=nv)
+    by_text = {row.text: index for index, row in enumerate(built.requirements)}
+    plant_idx = by_text["a small potted plant"]
+    rel_idx = by_text["on the windowsill"]
+    host_idx = by_text["the windowsill"]
+    plant_id = built.requirements[plant_idx].id
+    edit_policy = policy(allow_global_edit=False, placement_approval="approved_scope")
+
+    schema = edit_schema(built, (rel_idx,), edit_policy)
+    rel_schema = schema["properties"][f"r{rel_idx}"]["properties"]
+    assert rel_schema["action"]["enum"] == ["add_missing_object", "needs_human"]
+    assert rel_schema["target_requirement_id"]["const"] == plant_id
+    assert rel_schema["target"] == {"type": "string", "const": "a small potted plant"}
+
+    for bad_target in ("white windowsill beneath the kitchen window", "the windowsill"):
+        drifted = {
+            f"r{rel_idx}": {
+                "requirement": "on the windowsill",
+                "instruction": "Add a small potted plant on the windowsill.",
+                "action": "add_missing_object",
+                "target": bad_target,
+                "target_requirement_id": plant_id,
+            }
+        }
+        with pytest.raises(ObservationAuditError, match="different target entity"):
+            parse_edit_proposals(built, drifted, (rel_idx,), edit_policy)
+
+    pinned_reply = {
+        f"r{rel_idx}": {
+            "requirement": "on the windowsill",
+            "instruction": "Add a small potted plant on the windowsill.",
+            "action": "add_missing_object",
+            "target": "a small potted plant",
+            "target_requirement_id": plant_id,
+        }
+    }
+    parsed = parse_edit_proposals(built, pinned_reply, (rel_idx,), edit_policy)
+    assert parsed[rel_idx].target == "a small potted plant"
+
+    verdict_tuple = tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED if i == rel_idx else RequirementStatus.SATISFIED,
+            ObservationType.NOT_OBSERVED if i == rel_idx else ObservationType.VISIBLE,
+            "Host windowsill visible." if i == host_idx else "Checked.",
+        )
+        for i in range(len(built.requirements))
+    )
+    pinned_plan = placement_proposal_groups(
+        ledger=built, verdicts=verdict_tuple, proposals=parsed, policy=edit_policy, limits=limits
+    )
+    assert not pinned_plan.failures
+    (group,) = pinned_plan.groups
+    assert (group.target, group.relation, group.anchor_name) == (
+        "a small potted plant",
+        "on",
+        "the windowsill",
+    )
+    assert group.keep_indices == (host_idx,)
+
+    # Direct host-named proposal resolves to the subject when host is SAT.
+    host_named = {
+        rel_idx: EditProposal(
+            "add_missing_object",
+            "the windowsill",
+            None,
+            "Place a small potted plant on the windowsill.",
+        )
+    }
+    resolved_plan = placement_proposal_groups(
+        ledger=built,
+        verdicts=verdict_tuple,
+        proposals=host_named,
+        policy=edit_policy,
+        limits=limits,
+    )
+    assert not resolved_plan.failures and resolved_plan.groups[0].target == "a small potted plant"
+
+    unplaced = assemble_audit_plan(
+        ledger=built,
+        verdicts=verdict_tuple,
+        proposals=parsed,
+        placements=PlacementOutcome(failures={rel_idx: PlacementCode.NOT_PERMITTED}),
+        original_prompt=prompt,
+    )
+    assert unplaced["requirements"][host_idx]["status"] == "satisfied"
+    assert unplaced["requirements"][host_idx]["evidence"] == "Host windowsill visible."
+
+    # Without plain-noun subject confirmation, naming the satisfied host fails closed.
+    non_plain_items = [dict(entry) for entry in items]
+    non_plain_items[0]["plain_noun_phrase"] = False
+    non_plain_built = _fielded_add_ledger(
+        prompt, non_plain_items, contract_version="6", non_visual=nv
+    )
+    ambiguous_plan = placement_proposal_groups(
+        ledger=non_plain_built,
+        verdicts=verdict_tuple,
+        proposals=host_named,
+        policy=edit_policy,
+        limits=limits,
+    )
+    assert not ambiguous_plan.groups
+    assert ambiguous_plan.failures[rel_idx] is PlacementCode.TARGET_AMBIGUOUS
+
+
+def test_row_actions_constrain_global_negative_and_edit_non_add_entities() -> None:
+    edit_prompt = "Add a bowl, no hat, keep the woman in twilight"
+    edit_items = [
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": "bowl",
+            "atomic": True,
+            "change_kind": "object_add",
+            "polarity": "affirmative",
+        },
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": "hat",
+            "atomic": True,
+            "change_kind": "attribute",
+            "polarity": "negative",
+        },
+        {
+            "segment": 0,
+            "kind": "negative",
+            "excerpt": "no hat",
+            "atomic": True,
+            "change_kind": "attribute",
+            "depends_on": [1],
+            "negative_target": 1,
+            "requested_edit": False,
+            "negation_quote": "no hat",
+            "polarity": "negative",
+        },
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": "the woman",
+            "atomic": True,
+            "change_kind": "identity",
+            "polarity": "affirmative",
+        },
+        {
+            "segment": 0,
+            "kind": "global",
+            "excerpt": "in twilight",
+            "atomic": True,
+            "change_kind": "background",
+            "polarity": "affirmative",
+        },
+    ]
+    edit_ledger = _fielded_add_ledger(edit_prompt, edit_items)
+    e_by = {(r.text, r.kind): idx for idx, r in enumerate(edit_ledger.requirements)}
+    bowl_idx = e_by[("bowl", RequirementKind.ENTITY)]
+    woman_idx = e_by[("the woman", RequirementKind.ENTITY)]
+    neg_idx = e_by[("no hat", RequirementKind.NEGATIVE)]
+    global_idx = e_by[("in twilight", RequirementKind.GLOBAL)]
+
+    denied = edit_schema(
+        edit_ledger,
+        (bowl_idx, woman_idx, neg_idx, global_idx),
+        policy(allow_global_edit=False),
+    )["properties"]
+    assert denied[f"r{bowl_idx}"]["properties"]["action"]["enum"] == [
+        "add_missing_object",
+        "needs_human",
+    ]
+    woman_actions = denied[f"r{woman_idx}"]["properties"]["action"]["enum"]
+    assert "add_missing_object" not in woman_actions
+    assert "existing_object:attribute" in woman_actions
+    assert "selection" in denied[f"r{woman_idx}"]["required"]
+
+    neg_actions = denied[f"r{neg_idx}"]["properties"]["action"]["enum"]
+    assert "add_missing_object" not in neg_actions
+
+    assert denied[f"r{global_idx}"]["properties"]["action"]["enum"] == [
+        "needs_human",
+        "already_ok",
+    ]
+    assert "selection" not in denied[f"r{global_idx}"]["required"]
+
+    allowed = edit_schema(edit_ledger, (global_idx,), policy(allow_global_edit=True))["properties"]
+    assert allowed[f"r{global_idx}"]["properties"]["action"]["enum"] == [
+        "whole_image",
+        "needs_human",
+        "already_ok",
+    ]
+    assert "selection" not in allowed[f"r{global_idx}"]["required"]
+
+    # Non-edit generation ledgers (edit_job is None) keep add_missing_object on ENTITY rows.
+    gen_ledger = _fielded_add_ledger(edit_prompt, edit_items, edit_instruction=False)
+    gen_woman_idx = next(i for i, r in enumerate(gen_ledger.requirements) if r.text == "the woman")
+    gen_global_idx = next(
+        i for i, r in enumerate(gen_ledger.requirements) if r.kind is RequirementKind.GLOBAL
+    )
+    gen_props = edit_schema(
+        gen_ledger, (gen_woman_idx, gen_global_idx), policy(allow_global_edit=False)
+    )["properties"]
+    assert "add_missing_object" in gen_props[f"r{gen_woman_idx}"]["properties"]["action"]["enum"]
+    assert gen_props[f"r{gen_global_idx}"]["properties"]["action"]["enum"] == [
+        "needs_human",
+        "already_ok",
+    ]
+
+
+def test_audit_counts_authorized_allows_unplaced_add_counts_and_keeps_remove_gate() -> None:
+    prompt = "Add two cats"
+    items = [
+        {
+            "segment": 0,
+            "kind": "count",
+            "excerpt": "two cats",
+            "atomic": True,
+            "change_kind": "count",
+            "role": "final",
+            "left_context": "Add ",
+            "right_context": "",
+            "depends_on": [1],
+            "negative_target": "none",
+            "requested_edit": False,
+            "count_basis": "added",
+            "count_value": 2,
+            "count_unit": "single",
+            "count_quote": "two",
+            "count_noun_quote": "cats",
+            "polarity": "affirmative",
+        },
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": "cats",
+            "atomic": True,
+            "change_kind": "object_add",
+            "role": "final",
+            "left_context": "two ",
+            "right_context": "",
+            "plain_noun_phrase": True,
+            "polarity": "affirmative",
+        },
+    ]
+    nv = [{"segment": 0, "excerpt": "Add", "left_context": "", "right_context": " two"}]
+    built = _fielded_add_ledger(
+        prompt, items, contract_version="6", non_visual=nv, stage_count_review=True
+    )
+    by_text = {row.text: index for index, row in enumerate(built.requirements)}
+    cat_idx = by_text["cats"]
+    cnt_idx = by_text["two cats"]
+    cnt_id = built.requirements[cnt_idx].id
+    assert built.bound_edit_counts
+
+    verdict_tuple = tuple(
+        ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "Missing.")
+        for _ in built.requirements
+    )
+    proposals = {
+        cat_idx: EditProposal("add_missing_object", "cats", None, "Add two cats."),
+        cnt_idx: EditProposal("add_missing_object", "cats", None, "Add two cats."),
+    }
+
+    refused_placement = PlacementOutcome(
+        failures={
+            cat_idx: PlacementCode.COUNT_VERDICT_REQUIRED,
+            cnt_idx: PlacementCode.COUNT_VERDICT_REQUIRED,
+        }
+    )
+    plan_refused = assemble_audit_plan(
+        ledger=built,
+        verdicts=verdict_tuple,
+        proposals=proposals,
+        placements=refused_placement,
+        original_prompt=prompt,
+        count_verdicts=(),
+    )
+    assert plan_refused["recommendation"] == "review"
+    assert EDIT_COUNT_VERDICT_REQUIRED not in plan_refused["open_questions"]
+    assert any(
+        PlacementCode.COUNT_VERDICT_REQUIRED.value in question
+        for question in plan_refused["open_questions"]
+    )
+
+    plan_unconfigured = assemble_audit_plan(
+        ledger=built,
+        verdicts=verdict_tuple,
+        proposals=proposals,
+        placements=None,
+        original_prompt=prompt,
+        count_verdicts=(),
+    )
+    assert plan_unconfigured["recommendation"] == "review"
+    assert EDIT_COUNT_VERDICT_REQUIRED not in plan_unconfigured["open_questions"]
+    assert any(
+        PlacementCode.NOT_CONFIGURED.value in question
+        for question in plan_unconfigured["open_questions"]
+    )
+
+    # Unplaced add_missing_object without bound_edit_counts also skips the REMOVE gate.
+    without_claims = built.model_copy(update={"bound_edit_counts": ()})
+    plan_no_claims = assemble_audit_plan(
+        ledger=without_claims,
+        verdicts=verdict_tuple,
+        proposals=proposals,
+        placements=None,
+        original_prompt=prompt,
+        count_verdicts=(),
+    )
+    assert EDIT_COUNT_VERDICT_REQUIRED not in plan_no_claims["open_questions"]
+
+    # Fail-closed control: a REMOVE claim without a PromptCountVerdict keeps the REMOVE gate.
+    remove_claim = BoundEditCount(
+        requirement_id=cnt_id,
+        target_ids=(built.requirements[cat_idx].id,),
+        basis="removed",
+        value=2,
+        quantity_span=(4, 7),
+        noun_span=(8, 12),
+    )
+    remove_ledger = built.model_copy(update={"bound_edit_counts": (remove_claim,)})
+    plan_remove = assemble_audit_plan(
+        ledger=remove_ledger,
+        verdicts=verdict_tuple,
+        proposals=proposals,
+        placements=None,
+        original_prompt=prompt,
+        count_verdicts=(),
+    )
+    assert plan_remove["recommendation"] == "review"
+    assert plan_remove["open_questions"] == [EDIT_COUNT_VERDICT_REQUIRED]
+
+    # Fail-closed F3 control: non-ADD proposals with non-"removed" BoundEditCount and no
+    # remove_count / PromptCountVerdict must fail _audit_counts_authorized.
+    total_claim = BoundEditCount(
+        requirement_id=cnt_id,
+        target_ids=(built.requirements[cat_idx].id,),
+        basis="total",
+        value=2,
+        quantity_span=(4, 7),
+        noun_span=(8, 12),
+    )
+    for checked_ledger in (built, built.model_copy(update={"bound_edit_counts": (total_claim,)})):
+        for bad_proposals in (
+            {
+                cat_idx: EditProposal(
+                    "existing_object",
+                    "cats",
+                    EditOperationKind.REMOVE,
+                    "Remove cats.",
+                    selection=RegionSelection.ONE,
+                ),
+                cnt_idx: EditProposal(
+                    "existing_object",
+                    "cats",
+                    EditOperationKind.REMOVE,
+                    "Remove cats.",
+                    selection=RegionSelection.ONE,
+                ),
+            },
+            {
+                cat_idx: EditProposal(
+                    "whole_image", "scene", EditOperationKind.GLOBAL, "Add two cats."
+                ),
+                cnt_idx: EditProposal(
+                    "whole_image", "scene", EditOperationKind.GLOBAL, "Add two cats."
+                ),
+            },
+        ):
+            assert not _audit_counts_authorized(
+                checked_ledger, (cat_idx, cnt_idx), bad_proposals, {}, prompt, ()
+            )
+            bad_plan = assemble_audit_plan(
+                ledger=checked_ledger,
+                verdicts=verdict_tuple,
+                proposals=bad_proposals,
+                placements=None,
+                original_prompt=prompt,
+                count_verdicts=(),
+            )
+            assert bad_plan["recommendation"] == "review"
+            assert bad_plan["open_questions"] == [EDIT_COUNT_VERDICT_REQUIRED]

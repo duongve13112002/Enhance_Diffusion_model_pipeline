@@ -9233,11 +9233,15 @@ def test_r5_f1_unbound_and_retained_dependents_fail_closed() -> None:
     e_woman = e_by[("the woman", RequirementKind.ENTITY)]
     e_smile = e_by[("smile", RequirementKind.EVENT)]
     schema_edit = edit_schema(edit_ledger, (e_bowl, e_woman, e_smile), prop_policy)
-    for idx in (e_bowl, e_woman, e_smile):
+    for idx in (e_bowl, e_smile):
         assert (
             "add_missing_object"
             in schema_edit["properties"][f"r{idx}"]["properties"]["action"]["enum"]
         )
+    assert (
+        "add_missing_object"
+        not in schema_edit["properties"][f"r{e_woman}"]["properties"]["action"]["enum"]
+    )
 
     # [bowl, smile(retained)] merged under "bowl".
     verdicts_bowl_smile = tuple(

@@ -602,12 +602,16 @@ def _added_entities(ledger: RequirementLedger) -> frozenset[str]:
     )
 
 
+_NO_RELATION_READINGS: Mapping[str, LedgerRelation] = MappingProxyType({})
+
+
 def _target_requirement_id(
     requirement: LedgerRequirement,
     added_entities: frozenset[str],
     replacements: Mapping[str, str | None],
     *,
     attested_removal: ChangeScope | None = None,
+    relation_readings: Mapping[str, LedgerRelation] = _NO_RELATION_READINGS,
 ) -> str | None:
     """Identify the target only when the ledger names it unambiguously."""
     if requirement.id in replacements:
@@ -623,6 +627,18 @@ def _target_requirement_id(
         return requirement.id
     if len(requirement.depends_on) == 1:
         return requirement.depends_on[0]
+    if (
+        requirement.kind is RequirementKind.RELATION
+        and getattr(requirement, "change_kind", None) is ChangeKind.OBJECT_ADD
+        and (reading := relation_readings.get(requirement.id)) is not None
+    ):
+        subjects = [
+            dep
+            for dep in requirement.depends_on
+            if dep in added_entities and dep != reading.anchor_id
+        ]
+        if len(subjects) == 1:
+            return subjects[0]
     return None
 
 
@@ -671,10 +687,23 @@ def _row_actions(
         attested_removal=removal,
     )
     allow_global = _global_action_allowed(ledger, index, policy, removal)
+    disallowed: set[str] = set()
+    if requirement.kind in _UNPLACEABLE_KINDS:
+        disallowed.add("add_missing_object")
+    if requirement.kind is RequirementKind.GLOBAL:
+        disallowed.update(action for action in _ACTIONS if action.startswith("existing_object:"))
+    if (
+        ledger.edit_job is not None
+        and requirement.kind is RequirementKind.ENTITY
+        and getattr(requirement, "change_kind", None) not in {None, ChangeKind.OBJECT_ADD}
+    ):
+        disallowed.add("add_missing_object")
     return [
         action
         for action in _ACTIONS
-        if (intent is None or action in intent) and (action != "whole_image" or allow_global)
+        if action not in disallowed
+        and (intent is None or action in intent)
+        and (action != "whole_image" or allow_global)
     ]
 
 
@@ -735,6 +764,7 @@ def edit_schema(
     properties: dict[str, Any] = {}
     added_entities = _added_entities(ledger)
     plain_noun_entities = ledger_plain_noun_entities(ledger)
+    relation_readings = _relation_readings(ledger)
     operations = operation_facts(ledger)
     replacements = operations.replacements.sources
     by_id = {row.id: row for row in ledger.requirements}
@@ -777,7 +807,11 @@ def edit_schema(
             },
         }
         target_id = attribute or _target_requirement_id(
-            requirement, added_entities, replacements, attested_removal=removal
+            requirement,
+            added_entities,
+            replacements,
+            attested_removal=removal,
+            relation_readings=relation_readings,
         )
         if target_id is not None:
             properties[_key(index)]["required"].append("target_requirement_id")
@@ -1457,6 +1491,7 @@ def parse_edit_proposals(
         raise ObservationAuditError("edit proposal keys do not match violated requirements")
     added_entities = _added_entities(ledger)
     plain_noun_entities = ledger_plain_noun_entities(ledger)
+    relation_readings = _relation_readings(ledger)
     operations = operation_facts(ledger)
     replacements = operations.replacements.sources
     by_id = {row.id: row for row in ledger.requirements}
@@ -1470,7 +1505,11 @@ def parse_edit_proposals(
         attribute = operations.attribute_targets.get(requirement.id)
         removal = attested_removals.get(requirement.id)
         target_id = attribute or _target_requirement_id(
-            requirement, added_entities, replacements, attested_removal=removal
+            requirement,
+            added_entities,
+            replacements,
+            attested_removal=removal,
+            relation_readings=relation_readings,
         )
         selectors = _source_selectors_for(ledger, requirement.id, replacements.get(requirement.id))
         actions = _row_actions(
@@ -1751,7 +1790,9 @@ def assemble_audit_plan(
         verdicts,
         [index for index, proposal in proposals.items() if proposal.scope == "add_missing_object"],
     ).items():
-        if any(row in accepted for row in relation_rows):
+        if verdicts[host].status is RequirementStatus.VIOLATED and any(
+            row in accepted for row in relation_rows
+        ):
             overrides[host] = RequirementStatus.SATISFIED
     requirements = _requirement_payload(ledger, verdicts, overrides)
     statuses = [RequirementStatus(item["status"]) for item in requirements]
@@ -3515,19 +3556,64 @@ def _placement_groups(
     hosts = relation_hosts(ledger, verdicts, add_indices)
     host_ids = frozenset(ledger.requirements[host].id for host in hosts)
     host_labels = {_target_key(proposals[host].target) for host in hosts}
+    readings = _relation_readings(ledger)
+    negated = _negated_requirement_ids(ledger)
+    position = {item.id: pos for pos, item in enumerate(ledger.requirements)}
+    chosen = set(add_indices)
+    subject_owners: set[str] = set()
+    for index in add_indices:
+        subject_owners.update(_group_subject_ids(ledger, (index,), readings, negated=negated))
+    unseen_anchors: set[int] = set()
+    for index, row in enumerate(ledger.requirements):
+        if row.kind is not RequirementKind.RELATION or row.id in negated:
+            continue
+        reading = readings.get(row.id)
+        if reading is None or reading.relation == "other":
+            continue
+        if index not in chosen and not (
+            row.change_kind is not ChangeKind.OBJECT_REPLACE
+            and ((set(row.depends_on) & subject_owners) - {reading.anchor_id})
+        ):
+            continue
+        anchor = position.get(reading.anchor_id)
+        if (
+            anchor is not None
+            and anchor in chosen
+            and anchor not in hosts
+            and reading.anchor_id not in subject_owners
+            and ledger.requirements[anchor].kind is RequirementKind.ENTITY
+            and verdicts[anchor].observation_type is not ObservationType.VISIBLE
+        ):
+            unseen_anchors.add(anchor)
     labels: dict[int, str] = {}
     for index in add_indices:
         if index in hosts:
             continue
-        kind = ledger.requirements[index].kind
+        row = ledger.requirements[index]
+        kind = row.kind
         if kind is RequirementKind.NEGATIVE:
             failures[index] = PlacementCode.NEGATIVE_REQUIREMENT
         elif kind in _UNPLACEABLE_KINDS:
             failures[index] = PlacementCode.KIND_UNSUPPORTED
         else:
             label = proposals[index].target
-            if _target_key(label) in host_labels:
-                subject = _subject_label(ledger, index, host_ids)
+            row_host_ids = host_ids
+            row_host_labels = host_labels
+            if kind is RequirementKind.RELATION and row.id not in negated:
+                reading = readings.get(row.id)
+                anchor = None if reading is None else position.get(reading.anchor_id)
+                if (
+                    reading is not None
+                    and reading.relation != "other"
+                    and anchor is not None
+                    and reading.anchor_id not in subject_owners
+                    and ledger.requirements[anchor].kind is RequirementKind.ENTITY
+                    and verdicts[anchor].observation_type is ObservationType.VISIBLE
+                ):
+                    row_host_ids = host_ids | {reading.anchor_id}
+                    row_host_labels = host_labels | {_target_key(ledger.requirements[anchor].text)}
+            if _target_key(label) in row_host_labels:
+                subject = _subject_label(ledger, index, row_host_ids)
                 if subject is None:
                     failures[index] = PlacementCode.TARGET_AMBIGUOUS
                     continue
@@ -3579,7 +3665,12 @@ def _placement_groups(
         target = labels[indices[0]]
         bound = _bind_group(ledger, tuple(indices), target)
         if isinstance(bound, PlacementCode):
-            failures.update(dict.fromkeys(indices, bound))
+            code = (
+                PlacementCode.RELATION_UNESTABLISHED
+                if bound is PlacementCode.TARGET_AMBIGUOUS and set(indices) <= unseen_anchors
+                else bound
+            )
+            failures.update(dict.fromkeys(indices, code))
             continue
         groups.append(
             PlacementGroup(
@@ -4343,11 +4434,19 @@ def _audit_counts_authorized(
                 return False
             continue
         count = None if proposal is None else proposal.remove_count
+        claim = claims.get(row.id)
         if (
             count is None
-            and row.id not in claims
             and row.id not in selectors
-            and not effective_count_edit(row, readings)
+            and (claim is None or claim.basis != "removed")
+            and (
+                (
+                    proposal is not None
+                    and proposal.scope == "add_missing_object"
+                    and (declared is None or declared.basis != "removed")
+                )
+                or not effective_count_edit(row, readings)
+            )
         ):
             continue
         if (

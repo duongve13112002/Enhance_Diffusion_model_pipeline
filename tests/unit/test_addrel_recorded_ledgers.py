@@ -86,6 +86,11 @@ def _replay(
             continue
         if "selection" in schema_props[key]["required"] and "selection" not in row:
             row["selection"] = "one"
+        pinned_target_id = (
+            schema_props[key]["properties"].get("target_requirement_id", {}).get("const")
+        )
+        if pinned_target_id is not None:
+            row["target_requirement_id"] = pinned_target_id
         pinned_target = schema_props[key]["properties"]["target"].get("const")
         if pinned_target is not None:
             row["target"] = pinned_target
