@@ -89,6 +89,11 @@ from image_correction.generation_pipeline import StageContext
 from image_correction.generation_pipeline_runtime import ProductionGenerationStages
 from image_correction.generation_references import GenerationKeyword
 from image_correction.generation_retrieval import GenerationKeywordSet
+from image_correction.generation_untrusted_keywords import (
+    _ENTITY_JUDGE_SYSTEM,
+    _JUDGE_SYSTEM,
+    judge_segments,
+)
 from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.language_fields import ledger_count_readings
 from image_correction.masking import combine_masks, validate_mask_png
@@ -121,6 +126,7 @@ from image_correction.prompts import (
     PromptRole,
     build_prompt_envelope,
 )
+from image_correction.reader_judges import reader_as_verifier
 from image_correction.requirement_ledger import (
     BoundEditCount,
     CoverageVerdict,
@@ -2142,3 +2148,178 @@ async def test_fix4_judge_and_repair_captures_non_empty_replies_and_model_identi
         assert "quote_unclean_cut" in captured["rejection_codes"]
     else:
         assert captured["rejection_codes"]
+
+
+@pytest.mark.parametrize("entity_span_rows", [False, True])
+def test_count_reader_preserves_caller_system_text_for_generation_segments(
+    entity_span_rows: bool,
+) -> None:
+    raw, ledger = _birds_removal_ledger()
+    targets = count_targets(ledger)
+    wire_req = next(r for r in ledger.requirements if r.text == "the wire")
+    assert wire_req.source.start is not None and wire_req.source.end is not None
+    kw = GenerationKeyword(
+        keyword_id="kw1",
+        requirement_id=wire_req.id,
+        ledger_requirement_id=wire_req.id,
+        source="original",
+        query="the wire",
+        status="request",
+        subject="wire",
+        source_span=(wire_req.source.start, wire_req.source.end),
+        entity_span_query="wire" if entity_span_rows else None,
+        entity_span=(raw.index("wire"), raw.index("wire") + 4) if entity_span_rows else None,
+    )
+    keyword_set = GenerationKeywordSet(
+        keywords=(kw,),
+        excluded=(),
+        failure=None,
+        ledger_sha256=ledger.sha256,
+        keyword_source="original",
+        enhanced_keywords_source="none",
+        enhanced_planner_calls=0,
+        original_prompt_sha256=ledger.original_prompt_sha256,
+        enhanced_prompt_sha256=None,
+    )
+
+    def reply_fn(call: dict[str, Any]) -> NegationJudgeReply:
+        req = json.loads(call["user_text"])
+        assert req["segments"]
+        assert "keywords" not in req and "requirements" not in req
+        body = json.dumps(
+            {
+                "request_sha256": req["request_sha256"],
+                "count_request_sha256": req["count_request_sha256"],
+                "verdicts": [{"id": seg["id"], "verdict": "affirmed"} for seg in req["segments"]],
+                "counts": [
+                    {
+                        "count_id": "C1",
+                        "reading": {
+                            "basis": "removed",
+                            "value": 1,
+                            "unit": "single",
+                            "quantity_quote": "one",
+                            "noun_quote": "birds",
+                        },
+                    }
+                ],
+            }
+        )
+        return NegationJudgeReply(
+            body, hashlib.sha256(body.encode()).hexdigest(), MODEL_ID, MODEL_ID
+        )
+
+    judge = _ScriptedCountJudge(reply_fn)
+    reader = CountReader(
+        judge,
+        prompt=raw,
+        job_id="gen-seg-count",
+        model=MODEL_ID,
+        targets=targets,
+        max_reply_bytes=65536,
+    )
+    verifier = reader_as_verifier(reader, request_sha256=keyword_set.original_prompt_sha256)
+    outcome = judge_segments(
+        keyword_set,
+        prompt=raw,
+        exposed=frozenset(),
+        verifier=verifier,
+        owner_run_id="job.gen-seg",
+        timeout_seconds=10.0,
+        remaining_seconds=lambda: 10.0,
+        cancelled=lambda: False,
+        entity_span_rows=entity_span_rows,
+        count_enabled=True,
+    )
+    assert outcome.failure is None
+    expected_verdicts = (
+        {"kw1": "affirmed", "entity:kw1": "affirmed"} if entity_span_rows else {"kw1": "affirmed"}
+    )
+    assert outcome.verdicts == expected_verdicts
+    assert len(reader.verdicts) == 1
+    assert reader.verdicts[0].basis == "removed"
+    assert reader.verdicts[0].value == 1
+    assert reader.rejection_codes == ()
+    assert len(judge.calls) == 1
+    system_sent = judge.calls[0]["system_text"]
+    expected_system = _ENTITY_JUDGE_SYSTEM if entity_span_rows else _JUDGE_SYSTEM
+    assert system_sent.startswith(expected_system)
+    assert not system_sent.startswith(_COUNT_ONLY_SYSTEM)
+    assert "leave verdicts as []" not in system_sent
+    assert _COUNT_ONLY_SYSTEM not in system_sent
+
+
+@pytest.mark.parametrize(
+    "extra_fields",
+    [
+        {"segments": []},
+        {"keywords": [], "requirements": [], "segments": []},
+    ],
+)
+def test_count_reader_uses_count_only_system_when_segments_empty(
+    extra_fields: dict[str, Any],
+) -> None:
+    raw, ledger = _birds_removal_ledger()
+    targets = count_targets(ledger)
+    digest = ledger.original_prompt_sha256
+
+    def reply_fn(call: dict[str, Any]) -> NegationJudgeReply:
+        req = json.loads(call["user_text"])
+        body = json.dumps(
+            {
+                "request_sha256": req["request_sha256"],
+                "count_request_sha256": req["count_request_sha256"],
+                "verdicts": [],
+                "counts": [
+                    {
+                        "count_id": "C1",
+                        "reading": {
+                            "basis": "removed",
+                            "value": 1,
+                            "unit": "single",
+                            "quantity_quote": "one",
+                            "noun_quote": "birds",
+                        },
+                    }
+                ],
+            }
+        )
+        return NegationJudgeReply(
+            body, hashlib.sha256(body.encode()).hexdigest(), MODEL_ID, MODEL_ID
+        )
+
+    judge = _ScriptedCountJudge(reply_fn)
+    reader = CountReader(
+        judge,
+        prompt=raw,
+        job_id="gen-seg-empty",
+        model=MODEL_ID,
+        targets=targets,
+        max_reply_bytes=65536,
+    )
+    user_payload = {"request_text": raw, "request_sha256": digest, **extra_fields}
+    response_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["request_sha256", "verdicts"],
+        "properties": {
+            "request_sha256": {"type": "string", "enum": [digest]},
+            "verdicts": {"type": "array", "minItems": 0, "maxItems": 0},
+        },
+    }
+    reader(
+        system_text=_JUDGE_SYSTEM,
+        user_text=json.dumps(user_payload),
+        owner_run_id="job.empty-seg",
+        response_schema=response_schema,
+        timeout_seconds=10.0,
+    )
+    assert len(judge.calls) == 1
+    system_sent = judge.calls[0]["system_text"]
+    assert system_sent.startswith(_COUNT_ONLY_SYSTEM)
+    assert "leave verdicts as []" in system_sent
+    assert _JUDGE_SYSTEM not in system_sent
+    assert len(reader.verdicts) == 1
+    assert reader.verdicts[0].basis == "removed"
+    assert reader.verdicts[0].value == 1
+    assert reader.rejection_codes == ()

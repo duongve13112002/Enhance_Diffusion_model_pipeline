@@ -341,7 +341,11 @@ class CountReader:
             for key, target in self._targets.items()
         ]
         count_schema = _count_rows_schema(list(self._targets))
-        count_only = not request.get("keywords") and not request.get("requirements")
+        count_only = (
+            not request.get("keywords")
+            and not request.get("requirements")
+            and not request.get("segments")
+        )
         base_system = _COUNT_ONLY_SYSTEM if count_only else system_text
         system = f"{base_system}\n{_INSTRUCTIONS}"
         self.template_sha256 = hashlib.sha256(
