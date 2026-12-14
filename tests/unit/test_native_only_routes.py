@@ -145,6 +145,7 @@ NATIVE_ENTRY: dict[str, object] = {
     "candidate_color_metadata": None,
     "restore_resample": None,
     "mask_dilation_px": 0,
+    "mask_dilation_scope": "all",
     "max_resolution": None,
     "source_resample": None,
 }
@@ -156,6 +157,7 @@ COMPOSITE_ENTRY: dict[str, object] = {
     "candidate_color_metadata": "untagged",
     "restore_resample": "bicubic",
     "mask_dilation_px": 0,
+    "mask_dilation_scope": "all",
     "max_resolution": None,
     "source_resample": "bicubic",
 }

@@ -44,7 +44,11 @@ from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
 from .count_reading_carrier import CountReadingApproval, check_carrier
 from .count_source import CountSourceRecord
-from .deterministic_composite import PreservationStrategy, route_ineligibility
+from .deterministic_composite import (
+    PreservationStrategy,
+    effective_mask_dilation_px,
+    route_ineligibility,
+)
 from .editor_contracts import (
     CanvasMode,
     CanvasRequest,
@@ -1013,9 +1017,20 @@ def _preflight(
         edit.operation in LAYOUT_CHANGING_OPERATIONS for edit in plan.edits
     ):
         return _SupportFailure(SupportStatus.UNSUPPORTED, "layout_change_not_permitted")
+    object_fit_active = (
+        request.object_fit_settings is not None
+        and request.object_fit_settings.enabled
+        and any(edit.operation is EditOperationKind.REPLACE for edit in plan.edits)
+    )
+    effective_dilation = effective_mask_dilation_px(
+        strategy,
+        plan,
+        evidence,
+        object_fit_active=object_fit_active,
+    )
     if (
         any(approval.approve_envelope for approval in evidence.plural_candidates.values())
-        and strategy.mask_dilation_px
+        and effective_dilation
     ):
         # A second downstream dilation is outside the approved envelope boundary.
         return _SupportFailure(SupportStatus.UNSUPPORTED, "envelope_transform_unqualified")
@@ -1034,7 +1049,8 @@ def _preflight(
     }:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
     if any(item.source_selector_box_xyxy_norm is not None for item in plan.regions) and (
-        capabilities.mask_transport is not MaskTransport.NATIVE_MASK or strategy.mask_dilation_px
+        capabilities.mask_transport is not MaskTransport.NATIVE_MASK
+        or (strategy.mask_dilation_scope == "all" and effective_dilation != 0)
     ):
         return _SupportFailure(SupportStatus.UNSUPPORTED, "source_selector_mask_transform")
     if any(item.selection is RegionSelection.COUNT for item in plan.regions):
@@ -1043,7 +1059,7 @@ def _preflight(
         # dilation band could reach a kept instance beside a removed one.
         if capabilities.mask_transport is not MaskTransport.NATIVE_MASK:
             return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_mask_unsupported")
-        if strategy.mask_dilation_px:
+        if effective_dilation:
             return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_dilation_forbidden")
         # Decision 302b: the removal is one plan edit and may share its editor request with
         # other edits (an overlapping region included); the pass and whole verifications
@@ -1129,7 +1145,7 @@ def _preflight(
             return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
         assert isinstance(placement_authority, RegistryResolvedPlacement)
         # Safety-bound: an accepted box cannot authorize an expanded mask band.
-        if strategy.mask_dilation_px != 0:
+        if effective_dilation != 0:
             return _SupportFailure(
                 SupportStatus.UNSUPPORTED, "placement_support_dilation_forbidden"
             )
@@ -1641,7 +1657,9 @@ def relation_selection_preflight(
     # N055 gate 3: relation support always needs both layout and pose permission.
     if not (policy.allow_layout_change and policy.allow_pose_change):
         return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_permission_missing")
-    if strategy is not None and strategy.mask_dilation_px:
+    if strategy is not None and effective_mask_dilation_px(
+        strategy, request.reviewed_plan.plan, request.evidence
+    ):
         # A downstream dilation would add pixels outside the approved envelope.
         return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_transform_unqualified")
     plan = request.reviewed_plan.plan
@@ -2392,7 +2410,12 @@ def _apply_object_fit(
     if capabilities.mask_transport is not MaskTransport.NATIVE_MASK:
         # A hint or mask-free route cannot hold the margin as a hard edit boundary.
         return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_MASK_UNSUPPORTED)
-    if strategy.mask_dilation_px:
+    if effective_mask_dilation_px(
+        strategy,
+        request.reviewed_plan.plan,
+        request.evidence,
+        object_fit_active=True,
+    ):
         # A second downstream dilation would widen the margin past what is recorded.
         return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_DILATION_FORBIDDEN)
     region_by_id = {region.id: region for region in plan.regions}

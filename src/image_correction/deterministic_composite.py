@@ -16,7 +16,7 @@ import re
 import struct
 import warnings
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Self
 
@@ -24,6 +24,12 @@ import PIL
 from PIL import Image, ImageChops, ImageFilter, PngImagePlugin
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
+from image_correction.audit_plan import (
+    AuditPlan,
+    EditOperationKind,
+    RegionKind,
+    RegionSelection,
+)
 from image_correction.contracts import Sha256Digest
 from image_correction.editor_contracts import MAX_MASK_IMAGE_BYTES
 from image_correction.image_headers import (
@@ -115,10 +121,15 @@ class PreservationStrategy:
     # R2 WP12-A2 decision 35: the longest side sent to the editor; None sends the source
     # size. The candidate is resized back and composited inside the mask only.
     max_resolution: int | None
+    # Decision 973: ``all`` dilates every edit; ``remove_only`` dilates only pure REMOVE
+    # edits without forbidden region kinds, COUNT selections, active envelopes, or object_fit.
+    mask_dilation_scope: Literal["all", "remove_only"] = "all"
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, PreservationStrategyName):
             raise TypeError("preservation strategy name is invalid")
+        if self.mask_dilation_scope not in {"all", "remove_only"}:
+            raise ValueError("composite mask dilation scope is invalid")
         values = (
             self.inner_feather_px,
             self.png_compress_level,
@@ -140,6 +151,7 @@ class PreservationStrategy:
                 or self.source_resample is not None
                 or self.mask_dilation_px
                 or self.max_resolution is not None
+                or self.mask_dilation_scope == "remove_only"
             ):
                 raise ValueError("native_only preservation takes no composite settings")
             return
@@ -182,7 +194,77 @@ NATIVE_ONLY_PRESERVATION = PreservationStrategy(
     source_resample=None,
     mask_dilation_px=0,
     max_resolution=None,
+    mask_dilation_scope="all",
 )
+
+
+_DILATION_FORBIDDEN_REGION_KINDS = frozenset(
+    {RegionKind.PLACEMENT, RegionKind.GLOBAL, RegionKind.EDITOR_PLACED}
+)
+
+
+def effective_mask_dilation_px(
+    strategy: PreservationStrategy,
+    plan: AuditPlan | None,
+    evidence: object | None = None,
+    *,
+    object_fit_active: bool = False,
+) -> int:
+    """Return the active ``mask_dilation_px`` for ``plan`` under ``strategy.mask_dilation_scope``.
+
+    ``all`` returns ``strategy.mask_dilation_px`` unchanged. ``remove_only`` applies
+    ``strategy.mask_dilation_px`` only when every edit is ``REMOVE``, no region uses
+    ``PLACEMENT``, ``GLOBAL``, ``EDITOR_PLACED``, or ``COUNT``, and no plural/relation
+    envelope or ``object_fit`` is active; otherwise it returns ``0``.
+    """
+
+    if strategy.mask_dilation_scope == "all" or strategy.mask_dilation_px == 0:
+        return strategy.mask_dilation_px
+    if (
+        plan is None
+        or not plan.edits
+        or not all(edit.operation is EditOperationKind.REMOVE for edit in plan.edits)
+    ):
+        return 0
+    if any(region.kind in _DILATION_FORBIDDEN_REGION_KINDS for region in plan.regions):
+        return 0
+    if any(region.selection is RegionSelection.COUNT for region in plan.regions):
+        return 0
+    if object_fit_active:
+        return 0
+    if evidence is not None:
+        plural_candidates = getattr(evidence, "plural_candidates", None)
+        if plural_candidates and any(
+            approval.approve_envelope for approval in plural_candidates.values()
+        ):
+            return 0
+        if getattr(evidence, "support_envelopes", None):
+            return 0
+        if getattr(evidence, "relation_envelopes", None):
+            return 0
+        if getattr(evidence, "object_fit", None):
+            return 0
+    return strategy.mask_dilation_px
+
+
+def effective_preservation_strategy(
+    strategy: PreservationStrategy,
+    plan: AuditPlan | None,
+    evidence: object | None = None,
+    *,
+    object_fit_active: bool = False,
+) -> PreservationStrategy:
+    """Return ``strategy`` with ``mask_dilation_px`` set to :func:`effective_mask_dilation_px`."""
+
+    effective_dilation = effective_mask_dilation_px(
+        strategy,
+        plan,
+        evidence,
+        object_fit_active=object_fit_active,
+    )
+    if effective_dilation == strategy.mask_dilation_px:
+        return strategy
+    return replace(strategy, mask_dilation_px=effective_dilation)
 
 
 class CompositeCode(StrEnum):
@@ -1531,6 +1613,8 @@ __all__ = [
     "deterministic_composite",
     "dilate_mask",
     "downscaled_png",
+    "effective_mask_dilation_px",
+    "effective_preservation_strategy",
     "encode_color_png",
     "encode_mask_png",
     "measure_composite",

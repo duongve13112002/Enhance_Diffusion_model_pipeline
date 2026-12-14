@@ -122,6 +122,7 @@ def test_non_default_feather_and_compression_reach_the_route_strategy() -> None:
 
 NATIVE_ENTRY: dict[str, object] = {
     "mask_dilation_px": 0,
+    "mask_dilation_scope": "all",
     "max_resolution": None,
     "strategy": "native_only",
     "inner_feather_px": None,
@@ -168,6 +169,7 @@ def test_restore_resample_override_reaches_only_its_route_and_native_refuses_it(
 
 COMPOSITE_ENTRY: dict[str, object] = {
     "mask_dilation_px": 0,
+    "mask_dilation_scope": "all",
     "max_resolution": None,
     "strategy": "deterministic_composite",
     "inner_feather_px": 0,
@@ -384,6 +386,7 @@ def test_dilation_work_counts_twice_against_the_pass_budget() -> None:
         "max_feather_pixel_passes",
         "candidate_color_metadata",
         "restore_resample",
+        "mask_dilation_scope",
     ],
 )
 def test_every_strategy_key_is_required(key: str) -> None:

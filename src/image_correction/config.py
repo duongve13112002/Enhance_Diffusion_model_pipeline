@@ -8803,6 +8803,10 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     route's ``restore_resample`` and composited inside the mask only. ``mask_dilation_px``
     is required since G9a (decision 315; 0 means no growth); ``max_resolution`` is also
     required, with explicit null meaning no transform.
+    ``mask_dilation_scope`` (decision 973) selects whether ``mask_dilation_px`` applies to
+    ``all`` edits or ``remove_only`` (pure ``REMOVE`` edits without forbidden region kinds,
+    ``COUNT`` selections, active layout/relation envelopes, or ``object_fit``; other edits run
+    with effective dilation 0); ``remove_only`` requires ``deterministic_composite``.
     ``restore_resample`` is required (R-255). A non-default value requires
     ``deterministic_composite``.
     """
@@ -8817,6 +8821,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     restore_resample: Literal["bilinear", "bicubic", "lanczos"] | None
     source_resample: Literal["bilinear", "bicubic", "lanczos"] | None
     mask_dilation_px: StrictInt = Field(ge=0)
+    mask_dilation_scope: Literal["all", "remove_only"]
     max_resolution: StrictInt | None = Field(ge=1)
 
     @model_validator(mode="after")
@@ -8838,6 +8843,8 @@ class CorrectionPreservationSettings(FrozenConfigModel):
                 "mask_dilation_px and max_resolution require deterministic_composite, which "
                 "restores source pixels outside the mask"
             )
+        if self.strategy == "native_only" and self.mask_dilation_scope == "remove_only":
+            raise ValueError("mask_dilation_scope remove_only requires deterministic_composite")
         if self.strategy == "deterministic_composite" and any(
             item is None for item in composite_values
         ):
@@ -17135,6 +17142,10 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
         if not settings.correction.object_fit.enabled:
             payload["correction"].pop("object_fit", None)
+        # Decision 973: ``all`` keeps the pre-973 mask dilation scope and identity.
+        for preservation_payload in payload["correction"]["preservation"].values():
+            if preservation_payload.get("mask_dilation_scope") == "all":
+                preservation_payload.pop("mask_dilation_scope", None)
     if settings.generation_pipeline is not None:
         retrieval = settings.generation_pipeline.retrieval
         if not retrieval.catalogue_required:

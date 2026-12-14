@@ -59,6 +59,7 @@ from image_correction.deterministic_composite import (
     PreservationStrategyName,
     composite_source_facts,
     deterministic_composite,
+    effective_preservation_strategy,
     feather_budget_refusal,
     route_output_color_refusal,
 )
@@ -1855,7 +1856,12 @@ class CorrectionPipeline:
             request = reviewed_request
             composite_mask = sent.support_mask_png
             composed = self._build_composite(
-                request, editor_result, technical, sent, work.deadline_monotonic
+                request,
+                editor_result,
+                technical,
+                sent,
+                work.deadline_monotonic,
+                preservation=self._effective_preservation(work),
             )
             if composed == (_COMPOSITE_INTERRUPTED,):
                 # Cancellation or the deadline stopped the CPU composite; report which.
@@ -2516,16 +2522,25 @@ class CorrectionPipeline:
         if support.support_pixels == 0:
             return PipelineStatus.NO_OP, CompositeCode.SUPPORT_MASK_EMPTY.value
         width, height = source.size
-        budget_refusal = feather_budget_refusal(self._preservation, width * height)
+        effective_preservation = self._effective_preservation(work)
+        budget_refusal = feather_budget_refusal(effective_preservation, width * height)
         if budget_refusal is not None:
             return PipelineStatus.UNSUPPORTED, budget_refusal.value
         # A certain colour mismatch is refused before the editor call (and cost) instead
         # of after it; the post-call comparison of the actual candidate still runs.
-        color_refusal = route_output_color_refusal(self._preservation, source.color)
+        color_refusal = route_output_color_refusal(effective_preservation, source.color)
         if color_refusal is not None:
             return PipelineStatus.UNSUPPORTED, color_refusal.value
         assert mask is not None
         return mask
+
+    def _effective_preservation(self, work: CorrectionPipelineInput) -> PreservationStrategy:
+        return effective_preservation_strategy(
+            self._preservation,
+            work.reviewed_plan.plan,
+            work,
+            object_fit_active=bool(work.object_fit),
+        )
 
     def _build_composite(
         self,
@@ -2534,6 +2549,8 @@ class CorrectionPipeline:
         raw_technical: TechnicalVerificationReport,
         sent: SentEdit,
         work_deadline: float | None,
+        *,
+        preservation: PreservationStrategy | None = None,
     ) -> CompositeRecord | tuple[RegistryId, ...]:
         """Build the composite final beside the raw candidate, or return failure reasons."""
 
@@ -2543,6 +2560,7 @@ class CorrectionPipeline:
         if raw_technical.outcome is TechnicalOutcome.FAILED:
             # Identity, size or decoding failed: there is no trustworthy raw to composite.
             return ("technical_verification_failed",)
+        strategy = preservation or self._preservation
         try:
             outcome = deterministic_composite(
                 CompositeInputs(
@@ -2556,7 +2574,7 @@ class CorrectionPipeline:
                     dilation_clip_png=sent.dilation_clip_png,
                     resize=sent.resize,
                 ),
-                self._preservation,
+                strategy,
                 should_stop=lambda: self._composite_should_stop(work_deadline),
             )
         except CompositeInterruptedError:
@@ -2633,7 +2651,7 @@ class CorrectionPipeline:
                 plan_sent_edit,
                 request,
                 mask,
-                self._preservation,
+                self._effective_preservation(work),
                 size_multiple=self._size_multiple,
                 should_stop=lambda: self._composite_should_stop(work.deadline_monotonic),
                 user_mask_png=work.user_mask_png,

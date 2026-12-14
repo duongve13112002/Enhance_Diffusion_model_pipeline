@@ -234,6 +234,7 @@ def single_route(
         "candidate_color_metadata": "untagged",
         "restore_resample": "bicubic",
         "mask_dilation_px": 0,
+        "mask_dilation_scope": "all",
         "max_resolution": None,
         "source_resample": "bicubic",
     }

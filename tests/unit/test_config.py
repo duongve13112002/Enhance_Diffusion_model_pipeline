@@ -2778,3 +2778,87 @@ def test_requirement_planner_wire_revision_is_explicit_and_standalone() -> None:
     payload["merged_vlm"]["mode"] = "on"
     with pytest.raises(ValueError, match="planner_wire_revision_unsupported"):
         RuntimeSettings.model_validate(payload)
+
+
+def test_all_tracked_yaml_profiles_with_mask_dilation_declare_scope() -> None:
+    import yaml
+
+    def collect_preservation_blocks(node: object) -> list[dict[str, object]]:
+        found: list[dict[str, object]] = []
+        if isinstance(node, dict):
+            if "mask_dilation_px" in node:
+                found.append(node)
+            for child in node.values():
+                found.extend(collect_preservation_blocks(child))
+        elif isinstance(node, list):
+            for child in node:
+                found.extend(collect_preservation_blocks(child))
+        return found
+
+    from pathlib import Path as _Path
+
+    saw_blocks = 0
+    for path in tracked_configs(_Path(__file__).resolve().parents[2], "*.yaml"):
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        blocks = collect_preservation_blocks(loaded)
+        for block in blocks:
+            saw_blocks += 1
+            assert block.get("mask_dilation_scope") == "all", f"{path} missing mask_dilation_scope"
+    assert saw_blocks >= 12
+
+
+@pytest.mark.parametrize("bad_scope", [None, "", "ALL", "remove", "none", True, 1])
+def test_correction_preservation_refuses_invalid_mask_dilation_scope(bad_scope: object) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["correction"]["preservation"]["sdxl-images-edit"]["mask_dilation_scope"] = bad_scope
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_correction_preservation_mask_dilation_scope_override_and_refusals() -> None:
+    from image_correction.config import runtime_settings_identity_payload
+    from image_correction.correction_composition import preservation_strategy_from_settings
+
+    baseline_payload = _profile_payload("configs/dev.yaml")
+    sdxl_base = baseline_payload["correction"]["preservation"]["sdxl-images-edit"]
+    assert sdxl_base["mask_dilation_scope"] == "all"
+    sdxl_base["mask_dilation_px"] = 16
+    sdxl_base["max_feather_pixel_passes"] = 1 << 40
+    baseline_settings = RuntimeSettings.model_validate(baseline_payload)
+
+    override_payload = _profile_payload("configs/dev.yaml")
+    sdxl_override = override_payload["correction"]["preservation"]["sdxl-images-edit"]
+    sdxl_override["mask_dilation_px"] = 16
+    sdxl_override["max_feather_pixel_passes"] = 1 << 40
+    sdxl_override["mask_dilation_scope"] = "remove_only"
+    override_settings = RuntimeSettings.model_validate(override_payload)
+    assert override_settings.correction is not None
+    sdxl_cfg = override_settings.correction.preservation["sdxl-images-edit"]
+    assert sdxl_cfg.mask_dilation_scope == "remove_only"
+    strategy = preservation_strategy_from_settings(
+        sdxl_cfg, max_final_bytes=1 << 20, max_image_pixels=1 << 20
+    )
+    assert strategy.mask_dilation_scope == "remove_only"
+    assert strategy.mask_dilation_px == 16
+    # "all" preserves pre-973 identity digest while "remove_only" shifts the config digest.
+    identity_sdxl = runtime_settings_identity_payload(baseline_settings)["correction"][
+        "preservation"
+    ]["sdxl-images-edit"]
+    assert "mask_dilation_scope" not in identity_sdxl
+    assert runtime_settings_identity_payload(override_settings) != (
+        runtime_settings_identity_payload(baseline_settings)
+    )
+
+    missing_payload = _profile_payload("configs/dev.yaml")
+    missing_payload["correction"]["preservation"]["sdxl-images-edit"].pop("mask_dilation_scope")
+    with pytest.raises(ValueError, match="mask_dilation_scope"):
+        RuntimeSettings.model_validate(missing_payload)
+
+    native_payload = _profile_payload("configs/dev.yaml")
+    native_payload["correction"]["preservation"]["flux2-klein-images-edit"][
+        "mask_dilation_scope"
+    ] = "remove_only"
+    with pytest.raises(
+        ValueError, match="mask_dilation_scope remove_only requires deterministic_composite"
+    ):
+        RuntimeSettings.model_validate(native_payload)

@@ -1293,6 +1293,7 @@ correction:
       # downscale; non-default values need deterministic_composite. WP12-B2b QA
       # P3-5: a route with reference_max_pixels refuses a composite max_resolution.
       mask_dilation_px: 0
+      mask_dilation_scope: all
       max_resolution: null
   cloud_budget:
     max_planner_logical_calls: 1

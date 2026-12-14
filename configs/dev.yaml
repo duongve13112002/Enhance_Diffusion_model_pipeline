@@ -2685,6 +2685,7 @@ correction:
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
+      mask_dilation_scope: all
       max_resolution: null
     flux2-klein-global-images-edit:
       strategy: native_only
@@ -2697,6 +2698,7 @@ correction:
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
+      mask_dilation_scope: all
       max_resolution: null
     sdxl-images-edit:
       strategy: deterministic_composite
@@ -2713,6 +2715,7 @@ correction:
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
+      mask_dilation_scope: all
       max_resolution: null
     qwen-image-images-edit:
       strategy: native_only
@@ -2725,6 +2728,7 @@ correction:
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
+      mask_dilation_scope: all
       max_resolution: null
   cloud_budget:
     max_planner_logical_calls: 1

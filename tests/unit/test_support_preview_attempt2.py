@@ -439,6 +439,7 @@ def _exercise_route_support_budget(
                 "png_compress_level": None,
                 "max_feather_pixel_passes": None,
                 "mask_dilation_px": 0,
+                "mask_dilation_scope": "all",
                 "source_resample": None,
             },
         )

@@ -790,3 +790,163 @@ def test_provenance_rejects_inconsistent_counts_and_editor_claims() -> None:
     ):
         with pytest.raises(ValueError):
             CompositeProvenance(**{**values, field: value})
+
+
+def test_preservation_strategy_validates_mask_dilation_scope() -> None:
+    from dataclasses import replace
+
+    from image_correction.deterministic_composite import (
+        NATIVE_ONLY_PRESERVATION,
+        PreservationStrategyName,
+    )
+
+    assert NATIVE_ONLY_PRESERVATION.mask_dilation_scope == "all"
+    assert _strategy().mask_dilation_scope == "all"
+
+    remove_only = replace(_strategy(), mask_dilation_px=16, mask_dilation_scope="remove_only")
+    assert remove_only.mask_dilation_scope == "remove_only"
+    assert remove_only.mask_dilation_px == 16
+    assert remove_only.name is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+
+    for bad_scope in ("invalid", "ALL", "", None):
+        with pytest.raises(ValueError, match="composite mask dilation scope"):
+            replace(_strategy(), mask_dilation_scope=bad_scope)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="native_only preservation"):
+        replace(NATIVE_ONLY_PRESERVATION, mask_dilation_scope="remove_only")
+
+
+def test_effective_mask_dilation_px_and_strategy_scoping() -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from image_correction.audit_plan import (
+        AuditPlan,
+        EditOperation,
+        EditOperationKind,
+        RegionKind,
+        RegionProposal,
+        RegionSelection,
+    )
+    from image_correction.deterministic_composite import (
+        PreservationStrategyName,
+        effective_mask_dilation_px,
+        effective_preservation_strategy,
+    )
+
+    def make_plan(
+        operations: tuple[EditOperationKind, ...],
+        *,
+        kind: RegionKind = RegionKind.EXISTING,
+        selection: RegionSelection | None = RegionSelection.ROI,
+    ) -> AuditPlan:
+        regions = (
+            RegionProposal.model_construct(
+                id="r1",
+                kind=kind,
+                selection=selection,
+            ),
+        )
+        edits = tuple(
+            EditOperation.model_construct(id=f"ed-{idx}", operation=op)
+            for idx, op in enumerate(operations)
+        )
+        return AuditPlan.model_construct(regions=regions, edits=edits)
+
+    base = replace(
+        _strategy(feather=4),
+        mask_dilation_px=16,
+        mask_dilation_scope="remove_only",
+    )
+    all_scope = replace(base, mask_dilation_scope="all")
+
+    pure_remove = make_plan((EditOperationKind.REMOVE,))
+    assert effective_mask_dilation_px(base, pure_remove) == 16
+    assert effective_preservation_strategy(base, pure_remove) is base
+
+    quiet_evidence = SimpleNamespace(
+        plural_candidates={"r1": SimpleNamespace(approve_envelope=False)},
+        relation_envelopes=(),
+        support_envelopes=(),
+        object_fit=(),
+    )
+    assert effective_mask_dilation_px(base, pure_remove, quiet_evidence) == 16
+
+    downgrade_cases = [
+        ("missing_plan", None, None, False),
+        ("empty_edits", make_plan(()), None, False),
+        ("add", make_plan((EditOperationKind.ADD,)), None, False),
+        ("replace", make_plan((EditOperationKind.REPLACE,)), None, False),
+        ("attribute", make_plan((EditOperationKind.ATTRIBUTE,)), None, False),
+        ("mixed", make_plan((EditOperationKind.REMOVE, EditOperationKind.ATTRIBUTE)), None, False),
+        (
+            "placement",
+            make_plan((EditOperationKind.REMOVE,), kind=RegionKind.PLACEMENT, selection=None),
+            None,
+            False,
+        ),
+        (
+            "global",
+            make_plan((EditOperationKind.REMOVE,), kind=RegionKind.GLOBAL, selection=None),
+            None,
+            False,
+        ),
+        (
+            "editor_placed",
+            make_plan((EditOperationKind.REMOVE,), kind=RegionKind.EDITOR_PLACED, selection=None),
+            None,
+            False,
+        ),
+        (
+            "count",
+            make_plan((EditOperationKind.REMOVE,), selection=RegionSelection.COUNT),
+            None,
+            False,
+        ),
+        (
+            "approved_envelope",
+            pure_remove,
+            SimpleNamespace(plural_candidates={"r1": SimpleNamespace(approve_envelope=True)}),
+            False,
+        ),
+        (
+            "relation_envelopes",
+            pure_remove,
+            SimpleNamespace(relation_envelopes=(object(),)),
+            False,
+        ),
+        (
+            "support_envelopes",
+            pure_remove,
+            SimpleNamespace(support_envelopes=(object(),)),
+            False,
+        ),
+        (
+            "object_fit_record",
+            pure_remove,
+            SimpleNamespace(object_fit=(object(),)),
+            False,
+        ),
+        ("object_fit_active", pure_remove, None, True),
+    ]
+    for label, plan_case, evidence_case, object_fit_active in downgrade_cases:
+        assert (
+            effective_mask_dilation_px(
+                base, plan_case, evidence_case, object_fit_active=object_fit_active
+            )
+            == 0
+        ), label
+        downgraded = effective_preservation_strategy(
+            base, plan_case, evidence_case, object_fit_active=object_fit_active
+        )
+        assert downgraded.mask_dilation_px == 0, label
+        assert downgraded.inner_feather_px == 4, label
+        assert downgraded.mask_dilation_scope == "remove_only", label
+        assert downgraded.name is PreservationStrategyName.DETERMINISTIC_COMPOSITE, label
+        # "all" leaves every case at full dilation unchanged.
+        assert (
+            effective_mask_dilation_px(
+                all_scope, plan_case, evidence_case, object_fit_active=object_fit_active
+            )
+            == 16
+        ), label

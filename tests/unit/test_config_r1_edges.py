@@ -382,6 +382,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
         "max_resolution": None,
         "strategy": "native_only",
         "mask_dilation_px": 0,
+        "mask_dilation_scope": "all",
         "inner_feather_px": None,
         "png_compress_level": None,
         "max_feather_pixel_passes": None,

@@ -262,6 +262,8 @@ def preservation_strategy_from_settings(
         raise TypeError("route preservation settings are invalid")
     name = PreservationStrategyName(settings.strategy)
     if name is PreservationStrategyName.NATIVE_ONLY:
+        if settings.mask_dilation_scope == "remove_only":
+            raise ValueError("native_only preservation cannot use remove_only dilation scope")
         return NATIVE_ONLY_PRESERVATION
     if settings.candidate_color_metadata is None:
         raise ValueError("deterministic composite requires a candidate colour declaration")
@@ -277,6 +279,7 @@ def preservation_strategy_from_settings(
         source_resample=settings.source_resample,
         mask_dilation_px=settings.mask_dilation_px,
         max_resolution=settings.max_resolution,
+        mask_dilation_scope=settings.mask_dilation_scope,
     )
 
 

@@ -719,6 +719,7 @@ def resolved_for(
             "candidate_color_metadata": "undeclared",
             "restore_resample": "bicubic",
             "mask_dilation_px": 0,
+            "mask_dilation_scope": "all",
             "max_resolution": None,
             "source_resample": "bicubic",
             **(preservation or {}),

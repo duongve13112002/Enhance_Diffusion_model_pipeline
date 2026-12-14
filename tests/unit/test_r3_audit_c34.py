@@ -57,6 +57,7 @@ def test_preservation_resolution_is_an_explicit_nullable_choice() -> None:
         "candidate_color_metadata": None,
         "restore_resample": None,
         "mask_dilation_px": 0,
+        "mask_dilation_scope": "all",
         "source_resample": None,
     }
     with pytest.raises(ValidationError, match="max_resolution"):

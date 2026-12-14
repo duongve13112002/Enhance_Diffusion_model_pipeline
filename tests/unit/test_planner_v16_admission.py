@@ -310,3 +310,213 @@ async def test_v16_lowered_edit_keeps_selector_and_native_mask_admission(support
         assert work.edit_request is None
         assert sam.calls == 0
         assert work.support_reason_code == "source_selector_mask_transform"
+
+
+@pytest.mark.parametrize(
+    ("scope", "support", "expected_status", "expected_reason", "expected_sam_calls"),
+    [
+        ("all", "inside", SupportStatus.UNSUPPORTED, "source_selector_mask_transform", 0),
+        ("remove_only", "inside", SupportStatus.READY, None, 1),
+        ("remove_only", "outside", SupportStatus.NEEDS_REVIEW, "source_selector_mask_scope", 1),
+        (
+            "remove_only",
+            "no-mask-route",
+            SupportStatus.UNSUPPORTED,
+            "source_selector_mask_transform",
+            0,
+        ),
+    ],
+)
+def test_v16_source_selector_remove_mask_dilation_scope(
+    scope: str,
+    support: str,
+    expected_status: SupportStatus,
+    expected_reason: str | None,
+    expected_sam_calls: int,
+) -> None:
+    import hashlib
+
+    from image_correction.audit_plan import (
+        AuditPlan,
+        AuditPlanValidationContext,
+    )
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        PreservationStrategy,
+        PreservationStrategyName,
+    )
+    from image_correction.evaluation_replay import (
+        PlannerEvidenceSource,
+        ReviewedPlanProvenance,
+        ReviewedPlanReplay,
+        canonical_plan_sha256,
+    )
+    from image_correction.resources import configured_tf32
+    from image_correction.sam3_contracts import SamProvenance
+    from image_correction.support_assembly import (
+        CorrectionPolicy,
+        SupportAssemblyEvidence,
+        SupportAssemblyRequest,
+        policy_sha256,
+    )
+
+    plan_payload = {
+        "schema_version": "0.5",
+        "stage": "audit_plan",
+        "requirements": [
+            {
+                "id": "q1",
+                "kind": "entity",
+                "text": "Remove the sticker from the bottle.",
+                "source": {
+                    "kind": "user_prompt",
+                    "ref": "original_prompt",
+                    "span": "no sticker",
+                },
+                "depends_on": [],
+                "status": "violated",
+                "evidence": "A sticker appears on the bottle.",
+                "observation_type": "visible",
+            }
+        ],
+        "entities": [
+            {
+                "id": "e1",
+                "description": "The visible sticker.",
+                "visibility": "visible",
+                "box_xyxy_norm": [0.25, 0.25, 0.75, 0.75],
+            }
+        ],
+        "knowledge_decisions": [],
+        "regions": [
+            {
+                "id": "r1",
+                "kind": "existing",
+                "target_entity_ids": ["e1"],
+                "sam_text": "sticker",
+                "selection": "roi",
+                "selector_box_xyxy_norm": [0.25, 0.25, 0.75, 0.75],
+                "source_selector_box_xyxy_norm": [0.25, 0.25, 0.75, 0.75],
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": "Select the sticker inside its grounded selector box.",
+            }
+        ],
+        "edits": [
+            {
+                "id": "ed1",
+                "requirement_ids": ["q1"],
+                "operation": "remove",
+                "target_entity_ids": ["e1"],
+                "region_ids": ["r1"],
+                "reference_ids": [],
+                "change_instruction": "Remove the visible sticker cleanly.",
+                "preserve_content": ["The bottle."],
+            }
+        ],
+        "retrieval_requests": [],
+        "recommendation": "edit",
+        "open_questions": [],
+        "coverage_notes": "Pure remove with grounded source selector box.",
+    }
+    policy = CorrectionPolicy(
+        allow_layout_change=False,
+        allow_pose_change=False,
+        allow_global_edit=False,
+        preservation_mode="semantic",
+        max_extra_vlm_calls=1,
+    )
+    validated = AuditPlan.validate_payload(
+        plan_payload,
+        context=AuditPlanValidationContext(
+            original_prompt="a clean bottle with no sticker",
+            policy=policy,
+        ),
+    )
+    digest = canonical_plan_sha256(validated)
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (20, 30, 40)).save(buf, format="PNG")
+    source = buf.getvalue()
+    source_sha = hashlib.sha256(source).hexdigest()
+    replay = ReviewedPlanReplay(
+        plan=validated,
+        provenance=ReviewedPlanProvenance(
+            replay_id="replay-1",
+            plan_id="plan-1",
+            evidence_source=PlannerEvidenceSource.QWEN_LIVE,
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            prompt_revision="V06",
+            prompt_sha256="a" * 64,
+            source_sha256=source_sha,
+            config_sha256="c" * 64,
+            plan_sha256=digest,
+            reviewed=True,
+            frozen=True,
+            reviewed_by="reviewer-1",
+        ),
+    )
+    strategy = PreservationStrategy(
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=1 << 20,
+        max_image_pixels=1 << 20,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_px=16,
+        max_resolution=None,
+        mask_dilation_scope=scope,  # type: ignore[arg-type]
+    )
+    transport = MaskTransport.NONE if support == "no-mask-route" else MaskTransport.NATIVE_MASK
+    caps = _capabilities(transport)
+    mask = _mask((0, 0, 8, 8) if support == "outside" else (2, 2, 6, 6))
+    sam = SamExecutor((mask,))
+    sam_prov = SamProvenance(
+        model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+        transformers_version="5.17.0",
+        device="cpu",
+        dtype="float32",
+        tf32=configured_tf32(False),
+    )
+    request = SupportAssemblyRequest(
+        job_id="job-1",
+        source_image_id="source-1",
+        source_bytes=source,
+        reviewed_plan=replay,
+        capabilities=caps,
+        policy=policy,
+        expected_sam_provenance=sam_prov,
+        max_image_pixels=64,
+        sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
+        evidence=SupportAssemblyEvidence(
+            evidence_id="support-evidence-1",
+            source_image_id="source-1",
+            source_sha256=source_sha,
+            plan_sha256=digest,
+            policy_sha256=policy_sha256(policy),
+            config_sha256="c" * 64,
+            reviewed_by="reviewer-1",
+            reviewed=True,
+            frozen=True,
+            protected_evidence_complete=True,
+        ),
+    )
+    work = assemble_correction_pipeline_input(
+        _approved(request, sam),
+        sam_executor=sam,
+        preservation_strategy=strategy,
+    )
+    assert work.support_status is expected_status
+    assert work.support_reason_code == expected_reason
+    assert sam.calls == expected_sam_calls
+    if expected_status is SupportStatus.READY:
+        assert work.edit_request is not None and work.edit_request.native_mask is not None
+        assert work.edit_request.native_mask.image.data == mask

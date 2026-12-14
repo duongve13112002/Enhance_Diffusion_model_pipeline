@@ -57,6 +57,7 @@ def _native_ordered_routes(payload: dict[str, Any]) -> None:
     for route in payload["correction"]["candidate_policy"]["ordered_service_ids"]:
         payload["correction"]["preservation"][route] = {
             "mask_dilation_px": 0,
+            "mask_dilation_scope": "all",
             "max_resolution": None,
             "strategy": "native_only",
             "inner_feather_px": None,

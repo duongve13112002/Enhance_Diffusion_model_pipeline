@@ -1177,3 +1177,760 @@ def test_provenance_round_trips_through_json() -> None:
     payload = _provenance_payload()
     restored = CompositeProvenance.model_validate(json.loads(json.dumps(payload)))
     assert restored.sent_scale_x == 0.5 and restored.sent_scale_y == 0.5
+
+
+def _build_scoped_pipeline_request(
+    *,
+    mode: str,
+    width: int = 160,
+    height: int = 96,
+    user_mask: bytes | None = None,
+):  # type: ignore[no-untyped-def]
+    import base64 as _b64
+    import hashlib
+    import io
+    from dataclasses import replace as _replace
+
+    from PIL import Image, ImageDraw
+
+    from image_correction.audit_plan import (
+        AuditPlan,
+        AuditPlanValidationContext,
+    )
+    from image_correction.editor_contracts import (
+        CancellationSupport,
+        CanvasMode,
+        CapabilityEvidenceBinding,
+        ConcurrencyMode,
+        EditorCapabilities,
+        IdempotencySupport,
+        MaskExecutionEvidence,
+        MaskTransport,
+        ReferenceSupport,
+    )
+    from image_correction.evaluation_replay import (
+        PlannerEvidenceSource,
+        ReviewedPlanProvenance,
+        ReviewedPlanReplay,
+        canonical_plan_sha256,
+    )
+    from image_correction.resources import configured_tf32
+    from image_correction.sam3_contracts import (
+        PixelBox,
+        SamCandidate,
+        SamProvenance,
+        SamQueryResult,
+        SamResponse,
+    )
+    from image_correction.support_assembly import (
+        CandidateApproval,
+        CorrectionPolicy,
+        SupportAssemblyEvidence,
+        SupportAssemblyRequest,
+        policy_sha256,
+    )
+    from image_correction.support_preview import (
+        FrozenSupportPreview,
+        SupportPreviewSettings,
+        create_support_preview,
+    )
+
+    src_buf = io.BytesIO()
+    Image.new("RGB", (width, height), (20, 30, 40)).save(src_buf, format="PNG")
+    source_png = src_buf.getvalue()
+    source_sha = hashlib.sha256(source_png).hexdigest()
+
+    def rect_mask(box: tuple[int, int, int, int]) -> bytes:
+        img = Image.new("L", (width, height), 0)
+        ImageDraw.Draw(img).rectangle([box[0], box[1], box[2] - 1, box[3] - 1], fill=255)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    is_placement = mode == "placement"
+    policy = CorrectionPolicy(
+        allow_layout_change=is_placement,
+        allow_pose_change=is_placement,
+        allow_global_edit=False,
+        preservation_mode="semantic",
+        placement_approval="approved_scope" if is_placement else "review_required",
+        max_extra_vlm_calls=1,
+    )
+    if mode == "remove_roi":
+        # Center [0.4, 0.375, 0.6, 0.625] on 160x96 = (64, 36, 96, 60); +16px dilation fits.
+        selector = [0.4, 0.375, 0.6, 0.625]
+        plan_payload = {
+            "schema_version": "0.5",
+            "stage": "audit_plan",
+            "requirements": [
+                {
+                    "id": "q1",
+                    "kind": "entity",
+                    "text": "Remove the sticker from the bottle.",
+                    "source": {
+                        "kind": "user_prompt",
+                        "ref": "original_prompt",
+                        "span": "no sticker",
+                    },
+                    "depends_on": [],
+                    "status": "violated",
+                    "evidence": "A sticker is visible on the bottle.",
+                    "observation_type": "visible",
+                }
+            ],
+            "entities": [
+                {
+                    "id": "e1",
+                    "description": "The sticker.",
+                    "visibility": "visible",
+                    "box_xyxy_norm": selector,
+                }
+            ],
+            "knowledge_decisions": [],
+            "regions": [
+                {
+                    "id": "r1",
+                    "kind": "existing",
+                    "target_entity_ids": ["e1"],
+                    "sam_text": "sticker",
+                    "selection": "roi",
+                    "selector_box_xyxy_norm": selector,
+                    "source_selector_box_xyxy_norm": selector,
+                    "parent_region_id": None,
+                    "box_xyxy_norm": None,
+                    "purpose": "Select the sticker inside its source selector.",
+                }
+            ],
+            "edits": [
+                {
+                    "id": "ed1",
+                    "requirement_ids": ["q1"],
+                    "operation": "remove",
+                    "target_entity_ids": ["e1"],
+                    "region_ids": ["r1"],
+                    "reference_ids": [],
+                    "change_instruction": "Remove the visible sticker.",
+                    "preserve_content": ["The bottle and table."],
+                }
+            ],
+            "retrieval_requests": [],
+            "recommendation": "edit",
+            "open_questions": [],
+            "coverage_notes": "Pure remove with source selector.",
+        }
+        prompt_text = "a bottle with no sticker"
+        sam_masks = (rect_mask((64, 36, 96, 60)),)
+    elif mode == "replace":
+        plan_payload = {
+            "schema_version": "0.5",
+            "stage": "audit_plan",
+            "requirements": [
+                {
+                    "id": "q1",
+                    "kind": "entity",
+                    "text": "Replace the blue mug with a ceramic vase.",
+                    "source": {
+                        "kind": "user_prompt",
+                        "ref": "original_prompt",
+                        "span": "ceramic vase",
+                    },
+                    "depends_on": [],
+                    "status": "violated",
+                    "evidence": "A blue mug sits on the desk.",
+                    "observation_type": "visible",
+                }
+            ],
+            "entities": [
+                {
+                    "id": "e1",
+                    "description": "The mug.",
+                    "visibility": "visible",
+                    "box_xyxy_norm": [0.4, 0.375, 0.6, 0.625],
+                }
+            ],
+            "knowledge_decisions": [],
+            "regions": [
+                {
+                    "id": "r1",
+                    "kind": "existing",
+                    "target_entity_ids": ["e1"],
+                    "sam_text": "mug",
+                    "selection": "one",
+                    "selector_box_xyxy_norm": None,
+                    "parent_region_id": None,
+                    "box_xyxy_norm": None,
+                    "purpose": "Select the mug.",
+                }
+            ],
+            "edits": [
+                {
+                    "id": "ed1",
+                    "requirement_ids": ["q1"],
+                    "operation": "replace",
+                    "target_entity_ids": ["e1"],
+                    "region_ids": ["r1"],
+                    "reference_ids": [],
+                    "change_instruction": "Replace the blue mug with a ceramic vase.",
+                    "preserve_content": ["The desk and background."],
+                }
+            ],
+            "retrieval_requests": [],
+            "recommendation": "edit",
+            "open_questions": [],
+            "coverage_notes": "Replace edit.",
+        }
+        prompt_text = "a ceramic vase on a desk"
+        sam_masks = (rect_mask((64, 36, 96, 60)),)
+    elif mode == "mixed":
+        plan_payload = {
+            "schema_version": "0.5",
+            "stage": "audit_plan",
+            "requirements": [
+                {
+                    "id": "q1",
+                    "kind": "entity",
+                    "text": "Remove the label on the desk.",
+                    "source": {"kind": "user_prompt", "ref": "original_prompt", "span": "no label"},
+                    "depends_on": [],
+                    "status": "violated",
+                    "evidence": "A label is on the desk.",
+                    "observation_type": "visible",
+                },
+                {
+                    "id": "q2",
+                    "kind": "attribute",
+                    "text": "The mug is red.",
+                    "source": {"kind": "user_prompt", "ref": "original_prompt", "span": "red mug"},
+                    "depends_on": [],
+                    "status": "violated",
+                    "evidence": "The mug is blue.",
+                    "observation_type": "visible",
+                },
+            ],
+            "entities": [
+                {
+                    "id": "e1",
+                    "description": "The label.",
+                    "visibility": "visible",
+                    "box_xyxy_norm": [0.25, 0.25, 0.35, 0.4],
+                },
+                {
+                    "id": "e2",
+                    "description": "The mug.",
+                    "visibility": "visible",
+                    "box_xyxy_norm": [0.5, 0.375, 0.7, 0.625],
+                },
+            ],
+            "knowledge_decisions": [],
+            "regions": [
+                {
+                    "id": "r1",
+                    "kind": "existing",
+                    "target_entity_ids": ["e1"],
+                    "sam_text": "label",
+                    "selection": "one",
+                    "selector_box_xyxy_norm": None,
+                    "parent_region_id": None,
+                    "box_xyxy_norm": None,
+                    "purpose": "Select the label.",
+                },
+                {
+                    "id": "r2",
+                    "kind": "existing",
+                    "target_entity_ids": ["e2"],
+                    "sam_text": "mug",
+                    "selection": "one",
+                    "selector_box_xyxy_norm": None,
+                    "parent_region_id": None,
+                    "box_xyxy_norm": None,
+                    "purpose": "Select the mug.",
+                },
+            ],
+            "edits": [
+                {
+                    "id": "ed1",
+                    "requirement_ids": ["q1"],
+                    "operation": "remove",
+                    "target_entity_ids": ["e1"],
+                    "region_ids": ["r1"],
+                    "reference_ids": [],
+                    "change_instruction": "Remove the label.",
+                    "preserve_content": ["The desk."],
+                },
+                {
+                    "id": "ed2",
+                    "requirement_ids": ["q2"],
+                    "operation": "attribute",
+                    "target_entity_ids": ["e2"],
+                    "region_ids": ["r2"],
+                    "reference_ids": [],
+                    "change_instruction": "Recolor the mug red.",
+                    "preserve_content": ["The desk."],
+                },
+            ],
+            "retrieval_requests": [],
+            "recommendation": "edit",
+            "open_questions": [],
+            "coverage_notes": "Mixed remove and attribute edits.",
+        }
+        prompt_text = "a red mug on a desk with no label"
+        sam_masks = (rect_mask((40, 24, 56, 38)), rect_mask((80, 36, 112, 60)))
+    elif mode == "placement":
+        plan_payload = {
+            "schema_version": "0.5",
+            "stage": "audit_plan",
+            "requirements": [
+                {
+                    "id": "q1",
+                    "kind": "entity",
+                    "text": "Move the small cup to the center of the desk.",
+                    "source": {
+                        "kind": "user_prompt",
+                        "ref": "original_prompt",
+                        "span": "small cup",
+                    },
+                    "depends_on": [],
+                    "status": "violated",
+                    "evidence": "The cup is off-center on the desk.",
+                    "observation_type": "visible",
+                }
+            ],
+            "entities": [
+                {
+                    "id": "e1",
+                    "description": "The cup.",
+                    "visibility": "visible",
+                    "box_xyxy_norm": [0.05, 0.05, 0.25, 0.3],
+                }
+            ],
+            "knowledge_decisions": [],
+            "regions": [
+                {
+                    "id": "r1",
+                    "kind": "placement",
+                    "target_entity_ids": ["e1"],
+                    "sam_text": None,
+                    "selection": None,
+                    "selector_box_xyxy_norm": None,
+                    "parent_region_id": None,
+                    "box_xyxy_norm": [0.4, 0.375, 0.6, 0.625],
+                    "purpose": "Move the cup to the approved footprint.",
+                }
+            ],
+            "edits": [
+                {
+                    "id": "ed1",
+                    "requirement_ids": ["q1"],
+                    "operation": "reshape_pose",
+                    "target_entity_ids": ["e1"],
+                    "region_ids": ["r1"],
+                    "reference_ids": [],
+                    "change_instruction": "Move the small cup inside the footprint box.",
+                    "preserve_content": ["The desk."],
+                }
+            ],
+            "retrieval_requests": [],
+            "recommendation": "edit",
+            "open_questions": [],
+            "coverage_notes": "Placement spatial edit.",
+        }
+        prompt_text = "a small cup on a desk"
+        sam_masks = ()
+    else:
+        raise AssertionError(mode)
+
+    validated = AuditPlan.validate_payload(
+        plan_payload,
+        context=AuditPlanValidationContext(original_prompt=prompt_text, policy=policy),
+    )
+    digest = canonical_plan_sha256(validated)
+    replay = ReviewedPlanReplay(
+        plan=validated,
+        provenance=ReviewedPlanProvenance(
+            replay_id=f"replay-{mode}",
+            plan_id=f"plan-{mode}",
+            evidence_source=PlannerEvidenceSource.QWEN_LIVE,
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            prompt_revision="V06",
+            prompt_sha256="a" * 64,
+            source_sha256=source_sha,
+            config_sha256="c" * 64,
+            plan_sha256=digest,
+            reviewed=True,
+            frozen=True,
+            reviewed_by="reviewer-1",
+        ),
+    )
+    caps = EditorCapabilities(
+        reference_manifest_required=False,
+        capability_id="cap-1",
+        backend_id="backend-1",
+        provider_id="provider-1",
+        model_id="model-1",
+        model_revision="rev-1",
+        runtime_revision="rt-1",
+        mask_transport=MaskTransport.NATIVE_MASK,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.SOURCE_SIZE}),
+        cancellation=CancellationSupport.NONE,
+        idempotency=IdempotencySupport.NONE,
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        max_concurrent_requests=1,
+        raw_candidate_output=True,
+        mask_execution_evidence=MaskExecutionEvidence(
+            binding=CapabilityEvidenceBinding(
+                evidence_id="ev-mask-1",
+                report_sha256="b" * 64,
+                backend_id="backend-1",
+                model_revision="rev-1",
+                runtime_revision="rt-1",
+            ),
+            convention="white_editable_black_preserved",
+            empty_full_partial_tested=True,
+            source_canvas_tested=True,
+        ),
+    )
+    sam_prov = SamProvenance(
+        model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+        transformers_version="5.17.0",
+        device="cpu",
+        dtype="float32",
+        tf32=configured_tf32(False),
+    )
+    preview_settings = SupportPreviewSettings(
+        envelope_dilation_px=0,
+        max_envelope_fraction=0.4,
+        max_plural_candidates=4,
+        preview_max_side=128,
+        relation_envelope_mode="disabled",
+        same_instance_min_overlap=0.5,
+        relation_envelope_fraction_ceiling=0.4,
+        expected_external_sam_provenance=None,
+    )
+    base_evidence = SupportAssemblyEvidence(
+        evidence_id="support-evidence-1",
+        source_image_id="source-1",
+        source_sha256=source_sha,
+        plan_sha256=digest,
+        policy_sha256=policy_sha256(policy),
+        config_sha256="c" * 64,
+        reviewed_by="reviewer-1",
+        reviewed=True,
+        frozen=True,
+        protected_evidence_complete=True,
+        approved_placement_region_ids=frozenset({"r1"}) if is_placement else frozenset(),
+    )
+    base_request = SupportAssemblyRequest(
+        job_id="job-1",
+        source_image_id="source-1",
+        source_bytes=source_png,
+        reviewed_plan=replay,
+        capabilities=caps,
+        policy=policy,
+        user_mask=user_mask,
+        expected_sam_provenance=sam_prov,
+        max_image_pixels=width * height,
+        sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
+        support_preview_settings=preview_settings,
+        evidence=base_evidence,
+    )
+
+    class MultiSam:
+        def __init__(self, masks: tuple[bytes, ...]) -> None:
+            self._masks = masks
+            self.calls = 0
+
+        def segment(self, work_item, *, timeout_seconds: float | None = None):  # type: ignore[no-untyped-def]
+            self.calls += 1
+            results = []
+            for query, mask_bytes in zip(work_item.request.queries, self._masks, strict=True):
+                with Image.open(io.BytesIO(mask_bytes)) as opened:
+                    gray = opened.convert("L")
+                    bbox = gray.getbbox()
+                    assert bbox is not None
+                    area = sum(1 for value in gray.tobytes() if value)
+                results.append(
+                    SamQueryResult(
+                        query_id=query.query_id,
+                        status="detected",
+                        candidates=(
+                            SamCandidate(
+                                candidate_id="candidate-1",
+                                query_id=query.query_id,
+                                score=0.95,
+                                box=PixelBox(x0=bbox[0], y0=bbox[1], x1=bbox[2], y1=bbox[3]),
+                                area_pixels=area,
+                                mask_png_base64=_b64.b64encode(mask_bytes).decode("ascii"),
+                                mask_sha256=hashlib.sha256(mask_bytes).hexdigest(),
+                            ),
+                        ),
+                    )
+                )
+            return SamResponse(
+                request_id=work_item.request.request_id,
+                image_id=work_item.request.image_id,
+                results=tuple(results),
+                provenance=sam_prov,
+            )
+
+    sam = MultiSam(sam_masks)
+    if sam_masks:
+        preview_bytes = create_support_preview(base_request, sam, max_bytes=1 << 20)
+        response_sha = FrozenSupportPreview.model_validate_json(
+            preview_bytes, strict=True
+        ).sam_response_sha256
+        accepted = {
+            region.id: CandidateApproval("candidate-1", response_sha)
+            for region in validated.regions
+        }
+        request = _replace(
+            base_request,
+            frozen_support_preview=preview_bytes,
+            evidence=_replace(
+                base_request.evidence,
+                accepted_candidates=accepted,
+                preview_artifact_id="preview-1",
+                preview_sha256=hashlib.sha256(preview_bytes).hexdigest(),
+            ),
+        )
+    else:
+        request = base_request
+    return request, sam, caps, width, height, rect_mask
+
+
+def _run_scoped_pipeline(
+    request,
+    sam,
+    caps,
+    *,
+    width: int,
+    height: int,
+    strategy: PreservationStrategy,
+):  # type: ignore[no-untyped-def]
+    import hashlib
+    import io
+
+    from PIL import Image
+
+    from image_correction.contracts import ImageSize
+    from image_correction.correction_composition import (
+        CorrectionEditorRoute,
+        ReviewedCorrectionComposer,
+        TechnicalVerificationProfile,
+        adapt_contract_editor,
+    )
+    from image_correction.editor_contracts import (
+        EditorResult,
+        EditorResultStatus,
+        ImageDescriptor,
+        ImageMediaType,
+        ImagePayload,
+        ImageRole,
+        RawCandidateProvenance,
+    )
+    from image_correction.verification_contracts import (
+        VerificationPayload,
+        VerificationProvenance,
+        VerificationReport,
+        VerificationValidationContext,
+    )
+
+    sent_masks: list[bytes] = []
+    cand_buf = io.BytesIO()
+    Image.new("RGB", (width, height), (210, 140, 80)).save(cand_buf, format="PNG")
+    cand_png = cand_buf.getvalue()
+    cand_sha = hashlib.sha256(cand_png).hexdigest()
+
+    def editor(edit_request) -> EditorResult:  # type: ignore[no-untyped-def]
+        assert edit_request.native_mask is not None
+        sent_masks.append(edit_request.native_mask.image.data)
+        candidate = ImagePayload(
+            descriptor=ImageDescriptor(
+                image_id="cand-1",
+                role=ImageRole.CANDIDATE,
+                sha256=cand_sha,
+                media_type=ImageMediaType.PNG,
+                size=ImageSize(width=width, height=height),
+                byte_count=len(cand_png),
+            ),
+            data=cand_png,
+        )
+        return EditorResult(
+            request_id=edit_request.request_id,
+            capability_id=edit_request.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            candidate=candidate,
+            provenance=RawCandidateProvenance(
+                provenance_id="prov-1",
+                request_id=edit_request.request_id,
+                capability_id=edit_request.capabilities.capability_id,
+                raw_candidate_image_id="cand-1",
+                raw_candidate_sha256=cand_sha,
+                raw_candidate_byte_count=len(cand_png),
+                raw_candidate_retained=True,
+            ),
+        )
+
+    class VisualDouble:
+        def __init__(self) -> None:
+            self.work = None
+
+        def __call__(self, edit_request, editor_result, technical, *, final_candidate=None):  # type: ignore[no-untyped-def]
+            assert self.work is not None and editor_result.candidate is not None
+            judged = final_candidate or editor_result.candidate
+            context = VerificationValidationContext(
+                requirements=tuple(
+                    {
+                        "requirement_id": item.requirement_id,
+                        "mandatory": item.mandatory,
+                        "applicable": item.applicable,
+                    }
+                    for item in self.work.requirements
+                ),
+                preservation_goals=tuple(
+                    {"preservation_id": item.preservation_id, "mandatory": item.mandatory}
+                    for item in self.work.preservation_goals
+                ),
+            )
+            payload = VerificationPayload.validate_payload(
+                {
+                    "schema_version": "0.5",
+                    "stage": "verify",
+                    "checks": [
+                        {
+                            "requirement_id": item.requirement_id,
+                            "status": "satisfied",
+                            "evidence": "Observed satisfied.",
+                        }
+                        for item in self.work.requirements
+                    ],
+                    "preservation_checks": [
+                        {
+                            "preservation_id": item.preservation_id,
+                            "status": "passed",
+                            "evidence": "Preserved outside support.",
+                        }
+                        for item in self.work.preservation_goals
+                    ],
+                    "new_issues": [],
+                    "uncertainties": [],
+                    "recommendation": "accept",
+                },
+                context=context,
+            )
+            return VerificationReport(
+                payload=payload,
+                provenance=VerificationProvenance(
+                    independence_scope="model",
+                    verifier_provider_id="gemini",
+                    verifier_model_id="verifier-model",
+                    planner_provider_id="qwen-requirement-planner",
+                    planner_model_id="qwen3.5-2b",
+                    evidence_source="live_service",
+                    prompt_revision="V06",
+                    prompt_sha256=self.work.reviewed_plan.provenance.prompt_sha256,
+                    source_sha256=edit_request.source.descriptor.sha256,
+                    candidate_sha256=judged.descriptor.sha256,
+                ),
+            )
+
+    visual = VisualDouble()
+    route = CorrectionEditorRoute(
+        capabilities=caps,
+        editor=adapt_contract_editor(editor),
+        technical_profile=TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
+            outside_support_mode="gate",
+            max_candidate_bytes=1 << 20,
+            max_image_pixels=width * height,
+            preservation=strategy,
+        ),
+        visual_verifier=visual,
+        cancel_and_cleanup=lambda: None,
+        verify_with_diagnostic_support=False,
+    )
+    binding = ReviewedCorrectionComposer(
+        route_resolver=lambda requested: route if requested == caps else None,
+        sam_executor=sam,
+    ).compose("exec-1", request)
+    visual.work = binding.work
+    result = binding.runner(binding.work)
+    return binding.work, result, sent_masks
+
+
+def test_remove_only_scope_dilates_pure_remove_roi_clipped_to_user_mask() -> None:
+    import io
+    from dataclasses import replace as _replace
+
+    from PIL import Image, ImageDraw
+
+    from image_correction.correction_pipeline import PipelineStatus
+
+    # First build a zero-pixel user mask slightly wider than SAM (64, 36, 96, 60) but tighter
+    # than 16 px on the right edge (x2=106 < 96+16=112) to verify user-mask clipping.
+    img = Image.new("L", (160, 96), 0)
+    ImageDraw.Draw(img).rectangle([40, 12, 105, 84], fill=255)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    user_mask_png = buf.getvalue()
+
+    request, sam, caps, width, height, _ = _build_scoped_pipeline_request(
+        mode="remove_roi", user_mask=user_mask_png
+    )
+    strategy = _replace(
+        _strategy(dilation=16),
+        max_image_pixels=width * height,
+        max_feather_pixel_passes=2 * 16 * width * height,
+        mask_dilation_scope="remove_only",
+    )
+    work, result, sent_masks = _run_scoped_pipeline(
+        request, sam, caps, width=width, height=height, strategy=strategy
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert work.diagnostic_support_mask_png is not None
+    assert len(sent_masks) == 1
+    with Image.open(io.BytesIO(sent_masks[0])) as sent_img:
+        sent_bbox = sent_img.getbbox()
+    # Left/top/bottom expand by full 16px from (64, 36, 96, 60); right clips to user_mask x2=106.
+    assert sent_bbox == (48, 20, 106, 76)
+    assert result.composite is not None
+    prov = result.composite.provenance
+    assert prov.mask_dilation_px == 16
+    assert prov.reviewed_support_mask_sha256 is not None
+    assert prov.dilation_band_pixels > 0
+    assert prov.outside_mismatch_pixels == 0
+
+
+@pytest.mark.parametrize("mode", ["replace", "mixed", "placement"])
+def test_remove_only_scope_downgrades_non_remove_edits_to_zero_dilation(mode: str) -> None:
+    from dataclasses import replace as _replace
+
+    from image_correction.correction_pipeline import PipelineStatus
+
+    request, sam, caps, width, height, _ = _build_scoped_pipeline_request(mode=mode)
+    # Zero feather-pass budget proves effective dilation is 0 even before composite pre-call.
+    strategy = _replace(
+        _strategy(dilation=16),
+        max_image_pixels=width * height,
+        max_feather_pixel_passes=0,
+        mask_dilation_scope="remove_only",
+    )
+    work, result, sent_masks = _run_scoped_pipeline(
+        request, sam, caps, width=width, height=height, strategy=strategy
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(sent_masks) == 1
+    assert sent_masks[0] == work.diagnostic_support_mask_png
+    assert result.composite is not None
+    prov = result.composite.provenance
+    assert prov.mask_dilation_px == 0
+    assert prov.reviewed_support_mask_sha256 is None
+    assert prov.dilation_band_pixels == 0

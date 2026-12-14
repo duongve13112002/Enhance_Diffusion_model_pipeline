@@ -119,6 +119,7 @@ def _composite_settings():
         "candidate_color_metadata": "untagged",
         "restore_resample": "bicubic",
         "mask_dilation_px": 0,
+        "mask_dilation_scope": "all",
         "max_resolution": 32,
     }
 

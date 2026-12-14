@@ -1484,3 +1484,256 @@ def test_external_sam_adapter_applies_the_assembly_remaining_timeout() -> None:
     adapt_external_sam_executor(segment).segment(work_item, timeout_seconds=2.5)
 
     assert seen == [2.5]
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected_status", "expected_reason"),
+    [
+        ("all", SupportStatus.UNSUPPORTED, "placement_support_dilation_forbidden"),
+        ("remove_only", SupportStatus.READY, None),
+    ],
+)
+def test_placement_support_dilation_scope_admits_remove_only_and_refuses_all(
+    scope: str,
+    expected_status: SupportStatus,
+    expected_reason: str | None,
+) -> None:
+    import hashlib
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    from image_correction.audit_plan import (
+        AuditPlan,
+        AuditPlanValidationContext,
+    )
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        PreservationStrategy,
+        PreservationStrategyName,
+    )
+    from image_correction.editor_contracts import MaskTransport as _MaskTransport
+    from image_correction.evaluation_replay import (
+        PlannerEvidenceSource,
+        ReviewedPlanProvenance,
+        ReviewedPlanReplay,
+        canonical_plan_sha256,
+    )
+    from image_correction.placement_authority import (
+        _PLACEMENT_RESOLUTION_KEY,
+        RegistryResolvedPlacement,
+    )
+    from image_correction.support_assembly import (
+        CorrectionPolicy,
+        policy_sha256,
+    )
+
+    policy = CorrectionPolicy(
+        allow_layout_change=False,
+        allow_pose_change=False,
+        allow_global_edit=False,
+        preservation_mode="semantic",
+        placement_approval="review_required",
+        max_extra_vlm_calls=1,
+    )
+    plan_payload = {
+        "schema_version": "0.5",
+        "stage": "audit_plan",
+        "requirements": [
+            {
+                "id": "q1",
+                "kind": "entity",
+                "text": "Add a small red cup on the table.",
+                "source": {
+                    "kind": "user_prompt",
+                    "ref": "original_prompt",
+                    "span": "a red cup",
+                },
+                "depends_on": [],
+                "status": "violated",
+                "evidence": "The cup is missing from the table.",
+                "observation_type": "not_observed",
+            }
+        ],
+        "entities": [
+            {
+                "id": "e1",
+                "description": "The red cup.",
+                "visibility": "not_observed",
+                "box_xyxy_norm": None,
+            }
+        ],
+        "knowledge_decisions": [],
+        "regions": [
+            {
+                "id": "r1",
+                "kind": "placement",
+                "target_entity_ids": ["e1"],
+                "sam_text": None,
+                "selection": None,
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": [0.25, 0.25, 0.75, 0.75],
+                "purpose": "Add the red cup on the free table area.",
+            }
+        ],
+        "edits": [
+            {
+                "id": "ed1",
+                "requirement_ids": ["q1"],
+                "operation": "add",
+                "target_entity_ids": ["e1"],
+                "region_ids": ["r1"],
+                "reference_ids": [],
+                "change_instruction": "Add the red cup onto the approved footprint.",
+                "preserve_content": ["The table and background."],
+            }
+        ],
+        "retrieval_requests": [],
+        "recommendation": "edit",
+        "open_questions": [],
+        "coverage_notes": "Placement add edit.",
+    }
+    seed_plan = AuditPlan.validate_payload(
+        plan_payload,
+        context=AuditPlanValidationContext(
+            original_prompt="a table with a red cup",
+            policy=policy.model_copy(update={"placement_approval": "approved_scope"}),
+        ),
+    )
+    digest = canonical_plan_sha256(seed_plan)
+    base_req = _request()
+    caps = _capabilities(_MaskTransport.NATIVE_MASK)
+    now = datetime.now(UTC)
+    authority = RegistryResolvedPlacement(
+        job_id=base_req.job_id,
+        actor_id="reviewer-1",
+        proposal_id="proposal-1",
+        proposal_sha256="b" * 64,
+        config_sha256=base_req.evidence.config_sha256,
+        policy_sha256=policy_sha256(policy),
+        plan_sha256=digest,
+        edit_ids=frozenset({"ed1"}),
+        region_ids=frozenset({"r1"}),
+        deadline_at=now + timedelta(minutes=5),
+        evaluated_at=now,
+        service_id="correction",
+        capability_id=caps.capability_id,
+        editor_seed=base_req.editor_seed,
+        _key=_PLACEMENT_RESOLUTION_KEY,
+    )
+    validated = AuditPlan.validate_payload(
+        plan_payload,
+        context=AuditPlanValidationContext(
+            original_prompt="a table with a red cup",
+            policy=policy,
+        ),
+        placement_authority=authority,
+    )
+    source_sha = hashlib.sha256(base_req.source_bytes).hexdigest()
+    replay = ReviewedPlanReplay(
+        plan=validated,
+        provenance=ReviewedPlanProvenance(
+            replay_id="replay-placement-1",
+            plan_id="plan-placement-1",
+            evidence_source=PlannerEvidenceSource.QWEN_LIVE,
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            prompt_revision="V06",
+            prompt_sha256="a" * 64,
+            source_sha256=source_sha,
+            config_sha256=base_req.evidence.config_sha256,
+            plan_sha256=digest,
+            reviewed=True,
+            frozen=True,
+            reviewed_by="reviewer-1",
+        ),
+    )
+    request = replace(
+        base_req,
+        reviewed_plan=replay,
+        capabilities=caps,
+        policy=policy,
+        evidence=replace(
+            base_req.evidence,
+            plan_sha256=digest,
+            policy_sha256=policy_sha256(policy),
+            approved_placement_region_ids=frozenset({"r1"}),
+        ),
+    )
+    sam = SamExecutor(())
+    strategy = PreservationStrategy(
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=1 << 20,
+        max_image_pixels=1 << 20,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_px=16,
+        max_resolution=None,
+        mask_dilation_scope=scope,  # type: ignore[arg-type]
+    )
+    work = assemble_correction_pipeline_input(
+        replace(request),
+        sam_executor=sam,
+        preservation_strategy=strategy,
+        placement_authority=authority,
+    )
+    assert work.support_status is expected_status
+    assert work.support_reason_code == expected_reason
+    assert sam.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected_status", "expected_reason"),
+    [
+        ("all", SupportStatus.UNSUPPORTED, "object_fit_dilation_forbidden"),
+        ("remove_only", SupportStatus.READY, None),
+    ],
+)
+def test_object_fit_dilation_scope_admits_remove_only_and_refuses_all(
+    scope: str,
+    expected_status: SupportStatus,
+    expected_reason: str | None,
+) -> None:
+    from dataclasses import replace
+
+    from image_correction.config import ObjectFitSettings
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        PreservationStrategy,
+        PreservationStrategyName,
+    )
+
+    sam = SamExecutor((_mask((3, 3, 5, 5)),))
+    request = _approved(with_operation(_request(), "replace"), sam)
+    request = replace(
+        request,
+        object_fit_settings=ObjectFitSettings(
+            enabled=True, factor=2.0, per_side_cap_px=2, keep_aspect=True
+        ),
+    )
+    strategy = PreservationStrategy(
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=1 << 20,
+        max_image_pixels=1 << 20,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_px=16,
+        max_resolution=None,
+        mask_dilation_scope=scope,  # type: ignore[arg-type]
+    )
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=sam, preservation_strategy=strategy
+    )
+    assert work.support_status is expected_status
+    assert work.support_reason_code == expected_reason
+    if expected_status is SupportStatus.READY:
+        assert work.edit_request is not None and work.edit_request.native_mask is not None
+        assert work.edit_request.native_mask.image.data == _mask((2, 2, 6, 6))

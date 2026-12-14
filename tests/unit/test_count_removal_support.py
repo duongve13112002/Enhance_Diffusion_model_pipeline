@@ -1081,3 +1081,39 @@ def test_an_unreadable_store_or_source_is_a_named_selection_failure(where: str, 
         "count_removal_selection_failed",
         None,
     )
+
+
+def test_count_removal_dilation_scope_admits_remove_only_and_refuses_all() -> None:
+    from dataclasses import replace
+
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        PreservationStrategy,
+        PreservationStrategyName,
+    )
+
+    request, _, _ = count_request()
+    all_scope = PreservationStrategy(
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=1 << 20,
+        max_image_pixels=1 << 20,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_px=16,
+        max_resolution=None,
+        mask_dilation_scope="all",
+    )
+    refused = assemble(request, all_scope)
+    assert (refused.support_status, refused.support_reason_code) == (
+        SupportStatus.UNSUPPORTED,
+        "count_removal_dilation_forbidden",
+    )
+
+    remove_only = replace(all_scope, mask_dilation_scope="remove_only")
+    admitted = assemble(request, remove_only)
+    assert admitted.support_status is SupportStatus.READY
+    assert admitted.support_reason_code is None
