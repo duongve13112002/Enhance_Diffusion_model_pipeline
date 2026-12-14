@@ -67,6 +67,12 @@ from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
 from image_correction.visual_verifier import VisualVerifierError
 from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory, paths, request
+from tests.unit.test_gemini_vlm_provider import (
+    FakeClient as GeminiFakeClient,
+)
+from tests.unit.test_gemini_vlm_provider import (
+    response as gemini_response,
+)
 from tests.unit.test_missing_object_placement import LIMITS
 from tests.unit.test_named_generation_verifier import MANIFEST, SELECTOR, raw_profile
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
@@ -3034,12 +3040,6 @@ def test_dec976_visual_composition_ownership_and_gemini_verifier_settlement(
     )
     from tests.unit.test_correction_pipeline import (
         technical_report as cp_technical_report,
-    )
-    from tests.unit.test_gemini_vlm_provider import (
-        FakeClient as GeminiFakeClient,
-    )
-    from tests.unit.test_gemini_vlm_provider import (
-        response as gemini_response,
     )
 
     resolved, _, _ = owned_edit
