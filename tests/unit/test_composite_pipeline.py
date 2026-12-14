@@ -111,6 +111,7 @@ def _strategy(
         candidate_color_metadata=color,
         restore_resample="bicubic",
         source_resample="bicubic",
+        mask_dilation_scope="all",
     )
 
 

@@ -93,6 +93,7 @@ def _strategy(
         candidate_color_metadata=color,
         restore_resample="bicubic",
         source_resample="bicubic",
+        mask_dilation_scope="all",
     )
 
 
@@ -739,6 +740,7 @@ def test_strategy_validation_is_explicit() -> None:
             candidate_color_metadata=None,
             restore_resample=None,
             source_resample=None,
+            mask_dilation_scope="all",
         )
     with pytest.raises(ValueError, match="native_only"):
         replace(NATIVE_ONLY_PRESERVATION, candidate_color_metadata=CandidateColorMetadata.UNTAGGED)

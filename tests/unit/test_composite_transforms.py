@@ -147,6 +147,7 @@ def _strategy(
         mask_dilation_px=dilation,
         max_resolution=max_resolution,
         source_resample="bicubic",
+        mask_dilation_scope="all",
     )
 
 
@@ -1193,6 +1194,7 @@ def _build_scoped_pipeline_request(
 
     from PIL import Image, ImageDraw
 
+    import image_correction.support_assembly as assembly_module
     from image_correction.audit_plan import (
         AuditPlan,
         AuditPlanValidationContext,
@@ -1229,11 +1231,7 @@ def _build_scoped_pipeline_request(
         SupportAssemblyRequest,
         policy_sha256,
     )
-    from image_correction.support_preview import (
-        FrozenSupportPreview,
-        SupportPreviewSettings,
-        create_support_preview,
-    )
+    from image_correction.support_preview import SupportPreviewSettings
 
     src_buf = io.BytesIO()
     Image.new("RGB", (width, height), (20, 30, 40)).save(src_buf, format="PNG")
@@ -1643,8 +1641,7 @@ def _build_scoped_pipeline_request(
             self._masks = masks
             self.calls = 0
 
-        def segment(self, work_item: Any, *, timeout_seconds: float | None = None) -> Any:
-            self.calls += 1
+        def response_for(self, work_item: Any) -> SamResponse:
             results = []
             for query, mask_bytes in zip(work_item.request.queries, self._masks, strict=True):
                 with Image.open(io.BytesIO(mask_bytes)) as opened:
@@ -1676,25 +1673,23 @@ def _build_scoped_pipeline_request(
                 provenance=sam_prov,
             )
 
+        def segment(self, work_item: Any, *, timeout_seconds: float | None = None) -> Any:
+            self.calls += 1
+            return self.response_for(work_item)
+
     sam = MultiSam(sam_masks)
     if sam_masks:
-        preview_bytes = create_support_preview(base_request, sam, max_bytes=1 << 20)
-        response_sha = FrozenSupportPreview.model_validate_json(
-            preview_bytes, strict=True
-        ).sam_response_sha256
+        source = assembly_module._source_payload(base_request)
+        existing = tuple(region for region in validated.regions if region.kind.name == "EXISTING")
+        work_item = assembly_module._sam_work_item(base_request, source, existing)
+        response_sha = assembly_module._sam_response_sha256(sam.response_for(work_item))
         accepted = {
             region.id: CandidateApproval("candidate-1", response_sha)
             for region in validated.regions
         }
         request = _replace(
             base_request,
-            frozen_support_preview=preview_bytes,
-            evidence=_replace(
-                base_request.evidence,
-                accepted_candidates=accepted,
-                preview_artifact_id="preview-1",
-                preview_sha256=hashlib.sha256(preview_bytes).hexdigest(),
-            ),
+            evidence=_replace(base_request.evidence, accepted_candidates=accepted),
         )
     else:
         request = base_request

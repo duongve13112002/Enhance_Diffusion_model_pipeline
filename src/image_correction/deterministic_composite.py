@@ -123,7 +123,7 @@ class PreservationStrategy:
     max_resolution: int | None
     # Decision 973: ``all`` dilates every edit; ``remove_only`` dilates only pure REMOVE
     # edits without forbidden region kinds, COUNT selections, active envelopes, or object_fit.
-    mask_dilation_scope: Literal["all", "remove_only"] = "all"
+    mask_dilation_scope: Literal["all", "remove_only"]
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, PreservationStrategyName):

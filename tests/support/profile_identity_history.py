@@ -316,10 +316,26 @@ def restore_pre_945_second_look(payload: dict[str, Any]) -> dict[str, Any]:
     if pipeline is not None:
         verification = pipeline["retrieval"]["reference_verification"]
         assert verification.pop("second_look")["mode"] == "off"
-    # Decision 950, RC-6, and T19 came after 945, so every pin that predates 945 predates them too.
-    return restore_pre_t19_count_reader_and_tie_break(
-        restore_pre_rc6_plural_approval(restore_pre_950_identity_judge(payload))
+    # Decisions 950, RC-6, T19, and 973 came after 945, so pins predating 945 predate them too.
+    return restore_pre_973_mask_dilation_scope(
+        restore_pre_t19_count_reader_and_tie_break(
+            restore_pre_rc6_plural_approval(restore_pre_950_identity_judge(payload))
+        )
     )
+
+
+def restore_pre_973_mask_dilation_scope(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the required ``mask_dilation_scope`` key decision 973 added."""
+    correction = payload.get("correction")
+    if correction is not None:
+        preservation = correction.get("preservation")
+        if preservation is not None:
+            for route in preservation.values():
+                # ``runtime_settings_identity_payload`` omits ``"all"`` already; raw
+                # ``RuntimeSettings.model_dump`` payloads in stack pin tests keep it.
+                if "mask_dilation_scope" in route:
+                    assert route.pop("mask_dilation_scope") == "all"
+    return payload
 
 
 _COMMITTED_COUNT_READER_FAILURE_CAPTURE = {
@@ -410,6 +426,9 @@ _T19_COUNT_READER_FAILURE_CAPTURE_BYTES = (
 _T19_TIE_BREAK_LINE_BYTES = b"\n      tie_break_policy: refuse_ambiguous\n"
 
 
+_DECISION_973_MASK_DILATION_SCOPE_BYTES = b"\n      mask_dilation_scope: all\n"
+
+
 def pre_t19_base_profile_bytes(data: bytes) -> bytes:
     """Remove T19 committed lines (``count_reader_failure_capture`` and
     ``automatic_count_removal.tie_break_policy: refuse_ambiguous``) from raw base YAML bytes."""
@@ -417,6 +436,12 @@ def pre_t19_base_profile_bytes(data: bytes) -> bytes:
     result = data.replace(_T19_COUNT_READER_FAILURE_CAPTURE_BYTES, b"\n")
     assert result.count(_T19_TIE_BREAK_LINE_BYTES) == 1
     return result.replace(_T19_TIE_BREAK_LINE_BYTES, b"\n")
+
+
+def pre_973_mask_dilation_scope_profile_bytes(data: bytes) -> bytes:
+    """Remove Decision 973 ``mask_dilation_scope: all`` lines from raw base YAML bytes."""
+    assert data.count(_DECISION_973_MASK_DILATION_SCOPE_BYTES) >= 1
+    return data.replace(_DECISION_973_MASK_DILATION_SCOPE_BYTES, b"\n")
 
 
 _SECOND_LOOK_HEAD_945 = b"      second_look:"
