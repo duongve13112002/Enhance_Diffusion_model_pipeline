@@ -1032,6 +1032,7 @@ def test_single_pass_composite_visual_verifier_receives_deadline_monotonic(
         candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
         restore_resample="bicubic",
         source_resample="bicubic",
+        mask_dilation_scope="all",
     )
     total_pixels = ed.candidate.descriptor.size.width * ed.candidate.descriptor.size.height
     provenance = CompositeProvenance(

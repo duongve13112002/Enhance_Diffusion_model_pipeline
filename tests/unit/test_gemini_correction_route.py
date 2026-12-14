@@ -592,6 +592,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             restore_resample="bicubic",
             max_resolution=max_resolution,
             source_resample="bicubic",
+            mask_dilation_scope="all",
         ),
     )
     reviewed = _source_bound_request(capabilities)
