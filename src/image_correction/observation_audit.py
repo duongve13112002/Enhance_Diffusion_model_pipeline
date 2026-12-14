@@ -688,14 +688,12 @@ def _row_actions(
     )
     allow_global = _global_action_allowed(ledger, index, policy, removal)
     disallowed: set[str] = set()
-    if requirement.kind in _UNPLACEABLE_KINDS:
-        disallowed.add("add_missing_object")
-    if requirement.kind is RequirementKind.GLOBAL:
-        disallowed.update(action for action in _ACTIONS if action.startswith("existing_object:"))
-    if (
-        ledger.edit_job is not None
-        and requirement.kind is RequirementKind.ENTITY
-        and getattr(requirement, "change_kind", None) not in {None, ChangeKind.OBJECT_ADD}
+    if ledger.edit_job is not None and (
+        requirement.kind in _UNPLACEABLE_KINDS
+        or (
+            requirement.kind is RequirementKind.ENTITY
+            and getattr(requirement, "change_kind", None) not in {None, ChangeKind.OBJECT_ADD}
+        )
     ):
         disallowed.add("add_missing_object")
     return [

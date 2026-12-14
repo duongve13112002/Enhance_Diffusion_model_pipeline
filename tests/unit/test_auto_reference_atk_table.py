@@ -131,7 +131,8 @@ ROWS: dict[str, tuple[str, ...]] = {
         "synthesis::test_plan_text_naming_an_image_refuses_every_reference_edit_i3",
     ),
     "A1-F1b": (
-        "safety::test_a_subject_with_a_digit_punctuation_or_excess_length_is_not_safe",
+        "safety::"
+        "test_a_subject_with_punctuation_symbols_controls_blank_or_excess_length_is_not_safe",
         "synthesis::test_an_unsafe_subject_refuses_every_reference_edit_t3",
         "references::test_unsafe_curator_transfer_text_is_never_sent",
     ),
@@ -176,7 +177,8 @@ ROWS.update(
             "keywords::test_stated_attributes_and_facets_come_from_trusted_attribute_dependents_t2",
         ),
         "A1-T3-R1-F4-R2-F1": (
-            "safety::test_a_subject_with_a_digit_punctuation_or_excess_length_is_not_safe",
+            "safety::"
+            "test_a_subject_with_punctuation_symbols_controls_blank_or_excess_length_is_not_safe",
         ),
         "A1-T4-R1-F3": (
             "keywords::test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_"

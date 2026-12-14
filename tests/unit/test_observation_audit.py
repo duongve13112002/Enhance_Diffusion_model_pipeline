@@ -326,7 +326,7 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
     denied = edit_schema(trusted, (3,), policy(allow_global_edit=False))
     assert "whole_image" in allowed["properties"]["r3"]["properties"]["action"]["enum"]
     assert "whole_image" not in denied["properties"]["r3"]["properties"]["action"]["enum"]
-    assert "selection" not in allowed["properties"]["r3"]["required"]
+    assert "selection" in allowed["properties"]["r3"]["required"]
     assert allowed["properties"]["r3"]["properties"]["requirement"]["const"] == "twilight"
     reply = {
         "r3": {
@@ -334,6 +334,7 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
+            "selection": "one",
         }
     }
     assert parse_edit_proposals(trusted, reply, (3,), policy())[3].operation.value == "global"
@@ -433,6 +434,7 @@ def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
+            "selection": "one",
         }
     }
     transport = ScriptedTransport(
@@ -1191,34 +1193,43 @@ def test_row_actions_constrain_global_negative_and_edit_non_add_entities() -> No
     neg_actions = denied[f"r{neg_idx}"]["properties"]["action"]["enum"]
     assert "add_missing_object" not in neg_actions
 
-    assert denied[f"r{global_idx}"]["properties"]["action"]["enum"] == [
-        "needs_human",
-        "already_ok",
-    ]
-    assert "selection" not in denied[f"r{global_idx}"]["required"]
+    global_denied_actions = denied[f"r{global_idx}"]["properties"]["action"]["enum"]
+    assert "add_missing_object" not in global_denied_actions
+    assert "whole_image" not in global_denied_actions
+    assert "existing_object:attribute" in global_denied_actions
+    assert {"needs_human", "already_ok"} <= set(global_denied_actions)
+    assert "selection" in denied[f"r{global_idx}"]["required"]
 
     allowed = edit_schema(edit_ledger, (global_idx,), policy(allow_global_edit=True))["properties"]
-    assert allowed[f"r{global_idx}"]["properties"]["action"]["enum"] == [
-        "whole_image",
-        "needs_human",
-        "already_ok",
-    ]
-    assert "selection" not in allowed[f"r{global_idx}"]["required"]
+    global_allowed_actions = allowed[f"r{global_idx}"]["properties"]["action"]["enum"]
+    assert "add_missing_object" not in global_allowed_actions
+    assert "whole_image" in global_allowed_actions
+    assert "existing_object:attribute" in global_allowed_actions
+    assert {"needs_human", "already_ok"} <= set(global_allowed_actions)
+    assert "selection" in allowed[f"r{global_idx}"]["required"]
 
-    # Non-edit generation ledgers (edit_job is None) keep add_missing_object on ENTITY rows.
+    # Non-edit generation ledgers (edit_job is None) keep add_missing_object on ENTITY and
+    # _UNPLACEABLE_KINDS rows.
     gen_ledger = _fielded_add_ledger(edit_prompt, edit_items, edit_instruction=False)
+    assert edit_ledger.edit_job == "edit-v1" and gen_ledger.edit_job is None
     gen_woman_idx = next(i for i, r in enumerate(gen_ledger.requirements) if r.text == "the woman")
+    gen_neg_idx = next(
+        i for i, r in enumerate(gen_ledger.requirements) if r.kind is RequirementKind.NEGATIVE
+    )
     gen_global_idx = next(
         i for i, r in enumerate(gen_ledger.requirements) if r.kind is RequirementKind.GLOBAL
     )
     gen_props = edit_schema(
-        gen_ledger, (gen_woman_idx, gen_global_idx), policy(allow_global_edit=False)
+        gen_ledger,
+        (gen_woman_idx, gen_neg_idx, gen_global_idx),
+        policy(allow_global_edit=False),
     )["properties"]
     assert "add_missing_object" in gen_props[f"r{gen_woman_idx}"]["properties"]["action"]["enum"]
-    assert gen_props[f"r{gen_global_idx}"]["properties"]["action"]["enum"] == [
-        "needs_human",
-        "already_ok",
-    ]
+    assert "add_missing_object" in gen_props[f"r{gen_neg_idx}"]["properties"]["action"]["enum"]
+    gen_global_actions = gen_props[f"r{gen_global_idx}"]["properties"]["action"]["enum"]
+    assert "add_missing_object" in gen_global_actions
+    assert "whole_image" not in gen_global_actions
+    assert "existing_object:attribute" in gen_global_actions
 
 
 def test_audit_counts_authorized_allows_unplaced_add_counts_and_keeps_remove_gate() -> None:

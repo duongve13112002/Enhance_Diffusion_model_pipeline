@@ -759,7 +759,8 @@ def test_neighboring_action_sets_keep_their_own_policy(
         set(fields["action"]["enum"])
         == {
             "local": local,
-            "global": local | {"whole_image"},
+            # shapes.ledger(edit_instruction=True) sets edit_job="edit-v1"; GLOBAL excludes add.
+            "global": (local - {"add_missing_object"}) | {"whole_image"},
             "remove": {"existing_object:remove", "needs_human"},
             "add": {"add_missing_object", "needs_human"},
         }[expected]
