@@ -1367,11 +1367,7 @@ class ClaudeStageClient:
                 raise ClaudeSetupError("named SAM concept requires the profile's manifest grant")
         try:
             kwargs, receipt = await run_non_abandonable_thread(
-                lambda: (
-                    self.prepare(request, escalation=escalation is not None, exact_images=True)
-                    if named_edit_binding is not None
-                    else self.prepare(request, escalation=escalation is not None)
-                )
+                lambda: self.prepare(request, escalation=escalation is not None)
             )
         except (ClaudeImageTransferError, ClaudeSpatialEvidenceError):
             raise

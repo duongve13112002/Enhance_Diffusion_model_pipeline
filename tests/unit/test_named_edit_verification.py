@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
+import hashlib
 import io
 import json
 import time
@@ -28,7 +30,13 @@ from image_correction.claude_call_ledger import (
     read_named_edit_counts,
 )
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeImage, ClaudeStageClient
+from image_correction.claude_client import (
+    ClaudeImage,
+    ClaudeImageTransferError,
+    ClaudePreDispatchError,
+    ClaudeSpatialEvidenceError,
+    ClaudeStageClient,
+)
 from image_correction.claude_runtime import NamedEditStageClient
 from image_correction.claude_settings import CLAUDE_NAMED_EDIT_PROFILE_CONTEXT, ClaudeSettings
 from image_correction.config import (
@@ -132,9 +140,21 @@ def register(
     return block.model_copy(update={"manifest": ArtifactPin(path=path, sha256=digest)})
 
 
-def _make_owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
-    source, candidate = png("black"), png("red")
-    write(tmp_path, SOURCE_PATH, source)
+def _make_owned_edit(
+    tmp_path: Path,
+    *,
+    source: bytes | None = None,
+    candidate: bytes | None = None,
+    max_edge_px: int | None = None,
+    max_transfer_bytes: int | None = None,
+    min_edge_px: int | None = None,
+    max_total_image_bytes: int | None = None,
+    max_image_pixels: int = 4096,
+    max_image_bytes: int = 65_536,
+) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
+    source_data = png("black") if source is None else source
+    candidate_data = png("red") if candidate is None else candidate
+    write(tmp_path, SOURCE_PATH, source_data)
     approval = write(
         tmp_path,
         "data/approval.json",
@@ -147,7 +167,7 @@ def _make_owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, by
                     {
                         "case_id": CASE,
                         "source_image": SOURCE_PATH,
-                        "source_sha256": sha256(source),
+                        "source_sha256": sha256(source_data),
                         "origin": "codex-image-tool",
                         "approved": True,
                     }
@@ -156,6 +176,14 @@ def _make_owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, by
         ).encode(),
     )
     raw = raw_profile(limit=5)
+    if max_edge_px is not None:
+        raw["claude"]["image_transfer"]["max_edge_px"] = max_edge_px
+    if max_transfer_bytes is not None:
+        raw["claude"]["image_transfer"]["max_transfer_bytes"] = max_transfer_bytes
+    if min_edge_px is not None:
+        raw["claude"]["image_transfer"]["min_edge_px"] = min_edge_px
+    if max_total_image_bytes is not None:
+        raw["claude"]["max_total_image_bytes"] = max_total_image_bytes
     generated = RuntimeSettings.model_validate(raw)
     assert generated.claude is not None
     grant = generated.claude.escalation.named_primary_roles
@@ -199,7 +227,7 @@ def _make_owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, by
             mode="edit",
             arm=grant.arm,
             case_id=CASE,
-            source_sha256=sha256(source),
+            source_sha256=sha256(source_data),
             prompt_sha256=sha256(PROMPT.encode()),
             approval_sha256=approval.sha256,
         )
@@ -209,7 +237,9 @@ def _make_owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, by
     # This fixture tests the booking handoff below the profile validator. Generation's
     # configuration and authorization files are real, with project-owned doubles only.
     correction = SimpleNamespace(
-        service=SimpleNamespace(enabled=True, max_image_bytes=65_536, max_image_pixels=4096),
+        service=SimpleNamespace(
+            enabled=True, max_image_bytes=max_image_bytes, max_image_pixels=max_image_pixels
+        ),
         review=SimpleNamespace(mode="automatic"),
         store=SimpleNamespace(
             artifact_root="runs/correction-store", database_path="data/correction-store.sqlite3"
@@ -230,7 +260,7 @@ def _make_owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, by
         }
     )
     resolved = ResolvedRuntimeSettings(edit, paths(tmp_path), {}, {}, {})
-    return resolved, source, candidate
+    return resolved, source_data, candidate_data
 
 
 @pytest.fixture
@@ -3470,3 +3500,228 @@ def test_dec976_visual_composition_ownership_and_gemini_verifier_settlement(
             assert exhaust_err.value.reason == "window_exhausted"
         finally:
             cap1.close()
+
+
+def _noisy_png(width: int, height: int, seed: bytes) -> bytes:
+    raw_pixels = hashlib.shake_128(seed).digest(width * height * 3)
+    buffer = io.BytesIO()
+    with Image.frombytes("RGB", (width, height), raw_pixels) as image:
+        image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _png_with_exif_orientation(width: int, height: int, orientation: int) -> bytes:
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buffer = io.BytesIO()
+    with Image.new("RGB", (width, height), "black") as image:
+        image.save(buffer, format="PNG", exif=exif.tobytes())
+    return buffer.getvalue()
+
+
+def _named_stage_double(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    phase: str,
+) -> tuple[NamedEditStageClient, FakeClient, DummySecretLoader]:
+    fake = FakeClient()
+    loader = DummySecretLoader()
+    adapter = NamedEditStageClient(
+        resolved,
+        phase=phase,
+        client_factory=FakeFactory(fake),
+        secret_loader=cast(SecretLoader, loader),
+    )
+    return adapter, fake, loader
+
+
+@pytest.mark.parametrize(("width", "height"), [(1536, 1024), (1774, 887)])
+@pytest.mark.asyncio
+async def test_named_edit_large_source_fits_configured_max_edge(
+    tmp_path: Path,
+    width: int,
+    height: int,
+) -> None:
+    source = _large_png(width, height, "black")
+    resolved, _, _ = _make_owned_edit(
+        tmp_path,
+        source=source,
+        max_edge_px=1024,
+        max_image_pixels=16_777_216,
+        max_image_bytes=16_777_216,
+    )
+    varied = _with_claude_audit_runtime(resolved, audit_slots=1, audit_limit=2)
+    adapter, fake, loader = _named_stage_double(varied, phase="audit")
+    stage_request = request(
+        role="audit",
+        images=(
+            ClaudeImage("SOURCE", "source", "image/png", width, height, sha256(source), source),
+        ),
+    )
+    with bind_edit_source(admit(varied, source)):
+        completion = await adapter.complete(stage_request, dict, deadline=time.monotonic() + 30)
+
+    assert loader.calls == len(fake.calls) == 1
+    assert fake.closed
+    images_receipt = cast(list[dict[str, Any]], completion.receipt["images"])
+    assert len(images_receipt) == 1
+    entry = images_receipt[0]
+    expected_height = round(height * (1024 / width))
+    assert entry["original_sha256"] == sha256(source)
+    assert entry["transfer_sha256"] != entry["original_sha256"]
+    assert entry["transfer_scaled"] is True
+    assert (entry["original_width"], entry["original_height"]) == (width, height)
+    assert (entry["width"], entry["height"]) == (1024, expected_height)
+    assert max(int(entry["width"]), int(entry["height"])) <= 1024
+
+    sent_bytes = base64.b64decode(
+        next(
+            item["source"]["data"]
+            for item in fake.calls[0]["messages"][0]["content"]
+            if item["type"] == "image"
+        )
+    )
+    assert sha256(sent_bytes) == entry["transfer_sha256"]
+    with Image.open(io.BytesIO(sent_bytes)) as sent_image:
+        assert sent_image.size == (1024, expected_height)
+
+
+@pytest.mark.asyncio
+async def test_named_edit_image_transfer_max_edge_override_scales_to_configured_bound(
+    tmp_path: Path,
+) -> None:
+    source = _large_png(1536, 1024, "black")
+    resolved, _, candidate = _make_owned_edit(
+        tmp_path,
+        source=source,
+        max_edge_px=768,
+        max_image_pixels=16_777_216,
+        max_image_bytes=16_777_216,
+    )
+    adapter, fake, loader = _named_stage_double(resolved, phase="verification")
+    stage_request = request(
+        role="verification",
+        images=(
+            ClaudeImage("SOURCE", "source", "image/png", 1536, 1024, sha256(source), source),
+            checked_image("CANDIDATE", candidate),
+        ),
+    )
+    source_binding = admit(resolved, source)
+    candidate_binding = EditCandidateBinding(
+        source_binding,
+        sha256(candidate),
+        sha256(b"plan"),
+        0,
+    )
+    with bind_edit_candidate(candidate_binding):
+        completion = await adapter.complete(stage_request, dict, deadline=time.monotonic() + 30)
+
+    assert loader.calls == len(fake.calls) == 1
+    assert fake.closed
+    images_receipt = cast(list[dict[str, Any]], completion.receipt["images"])
+    assert len(images_receipt) == 2
+    source_entry, candidate_entry = images_receipt
+    assert (source_entry["width"], source_entry["height"]) == (768, 512)
+    assert source_entry["transfer_scaled"] is True
+    assert source_entry["original_sha256"] == sha256(source)
+    assert source_entry["transfer_sha256"] != source_entry["original_sha256"]
+    assert (candidate_entry["width"], candidate_entry["height"]) == (32, 32)
+    assert candidate_entry["transfer_scaled"] is False
+    assert candidate_entry["original_sha256"] == sha256(candidate)
+
+
+@pytest.mark.asyncio
+async def test_named_edit_refuses_non_canonical_exif_orientation_before_dispatch(
+    tmp_path: Path,
+) -> None:
+    source = _png_with_exif_orientation(64, 64, 6)
+    resolved, _, _ = _make_owned_edit(
+        tmp_path,
+        source=source,
+        max_edge_px=1024,
+        max_image_pixels=16_777_216,
+        max_image_bytes=16_777_216,
+    )
+    varied = _with_claude_audit_runtime(resolved, audit_slots=1, audit_limit=2)
+    adapter, fake, loader = _named_stage_double(varied, phase="audit")
+    stage_request = request(
+        role="audit",
+        images=(ClaudeImage("SOURCE", "source", "image/png", 64, 64, sha256(source), source),),
+    )
+    with bind_edit_source(admit(varied, source)), pytest.raises(ClaudeSpatialEvidenceError):
+        await adapter.complete(stage_request, dict, deadline=time.monotonic() + 30)
+
+    assert loader.calls == len(fake.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_named_edit_refuses_corrupted_image_bytes_before_dispatch(
+    tmp_path: Path,
+) -> None:
+    valid_png = _large_png(64, 64, "black")
+    corrupted = valid_png[:40] + b"\x00\x00\x00\x00corrupt"
+    resolved, _, _ = _make_owned_edit(
+        tmp_path,
+        source=corrupted,
+        max_edge_px=1024,
+        max_image_pixels=16_777_216,
+        max_image_bytes=16_777_216,
+    )
+    varied = _with_claude_audit_runtime(resolved, audit_slots=1, audit_limit=2)
+    adapter, fake, loader = _named_stage_double(varied, phase="audit")
+    stage_request = request(
+        role="audit",
+        images=(
+            ClaudeImage("SOURCE", "source", "image/png", 64, 64, sha256(corrupted), corrupted),
+        ),
+    )
+    with (
+        bind_edit_source(admit(varied, corrupted)),
+        pytest.raises(ClaudePreDispatchError, match="named_edit_attachment_refused"),
+    ):
+        await adapter.complete(stage_request, dict, deadline=time.monotonic() + 30)
+
+    assert loader.calls == len(fake.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_named_edit_refuses_when_images_exceed_max_total_image_bytes(
+    tmp_path: Path,
+) -> None:
+    source = _noisy_png(256, 256, b"named-edit-total-source")
+    candidate = _noisy_png(256, 256, b"named-edit-total-candidate")
+    resolved, _, _ = _make_owned_edit(
+        tmp_path,
+        source=source,
+        candidate=candidate,
+        max_edge_px=1024,
+        max_transfer_bytes=250_000,
+        min_edge_px=256,
+        max_total_image_bytes=300_000,
+        max_image_pixels=16_777_216,
+        max_image_bytes=16_777_216,
+    )
+    adapter, fake, loader = _named_stage_double(resolved, phase="verification")
+    stage_request = request(
+        role="verification",
+        images=(
+            ClaudeImage("SOURCE", "source", "image/png", 256, 256, sha256(source), source),
+            ClaudeImage(
+                "CANDIDATE", "candidate", "image/png", 256, 256, sha256(candidate), candidate
+            ),
+        ),
+    )
+    source_binding = admit(resolved, source)
+    candidate_binding = EditCandidateBinding(
+        source_binding,
+        sha256(candidate),
+        sha256(b"plan"),
+        0,
+    )
+    with (
+        bind_edit_candidate(candidate_binding),
+        pytest.raises(ClaudeImageTransferError, match="exceed the total transfer bound"),
+    ):
+        await adapter.complete(stage_request, dict, deadline=time.monotonic() + 30)
+
+    assert loader.calls == len(fake.calls) == 0
