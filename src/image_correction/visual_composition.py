@@ -1188,27 +1188,49 @@ def visual_pipeline_verifier_from_settings(
             raise ValueError("Request policy forbids cloud verification")
         cloud_transport: VisualProviderTransport
         if named_edit is not None:
-            from image_correction.claude_runtime import NamedEditStageClient
-            from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
-
             source = current_edit_source()
             if (
-                provider_id != PROVIDER_CLAUDE
+                resolved.settings.policy.allow_cloud is not True
+                or escalation_job_id is None
                 or source is None
                 or source.job.arm != "flux"
                 or source.owner != escalation_job_id
+                or source.manifest_sha256 != named_edit.manifest.sha256
+                or source.window != named_edit.window.reader_window
                 or source.job.source_sha256 != context.source_sha256
                 or source.job.prompt_sha256 != context.original_prompt_sha256
                 or named_edit_route_id != named_edit.editor_route
             ):
                 raise ValueError("named edit verification requires its owned candidate route")
-            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
-            cloud_transport = ClaudeVisualVerifierTransport(
-                NamedEditStageClient(resolved, phase="verification"),
-                evidence_store,
-                allow_cloud=True,
-                reserve_before_credentials=True,
-            )
+            if provider_id == PROVIDER_CLAUDE:
+                from image_correction.claude_runtime import NamedEditStageClient
+                from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+
+                claude = resolved.settings.claude
+                if claude is None or not claude.enabled or not claude.roles.verification.enabled:
+                    raise ValueError("named edit verification requires its owned candidate route")
+                cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
+                cloud_transport = ClaudeVisualVerifierTransport(
+                    NamedEditStageClient(resolved, phase="verification"),
+                    evidence_store,
+                    allow_cloud=True,
+                    reserve_before_credentials=True,
+                )
+            else:
+                from image_correction.gemini_visual_transport import edit_gemini_transport
+                from image_correction.named_edit_verification import gemini_edit_verifier_isolated
+
+                if not gemini_edit_verifier_isolated(resolved.settings, check_bounds=True):
+                    raise ValueError(
+                        "named edit verification requires an isolated Gemini verifier route"
+                    )
+                cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
+                cloud_transport = edit_gemini_transport(
+                    resolved,
+                    job_id=escalation_job_id,
+                    original_prompt_sha256=context.original_prompt_sha256,
+                    evidence_store=evidence_store,
+                )
         elif provider_id == PROVIDER_GEMINI:
             # Decision 526: inside the ``gemini_vlm`` window only, booked as ``edit_verifier``.
             from image_correction.gemini_visual_transport import edit_gemini_transport
@@ -1270,7 +1292,9 @@ def visual_pipeline_verifier_from_settings(
             named_edit_runtime=resolved if named_edit is not None else None,
         )
     if named_edit is not None:
-        raise ValueError("named edit verification requires the configured Claude verifier")
+        raise ValueError(
+            "named edit verification requires the configured Claude or Gemini verifier"
+        )
     if provider_id != PROVIDER_LOCAL:
         raise ValueError("verification provider is not allowlisted")
     verifier, transport = qwen_visual_verifier_from_settings(

@@ -2563,3 +2563,910 @@ def test_attack_08_synthesize_absent_binds_audit_slot_two_without_slot_zero_coll
             admit_edit_call(
                 narrowed_resolved, request(role="audit"), phase="audit", deadline=deadline
             )
+
+
+def _gemini_named_edit_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    max_edge_px: int = 1024,
+    max_window_calls: int = 20,
+    verification_timeout: float = 120.0,
+    gemini_timeout: float = 60.0,
+    gemini_stages: tuple[str, ...] = ("edit_verifier",),
+    attesting_providers: tuple[str, ...] = ("local", "gemini"),
+    claude_verification_enabled: bool = False,
+    slot_verification: int = 0,
+    verification_limit: int = 1,
+    include_codex_slot: bool = False,
+    gemini_ledger_path: str = ".tmp/gemini-edit-976-ledger.sqlite3",
+    decision: str = "976",
+    tag: str = "dec976",
+) -> tuple[ResolvedRuntimeSettings, dict[str, Any]]:
+    """Build a Decision 976 named-edit profile resolved against ``resolved.project_paths``."""
+    from datetime import UTC, datetime
+
+    from image_correction.b3_cluster_smoke import restrict_file_permissions
+    from image_correction.config import resolve_runtime_settings
+    from image_correction.gemini_vlm_manifest import gemini_manifest_document
+    from image_correction.gemini_vlm_settings import GeminiVlmSettings
+
+    root = resolved.project_paths.root
+    base_settings, raw = _named_edit_audit_settings(
+        resolved,
+        audit_slots=3,
+        audit_provider_id="claude",
+        audit_role_enabled=True,
+        audit_limit=10,
+        role_cap=verification_limit + 10,
+        flux_only=not include_codex_slot,
+        manifest_path=f"configs/edit-{tag}-base-jobs.json",
+        gen_path=f"configs/edit-{tag}-gen.json",
+    )
+    assert base_settings.named_edit_verification is not None
+    gen_path = base_settings.named_edit_verification.generation_profile.path
+    gen_raw = json.loads((root / gen_path).read_bytes())
+    gen_raw["claude"]["ledger"]["role_limits"]["verification"] = verification_limit
+    _fit_ledger_total(
+        gen_raw["claude"]["ledger"],
+        minimum=gen_raw["claude"]["ledger"]["max_successful_calls"],
+    )
+    gen_tmp = RuntimeSettings.model_validate(gen_raw)
+    assert gen_tmp.claude is not None and gen_tmp.claude.escalation.named_primary_roles is not None
+    grant = gen_tmp.claude.escalation.named_primary_roles
+    gen_manifest_path = f"configs/edit-{tag}-gen-manifest.json"
+    gen_manifest_pin = write(
+        root,
+        gen_manifest_path,
+        named_primary_manifest_document(
+            grant.authorizing_decision,
+            [("generate", sha256(b"generation fixture"))],
+            gen_tmp.claude,
+        ),
+    )
+    gen_raw["claude"]["escalation"]["named_primary_roles"]["job_manifest_path"] = gen_manifest_path
+    gen_raw["claude"]["escalation"]["named_primary_roles"]["job_manifest_sha256"] = (
+        gen_manifest_pin.sha256
+    )
+    gen_pin = write(root, f"configs/edit-{tag}-gen-final.json", json.dumps(gen_raw).encode())
+    gen_settings = RuntimeSettings.model_validate(gen_raw)
+    raw["claude"]["ledger"] = copy.deepcopy(gen_raw["claude"]["ledger"])
+    raw["claude"]["roles"]["verification"]["enabled"] = claude_verification_enabled
+
+    slots: list[dict[str, Any]] = []
+    for slot in raw["named_edit_verification"]["slots"]:
+        if slot["arm"] == "flux":
+            slots.append(slot | {"verification": slot_verification})
+        elif include_codex_slot:
+            slots.append(slot)
+    base_manifest, _ = load_edit_manifest(
+        resolved.project_paths, base_settings.named_edit_verification
+    )
+    manifest_jobs = [job for job in base_manifest.jobs if include_codex_slot or job.arm == "flux"]
+    raw["named_edit_verification"]["generation_profile"] = gen_pin.model_dump()
+    raw["named_edit_verification"]["window"] = window_identity(gen_settings).model_dump()
+    raw["named_edit_verification"]["slots"] = slots
+    updated_block = NamedEditSettings.model_validate(raw["named_edit_verification"])
+    updated_block = register(
+        root, updated_block, manifest_jobs, path=f"configs/edit-{tag}-jobs.json"
+    )
+    raw["named_edit_verification"] = updated_block.model_dump(mode="json")
+
+    month = datetime.now(UTC).strftime("%Y-%m")
+    model = "gemini-3.1-flash-lite"
+    approved = sorted({*raw.get("gemini", {}).get("approved_models", []), model})
+    raw["gemini"] = {"approved_models": approved}
+    raw["verification"].update(
+        provider_id="gemini",
+        model_id=model,
+        attesting_providers=list(attesting_providers),
+        protocol="observation_first_v1",
+        timeout_seconds=verification_timeout,
+        independence_scope="provider",
+    )
+    raw["correction"]["review"]["automatic_add"]["post_edit_verification"] = {
+        "pass_policy": "independent",
+        "verifiers": [{"provider_id": "gemini", "model_id": model}],
+        "not_applicable_kinds": ["global"],
+    }
+    stage_limits = dict.fromkeys(gemini_stages, max_window_calls)
+    gemini_dict: dict[str, Any] = {
+        "enabled": True,
+        "model": model,
+        "api_key_file": "./.secrets/gemini-vlm.api-key",
+        "data_boundary": "third_party",
+        "stages": list(gemini_stages),
+        "send_images": True,
+        "images": {
+            "image_transfer": {
+                "max_transfer_bytes": 4_194_304,
+                "max_edge_px": max_edge_px,
+                "min_edge_px": 256,
+                "max_aspect_error": 0.01,
+            },
+            "max_images_per_call": 4,
+            "image_tokens_upper": 2240,
+        },
+        "timeout_seconds": gemini_timeout,
+        "max_response_bytes": 65_536,
+        "max_output_tokens": 2048,
+        "thinking_level": "minimal",
+        "thinking_tokens_upper": 1024,
+        "sampling_temperature": 0.0,
+        "max_calls_per_job": 4,
+        "max_calls_per_day": 200,
+        "max_calls_per_key_per_day": 200,
+        "stage_limits": stage_limits,
+        "max_api_errors": 5,
+        "day_window_seconds": 86_400,
+        "transport": {"trust_env": False},
+        "window": {
+            "authorizing_decision": decision,
+            "arm_id": f"gemini-edit-{tag}",
+            "max_window_calls": max_window_calls,
+            "job_manifest_path": f"configs/gemini-{tag}-jobs.json",
+            "job_manifest_sha256": "0" * 64,
+        },
+        "usd": {
+            "time_zone": "UTC",
+            "pacing": "off",
+            "monthly_credit_usd": {month: 10.0},
+            "prices_usd_per_mtok": {
+                model: {
+                    "standard": {"input": 1.0, "cached_input": 0.1, "output": 1.0},
+                    "long_prompt": None,
+                }
+            },
+        },
+        "ledger": {
+            "sqlite_driver": "pysqlite3",
+            "sqlite_minimum_version": "3.51.3",
+            "sqlite_accepted_risk": None,
+            "path": gemini_ledger_path,
+            "busy_timeout_ms": 5_000,
+        },
+    }
+    if "edit_planner" in gemini_stages:
+        gemini_dict["edit_planner"] = {"repair_attempts": 0}
+    gemini_settings = GeminiVlmSettings.model_validate(gemini_dict)
+    manifest_bytes = gemini_manifest_document(
+        gemini_settings.window.authorizing_decision,
+        [("edit", sha256(PROMPT.encode("utf-8")))],
+        gemini_settings.arm_limits(),
+    )
+    gemini_pin = write(root, gemini_settings.window.job_manifest_path, manifest_bytes)
+    gemini_dict["window"]["job_manifest_sha256"] = gemini_pin.sha256
+    raw["gemini_vlm"] = gemini_dict
+    claude_key = write(root, ".secrets/claude.api-key", b"dummy-claude-key-for-tests\n")
+    restrict_file_permissions(root / claude_key.path)
+    gemini_key = write(
+        root,
+        ".secrets/gemini-vlm.api-key",
+        b"AIzaDummyKeyForTestsOnly0123456789_abcdefg\n",
+    )
+    restrict_file_permissions(root / gemini_key.path)
+    loaded = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
+    return loaded, raw
+
+
+def test_dec976_gemini_verifier_load_overrides_and_shared_claude_headroom(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    import image_correction
+
+    worktree_src = Path(__file__).resolve().parents[2] / "src" / "image_correction"
+    assert Path(image_correction.__file__).resolve().is_relative_to(worktree_src)
+
+    resolved, _, _ = owned_edit
+    loaded, _ = _gemini_named_edit_settings(
+        resolved,
+        max_edge_px=1024,
+        max_window_calls=20,
+        verification_timeout=90.0,
+        gemini_timeout=60.0,
+        attesting_providers=("gemini",),
+        verification_limit=1,
+        tag="dec976-ok",
+    )
+    assert loaded.settings.verification.provider_id == "gemini"
+    assert loaded.settings.verification.model_id == "gemini-3.1-flash-lite"
+    assert loaded.settings.verification.attesting_providers == ("gemini",)
+    assert loaded.settings.verification.timeout_seconds == 90.0
+    assert loaded.settings.claude is not None
+    assert loaded.settings.claude.roles.verification.enabled is False
+    assert loaded.settings.claude.ledger.role_limits.verification == 1
+    assert loaded.settings.gemini_vlm is not None
+    assert loaded.settings.gemini_vlm.stages == ("edit_verifier",)
+    assert loaded.settings.gemini_vlm.images is not None
+    assert loaded.settings.gemini_vlm.images.image_transfer.max_edge_px == 1024
+    assert loaded.settings.named_edit_verification is not None
+    assert [slot.verification for slot in loaded.settings.named_edit_verification.slots] == [0]
+
+
+def test_dec976_named_edit_mutual_exclusion_and_refusals(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    from image_correction.codex_edit_verification import _verify_codex_edit
+
+    resolved, _, _ = owned_edit
+    loaded, _ = _gemini_named_edit_settings(resolved, tag="dec976-refusal")
+    base = loaded.settings
+    assert base.claude is not None
+    assert base.gemini_vlm is not None
+    assert base.named_edit_verification is not None
+
+    with pytest.raises(ConfigurationError, match="named edit registration refused"):
+        _gemini_named_edit_settings(resolved, claude_verification_enabled=True, tag="claude-on")
+
+    with pytest.raises(ConfigurationError, match="named edit registration refused"):
+        _gemini_named_edit_settings(resolved, slot_verification=1, tag="slot-nonzero")
+
+    with pytest.raises(ConfigurationError, match="named edit registration refused"):
+        _gemini_named_edit_settings(resolved, include_codex_slot=True, tag="codex-slot")
+
+    for bad_stages in (
+        ("edit_verifier", "audit"),
+        ("edit_verifier", "edit_planner"),
+        ("edit_verifier", "count"),
+        ("edit_verifier", "sam_concept"),
+    ):
+        tampered = base.model_copy(
+            update={"gemini_vlm": base.gemini_vlm.model_copy(update={"stages": bad_stages})}
+        )
+        with pytest.raises(ValueError, match="Gemini evaluation route"):
+            validate_named_edit_profile(tampered)
+
+    for bad in (
+        base.model_copy(
+            update={"gemini_vlm": base.gemini_vlm.model_copy(update={"enabled": False})}
+        ),
+        base.model_copy(
+            update={
+                "gemini_vlm": base.gemini_vlm.model_copy(
+                    update={
+                        "ledger": base.gemini_vlm.ledger.model_copy(
+                            update={"path": base.claude.ledger.path}
+                        )
+                    }
+                )
+            }
+        ),
+        base.model_copy(
+            update={
+                "verification": base.verification.model_copy(update={"model_id": "gemini-other"})
+            }
+        ),
+        base.model_copy(
+            update={"verification": base.verification.model_copy(update={"timeout_seconds": 30.0})}
+        ),
+        base.model_copy(
+            update={
+                "verification": base.verification.model_copy(
+                    update={"attesting_providers": ("local",)}
+                )
+            }
+        ),
+        base.model_copy(
+            update={
+                "verification": base.verification.model_copy(
+                    update={"protocol": "full_payload_v06"}
+                )
+            }
+        ),
+        base.model_copy(update={"policy": base.policy.model_copy(update={"allow_cloud": False})}),
+    ):
+        with pytest.raises(ValueError, match="named edit profile does not isolate"):
+            validate_named_edit_profile(bad)
+
+    # Claude verifier mode refuses zero verification slot, disabled role, or enabled gemini_vlm.
+    claude_base = resolved.settings
+    assert claude_base.named_edit_verification is not None and claude_base.claude is not None
+    zero_slots = tuple(
+        slot.model_copy(update={"verification": 0}) if slot.arm == "flux" else slot
+        for slot in claude_base.named_edit_verification.slots
+        if slot.arm == "flux"
+    )
+    with pytest.raises(ValueError, match="Claude evaluation route"):
+        validate_named_edit_profile(
+            claude_base.model_copy(
+                update={
+                    "named_edit_verification": claude_base.named_edit_verification.model_copy(
+                        update={"slots": zero_slots}
+                    )
+                }
+            )
+        )
+    with pytest.raises(ValueError, match="Claude evaluation route"):
+        validate_named_edit_profile(claude_base.model_copy(update={"gemini_vlm": base.gemini_vlm}))
+    with pytest.raises(ValueError, match="Codex diagnostic verification requires the Claude"):
+        asyncio.run(
+            _verify_codex_edit(
+                loaded,
+                ArtifactPin(path="runs/codex/intake.json", sha256="0" * 64),
+                CASE,
+                None,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_dec976_admit_edit_call_allows_claude_eval_and_refuses_claude_verify(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, source, candidate = owned_edit
+    loaded, _ = _gemini_named_edit_settings(resolved, tag="dec976-admit")
+    assert loaded.settings.claude is not None and loaded.settings.gemini_vlm is not None
+    bound = admit(loaded, source)
+    deadline = time.monotonic() + 30.0
+    fake_plan = FakeClient()
+    fake_audit = FakeClient()
+    fake_reader = FakeClient()
+    loader = DummySecretLoader()
+
+    planner_client = NamedEditStageClient(
+        loaded,
+        phase="planner",
+        client_factory=FakeFactory(fake_plan),
+        secret_loader=cast(SecretLoader, loader),
+    )
+    audit_client = NamedEditStageClient(
+        loaded,
+        phase="audit",
+        client_factory=FakeFactory(fake_audit),
+        secret_loader=cast(SecretLoader, loader),
+    )
+    reader_client = NamedEditStageClient(
+        loaded,
+        phase="reader",
+        reader="reviewed_second_reader",
+        client_factory=FakeFactory(fake_reader),
+        secret_loader=cast(SecretLoader, loader),
+    )
+    verify_client = NamedEditStageClient(
+        loaded,
+        phase="verification",
+        client_factory=FakeFactory(FakeClient()),
+        secret_loader=cast(SecretLoader, loader),
+    )
+
+    with bind_edit_source(bound):
+        await planner_client.complete(request(), dict, deadline=deadline)
+        await audit_client.complete(
+            request(role="audit", images=(checked_image("SOURCE", source),)),
+            dict,
+            deadline=deadline,
+        )
+        await reader_client.complete(request(role="reader"), dict, deadline=deadline)
+        proof = EditCandidateBinding(bound, sha256(candidate), sha256(b"plan"), 0)
+        with (
+            bind_edit_candidate(proof),
+            pytest.raises(ClaudeSetupError, match="named_edit_call_refused"),
+        ):
+            await verify_client.complete(
+                request(
+                    role="verification",
+                    images=(
+                        checked_image("SOURCE", source),
+                        checked_image("CANDIDATE", candidate),
+                    ),
+                ),
+                dict,
+                deadline=deadline,
+            )
+
+    assert len(fake_plan.calls) == 1
+    assert len(fake_audit.calls) == 1
+    assert len(fake_reader.calls) == 1
+    ledger = loaded.settings.claude.ledger
+    assert read_named_edit_counts(loaded.project_paths.root / ledger.path, ledger) == {
+        "planner_succeeded": 1,
+        "audit_succeeded": 1,
+        "reader_succeeded": 1,
+    }
+
+    tampered = replace(
+        loaded,
+        settings=loaded.settings.model_copy(
+            update={
+                "gemini_vlm": loaded.settings.gemini_vlm.model_copy(
+                    update={"stages": ("edit_verifier", "audit")}
+                )
+            }
+        ),
+    )
+    with (
+        bind_edit_source(bound),
+        pytest.raises(ClaudeSetupError, match="named_edit_call_refused"),
+    ):
+        admit_edit_call(tampered, request(), phase="planner", deadline=deadline)
+
+
+def _large_png(width: int, height: int, color: str) -> bytes:
+    buffer = io.BytesIO()
+    with Image.new("RGB", (width, height), color) as image:
+        image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_dec976_visual_composition_ownership_and_gemini_verifier_settlement(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from image_correction import gemini_vlm_provider
+    from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+    from image_correction.evaluation_replay import (
+        ReplayExpectations,
+        canonical_plan_sha256,
+        import_reviewed_plan_replay,
+    )
+    from image_correction.placement_verification import (
+        ListedVerifier,
+        PlacementVerificationPolicy,
+        check_facts,
+        judge_placement_verification,
+        verifier_facts,
+    )
+    from image_correction.result_gate import FULL_PASS_REASONS, FinalResultStatus
+    from image_correction.verification_contracts import VerificationEvidenceSource
+    from image_correction.visual_composition import (
+        ReviewedVisualContext,
+        VisualEvidenceStore,
+        visual_pipeline_verifier_from_settings,
+    )
+    from image_correction.visual_verifier import VisualVerificationUnverifiedError
+    from tests.registry_authority_fixtures import review_registry
+    from tests.unit.test_correction_pipeline import (
+        CONFIG_SHA256 as CP_CONFIG_SHA256,
+    )
+    from tests.unit.test_correction_pipeline import (
+        audit_context as cp_audit_context,
+    )
+    from tests.unit.test_correction_pipeline import (
+        edit_plan_payload as cp_edit_plan_payload,
+    )
+    from tests.unit.test_correction_pipeline import (
+        edit_request as cp_edit_request,
+    )
+    from tests.unit.test_correction_pipeline import (
+        editor_result as cp_editor_result,
+    )
+    from tests.unit.test_correction_pipeline import (
+        technical_report as cp_technical_report,
+    )
+    from tests.unit.test_gemini_vlm_provider import (
+        FakeClient as GeminiFakeClient,
+    )
+    from tests.unit.test_gemini_vlm_provider import (
+        response as gemini_response,
+    )
+
+    resolved, _, _ = owned_edit
+    root = resolved.project_paths.root
+    loaded_base, _ = _gemini_named_edit_settings(
+        resolved, max_edge_px=1024, max_window_calls=20, tag="dec976-vc"
+    )
+    assert loaded_base.settings.named_edit_verification is not None
+    assert loaded_base.settings.claude is not None and loaded_base.settings.gemini_vlm is not None
+    large_source = _large_png(1536, 1024, "black")
+    large_candidate = _large_png(1536, 1024, "red")
+    large_source_path = "data/source-large.png"
+    write(root, large_source_path, large_source)
+    approval_pin = write(
+        root,
+        "data/approval-large.json",
+        json.dumps(
+            {
+                "schema": "r3-e2e-edit-source-approval/1",
+                "approved_by": "fixture-owner",
+                "approved_at": "2026-11-29T09:43:36+07:00",
+                "entries": [
+                    {
+                        "case_id": CASE,
+                        "source_image": large_source_path,
+                        "source_sha256": sha256(large_source),
+                        "origin": "codex-image-tool",
+                        "approved": True,
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    updated_block = register(
+        root,
+        loaded_base.settings.named_edit_verification.model_copy(
+            update={"approvals": (approval_pin,)}
+        ),
+        [
+            NamedEditJob(
+                mode="edit",
+                arm="flux",
+                case_id=CASE,
+                source_sha256=sha256(large_source),
+                prompt_sha256=sha256(PROMPT.encode("utf-8")),
+                approval_sha256=approval_pin.sha256,
+            )
+        ],
+        path="configs/edit-dec976-vc-large.json",
+    )
+    loaded = replace(
+        loaded_base,
+        settings=loaded_base.settings.model_copy(update={"named_edit_verification": updated_block}),
+    )
+
+    plan_payload = cp_edit_plan_payload()
+    plan_payload["requirements"][0]["source"]["span"] = "màu đỏ"  # type: ignore[index]
+    audit_ctx = AuditPlanValidationContext.model_validate(
+        cp_audit_context().model_dump(mode="python") | {"original_prompt": PROMPT}
+    )
+    validated_plan = AuditPlan.validate_payload(plan_payload, context=audit_ctx)
+    prompt_sha = sha256(PROMPT.encode("utf-8"))
+    source_sha = sha256(large_source)
+    replay = import_reviewed_plan_replay(
+        {
+            "plan": plan_payload,
+            "provenance": {
+                "replay_id": "replay-976",
+                "plan_id": "plan-976",
+                "evidence_source": "claude_live",
+                "planner_provider_id": "claude",
+                "planner_model_id": "claude-haiku-5-5",
+                "prompt_revision": "V06",
+                "prompt_sha256": prompt_sha,
+                "source_sha256": source_sha,
+                "config_sha256": CP_CONFIG_SHA256,
+                "plan_sha256": canonical_plan_sha256(validated_plan),
+                "reviewed": True,
+                "frozen": True,
+                "reviewed_by": "reviewer-1",
+            },
+        },
+        context=audit_ctx,
+        expected=ReplayExpectations(
+            evidence_source="claude_live",
+            planner_provider_id="claude",
+            planner_model_id="claude-haiku-5-5",
+            reviewed_by="reviewer-1",
+            prompt_revision="V06",
+            prompt_sha256=prompt_sha,
+            source_sha256=source_sha,
+            config_sha256=CP_CONFIG_SHA256,
+        ),
+    )
+    monkeypatch.setattr("tests.registry_authority_fixtures.review_context", lambda: audit_ctx)
+    authority = review_registry(root, replay, source_bytes=large_source)[1]
+    context = ReviewedVisualContext.from_reviewed_plan(
+        replay, authority=authority, original_prompt=PROMPT, applicable_knowledge={}
+    )
+    base_req = cp_edit_request(replay)
+    source_payload = base_req.source.model_copy(
+        update={
+            "descriptor": base_req.source.descriptor.model_copy(
+                update={
+                    "sha256": source_sha,
+                    "byte_count": len(large_source),
+                    "size": base_req.source.descriptor.size.model_copy(
+                        update={"width": 1536, "height": 1024}
+                    ),
+                }
+            ),
+            "data": large_source,
+        }
+    )
+    req = base_req.model_copy(
+        update={
+            "source": source_payload,
+            "regions": tuple(
+                r.model_copy(update={"source_sha256": source_sha}) for r in base_req.regions
+            ),
+        }
+    )
+    cand_payload = source_payload.model_copy(
+        update={
+            "descriptor": source_payload.descriptor.model_copy(
+                update={
+                    "image_id": "candidate-1",
+                    "role": source_payload.descriptor.role.__class__.CANDIDATE,
+                    "sha256": sha256(large_candidate),
+                    "byte_count": len(large_candidate),
+                }
+            ),
+            "data": large_candidate,
+        }
+    )
+    base_ed = cp_editor_result()
+    ed_result = base_ed.model_copy(
+        update={
+            "candidate": cand_payload,
+            "provenance": base_ed.provenance.model_copy(
+                update={
+                    "raw_candidate_sha256": sha256(large_candidate),
+                    "raw_candidate_byte_count": len(large_candidate),
+                }
+            ),
+        }
+    )
+    tech_report = cp_technical_report().model_copy(
+        update={"source_sha256": source_sha, "candidate_sha256": sha256(large_candidate)}
+    )
+    if not (root / "prompts").exists():
+        import shutil
+
+        shutil.copytree(Path(__file__).resolve().parents[2] / "prompts", root / "prompts")
+
+    source_binding = admit(loaded, large_source, owner="job-976")
+    # Ownership & route refusals never compose a Gemini verifier.
+    with bind_edit_source(None), pytest.raises(ValueError, match="owned candidate route"):
+        visual_pipeline_verifier_from_settings(
+            loaded,
+            context=context,
+            reviewed_plan=replay,
+            authority=authority,
+            allow_cloud=True,
+            escalation_job_id="job-976",
+            named_edit_route_id="flux2-klein-images-edit",
+        )
+    with bind_edit_source(source_binding):
+        with pytest.raises(ValueError, match="forbids cloud verification"):
+            visual_pipeline_verifier_from_settings(
+                loaded,
+                context=context,
+                reviewed_plan=replay,
+                authority=authority,
+                allow_cloud=False,
+                escalation_job_id="job-976",
+                named_edit_route_id="flux2-klein-images-edit",
+            )
+        for bad_kwargs in (
+            {"escalation_job_id": None},
+            {"escalation_job_id": "other-job"},
+            {"named_edit_route_id": "wrong-route"},
+            {"context": context.model_copy(update={"source_sha256": "0" * 64})},
+            {"context": context.model_copy(update={"original_prompt_sha256": "0" * 64})},
+        ):
+            kwargs: dict[str, Any] = {
+                "context": context,
+                "reviewed_plan": replay,
+                "authority": authority,
+                "allow_cloud": True,
+                "escalation_job_id": "job-976",
+                "named_edit_route_id": "flux2-klein-images-edit",
+            }
+            kwargs.update(bad_kwargs)
+            with pytest.raises(ValueError, match="owned candidate route"):
+                visual_pipeline_verifier_from_settings(loaded, **kwargs)
+    for bad_source in (
+        replace(source_binding, job=source_binding.job.model_copy(update={"arm": "codex"})),
+        replace(source_binding, manifest_sha256="0" * 64),
+        replace(source_binding, window="other-window"),
+    ):
+        with (
+            bind_edit_source(bad_source),
+            pytest.raises(ValueError, match="owned candidate route"),
+        ):
+            visual_pipeline_verifier_from_settings(
+                loaded,
+                context=context,
+                reviewed_plan=replay,
+                authority=authority,
+                allow_cloud=True,
+                escalation_job_id="job-976",
+                named_edit_route_id="flux2-klein-images-edit",
+            )
+    tampered_stages = replace(
+        loaded,
+        settings=loaded.settings.model_copy(
+            update={
+                "gemini_vlm": loaded.settings.gemini_vlm.model_copy(
+                    update={"stages": ("edit_verifier", "audit")}
+                )
+            }
+        ),
+    )
+    with (
+        bind_edit_source(source_binding),
+        pytest.raises(ValueError, match="isolated Gemini verifier route"),
+    ):
+        visual_pipeline_verifier_from_settings(
+            tampered_stages,
+            context=context,
+            reviewed_plan=replay,
+            authority=authority,
+            allow_cloud=True,
+            escalation_job_id="job-976",
+            named_edit_route_id="flux2-klein-images-edit",
+        )
+
+    def reply_for_schema(**kwargs: Any) -> Any:
+        raw_schema = kwargs["config"].response_json_schema
+        reply: dict[str, Any] = {}
+        for key, item in raw_schema["properties"].items():
+            props = item["properties"]
+            entry: dict[str, Any] = {
+                "evidence": "Edited as requested; identity preserved.",
+                "answer": props["answer"]["enum"][0],
+            }
+            if "requirement" in props:
+                req_text = props["requirement"].get("const") or props["requirement"]["enum"][0]
+                entry = {"requirement": req_text, **entry}
+            reply[key] = entry
+        return gemini_response(json.dumps(reply), model_version="gemini-3.1-flash-lite")
+
+    clients: list[GeminiFakeClient] = []
+
+    def fake_official_client(*, api_key: str, trust_env: bool, http_options: Any) -> Any:
+        client = GeminiFakeClient(None)
+
+        async def generate_content(**call_kwargs: Any) -> Any:
+            client.models.calls.append(call_kwargs)
+            return reply_for_schema(**call_kwargs)
+
+        client.models.generate_content = generate_content  # type: ignore[method-assign]
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(gemini_vlm_provider, "official_gemini_client", fake_official_client)
+    evidence = VisualEvidenceStore()
+    with bind_edit_source(source_binding):
+        adapter = visual_pipeline_verifier_from_settings(
+            loaded,
+            context=context,
+            reviewed_plan=replay,
+            authority=authority,
+            evidence_store=evidence,
+            allow_cloud=True,
+            escalation_job_id="job-976",
+            named_edit_route_id="flux2-klein-images-edit",
+        )
+        try:
+            report = adapter(req, ed_result, tech_report)
+        finally:
+            adapter.close()
+
+    assert len(clients) == 1 and len(clients[0].models.calls) == 1
+    parts = clients[0].models.calls[0]["contents"].parts
+    image_parts = [part for part in parts if getattr(part, "inline_data", None) is not None]
+    assert len(image_parts) == 2
+    for part in image_parts:
+        with Image.open(io.BytesIO(part.inline_data.data)) as transferred:
+            assert max(transferred.size) == 1024
+
+    with closing(sqlite3.connect(root / loaded.settings.gemini_vlm.ledger.path)) as conn:
+        rows = conn.execute(
+            "SELECT stage, state FROM gemini_vlm_reservations ORDER BY rowid"
+        ).fetchall()
+    assert rows == [("edit_verifier", "succeeded")]
+    assert (
+        read_named_edit_counts(
+            root / loaded.settings.claude.ledger.path, loaded.settings.claude.ledger
+        )
+        == {}
+    )
+    assert report.provenance.verifier_provider_id == "gemini"
+    assert report.provenance.verifier_model_id == "gemini-3.1-flash-lite"
+    assert report.provenance.relation == "different_provider"
+    assert report.provenance.is_independent_from_planner is True
+    assert report.provenance.evidence_source is VerificationEvidenceSource.LIVE_SERVICE
+
+    req_id = plan_payload["requirements"][0]["id"]
+    judgement = judge_placement_verification(
+        policy=PlacementVerificationPolicy(
+            pass_policy="independent",
+            verifiers=(ListedVerifier("gemini", "gemini-3.1-flash-lite"),),
+            not_applicable_kinds=frozenset({"global"}),
+        ),
+        placers=frozenset({("claude", "claude-haiku-5-5")}),
+        verifier=verifier_facts(report.provenance),
+        checks=check_facts(
+            decision=SimpleNamespace(
+                status=FinalResultStatus.PASSED_AUTOMATED_CHECKS,
+                reason_codes=FULL_PASS_REASONS,
+                advisory_check_ids=(),
+                trusted_visual_evidence=True,
+                candidate_retained_sha256=sha256(large_candidate),
+            ),
+            visual=report,
+            stored_requirements=plan_payload["requirements"],
+            stored_edits=[{"operation": "add", "requirement_ids": [req_id]}],
+            ledger_kinds={req_id: "entity"},
+            frozen_open=(),
+            automatic_boxes=True,
+        ),
+    )
+    assert judgement.verified is True
+
+    # Prompt missing from GeminiJobManifest raises arm_job_not_registered (never calls key/SDK).
+    from image_correction.gemini_vlm_manifest import gemini_manifest_document
+
+    assert loaded.settings.gemini_vlm is not None
+    other_gemini_bytes = gemini_manifest_document(
+        loaded.settings.gemini_vlm.window.authorizing_decision,
+        [("edit", sha256(b"another-registered-prompt"))],
+        loaded.settings.gemini_vlm.arm_limits(),
+    )
+    other_gemini_pin = write(root, "configs/gemini-dec976-other-jobs.json", other_gemini_bytes)
+    unreg_gemini = loaded.settings.gemini_vlm.model_copy(
+        update={
+            "window": loaded.settings.gemini_vlm.window.model_copy(
+                update={
+                    "job_manifest_path": other_gemini_pin.path,
+                    "job_manifest_sha256": other_gemini_pin.sha256,
+                }
+            )
+        }
+    )
+    unreg_loaded = replace(
+        loaded, settings=loaded.settings.model_copy(update={"gemini_vlm": unreg_gemini})
+    )
+    unreg_binding = admit(unreg_loaded, large_source, owner="job-976-unreg")
+    clients_before = len(clients)
+    with bind_edit_source(unreg_binding):
+        unreg_adapter = visual_pipeline_verifier_from_settings(
+            unreg_loaded,
+            context=context,
+            reviewed_plan=replay,
+            authority=authority,
+            allow_cloud=True,
+            escalation_job_id="job-976-unreg",
+            named_edit_route_id="flux2-klein-images-edit",
+        )
+        try:
+            with pytest.raises(VisualVerificationUnverifiedError) as unreg_err:
+                unreg_adapter(req, ed_result, tech_report)
+            assert unreg_err.value.reason == "arm_job_not_registered"
+        finally:
+            unreg_adapter.close()
+    assert len(clients) == clients_before
+
+    # Exhausted Gemini window budget raises closed window_exhausted (no fallback to Claude).
+    one_call_base, _ = _gemini_named_edit_settings(
+        resolved,
+        max_edge_px=1024,
+        max_window_calls=1,
+        gemini_ledger_path=".tmp/gemini-edit-976-exhaust-ledger.sqlite3",
+        decision="9761",
+        tag="dec976-exhaust",
+    )
+    assert one_call_base.settings.named_edit_verification is not None
+    one_call_block = register(
+        root,
+        one_call_base.settings.named_edit_verification.model_copy(
+            update={"approvals": (approval_pin,)}
+        ),
+        [
+            NamedEditJob(
+                mode="edit",
+                arm="flux",
+                case_id=CASE,
+                source_sha256=sha256(large_source),
+                prompt_sha256=prompt_sha,
+                approval_sha256=approval_pin.sha256,
+            )
+        ],
+        path="configs/edit-dec976-exhaust-large.json",
+    )
+    one_call_loaded = replace(
+        one_call_base,
+        settings=one_call_base.settings.model_copy(
+            update={"named_edit_verification": one_call_block}
+        ),
+    )
+    one_call_binding = admit(one_call_loaded, large_source, owner="job-976-cap1")
+    with bind_edit_source(one_call_binding):
+        cap1 = visual_pipeline_verifier_from_settings(
+            one_call_loaded,
+            context=context,
+            reviewed_plan=replay,
+            authority=authority,
+            allow_cloud=True,
+            escalation_job_id="job-976-cap1",
+            named_edit_route_id="flux2-klein-images-edit",
+        )
+        try:
+            assert cap1(req, ed_result, tech_report).provenance.verifier_provider_id == "gemini"
+            with pytest.raises(VisualVerificationUnverifiedError) as exhaust_err:
+                cap1(req, ed_result, tech_report, verification_suffix="pass-2")
+            assert exhaust_err.value.reason == "window_exhausted"
+        finally:
+            cap1.close()

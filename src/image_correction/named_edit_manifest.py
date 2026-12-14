@@ -62,7 +62,7 @@ class NamedEditWindow(EditDocument):
 
 class NamedEditSlots(EditDocument):
     arm: EditArm
-    verification: Positive
+    verification: Nonnegative
     planner: Nonnegative
     readers: dict[ReaderSurface, Positive]
     audit: Nonnegative = Field(default=0, exclude_if=lambda value: not value)

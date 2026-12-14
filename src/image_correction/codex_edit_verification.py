@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from pydantic import Field, StrictInt, model_validator
 
 from image_correction.claude_runtime import NamedEditStageClient
+from image_correction.claude_settings import CLAUDE_PROVIDER_ID
 from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
 from image_correction.contracts import ImageSize
 from image_correction.edit_source_approval import MAX_APPROVAL_BYTES, MAX_ENTRIES
@@ -286,6 +287,8 @@ def bind_codex_intake(
     block = resolved.settings.named_edit_verification
     if block is None:
         raise ValueError("Codex diagnostic profile is missing")
+    if resolved.settings.verification.provider_id != CLAUDE_PROVIDER_ID:
+        raise ValueError("Codex diagnostic verification requires the Claude verifier")
     index = CodexIntakeIndex.model_validate(
         edit_document(read_edit_pin(resolved.project_paths, pin, {"runs"}))
     )
@@ -306,6 +309,8 @@ async def _verify_codex_edit(
     block = resolved.settings.named_edit_verification
     if block is None:
         raise ValueError("Codex diagnostic profile is missing")
+    if resolved.settings.verification.provider_id != CLAUDE_PROVIDER_ID:
+        raise ValueError("Codex diagnostic verification requires the Claude verifier")
     base: dict[str, object] = {
         "schema": "codex-edit-diagnostic-v1",
         "label": DIAGNOSTIC_LABEL,
@@ -388,6 +393,8 @@ async def run_codex_diagnostic(
     block = resolved.settings.named_edit_verification
     if block is None:
         raise ValueError("Codex diagnostic profile is missing")
+    if resolved.settings.verification.provider_id != CLAUDE_PROVIDER_ID:
+        raise ValueError("Codex diagnostic verification requires the Claude verifier")
     path = edit_path(
         resolved.project_paths,
         f"{block.diagnostic_directory}/{case_id}.json",

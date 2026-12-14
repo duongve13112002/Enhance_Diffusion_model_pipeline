@@ -7993,8 +7993,8 @@ class PostEditVerifier(FrozenConfigModel):
         provider = profile_provider_id(
             value, field="automatic_add.post_edit_verification.verifiers.provider_id"
         )
-        # gemini verifies an ordinary edit (stage edit_verifier), not an automatic placement.
-        if provider == PROVIDER_GEMINI or configured_verifier_rule(provider) is None:
+        # Decision 976: local, claude, and gemini have verifier adapters; refuse unknown ids.
+        if configured_verifier_rule(provider) is None:
             raise ValueError(
                 f"post_edit_verification names provider {provider}, which has no verifier "
                 "adapter in this build"

@@ -376,7 +376,7 @@ def test_a_missing_post_edit_verification_field_is_refused(field: str) -> None:
         ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "claude-api"}]}, "provider"),
         ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "Claude"}]}, "provider"),
         ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "openai"}]}, "provider"),
-        ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "gemini"}]}, "no verifier adapter"),
+        ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "gemini_vlm"}]}, "provider"),
         ({"verifiers": [{**HAIKU_ENTRY, "model_id": "Claude-Haiku-5-5"}]}, "model_id"),
         ({"verifiers": [{**HAIKU_ENTRY, "model_id": f"claude-haiku-5{ZERO_WIDTH}-5"}]}, "model_id"),
         ({"verifiers": [{**HAIKU_ENTRY, "model_id": f"cl{CYRILLIC_A}ude-haiku-5-5"}]}, "model_id"),
@@ -453,7 +453,11 @@ def test_non_default_post_edit_verification_reaches_the_coordinator_policy() -> 
 
     data = payload()
     post_edit(data).update(
-        verifiers=[HAIKU_ENTRY, {"provider_id": "local", "model_id": "other-verifier-7b"}]
+        verifiers=[
+            HAIKU_ENTRY,
+            {"provider_id": "gemini", "model_id": "gemini-3.1-flash-lite"},
+            {"provider_id": "local", "model_id": "other-verifier-7b"},
+        ]
     )
     loaded = RuntimeSettings.model_validate(data)
     declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
@@ -461,6 +465,7 @@ def test_non_default_post_edit_verification_reaches_the_coordinator_policy() -> 
     assert policy.pass_policy == "independent"
     assert [(item.provider_id, item.model_id) for item in policy.verifiers] == [
         ("claude", "claude-haiku-5-5"),
+        ("gemini", "gemini-3.1-flash-lite"),
         ("local", "other-verifier-7b"),
     ]
     off = payload()

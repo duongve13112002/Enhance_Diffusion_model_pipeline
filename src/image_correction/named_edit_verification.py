@@ -17,6 +17,7 @@ from image_correction.claude_settings import (
     CLAUDE_PROVIDER_ID,
     normalized_ledger_path,
 )
+from image_correction.gemini_vlm_settings import GEMINI_EDIT_VERIFIER_STAGE
 from image_correction.image_headers import validate_encoded_image_header
 from image_correction.named_edit_manifest import (
     EditArm,
@@ -27,12 +28,75 @@ from image_correction.named_edit_manifest import (
     window_identity,
 )
 from image_correction.provider_windows import EDIT_ROUTE_BOUNDARIES
+from image_correction.verifier_attestation import verifier_may_attest
+from image_correction.vlm_provider_ids import PROVIDER_GEMINI
 
 if TYPE_CHECKING:
     from image_correction.claude_client import ClaudeStageRequest
     from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 
 Phase = Literal["planner", "audit", "reader", "verification"]
+
+
+def claude_edit_verifier_isolated(settings: RuntimeSettings, *, check_bounds: bool) -> bool:
+    """Return whether ``named_edit_verification`` isolates its Claude edit verifier."""
+    block = settings.named_edit_verification
+    claude = settings.claude
+    verification = settings.verification
+    gemini_vlm = settings.gemini_vlm
+    if block is None or claude is None:
+        return False
+    if check_bounds and verification.timeout_seconds < claude.request_timeout_seconds:
+        return False
+    if check_bounds and any(grant.verification < 1 for grant in block.slots):
+        return False
+    return (
+        verification.provider_id == CLAUDE_PROVIDER_ID
+        and claude.enabled
+        and claude.roles.verification.enabled
+        and (gemini_vlm is None or not gemini_vlm.enabled)
+        and verification.model_id == claude.model_id
+        and verifier_may_attest(CLAUDE_PROVIDER_ID, verification.attesting_providers)
+    )
+
+
+def gemini_edit_verifier_isolated(settings: RuntimeSettings, *, check_bounds: bool) -> bool:
+    """Return whether ``named_edit_verification`` isolates its Gemini edit verifier."""
+    block = settings.named_edit_verification
+    claude = settings.claude
+    verification = settings.verification
+    gemini_vlm = settings.gemini_vlm
+    if block is None or claude is None or gemini_vlm is None:
+        return False
+    if check_bounds and verification.timeout_seconds < gemini_vlm.timeout_seconds:
+        return False
+    return (
+        verification.provider_id == PROVIDER_GEMINI
+        and claude.enabled
+        and not claude.roles.verification.enabled
+        and gemini_vlm.enabled
+        and tuple(gemini_vlm.stages) == (GEMINI_EDIT_VERIFIER_STAGE,)
+        and gemini_vlm.images is not None
+        and normalized_ledger_path(gemini_vlm.ledger.path)
+        != normalized_ledger_path(claude.ledger.path)
+        and verification.model_id == gemini_vlm.model
+        and verifier_may_attest(PROVIDER_GEMINI, verification.attesting_providers)
+        and all(grant.arm != "codex" and grant.verification == 0 for grant in block.slots)
+    )
+
+
+def _named_edit_verifier_isolated(
+    settings: RuntimeSettings,
+    *,
+    phase: Phase | None = None,
+    check_bounds: bool = True,
+) -> bool:
+    """Require Claude verifier for verification calls; Claude or Gemini 976 mode otherwise."""
+    if claude_edit_verifier_isolated(settings, check_bounds=check_bounds):
+        return True
+    if phase == "verification":
+        return False
+    return gemini_edit_verifier_isolated(settings, check_bounds=check_bounds)
 
 
 def validate_named_edit_profile(settings: RuntimeSettings) -> None:
@@ -49,7 +113,6 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
         or settings.policy.allow_cloud is not True
         or claude is None
         or not claude.enabled
-        or not claude.roles.verification.enabled
         or claude.escalation.primary_vlm_arm.declared
         or claude.escalation.named_sam_concept is not None
         or any(claude.escalation.allows(role) for role in CLAUDE_ESCALATION_ROLES)
@@ -58,12 +121,7 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
         or block.window.reader_window != claude.ledger.reader_window
         or block.window.ledger_path != normalized_ledger_path(claude.ledger.path)
         or block.window.budget_sha256 != claude_window_budget_hash(claude.ledger)
-        or verification.provider_id != CLAUDE_PROVIDER_ID
-        or verification.model_id != claude.model_id
-        or CLAUDE_PROVIDER_ID not in verification.attesting_providers
         or verification.protocol != "observation_first_v1"
-        or verification.timeout_seconds < claude.request_timeout_seconds
-        or (settings.gemini_vlm is not None and settings.gemini_vlm.enabled)
         or (settings.vlm_diagnostic is not None and settings.vlm_diagnostic.enabled)
         or (settings.editor.gemini is not None and settings.editor.gemini.enabled)
         or (settings.merged_vlm is not None and settings.merged_vlm.mode != "off")
@@ -71,8 +129,10 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
         or not correction.service.enabled
         or correction.review.mode != "automatic"
         or planner is None
+        or not _named_edit_verifier_isolated(settings, check_bounds=True)
     ):
-        raise ValueError("named edit profile does not isolate its Claude evaluation route")
+        route_label = "Gemini" if verification.provider_id == PROVIDER_GEMINI else "Claude"
+        raise ValueError(f"named edit profile does not isolate its {route_label} evaluation route")
     for route_id, route in settings.editor.services.items():
         if route.enabled and (
             route.protocol == "gemini_interactions"
@@ -295,14 +355,12 @@ def admit_edit_call(
         or correction is None
         or source is None
         or settings.policy.allow_cloud is not True
-        or settings.verification.provider_id != CLAUDE_PROVIDER_ID
-        or settings.verification.model_id != claude.model_id
         or settings.verification.protocol != "observation_first_v1"
-        or CLAUDE_PROVIDER_ID not in settings.verification.attesting_providers
         or source.manifest_sha256 != block.manifest.sha256
         or source.window != block.window.reader_window
         or block.window != window_identity(settings)
         or phase not in {"planner", "audit", "reader", "verification"}
+        or not _named_edit_verifier_isolated(settings, phase=phase, check_bounds=False)
         or request.role != phase
         or not claude.enabled
         or not claude.roles.allows(phase)
