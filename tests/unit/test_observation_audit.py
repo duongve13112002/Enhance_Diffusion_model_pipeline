@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
+from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED, PromptCountVerdict
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
@@ -33,7 +33,7 @@ from image_correction.audit_service import (
     QwenAuditService,
 )
 from image_correction.contracts import CorrectionPolicy
-from image_correction.language_fields import attach_language_record
+from image_correction.language_fields import attach_language_record, ledger_count_readings
 from image_correction.observation_audit import (
     MAX_TARGET_CHARACTERS,
     OBSERVATION_AUDIT_OBSERVE_REVISION,
@@ -52,6 +52,7 @@ from image_correction.observation_audit import (
     parse_observations,
     placement_proposal_groups,
     preservation_goals,
+    remove_count_offered,
 )
 from image_correction.paths import ProjectPaths
 from image_correction.planner_attribution import collect_edit_provider_failures
@@ -63,6 +64,7 @@ from image_correction.requirement_ledger import (
     LedgerStatus,
     RequirementLedger,
     RequirementPlannerPayload,
+    analyse_planner_reply,
     decode_planner_reply,
     ledger_from_planner_payload,
 )
@@ -1405,3 +1407,297 @@ def test_audit_counts_authorized_allows_unplaced_add_counts_and_keeps_remove_gat
             )
             assert bad_plan["recommendation"] == "review"
             assert bad_plan["open_questions"] == [EDIT_COUNT_VERDICT_REQUIRED]
+
+
+def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> None:
+    prompt = "Đổi bát mì trên bàn thành một bát phở bò."
+    original = build_prompt_envelope(
+        prompt_id="vn02-replace-count",
+        role=PromptRole.ORIGINAL,
+        raw_content=prompt,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    payload_dict: dict[str, Any] = {
+        "contract_version": "6",
+        "stage": "requirement_planning",
+        "language": ["vi"],
+        "clarification": {"interpretation": "clear", "question": "No clarification needed."},
+        "requirements": [
+            {
+                "segment": 0,
+                "excerpt": "bát mì",
+                "kind": "entity",
+                "change_kind": "object_replace",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "Đổi ",
+                "right_context": " trên bàn thành một bát phở bò.",
+                "role": "final",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "bàn",
+                "kind": "entity",
+                "change_kind": "layout",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "trên ",
+                "right_context": " thành một bát phở bò.",
+                "role": "retained",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "bát mì",
+                "kind": "negative",
+                "change_kind": "object_replace",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": 0,
+                "requested_edit": True,
+                "polarity": "affirmative",
+                "left_context": "Đổi ",
+                "right_context": " trên bàn thành một bát phở bò.",
+                "role": "negative",
+            },
+            {
+                "segment": 0,
+                "excerpt": "bát phở bò",
+                "kind": "entity",
+                "change_kind": "object_add",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "thành một ",
+                "right_context": ".",
+                "role": "final",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "một bát phở bò",
+                "kind": "count",
+                "change_kind": "count",
+                "atomic": True,
+                "depends_on": [3],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "left_context": "thành ",
+                "right_context": ".",
+                "role": "final",
+                "count_basis": "total",
+                "count_value": 1,
+                "count_unit": "single",
+                "count_quote": "một",
+                "count_noun_quote": "bát phở bò",
+            },
+            {
+                "segment": 0,
+                "excerpt": "thành",
+                "kind": "relation",
+                "change_kind": "object_replace",
+                "atomic": True,
+                "depends_on": [0, 3],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "left_context": "bàn ",
+                "right_context": " một bát phở bò.",
+                "role": "swap",
+                "relation_type": "other",
+                "relation_anchor": 3,
+            },
+            {
+                "segment": 0,
+                "excerpt": "Đổi",
+                "kind": "event",
+                "change_kind": "object_replace",
+                "atomic": True,
+                "depends_on": [],
+                "negative_target": "none",
+                "requested_edit": True,
+                "covered_by": [0, 2, 3, 5],
+                "polarity": "affirmative",
+                "left_context": "",
+                "right_context": " bát mì trên bàn thành một bát phở bò.",
+                "role": "command",
+            },
+        ],
+        "non_visual": [],
+        "coverage_complete": True,
+        "source_selectors": [
+            {
+                "segment": 0,
+                "excerpt": "trên bàn",
+                "edit_carrier": 2,
+                "source_target": 0,
+                "retained_anchors": [1],
+                "left_context": "bát mì ",
+                "right_context": " thành một bát phở bò.",
+            }
+        ],
+    }
+    payload = decode_planner_reply(payload_dict, "v16")
+    analysis = analyse_planner_reply(original, payload, edit_instruction=True)
+    built = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="local",
+        attempts=(),
+        edit_instruction=True,
+        order_verdicts=None,
+        analysis=analysis,
+        stage_count_review=True,
+    )
+    trusted = attach_language_record(
+        built, payload, original, max_quote_characters=128, source_spans=analysis.source_spans
+    )
+    src_idx = next(
+        i
+        for i, row in enumerate(trusted.requirements)
+        if row.text == "bát mì" and row.kind is RequirementKind.ENTITY
+    )
+    anchor_idx = next(i for i, row in enumerate(trusted.requirements) if row.text == "bàn")
+    neg_idx = next(
+        i for i, row in enumerate(trusted.requirements) if row.kind is RequirementKind.NEGATIVE
+    )
+    dest_idx = next(i for i, row in enumerate(trusted.requirements) if row.text == "bát phở bò")
+    cnt_idx = next(
+        i for i, row in enumerate(trusted.requirements) if row.kind is RequirementKind.COUNT
+    )
+    rel_idx = next(
+        i for i, row in enumerate(trusted.requirements) if row.kind is RequirementKind.RELATION
+    )
+
+    assert trusted.requirements[cnt_idx].id in ledger_count_readings(trusted)
+    assert not remove_count_offered(trusted, cnt_idx, count_removal=True)
+    assert not remove_count_offered(trusted, cnt_idx, count_removal=False)
+
+    violated = (src_idx, neg_idx, dest_idx, cnt_idx, rel_idx)
+    schema = edit_schema(trusted, violated, policy(), count_removal=True)["properties"]
+    assert "remove_count" not in schema[f"r{cnt_idx}"]["required"]
+    assert schema[f"r{cnt_idx}"]["properties"]["action"]["enum"] == [
+        "existing_object:replace",
+        "needs_human",
+    ]
+
+    src_id = trusted.requirements[src_idx].id
+    proposal_reply = {
+        f"r{idx}": {
+            "requirement": schema[f"r{idx}"]["properties"]["requirement"]["const"],
+            "instruction": "Replace the bowl of noodles with one bowl of beef pho.",
+            "action": "existing_object:replace",
+            "target": "bát mì",
+            "target_requirement_id": src_id,
+            "source_selector_box_xyxy_norm": [0.1, 0.1, 0.4, 0.4],
+        }
+        for idx in violated
+    }
+    parsed = parse_edit_proposals(trusted, proposal_reply, violated, policy(), count_removal=True)
+    assert parsed[cnt_idx].operation is EditOperationKind.REPLACE
+    assert parsed[cnt_idx].remove_count is None
+
+    verdicts_by_idx = {
+        src_idx: ObservationVerdict(
+            RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Noodles visible."
+        ),
+        anchor_idx: ObservationVerdict(
+            RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Table visible."
+        ),
+        neg_idx: ObservationVerdict(
+            RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Noodles still present."
+        ),
+        dest_idx: ObservationVerdict(
+            RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "Pho missing."
+        ),
+        cnt_idx: ObservationVerdict(
+            RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "One pho missing."
+        ),
+        rel_idx: ObservationVerdict(
+            RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "Swap pending."
+        ),
+    }
+    verdict_tuple = tuple(verdicts_by_idx[i] for i in range(len(trusted.requirements)))
+
+    qty_start = prompt.index("một")
+    noun_start = prompt.index("bát phở bò")
+    matching_verdict = PromptCountVerdict(
+        prompt_sha256=trusted.original_prompt_sha256,
+        target_ids=(trusted.requirements[dest_idx].id,),
+        basis="total",
+        unit="single",
+        value=1,
+        value_high=None,
+        quantity_span=(qty_start, qty_start + len("một")),
+        noun_span=(noun_start, noun_start + len("bát phở bò")),
+    )
+    wrong_value_verdict = PromptCountVerdict(
+        prompt_sha256=trusted.original_prompt_sha256,
+        target_ids=(trusted.requirements[dest_idx].id,),
+        basis="total",
+        unit="single",
+        value=2,
+        value_high=None,
+        quantity_span=(qty_start, qty_start + len("một")),
+        noun_span=(noun_start, noun_start + len("bát phở bò")),
+    )
+    wrong_span_verdict = PromptCountVerdict(
+        prompt_sha256=trusted.original_prompt_sha256,
+        target_ids=(trusted.requirements[dest_idx].id,),
+        basis="total",
+        unit="single",
+        value=1,
+        value_high=None,
+        quantity_span=(qty_start, qty_start + len("một")),
+        noun_span=(noun_start, noun_start + 1),
+    )
+    wrong_basis_verdict = PromptCountVerdict(
+        prompt_sha256=trusted.original_prompt_sha256,
+        target_ids=(trusted.requirements[dest_idx].id,),
+        basis="added",
+        unit="single",
+        value=1,
+        value_high=None,
+        quantity_span=(qty_start, qty_start + len("một")),
+        noun_span=(noun_start, noun_start + len("bát phở bò")),
+    )
+
+    for bad_verdicts in (
+        (),
+        (wrong_value_verdict,),
+        (wrong_span_verdict,),
+        (wrong_basis_verdict,),
+    ):
+        assert not _audit_counts_authorized(trusted, violated, parsed, {}, prompt, bad_verdicts)
+        refused = assemble_audit_plan(
+            ledger=trusted,
+            verdicts=verdict_tuple,
+            proposals=parsed,
+            placements=None,
+            original_prompt=prompt,
+            count_verdicts=bad_verdicts,
+        )
+        assert refused["recommendation"] == "review"
+        assert refused["open_questions"] == [EDIT_COUNT_VERDICT_REQUIRED]
+
+    assert _audit_counts_authorized(trusted, violated, parsed, {}, prompt, (matching_verdict,))
+    accepted_plan = assemble_audit_plan(
+        ledger=trusted,
+        verdicts=verdict_tuple,
+        proposals=parsed,
+        placements=None,
+        original_prompt=prompt,
+        count_verdicts=(matching_verdict,),
+    )
+    assert accepted_plan["open_questions"] == []
+    assert accepted_plan["recommendation"] == "edit"
+    assert len(accepted_plan["edits"]) == 1
+    assert accepted_plan["edits"][0]["operation"] == "replace"
+    assert accepted_plan["edits"][0]["change_kind"] == "object_replace"
+    assert accepted_plan["edits"][0]["replacement_source_id"] == src_id
+    assert set(accepted_plan["edits"][0]["requirement_ids"]) == {
+        trusted.requirements[idx].id for idx in violated
+    }

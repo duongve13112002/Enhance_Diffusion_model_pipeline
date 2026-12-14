@@ -524,7 +524,7 @@ def test_attribution_and_prompt_feedback_cover_removal_carrier_missing() -> None
         previous_content=None,
         wire_revision="v16",
     )
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V48"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V49"
     feedback = _feedback_text(
         type(
             "Issue",

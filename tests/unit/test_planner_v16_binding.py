@@ -1814,3 +1814,723 @@ async def test_v6_repair_baseline_recovers_count_flag_error_while_refusing_new_f
     ).plan(invocation("cnt-02-neg", raw=two_verb_raw).model_copy(update={"edit_instruction": True}))
     assert rejected.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert "planner_repair_dropped_requirement" in {d.code for d in rejected.ledger.diagnostics}
+
+
+def _v49_captured_cases() -> tuple[
+    tuple[str, str, dict[str, object], str, dict[str, object], bool], ...
+]:
+    """Return captured A13 V48 failures paired with V49 conforming encodings."""
+
+    import copy
+
+    obj02_broken: dict[str, object] = {
+        "contract_version": "6",
+        "stage": "requirement_planning",
+        "requirements": [
+            {
+                "segment": 0,
+                "excerpt": "the bicycle",
+                "kind": "entity",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "Remove ",
+                "right_context": " leaning against the wall.",
+                "role": "final",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "the wall",
+                "kind": "entity",
+                "change_kind": "background",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "leaning against ",
+                "right_context": ".",
+                "role": "retained",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "leaning against the wall",
+                "kind": "relation",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [0, 1],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "left_context": "Remove the bicycle ",
+                "right_context": ".",
+                "role": "final",
+                "relation_type": "other",
+                "relation_anchor": 1,
+            },
+            {
+                "segment": 0,
+                "excerpt": "the bicycle",
+                "kind": "negative",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": 0,
+                "requested_edit": True,
+                "polarity": "affirmative",
+                "left_context": "Remove ",
+                "right_context": " leaning against the wall.",
+                "role": "negative",
+            },
+            {
+                "segment": 0,
+                "excerpt": "Remove",
+                "kind": "event",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": "none",
+                "requested_edit": True,
+                "polarity": "affirmative",
+                "left_context": "",
+                "right_context": " the bicycle leaning against the wall.",
+                "role": "command",
+                "covered_by": [3],
+            },
+        ],
+        "non_visual": [],
+        "coverage_complete": True,
+        "source_selectors": [],
+        "language": ["en"],
+        "clarification": {"interpretation": "clear", "question": "None needed."},
+    }
+    obj02_reqs = copy.deepcopy(obj02_broken["requirements"])
+    assert isinstance(obj02_reqs, list)
+    obj02_reqs.pop(2)
+    obj02_reqs[3]["covered_by"] = [2]
+    obj02_conforming = {
+        **obj02_broken,
+        "requirements": obj02_reqs,
+        "source_selectors": [
+            {
+                "segment": 0,
+                "excerpt": "leaning against the wall",
+                "left_context": "Remove the bicycle ",
+                "right_context": ".",
+                "edit_carrier": 2,
+                "source_target": 0,
+                "retained_anchors": [1],
+            }
+        ],
+    }
+
+    neg03_broken: dict[str, object] = {
+        "contract_version": "6",
+        "stage": "requirement_planning",
+        "requirements": [
+            {
+                "segment": 0,
+                "excerpt": "xe máy",
+                "kind": "entity",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "Chỉ xóa chiếc ",
+                "right_context": " ở góc trái, đừng thêm hay đổi gì khác.",
+                "role": "final",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "góc trái",
+                "kind": "entity",
+                "change_kind": "layout",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "Chỉ xóa chiếc xe máy ở ",
+                "right_context": ", đừng thêm hay đổi gì khác.",
+                "role": "retained",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "ở góc trái",
+                "kind": "relation",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [0, 1],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "relation_type": "other",
+                "relation_anchor": 1,
+                "left_context": "Chỉ xóa chiếc xe máy ",
+                "right_context": ", đừng thêm hay đổi gì khác.",
+                "role": "final",
+            },
+            {
+                "segment": 0,
+                "excerpt": "chiếc xe máy",
+                "kind": "negative",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": 0,
+                "requested_edit": True,
+                "polarity": "affirmative",
+                "left_context": "Chỉ xóa ",
+                "right_context": " ở góc trái, đừng thêm hay đổi gì khác.",
+                "role": "negative",
+            },
+            {
+                "segment": 0,
+                "excerpt": "xóa",
+                "kind": "event",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [],
+                "negative_target": "none",
+                "requested_edit": True,
+                "polarity": "affirmative",
+                "left_context": "Chỉ ",
+                "right_context": " chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác.",
+                "role": "command",
+                "covered_by": [3],
+            },
+        ],
+        "non_visual": [
+            {"segment": 0, "excerpt": "Chỉ", "left_context": "", "right_context": " xóa"},
+            {
+                "segment": 0,
+                "excerpt": "đừng thêm hay đổi gì khác",
+                "left_context": "ở góc trái, ",
+                "right_context": ".",
+            },
+        ],
+        "coverage_complete": True,
+        "source_selectors": [],
+        "language": ["vi"],
+        "clarification": {"interpretation": "clear", "question": "No clarification needed."},
+    }
+    neg03_reqs = copy.deepcopy(neg03_broken["requirements"])
+    assert isinstance(neg03_reqs, list)
+    neg03_reqs.pop(2)
+    neg03_reqs[3]["covered_by"] = [2]
+    neg03_conforming = {
+        **neg03_broken,
+        "requirements": neg03_reqs,
+        "source_selectors": [
+            {
+                "segment": 0,
+                "excerpt": "ở góc trái",
+                "left_context": "Chỉ xóa chiếc xe máy ",
+                "right_context": ", đừng thêm hay đổi gì khác.",
+                "edit_carrier": 2,
+                "source_target": 0,
+                "retained_anchors": [1],
+            }
+        ],
+    }
+
+    neg01_broken: dict[str, object] = {
+        "contract_version": "6",
+        "stage": "requirement_planning",
+        "requirements": [
+            {
+                "segment": 0,
+                "excerpt": "people",
+                "kind": "entity",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "Remove all the ",
+                "right_context": " from the beach and keep the rest unchanged.",
+                "role": "final",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "beach",
+                "kind": "entity",
+                "change_kind": "background",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "Remove all the people from the ",
+                "right_context": " and keep the rest unchanged.",
+                "role": "retained",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "Remove all the people",
+                "kind": "negative",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": 0,
+                "requested_edit": True,
+                "polarity": "affirmative",
+                "left_context": "",
+                "right_context": " from the beach and keep the rest unchanged.",
+                "role": "negative",
+            },
+            {
+                "segment": 0,
+                "excerpt": "Remove",
+                "kind": "event",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [],
+                "negative_target": "none",
+                "requested_edit": True,
+                "covered_by": [2],
+                "polarity": "affirmative",
+                "left_context": "",
+                "right_context": " all the people from the beach and keep the rest unchanged.",
+                "role": "command",
+            },
+            {
+                "segment": 0,
+                "excerpt": "from the beach",
+                "kind": "relation",
+                "change_kind": "background",
+                "atomic": True,
+                "depends_on": [0, 1],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "left_context": "Remove all the people ",
+                "right_context": " and keep the rest unchanged.",
+                "role": "final",
+                "relation_type": "other",
+                "relation_anchor": 1,
+            },
+        ],
+        "non_visual": [
+            {
+                "segment": 0,
+                "excerpt": "and keep the rest unchanged.",
+                "left_context": "Remove all the people from the beach ",
+                "right_context": "",
+            }
+        ],
+        "coverage_complete": True,
+        "source_selectors": [],
+        "language": ["en"],
+        "clarification": {
+            "interpretation": "clear",
+            "question": (
+                "None needed: remove all people on the beach and keep everything else unchanged."
+            ),
+        },
+    }
+    neg01_reqs = copy.deepcopy(neg01_broken["requirements"])
+    assert isinstance(neg01_reqs, list)
+    neg01_reqs.pop(4)
+    neg01_conforming = {
+        **neg01_broken,
+        "requirements": neg01_reqs,
+        "source_selectors": [
+            {
+                "segment": 0,
+                "excerpt": "from the beach",
+                "left_context": "Remove all the people ",
+                "right_context": " and keep the rest unchanged.",
+                "edit_carrier": 2,
+                "source_target": 0,
+                "retained_anchors": [1],
+            }
+        ],
+    }
+
+    vn02_broken: dict[str, object] = {
+        "contract_version": "6",
+        "stage": "requirement_planning",
+        "language": ["vi"],
+        "clarification": {"interpretation": "clear", "question": "No clarification needed."},
+        "requirements": [
+            {
+                "segment": 0,
+                "excerpt": "bát mì",
+                "kind": "entity",
+                "change_kind": "object_replace",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "Đổi ",
+                "right_context": " trên bàn thành một bát phở bò.",
+                "role": "final",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "bàn",
+                "kind": "entity",
+                "change_kind": "layout",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "trên ",
+                "right_context": " thành một bát phở bò.",
+                "role": "retained",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "bát mì",
+                "kind": "negative",
+                "change_kind": "object_remove",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": 0,
+                "requested_edit": True,
+                "polarity": "affirmative",
+                "left_context": "Đổi ",
+                "right_context": " trên bàn thành một bát phở bò.",
+                "role": "negative",
+            },
+            {
+                "segment": 0,
+                "excerpt": "bát phở bò",
+                "kind": "entity",
+                "change_kind": "object_add",
+                "atomic": True,
+                "polarity": "affirmative",
+                "left_context": "thành một ",
+                "right_context": ".",
+                "role": "final",
+                "plain_noun_phrase": True,
+            },
+            {
+                "segment": 0,
+                "excerpt": "một bát phở bò",
+                "kind": "count",
+                "change_kind": "count",
+                "atomic": True,
+                "depends_on": [3],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "left_context": "thành ",
+                "right_context": ".",
+                "role": "final",
+                "count_basis": "total",
+                "count_value": 1,
+                "count_unit": "single",
+                "count_quote": "một",
+                "count_noun_quote": "bát phở bò",
+            },
+            {
+                "segment": 0,
+                "excerpt": "phở bò",
+                "kind": "identity",
+                "change_kind": "identity",
+                "atomic": True,
+                "depends_on": [3],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "left_context": "một bát ",
+                "right_context": ".",
+                "role": "final",
+            },
+            {
+                "segment": 0,
+                "excerpt": "thành",
+                "kind": "relation",
+                "change_kind": "object_replace",
+                "atomic": True,
+                "depends_on": [0, 3],
+                "negative_target": "none",
+                "requested_edit": False,
+                "polarity": "affirmative",
+                "left_context": "bàn ",
+                "right_context": " một bát phở bò.",
+                "role": "swap",
+                "relation_type": "other",
+                "relation_anchor": 3,
+            },
+            {
+                "segment": 0,
+                "excerpt": "Đổi",
+                "kind": "event",
+                "change_kind": "object_replace",
+                "atomic": True,
+                "depends_on": [],
+                "negative_target": "none",
+                "requested_edit": True,
+                "covered_by": [0, 2, 3, 6],
+                "polarity": "affirmative",
+                "left_context": "",
+                "right_context": " bát mì trên bàn thành một bát phở bò.",
+                "role": "command",
+            },
+        ],
+        "non_visual": [],
+        "coverage_complete": True,
+        "source_selectors": [
+            {
+                "segment": 0,
+                "excerpt": "trên bàn",
+                "edit_carrier": 2,
+                "source_target": 0,
+                "retained_anchors": [1],
+                "left_context": "bát mì ",
+                "right_context": " thành một bát phở bò.",
+            }
+        ],
+    }
+    vn02_reqs = copy.deepcopy(vn02_broken["requirements"])
+    assert isinstance(vn02_reqs, list)
+    vn02_reqs[2]["change_kind"] = "object_replace"
+    vn02_reqs.pop(5)
+    vn02_reqs[6]["covered_by"] = [0, 2, 3, 5]
+    vn02_conforming = {**vn02_broken, "requirements": vn02_reqs}
+
+    return (
+        (
+            "edit-obj-02-r8",
+            "Remove the bicycle leaning against the wall.",
+            obj02_broken,
+            "binding_negative_scope",
+            obj02_conforming,
+            False,
+        ),
+        (
+            "edit-neg-03-r11",
+            "Chỉ xóa chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác.",
+            neg03_broken,
+            "binding_negative_scope",
+            neg03_conforming,
+            False,
+        ),
+        (
+            "edit-neg-01-r5",
+            "Remove all the people from the beach and keep the rest unchanged.",
+            neg01_broken,
+            "binding_negative_scope",
+            neg01_conforming,
+            False,
+        ),
+        (
+            "edit-vn-02-r9",
+            "Đổi bát mì trên bàn thành một bát phở bò.",
+            vn02_broken,
+            "operation_attachment_conflict",
+            vn02_conforming,
+            True,
+        ),
+    )
+
+
+def _v49_original_envelope(case_id: str, prompt_text: str) -> Any:
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+
+    return build_prompt_envelope(
+        prompt_id=f"orig-{case_id}",
+        role=PromptRole.ORIGINAL,
+        raw_content=prompt_text,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+
+
+def _run_v49_recorded_reply(
+    case_id: str,
+    prompt_text: str,
+    reply_payload: dict[str, object],
+    *,
+    stage_count_review: bool,
+) -> Any:
+    import asyncio
+    import hashlib
+    import json
+
+    from image_correction.requirement_planner import (
+        PlannerDeploymentMode,
+        PlannerProviderCompletion,
+        PlannerProviderDescriptor,
+        PlannerProviderKind,
+        RenderedPlannerPrompt,
+        RequirementPlanningInvocation,
+    )
+    from tests.config_factories import make_requirement_planner_service
+
+    class _RecordedProvider:
+        descriptor = PlannerProviderDescriptor(
+            provider_id="local_qwen",
+            provider_kind=PlannerProviderKind.LOCAL,
+            model_id="qwen-recorded",
+            deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
+            production_eligible=True,
+            structured_repair=False,
+            cloud_first=False,
+            local_runtime=True,
+        )
+
+        async def complete(
+            self,
+            *,
+            invocation: RequirementPlanningInvocation,
+            prompt: RenderedPlannerPrompt,
+            attempt: PlannerAttemptKind,
+            deadline: float | None = None,
+            work_deadline: float | None = None,
+        ) -> PlannerProviderCompletion:
+            assert prompt.wire_revision == "v16"
+            assert prompt.prompt_revision == "REQUIREMENT_LEDGER_V49"
+            raw = json.dumps(reply_payload, ensure_ascii=False)
+            return PlannerProviderCompletion(
+                provider_id=self.descriptor.provider_id,
+                model_id=self.descriptor.model_id,
+                content=raw,
+                sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            )
+
+    service = make_requirement_planner_service(
+        primary=_RecordedProvider(),
+        include_source_image=False,
+        primary_repair_attempts=0,
+        local_attempts=1,
+        max_attempts=1,
+        wire_revision="v16",
+        language_fields_mode="required",
+        language_fields_max_quote_characters=128,
+        stage_count_review=stage_count_review,
+    )
+    envelope = _v49_original_envelope(case_id, prompt_text)
+    return asyncio.run(
+        service.plan(
+            RequirementPlanningInvocation(
+                request_id=case_id,
+                allow_cloud=False,
+                original_prompt=envelope,
+                enhanced_prompt=None,
+                source_image=None,
+                edit_instruction=True,
+            )
+        )
+    )
+
+
+def test_v49_captured_broken_edit_replies_remain_refused() -> None:
+    import copy
+
+    from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
+    from image_correction.requirement_ledger import (
+        CoverageVerdict,
+        analyse_planner_reply,
+        decode_planner_reply,
+    )
+    from image_correction.requirement_planner import PlannerServiceDecision
+
+    cases = _v49_captured_cases()
+    for case_id, prompt_text, broken, expected_code, _, count_review in cases:
+        payload = decode_planner_reply(broken, "v16")
+        original = _v49_original_envelope(case_id, prompt_text)
+        analysis = analyse_planner_reply(original, payload, edit_instruction=True)
+        assert expected_code in {issue.code for issue in analysis.issues}, case_id
+        result = _run_v49_recorded_reply(
+            case_id, prompt_text, broken, stage_count_review=count_review
+        )
+        assert result.decision is PlannerServiceDecision.NEEDS_REVIEW, case_id
+        assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW, case_id
+
+    _, vn02_prompt, vn02_broken, _, vn02_conforming, _ = cases[-1]
+    # Preserving R-259: keeping spurious #5 identity on the object_add replacement entity must
+    # still refuse with operation_attachment_conflict even after fixing #2 negative.
+    identity_kept = copy.deepcopy(vn02_broken)
+    identity_reqs = identity_kept["requirements"]
+    assert isinstance(identity_reqs, list)
+    identity_reqs[2]["change_kind"] = "object_replace"
+    identity_analysis = analyse_planner_reply(
+        _v49_original_envelope("vn02-identity-kept", vn02_prompt),
+        decode_planner_reply(identity_kept, "v16"),
+        edit_instruction=True,
+    )
+    assert "operation_attachment_conflict" in {i.code for i in identity_analysis.issues}
+    identity_res = _run_v49_recorded_reply(
+        "vn02-identity-kept", vn02_prompt, identity_kept, stage_count_review=True
+    )
+    assert identity_res.decision is PlannerServiceDecision.NEEDS_REVIEW
+
+    # Line 5677 invariant: a COUNT row mis-tagged as change_kind="attribute" remains refused.
+    count_attr = copy.deepcopy(vn02_conforming)
+    count_attr_reqs = count_attr["requirements"]
+    assert isinstance(count_attr_reqs, list)
+    count_attr_reqs[4]["change_kind"] = "attribute"
+    count_attr_analysis = analyse_planner_reply(
+        _v49_original_envelope("vn02-count-attr", vn02_prompt),
+        decode_planner_reply(count_attr, "v16"),
+        edit_instruction=True,
+    )
+    assert "operation_attachment_conflict" in {i.code for i in count_attr_analysis.issues}
+
+    # EDIT_COUNT_VERDICT_REQUIRED remains enforced when stage_count_review is False.
+    no_stage_res = _run_v49_recorded_reply(
+        "vn02-no-count-review", vn02_prompt, vn02_conforming, stage_count_review=False
+    )
+    assert no_stage_res.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert no_stage_res.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert EDIT_COUNT_VERDICT_REQUIRED in {diag.code for diag in no_stage_res.ledger.diagnostics}
+
+
+def test_v49_conforming_edit_replies_bind_trusted_without_blocking_issues() -> None:
+    from image_correction.requirement_ledger import (
+        CoverageVerdict,
+        analyse_planner_reply,
+        decode_planner_reply,
+        resolve_planner_payload,
+    )
+    from image_correction.requirement_planner import PlannerServiceDecision
+
+    for case_id, prompt_text, _, _, conforming, count_review in _v49_captured_cases():
+        payload = decode_planner_reply(conforming, "v16")
+        original = _v49_original_envelope(case_id, prompt_text)
+        _, resolve_issues = resolve_planner_payload(original, payload, edit_instruction=True)
+        assert resolve_issues == (), case_id
+        analysis = analyse_planner_reply(original, payload, edit_instruction=True)
+        blocking = [issue for issue in analysis.issues if issue.blocking]
+        assert blocking == [], case_id
+        result = _run_v49_recorded_reply(
+            case_id, prompt_text, conforming, stage_count_review=count_review
+        )
+        assert result.decision is PlannerServiceDecision.COMPLETE, case_id
+        assert result.ledger.coverage_verdict is CoverageVerdict.TRUSTED, case_id
+
+
+def test_v49_edit_prompt_active_with_structural_rules() -> None:
+    from image_correction.requirement_planner import (
+        PlannerAttemptKind,
+        render_requirement_planner_prompt_for_envelopes,
+    )
+
+    envelope = _v49_original_envelope("v49-check", "Remove the bicycle leaning against the wall.")
+    edit_prompt = render_requirement_planner_prompt_for_envelopes(
+        envelope,
+        None,
+        source_image=None,
+        edit_instruction=True,
+        attempt=PlannerAttemptKind.NORMAL,
+        previous_content=None,
+        wire_revision="v16",
+    )
+    gen_prompt = render_requirement_planner_prompt_for_envelopes(
+        envelope,
+        None,
+        source_image=None,
+        edit_instruction=False,
+        attempt=PlannerAttemptKind.NORMAL,
+        previous_content=None,
+        wire_revision="v16",
+    )
+    assert edit_prompt.prompt_revision == "REQUIREMENT_LEDGER_V49"
+    assert gen_prompt.prompt_revision == "REQUIREMENT_LEDGER_V47"
+    assert "object_remove or object_replace entity" in edit_prompt.system_text
+    assert "put that locating phrase only in source_selectors" in edit_prompt.system_text
+    assert "entity row with role retained listed in retained_anchors" in edit_prompt.system_text
+    assert "binding_negative_scope" in edit_prompt.system_text
+    assert "must use change_kind object_replace, never object_remove" in edit_prompt.system_text
+    assert (
+        "Reserve kind identity strictly for proper named persons, characters, brands, designs, or"
+        " places" in edit_prompt.system_text
+    )
+    assert "never as a separate identity row on an object_add replacement entity" in (
+        edit_prompt.system_text
+    )

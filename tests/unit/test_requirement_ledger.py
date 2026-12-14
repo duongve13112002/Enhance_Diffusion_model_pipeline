@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED, PromptCountVerdict
 from image_correction.prompts import PromptEnvelope as Envelope
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
+    CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
     PlannerAttemptEvidence,
@@ -18,6 +20,7 @@ from image_correction.requirement_ledger import (
     build_structured_requirement_ledger,
     ledger_from_planner_payload,
     planner_segments,
+    replacement_sources,
 )
 
 
@@ -229,3 +232,196 @@ def test_explicit_model_declarations_bind_any_noun_without_shape_inference(noun)
     assert ledger.requirements[0].model_atomic is True
     assert ledger.model_coverage_complete is True
     assert RequirementLedger.model_validate(ledger.model_dump(mode="json")) == ledger
+
+
+def test_replacement_count_attachment_inherits_source_while_keeping_count_and_identity_gates() -> (
+    None
+):
+    raw = "Replace the bowl with two plates."
+    original = envelope(raw, PromptFormat.NATURAL_LANGUAGE)
+    base_requirements: list[dict[str, object]] = [
+        {
+            "segment": 0,
+            "excerpt": "the bowl",
+            "kind": "entity",
+            "change_kind": "object_replace",
+            "atomic": True,
+            "polarity": "affirmative",
+            "left_context": "Replace ",
+            "right_context": " with two plates.",
+            "role": "final",
+            "plain_noun_phrase": True,
+        },
+        {
+            "segment": 0,
+            "excerpt": "the bowl",
+            "kind": "negative",
+            "change_kind": "object_replace",
+            "atomic": True,
+            "depends_on": [0],
+            "negative_target": 0,
+            "requested_edit": True,
+            "polarity": "affirmative",
+            "left_context": "Replace ",
+            "right_context": " with two plates.",
+            "role": "negative",
+        },
+        {
+            "segment": 0,
+            "excerpt": "plates",
+            "kind": "entity",
+            "change_kind": "object_add",
+            "atomic": True,
+            "polarity": "affirmative",
+            "left_context": "with two ",
+            "right_context": ".",
+            "role": "final",
+            "plain_noun_phrase": True,
+        },
+        {
+            "segment": 0,
+            "excerpt": "two plates",
+            "kind": "count",
+            "change_kind": "count",
+            "atomic": True,
+            "depends_on": [2],
+            "negative_target": "none",
+            "requested_edit": False,
+            "polarity": "affirmative",
+            "left_context": "with ",
+            "right_context": ".",
+            "role": "final",
+            "count_basis": "total",
+            "count_value": 2,
+            "count_unit": "single",
+            "count_quote": "two",
+            "count_noun_quote": "plates",
+        },
+        {
+            "segment": 0,
+            "excerpt": "with",
+            "kind": "relation",
+            "change_kind": "object_replace",
+            "atomic": True,
+            "depends_on": [0, 2],
+            "negative_target": "none",
+            "requested_edit": False,
+            "polarity": "affirmative",
+            "left_context": "the bowl ",
+            "right_context": " two plates.",
+            "role": "swap",
+            "relation_type": "other",
+            "relation_anchor": 2,
+        },
+        {
+            "segment": 0,
+            "excerpt": "Replace",
+            "kind": "event",
+            "change_kind": "object_replace",
+            "atomic": True,
+            "depends_on": [],
+            "negative_target": "none",
+            "requested_edit": True,
+            "covered_by": [0, 1, 2, 4],
+            "polarity": "affirmative",
+            "left_context": "",
+            "right_context": " the bowl with two plates.",
+            "role": "command",
+        },
+    ]
+
+    def build_ledger(
+        reqs: list[dict[str, object]],
+        *,
+        verdicts: tuple[PromptCountVerdict, ...] = (),
+        stage_count_review: bool = False,
+    ) -> RequirementLedger:
+        payload = Payload.model_validate(
+            {
+                "contract_version": "6",
+                "stage": "requirement_planning",
+                "requirements": reqs,
+                "non_visual": [],
+                "coverage_complete": True,
+                "source_selectors": [],
+                "language": ["en"],
+                "clarification": {"interpretation": "clear", "question": "None needed."},
+            }
+        )
+        return ledger_from_planner_payload(
+            edit_instruction=True,
+            order_verdicts=None,
+            original=original,
+            enhanced=None,
+            payload=payload,
+            extraction_method=ExtractionMethod.LOCAL,
+            provider_id="qwen-requirement-planner",
+            attempts=(),
+            count_verdicts=verdicts,
+            stage_count_review=stage_count_review,
+        )
+
+    # Without count verdict or stage_count_review, EDIT_COUNT_VERDICT_REQUIRED holds.
+    unverified = build_ledger(base_requirements)
+    assert unverified.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert EDIT_COUNT_VERDICT_REQUIRED in {diag.code for diag in unverified.diagnostics}
+    assert "planner_operation_attachment_conflict" not in {
+        diag.code for diag in unverified.diagnostics
+    }
+
+    # With a matching PromptCountVerdict, the ledger is COMPLETE / TRUSTED and maps count -> source.
+    dest_req = next(
+        item
+        for item in unverified.requirements
+        if item.text == "plates" and item.kind.value == "entity"
+    )
+    src_req = next(
+        item
+        for item in unverified.requirements
+        if item.text == "the bowl" and item.kind.value == "entity"
+    )
+    count_req = next(item for item in unverified.requirements if item.text == "two plates")
+    matching_verdict = PromptCountVerdict(
+        prompt_sha256=original.sha256,
+        target_ids=(dest_req.id,),
+        basis="total",
+        unit="single",
+        value=2,
+        value_high=None,
+        quantity_span=(22, 25),
+        noun_span=(26, 32),
+    )
+    trusted = build_ledger(base_requirements, verdicts=(matching_verdict,))
+    assert trusted.status is LedgerStatus.COMPLETE
+    assert trusted.coverage_verdict is CoverageVerdict.TRUSTED
+    assert replacement_sources(trusted)[count_req.id] == src_req.id
+
+    # Negative controls: (COUNT, ATTRIBUTE) and (IDENTITY, IDENTITY) remain refused.
+    count_attr_reqs = [dict(row) for row in base_requirements]
+    count_attr_reqs[3]["change_kind"] = "attribute"
+    count_attr_ledger = build_ledger(count_attr_reqs, stage_count_review=True)
+    assert "planner_operation_attachment_conflict" in {
+        diag.code for diag in count_attr_ledger.diagnostics
+    }
+
+    identity_reqs = [
+        *[dict(row) for row in base_requirements],
+        {
+            "segment": 0,
+            "excerpt": "plates",
+            "kind": "identity",
+            "change_kind": "identity",
+            "atomic": True,
+            "depends_on": [2],
+            "negative_target": "none",
+            "requested_edit": False,
+            "polarity": "affirmative",
+            "left_context": "with two ",
+            "right_context": ".",
+            "role": "final",
+        },
+    ]
+    identity_ledger = build_ledger(identity_reqs, verdicts=(matching_verdict,))
+    assert "planner_operation_attachment_conflict" in {
+        diag.code for diag in identity_ledger.diagnostics
+    }

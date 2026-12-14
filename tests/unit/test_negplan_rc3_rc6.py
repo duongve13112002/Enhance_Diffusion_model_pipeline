@@ -212,7 +212,7 @@ def test_contextual_prompt_aligns_preservation_rules_and_bumps_v16_revisions() -
     v15_edit = render_requirement_planner_prompt_for_envelopes(
         _env("Remove all the people."), None, edit_instruction=True, wire_revision="v15", **kwargs
     )
-    assert v16_edit.prompt_revision == "REQUIREMENT_LEDGER_V48"
+    assert v16_edit.prompt_revision == "REQUIREMENT_LEDGER_V49"
     assert v16_gen.prompt_revision == "REQUIREMENT_LEDGER_V47"
     assert v15_edit.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V35"
     for rendered in (v16_edit, v16_gen):

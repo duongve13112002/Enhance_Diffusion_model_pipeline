@@ -277,7 +277,7 @@ def test_the_edit_system_text_states_the_coverage_rule_only_for_v16_edit_jobs() 
     assert rule not in system(False, "v16")
     assert rule not in system(True, "v15")
     # Both edit and generation texts share the updated clarification sentence.
-    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V48"
+    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V49"
     assert _render(False, "v16").prompt_revision == "REQUIREMENT_LEDGER_V47"
 
 

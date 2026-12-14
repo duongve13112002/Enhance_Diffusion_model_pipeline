@@ -32,6 +32,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, cast
 
 if TYPE_CHECKING:
+    from image_correction.language_fields import CountReading as LedgerCountReading
     from image_correction.language_fields import LedgerRelation
 
 from pydantic import (
@@ -83,6 +84,7 @@ from image_correction.prompt_segments import nfc_occurrences, spans_coincide
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
+    BoundEditCount,
     BoundSourceSelector,
     CoverageVerdict,
     LedgerRequirement,
@@ -544,6 +546,11 @@ def remove_count_offered(ledger: RequirementLedger, index: int, *, count_removal
 
     requirement = ledger.requirements[index]
     if not count_removal or requirement.kind is RequirementKind.NEGATIVE:
+        return False
+    if (
+        requirement.change_kind is ChangeKind.COUNT
+        and replacement_bindings(ledger).sources.get(requirement.id) is not None
+    ):
         return False
     return target_quote_offered(ledger) and requirement.id in ledger_count_readings(ledger)
 
@@ -4403,6 +4410,59 @@ def _placement_count_authorized(
     )
 
 
+def _replacement_count_authorized(
+    ledger: RequirementLedger,
+    row: LedgerRequirement,
+    *,
+    declared: LedgerCountReading | None,
+    claim: BoundEditCount | None,
+    original_prompt: str,
+    verdicts: tuple[PromptCountVerdict, ...],
+) -> bool:
+    if (
+        declared is None
+        or declared.basis not in {"total", "added", "ordinal"}
+        or declared.unit != "single"
+        or type(declared.value) is not int
+        or declared.value <= 0
+        or declared.value_high is not None
+        or row.source.start is None
+        or row.source.end is None
+        or not verdicts
+        or hashlib.sha256(original_prompt.encode()).hexdigest() != ledger.original_prompt_sha256
+    ):
+        return False
+    owner = (row.source.start, row.source.end)
+    owner_text = original_prompt[owner[0] : owner[1]]
+    declared_span: tuple[int, int] | None = None
+    if declared.noun is not None:
+        declared_hits = [
+            (owner[0] + start, owner[0] + end)
+            for start, end in nfc_occurrences(owner_text, declared.noun)
+        ]
+        if len(declared_hits) != 1:
+            return False
+        declared_span = declared_hits[0]
+    return any(
+        verdict.matches(
+            prompt_sha256=ledger.original_prompt_sha256,
+            target_ids=tuple(sorted(row.depends_on)),
+            basis=declared.basis,
+            value=declared.value,
+            owner=owner,
+        )
+        and (
+            declared_span is None
+            or spans_coincide(declared_span, verdict.noun_span, owner=owner, text=original_prompt)
+        )
+        and (
+            claim is None
+            or claim.agrees_with(ledger.original_prompt_sha256, verdict, original_prompt)
+        )
+        for verdict in verdicts
+    )
+
+
 def _audit_counts_authorized(
     ledger: RequirementLedger,
     violated: Sequence[int],
@@ -4415,6 +4475,7 @@ def _audit_counts_authorized(
 
     readings = ledger_count_readings(ledger)
     claims = {claim.requirement_id: claim for claim in ledger.bound_edit_counts}
+    replacements = replacement_bindings(ledger).sources
     selectors = {
         selector.edit_carrier: selector.remove_count
         for selector in ledger.source_selectors
@@ -4433,6 +4494,27 @@ def _audit_counts_authorized(
             continue
         count = None if proposal is None else proposal.remove_count
         claim = claims.get(row.id)
+        if (
+            row.kind is RequirementKind.COUNT
+            and row.change_kind is ChangeKind.COUNT
+            and proposal is not None
+            and proposal.scope == "existing_object"
+            and proposal.operation is EditOperationKind.REPLACE
+            and count is None
+            and row.id not in selectors
+            and replacements.get(row.id) is not None
+            and (claim is None or claim.basis != "removed")
+        ):
+            if not _replacement_count_authorized(
+                ledger,
+                row,
+                declared=declared,
+                claim=claim,
+                original_prompt=original_prompt,
+                verdicts=verdicts,
+            ):
+                return False
+            continue
         if (
             count is None
             and row.id not in selectors

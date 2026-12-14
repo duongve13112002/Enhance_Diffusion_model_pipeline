@@ -2854,25 +2854,43 @@ _PLANNER_EDIT_COVERAGE_TEXT = (
     " row, the command word and each article included; an add command is a non_visual row, not a"
     " flagged event."
 )
-# planfail: the four replies (three rule classes) a Haiku edit planner without a grammar
-# (prompt_only) broke the contract with. A clause that keeps or forbids change without naming a
-# thing cannot bind a participant, and a negative needs one
-# (``planner_negative_target_participants``), so it is a non_visual row. A selector quote is
-# source-only qualifier text and may overlap only the retained anchors it lists
-# (``binding_selector_scope``). Only the keys of the schema exist (field_extra and the v6
-# explicit-field rule). Each sentence restates a rule the validator already enforces.
+# planfail + edit-planner-v49: edit-only contract clarifications matching ledger invariants without
+# weakening validation. A clause that keeps or forbids change without naming a thing cannot bind
+# a participant (``planner_negative_target_participants``), so it is a non_visual row. A selector
+# quote is source-only qualifier text overlapping only its listed ``retained_anchors``
+# (``binding_selector_scope``); spatial locators for removed/replaced targets belong in
+# ``source_selectors``, never in a ``relation`` row referencing a removed target or linking
+# removed/replaced + retained (``binding_negative_scope``). An ``object_replace`` target's
+# removal ``negative`` row must share ``change_kind="object_replace"``
+# (``operation_attachment_conflict``); generic category descriptors on ``object_add``
+# replacement targets stay in ``entity`` or ``attribute`` rather than ``identity``. Only schema
+# keys exist (field_extra and v6 explicit-field rule). Each sentence restates a rule the
+# validator already enforces.
 _PLANNER_EDIT_REPLY_TEXT = (
     " A clause that keeps or forbids change without naming a thing has no entity to be its"
     " participant: make it a non_visual row, never a negative. A selector quote is source-only"
     " qualifier text that overlaps no row except the retained anchors it lists: never quote the"
-    " target's own words and never give the qualifier a relation row. An object_remove edit"
-    " needs a removal carrier, not just an entity and a command event: emit a negative row (role"
-    " negative, change_kind object_remove, requested_edit true, negative_target naming the target"
-    " entity index, depends_on naming it, excerpt containing that target entity) or a"
-    " counted_removal count row (role counted_removal, change_kind object_remove, count_basis"
-    " removed, depends_on naming the target entity index), and point any removal event's"
-    " covered_by at it. Each object has only the keys OUTPUT_SCHEMA"
-    " lists and every key it requires, stage included."
+    " target's own words and never give the qualifier a relation row. When a spatial or positional"
+    " locating phrase picks out an object_remove or object_replace entity relative to a retained"
+    " object or place, keep the retained anchor as an entity row with role retained listed in"
+    " retained_anchors, put that locating phrase only in source_selectors (edit_carrier,"
+    " source_target, retained_anchors), and never emit a relation row referencing the removed"
+    " entity or linking the removed or replaced target to the retained anchor (any relation"
+    " depending on a removed entity triggers binding_negative_scope; a swap relation only links"
+    " the replaced source and its added replacement). An object_remove edit needs a removal"
+    " carrier, not just an entity and a command event: emit a negative row (role negative,"
+    " change_kind object_remove, requested_edit true, negative_target naming the target entity"
+    " index, depends_on naming it, excerpt containing that target entity) or a counted_removal"
+    " count row (role counted_removal, change_kind object_remove, count_basis removed,"
+    " depends_on naming the target entity index), and point any removal event's covered_by at it."
+    " For an object_replace edit, when an entity has change_kind object_replace, its removal"
+    " negative row (role negative, requested_edit true, negative_target pointing to that entity"
+    " index) must use change_kind object_replace, never object_remove. Reserve kind identity"
+    " strictly for proper named persons, characters, brands, designs, or places: keep generic"
+    " category or type descriptors inside the entity excerpt or as an attribute row (kind"
+    " attribute, change_kind attribute), never as a separate identity row on an object_add"
+    " replacement entity. Each object has only the keys OUTPUT_SCHEMA lists and every key it"
+    " requires, stage included."
 )
 
 
@@ -3245,7 +3263,7 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = (
             "REQUIREMENT_LEDGER_RETAG_REPAIR_V47"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V48"
+            else "REQUIREMENT_LEDGER_V49"
             if edit_instruction
             else "REQUIREMENT_LEDGER_V47"
         )

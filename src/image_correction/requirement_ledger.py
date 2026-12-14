@@ -5797,13 +5797,20 @@ def _aliased_operation_endpoints(source: LedgerRequirement, destination: LedgerR
     )
 
 
+_REPLACEMENT_ATTACHMENT_PAIRS: Final = frozenset(
+    {
+        (RequirementKind.ATTRIBUTE, ChangeKind.ATTRIBUTE),
+        (RequirementKind.COUNT, ChangeKind.COUNT),
+    }
+)
+
+
 def _replacement_attachment_source(
     row: LedgerRequirement, core: Mapping[str, str | None], destinations: set[str]
 ) -> str | None:
-    """An attachment can inherit only through the existing grouped attribute route."""
+    """Only ungated attribute and count modifiers inherit a replacement destination's source."""
     if (
-        row.kind is RequirementKind.ATTRIBUTE
-        and row.change_kind is ChangeKind.ATTRIBUTE
+        (row.kind, row.change_kind) in _REPLACEMENT_ATTACHMENT_PAIRS
         and len(row.depends_on) == 1
         and row.depends_on[0] in destinations
     ):

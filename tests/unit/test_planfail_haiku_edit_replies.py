@@ -213,7 +213,18 @@ def _render(edit: bool, wire: str) -> Any:
 RULES = (
     "make it a non_visual row, never a negative",
     "never quote the target's own words",
+    "keep the retained anchor as an entity row with role retained listed in retained_anchors",
+    (
+        "put that locating phrase only in source_selectors"
+        " (edit_carrier, source_target, retained_anchors)"
+    ),
+    "any relation depending on a removed entity triggers binding_negative_scope",
     "An object_remove edit needs a removal carrier",
+    "must use change_kind object_replace, never object_remove",
+    (
+        "Reserve kind identity strictly for proper named persons,"
+        " characters, brands, designs, or places"
+    ),
     "every key it requires, stage included",
 )
 
@@ -223,7 +234,7 @@ def test_only_a_v16_edit_job_carries_the_reply_rules() -> None:
     assert all(rule in edit for rule in RULES)
     for other in (_render(False, "v16"), _render(True, "v15")):
         assert not any(rule in other.system_text for rule in RULES)
-    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V48"
+    assert _render(True, "v16").prompt_revision == "REQUIREMENT_LEDGER_V49"
 
 
 def test_the_payload_model_keeps_extra_forbid() -> None:
