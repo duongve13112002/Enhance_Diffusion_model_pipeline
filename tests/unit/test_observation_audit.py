@@ -934,7 +934,10 @@ def test_placement_reply_failures_are_not_recorded_as_placement_transport_refuse
         collect_edit_provider_failures() as edit_failures,
         pytest.raises(QwenClientError),
     ):
-        service._ask(_FailingClient("request_failed"), STAGE_EDIT_PROPOSALS)  # type: ignore[arg-type]
+        service._ask(
+            _FailingClient("request_failed"),  # type: ignore[arg-type]
+            STAGE_EDIT_PROPOSALS,
+        )
     assert edit_failures == []
 
     with (

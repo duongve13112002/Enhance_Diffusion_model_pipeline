@@ -1643,7 +1643,7 @@ def _build_scoped_pipeline_request(
             self._masks = masks
             self.calls = 0
 
-        def segment(self, work_item, *, timeout_seconds: float | None = None):  # type: ignore[no-untyped-def]
+        def segment(self, work_item: Any, *, timeout_seconds: float | None = None) -> Any:
             self.calls += 1
             results = []
             for query, mask_bytes in zip(work_item.request.queries, self._masks, strict=True):
@@ -1778,7 +1778,14 @@ def _run_scoped_pipeline(
         def __init__(self) -> None:
             self.work = None
 
-        def __call__(self, edit_request, editor_result, technical, *, final_candidate=None):  # type: ignore[no-untyped-def]
+        def __call__(
+            self,
+            edit_request: Any,
+            editor_result: Any,
+            technical: Any,
+            *,
+            final_candidate: Any = None,
+        ) -> Any:
             assert self.work is not None and editor_result.candidate is not None
             judged = final_candidate or editor_result.candidate
             context = VerificationValidationContext(
