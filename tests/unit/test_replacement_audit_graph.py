@@ -221,7 +221,8 @@ def test_unresolved_connector_cannot_pass_without_an_edit_proposal(
         ("attribute", "attribute", (0,)),
         ("attribute", "attribute", (1, 3)),
         ("count", "count", (0,)),
-        ("count", "count", (1,)),
+        ("count", "attribute", (1,)),
+        ("identity", "identity", (1,)),
         ("relation", "layout", (1,)),
         ("event", "object_add", (1,)),
     ],
@@ -354,7 +355,7 @@ def test_typed_dependents_never_form_add_groups(
     placed = placement_groups(
         ledger=ledger, verdicts=verdicts, proposals=proposals, policy=policy, limits=LIMITS
     )
-    supported = kind == "attribute" and attachment == ("destination",)
+    supported = kind in {"attribute", "count"} and attachment == ("destination",)
     if supported:
         assert [group.target for group in placed.groups] == ["tree"]
     else:

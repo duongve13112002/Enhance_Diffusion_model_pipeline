@@ -432,7 +432,7 @@ def _replacement_edit(*, unsupported_count: bool = False) -> dict[str, Any]:
         ("dog", "entity", "object_replace", None),
         ("cat", "entity", "object_add", None),
         ("with", "relation", "object_replace", (0, 1)),
-        ("two", "count", "count", (1,))
+        ("two", "count", "count", (0,))
         if unsupported_count
         else ("red", "attribute", "attribute", (1,)),
     )
