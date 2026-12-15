@@ -32,6 +32,7 @@ from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
+    placement_host_contact_base_fraction,
     placement_host_contact_fraction,
 )
 from image_correction.contracts import (
@@ -799,6 +800,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                 ),
                 sam_executor=adapt_external_sam_executor(sam.segment),
                 min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
+                host_contact_base_fraction=placement_host_contact_base_fraction(
+                    self._resolved.settings
+                ),
                 optional_policy=optional_check_policy_from(self._resolved.settings),
                 global_structure=global_structure_parameters_from(self._resolved.settings),
                 global_structure_decides=global_structure_decides_from(self._resolved.settings),

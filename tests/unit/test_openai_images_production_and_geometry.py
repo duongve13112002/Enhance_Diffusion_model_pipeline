@@ -400,6 +400,7 @@ def _probe_edit(
             route_resolver: Any,
             sam_executor: Any,
             min_host_contact_fraction: Any,
+            host_contact_base_fraction: Any = None,
             optional_policy: Any,
             global_structure: Any,
             global_structure_decides: Any,
@@ -409,6 +410,7 @@ def _probe_edit(
             self.route_resolver = route_resolver
             # The route hands support assembly its configured placement host contact.
             assert min_host_contact_fraction == 0.37
+            assert host_contact_base_fraction == 1.0
             assert text_mark_shadow is None
             assert text_plan_sha256 is None
 
@@ -430,6 +432,11 @@ def _probe_edit(
         route_module,
         "placement_host_contact_fraction",
         lambda settings: 0.37 if settings is executor._resolved.settings else None,
+    )
+    monkeypatch.setattr(
+        route_module,
+        "placement_host_contact_base_fraction",
+        lambda settings: 1.0 if settings is executor._resolved.settings else None,
     )
     now = time.monotonic()
     context = CandidateExecutionContext(

@@ -2002,3 +2002,98 @@ async def test_openai_images_route_wires_active_glossary_and_preserves_none_lega
     assert "traditional Vietnamese wooden settee" in sent_prompt
     assert "bamboo" in sent_prompt
     assert "Trường kỷ" not in sent_prompt
+
+
+def _openai_placement_settings(*, enabled: bool, host_contact_base_fraction: float) -> Any:
+    from image_correction.config import PlacementPlanningSettings
+
+    return PlacementPlanningSettings(
+        enabled=enabled,
+        max_placements_per_audit=1,
+        max_placement_context_bytes=4096,
+        min_box_area_fraction=0.01,
+        max_box_area_fraction=0.5,
+        max_occlusion_fraction=0.5,
+        min_host_contact_fraction=0.3,
+        host_contact_base_fraction=host_contact_base_fraction,
+        host_match_min_iou=0.9,
+        max_adjacency_gap_fraction=0.1,
+        max_instance_scale_ratio=3.0,
+        max_schema_repairs=1,
+        request_timeout_seconds=10.0,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case_name", "placement", "expected_composer", "expected_assembled"),
+    [
+        ("none", None, None, 1.0),
+        (
+            "disabled",
+            _openai_placement_settings(enabled=False, host_contact_base_fraction=0.25),
+            None,
+            1.0,
+        ),
+        (
+            "legacy_full",
+            _openai_placement_settings(enabled=True, host_contact_base_fraction=1.0),
+            1.0,
+            1.0,
+        ),
+        (
+            "override",
+            _openai_placement_settings(enabled=True, host_contact_base_fraction=0.25),
+            0.25,
+            0.25,
+        ),
+    ],
+)
+async def test_openai_images_route_forwards_host_contact_base_fraction(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_name: str,
+    placement: Any,
+    expected_composer: float | None,
+    expected_assembled: float,
+) -> None:
+    """[D1] OpenAI images route forwards placement_host_contact_base_fraction end-to-end."""
+    import image_correction.correction_composition as composition_module
+
+    real_composer = route_module.ReviewedCorrectionComposer
+    real_assemble = composition_module.assemble_correction_pipeline_input
+    composer_seen: list[object] = []
+    assemble_seen: list[object] = []
+
+    def recording_composer(*args: Any, **kwargs: Any) -> Any:
+        composer_seen.append(kwargs.get("host_contact_base_fraction"))
+        return real_composer(*args, **kwargs)
+
+    def recording_assemble(*args: Any, **kwargs: Any) -> Any:
+        assemble_seen.append(kwargs.get("host_contact_base_fraction"))
+        return real_assemble(*args, **kwargs)
+
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, _, _, capabilities = build_executor(
+            project_tmp, mock, monkeypatch, composite=True
+        )
+        executor._resolved = replace(
+            executor._resolved,
+            settings=executor._resolved.settings.model_copy(
+                update={"placement_planning": placement}
+            ),
+        )
+        mock.candidate_factory = paint_box_candidate(support_box(capabilities))
+        monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", recording_composer)
+        monkeypatch.setattr(
+            composition_module, "assemble_correction_pipeline_input", recording_assemble
+        )
+        store = job_store(project_tmp)
+        job = queue_candidate(store, f"d1-openai-{case_name}", ROUTE)
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, outcome.reason_code
+    assert composer_seen == [expected_composer]
+    assert assemble_seen == [expected_assembled]

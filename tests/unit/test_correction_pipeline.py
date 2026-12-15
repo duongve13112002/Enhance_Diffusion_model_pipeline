@@ -1511,3 +1511,56 @@ def test_contract_editor_adapter_and_pipeline_wire_glossary_and_preserve_none(
     # Non-CompiledGlossary value fails closed.
     with pytest.raises(ValueError, match="CompiledGlossary"):
         adapt_contract_editor(fake_contract_edit, glossary="invalid")  # type: ignore[arg-type]
+
+
+def test_reviewed_correction_composer_forwards_and_validates_host_contact_base_fraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """[D1] ReviewedCorrectionComposer validates host_contact_base_fraction and forwards it."""
+    from test_support_assembly import _request
+
+    import image_correction.correction_composition as composition_module
+    from image_correction.correction_composition import ReviewedCorrectionComposer
+
+    real_assemble = composition_module.assemble_correction_pipeline_input
+    seen: list[object] = []
+
+    def recording_assemble(*args: object, **kwargs: object) -> object:
+        seen.append(kwargs.get("host_contact_base_fraction"))
+        return real_assemble(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        composition_module, "assemble_correction_pipeline_input", recording_assemble
+    )
+
+    support_request = _request(
+        kind="global",
+        capabilities=edit_request(reviewed_plan(edit_plan_payload())).capabilities,
+    )
+
+    default_composer = ReviewedCorrectionComposer(route_resolver=lambda _cap: None)
+    default_composer.region_drop(support_request)
+    default_composer.compose("exec-default", support_request)
+
+    none_composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _cap: None,
+        host_contact_base_fraction=None,
+    )
+    none_composer.region_drop(support_request)
+    none_composer.compose("exec-none", support_request)
+
+    override_composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _cap: None,
+        host_contact_base_fraction=0.25,
+    )
+    override_composer.region_drop(support_request)
+    override_composer.compose("exec-override", support_request)
+
+    assert seen == [1.0, 1.0, 1.0, 1.0, 0.25, 0.25]
+
+    for invalid in (0.0, 1.5, True, float("nan")):
+        with pytest.raises(ValueError, match="host contact base fraction"):
+            ReviewedCorrectionComposer(
+                route_resolver=lambda _cap: None,
+                host_contact_base_fraction=invalid,  # type: ignore[arg-type]
+            )

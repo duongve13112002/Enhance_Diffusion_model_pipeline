@@ -469,6 +469,7 @@ def test_durable_route_changes_edit_id_and_owns_async_call(  # type: ignore[no-u
             optional_policy,
             global_structure,
             global_structure_decides,
+            host_contact_base_fraction=None,
             text_mark_shadow=None,
             text_plan_sha256=None,
         ):
@@ -668,6 +669,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             optional_policy,
             global_structure,
             global_structure_decides,
+            host_contact_base_fraction=None,
             text_mark_shadow=None,
             text_plan_sha256=None,
         ):
@@ -770,6 +772,7 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
             optional_policy,
             global_structure,
             global_structure_decides,
+            host_contact_base_fraction=None,
             text_mark_shadow=None,
             text_plan_sha256=None,
         ):
@@ -1500,3 +1503,121 @@ def test_gemini_route_wires_active_glossary_and_preserves_none_legacy(
     )
     with pytest.raises(ValueError, match="CompiledGlossary"):
         executor_base.execute(context)
+
+
+def _gemini_placement_settings(*, enabled: bool, host_contact_base_fraction: float) -> object:
+    from image_correction.config import PlacementPlanningSettings
+
+    return PlacementPlanningSettings(
+        enabled=enabled,
+        max_placements_per_audit=1,
+        max_placement_context_bytes=4096,
+        min_box_area_fraction=0.01,
+        max_box_area_fraction=0.5,
+        max_occlusion_fraction=0.5,
+        min_host_contact_fraction=0.3,
+        host_contact_base_fraction=host_contact_base_fraction,
+        host_match_min_iou=0.9,
+        max_adjacency_gap_fraction=0.1,
+        max_instance_scale_ratio=3.0,
+        max_schema_repairs=1,
+        request_timeout_seconds=10.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("placement", "expected_composer", "expected_assembled"),
+    [
+        (None, None, 1.0),
+        (
+            _gemini_placement_settings(enabled=False, host_contact_base_fraction=0.25),
+            None,
+            1.0,
+        ),
+        (
+            _gemini_placement_settings(enabled=True, host_contact_base_fraction=1.0),
+            1.0,
+            1.0,
+        ),
+        (
+            _gemini_placement_settings(enabled=True, host_contact_base_fraction=0.25),
+            0.25,
+            0.25,
+        ),
+    ],
+)
+def test_gemini_route_forwards_host_contact_base_fraction(
+    monkeypatch: pytest.MonkeyPatch,
+    placement: object,
+    expected_composer: float | None,
+    expected_assembled: float,
+) -> None:
+    """[D1] Gemini correction route forwards placement_host_contact_base_fraction end-to-end."""
+    import image_correction.correction_composition as composition_module
+
+    executor, context, _registry, _capabilities = _executor(monkeypatch)
+    executor._resolved = replace(
+        executor._resolved,
+        settings=executor._resolved.settings.model_copy(update={"placement_planning": placement}),
+    )
+
+    real_composer = route_module.ReviewedCorrectionComposer
+    real_assemble = composition_module.assemble_correction_pipeline_input
+    composer_seen: list[object] = []
+    assemble_seen: list[object] = []
+
+    def recording_composer(*args: object, **kwargs: object) -> object:
+        composer_seen.append(kwargs.get("host_contact_base_fraction"))
+        return real_composer(*args, **kwargs)  # type: ignore[arg-type]
+
+    def recording_assemble(*args: object, **kwargs: object) -> object:
+        assemble_seen.append(kwargs.get("host_contact_base_fraction"))
+        return real_assemble(*args, **kwargs)  # type: ignore[arg-type]
+
+    class Adapter:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def edit(  # type: ignore[no-untyped-def]
+            self,
+            request,
+            _instruction,
+            *,
+            pre_dispatch_validate,
+            pre_dispatch_prepare,
+            deadline,
+        ):
+            assert deadline > 0
+            await asyncio.to_thread(pre_dispatch_prepare)
+            pre_dispatch_validate()
+            await asyncio.sleep(0)
+            return EditorResult(
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                status=EditorResultStatus.FAILED,
+                reason_codes=("dummy_provider_failure",),
+            )
+
+    class Visual(_NoExteriorJudge):
+        def __call__(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", recording_composer)
+    monkeypatch.setattr(
+        composition_module, "assemble_correction_pipeline_input", recording_assemble
+    )
+    monkeypatch.setattr(
+        route_module,
+        "visual_pipeline_verifier_from_settings",
+        lambda *_a, **_k: Visual(),
+    )
+    monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
+
+    result = executor.execute(context)
+    assert result.job_id == "job-1"
+    assert composer_seen == [expected_composer]
+    assert assemble_seen == [expected_assembled]

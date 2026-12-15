@@ -520,6 +520,7 @@ class ReviewedCorrectionComposer:
         route_resolver: EditorRouteResolver,
         sam_executor: SamSupportExecutor | None = None,
         min_host_contact_fraction: float | None = None,
+        host_contact_base_fraction: float | None = None,
         optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
         global_structure: GlobalStructureParameters | None = None,
         global_structure_decides: bool = False,
@@ -528,6 +529,8 @@ class ReviewedCorrectionComposer:
     ) -> None:
         """``min_host_contact_fraction`` is the configured placement host contact
         (``placement_host_contact_fraction``); None routes hosted placements to review.
+        ``host_contact_base_fraction`` is ``placement_host_contact_base_fraction(settings)``
+        in production; None preserves the neutral full-box check (``1.0``).
         ``optional_policy`` is ``optional_check_policy_from(settings)`` in production.
         ``global_structure`` is ``global_structure_parameters_from(settings)`` in production;
         None gathers no pixel structure evidence, so a global edit can never auto-pass.
@@ -537,9 +540,20 @@ class ReviewedCorrectionComposer:
 
         if not callable(route_resolver):
             raise TypeError("editor route resolver must be callable")
+        resolved_base_fraction = (
+            1.0 if host_contact_base_fraction is None else host_contact_base_fraction
+        )
+        if (
+            isinstance(resolved_base_fraction, bool)
+            or not isinstance(resolved_base_fraction, (int, float))
+            or not math.isfinite(resolved_base_fraction)
+            or not 0.0 < resolved_base_fraction <= 1.0
+        ):
+            raise ValueError("support assembly host contact base fraction is invalid")
         self._resolve_route = route_resolver
         self._sam_executor = sam_executor
         self._min_host_contact_fraction = min_host_contact_fraction
+        self._host_contact_base_fraction = float(resolved_base_fraction)
         self._optional_policy = optional_policy
         self._global_structure = global_structure
         self._global_structure_decides = global_structure_decides
@@ -573,6 +587,7 @@ class ReviewedCorrectionComposer:
             sam_executor=self._sam_executor,
             cancel_requested=external_cancel_requested or (lambda: False),
             min_host_contact_fraction=self._min_host_contact_fraction,
+            host_contact_base_fraction=self._host_contact_base_fraction,
             placement_authority=placement_authority,
         )
         if work.support_status is not SupportStatus.READY:
@@ -616,6 +631,7 @@ class ReviewedCorrectionComposer:
             sam_executor=self._sam_executor,
             cancel_requested=cancel_requested,
             min_host_contact_fraction=self._min_host_contact_fraction,
+            host_contact_base_fraction=self._host_contact_base_fraction,
             placement_authority=placement_authority,
             reference_pass=None if reference_pass is None else reference_pass.scope,
             text_plan_sha256=self._text_plan_sha256,
