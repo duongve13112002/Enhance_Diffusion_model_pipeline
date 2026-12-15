@@ -1976,7 +1976,7 @@ async def test_openai_images_route_wires_active_glossary_and_preserves_none_lega
         # Fail closed if a route double supplies an invalid non-CompiledGlossary attribute.
         bad_executor = object.__new__(OpenAIImagesCorrectionRouteExecutor)
         bad_executor._config = config_with_glossary
-        bad_executor._resolved = SimpleNamespace(glossary="invalid-glossary")  # type: ignore[assignment]
+        bad_executor._resolved = SimpleNamespace(glossary="bad")  # type: ignore[assignment]
         with pytest.raises(ValueError, match="CompiledGlossary"):
             bad_executor._compile_instruction(sample_request)
 

@@ -1538,7 +1538,9 @@ def test_check_a_budget_routes_propagate_resolved_glossary(
         )
         composition = production.CorrectionProductionComposition(
             app=object(),  # type: ignore[arg-type]
-            runtime=SimpleNamespace(load_request_assets=lambda *_args, **_kwargs: assets),  # type: ignore[arg-type]
+            runtime=SimpleNamespace(  # type: ignore[arg-type]
+                load_request_assets=lambda *_args, **_kwargs: assets
+            ),
             registry=SimpleNamespace(  # type: ignore[arg-type]
                 register=lambda value, **_kw: (value, True),
                 import_manifest=lambda *_a, **_kw: (authorization, False),

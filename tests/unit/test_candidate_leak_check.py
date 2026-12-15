@@ -312,10 +312,10 @@ def test_visual_composition_wires_watermark_check_for_local_and_claude() -> None
     class _Ctrl:
         model_id = "claude-haiku-5-5"
 
-    assert (
-        claude_verifier_settings_from_runtime(resolved, _Ctrl()).watermark_check  # type: ignore[arg-type]
-        == "vlm_prompt"
-    )
+    # Keep line count aligned with ceiling_compare_review anchor at line 784.
+    ctrl = _Ctrl()
+    settings = claude_verifier_settings_from_runtime(resolved, ctrl)  # type: ignore[arg-type]
+    assert settings.watermark_check == "vlm_prompt"
 
 
 # --- CandidateLeakEvidence & CandidateVerdict binding invariants ------------------------
@@ -967,7 +967,9 @@ class _ForwardingLeakStages(ScriptedStages):
             dino_client=None,
             planner_provider_id=plan.planner_provider_id,
             planner_model_id=plan.planner_model_id,
-            max_identity_references_per_call=self.settings.acceptance.max_identity_references_per_call,
+            max_identity_references_per_call=(
+                self.settings.acceptance.max_identity_references_per_call
+            ),
             max_identity_extra_calls=self.settings.acceptance.max_identity_extra_calls,
             allow_cloud=context.submission.allow_cloud,
             deadline_monotonic=context.deadline_monotonic,
