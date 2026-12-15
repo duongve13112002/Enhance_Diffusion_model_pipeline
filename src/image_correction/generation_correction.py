@@ -360,24 +360,51 @@ class InProcessGenerationCorrector:
             if blob_id in member_ids
         }
         route_bindings = {row.requirement_id: row for row in bundle.route_a}
-        catalogue_bound = (
-            bundle.reference_verification is not None
-            and bundle.reference_verification.status == "verified"
-            and all(
-                not row.entries
-                or (
-                    (binding := route_bindings.get(row.requirement_id)) is not None
-                    and row.concept_id == binding.concept_id
-                    and row.concept_pool_sha256 == binding.pool_sha256
-                    and all(
-                        entry.record_id in binding.bound
-                        and entry.binding.reference_asset_id in binding.asset_ids
-                        for entry in row.entries
+
+        def _catalogue_bound() -> bool:
+            if not service.keywords or not all(
+                row.concept_id is not None and row.concept_pool_sha256 is not None
+                for row in service.keywords
+            ):
+                return False
+            # Empty-pool catalogue freezes emit zero entries and skip reference
+            # verification while still preserving concept authority on every row.
+            if not any(row.entries for row in service.keywords):
+                return (
+                    not bundle.references
+                    and getattr(bundle, "retrieval_failure", None) is None
+                    and (
+                        bundle.reference_verification is None
+                        or bundle.reference_verification.status == "verified"
                     )
                 )
-                for row in service.keywords
-            )
-        )
+            if (
+                bundle.reference_verification is None
+                or bundle.reference_verification.status != "verified"
+            ):
+                return False
+            for row in service.keywords:
+                if not row.entries:
+                    continue
+                binding = route_bindings.get(row.requirement_id)
+                if (
+                    binding is None
+                    or row.concept_id != binding.concept_id
+                    or row.concept_pool_sha256 != binding.pool_sha256
+                ):
+                    return False
+                if not any(not entry.reserve for entry in row.entries):
+                    return False
+                for entry in row.entries:
+                    if entry.binding.reference_asset_id not in binding.asset_ids:
+                        return False
+                    # Allocation only records non-reserve sent entries in Route A `bound`;
+                    # unused reserve slots stay constrained by `binding.asset_ids` above.
+                    if not entry.reserve and entry.record_id not in binding.bound:
+                        return False
+            return True
+
+        catalogue_bound = _catalogue_bound()
         return FrozenBundleInput(
             retrieved=RetrievedBundle(
                 bundle=service, bundle_bytes=handoff.service_bundle_bytes, blobs=blobs
