@@ -1139,6 +1139,7 @@ async def test_max_resolution_sends_a_downscaled_canvas_through_the_real_executo
     store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", large)
     rechecked = verify_stored_composite(store, candidate, max_image_pixels=width * height)
     assert rechecked.outside_mismatch_pixels == 0
+
     assert executor._calls == {}
 
 
@@ -1842,3 +1843,162 @@ async def test_executor_check_sent_source_admits_bounds_resized_and_max_pixels_s
     store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", large)
     rechecked = verify_stored_composite(store, candidate, max_image_pixels=width * height)
     assert rechecked.outside_mismatch_pixels == 0
+
+
+@pytest.mark.asyncio
+async def test_openai_images_route_wires_active_glossary_and_preserves_none_legacy(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 980 / R-250 / R-261: route compiles with glossary without mismatch."""
+
+    from types import SimpleNamespace
+
+    from image_correction.csv_glossary import load_csv_glossary
+    from image_correction.openai_images_editor import compile_images_edit_instruction
+
+    csv_path = project_tmp / "vietnamese_english.csv"
+    csv_path.write_text(
+        "Trường kỷ (tràng kỷ),traditional Vietnamese wooden settee\nTre,bamboo\n",
+        encoding="utf-8",
+    )
+    glossary = load_csv_glossary(
+        csv_path,
+        source_column=None,
+        target_column=None,
+        render_mode="replace",
+        split_parenthetical_aliases=True,
+        diacritic_fold_min_words=2,
+    )
+    viet_prompt = "Replace the bench with a Trường kỷ beside Tre."
+
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor_none, registry, runtime, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            reference_free=True,
+        )
+        assert executor_none._resolved.glossary is None
+
+        resolved_with_glossary = replace(executor_none._resolved, glossary=glossary)
+        config_with_glossary = _openai_images_route_config(resolved_with_glossary, ROUTE)
+        assert config_with_glossary.glossary == glossary
+
+        executor_glossary = executor_with_listener_envelope(
+            monkeypatch,
+            resolved=resolved_with_glossary,
+            service_id=ROUTE,
+            capabilities=capabilities,
+            config=config_with_glossary,
+            registry=registry,
+            runtime_loader=lambda: runtime,
+            technical_profile=technical_profiles_from_runtime(resolved_with_glossary)[ROUTE],
+            sam_client_factory=lambda: SimpleNamespace(
+                close=lambda: None,
+                segment=lambda _work: pytest.fail("placement support must not call SAM"),
+            ),
+            credential_provider=lambda: DUMMY_KEY,
+            prompt_token_counter=counter_for(config_with_glossary),
+        )
+
+        from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+        from image_correction.evaluation_replay import (
+            ReplayExpectations,
+            canonical_plan_sha256,
+            import_reviewed_plan_replay,
+        )
+
+        # Legacy glossary=None preserves exact legacy compiled output.
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "glossary-route-1", ROUTE)
+        authorization = registry.for_job_route(job.job_id, ROUTE)
+        orig_support = authorization.support_request
+        orig_prov = orig_support.reviewed_plan.provenance
+        plan_payload = orig_support.reviewed_plan.plan.model_dump(mode="python")
+        edits_list = list(plan_payload["edits"])
+        edits_list[0] = {**edits_list[0], "change_instruction": viet_prompt}
+        plan_payload["edits"] = edits_list
+        audit_ctx = AuditPlanValidationContext(
+            original_prompt=PROMPT,
+            policy=orig_support.policy,
+        )
+        validated_plan = AuditPlan.validate_payload(plan_payload, context=audit_ctx)
+        prov_payload = orig_prov.model_dump(mode="python")
+        prov_payload["plan_sha256"] = canonical_plan_sha256(validated_plan)
+        viet_replay = import_reviewed_plan_replay(
+            {"plan": plan_payload, "provenance": prov_payload},
+            context=audit_ctx,
+            expected=ReplayExpectations(
+                evidence_source=orig_prov.evidence_source,
+                planner_provider_id=orig_prov.planner_provider_id,
+                planner_model_id=orig_prov.planner_model_id,
+                reviewed_by=orig_prov.reviewed_by,
+                prompt_revision=orig_prov.prompt_revision,
+                prompt_sha256=orig_prov.prompt_sha256,
+                source_sha256=orig_prov.source_sha256,
+                config_sha256=orig_prov.config_sha256,
+            ),
+        )
+        assert orig_support.evidence is not None
+        authorization.support_request = replace(
+            orig_support,
+            reviewed_plan=viet_replay,
+            evidence=replace(orig_support.evidence, plan_sha256=viet_replay.provenance.plan_sha256),
+        )
+
+        base_work = assemble_correction_pipeline_input(
+            authorization.support_request,
+            preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        )
+        assert base_work.edit_request is not None
+        sample_request = base_work.edit_request
+        expected_none = compile_images_edit_instruction(
+            sample_request,
+            projection=executor_none._config.prompt_projection,
+            reference_tag_style=executor_none._config.reference_tag_style,
+        )
+        assert executor_none._compile_instruction(sample_request) == expected_none
+        assert "Trường kỷ" in expected_none.text
+
+        expected_active = compile_images_edit_instruction(
+            sample_request,
+            projection=config_with_glossary.prompt_projection,
+            reference_tag_style=config_with_glossary.reference_tag_style,
+            glossary=glossary,
+        )
+        assert executor_glossary._compile_instruction(sample_request) == expected_active
+        assert "traditional Vietnamese wooden settee" in expected_active.text
+        assert "bamboo" in expected_active.text
+        assert "Trường kỷ" not in expected_active.text
+
+        # Fail closed if a route double supplies an invalid non-CompiledGlossary attribute.
+        bad_executor = object.__new__(OpenAIImagesCorrectionRouteExecutor)
+        bad_executor._config = config_with_glossary
+        bad_executor._resolved = SimpleNamespace(glossary="invalid-glossary")  # type: ignore[assignment]
+        with pytest.raises(ValueError, match="CompiledGlossary"):
+            bad_executor._compile_instruction(sample_request)
+
+        def load_viet_assets(job_id: str, *, cloud_editor: bool, evaluated_at: Any) -> Any:
+            assert cloud_editor is False
+            auth = registry.authorizations[job_id]
+            return SimpleNamespace(
+                request=request_for_reviewed_support(auth.support_request, PROMPT),
+                source_bytes=SOURCE,
+                references=object(),
+                user_mask=None,
+                user_references=(),
+            )
+
+        monkeypatch.setattr(runtime, "load_request_assets", load_viet_assets)
+        mock.candidate_factory = paint_box_candidate(support_box(capabilities))
+        outcome = await run_job(coordinator_for(store, executor_glossary, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, outcome.reason_code
+    (received,) = mock.requests
+    sent_prompt = received.fields()["prompt"][0]
+    assert sent_prompt == expected_active.text
+    assert "traditional Vietnamese wooden settee" in sent_prompt
+    assert "bamboo" in sent_prompt
+    assert "Trường kỷ" not in sent_prompt

@@ -25,6 +25,7 @@ from image_correction.correction_pipeline import (
     route_capability_preflight,
     route_size_multiple,
 )
+from image_correction.csv_glossary import CompiledGlossary, require_optional_compiled_glossary
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
     CandidateColorMetadata,
@@ -450,27 +451,38 @@ EditorRouteResolver = Callable[[EditorCapabilities], CorrectionEditorRoute | Non
 class _ContractEditorAdapter:
     """Bind a contract-native managed or external editor to the compiled pipeline."""
 
-    def __init__(self, edit: Callable[[EditRequest], EditorResult]) -> None:
+    def __init__(
+        self,
+        edit: Callable[[EditRequest], EditorResult],
+        *,
+        glossary: CompiledGlossary | None = None,
+    ) -> None:
         self._edit = edit
+        self._glossary = require_optional_compiled_glossary(glossary)
 
     def __call__(
         self,
         request: EditRequest,
         instruction: CompiledEditorInstruction,
     ) -> EditorResult:
-        if instruction != compile_edit_instruction(request):
+        if instruction != compile_edit_instruction(request, glossary=self._glossary):
             raise ValueError("compiled editor instruction identity changed")
         return self._edit(request)
 
 
 def adapt_contract_editor(
     edit: Callable[[EditRequest], EditorResult],
+    *,
+    glossary: CompiledGlossary | None = None,
 ) -> EditorExecutor:
     """Adapt either editor service/client while preserving exact instruction binding."""
 
     if not callable(edit):
         raise TypeError("editor callable is invalid")
-    return _ContractEditorAdapter(edit)
+    return _ContractEditorAdapter(
+        edit,
+        glossary=require_optional_compiled_glossary(glossary),
+    )
 
 
 class _ExternalSamTimeoutAdapter:

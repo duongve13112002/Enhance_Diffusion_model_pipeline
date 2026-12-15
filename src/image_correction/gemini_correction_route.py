@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import threading
 import time
@@ -41,6 +42,7 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.count_source_counter import editor_count_source_references
+from image_correction.csv_glossary import require_optional_compiled_glossary
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
 from image_correction.edit_rounds import run_edit_rounds
@@ -498,7 +500,12 @@ class GeminiCorrectionRouteExecutor:
                         ].verify_with_diagnostic_support,
                         source_geometry=self._source_geometry,
                         # R3-A1: Gemini's interleaved captions and final text.
-                        compiler=compile_gemini_instruction,
+                        compiler=functools.partial(
+                            compile_gemini_instruction,
+                            glossary=require_optional_compiled_glossary(
+                                getattr(self._resolved, "glossary", None)
+                            ),
+                        ),
                         # Decision 289a: a soft-guide route is mask-bound, never editor-placed.
                         editor_placed=editor_placed_verification(
                             self._resolved.settings, visual.complete_inline

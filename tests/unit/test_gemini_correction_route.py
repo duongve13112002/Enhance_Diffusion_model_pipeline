@@ -1359,3 +1359,144 @@ def test_missing_synchronous_cancellation_admission_refuses(monkeypatch):
     with pytest.raises(GeminiCorrectionRouteError, match="synchronous cancellation"):
         executor.execute(context)
     assert not executor._calls
+
+
+def test_gemini_route_wires_active_glossary_and_preserves_none_legacy(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 980 / R-250 / R-261: Gemini route binds glossary to compiler & preflight."""
+
+    import test_gemini_editor as ed
+
+    from image_correction.csv_glossary import load_csv_glossary
+    from image_correction.gemini_call_ledger import GeminiCallLedger
+    from image_correction.gemini_editor import GeminiEditorAdapter
+    from image_correction.reference_prompt_compiler import compile_gemini_instruction
+    from tests.sqlite_support import TEST_SQLITE_POLICY
+
+    csv_path = project_tmp / "vietnamese_english.csv"
+    csv_path.write_text(
+        "Trường kỷ (tràng kỷ),traditional Vietnamese wooden settee\nTre,bamboo\n",
+        encoding="utf-8",
+    )
+    glossary = load_csv_glossary(
+        csv_path,
+        source_column=None,
+        target_column=None,
+        render_mode="replace",
+        split_parenthetical_aliases=True,
+        diacritic_fold_min_words=2,
+    )
+    viet_prompt = "Replace the bench with a Trường kỷ beside Tre."
+
+    executor_base, context, _, capabilities = _executor(monkeypatch)
+    base_request = _source_bound_request(capabilities)
+    request = base_request.model_copy(
+        update={
+            "edits": tuple(
+                edit.model_copy(update={"change_instruction": viet_prompt}) if idx == 0 else edit
+                for idx, edit in enumerate(base_request.edits)
+            )
+        }
+    )
+
+    transport = ed.FakeInteractions(ed.interaction())
+    factory = ed.FakeClientFactory(transport)
+
+    class Adapter(GeminiEditorAdapter):
+        def __init__(self, settings, loader, _unused_ledger):  # type: ignore[no-untyped-def]
+            super().__init__(settings, loader, ledger, client_factory=factory)
+
+    class Work:
+        edit_request = request
+        diagnostic_support_mask_png = b"test-owned-support-mask"
+
+        def model_copy(self, *, update):  # type: ignore[no-untyped-def]
+            result = Work()
+            result.edit_request = update.get("edit_request", self.edit_request)
+            return result
+
+    class Visual(_NoExteriorJudge):
+        def __call__(self, *_args):  # type: ignore[no-untyped-def]
+            return None
+
+        def close(self) -> None:
+            return None
+
+    compiled_seen: list[object] = []
+    results_seen: list[EditorResult] = []
+    mismatch_seen: list[EditorResult] = []
+
+    class Composer:
+        def __init__(self, *, route_resolver, **kwargs):  # type: ignore[no-untyped-def]
+            self.resolver = route_resolver
+
+        def compose(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            route = self.resolver(capabilities)
+            assert route is not None
+
+            def run(work):  # type: ignore[no-untyped-def]
+                instruction = route.compiler(work.edit_request)
+                compiled_seen.append(instruction)
+                results_seen.append(route.editor(work.edit_request, instruction))
+                mismatch_seen.append(
+                    route.editor(work.edit_request, compile_gemini_instruction(work.edit_request))
+                )
+                return passed_result("job-1")
+
+            return SimpleNamespace(work=Work(), runner=run)
+
+    ledger = GeminiCallLedger(
+        Path(__file__).resolve().parents[2],
+        project_tmp / "gemini-glossary-ledger.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=10,
+        planner_limit=4,
+        busy_timeout_ms=5_000,
+    )
+    monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
+    monkeypatch.setattr(
+        route_module, "visual_pipeline_verifier_from_settings", lambda *a, **k: Visual()
+    )
+    monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: ed.FakeSecretLoader())
+    monkeypatch.setattr(route_module, "gemini_call_ledger_from_runtime", lambda _r: ledger)
+
+    # Active non-null glossary propagates through route.compiler and passes GeminiEditorPreflight.
+    executor_base._resolved = replace(executor_base._resolved, glossary=glossary)
+    executor_base.execute(context)
+
+    expected_active = compile_gemini_instruction(request, glossary=glossary)
+    assert compiled_seen == [expected_active]
+    assert "traditional Vietnamese wooden settee" in expected_active.text
+    assert "bamboo" in expected_active.text
+    assert "Trường kỷ" not in expected_active.text
+    assert len(results_seen) == 1
+    assert results_seen[0].status is EditorResultStatus.COMPLETED
+    assert len(transport.calls) == 1
+    assert "traditional Vietnamese wooden settee" in str(transport.calls[0]["input"])
+    assert "Trường kỷ" not in str(transport.calls[0]["input"])
+    # Adapter preflight rejects un-glossaried instruction when active glossary is configured.
+    assert mismatch_seen[0].status is EditorResultStatus.FAILED
+    assert mismatch_seen[0].reason_codes == ("gemini_instruction_binding_invalid",)
+
+    # Legacy glossary=None preserves exact legacy compiled output.
+    compiled_seen.clear()
+    results_seen.clear()
+    mismatch_seen.clear()
+    transport.calls.clear()
+    executor_base._resolved = replace(executor_base._resolved, glossary=None)
+    executor_base.execute(replace(context, ordinal=3))
+
+    expected_none = compile_gemini_instruction(request)
+    assert compiled_seen == [expected_none]
+    assert "Trường kỷ" in expected_none.text
+    assert results_seen[0].status is EditorResultStatus.COMPLETED
+
+    # Invalid glossary type on a double fails closed instead of silently ignoring.
+    executor_base._resolved = SimpleNamespace(  # type: ignore[assignment]
+        settings=executor_base._resolved.settings,
+        glossary="invalid-glossary",
+    )
+    with pytest.raises(ValueError, match="CompiledGlossary"):
+        executor_base.execute(context)

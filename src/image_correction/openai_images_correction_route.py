@@ -49,6 +49,7 @@ from image_correction.correction_composition import (
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.count_source_counter import editor_count_source_references
+from image_correction.csv_glossary import require_optional_compiled_glossary
 from image_correction.deterministic_composite import (
     CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
     EDITOR_ENVELOPE_UNPROVEN,
@@ -466,6 +467,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             request,
             projection=self._config.prompt_projection,
             reference_tag_style=self._config.reference_tag_style,
+            glossary=require_optional_compiled_glossary(getattr(self._resolved, "glossary", None)),
         )
 
     def _revalidate(

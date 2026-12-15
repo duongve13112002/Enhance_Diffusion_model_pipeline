@@ -1419,3 +1419,95 @@ def test_correction_pipeline_still_refuses_too_small_or_conflicting_geometry() -
             ),
             preservation=strategy,
         )
+
+
+def test_contract_editor_adapter_and_pipeline_wire_glossary_and_preserve_none(
+    project_tmp,  # type: ignore[no-untyped-def]
+) -> None:
+    """Decision 980 / R-250 / R-261: adapt_contract_editor binds configured glossary."""
+
+    import functools
+
+    from image_correction.correction_composition import adapt_contract_editor
+    from image_correction.csv_glossary import load_csv_glossary
+    from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
+
+    csv_path = project_tmp / "vietnamese_english.csv"
+    csv_path.write_text(
+        "Trường kỷ (tràng kỷ),traditional Vietnamese wooden settee\nTre,bamboo\n",
+        encoding="utf-8",
+    )
+    glossary = load_csv_glossary(
+        csv_path,
+        source_column=None,
+        target_column=None,
+        render_mode="replace",
+        split_parenthetical_aliases=True,
+        diacritic_fold_min_words=2,
+    )
+    viet_prompt = "Replace the bench with a Trường kỷ beside Tre."
+
+    payload = edit_plan_payload()
+    edits_list = list(payload["edits"])  # type: ignore[arg-type]
+    edits_list[0] = {**edits_list[0], "change_instruction": viet_prompt}
+    payload["edits"] = edits_list
+    replay = reviewed_plan(payload)
+    base_req = edit_request(replay)
+    req = base_req.model_copy(
+        update={
+            "edits": tuple(
+                edit.model_copy(update={"change_instruction": viet_prompt}) if idx == 0 else edit
+                for idx, edit in enumerate(base_req.edits)
+            )
+        }
+    )
+    work = pipeline_input(replay=replay, request=req)
+
+    executed_requests: list[EditRequest] = []
+
+    def fake_contract_edit(request: EditRequest) -> EditorResult:
+        executed_requests.append(request)
+        return editor_result()
+
+    # Active non-null glossary: pipeline compiler and adapt_contract_editor agree.
+    compiled_active: list[CompiledEditorInstruction] = []
+
+    def active_compiler(request: EditRequest) -> CompiledEditorInstruction:
+        compiled = compile_edit_instruction(request, glossary=glossary)
+        compiled_active.append(compiled)
+        return compiled
+
+    adapter_active = adapt_contract_editor(fake_contract_edit, glossary=glossary)
+    pipeline_active = CorrectionPipeline(
+        editor=adapter_active,
+        compiler=active_compiler,
+        technical_verifier=lambda _r, _res: technical_report(),
+        visual_verifier=lambda _r, _res, _tech: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
+    )
+    res_active = pipeline_active.run(work)
+    assert res_active.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert len(executed_requests) == 1
+    assert len(compiled_active) == 1
+    assert "traditional Vietnamese wooden settee" in compiled_active[0].text
+    assert "bamboo" in compiled_active[0].text
+    assert "Trường kỷ" not in compiled_active[0].text
+
+    # Mismatched un-glossaried instruction is rejected by _ContractEditorAdapter.
+    with pytest.raises(ValueError, match="compiled editor instruction identity changed"):
+        adapter_active(req, compile_edit_instruction(req))
+
+    # Legacy glossary=None preserves exact legacy compiled output.
+    adapter_none = adapt_contract_editor(fake_contract_edit, glossary=None)
+    adapter_default = adapt_contract_editor(fake_contract_edit)
+    legacy_instruction = compile_edit_instruction(req)
+    assert "Trường kỷ" in legacy_instruction.text
+    assert functools.partial(compile_edit_instruction, glossary=None)(req) == legacy_instruction
+    assert adapter_none(req, legacy_instruction).status is EditorResultStatus.COMPLETED
+    assert adapter_default(req, legacy_instruction).status is EditorResultStatus.COMPLETED
+    with pytest.raises(ValueError, match="compiled editor instruction identity changed"):
+        adapter_none(req, compiled_active[0])
+
+    # Non-CompiledGlossary value fails closed.
+    with pytest.raises(ValueError, match="CompiledGlossary"):
+        adapt_contract_editor(fake_contract_edit, glossary="invalid")  # type: ignore[arg-type]
