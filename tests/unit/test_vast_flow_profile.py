@@ -250,12 +250,7 @@ def test_committed_spec_names_every_flow_arm_and_stage_state() -> None:
     assert set(spec.flows) == FLOWS
     assert len(spec.arms) == 16
     states = {row.state for row in spec.stages}
-    assert states == {
-        "on",
-        "pending feature batch (E1)",
-        "pending feature batch (E2)",
-        "pending feature batch (E3)",
-    }
+    assert states == {"on", "off"}
     for row in spec.stages:
         if row.state == "on":
             assert row.checks, row.stage
@@ -1685,17 +1680,18 @@ def test_a_malformed_reference_file_row_is_refused() -> None:
 
 
 def test_the_feature_batch_rows_carry_the_confirmed_e1_e2_e3_mapping() -> None:
-    rows = {row.state: row for row in _spec().stages if row.state != "on"}
-    assert set(rows) == {
-        "pending feature batch (E1)",
-        "pending feature batch (E2)",
-        "pending feature batch (E3)",
-    }
-    assert "request images" in rows["pending feature batch (E1)"].stage
-    assert "text_check" in rows["pending feature batch (E2)"].stage
-    assert "OCR readers" in rows["pending feature batch (E2)"].stage
-    assert "HTML report" in rows["pending feature batch (E3)"].stage
-    assert not any("OCR" in row.stage for row in _spec().stages if row.state == "off")
+    rows = _spec().stages
+    assert not any(row.state.startswith("pending feature batch") for row in rows)
+    assert not any("not built" in (row.reason or "") for row in rows)
+    on_stages = {row.stage: row for row in rows if row.state == "on"}
+    off_stages = {row.stage: row for row in rows if row.state == "off"}
+    assert any("reference long side" in stage for stage in on_stages)
+    assert any("request images" in stage for stage in off_stages)
+    assert any("text_check" in stage and "OCR readers" in stage for stage in off_stages)
+    assert any("HTML report" in stage and "342 likeness" in stage for stage in off_stages)
+    for row in off_stages.values():
+        assert row.reason and "Implemented in src/image_correction/" in row.reason
+        assert not row.checks
 
 
 def test_an_unknown_stage_state_is_refused() -> None:

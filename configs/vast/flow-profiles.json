@@ -135,9 +135,11 @@
       {"document": "generate-edit-config", "path": "generation_pipeline.correction.provider_profile_id", "equals": "flux2-klein-images-edit"}]},
     {"stage": "no cloud call (local models only, decision 455)", "state": "on", "reason": null, "checks": [
       {"document": "generation-config", "path": "generation_pipeline.admission.default_allow_cloud", "equals": false}]},
-    {"stage": "request images, canvas, reference long side, place label and variants", "state": "pending feature batch (E1)", "reason": "Features batch E1 (confirmed by the PM): not built; the kit starts no reader or option for it.", "checks": []},
-    {"stage": "OCR text check (text_check with min_agreeing_readers, decision 348; strict NFC then exact, 346), model-memory mode and OCR readers including the cloud readers (458)", "state": "pending feature batch (E2)", "reason": "Features batch E2 (confirmed by the PM): the text-check consumer is being built there; until it lands no stage reads OCR output, so an OCR reader started now would check nothing.", "checks": []},
-    {"stage": "R-261 HTML report and the 342 likeness block", "state": "pending feature batch (E3)", "reason": "Features batch E3 (confirmed by the PM): not built; the drivers write their own reports.", "checks": []}
+    {"stage": "generation reference long side downscale (E1, decision 349)", "state": "on", "reason": null, "checks": [
+      {"document": "generation-config", "path": "generation_pipeline.reference_send.reference_long_side", "equals": 1536}]},
+    {"stage": "request images, canvas, place label and variants (E1, decisions 346, 351, 352, 357)", "state": "off", "reason": "Implemented in src/image_correction/ (generation_request_images.py, variant_selection.py); Vast flows keep request_images.reference_as_canvas, place_identity.mode and variant_selection.mode off.", "checks": []},
+    {"stage": "OCR text check (text_check with min_agreeing_readers, decision 348; strict NFC then exact, 346), model-memory mode and OCR readers including the cloud readers (458)", "state": "off", "reason": "Implemented in src/image_correction/ (text_check.py, candidate_text.py, ocr_server.py, ocr_cloud_reader.py, model_memory_pass.py); Vast all-local flows omit text_verification, keep correction.source_marks.mode and generation_pipeline.model_memory_pass.mode off and start no OCR listener.", "checks": []},
+    {"stage": "R-261 HTML report and the 342 likeness block", "state": "off", "reason": "Implemented in src/image_correction/ (judging_report.py, judging_report_html.py, config.py likeness); generation_pipeline.likeness.block_named_persons stays false in Vast flows and the HTML three-verdict judging report runs post-run from driver outputs.", "checks": []}
   ],
   "transfer": [
     {"path": "data/knowledge", "kind": "dir", "required": true, "why": "knowledge store: SQLite database, approved-reference blobs, search index and concept catalogue (decision 455)"},
