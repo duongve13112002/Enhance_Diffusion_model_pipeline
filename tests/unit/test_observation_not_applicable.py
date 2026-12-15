@@ -84,6 +84,7 @@ def _job_ledger(job: dict[str, Any]) -> RequirementLedger:
                 prompt,
                 row["excerpt"],
                 row["kind"],
+                change_kind="background" if row["kind"] == "global" else None,
                 depends_on=row["depends_on"],
             )
             for row in job["requirements"]
@@ -107,21 +108,21 @@ def _offered_keys(trusted: RequirementLedger, index: int, reply: dict[str, Any])
     scope = current.pop("scope")
     operation = current.pop("operation")
     current["action"] = f"{scope}:{operation}" if scope == "existing_object" else scope
+    from image_correction.observation_audit import edit_schema
+
+    fields = edit_schema(trusted, (index,), policy(), count_removal=True)["properties"][
+        f"r{index}"
+    ]["properties"]
+    if (
+        current["action"] not in fields["action"]["enum"]
+        and trusted.requirements[index].kind.value == "global"
+        and "whole_image" in fields["action"]["enum"]
+    ):
+        current["action"] = "whole_image"
     if "remove_count" in current and not remove_count_offered(trusted, index, count_removal=True):
         current.pop("remove_count")
-    if "selection" not in current and scope in {
-        "existing_object",
-        "whole_image",
-        "needs_human",
-        "already_ok",
-    }:
-        from image_correction.observation_audit import edit_schema
-
-        fields = edit_schema(trusted, (index,), policy(), count_removal=True)["properties"][
-            f"r{index}"
-        ]["properties"]
-        if "selection" in fields:
-            current["selection"] = "one"
+    if "selection" in fields and "selection" not in current:
+        current["selection"] = "one"
     return current
 
 

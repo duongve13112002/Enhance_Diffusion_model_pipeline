@@ -1805,7 +1805,13 @@ def test_named_edit_claude_audit_service_books_observation_and_edit_calls(
             "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": [
-                {"segment": 0, "kind": "global", "excerpt": PROMPT, "atomic": True},
+                {
+                    "segment": 0,
+                    "kind": "global",
+                    "excerpt": PROMPT,
+                    "atomic": True,
+                    "change_kind": "lighting_or_time",
+                },
             ],
         }
     )
@@ -1835,7 +1841,6 @@ def test_named_edit_claude_audit_service_books_observation_and_edit_calls(
                 "instruction": "Change the scene lighting to red.",
                 "action": "whole_image",
                 "target": "scene",
-                "selection": "one",
             }
         }
     )

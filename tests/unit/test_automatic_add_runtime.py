@@ -280,6 +280,103 @@ async def test_no_fallback_note_without_a_fallback_or_a_placement(
     assert PLACEMENT_FALLBACK_NOT_APPLICABLE not in disposition(store, job.job_id)["reason_codes"]
 
 
+def _tagged_a3_fixture() -> Any:
+    """Copy ``placement_fixture('A3')`` with ``change_kind='object_add'`` for gated runtimes."""
+    import json
+    from dataclasses import replace
+
+    from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+    from image_correction.audit_service import QwenAuditExecutionReceipt
+    from image_correction.automatic_placement import planning_readings
+    from image_correction.change_kinds import ChangeKind
+    from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+    from image_correction.evaluation_replay import canonical_plan_sha256
+    from image_correction.observation_audit import (
+        PlacementOutcome,
+        PlacementProposalEvidence,
+        assemble_audit_plan,
+        finalize_placements,
+        parse_placement_reply,
+        placement_proposal_groups,
+        validate_placement,
+    )
+    from image_correction.reviewed_placement import PendingPlacementEvidence, data_plan_sha256
+    from tests.unit import test_missing_object_placement as mp
+    from tests.unit.reviewed_placement_fixtures import placement_fixture
+
+    fx = placement_fixture("A3")
+    req0 = fx.proposal.ledger.requirements[0].model_copy(
+        update={"change_kind": ChangeKind.OBJECT_ADD}
+    )
+    ledger = fx.proposal.ledger.model_copy(update={"requirements": (req0,)})
+    verdicts, edits = planning_readings(fx.proposal.ledger, fx.proposal.evidence)
+    reply_payload = dict(fx.proposal.evidence.reply_payload)
+    limits = replace(mp.LIMITS, max_placements_per_audit=1)
+    groups = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=edits,
+        policy=fx.proposal.parent_request.policy,
+        limits=limits,
+    )
+    (group,) = groups.groups
+    parsed = parse_placement_reply(ledger, group, limits, dict(reply_payload))
+    decision = validate_placement(
+        ledger, group, parsed, limits, original_prompt=fx.proposal.parent_request.original_prompt
+    )
+    candidate = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=edits,
+        placements=finalize_placements(
+            groups, (decision,), limits, original_prompt=fx.proposal.parent_request.original_prompt
+        ),
+    )
+    evidence = PendingPlacementEvidence.from_execution(
+        PlacementProposalEvidence(verdicts, edits, (dict(reply_payload),), candidate)
+    )
+    stopped = AuditPlan.validate_payload(
+        assemble_audit_plan(
+            ledger=ledger, verdicts=verdicts, proposals=edits, placements=PlacementOutcome()
+        ),
+        context=AuditPlanValidationContext(
+            original_prompt=fx.proposal.parent_request.original_prompt,
+            policy=fx.proposal.parent_request.policy,
+        ),
+    )
+    raw = json.loads(fx.stopped_evidence_bytes)
+    receipt = QwenAuditExecutionReceipt.model_validate(raw["placement_receipt"]).model_copy(
+        update={"plan_sha256": canonical_plan_sha256(stopped)}
+    )
+    stopped_bytes = (
+        PreEditorOutcome(
+            status=PreEditorStatus.NEEDS_REVIEW,
+            reason_codes=("placement_acceptance_required",),
+            request_id=fx.proposal.parent_request.request_id,
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=canonical_plan_sha256(stopped),
+            placement_proposal=evidence,
+            placement_receipt=receipt,
+            placement_prompt_sha256="b" * 64,
+            placement_response_sha256s=(raw["placement_response_sha256s"][0],),
+        )
+        .model_dump_json()
+        .encode("utf-8")
+    )
+    proposal = fx.proposal.model_copy(
+        update={
+            "planning_evidence_sha256": hashlib.sha256(stopped_bytes).hexdigest(),
+            "stopped_plan_sha256": canonical_plan_sha256(stopped),
+            "ledger": ledger,
+            "evidence": evidence,
+            "plan_payload": candidate,
+            "plan_sha256": data_plan_sha256(candidate),
+        }
+    )
+    return replace(fx, proposal=proposal, stopped_evidence_bytes=stopped_bytes)
+
+
 @pytest.mark.asyncio
 async def test_attack_06_replan_route_k_preserves_auto_references_and_rereads_boxes(
     project_tmp: Path, project_root: Path
@@ -319,9 +416,9 @@ async def test_attack_06_replan_route_k_preserves_auto_references_and_rereads_bo
         fixture_plan_reading,
     )
     from tests.unit.auto_reference_doubles import Ref, build_bundle
-    from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD
 
-    fx = placement_fixture("A3")
+    fx = _tagged_a3_fixture()
     raw_cfg = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
@@ -344,6 +441,7 @@ async def test_attack_06_replan_route_k_preserves_auto_references_and_rereads_bo
     assert planner_cfg is not None
     config_sha = runtime_config_sha256(resolved)
     runtime = automatic_runtime(project_tmp, [])
+    runtime.change_kind_ceiling = resolved.settings.policy.change_kind_ceiling
     try:
         store = runtime.store
         registry = ReviewedExecutionRegistry(store, config_sha256=config_sha, resolved=resolved)
@@ -664,9 +762,9 @@ async def test_route_zero_reply_digest_mismatch_rejected_while_replan_route_k_pa
         fixture_plan_reading,
     )
     from tests.unit.auto_reference_doubles import Ref, build_bundle
-    from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD
 
-    fx = placement_fixture("A3")
+    fx = _tagged_a3_fixture()
     raw_cfg = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
@@ -688,6 +786,7 @@ async def test_route_zero_reply_digest_mismatch_rejected_while_replan_route_k_pa
     assert planner_cfg is not None
     config_sha = runtime_config_sha256(resolved)
     runtime = automatic_runtime(project_tmp, [])
+    runtime.change_kind_ceiling = resolved.settings.policy.change_kind_ceiling
     try:
         store = runtime.store
         registry = ReviewedExecutionRegistry(store, config_sha256=config_sha, resolved=resolved)

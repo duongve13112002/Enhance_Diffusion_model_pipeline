@@ -82,7 +82,9 @@ def _with(
 
 
 def cat_invocation(root: Path, policy: Any) -> AuditInvocation:
-    return _with(cloud_invocation(root), prompt=CAT_PROMPT, ledger=cat_ledger(), policy=policy)
+    return _with(
+        cloud_invocation(root), prompt=CAT_PROMPT, ledger=cat_ledger(tagged=True), policy=policy
+    )
 
 
 def cup_invocation(root: Path) -> AuditInvocation:
@@ -549,9 +551,12 @@ def test_a_region_replan_is_one_hinted_call_in_its_own_namespace(
     provider: str, tmp_path: Path
 ) -> None:
     from tests.unit.test_cloud_audit_service import EDIT_REPLY, ONE_WRONG
+    from tests.unit.test_observation_audit import ledger as trusted_ledger
     from tests.unit.test_observation_audit import observations
 
-    invoked = cloud_invocation(tmp_path)
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     audit = build(
         provider,
         tmp_path,

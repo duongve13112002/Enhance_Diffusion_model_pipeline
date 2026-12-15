@@ -23,6 +23,7 @@ from image_correction.automatic_placement import automatic_reason_for_codes
 from image_correction.contracts import CorrectionPolicy
 from image_correction.language_fields import ledger_plain_noun_entities
 from image_correction.observation_audit import (
+    EditProposal,
     ObservationAuditError,
     ObservationType,
     ObservationVerdict,
@@ -81,9 +82,14 @@ def _replay(
     violated = violated_indices(verdicts)
     edit_reply = copy.deepcopy(case["edit_reply"])
     schema_props = edit_schema(ledger, violated, policy, count_removal=count_removal)["properties"]
-    for key, row in edit_reply.items():
-        if key not in schema_props:
+    allowed_indices: list[int] = []
+    allowed_reply: dict[str, Any] = {}
+    proposals: dict[int, EditProposal] = {}
+    for index in violated:
+        key = f"r{index}"
+        if key not in schema_props or key not in edit_reply:
             continue
+        row = copy.deepcopy(edit_reply[key])
         if "selection" in schema_props[key]["required"] and "selection" not in row:
             row["selection"] = "one"
         pinned_target_id = (
@@ -94,9 +100,33 @@ def _replay(
         pinned_target = schema_props[key]["properties"]["target"].get("const")
         if pinned_target is not None:
             row["target"] = pinned_target
-    proposals = parse_edit_proposals(
-        ledger, edit_reply, violated, policy, count_removal=count_removal
-    )
+        if row["action"] in schema_props[key]["properties"]["action"]["enum"]:
+            allowed_indices.append(index)
+            allowed_reply[key] = row
+        else:
+            # 00986d45 hardened parse_edit_proposals to reject add_missing_object on non-add
+            # rows; keep the recorded raw proposal directly so placement-binder tests stay intact.
+            with pytest.raises(ObservationAuditError):
+                parse_edit_proposals(
+                    ledger, {key: row}, (index,), policy, count_removal=count_removal
+                )
+            proposals[index] = EditProposal(
+                scope="add_missing_object",
+                target=row["target"],
+                operation=None,
+                instruction=row["instruction"],
+            )
+    if allowed_indices:
+        proposals.update(
+            parse_edit_proposals(
+                ledger,
+                allowed_reply,
+                tuple(allowed_indices),
+                policy,
+                count_removal=count_removal,
+            )
+        )
+    proposals = dict(sorted(proposals.items()))
     plan = placement_proposal_groups(
         ledger=ledger, verdicts=verdicts, proposals=proposals, policy=policy, limits=_LIMITS
     )
@@ -291,12 +321,18 @@ def _recorded_edit_inputs(
     edit_reply = copy.deepcopy(case["edit_reply"])
     schema_props = edit_schema(ledger, violated, policy, count_removal=count_removal)["properties"]
     for key, row in edit_reply.items():
-        if (
-            key in schema_props
-            and "selection" in schema_props[key]["required"]
-            and "selection" not in row
-        ):
+        if key not in schema_props:
+            continue
+        if "selection" in schema_props[key]["required"] and "selection" not in row:
             row["selection"] = "one"
+        pinned_target_id = (
+            schema_props[key]["properties"].get("target_requirement_id", {}).get("const")
+        )
+        if pinned_target_id is not None and "target_requirement_id" not in row:
+            row["target_requirement_id"] = pinned_target_id
+        if row["action"] not in schema_props[key]["properties"]["action"]["enum"]:
+            row["action"] = "needs_human"
+            row.pop("remove_count", None)
     return ledger, policy, violated, schema_props, edit_reply
 
 

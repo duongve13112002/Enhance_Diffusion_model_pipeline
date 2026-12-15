@@ -207,27 +207,83 @@ def test_repaired_proposal_retains_only_the_validated_wire_payload(project_tmp: 
 
 
 def test_mixed_existing_edit_cannot_inherit_placement_acceptance(project_tmp: Path) -> None:
-    replies = fixture._scripted_cat_calls()
-    observed = json.loads(replies[0])
-    observed["r0"]["answer"] = "no - shown but different"
-    proposed = json.loads(replies[1])
-    from tests.support.model_ledger_fixtures import audit_proposal_row
+    from image_correction.audit_service import AuditInvocation
+    from tests.support.model_ledger_fixtures import (
+        audit_proposal_row,
+        declare_standalone_exclusions,
+    )
 
-    proposed["r0"] = {
-        **audit_proposal_row(
-            requirement="a bench",
-            instruction="Correct the bench.",
-            action="existing_object:attribute",
-            target="bench",
-        ),
-        "selection": "one",
+    prompt = "a brown bench, a cat, no dog"
+    ledger = declare_standalone_exclusions(
+        fixture.make_ledger(
+            prompt,
+            [
+                ("entity", "bench"),
+                ("attribute", "brown"),
+                ("entity", "a cat"),
+                ("negative", "no dog"),
+            ],
+            negation_quotes={3: "no dog"},
+            participants={1: (0,)},
+            change_kinds={0: "attribute", 1: "attribute", 2: "object_add", 3: "object_remove"},
+        )
+    )
+    by_text = {row.text: (idx, row) for idx, row in enumerate(ledger.requirements)}
+    _, bench_row = by_text["bench"]
+    brown_idx, _ = by_text["brown"]
+    cat_idx, cat_row = by_text["a cat"]
+    answers = {
+        "bench": ("bench", "Bench is visible.", "yes - clearly shown"),
+        "brown": ("brown", "Bench is white, not brown.", "no - shown but different"),
+        "a cat": ("a cat", "Cat is absent.", "no - missing"),
+        "no dog": ("must NOT appear: no dog", "Dog is absent.", "yes - it is absent"),
     }
+    observed = {
+        f"r{idx}": {"requirement": req, "evidence": ev, "answer": ans}
+        for idx, row in enumerate(ledger.requirements)
+        for req, ev, ans in (answers[row.text],)
+    }
+    proposed = {
+        f"r{brown_idx}": {
+            **audit_proposal_row(
+                requirement="brown",
+                instruction="Make the bench brown.",
+                action="existing_object:attribute",
+                target="bench",
+            ),
+            "target_requirement_id": bench_row.id,
+            "selection": "one",
+        },
+        f"r{cat_idx}": {
+            **audit_proposal_row(
+                requirement="a cat",
+                instruction="Add a cat.",
+                action="add_missing_object",
+                target="cat",
+            ),
+            "target_requirement_id": cat_row.id,
+        },
+    }
+    keep_rows = [row for row in ledger.requirements if row.text not in {"a cat", "no dog"}]
+    place_reply = fixture.cat_reply(
+        keep={
+            f"k{pos}": {"item": row.text, "boxes": [fixture.BENCH]}
+            for pos, row in enumerate(keep_rows)
+        }
+    )
     transport = ScriptedTransport(
-        [json.dumps(observed), json.dumps(proposed), json.dumps(fixture.cat_reply())]
+        [json.dumps(observed), json.dumps(proposed), json.dumps(place_reply)]
     )
-    execution = fixture._service(project_tmp, transport, fixture.LIMITS).audit(
-        fixture._invocation(project_tmp, fixture.approved(placement_approval="review_required"))
+    base_inv = fixture._invocation(
+        project_tmp, fixture.approved(placement_approval="review_required")
     )
+    invocation = AuditInvocation(
+        request=base_inv.request.model_copy(update={"original_prompt": prompt}),
+        source_image=base_inv.source_image,
+        change_kind_ceiling=base_inv.change_kind_ceiling,
+        trusted_requirement_ledger=ledger,
+    )
+    execution = fixture._service(project_tmp, transport, fixture.LIMITS).audit(invocation)
     assert len(transport.calls) == 3
     assert execution.placement_proposal is None
     assert execution.plan.recommendation is Recommendation.REVIEW

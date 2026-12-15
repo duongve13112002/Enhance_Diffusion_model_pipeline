@@ -64,9 +64,12 @@ from tests.unit.test_removal_change_kinds import (
     WRONG,
     build,
     exclusion_items,
+    forged_edit_plan,
     gate,
     plan,
+    raw_plan,
     remove,
+    validate_payload,
 )
 
 T, W = ChangeScope.TARGET, ChangeScope.WHOLE_IMAGE
@@ -141,8 +144,16 @@ def test_pre_mortem_1_1_a_plain_or_prohibitive_negative_stays_refused(
     assert negative.requested_edit is False and negative.change_kind is None
     where = trusted.requirements.index(negative)
     states = tuple(WRONG if i == where else SAT for i in range(len(trusted.requirements)))
+    proposal = remove(target, "Remove it.")
+    reviewed = raw_plan(trusted, {where: proposal}, states)
+    forged = forged_edit_plan(
+        reviewed,
+        requirement_id=negative.id,
+        proposal=proposal,
+        change_kind=change,
+    )
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
-        plan(trusted, prompt, {where: remove(target, "Remove it.")}, states, gate(trusted))
+        validate_payload(forged, prompt, gate(trusted))
 
 
 @pytest.mark.parametrize("change", sorted(kind.value for kind in ChangeKind))
@@ -345,8 +356,15 @@ def test_pre_mortem_2_3_a_flagged_negative_cannot_drive_an_add_or_attribute_edit
     proposal = EditProposal(
         "existing_object", "hat", operation, "Change it.", selection=RegionSelection.ONE
     )
+    reviewed = raw_plan(trusted, {where: proposal}, states)
+    forged = forged_edit_plan(
+        reviewed,
+        requirement_id=trusted.requirements[where].id,
+        proposal=proposal,
+        change_kind=ChangeKind.OBJECT_REMOVE.value,
+    )
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
-        plan(trusted, prompt, {where: proposal}, states, gate(trusted))
+        validate_payload(forged, prompt, gate(trusted))
 
 
 @pytest.mark.parametrize("kind", REMOVAL_KINDS)

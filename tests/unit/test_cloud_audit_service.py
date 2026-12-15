@@ -61,7 +61,6 @@ EDIT_REPLY = {
         "instruction": "Change the lighting to twilight.",
         "action": "whole_image",
         "target": "scene",
-        "selection": "one",
     }
 }
 CAPTURE_DIRECTORY = "runs/audit-failure-capture"
@@ -80,7 +79,9 @@ def run(
     protocol: str = "observation_first_v1",
     **kwargs: object,
 ) -> tuple[CloudAudit, AuditInvocation, AuditExecution]:
-    invoked = cloud_invocation(root)
+    invoked = replace(
+        cloud_invocation(root), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     audit = cloud_audit(
         provider, root, [json.dumps(item) for item in replies], protocol, invoked, **kwargs
     )
@@ -139,7 +140,9 @@ def test_the_receipt_writer_refuses_inputs_that_do_not_match_the_paid_calls(
 ) -> None:
     # The writer's own closed refusal (mutants m8, m10): without it a short reply list would end in
     # a ``ValueError`` from ``zip`` and a foreign answerer in a pydantic error, not this code.
-    invoked = cloud_invocation(tmp_path)
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     audit = cloud_audit(
         provider,
         tmp_path,
@@ -213,7 +216,9 @@ def test_an_answer_from_another_model_is_billed_but_is_no_evidence(
     provider: str, tmp_path: Path
 ) -> None:
     other = {"model": "claude-sonnet-5-5"} if provider == "claude" else {"model_version": "other"}
-    invoked = cloud_invocation(tmp_path)
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     audit = cloud_audit(
         provider,
         tmp_path,
@@ -237,7 +242,9 @@ def test_a_refused_reply_names_its_specific_code_and_is_captured_without_a_recei
     capture = AuditReplyCapture(ProjectPaths(tmp_path), CAPTURE_DIRECTORY, 262_144)
     invalid = observations(*ALL_MET)
     invalid["r0"]["answer"] = "maybe - not sure"
-    invoked = cloud_invocation(tmp_path)
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     audit = cloud_audit(
         provider, tmp_path, [json.dumps(invalid)], "observation_first_v1", invoked, capture=capture
     )
@@ -263,7 +270,9 @@ def test_a_reply_that_is_not_json_is_captured_as_a_json_structure_failure(
     provider: str, tmp_path: Path
 ) -> None:
     capture = AuditReplyCapture(ProjectPaths(tmp_path), CAPTURE_DIRECTORY, 262_144)
-    invoked = cloud_invocation(tmp_path)
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     audit = cloud_audit(provider, tmp_path, ["{"], "observation_first_v1", invoked, capture=capture)
 
     with pytest.raises(AuditExecutionError) as refused:
@@ -276,7 +285,9 @@ def test_a_reply_that_is_not_json_is_captured_as_a_json_structure_failure(
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_a_disabled_capture_writes_nothing(provider: str, tmp_path: Path) -> None:
-    invoked = cloud_invocation(tmp_path)
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     audit = cloud_audit(provider, tmp_path, ["{"], "observation_first_v1", invoked)
 
     with pytest.raises(AuditExecutionError):
@@ -326,7 +337,9 @@ def test_a_profile_limit_below_the_calls_an_audit_needs_stops_the_audit(
     from image_correction.claude_settings import ClaudeSettings
     from tests.unit.claude_fixtures import profile
 
-    invoked = cloud_invocation(tmp_path)
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     replies = [json.dumps(observations(*ONE_WRONG)), json.dumps(EDIT_REPLY)]
     if provider == "claude":
         raw = profile()

@@ -285,6 +285,66 @@ def validate(plan: dict[str, Any], gate: ChangeKindGate | None) -> AuditPlan:
     )
 
 
+def forged_existing_edit_plan(
+    reviewed: dict[str, Any],
+    *,
+    requirement_id: str,
+    proposal: EditProposal,
+    change_kind: str,
+) -> dict[str, Any]:
+    """Verify early assemble_audit_plan refusal, then forge a raw EDIT payload for gate tests."""
+    assert reviewed["recommendation"] == "review" and not reviewed["edits"]
+    assert proposal.operation is not None
+    preserve: dict[str, list[str]] = {}
+    for row in reviewed["requirements"]:
+        if row["status"] == "satisfied" and row["kind"] != "negative":
+            preserve.setdefault(row["text"], []).append(row["id"])
+    if not preserve:
+        preserve = {"No unrelated requirement specified.": []}
+    entity_id = "entity_target_0"
+    region_id = "region_target_0"
+    return {
+        **reviewed,
+        "recommendation": "edit",
+        "open_questions": [],
+        "entities": [
+            {
+                "id": entity_id,
+                "description": proposal.target,
+                "visibility": "visible",
+                "box_xyxy_norm": None,
+            }
+        ],
+        "regions": [
+            {
+                "id": region_id,
+                "kind": "existing",
+                "target_entity_ids": [entity_id],
+                "sam_text": proposal.target,
+                "selection": (proposal.selection or RegionSelection.ONE).value,
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": f"Visible {proposal.target} selected for the edit.",
+            }
+        ],
+        "edits": [
+            {
+                "id": "edit_requirement_forged",
+                "requirement_ids": [requirement_id],
+                "operation": proposal.operation.value,
+                "target_entity_ids": [entity_id],
+                "region_ids": [region_id],
+                "reference_ids": [],
+                "change_instruction": proposal.instruction,
+                "preserve_content": list(preserve),
+                "preserve_requirement_ids": list(preserve.values()),
+                "change_kind": change_kind,
+            }
+        ],
+    }
+
+
 def fox_edit(operation: str = "attribute") -> dict[int, EditProposal]:
     return {
         0: EditProposal(
@@ -382,10 +442,20 @@ def test_each_global_kind_alone_is_allowed_at_whole_image_scope() -> None:
 
 def test_a_whole_image_permission_is_not_a_target_permission_and_back() -> None:
     trusted = ledger(fox="style")
-    plan = make_plan(trusted, fox_edit(), (WRONG, SAT, ABSENT, SAT, SAT))
+    proposals = fox_edit()
+    reviewed = make_plan(trusted, proposals, (WRONG, SAT, ABSENT, SAT, SAT))
+    judged = [
+        item for item in trusted.requirements if item.id not in trusted.negative_carrier_ids()
+    ]
+    forged = forged_existing_edit_plan(
+        reviewed,
+        requirement_id=judged[0].id,
+        proposal=proposals[0],
+        change_kind="style",
+    )
     only_whole = {(ChangeKind.STYLE, W)}
     with pytest.raises(ValidationError, match="change_kind_scope_not_permitted"):
-        validate(plan, gate_for(trusted, requested=only_whole, ceiling=only_whole))
+        validate(forged, gate_for(trusted, requested=only_whole, ceiling=only_whole))
     trusted = ledger()
     plan = make_plan(
         trusted,
@@ -408,9 +478,18 @@ def test_a_violated_negative_requirement_authorises_no_kind() -> None:
             selection=RegionSelection.ONE,
         )
     }
-    plan = make_plan(trusted, proposals, (SAT, SAT, WRONG, SAT, SAT))
+    reviewed = make_plan(trusted, proposals, (SAT, SAT, WRONG, SAT, SAT))
+    judged = [
+        item for item in trusted.requirements if item.id not in trusted.negative_carrier_ids()
+    ]
+    forged = forged_existing_edit_plan(
+        reviewed,
+        requirement_id=judged[2].id,
+        proposal=proposals[2],
+        change_kind="object_remove",
+    )
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
-        validate(plan, gate_for(trusted))
+        validate(forged, gate_for(trusted))
 
 
 def test_an_obeyed_negative_requirement_does_not_block_a_positive_attribute_edit() -> None:

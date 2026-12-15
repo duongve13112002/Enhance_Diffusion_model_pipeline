@@ -93,15 +93,16 @@ def gate(trusted: RequirementLedger, ceiling: Any = EVERYTHING, requested: Any =
     )
 
 
-def plan(
+def raw_plan(
     trusted: RequirementLedger,
-    prompt: str,
     proposals: dict[int, EditProposal],
     states: tuple[tuple[RequirementStatus, ObservationType], ...],
-    change_gate: Any,
-) -> AuditPlan:
+) -> dict[str, Any]:
     verdicts = tuple(ObservationVerdict(status, seen, "Seen.") for status, seen in states)
-    payload = assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals)
+    return assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals)
+
+
+def validate_payload(payload: dict[str, Any], prompt: str, change_gate: Any) -> AuditPlan:
     return AuditPlan.validate_payload(
         payload,
         context=AuditPlanValidationContext(
@@ -110,6 +111,76 @@ def plan(
             change_kind_gate=change_gate,
         ),
     )
+
+
+def forged_edit_plan(
+    reviewed: dict[str, Any],
+    *,
+    requirement_id: str,
+    proposal: EditProposal,
+    change_kind: str,
+) -> dict[str, Any]:
+    """Verify early assemble_audit_plan refusal, then forge a raw EDIT payload for gate tests."""
+    assert reviewed["recommendation"] == "review" and not reviewed["edits"]
+    assert proposal.operation is not None
+    preserve: dict[str, list[str]] = {}
+    for row in reviewed["requirements"]:
+        if row["status"] == "satisfied" and row["kind"] != "negative":
+            preserve.setdefault(row["text"], []).append(row["id"])
+    if not preserve:
+        preserve = {"No unrelated requirement specified.": []}
+    entity_id = "entity_target_0"
+    region_id = "region_target_0"
+    return {
+        **reviewed,
+        "recommendation": "edit",
+        "open_questions": [],
+        "entities": [
+            {
+                "id": entity_id,
+                "description": proposal.target,
+                "visibility": "visible",
+                "box_xyxy_norm": None,
+            }
+        ],
+        "regions": [
+            {
+                "id": region_id,
+                "kind": "existing",
+                "target_entity_ids": [entity_id],
+                "sam_text": proposal.target,
+                "selection": (proposal.selection or RegionSelection.ONE).value,
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": f"Visible {proposal.target} selected for the edit.",
+            }
+        ],
+        "edits": [
+            {
+                "id": "edit_requirement_forged",
+                "requirement_ids": [requirement_id],
+                "operation": proposal.operation.value,
+                "target_entity_ids": [entity_id],
+                "region_ids": [region_id],
+                "reference_ids": [],
+                "change_instruction": proposal.instruction,
+                "preserve_content": list(preserve),
+                "preserve_requirement_ids": list(preserve.values()),
+                "change_kind": change_kind,
+            }
+        ],
+    }
+
+
+def plan(
+    trusted: RequirementLedger,
+    prompt: str,
+    proposals: dict[int, EditProposal],
+    states: tuple[tuple[RequirementStatus, ObservationType], ...],
+    change_gate: Any,
+) -> AuditPlan:
+    return validate_payload(raw_plan(trusted, proposals, states), prompt, change_gate)
 
 
 def remove(target: str, instruction: str) -> EditProposal:
@@ -190,8 +261,16 @@ def test_a_no_x_constraint_bound_to_an_edit_is_still_refused(
     trusted = build(prompt, exclusion_items(entity, constraint, target, change))
     where = next(i for i, item in enumerate(trusted.requirements) if item.text == constraint)
     states = tuple(WRONG if i == where else SAT for i in range(len(trusted.requirements)))
+    proposal = remove(target, "Remove it.")
+    reviewed = raw_plan(trusted, {where: proposal}, states)
+    forged = forged_edit_plan(
+        reviewed,
+        requirement_id=trusted.requirements[where].id,
+        proposal=proposal,
+        change_kind=change,
+    )
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
-        plan(trusted, prompt, {where: remove(target, "Remove it.")}, states, gate(trusted))
+        validate_payload(forged, prompt, gate(trusted))
 
 
 @pytest.mark.parametrize(

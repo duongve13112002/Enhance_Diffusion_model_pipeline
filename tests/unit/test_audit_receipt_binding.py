@@ -86,7 +86,7 @@ def made(provider: str, root: Path) -> Made:
         transport = ScriptedTransport(
             [json.dumps(observations(*ONE_WRONG)), json.dumps(EDIT_REPLY)]
         )
-        invoked = _invocation(root, ledger())
+        invoked = _invocation(root, ledger(tagged=True))
         execution = _service(root, transport, "observation_first_v1").audit(invoked)
         identity = ConfiguredAuditIdentity("local", "local_live", "qwen35-2b", MAX_BYTES)
         return Made(provider, root, invoked.request.output_dir, execution, identity)

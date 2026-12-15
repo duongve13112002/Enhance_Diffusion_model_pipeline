@@ -98,7 +98,7 @@ def test_global_allowlist_property(
 def test_planner_whole_image_offered_only_for_untargeted_gl(
     kind: RequirementKind, targeted: bool
 ) -> None:
-    trusted = ledger()
+    trusted = ledger(tagged=True)
     changed = trusted.requirements[3].model_copy(
         update={"kind": kind, "depends_on": ("q1",) if targeted else ()}
     )
@@ -714,7 +714,7 @@ def test_global_dependency_chain_property(
 ) -> None:
     from image_correction.global_edits import global_scope_targets
 
-    trusted = ledger()
+    trusted = ledger(tagged=True)
     root = trusted.requirements[3].model_copy(
         update={"kind": RequirementKind.GLOBAL, "depends_on": ("dep",)}
     )

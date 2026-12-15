@@ -770,6 +770,7 @@ def _claude_runtime(*, role_enabled: bool) -> Any:
             # (an off capture is read for ``enabled`` only).
             output_failure_capture=SimpleNamespace(enabled=False),
         ),
+        generation_pipeline=None,
         claude=SimpleNamespace(
             enabled=True,
             roles=SimpleNamespace(verification=SimpleNamespace(enabled=role_enabled)),

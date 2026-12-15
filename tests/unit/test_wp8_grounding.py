@@ -171,7 +171,7 @@ class TrustedLedgerPlanner(RequirementPlannerService):
 
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
         return RequirementPlanningResult(
-            ledger=placement_tests.cat_ledger(),
+            ledger=placement_tests.cat_ledger(tagged=True),
             decision=PlannerServiceDecision.COMPLETE,
             fallback_used=False,
         )

@@ -411,7 +411,17 @@ def test_a_ceiling_without_object_remove_refuses_the_attested_removal_plan(
     )
     with pytest.raises(AuditExecutionError) as refused:
         _service(project_tmp, transport, "observation_first_v1").audit(invocation)
-    assert refused.value.code == "observation-audit-plan-invalid"
+    assert refused.value.code == "response_validation_failed"
+    review_transport = ScriptedTransport(
+        [_verdict_reply(ledger), _removal_reply(carrier, "needs_human")]
+    )
+    review_exec = _service(project_tmp, review_transport, "observation_first_v1").audit(
+        replace(
+            invocation,
+            request=invocation.request.model_copy(update={"request_id": "attested-audit-review"}),
+        )
+    )
+    assert review_exec.plan.recommendation.value == "review" and not review_exec.plan.edits
 
 
 def test_an_attested_negative_only_removes_or_asks_a_human(project_tmp: Path) -> None:

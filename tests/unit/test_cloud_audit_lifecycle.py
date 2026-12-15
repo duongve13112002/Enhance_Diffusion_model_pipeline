@@ -12,6 +12,7 @@ import json
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from tests.unit.test_cloud_audit_service import (
     ONE_WRONG,
     observations,
 )
+from tests.unit.test_observation_audit import ledger as trusted_ledger
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -65,7 +67,9 @@ def before_call(audit: CloudAudit, number: int, action: Callable[[], None]) -> l
 
 
 def violated(provider: str, root: Path, **kwargs: Any) -> tuple[CloudAudit, AuditInvocation]:
-    invoked = cloud_invocation(root)
+    invoked = replace(
+        cloud_invocation(root), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
     replies = [json.dumps(observations(*ONE_WRONG)), json.dumps(EDIT_REPLY)]
     return cloud_audit(provider, root, replies, "observation_first_v1", invoked, **kwargs), invoked
 
@@ -330,11 +334,17 @@ def test_a_second_job_stops_at_the_shared_limit_and_the_first_receipt_still_veri
         json.dumps(EDIT_REPLY),
         json.dumps(observations(*ONE_WRONG)),
     ]
-    invoked_a = cloud_invocation(tmp_path, name="job-a")
+    invoked_a = replace(
+        cloud_invocation(tmp_path, name="job-a"),
+        trusted_requirement_ledger=trusted_ledger(tagged=True),
+    )
     first = cloud_audit(
         "claude", tmp_path, replies, "observation_first_v1", invoked_a, configured=configured
     )
-    invoked_b = cloud_invocation(tmp_path, name="job-b")
+    invoked_b = replace(
+        cloud_invocation(tmp_path, name="job-b"),
+        trusted_requirement_ledger=trusted_ledger(tagged=True),
+    )
     second = _second_job(first, configured, tmp_path)
 
     execution = first.service.audit(invoked_a)
