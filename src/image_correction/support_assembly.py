@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import io
 import json
 import math
 import re
@@ -780,10 +781,18 @@ def _assemble_support(
             None,
         )
     region_masks, object_fit = fitted
+    box_margin_fraction, min_mask_inside_fraction = _selector_scope_thresholds(
+        request.support_preview_settings
+    )
     if any(
         region.source_selector_box_xyxy_norm is not None
         and region.id in region_masks
-        and not _within_selector_box(region_masks[region.id], region.source_selector_box_xyxy_norm)
+        and not _within_selector_box(
+            region_masks[region.id],
+            region.source_selector_box_xyxy_norm,
+            box_margin_fraction=box_margin_fraction,
+            min_mask_inside_fraction=min_mask_inside_fraction,
+        )
         for region in plan.regions
     ):
         return _pipeline_input(
@@ -1352,6 +1361,9 @@ def _resolve_regions(
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
         result_by_id = {item.query_id: item for item in response.results}
         count_sets: dict[str, tuple[SamCandidate, ...]] = {}
+        box_margin_fraction, min_mask_inside_fraction = _selector_scope_thresholds(
+            request.support_preview_settings
+        )
         for region in existing:
             result = result_by_id[region.id]
             plural_approval = request.evidence.plural_candidates.get(region.id)
@@ -1394,7 +1406,12 @@ def _resolve_regions(
                 if (
                     selector_box is not None
                     and region.selection is RegionSelection.ROI
-                    and not _within_selector_box(validated, selector_box)
+                    and not _within_selector_box(
+                        validated,
+                        selector_box,
+                        box_margin_fraction=box_margin_fraction,
+                        min_mask_inside_fraction=min_mask_inside_fraction,
+                    )
                 ):
                     continue
                 # The mask bytes are the edit authority and are bound by digest and area.
@@ -1426,7 +1443,7 @@ def _resolve_regions(
             if (
                 region.source_selector_box_xyxy_norm is not None
                 and region.selection is RegionSelection.ROI
-                and len(candidates) != 1
+                and not candidates
             ):
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "source_selector_mask_scope")
             if region.selection is RegionSelection.COUNT:
@@ -1458,7 +1475,12 @@ def _resolve_regions(
                         return _SupportFailure(
                             SupportStatus.NEEDS_REVIEW, "source_selector_unverified"
                         )
-                    if not _within_selector_box(selected.mask, box):
+                    if not _within_selector_box(
+                        selected.mask,
+                        box,
+                        box_margin_fraction=box_margin_fraction,
+                        min_mask_inside_fraction=min_mask_inside_fraction,
+                    ):
                         return _SupportFailure(
                             SupportStatus.NEEDS_REVIEW, "source_selector_mask_scope"
                         )
@@ -2726,13 +2748,76 @@ def _protected_mask(masks: tuple[bytes, ...], size: ImageSize) -> ValidatedMask 
     return combine_masks(masks, width=size.width, height=size.height)
 
 
-def _within_selector_box(mask: ValidatedMask, box: tuple[float, float, float, float]) -> bool:
-    allowed = normalized_box_to_pixels(_normalized_box(box), mask.width, mask.height)
-    actual = mask.box
+def _selector_scope_thresholds(settings: SupportPreviewSettings | None) -> tuple[float, float]:
+    """Return configured ROI selector tolerances, or strict unpadded bounds."""
+    if settings is None:
+        return 0.0, 1.0
     return (
+        settings.source_selector_box_margin_fraction,
+        settings.source_selector_min_mask_inside_fraction,
+    )
+
+
+def _within_selector_box(
+    mask: ValidatedMask,
+    box: tuple[float, float, float, float],
+    *,
+    box_margin_fraction: float = 0.0,
+    min_mask_inside_fraction: float = 1.0,
+) -> bool:
+    if (
+        isinstance(box_margin_fraction, bool)
+        or not isinstance(box_margin_fraction, (int, float))
+        or not math.isfinite(box_margin_fraction)
+        or not 0.0 <= box_margin_fraction <= 1.0
+    ):
+        raise ValueError("source selector box margin fraction is invalid")
+    if (
+        isinstance(min_mask_inside_fraction, bool)
+        or not isinstance(min_mask_inside_fraction, (int, float))
+        or not math.isfinite(min_mask_inside_fraction)
+        or not 0.0 < min_mask_inside_fraction <= 1.0
+    ):
+        raise ValueError("source selector minimum inside fraction is invalid")
+    normalized = _normalized_box(box)
+    strict_box = normalized_box_to_pixels(normalized, mask.width, mask.height)
+    actual = mask.box
+    strict_contained = (
+        strict_box.x0 <= actual.x0 < actual.x1 <= strict_box.x1
+        and strict_box.y0 <= actual.y0 < actual.y1 <= strict_box.y1
+    )
+    if strict_contained:
+        return True
+    if box_margin_fraction == 0.0 or min_mask_inside_fraction >= 1.0:
+        return False
+    margin_x = (normalized.x1 - normalized.x0) * box_margin_fraction
+    margin_y = (normalized.y1 - normalized.y0) * box_margin_fraction
+    allowed = normalized_box_to_pixels(
+        NormalizedBox(
+            x0=max(0.0, normalized.x0 - margin_x),
+            y0=max(0.0, normalized.y0 - margin_y),
+            x1=min(1.0, normalized.x1 + margin_x),
+            y1=min(1.0, normalized.y1 + margin_y),
+        ),
+        mask.width,
+        mask.height,
+    )
+    if not (
         allowed.x0 <= actual.x0 < actual.x1 <= allowed.x1
         and allowed.y0 <= actual.y0 < actual.y1 <= allowed.y1
+    ):
+        return False
+    intersection = (
+        max(strict_box.x0, actual.x0),
+        max(strict_box.y0, actual.y0),
+        min(strict_box.x1, actual.x1),
+        min(strict_box.y1, actual.y1),
     )
+    if intersection[0] >= intersection[2] or intersection[1] >= intersection[3]:
+        return False
+    with Image.open(io.BytesIO(mask.png)) as image:
+        inside_pixels = image.convert("L").crop(intersection).histogram()[255]
+    return mask.area_pixels > 0 and (inside_pixels / mask.area_pixels) >= min_mask_inside_fraction
 
 
 def _normalized_box(value: tuple[float, float, float, float]) -> NormalizedBox:

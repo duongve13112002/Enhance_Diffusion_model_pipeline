@@ -8905,6 +8905,16 @@ class SupportPreviewSettings(FrozenConfigModel):
     # largest per-group, aggregate and final support fraction a reviewed relation envelope
     # may use. Required, no source default; the profiles state 0.4, the decision 148 value.
     relation_envelope_fraction_ceiling: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    # Allowed normalized box-size expansion per edge around a VLM ROI selector box to
+    # tolerate minor detector framing overhang and pixel quantization before rejecting a
+    # candidate mask as out of scope. Required, no source default.
+    source_selector_box_margin_fraction: StrictFloat = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    # Minimum fraction of a candidate mask's pixels that must fall inside the unpadded
+    # VLM ROI selector box so minor boundary spillover passes while external masks fail
+    # closed. Required, no source default.
+    source_selector_min_mask_inside_fraction: StrictFloat = Field(
+        gt=0.0, le=1.0, allow_inf_nan=False
+    )
 
     @model_validator(mode="after")
     def relation_cap_within_ceiling(self) -> SupportPreviewSettings:

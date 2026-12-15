@@ -3015,3 +3015,78 @@ def test_load_runtime_settings_glossary_invariance_roundtrip_and_refusals(
         ) as raised:
             load_runtime_settings("configs/profile.yaml", local_root)
         assert raised.value.__cause__ is not None
+
+
+def test_source_selector_scope_settings_are_required_validated_and_overridable(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """R3/N5: ROI selector scope tolerances require explicit valid profile values."""
+    from image_correction.config import SupportPreviewSettings
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+
+    for source_yaml in ("configs/dev.yaml", "configs/services/correction.example.yaml"):
+        base_raw = yaml.safe_load((project_root / source_yaml).read_text(encoding="utf-8"))
+        for key in (
+            "source_selector_box_margin_fraction",
+            "source_selector_min_mask_inside_fraction",
+        ):
+            missing_raw = copy.deepcopy(base_raw)
+            del missing_raw["correction"]["support_preview"][key]
+            case_root = project_tmp / f"missing-{Path(source_yaml).stem}-{key}"
+            (case_root / "configs").mkdir(parents=True)
+            (case_root / "configs" / "profile.yaml").write_text(
+                yaml.safe_dump(missing_raw), encoding="utf-8"
+            )
+            with pytest.raises(ConfigurationError, match="configuration did not pass validation"):
+                load_runtime_settings("configs/profile.yaml", case_root)
+
+    base_resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    assert base_resolved.settings.correction is not None
+    base_sp = base_resolved.settings.correction.support_preview
+    assert isinstance(base_sp, SupportPreviewSettings)
+    assert base_sp.source_selector_box_margin_fraction == 0.1
+    assert base_sp.source_selector_min_mask_inside_fraction == 0.85
+
+    local_root = project_tmp / "selector-scope-override"
+    (local_root / "configs").mkdir(parents=True)
+    # Reuse tracked dev tree relative artifacts by loading from a minimal copied dev profile.
+    from tests.support.tracked_configs import copy_tracked_tree
+
+    copy_tracked_tree(project_root, local_root)
+    raw = yaml.safe_load((local_root / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    raw["correction"]["support_preview"]["source_selector_box_margin_fraction"] = 0.2
+    raw["correction"]["support_preview"]["source_selector_min_mask_inside_fraction"] = 0.7
+    override_file = local_root / "configs" / "override.yaml"
+    override_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    overridden = load_runtime_settings("configs/override.yaml", local_root)
+    assert overridden.settings.correction is not None
+    sp = overridden.settings.correction.support_preview
+    assert sp.source_selector_box_margin_fraction == 0.2
+    assert sp.source_selector_min_mask_inside_fraction == 0.7
+    assert (
+        runtime_settings_identity_payload(overridden.settings)["correction"]["support_preview"][
+            "source_selector_box_margin_fraction"
+        ]
+        == 0.2
+    )
+    assert (
+        runtime_settings_profile_payload(overridden.settings)["correction"]["support_preview"][
+            "source_selector_min_mask_inside_fraction"
+        ]
+        == 0.7
+    )
+    assert runtime_config_sha256(overridden) != runtime_config_sha256(base_resolved)
+
+    for field, bad_values in (
+        ("source_selector_box_margin_fraction", (-0.01, 1.01, float("nan"), True, None, "0.1")),
+        (
+            "source_selector_min_mask_inside_fraction",
+            (0.0, -0.1, 1.01, float("nan"), True, None, "0.85"),
+        ),
+    ):
+        for bad in bad_values:
+            bad_raw = copy.deepcopy(raw)
+            bad_raw["correction"]["support_preview"][field] = bad
+            override_file.write_text(yaml.safe_dump(bad_raw), encoding="utf-8")
+            with pytest.raises(ConfigurationError, match="configuration did not pass validation"):
+                load_runtime_settings("configs/override.yaml", local_root)

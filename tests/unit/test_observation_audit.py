@@ -7,6 +7,7 @@ import re
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -56,9 +57,11 @@ from image_correction.observation_audit import (
     observation_schema,
     parse_edit_proposals,
     parse_observations,
+    parse_placement_reply,
     placement_proposal_groups,
     preservation_goals,
     remove_count_offered,
+    validate_placement,
 )
 from image_correction.paths import ProjectPaths
 from image_correction.planner_attribution import collect_edit_provider_failures
@@ -2299,3 +2302,292 @@ def test_legacy_untagged_rows_preserve_edit_actions_except_negative_and_global(
     for key in ("r0", "r1", "r2", "r3"):
         assert v6_schema[key]["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
         assert "selection" not in v6_schema[key]["required"]
+
+
+def _windowsill_add_case(
+    *,
+    relation_type: str = "on",
+    prompt: str = "Add a small potted plant on the windowsill.",
+    object_excerpt: str = "a small potted plant",
+    relation_excerpt: str = "on the windowsill",
+    host_excerpt: str = "the windowsill",
+    left_obj: str = "Add ",
+    right_obj: str = " on",
+    left_rel: str = "plant ",
+    left_host: str = "on ",
+) -> tuple[RequirementLedger, tuple[ObservationVerdict, ...], dict[int, EditProposal]]:
+    items = [
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": object_excerpt,
+            "atomic": True,
+            "change_kind": "object_add",
+            "role": "final",
+            "left_context": left_obj,
+            "right_context": right_obj,
+            "plain_noun_phrase": True,
+            "polarity": "affirmative",
+        },
+        {
+            "segment": 0,
+            "kind": "relation",
+            "excerpt": relation_excerpt,
+            "atomic": True,
+            "change_kind": "object_add",
+            "role": "final",
+            "left_context": left_rel,
+            "right_context": ".",
+            "depends_on": [0, 2],
+            "negative_target": "none",
+            "requested_edit": False,
+            "relation_type": relation_type,
+            "relation_anchor": 2,
+            "polarity": "affirmative",
+        },
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": host_excerpt,
+            "atomic": True,
+            "change_kind": "layout",
+            "role": "final",
+            "left_context": left_host,
+            "right_context": ".",
+            "plain_noun_phrase": True,
+            "polarity": "affirmative",
+        },
+    ]
+    nv = [
+        {
+            "segment": 0,
+            "excerpt": "Add",
+            "left_context": "",
+            "right_context": f" {object_excerpt[:7]}",
+        },
+        {"segment": 0, "excerpt": ".", "left_context": host_excerpt, "right_context": ""},
+    ]
+    built = _fielded_add_ledger(prompt, items, contract_version="6", non_visual=nv)
+    by_text = {row.text: index for index, row in enumerate(built.requirements)}
+    rel_idx = by_text[relation_excerpt]
+    host_idx = by_text[host_excerpt]
+    obj_id = built.requirements[by_text[object_excerpt]].id
+    edit_policy = policy(allow_global_edit=False, placement_approval="approved_scope")
+    parsed = parse_edit_proposals(
+        built,
+        {
+            f"r{rel_idx}": {
+                "requirement": relation_excerpt,
+                "instruction": prompt,
+                "action": "add_missing_object",
+                "target": object_excerpt,
+                "target_requirement_id": obj_id,
+            }
+        },
+        (rel_idx,),
+        edit_policy,
+    )
+    verdict_tuple = tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED if i == rel_idx else RequirementStatus.SATISFIED,
+            ObservationType.NOT_OBSERVED if i == rel_idx else ObservationType.VISIBLE,
+            "Host visible." if i == host_idx else "Checked.",
+        )
+        for i in range(len(built.requirements))
+    )
+    return built, verdict_tuple, parsed
+
+
+def test_on_relation_checks_surface_width_not_2d_area_for_tall_objects() -> None:
+    """Defect 1A (edit-obj-01): tall object on thin horizontal 'on' surface passes width check."""
+    built, verdict_tuple, parsed = _windowsill_add_case()
+    limits = PlacementLimits(
+        max_placements_per_audit=1,
+        min_box_area_fraction=0.002,
+        max_box_area_fraction=0.25,
+        max_occlusion_fraction=1.0,
+        min_host_contact_fraction=0.2,
+        host_match_min_iou=0.9,
+        max_adjacency_gap_fraction=0.05,
+        max_instance_scale_ratio=3.0,
+        max_schema_repairs=1,
+        request_timeout_seconds=30.0,
+        max_placement_context_bytes=4096,
+        automatic=True,
+        ordinal_requests=True,
+        host_contact_base_fraction=0.25,
+    )
+    edit_policy = policy(allow_global_edit=False, placement_approval="approved_scope")
+    plan = placement_proposal_groups(
+        ledger=built, verdicts=verdict_tuple, proposals=parsed, policy=edit_policy, limits=limits
+    )
+    assert not plan.failures
+    (group,) = plan.groups
+    sill = [215, 451, 899, 498]  # width 0.684, height 0.047, area 0.032148
+
+    def _run(new_box: list[int], existing_boxes: list[list[int]] | None = None):  # type: ignore[no-untyped-def]
+        reply_payload = {
+            "object": "a small potted plant",
+            "count_form": "unquantified",
+            "count_value": 1,
+            "count_span": "a small potted plant",
+            "existing_boxes": existing_boxes or [],
+            "visible_count": len(existing_boxes or []),
+            "anchor": {
+                "name": "the windowsill",
+                "relation": "on",
+                "keep_item": "k0",
+                "box": sill,
+            },
+            "keep": {"k0": {"item": "the windowsill", "boxes": [sill]}},
+            "scene_objects": [],
+            "new_boxes": [new_box],
+            "status": "proposed",
+        }
+        return validate_placement(
+            built,
+            group,
+            parse_placement_reply(built, group, limits, reply_payload),
+            limits,
+            original_prompt="Add a small potted plant on the windowsill.",
+        )
+
+    # Tall potted plant (area 0.0405 >= sill area 0.032148, width 0.150 <= 0.684) passes.
+    tall_decision = _run([240, 220, 390, 490])
+    assert tall_decision.code is None
+
+    # Equal width at a shifted offset (0.900-0.216=0.684 vs 0.899-0.215=0.6839999999999999) passes.
+    equal_width = _run([216, 410, 900, 490])
+    assert equal_width.code is None
+
+    # Object wider than the windowsill surface (0.700 > 0.684) is still refused.
+    too_wide = _run([200, 410, 900, 490])
+    assert too_wide.code is PlacementCode.SCALE_IMPLAUSIBLE
+
+
+def test_in_relation_retains_containment_area_scale_refusal() -> None:
+    """Containment host ('in') still refuses added objects with area >= host area."""
+    prompt = "Add a painting in the frame."
+    built, verdict_tuple, parsed = _windowsill_add_case(
+        relation_type="in",
+        prompt=prompt,
+        object_excerpt="a painting",
+        relation_excerpt="in the frame",
+        host_excerpt="the frame",
+        left_obj="Add ",
+        right_obj=" in",
+        left_rel="painting ",
+        left_host="in ",
+    )
+    limits = PlacementLimits(
+        max_placements_per_audit=1,
+        min_box_area_fraction=0.002,
+        max_box_area_fraction=0.25,
+        max_occlusion_fraction=1.0,
+        min_host_contact_fraction=0.5,
+        host_match_min_iou=0.9,
+        max_adjacency_gap_fraction=0.05,
+        max_instance_scale_ratio=3.0,
+        max_schema_repairs=1,
+        request_timeout_seconds=30.0,
+        max_placement_context_bytes=4096,
+        automatic=True,
+        ordinal_requests=True,
+        host_contact_base_fraction=0.25,
+    )
+    edit_policy = policy(allow_global_edit=False, placement_approval="approved_scope")
+    (group,) = placement_proposal_groups(
+        ledger=built, verdicts=verdict_tuple, proposals=parsed, policy=edit_policy, limits=limits
+    ).groups
+    frame = [250, 250, 500, 500]  # area 0.0625, width 0.250
+
+    def _run(new_box: list[int]):  # type: ignore[no-untyped-def]
+        reply_payload = {
+            "object": "a painting",
+            "count_form": "unquantified",
+            "count_value": 1,
+            "count_span": "a painting",
+            "existing_boxes": [],
+            "visible_count": 0,
+            "anchor": {"name": "the frame", "relation": "in", "keep_item": "k0", "box": frame},
+            "keep": {"k0": {"item": "the frame", "boxes": [frame]}},
+            "scene_objects": [],
+            "new_boxes": [new_box],
+            "status": "proposed",
+        }
+        return validate_placement(
+            built,
+            group,
+            parse_placement_reply(built, group, limits, reply_payload),
+            limits,
+            original_prompt=prompt,
+        )
+
+    # Narrower width (0.200 <= 0.250) but area 0.064 >= 0.0625 refuses for 'in' containment.
+    oversized_area = _run([300, 100, 500, 420])
+    assert oversized_area.code is PlacementCode.SCALE_IMPLAUSIBLE
+
+    inside = _run([300, 280, 450, 480])  # area 0.030 < 0.0625
+    assert inside.code is None
+
+
+def test_edit_obj_01_r20_instance_scale_ratio_behavior() -> None:
+    """lr779-edit-obj-01-r20 boxes pass host width/area and hit instance-scale at ratio 3.0."""
+    built, verdict_tuple, parsed = _windowsill_add_case()
+    base_limits = PlacementLimits(
+        max_placements_per_audit=1,
+        min_box_area_fraction=0.002,
+        max_box_area_fraction=0.25,
+        max_occlusion_fraction=0.2,
+        min_host_contact_fraction=0.2,
+        host_match_min_iou=0.9,
+        max_adjacency_gap_fraction=0.05,
+        max_instance_scale_ratio=3.0,
+        max_schema_repairs=1,
+        request_timeout_seconds=30.0,
+        max_placement_context_bytes=4096,
+        automatic=True,
+        ordinal_requests=True,
+        host_contact_base_fraction=0.25,
+    )
+    edit_policy = policy(allow_global_edit=False, placement_approval="approved_scope")
+    (group,) = placement_proposal_groups(
+        ledger=built,
+        verdicts=verdict_tuple,
+        proposals=parsed,
+        policy=edit_policy,
+        limits=base_limits,
+    ).groups
+    sill = [215, 451, 899, 498]
+    r20_reply = {
+        "object": "a small potted plant",
+        "count_form": "unquantified",
+        "count_value": 1,
+        "count_span": "a small potted plant",
+        "existing_boxes": [[54, 0, 210, 183]],
+        "visible_count": 1,
+        "anchor": {"name": "the windowsill", "relation": "on", "keep_item": "k0", "box": sill},
+        "keep": {"k0": {"item": "the windowsill", "boxes": [sill]}},
+        "scene_objects": [],
+        "new_boxes": [[240, 410, 300, 490]],
+        "status": "proposed",
+    }
+    ratio_3 = validate_placement(
+        built,
+        group,
+        parse_placement_reply(built, group, base_limits, r20_reply),
+        base_limits,
+        original_prompt="Add a small potted plant on the windowsill.",
+    )
+    assert ratio_3.code is PlacementCode.SCALE_IMPLAUSIBLE
+    assert ratio_3.detail == "1 requested, 0 pass the instance-scale check"
+
+    wider_ratio = replace(base_limits, max_instance_scale_ratio=6.0)
+    ratio_6 = validate_placement(
+        built,
+        group,
+        parse_placement_reply(built, group, wider_ratio, r20_reply),
+        wider_ratio,
+        original_prompt="Add a small potted plant on the windowsill.",
+    )
+    assert ratio_6.code is None

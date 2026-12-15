@@ -15,6 +15,7 @@ from PIL import Image
 import image_correction.support_assembly as assembly_module
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, EditOperationKind
 from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
+from image_correction.config import SupportPreviewSettings
 from image_correction.contracts import CorrectionPolicy
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
@@ -385,15 +386,24 @@ def _request(
 
 
 class SamExecutor:
-    def __init__(self, masks: tuple[bytes, ...], *, status: str = "detected") -> None:
+    def __init__(
+        self,
+        masks: tuple[bytes, ...],
+        *,
+        status: str = "detected",
+        width: int = 8,
+        height: int = 8,
+    ) -> None:
         self.masks = masks
         self.status = status
+        self.width = width
+        self.height = height
         self.calls = 0
 
     def response_for(self, work_item):  # type: ignore[no-untyped-def]
         candidates = []
         for index, mask in enumerate(self.masks):
-            validated = validate_mask_png(mask, width=8, height=8)
+            validated = validate_mask_png(mask, width=self.width, height=self.height)
             candidates.append(
                 SamCandidate(
                     candidate_id=f"candidate-{index + 1}",
@@ -2460,4 +2470,257 @@ def test_support_assembly_rejects_invalid_host_contact_base_fraction(
             sam_executor=SamExecutor(()),
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
             host_contact_base_fraction=bad_fraction,
+        )
+
+
+def _selector_preview_settings(
+    *, margin_fraction: float = 0.1, min_inside_fraction: float = 0.85
+) -> SupportPreviewSettings:
+    return SupportPreviewSettings(
+        envelope_dilation_px=0,
+        max_envelope_fraction=0.4,
+        max_plural_candidates=8,
+        preview_max_side=128,
+        expected_external_sam_provenance=None,
+        relation_envelope_mode="disabled",
+        same_instance_min_overlap=0.5,
+        relation_envelope_fraction_ceiling=0.4,
+        source_selector_box_margin_fraction=margin_fraction,
+        source_selector_min_mask_inside_fraction=min_inside_fraction,
+    )
+
+
+def _sized_mask(box: tuple[int, int, int, int], width: int, height: int) -> bytes:
+    image = Image.new("L", (width, height), 0)
+    image.paste(255, box)
+    return encode_binary_mask(image)
+
+
+def _roi_selector_request(
+    box: tuple[float, float, float, float],
+    *,
+    width: int = 100,
+    height: int = 100,
+    support_preview_settings: SupportPreviewSettings | None = None,
+) -> SupportAssemblyRequest:
+    output = io.BytesIO()
+    Image.new("RGB", (width, height), (10, 20, 30)).save(output, format="PNG")
+    source_bytes = output.getvalue()
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+    base = _request()
+    assert base.evidence is not None
+    data = base.reviewed_plan.plan.model_dump(mode="json")
+    data["regions"][0].update(
+        selection="roi",
+        selector_box_xyxy_norm=list(box),
+        source_selector_box_xyxy_norm=list(box),
+    )
+    plan = AuditPlan.validate_payload(
+        data, context=AuditPlanValidationContext(original_prompt=PROMPT, policy=base.policy)
+    )
+    digest = canonical_plan_sha256(plan)
+    replay = ReviewedPlanReplay(
+        plan=plan,
+        provenance=base.reviewed_plan.provenance.model_copy(
+            update={"plan_sha256": digest, "source_sha256": source_sha}
+        ),
+    )
+    return replace(
+        base,
+        source_bytes=source_bytes,
+        reviewed_plan=replay,
+        evidence=replace(base.evidence, plan_sha256=digest, source_sha256=source_sha),
+        max_image_pixels=width * height,
+        support_preview_settings=support_preview_settings,
+    )
+
+
+def test_source_selector_scope_allows_configured_boundary_overhang() -> None:
+    box = (0.20, 0.20, 0.50, 0.50)
+    overhanging = _sized_mask((18, 20, 50, 50), 100, 100)
+    sam = SamExecutor((overhanging,), width=100, height=100)
+
+    # Without preview settings, strict unpadded bounds reject overhang.
+    strict_req = _approved(_roi_selector_request(box, support_preview_settings=None), sam)
+    strict_work = assemble_correction_pipeline_input(
+        strict_req, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert strict_work.support_status is SupportStatus.NEEDS_REVIEW
+    assert strict_work.support_reason_code == "source_selector_mask_scope"
+
+    # Configured margin 0.1 (3px on 30px box) + inside 0.85 (900/960=0.9375) admits overhang.
+    configured_req = _approved(
+        _roi_selector_request(
+            box,
+            support_preview_settings=_selector_preview_settings(
+                margin_fraction=0.1, min_inside_fraction=0.85
+            ),
+        ),
+        sam,
+    )
+    configured_work = assemble_correction_pipeline_input(
+        configured_req, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert configured_work.support_status is SupportStatus.READY
+    assert configured_work.edit_request is not None
+    assert configured_work.edit_request.native_mask is not None
+    assert configured_work.edit_request.native_mask.image.data == overhanging
+
+    # Tightening either margin (0.03 -> 1px) or inside fraction (0.95 > 0.9375) refuses it.
+    for tight_settings in (
+        _selector_preview_settings(margin_fraction=0.03, min_inside_fraction=0.85),
+        _selector_preview_settings(margin_fraction=0.1, min_inside_fraction=0.95),
+    ):
+        tight_req = _approved(
+            _roi_selector_request(box, support_preview_settings=tight_settings), sam
+        )
+        tight_work = assemble_correction_pipeline_input(
+            tight_req, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        )
+        assert tight_work.support_status is SupportStatus.NEEDS_REVIEW
+        assert tight_work.support_reason_code == "source_selector_mask_scope"
+
+    # Widening margin (0.2 -> 6px) admits a 4px overhang that 0.1 refuses (inside 900/1020=0.882).
+    wider_mask = _sized_mask((16, 20, 50, 50), 100, 100)
+    wider_sam = SamExecutor((wider_mask,), width=100, height=100)
+    default_refused = assemble_correction_pipeline_input(
+        _approved(
+            _roi_selector_request(
+                box,
+                support_preview_settings=_selector_preview_settings(
+                    margin_fraction=0.1, min_inside_fraction=0.85
+                ),
+            ),
+            wider_sam,
+        ),
+        sam_executor=wider_sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert default_refused.support_reason_code == "source_selector_mask_scope"
+    widened_ready = assemble_correction_pipeline_input(
+        _approved(
+            _roi_selector_request(
+                box,
+                support_preview_settings=_selector_preview_settings(
+                    margin_fraction=0.2, min_inside_fraction=0.85
+                ),
+            ),
+            wider_sam,
+        ),
+        sam_executor=wider_sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert widened_ready.support_status is SupportStatus.READY
+
+    # Realistic edit-neg-03 canvas (1536x1024, [0.093, 0.252, 0.3125, 0.915]) with overhang.
+    r13_box = (0.093, 0.252, 0.3125, 0.915)
+    # strict pixels ~ (142, 258, 480, 937); 15px left overhang and 18px bottom overhang stay < 10%
+    # of (338x679) box size with ~93.2% pixels inside strict box.
+    r13_mask = _sized_mask((127, 258, 480, 955), 1536, 1024)
+    r13_sam = SamExecutor((r13_mask,), width=1536, height=1024)
+    r13_work = assemble_correction_pipeline_input(
+        _approved(
+            _roi_selector_request(
+                r13_box,
+                width=1536,
+                height=1024,
+                support_preview_settings=_selector_preview_settings(),
+            ),
+            r13_sam,
+        ),
+        sam_executor=r13_sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert r13_work.support_status is SupportStatus.READY
+
+
+@pytest.mark.parametrize(
+    "mask_box",
+    [
+        (15, 20, 50, 50),  # exceeds 10% margin (margin x0 = 17)
+        (17, 20, 20, 50),  # inside padded box but 0% inside strict box
+        (17, 20, 22, 50),  # inside padded box, only 40% (< 85%) inside strict box
+    ],
+)
+def test_source_selector_scope_refuses_external_and_low_inside_masks(
+    mask_box: tuple[int, int, int, int],
+) -> None:
+    box = (0.20, 0.20, 0.50, 0.50)
+    sam = SamExecutor((_sized_mask(mask_box, 100, 100),), width=100, height=100)
+    request = _approved(
+        _roi_selector_request(box, support_preview_settings=_selector_preview_settings()),
+        sam,
+    )
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert work.support_reason_code == "source_selector_mask_scope"
+
+
+def test_source_selector_roi_selects_trusted_candidate_among_multiple_in_box() -> None:
+    box = (0.20, 0.20, 0.50, 0.50)
+    primary = _sized_mask((18, 20, 50, 50), 100, 100)
+    fragment = _sized_mask((25, 25, 40, 40), 100, 100)
+    outside = _sized_mask((0, 0, 15, 15), 100, 100)
+
+    # Two in-box candidates select the approved candidate rather than failing scope.
+    sam_both_in = SamExecutor((primary, fragment), width=100, height=100)
+    ready_work = assemble_correction_pipeline_input(
+        _approved(
+            _roi_selector_request(box, support_preview_settings=_selector_preview_settings()),
+            sam_both_in,
+            candidate_id="candidate-1",
+        ),
+        sam_executor=sam_both_in,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert ready_work.support_status is SupportStatus.READY
+    assert ready_work.edit_request is not None
+    assert ready_work.edit_request.native_mask is not None
+    assert ready_work.edit_request.native_mask.image.data == primary
+
+    # Approved out-of-scope candidate is rejected even when another untrusted candidate fits.
+    sam_mixed = SamExecutor((outside, fragment), width=100, height=100)
+    unverified_work = assemble_correction_pipeline_input(
+        _approved(
+            _roi_selector_request(box, support_preview_settings=_selector_preview_settings()),
+            sam_mixed,
+            candidate_id="candidate-1",
+        ),
+        sam_executor=sam_mixed,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert unverified_work.support_status is SupportStatus.NEEDS_REVIEW
+    assert unverified_work.support_reason_code == "source_selector_unverified"
+
+    # Zero in-box candidates always fail closed with source_selector_mask_scope.
+    sam_none_in = SamExecutor((outside,), width=100, height=100)
+    scope_work = assemble_correction_pipeline_input(
+        _approved(
+            _roi_selector_request(box, support_preview_settings=_selector_preview_settings()),
+            sam_none_in,
+        ),
+        sam_executor=sam_none_in,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert scope_work.support_status is SupportStatus.NEEDS_REVIEW
+    assert scope_work.support_reason_code == "source_selector_mask_scope"
+
+
+@pytest.mark.parametrize("bad_margin", [-0.1, 1.1, float("nan"), float("inf"), True])
+def test_within_selector_box_rejects_invalid_margin_fraction(bad_margin: Any) -> None:
+    validated = validate_mask_png(_mask((1, 1, 5, 6)), width=8, height=8)
+    with pytest.raises(ValueError, match="source selector box margin fraction"):
+        assembly_module._within_selector_box(
+            validated, (0.125, 0.125, 0.625, 0.75), box_margin_fraction=bad_margin
+        )
+
+
+@pytest.mark.parametrize("bad_inside", [0.0, -0.1, 1.1, float("nan"), float("inf"), True])
+def test_within_selector_box_rejects_invalid_inside_fraction(bad_inside: Any) -> None:
+    validated = validate_mask_png(_mask((1, 1, 5, 6)), width=8, height=8)
+    with pytest.raises(ValueError, match="source selector minimum inside fraction"):
+        assembly_module._within_selector_box(
+            validated, (0.125, 0.125, 0.625, 0.75), min_mask_inside_fraction=bad_inside
         )

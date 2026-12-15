@@ -66,7 +66,9 @@ def restore_pre_plretry_fresh_leaf(payload: dict[str, Any]) -> dict[str, Any]:
 # T19 added ``requirement_planner.count_reader_failure_capture`` and (for automatic profiles)
 # ``correction.review.automatic_count_removal.tie_break_policy: refuse_ambiguous``; stripping
 # only those T19 keys via ``restore_pre_t19_count_reader_and_tie_break`` reproduces the pre-T19
-# digests below.
+# digests below. N5 added ``correction.support_preview.source_selector_box_margin_fraction: 0.1``
+# and ``correction.support_preview.source_selector_min_mask_inside_fraction: 0.85``; stripping
+# those two keys via ``restore_pre_n5_source_selector_scope`` reproduces the pre-N5 digests below.
 PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "549ba946040b2744023f816341636f036bf9c4328ad262a955824bcbe63cd3da"
@@ -87,7 +89,7 @@ PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
         "d7967fbe529fa3cfcf8049bb6f9666121691da6f924784d5ac660f7ca7ea15d2"
     ),
 }
-EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
+PRE_N5_EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "ccb94791e53a1ef595de5a8da463756ed706845d835e9f3b10077c34f81fcf0b"
     ),
@@ -105,6 +107,26 @@ EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
         "33b74f648a01cea2261a33c333f4c78f7ec5d0d2d382a001ca1968e0ed4701f2"
+    ),
+}
+EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "85f8e2fed0f8f465af617c90cf2e232679198eef0e5fc9dade2ac102c631266c"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "33aff867f26229d4917b3961628a837f56da251fdd8064260a97b9254a7538bb"
+    ),
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "63b9dea23adb4d7243fb2d0137d2b088f358a2aa69cf6b15d0154e5cf97df6a1"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "6fba16028a5a55c620c15819f959f3e984b39ecd3969231566dc8c915cb022f4"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "8e97cd07244d8b9e6eca65e9b9e10c930acb4c601ecfff873edc987d4c9113c7"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
+        "2b9a0696c3931cb5043bff34187e1699d742e9dd5a52cc6f5503fbee9dec6fea"
     ),
 }
 
@@ -316,12 +338,36 @@ def restore_pre_945_second_look(payload: dict[str, Any]) -> dict[str, Any]:
     if pipeline is not None:
         verification = pipeline["retrieval"]["reference_verification"]
         assert verification.pop("second_look")["mode"] == "off"
-    # Decisions 950, RC-6, T19, and 973 came after 945, so pins predating 945 predate them too.
-    return restore_pre_973_mask_dilation_scope(
-        restore_pre_t19_count_reader_and_tie_break(
-            restore_pre_rc6_plural_approval(restore_pre_950_identity_judge(payload))
+    # Decisions 950, RC-6, T19, 973, and N5 came after 945, so pins predating 945 predate them too.
+    return restore_pre_n5_source_selector_scope(
+        restore_pre_973_mask_dilation_scope(
+            restore_pre_t19_count_reader_and_tie_break(
+                restore_pre_rc6_plural_approval(restore_pre_950_identity_judge(payload))
+            )
         )
     )
+
+
+_COMMITTED_SOURCE_SELECTOR_BOX_MARGIN_FRACTION = 0.1
+_COMMITTED_SOURCE_SELECTOR_MIN_MASK_INSIDE_FRACTION = 0.85
+
+
+def restore_pre_n5_source_selector_scope(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove N5 ``support_preview`` source-selector scope thresholds before pin checks."""
+    correction = payload.get("correction")
+    preview = correction.get("support_preview") if isinstance(correction, dict) else None
+    if isinstance(preview, dict):
+        if "source_selector_box_margin_fraction" in preview:
+            assert (
+                preview.pop("source_selector_box_margin_fraction")
+                == _COMMITTED_SOURCE_SELECTOR_BOX_MARGIN_FRACTION
+            )
+        if "source_selector_min_mask_inside_fraction" in preview:
+            assert (
+                preview.pop("source_selector_min_mask_inside_fraction")
+                == _COMMITTED_SOURCE_SELECTOR_MIN_MASK_INSIDE_FRACTION
+            )
+    return payload
 
 
 def restore_pre_973_mask_dilation_scope(payload: dict[str, Any]) -> dict[str, Any]:
@@ -427,6 +473,10 @@ _T19_TIE_BREAK_LINE_BYTES = b"\n      tie_break_policy: refuse_ambiguous\n"
 
 
 _DECISION_973_MASK_DILATION_SCOPE_BYTES = b"\n      mask_dilation_scope: all\n"
+_N5_SOURCE_SELECTOR_SCOPE_BYTES = (
+    b"\n    source_selector_box_margin_fraction: 0.1\n"
+    b"    source_selector_min_mask_inside_fraction: 0.85\n"
+)
 
 
 def pre_t19_base_profile_bytes(data: bytes) -> bytes:
@@ -442,6 +492,12 @@ def pre_973_mask_dilation_scope_profile_bytes(data: bytes) -> bytes:
     """Remove Decision 973 ``mask_dilation_scope: all`` lines from raw base YAML bytes."""
     assert data.count(_DECISION_973_MASK_DILATION_SCOPE_BYTES) >= 1
     return data.replace(_DECISION_973_MASK_DILATION_SCOPE_BYTES, b"\n")
+
+
+def pre_n5_source_selector_scope_profile_bytes(data: bytes) -> bytes:
+    """Remove N5 ROI selector scope tolerance lines from raw base YAML bytes."""
+    assert data.count(_N5_SOURCE_SELECTOR_SCOPE_BYTES) == 1
+    return data.replace(_N5_SOURCE_SELECTOR_SCOPE_BYTES, b"\n")
 
 
 _SECOND_LOOK_HEAD_945 = b"      second_look:"

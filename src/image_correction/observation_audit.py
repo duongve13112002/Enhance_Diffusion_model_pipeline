@@ -4560,6 +4560,19 @@ def _area(box: Box) -> float:
     return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
 
 
+def _width(box: Box) -> float:
+    return max(0.0, box[2] - box[0])
+
+
+def _exceeds_host_scale(anchor: PlacementAnchor, box: Box) -> bool:
+    """Whether an added footprint exceeds its host's support width ('on') or area ('in')."""
+    if anchor.relation == "on":
+        box_width = _width(box)
+        host_width = _width(anchor.box)
+        return box_width > host_width and not math.isclose(box_width, host_width)
+    return _area(box) >= _area(anchor.box)
+
+
 def _intersection(left: Box, right: Box) -> float:
     width = min(left[2], right[2]) - max(left[0], right[0])
     height = min(left[3], right[3]) - max(left[1], right[1])
@@ -5153,7 +5166,7 @@ def _validate_placement(
     if (
         anchor is not None
         and anchor.relation in _HOST_RELATIONS
-        and any(_area(box) >= _area(anchor.box) for box in reply.new_boxes)
+        and any(_exceeds_host_scale(anchor, box) for box in reply.new_boxes)
     ):
         return reject(PlacementCode.SCALE_IMPLAUSIBLE)
     if reply.existing_boxes:

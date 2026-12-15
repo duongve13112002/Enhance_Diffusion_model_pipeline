@@ -41,6 +41,8 @@ def masked_request(user_mask: bytes | None, **values: Any) -> Any:
         relation_envelope_mode="disabled",
         same_instance_min_overlap=0.5,
         relation_envelope_fraction_ceiling=0.4,
+        source_selector_box_margin_fraction=0.1,
+        source_selector_min_mask_inside_fraction=0.85,
     )
     return replace(request, support_preview_settings=settings), sam
 

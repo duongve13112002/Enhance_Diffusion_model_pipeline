@@ -127,8 +127,10 @@ from image_correction.reviewed_authorizations import (
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.profile_identity_history import (
     EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
+    PRE_N5_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     pre_candidate_check_profile_payload,
+    restore_pre_n5_source_selector_scope,
     restore_pre_t19_count_reader_and_tie_break,
 )
 from tests.support.qualification_migration import (
@@ -878,9 +880,14 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_mismatch_edits is False
     if profile in EMBEDDING_LISTENER_RETIREMENT_DIGESTS:
         assert runtime_config_sha256(resolved) == EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
-        pre_t19 = restore_pre_t19_count_reader_and_tie_break(
+        pre_n5 = restore_pre_n5_source_selector_scope(
             runtime_settings_identity_payload(resolved.settings)
         )
+        assert (
+            hashlib.sha256(_canonical_json(pre_n5)).hexdigest()
+            == PRE_N5_EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
+        )
+        pre_t19 = restore_pre_t19_count_reader_and_tie_break(pre_n5)
         assert (
             hashlib.sha256(_canonical_json(pre_t19)).hexdigest()
             == PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
