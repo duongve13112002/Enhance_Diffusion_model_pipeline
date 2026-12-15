@@ -188,6 +188,7 @@ def make_ledger(
     relations: dict[int, tuple[str, int]] | None = None,
     negation_quotes: dict[int, str] | None = None,
     participants: dict[int, tuple[int, ...]] | None = None,
+    change_kinds: dict[int, str] | None = None,
 ) -> RequirementLedger:
     """A planner-double ledger; ``stated`` makes it a v3 reply whose checked items say each text
     is a plain noun phrase (the model's statement that earns automatic reference authority).
@@ -226,6 +227,9 @@ def make_ledger(
     if participants is not None:
         for index, targets in participants.items():
             entries[index]["depends_on"] = list(targets)
+    if change_kinds is not None:
+        for index, change_kind in change_kinds.items():
+            entries[index]["change_kind"] = change_kind
     payload = RequirementPlannerPayload.model_validate(
         {
             "contract_version": "3",
@@ -267,7 +271,7 @@ def _ledger_of(
     )
 
 
-def cat_ledger(*, stated: bool = False) -> RequirementLedger:
+def cat_ledger(*, stated: bool = False, tagged: bool = False) -> RequirementLedger:
     ledger = make_ledger(
         CAT_PROMPT,
         [
@@ -278,6 +282,11 @@ def cat_ledger(*, stated: bool = False) -> RequirementLedger:
         ],
         stated=stated,
         negation_quotes={3: "no dog"},
+        change_kinds=(
+            {0: "object_add", 1: "background", 2: "object_add", 3: "object_remove"}
+            if tagged
+            else None
+        ),
     )
     return declare_standalone_exclusions(ledger)
 
@@ -1282,11 +1291,13 @@ def _invocation(root: Path, policy: CorrectionPolicy, name: str = "placement-aud
         request=request,
         source_image=source,
         change_kind_ceiling=UNGATED_CHANGE_KINDS,
-        trusted_requirement_ledger=cat_ledger(),
+        trusted_requirement_ledger=cat_ledger(tagged=True),
     )
 
 
 def _scripted_cat_calls(target: str = "cat") -> list[str]:
+    tagged = cat_ledger(tagged=True)
+    cat_id = tagged.requirements[2].id
     observed = {
         "r0": {"requirement": "a bench", "evidence": "A bench.", "answer": "yes - clearly shown"},
         "r1": {"requirement": "in a park", "evidence": "A park.", "answer": "yes - clearly shown"},
@@ -1303,7 +1314,7 @@ def _scripted_cat_calls(target: str = "cat") -> list[str]:
             "instruction": "Add a cat sitting on the grass.",
             "action": "add_missing_object",
             "target": target,
-            "selection": "one",
+            "target_requirement_id": cat_id,
         }
     }
     return [json.dumps(observed), json.dumps(proposed)]
@@ -1442,6 +1453,8 @@ def test_an_unresolved_call_limit_refuses_the_audit_before_any_call(
 
 
 def _bench_and_cat_calls() -> list[str]:
+    tagged = cat_ledger(tagged=True)
+    bench_id = tagged.requirements[0].id
     observed = json.loads(_scripted_cat_calls()[0])
     observed["r0"].update(evidence="No bench.", answer="no - missing")
     proposed = json.loads(_scripted_cat_calls()[1])
@@ -1450,7 +1463,7 @@ def _bench_and_cat_calls() -> list[str]:
         "instruction": "Add a park bench.",
         "action": "add_missing_object",
         "target": "bench",
-        "selection": "one",
+        "target_requirement_id": bench_id,
     }
     return [json.dumps(observed), json.dumps(proposed)]
 
@@ -9005,14 +9018,15 @@ def test_r5_f1_unbound_and_retained_dependents_fail_closed() -> None:
     g_bowl = g_by[("bowl", RequirementKind.ENTITY)]
     g_red = g_by[("red", RequirementKind.ATTRIBUTE)]
     schema_gen = edit_schema(gen_ledger, (g_bowl, g_red), prop_policy)
-    assert (
-        "add_missing_object"
-        in schema_gen["properties"][f"r{g_bowl}"]["properties"]["action"]["enum"]
-    )
-    assert (
-        "add_missing_object"
-        in schema_gen["properties"][f"r{g_red}"]["properties"]["action"]["enum"]
-    )
+    assert schema_gen["properties"][f"r{g_bowl}"]["properties"]["action"]["enum"] == [
+        "needs_human",
+        "already_ok",
+    ]
+    assert schema_gen["properties"][f"r{g_red}"]["properties"]["action"]["enum"] == [
+        "needs_human",
+        "already_ok",
+    ]
+    assert "target_requirement_id" not in schema_gen["properties"][f"r{g_red}"]["required"]
 
     g_verdicts = tuple(
         ObservationVerdict(
@@ -9233,15 +9247,16 @@ def test_r5_f1_unbound_and_retained_dependents_fail_closed() -> None:
     e_woman = e_by[("the woman", RequirementKind.ENTITY)]
     e_smile = e_by[("smile", RequirementKind.EVENT)]
     schema_edit = edit_schema(edit_ledger, (e_bowl, e_woman, e_smile), prop_policy)
-    for idx in (e_bowl, e_smile):
-        assert (
-            "add_missing_object"
-            in schema_edit["properties"][f"r{idx}"]["properties"]["action"]["enum"]
-        )
     assert (
         "add_missing_object"
-        not in schema_edit["properties"][f"r{e_woman}"]["properties"]["action"]["enum"]
+        in schema_edit["properties"][f"r{e_bowl}"]["properties"]["action"]["enum"]
     )
+    for idx in (e_woman, e_smile):
+        assert schema_edit["properties"][f"r{idx}"]["properties"]["action"]["enum"] == [
+            "needs_human",
+            "already_ok",
+        ]
+        assert "target_requirement_id" not in schema_edit["properties"][f"r{idx}"]["required"]
 
     # [bowl, smile(retained)] merged under "bowl".
     verdicts_bowl_smile = tuple(

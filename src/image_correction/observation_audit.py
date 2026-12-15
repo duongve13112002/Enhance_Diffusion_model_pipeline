@@ -75,7 +75,15 @@ from image_correction.audit_plan import (
     count_removal_names,
     count_removals_meet,
 )
-from image_correction.change_kinds import ChangeKind, ChangeScope
+from image_correction.change_kinds import (
+    ALLOWED_NEGATIVE_CHANGE_KINDS,
+    NEGATIVE_LIFT_OPERATIONS,
+    SCOPES_BY_KIND,
+    ChangeKind,
+    ChangeKindGrant,
+    ChangeScope,
+    grant_pairs,
+)
 from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
@@ -84,11 +92,13 @@ from image_correction.prompt_segments import nfc_occurrences, spans_coincide
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
+    SELECTOR_PAYLOAD_VERSIONS,
     BoundEditCount,
     BoundSourceSelector,
     CoverageVerdict,
     LedgerRequirement,
     LedgerStatus,
+    OperationFacts,
     ReplacementBindings,
     RequirementLedger,
     effective_count_edit,
@@ -561,6 +571,82 @@ def target_quote_offered(ledger: RequirementLedger) -> bool:
     return ledger.language_fields is not None
 
 
+def _consumed_targets(ledger: RequirementLedger) -> frozenset[str]:
+    return frozenset(
+        row.negative_target
+        for row in ledger.requirements
+        if row.requested_edit and row.negative_target is not None
+    )
+
+
+def _single_attribute_target(
+    requirement: LedgerRequirement,
+    *,
+    added_entities: frozenset[str],
+    replacements: Mapping[str, str | None],
+    by_id: Mapping[str, LedgerRequirement],
+    consumed: Collection[str],
+) -> str | None:
+    """Bind a single retained entity when ``ATTRIBUTE`` + ``ATTRIBUTE`` has no edit-job fact."""
+
+    if (
+        requirement.kind is not RequirementKind.ATTRIBUTE
+        or requirement.change_kind is not ChangeKind.ATTRIBUTE
+        or requirement.id in replacements
+        or len(requirement.depends_on) != 1
+    ):
+        return None
+    target = by_id.get(requirement.depends_on[0])
+    if (
+        target is None
+        or target.kind is not RequirementKind.ENTITY
+        or target.change_kind is ChangeKind.OBJECT_REMOVE
+        or target.id in added_entities
+        or target.id in replacements
+        or target.id in consumed
+    ):
+        return None
+    return target.id
+
+
+def _effective_admissible_kinds(
+    policy: CorrectionPolicy | None,
+    change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
+) -> frozenset[tuple[ChangeKind, ChangeScope]] | None:
+    if policy is None:
+        return None if change_kind_ceiling is None else grant_pairs(change_kind_ceiling)
+    effective = policy.effective_change_kinds()
+    return (
+        effective if change_kind_ceiling is None else (effective & grant_pairs(change_kind_ceiling))
+    )
+
+
+def _effective_attribute_targets(
+    ledger: RequirementLedger, operations: OperationFacts
+) -> dict[str, str]:
+    """Merge edit-job attribute targets with valid single-entity attribute bindings."""
+
+    targets = dict(operations.attribute_targets)
+    added_entities = _added_entities(ledger)
+    replacements = operations.replacements.sources
+    by_id = {row.id: row for row in ledger.requirements}
+    consumed = _consumed_targets(ledger)
+    for requirement in ledger.requirements:
+        if requirement.id in targets:
+            continue
+        if (
+            single_target := _single_attribute_target(
+                requirement,
+                added_entities=added_entities,
+                replacements=replacements,
+                by_id=by_id,
+                consumed=consumed,
+            )
+        ) is not None:
+            targets[requirement.id] = single_target
+    return targets
+
+
 def _intent_actions(
     requirement: LedgerRequirement,
     added_entities: frozenset[str],
@@ -569,10 +655,18 @@ def _intent_actions(
     bound_attribute: bool = False,
     allow_attribute: bool = False,
     attested_removal: ChangeScope | None = None,
+    allow_global: bool = False,
+    effective_kinds: Collection[tuple[ChangeKind, ChangeScope]] | None = None,
 ) -> frozenset[str] | None:
     if requirement.id in replacements:
         source = replacements[requirement.id]
-        return frozenset({"existing_object:replace", "needs_human"} if source else {"needs_human"})
+        replace_allowed = source is not None and (
+            effective_kinds is None
+            or (ChangeKind.OBJECT_REPLACE, ChangeScope.TARGET) in effective_kinds
+        )
+        return frozenset(
+            {"existing_object:replace", "needs_human"} if replace_allowed else {"needs_human"}
+        )
     if bound_attribute:
         return frozenset(
             {"existing_object:attribute", "needs_human"} if allow_attribute else {"needs_human"}
@@ -582,21 +676,56 @@ def _intent_actions(
         # (or a refusal) answers it. Decision 943: the profile's route picks the removal: the
         # masked ``existing_object`` removal (``sam_mask``, target scope) or the mask-free
         # whole-image instruction edit (``prompt_only``).
-        removal = (
-            "whole_image"
-            if attested_removal is ChangeScope.WHOLE_IMAGE
-            else "existing_object:remove"
+        remove_permitted = (
+            effective_kinds is None
+            or (ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET) in effective_kinds
         )
-        return frozenset({removal, "needs_human"})
+        if attested_removal is ChangeScope.WHOLE_IMAGE:
+            return frozenset(
+                {"whole_image", "needs_human"}
+                if allow_global and remove_permitted
+                else {"needs_human"}
+            )
+        return frozenset(
+            {"existing_object:remove", "needs_human"} if remove_permitted else {"needs_human"}
+        )
     kind = requirement.change_kind
+    if requirement.kind is RequirementKind.NEGATIVE:
+        if requirement.requested_edit and kind in {
+            ChangeKind.OBJECT_REMOVE,
+            ChangeKind.OBJECT_REPLACE,
+        }:
+            return frozenset(
+                {_DIRECT_INTENT_ACTION[kind], "needs_human"}
+                if effective_kinds is None or (kind, ChangeScope.TARGET) in effective_kinds
+                else {"needs_human"}
+            )
+        return None
+    if requirement.kind is RequirementKind.GLOBAL:
+        if (
+            kind is not None
+            and allow_global
+            and ChangeScope.WHOLE_IMAGE in SCOPES_BY_KIND[kind]
+            and (effective_kinds is None or (kind, ChangeScope.WHOLE_IMAGE) in effective_kinds)
+        ):
+            return frozenset({"whole_image", "needs_human", "already_ok"})
+        return None
     if kind is not None and kind in _DIRECT_INTENT_ACTION:
-        return frozenset({_DIRECT_INTENT_ACTION[kind], "needs_human"})
+        return frozenset(
+            {_DIRECT_INTENT_ACTION[kind], "needs_human"}
+            if effective_kinds is None or (kind, ChangeScope.TARGET) in effective_kinds
+            else {"needs_human"}
+        )
     if (
-        requirement.change_kind is ChangeKind.ATTRIBUTE
+        kind in {ChangeKind.ATTRIBUTE, ChangeKind.COUNT}
         and len(requirement.depends_on) == 1
         and requirement.depends_on[0] in added_entities
     ):
-        return frozenset({"add_missing_object", "needs_human"})
+        return frozenset(
+            {"add_missing_object", "needs_human"}
+            if effective_kinds is None or (kind, ChangeScope.TARGET) in effective_kinds
+            else {"needs_human"}
+        )
     return None
 
 
@@ -629,6 +758,8 @@ def _target_requirement_id(
         )
         is None
     ):
+        return None
+    if requirement.kind is RequirementKind.GLOBAL:
         return None
     if requirement.kind is RequirementKind.ENTITY:
         return requirement.id
@@ -683,8 +814,13 @@ def _row_actions(
     attribute: str | None,
     allow_attribute: bool,
     removal: ChangeScope | None,
+    effective_kinds: Collection[tuple[ChangeKind, ChangeScope]] | None = None,
 ) -> list[str]:
     requirement = ledger.requirements[index]
+    allow_global = _global_action_allowed(ledger, index, policy, removal)
+    admissible_kinds = (
+        policy.effective_change_kinds() if effective_kinds is None else effective_kinds
+    )
     intent = _intent_actions(
         requirement,
         added_entities,
@@ -692,8 +828,11 @@ def _row_actions(
         bound_attribute=attribute is not None,
         allow_attribute=allow_attribute,
         attested_removal=removal,
+        allow_global=allow_global,
+        effective_kinds=admissible_kinds,
     )
-    allow_global = _global_action_allowed(ledger, index, policy, removal)
+    if attribute is None and intent is None:
+        return ["needs_human", "already_ok"]
     disallowed: set[str] = set()
     if ledger.edit_job is not None and (
         requirement.kind in _UNPLACEABLE_KINDS
@@ -758,6 +897,7 @@ def edit_schema(
     *,
     count_removal: bool = False,
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
+    change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
 ) -> dict[str, Any]:
     """Grammar-ready schema with one required proposal per violated requirement."""
 
@@ -772,11 +912,16 @@ def edit_schema(
     relation_readings = _relation_readings(ledger)
     operations = operation_facts(ledger)
     replacements = operations.replacements.sources
+    attribute_targets = _effective_attribute_targets(ledger, operations)
     by_id = {row.id: row for row in ledger.requirements}
-    allow_attribute = (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in policy.effective_change_kinds()
+    effective_kinds = _effective_admissible_kinds(policy, change_kind_ceiling)
+    allow_attribute = (
+        effective_kinds is not None
+        and (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in effective_kinds
+    )
     for index in violated_indices:
         requirement = ledger.requirements[index]
-        attribute = operations.attribute_targets.get(requirement.id)
+        attribute = attribute_targets.get(requirement.id)
         removal = attested_removals.get(requirement.id)
         actions = _row_actions(
             ledger,
@@ -787,6 +932,7 @@ def edit_schema(
             attribute=attribute,
             allow_attribute=allow_attribute,
             removal=removal,
+            effective_kinds=effective_kinds,
         )
         properties[_key(index)] = {
             "type": "object",
@@ -1301,6 +1447,7 @@ def render_edit_prompt(
     region_hint: RegionHint | None = None,
     count_repair: tuple[CountRepairFact, ...] = (),
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
+    change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
 ) -> tuple[RenderedVlmPrompt, dict[str, Any]]:
     """Render the edit-proposal call for the violated requirements only.
 
@@ -1316,6 +1463,7 @@ def render_edit_prompt(
         policy,
         count_removal=count_removal,
         attested_removals=attested_removals,
+        change_kind_ceiling=change_kind_ceiling,
     )
     rows = _requirement_rows(ledger, violated_indices)
     needed_targets = {
@@ -1486,6 +1634,7 @@ def parse_edit_proposals(
     *,
     count_removal: bool = False,
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
+    change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
 ) -> dict[int, EditProposal]:
     """Validate one proposal per violated requirement."""
 
@@ -1499,15 +1648,20 @@ def parse_edit_proposals(
     relation_readings = _relation_readings(ledger)
     operations = operation_facts(ledger)
     replacements = operations.replacements.sources
+    attribute_targets = _effective_attribute_targets(ledger, operations)
     by_id = {row.id: row for row in ledger.requirements}
-    allow_attribute = (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in policy.effective_change_kinds()
+    effective_kinds = _effective_admissible_kinds(policy, change_kind_ceiling)
+    allow_attribute = (
+        effective_kinds is not None
+        and (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in effective_kinds
+    )
     proposals: dict[int, EditProposal] = {}
     for index in violated_indices:
         requirement = ledger.requirements[index]
         item = payload[_key(index)]
         offered = remove_count_offered(ledger, index, count_removal=count_removal)
         expected_keys = {"requirement", "instruction", "action", "target"}
-        attribute = operations.attribute_targets.get(requirement.id)
+        attribute = attribute_targets.get(requirement.id)
         removal = attested_removals.get(requirement.id)
         target_id = attribute or _target_requirement_id(
             requirement,
@@ -1526,6 +1680,7 @@ def parse_edit_proposals(
             attribute=attribute,
             allow_attribute=allow_attribute,
             removal=removal,
+            effective_kinds=effective_kinds,
         )
         offers_selection = _selection_offered(
             actions, has_selectors=bool(selectors), attested_removal=removal
@@ -1562,19 +1717,11 @@ def parse_edit_proposals(
         action = item["action"]
         if not isinstance(action, str) or action not in _ACTIONS:
             raise ObservationAuditError("edit scope and operation action is invalid")
-        intent = _intent_actions(
-            requirement,
-            added_entities,
-            replacements,
-            bound_attribute=attribute is not None,
-            allow_attribute=allow_attribute,
-            attested_removal=removal,
-        )
-        if intent is not None and action not in intent:
-            raise ObservationAuditError("edit action conflicts with trusted planner intent")
         scope, operation = _ACTIONS[action]
         if scope == "whole_image" and not _global_action_allowed(ledger, index, policy, removal):
             raise ObservationAuditError("global_edit_not_permitted")
+        if action not in actions:
+            raise ObservationAuditError("edit action conflicts with trusted planner intent")
         selector_review = (
             bool(selectors) and scope == "needs_human" and item[_SOURCE_SELECTOR_BOX] == []
         )
@@ -1750,6 +1897,151 @@ def violated_indices(verdicts: tuple[ObservationVerdict, ...]) -> tuple[int, ...
     )
 
 
+def _proposal_admissible_reason(
+    ledger: RequirementLedger,
+    index: int,
+    proposal: EditProposal,
+    *,
+    policy: CorrectionPolicy | None,
+    effective_kinds: Collection[tuple[ChangeKind, ChangeScope]] | None,
+    replacements: Mapping[str, str | None],
+    attested_removals: Mapping[str, ChangeScope],
+) -> str | None:
+    """Return a review reason if an active edit proposal cannot pass ``ChangeKindGate``."""
+
+    if proposal.scope in {"already_ok", "needs_human"}:
+        return None
+    requirement = ledger.requirements[index]
+    attested_scope = attested_removals.get(requirement.id)
+    enforce_untagged = (
+        effective_kinds is not None or ledger.planner_payload_version in SELECTOR_PAYLOAD_VERSIONS
+    )
+    if requirement.id in replacements:
+        if replacements[requirement.id] is None:
+            return f"Requirement {requirement.id} has no bound replacement source."
+        if (
+            proposal.scope != "existing_object"
+            or proposal.operation is not EditOperationKind.REPLACE
+        ):
+            return f"Requirement {requirement.id} has an incompatible replacement operation."
+        if requirement.kind is RequirementKind.NEGATIVE and (
+            not requirement.requested_edit
+            or requirement.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS
+        ):
+            return f"Requirement {requirement.id} is not an authorized negative replacement."
+        if (
+            effective_kinds is not None
+            and (ChangeKind.OBJECT_REPLACE, ChangeScope.TARGET) not in effective_kinds
+        ):
+            return (
+                f"Requirement {requirement.id} change kind is not permitted by policy or ceiling."
+            )
+        return None
+    if attested_scope is not None:
+        if not removable_negative(requirement):
+            return f"Requirement {requirement.id} is not an admissible attested removal."
+        if attested_scope is ChangeScope.WHOLE_IMAGE:
+            if proposal.scope != "whole_image":
+                return f"Requirement {requirement.id} requires a whole-image attested removal."
+            if policy is not None and not (
+                policy.allow_global_edit and policy.attested_global_removal
+            ):
+                return (
+                    f"Requirement {requirement.id} whole-image removal is not permitted by policy."
+                )
+            if (
+                effective_kinds is not None
+                and (ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET) not in effective_kinds
+            ):
+                return (
+                    f"Requirement {requirement.id} object removal is not permitted by policy "
+                    "or ceiling."
+                )
+            return None
+        if (
+            proposal.scope != "existing_object"
+            or proposal.operation is not EditOperationKind.REMOVE
+        ):
+            return f"Requirement {requirement.id} requires a target removal operation."
+        if (
+            effective_kinds is not None
+            and (ChangeKind.OBJECT_REMOVE, ChangeScope.TARGET) not in effective_kinds
+        ):
+            return (
+                f"Requirement {requirement.id} object removal is not permitted by policy "
+                "or ceiling."
+            )
+        return None
+    if requirement.kind is RequirementKind.NEGATIVE and (
+        not requirement.requested_edit
+        or requirement.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS
+        or proposal.scope != "existing_object"
+        or proposal.operation is None
+        or proposal.operation.value not in NEGATIVE_LIFT_OPERATIONS
+    ):
+        return f"Requirement {requirement.id} is an unflagged negative without edit authority."
+    kind = requirement.change_kind
+    if kind is None:
+        if enforce_untagged:
+            return f"Requirement {requirement.id} has no change kind for automatic editing."
+        return None
+    scope = (
+        ChangeScope.WHOLE_IMAGE
+        if proposal.scope == "whole_image" or proposal.operation is EditOperationKind.GLOBAL
+        else ChangeScope.TARGET
+    )
+    if scope not in SCOPES_BY_KIND[kind]:
+        return (
+            f"Requirement {requirement.id} change kind {kind.value} cannot apply at "
+            f"{scope.value} scope."
+        )
+    if scope is ChangeScope.WHOLE_IMAGE and policy is not None and not policy.allow_global_edit:
+        return f"Requirement {requirement.id} requires global edit permission."
+    if effective_kinds is not None and (kind, scope) not in effective_kinds:
+        return (
+            f"Requirement {requirement.id} change kind {kind.value} at {scope.value} scope "
+            "is not permitted by policy or ceiling."
+        )
+    return None
+
+
+def _edits_have_admissible_change_kind(
+    edits: Sequence[Mapping[str, Any]],
+    *,
+    policy: CorrectionPolicy | None,
+    effective_kinds: Collection[tuple[ChangeKind, ChangeScope]],
+) -> str | None:
+    """Return a review reason if any assembled edit fails policy/ceiling change-kind invariants."""
+
+    for edit in edits:
+        raw_kind = edit.get("change_kind")
+        if raw_kind is None:
+            return "Grouped edit requirements have mixed or missing change kinds."
+        kind = ChangeKind(raw_kind)
+        if (
+            edit.get("id") == "edit_global_removal"
+            and kind is ChangeKind.OBJECT_REMOVE
+            and edit["operation"] == EditOperationKind.GLOBAL.value
+        ):
+            if policy is not None and not (
+                policy.allow_global_edit and policy.attested_global_removal
+            ):
+                return "Whole-image attested removal is not permitted by policy."
+            scope = ChangeScope.TARGET
+        else:
+            scope = (
+                ChangeScope.WHOLE_IMAGE
+                if edit["operation"] == EditOperationKind.GLOBAL.value
+                else ChangeScope.TARGET
+            )
+        if scope not in SCOPES_BY_KIND[kind] or (kind, scope) not in effective_kinds:
+            return (
+                f"Grouped edit change kind {kind.value} at {scope.value} scope is not permitted "
+                "by policy or ceiling."
+            )
+    return None
+
+
 def assemble_audit_plan(
     *,
     ledger: RequirementLedger,
@@ -1760,6 +2052,8 @@ def assemble_audit_plan(
     original_prompt: str = "",
     count_verdicts: tuple[PromptCountVerdict, ...] = (),
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
+    policy: CorrectionPolicy | None = None,
+    change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
 ) -> dict[str, Any]:
     """Build an ``AuditPlan`` payload; validation stays with ``AuditPlan.validate_payload``.
 
@@ -1779,7 +2073,9 @@ def assemble_audit_plan(
     accepted = {} if placements is None else placements.accepted_by_index()
     replacement = _replacement_placement_admission(ledger, verdicts, proposals, accepted)
     replacements = replacement.bindings.sources
-    attributes = operation_facts(ledger).attribute_targets
+    operations = operation_facts(ledger)
+    attributes = _effective_attribute_targets(ledger, operations)
+    effective_kinds = _effective_admissible_kinds(policy, change_kind_ceiling)
     overrides = {
         index: RequirementStatus.SATISFIED
         for index, proposal in proposals.items()
@@ -1940,10 +2236,33 @@ def assemble_audit_plan(
                 open_questions=["The source selector has no verified target region."],
             )
             return base
+    admissibility_issues = [
+        reason
+        for index in violated
+        if (proposal := proposals.get(index)) is not None
+        and (
+            reason := _proposal_admissible_reason(
+                ledger,
+                index,
+                proposal,
+                policy=policy,
+                effective_kinds=effective_kinds,
+                replacements=replacements,
+                attested_removals=attested_removals,
+            )
+        )
+        is not None
+    ]
+    if admissibility_issues:
+        base.update(
+            recommendation=Recommendation.REVIEW.value,
+            open_questions=admissibility_issues,
+        )
+        return base
     if editor_placed and not all(
         replacements.get(ledger.requirements[index].id) for index in violated
     ):
-        return _assemble_editor_placed(
+        editor_plan = _assemble_editor_placed(
             base,
             ledger=ledger,
             proposals=proposals,
@@ -1952,6 +2271,24 @@ def assemble_audit_plan(
             open_questions=open_questions,
             preserve=preserve,
         )
+        if (
+            effective_kinds is not None
+            and editor_plan.get("recommendation") == Recommendation.EDIT.value
+            and (
+                grouped_issue := _edits_have_admissible_change_kind(
+                    editor_plan["edits"],
+                    policy=policy,
+                    effective_kinds=effective_kinds,
+                )
+            )
+            is not None
+        ):
+            base.update(
+                recommendation=Recommendation.REVIEW.value,
+                open_questions=[grouped_issue],
+            )
+            return base
+        return editor_plan
     unsupported = [
         index
         for index in violated
@@ -2207,6 +2544,20 @@ def assemble_audit_plan(
             regions=regions,
             edits=edits,
         )
+    if (
+        effective_kinds is not None
+        and (
+            grouped_issue := _edits_have_admissible_change_kind(
+                edits, policy=policy, effective_kinds=effective_kinds
+            )
+        )
+        is not None
+    ):
+        base.update(
+            recommendation=Recommendation.REVIEW.value,
+            open_questions=[grouped_issue],
+        )
+        return base
     if placed:
         base["coverage_notes"] = (
             f"{base['coverage_notes']} Added-object boxes come from Qwen under "

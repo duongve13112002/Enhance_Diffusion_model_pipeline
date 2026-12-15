@@ -435,6 +435,12 @@ def _repair_budget(policy: CorrectionPolicy) -> int:
     return 1 if limit is None else limit
 
 
+def _change_kind_ceiling(invocation: AuditInvocation) -> tuple[ChangeKindGrant, ...] | None:
+    if isinstance(invocation.change_kind_ceiling, UngatedChangeKinds):
+        return None
+    return invocation.change_kind_ceiling
+
+
 # Qwen client failures that judge the reply rather than the endpoint. A placement reply
 # that fails them routes the object to review; transport failures still fail the audit.
 _PLACEMENT_REPLY_FAILURES = frozenset(
@@ -656,6 +662,7 @@ class QwenAuditService:
             # The configured mode is the only grant of ``editor_placed`` regions.
             context = context.model_copy(update={"editor_placed_permitted": True})
         source = invocation.source_image.manifest
+        ceiling = _change_kind_ceiling(invocation)
         responses: list[OwnedRawResponse] = []
         proposals: dict[int, EditProposal] | None = None
         count_review = None
@@ -722,6 +729,7 @@ class QwenAuditService:
                             count_removal=count_removal,
                             count_repair=invocation.count_repair,
                             attested_removals=removals,
+                            change_kind_ceiling=ceiling,
                         )
                         with bind_edit_audit_slot(1):
                             planned = self._ask(
@@ -737,6 +745,7 @@ class QwenAuditService:
                                     request.policy,
                                     count_removal=count_removal,
                                     attested_removals=removals,
+                                    change_kind_ceiling=ceiling,
                                 ),
                                 expected_schema=schema,
                             )
@@ -783,6 +792,8 @@ class QwenAuditService:
                     original_prompt=request.original_prompt,
                     count_verdicts=count_verdicts,
                     attested_removals=removals,
+                    policy=None if context.change_kind_gate is None else request.policy,
+                    change_kind_ceiling=ceiling,
                 ),
                 context=context,
             )
@@ -872,6 +883,7 @@ class QwenAuditService:
         removals = _attested_removals(invocation, ledger)
         request = invocation.request
         context = invocation.validation_context()
+        ceiling = _change_kind_ceiling(invocation)
         source = invocation.source_image.manifest
         responses: list[OwnedRawResponse] = []
         try:
@@ -891,6 +903,7 @@ class QwenAuditService:
                         region_hint=hint,
                         count_repair=invocation.count_repair,
                         attested_removals=removals,
+                        change_kind_ceiling=ceiling,
                     )
                     with bind_edit_audit_slot(1 + attempt):
                         planned = self._ask(
@@ -905,6 +918,7 @@ class QwenAuditService:
                                 violated,
                                 request.policy,
                                 attested_removals=removals,
+                                change_kind_ceiling=ceiling,
                             ),
                             expected_schema=schema,
                             timeout_seconds=timeout_seconds,
@@ -919,6 +933,8 @@ class QwenAuditService:
                     verdicts=verdicts,
                     proposals=planned.value,
                     attested_removals=removals,
+                    policy=None if context.change_kind_gate is None else request.policy,
+                    change_kind_ceiling=ceiling,
                 ),
                 context=context,
             )
@@ -980,6 +996,7 @@ class QwenAuditService:
         ):
             raise AuditExecutionError("placement-replan-unsupported")
         request = invocation.request
+        ceiling = _change_kind_ceiling(invocation)
         responses: list[OwnedRawResponse] = []
         started = time.monotonic()
         prompt, _ = render_edit_prompt(
@@ -991,6 +1008,7 @@ class QwenAuditService:
             source=invocation.source_image.manifest,
             count_repair=invocation.count_repair,
             attested_removals=_attested_removals(invocation, ledger),
+            change_kind_ceiling=ceiling,
         )
         try:
             with self._service_context(), self._client_context() as client:
@@ -1014,6 +1032,7 @@ class QwenAuditService:
                 finally:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
+            context = invocation.validation_context()
             plan = AuditPlan.validate_payload(
                 assemble_audit_plan(
                     ledger=ledger,
@@ -1021,8 +1040,10 @@ class QwenAuditService:
                     proposals=proposals,
                     placements=placements,
                     attested_removals=_attested_removals(invocation, ledger),
+                    policy=None if context.change_kind_gate is None else request.policy,
+                    change_kind_ceiling=ceiling,
                 ),
-                context=invocation.validation_context(),
+                context=context,
             )
         except QwenClientError as error:
             raise self._client_failure(
@@ -1309,6 +1330,7 @@ class QwenAuditService:
             and len(outcome.accepted()) == len(plan.groups)
             and len(reply_payloads) == session.calls
         ):
+            ceiling = _change_kind_ceiling(invocation)
             candidate = assemble_audit_plan(
                 ledger=ledger,
                 verdicts=verdicts,
@@ -1317,6 +1339,8 @@ class QwenAuditService:
                 original_prompt=request.original_prompt,
                 count_verdicts=count_verdicts,
                 attested_removals=_attested_removals(invocation, ledger),
+                policy=None if ceiling is None else invocation.request.policy,
+                change_kind_ceiling=ceiling,
             )
             if (
                 candidate["recommendation"] == Recommendation.EDIT.value

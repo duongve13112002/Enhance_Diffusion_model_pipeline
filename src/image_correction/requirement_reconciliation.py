@@ -235,11 +235,63 @@ def plan_inapplicable_requirement_ids(plan: Any) -> tuple[str, ...]:
     )
 
 
+def _strip_plan_swap_sources(
+    rows: Iterable[CarrierRow],
+    plan: Any,
+) -> tuple[CarrierRow, ...]:
+    """Hide covered replace sources on swap connectors using the plan's replacement edits."""
+
+    items = tuple(rows)
+    if getattr(plan, "edit_job", None) is None or not plan.edits:
+        return items
+    entity_ids = {row.id for row in items if row.kind is RequirementKind.ENTITY}
+    covered_sources = {
+        row.negative_target
+        for row in items
+        if row.kind is RequirementKind.NEGATIVE
+        and row.requested_edit
+        and row.negative_target is not None
+    }
+    swap_pairs = [
+        (source_id, other_entities)
+        for edit in plan.edits
+        if (source_id := edit.replacement_source_id) is not None and source_id in covered_sources
+        for other_entities in (
+            frozenset(
+                identifier
+                for identifier in edit.requirement_ids
+                if identifier != source_id and identifier in entity_ids
+            ),
+        )
+        if other_entities
+    ]
+    if not swap_pairs:
+        return items
+    projected: list[CarrierRow] = []
+    for row in items:
+        if row.kind in {RequirementKind.RELATION, RequirementKind.EVENT}:
+            deps = set(row.depends_on)
+            strippable = {
+                source_id
+                for source_id, other_entities in swap_pairs
+                if source_id in deps and (deps & other_entities)
+            }
+            if strippable:
+                row = row._replace(
+                    depends_on=tuple(dep for dep in row.depends_on if dep not in strippable)
+                )
+        projected.append(row)
+    return tuple(projected)
+
+
 def plan_negative_carrier_ids(plan: AuditPlan) -> frozenset[str]:
     """Carrier rows stay closed even when an automatic placer can reassess other rows."""
 
     typed = negative_carrier_rows(
-        (plan_carrier_row(item) for item in plan.requirements),
+        _strip_plan_swap_sources(
+            (plan_carrier_row(item) for item in plan.requirements),
+            plan,
+        ),
         include_edit_targets=plan.edit_job is not None,
     )
     return frozenset(
@@ -526,9 +578,16 @@ def reconcile_audit_plan(
         if item.evidence == NEGATIVE_CARRIER_EVIDENCE
         or item.evidence.startswith(NEGATIVE_EDIT_CARRIER_PREFIX)
     }
+    expected_carriers = ledger.negative_carrier_ids(
+        include_edit_targets=ledger.edit_job is not None
+    )
     if (
-        declared_carriers != plan_negative_carrier_ids(plan)
-        or not declared_carriers <= ledger.negative_carrier_ids()
+        getattr(plan, "edit_job", None) != ledger.edit_job
+        or declared_carriers != expected_carriers
+        or (
+            not (plan.recommendation is Recommendation.REVIEW and not plan.edits)
+            and declared_carriers != plan_negative_carrier_ids(plan)
+        )
     ):
         return _review(("audit_requirement_semantics_changed",))
     plan_ids = [item.id for item in plan.requirements]

@@ -13,7 +13,11 @@ from typing import Any
 
 import pytest
 
-from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED, PromptCountVerdict
+from image_correction.add_counts import (
+    EDIT_COUNT_VERDICT_REQUIRED,
+    AuditCountAuthority,
+    PromptCountVerdict,
+)
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
@@ -32,7 +36,9 @@ from image_correction.audit_service import (
     AuditInvocation,
     QwenAuditService,
 )
+from image_correction.change_kinds import ChangeKind, ChangeKindGate, ChangeScope, grants_from_pairs
 from image_correction.contracts import CorrectionPolicy
+from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.language_fields import attach_language_record, ledger_count_readings
 from image_correction.observation_audit import (
     MAX_TARGET_CHARACTERS,
@@ -67,6 +73,7 @@ from image_correction.requirement_ledger import (
     analyse_planner_reply,
     decode_planner_reply,
     ledger_from_planner_payload,
+    replacement_sources,
 )
 from image_correction.requirement_reconciliation import (
     ReconciliationOutcome,
@@ -85,36 +92,44 @@ _schema = partial(observation_schema, not_applicable_kinds=COMMITTED_AUDIT_NA_KI
 _parse = partial(parse_observations, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
 
 
-def ledger(raw: str = PROMPT, *, coverage_complete: bool = True) -> RequirementLedger:
+def ledger(
+    raw: str = PROMPT, *, coverage_complete: bool = True, tagged: bool = False
+) -> RequirementLedger:
     original = build_prompt_envelope(
         prompt_id="original_prompt",
         role=PromptRole.ORIGINAL,
         raw_content=raw,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
+    items: list[dict[str, Any]] = [
+        {"segment": 0, "kind": "entity", "excerpt": "fox", "atomic": True},
+        {
+            "segment": 0,
+            "kind": "attribute",
+            "excerpt": "a red fox",
+            "atomic": True,
+            "depends_on": [0],
+        },
+        {
+            "segment": 0,
+            "kind": "negative",
+            "excerpt": "no hat",
+            "atomic": True,
+            "depends_on": [],
+        },
+        {"segment": 0, "kind": "global", "excerpt": "twilight", "atomic": True},
+    ]
+    if tagged:
+        items[0]["change_kind"] = "attribute"
+        items[1]["change_kind"] = "attribute"
+        items[2]["change_kind"] = "object_remove"
+        items[3]["change_kind"] = "lighting_or_time"
     payload = RequirementPlannerPayload.model_validate(
         {
             "contract_version": "3",
             "coverage_complete": coverage_complete,
             "stage": "requirement_planning",
-            "requirements": [
-                {"segment": 0, "kind": "entity", "excerpt": "fox", "atomic": True},
-                {
-                    "segment": 0,
-                    "kind": "attribute",
-                    "excerpt": "a red fox",
-                    "atomic": True,
-                    "depends_on": [0],
-                },
-                {
-                    "segment": 0,
-                    "kind": "negative",
-                    "excerpt": "no hat",
-                    "atomic": True,
-                    "depends_on": [],
-                },
-                {"segment": 0, "kind": "global", "excerpt": "twilight", "atomic": True},
-            ],
+            "requirements": items,
         }
     )
     result = ledger_from_planner_payload(
@@ -323,12 +338,12 @@ def test_already_ok_second_look_records_satisfied_and_no_edit() -> None:
 
 
 def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
-    trusted = ledger()
+    trusted = ledger(tagged=True)
     allowed = edit_schema(trusted, (3,), policy())
     denied = edit_schema(trusted, (3,), policy(allow_global_edit=False))
     assert "whole_image" in allowed["properties"]["r3"]["properties"]["action"]["enum"]
     assert "whole_image" not in denied["properties"]["r3"]["properties"]["action"]["enum"]
-    assert "selection" in allowed["properties"]["r3"]["required"]
+    assert "selection" not in allowed["properties"]["r3"]["required"]
     assert allowed["properties"]["r3"]["properties"]["requirement"]["const"] == "twilight"
     reply = {
         "r3": {
@@ -336,7 +351,6 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
-            "selection": "one",
         }
     }
     assert parse_edit_proposals(trusted, reply, (3,), policy())[3].operation.value == "global"
@@ -350,16 +364,22 @@ def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
 
 
 def test_existing_object_scope_requires_a_known_operation_in_the_wire_action() -> None:
-    trusted = ledger()
+    trusted = ledger(tagged=True)
+    fox_id = trusted.requirements[1].id
     schema = edit_schema(trusted, (0,), policy())
     action = schema["properties"]["r0"]["properties"]["action"]["enum"]
     assert "existing_object" not in action
     assert "existing_object:attribute" in action
+    assert schema["properties"]["r0"]["properties"]["target"] == {
+        "type": "string",
+        "const": "fox",
+    }
     row = {
         "requirement": schema["properties"]["r0"]["properties"]["requirement"]["const"],
         "instruction": "Change the animal's coat to red.",
         "action": "existing_object",
-        "target": "animal",
+        "target": "fox",
+        "target_requirement_id": fox_id,
         "selection": "one",
     }
     with pytest.raises(ObservationAuditError, match="operation"):
@@ -429,14 +449,13 @@ def _invocation(
 
 
 def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path) -> None:
-    trusted = ledger()
+    trusted = ledger(tagged=True)
     edit_reply = {
         "r3": {
             "requirement": "twilight",
             "instruction": "Change the lighting to twilight.",
             "action": "whole_image",
             "target": "scene",
-            "selection": "one",
         }
     }
     transport = ScriptedTransport(
@@ -706,10 +725,12 @@ def test_plain_noun_object_add_pins_target_const_and_rejects_drifted_targets() -
         assert row_schema["target_requirement_id"]["const"] == entity_id
         assert row_schema["target"] == {"type": "string", "const": "small potted plant"}
 
-    # Relation with two dependencies and untyped host keep unpinned target.
+    # Relation with two dependencies and unpinned host without intent keep unpinned target.
     assert "const" not in props[f"r{rel_idx}"]["properties"]["target"]
     assert "const" not in props[f"r{host_idx}"]["properties"]["target"]
-    assert "selection" in props[f"r{host_idx}"]["required"]
+    assert props[f"r{host_idx}"]["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
+    assert "selection" not in props[f"r{host_idx}"]["required"]
+    assert "target_requirement_id" not in props[f"r{host_idx}"]["required"]
 
     valid_reply = {
         f"r{entity_idx}": {
@@ -744,7 +765,6 @@ def test_plain_noun_object_add_pins_target_const_and_rejects_drifted_targets() -
             "instruction": "Keep the windowsill.",
             "action": "already_ok",
             "target": "windowsill",
-            "selection": "one",
         },
     }
     parsed = parse_edit_proposals(built, valid_reply, violated, policy())
@@ -790,8 +810,8 @@ def test_non_plain_noun_or_untyped_rows_preserve_unpinned_target_and_existing_ac
     }
     assert parse_edit_proposals(non_plain, reply, (0,), policy())[0].target == "background"
 
-    # Untyped (intent is None) entity marked plain_noun_phrase=True still offers existing_object:*
-    # and selection without pinning target.
+    # Untyped (intent is None) entity marked plain_noun_phrase=True restricts to non-edit actions
+    # and never exposes existing_object:* without target_requirement_id.
     untyped = _fielded_add_ledger(
         prompt,
         [
@@ -806,22 +826,23 @@ def test_non_plain_noun_or_untyped_rows_preserve_unpinned_target_and_existing_ac
         ],
     )
     untyped_schema = edit_schema(untyped, (0,), policy())["properties"]["r0"]
-    assert "existing_object:attribute" in untyped_schema["properties"]["action"]["enum"]
-    assert "add_missing_object" in untyped_schema["properties"]["action"]["enum"]
-    assert "selection" in untyped_schema["required"]
+    assert untyped_schema["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
+    assert "selection" not in untyped_schema["required"]
     assert "target_requirement_id" not in untyped_schema["required"]
     assert "const" not in untyped_schema["properties"]["target"]
     untyped_reply = {
         "r0": {
             "requirement": prompt,
-            "instruction": "Edit the existing object.",
-            "action": "existing_object:attribute",
+            "instruction": "Needs human review.",
+            "action": "needs_human",
             "target": "background",
-            "selection": "one",
         }
     }
     parsed_untyped = parse_edit_proposals(untyped, untyped_reply, (0,), policy())
-    assert parsed_untyped[0].scope == "existing_object" and parsed_untyped[0].target == "background"
+    assert parsed_untyped[0].scope == "needs_human" and parsed_untyped[0].target == "background"
+    forged_untyped = {"r0": {**untyped_reply["r0"], "action": "existing_object:attribute"}}
+    with pytest.raises(ObservationAuditError, match="conflicts with trusted"):
+        parse_edit_proposals(untyped, forged_untyped, (0,), policy())
 
 
 def test_long_plain_noun_entity_over_target_limit_is_not_pinned_contradictorily() -> None:
@@ -1188,32 +1209,29 @@ def test_row_actions_constrain_global_negative_and_edit_non_add_entities() -> No
         "needs_human",
     ]
     woman_actions = denied[f"r{woman_idx}"]["properties"]["action"]["enum"]
-    assert "add_missing_object" not in woman_actions
-    assert "existing_object:attribute" in woman_actions
-    assert "selection" in denied[f"r{woman_idx}"]["required"]
+    assert woman_actions == ["needs_human", "already_ok"]
+    assert "selection" not in denied[f"r{woman_idx}"]["required"]
 
     neg_actions = denied[f"r{neg_idx}"]["properties"]["action"]["enum"]
-    assert "add_missing_object" not in neg_actions
+    assert neg_actions == ["needs_human", "already_ok"]
 
     global_denied_actions = denied[f"r{global_idx}"]["properties"]["action"]["enum"]
-    assert "add_missing_object" not in global_denied_actions
-    assert "whole_image" not in global_denied_actions
-    assert "existing_object:attribute" in global_denied_actions
-    assert {"needs_human", "already_ok"} <= set(global_denied_actions)
-    assert "selection" in denied[f"r{global_idx}"]["required"]
+    assert global_denied_actions == ["needs_human", "already_ok"]
+    assert "selection" not in denied[f"r{global_idx}"]["required"]
 
     allowed = edit_schema(edit_ledger, (global_idx,), policy(allow_global_edit=True))["properties"]
     global_allowed_actions = allowed[f"r{global_idx}"]["properties"]["action"]["enum"]
     assert "add_missing_object" not in global_allowed_actions
+    assert "existing_object:attribute" not in global_allowed_actions
     assert "whole_image" in global_allowed_actions
-    assert "existing_object:attribute" in global_allowed_actions
     assert {"needs_human", "already_ok"} <= set(global_allowed_actions)
-    assert "selection" in allowed[f"r{global_idx}"]["required"]
+    assert "selection" not in allowed[f"r{global_idx}"]["required"]
 
-    # Non-edit generation ledgers (edit_job is None) keep add_missing_object on ENTITY and
-    # _UNPLACEABLE_KINDS rows.
+    # Non-edit generation ledgers (edit_job is None) keep add_missing_object on object_add ENTITY
+    # rows and close unbindable / unflagged / disallowed rows safely.
     gen_ledger = _fielded_add_ledger(edit_prompt, edit_items, edit_instruction=False)
     assert edit_ledger.edit_job == "edit-v1" and gen_ledger.edit_job is None
+    gen_bowl_idx = next(i for i, r in enumerate(gen_ledger.requirements) if r.text == "bowl")
     gen_woman_idx = next(i for i, r in enumerate(gen_ledger.requirements) if r.text == "the woman")
     gen_neg_idx = next(
         i for i, r in enumerate(gen_ledger.requirements) if r.kind is RequirementKind.NEGATIVE
@@ -1223,15 +1241,25 @@ def test_row_actions_constrain_global_negative_and_edit_non_add_entities() -> No
     )
     gen_props = edit_schema(
         gen_ledger,
-        (gen_woman_idx, gen_neg_idx, gen_global_idx),
+        (gen_bowl_idx, gen_woman_idx, gen_neg_idx, gen_global_idx),
         policy(allow_global_edit=False),
     )["properties"]
-    assert "add_missing_object" in gen_props[f"r{gen_woman_idx}"]["properties"]["action"]["enum"]
-    assert "add_missing_object" in gen_props[f"r{gen_neg_idx}"]["properties"]["action"]["enum"]
-    gen_global_actions = gen_props[f"r{gen_global_idx}"]["properties"]["action"]["enum"]
-    assert "add_missing_object" in gen_global_actions
-    assert "whole_image" not in gen_global_actions
-    assert "existing_object:attribute" in gen_global_actions
+    assert gen_props[f"r{gen_bowl_idx}"]["properties"]["action"]["enum"] == [
+        "add_missing_object",
+        "needs_human",
+    ]
+    assert gen_props[f"r{gen_woman_idx}"]["properties"]["action"]["enum"] == [
+        "needs_human",
+        "already_ok",
+    ]
+    assert gen_props[f"r{gen_neg_idx}"]["properties"]["action"]["enum"] == [
+        "needs_human",
+        "already_ok",
+    ]
+    assert gen_props[f"r{gen_global_idx}"]["properties"]["action"]["enum"] == [
+        "needs_human",
+        "already_ok",
+    ]
 
 
 def test_audit_counts_authorized_allows_unplaced_add_counts_and_keeps_remove_gate() -> None:
@@ -1701,3 +1729,521 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
     assert set(accepted_plan["edits"][0]["requirement_ids"]) == {
         trusted.requirements[idx].id for idx in violated
     }
+    vn_grants = grants_from_pairs({(ChangeKind.OBJECT_REPLACE, ChangeScope.TARGET)})
+    vn_gate = ChangeKindGate(
+        requested=vn_grants,
+        ceiling=vn_grants,
+        requirement_kinds={row.id: row.change_kind for row in trusted.requirements},
+        negative_requirement_ids=frozenset(
+            row.id for row in trusted.requirements if row.kind is RequirementKind.NEGATIVE
+        ),
+        requested_edit_requirement_ids=frozenset(
+            row.id for row in trusted.requirements if row.requested_edit
+        ),
+        replacement_source_ids={
+            key: value for key, value in replacement_sources(trusted).items() if value is not None
+        },
+    )
+    validated_vn = AuditPlan.validate_payload(
+        accepted_plan,
+        context=AuditPlanValidationContext(
+            original_prompt=prompt, policy=policy(), change_kind_gate=vn_gate
+        ),
+    )
+    validated_vn._prompt_count_authority = AuditCountAuthority(
+        "vn02-replace-count",
+        trusted.sha256,
+        canonical_plan_sha256(validated_vn),
+        "test-count-reader",
+        "a" * 64,
+        "b" * 64,
+    )
+    reconciled_vn = reconcile_audit_plan(trusted, validated_vn)
+    assert reconciled_vn.outcome is ReconciliationOutcome.EDIT
+    assert reconciled_vn.edit_authorized is True
+
+
+def test_untagged_and_unflagged_rows_restrict_actions_and_refuse_invalid_edits() -> None:
+    untagged = ledger(tagged=False)
+    schema = edit_schema(untagged, (0, 1, 2, 3), policy())["properties"]
+    for key in ("r0", "r1", "r2", "r3"):
+        row_schema = schema[key]
+        assert row_schema["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
+        assert "target_requirement_id" not in row_schema["required"]
+        assert "selection" not in row_schema["required"]
+
+    # Unflagged negative (even when tagged object_remove on edit_instruction=True) restricts to
+    # needs_human / already_ok and rejects forged edit actions.
+    edit_neg_ledger = _fielded_add_ledger(
+        "no hat",
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "hat",
+                "atomic": True,
+                "change_kind": "object_remove",
+                "polarity": "negative",
+            },
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "no hat",
+                "atomic": True,
+                "change_kind": "object_remove",
+                "depends_on": [0],
+                "negative_target": 0,
+                "requested_edit": False,
+                "negation_quote": "no hat",
+                "polarity": "negative",
+            },
+        ],
+        edit_instruction=True,
+    )
+    assert edit_neg_ledger.status is LedgerStatus.COMPLETE
+    neg_idx = next(
+        i
+        for i, row in enumerate(edit_neg_ledger.requirements)
+        if row.kind is RequirementKind.NEGATIVE
+    )
+    neg_schema = edit_schema(edit_neg_ledger, (neg_idx,), policy())["properties"][f"r{neg_idx}"]
+    assert neg_schema["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
+    assert "target_requirement_id" not in neg_schema["required"]
+    assert "selection" not in neg_schema["required"]
+    for bad_action in ("existing_object:remove", "existing_object:attribute", "add_missing_object"):
+        bad_reply = {
+            f"r{neg_idx}": {
+                "requirement": neg_schema["properties"]["requirement"]["const"],
+                "instruction": "Force remove.",
+                "action": bad_action,
+                "target": "hat",
+            }
+        }
+        with pytest.raises(ObservationAuditError, match="conflicts with trusted"):
+            parse_edit_proposals(edit_neg_ledger, bad_reply, (neg_idx,), policy())
+
+    # Multi-dependency attribute (attribute is None, no single target_requirement_id) also stays
+    # restricted to needs_human / already_ok.
+    multi_ledger = _fielded_add_ledger(
+        "blue cup and plate",
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "cup",
+                "atomic": True,
+                "change_kind": "attribute",
+                "polarity": "affirmative",
+            },
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "plate",
+                "atomic": True,
+                "change_kind": "attribute",
+                "polarity": "affirmative",
+            },
+            {
+                "segment": 0,
+                "kind": "attribute",
+                "excerpt": "blue",
+                "atomic": True,
+                "change_kind": "attribute",
+                "depends_on": [0, 1],
+                "negative_target": "none",
+                "polarity": "affirmative",
+            },
+        ],
+        edit_instruction=False,
+    )
+    assert multi_ledger.status is LedgerStatus.COMPLETE
+    multi_idx = next(
+        i for i, row in enumerate(multi_ledger.requirements) if len(row.depends_on) == 2
+    )
+    multi_schema = edit_schema(multi_ledger, (multi_idx,), policy())["properties"][f"r{multi_idx}"]
+    assert multi_schema["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
+    assert "target_requirement_id" not in multi_schema["required"]
+    assert "selection" not in multi_schema["required"]
+    bad_multi_reply = {
+        f"r{multi_idx}": {
+            "requirement": multi_schema["properties"]["requirement"]["const"],
+            "instruction": "Force attribute edit.",
+            "action": "existing_object:attribute",
+            "target": "cup",
+        }
+    }
+    with pytest.raises(ObservationAuditError, match="conflicts with trusted"):
+        parse_edit_proposals(multi_ledger, bad_multi_reply, (multi_idx,), policy())
+
+
+def test_single_entity_attribute_binds_target_requirement_id_on_generation_ledger() -> None:
+    prompt = "a red fox"
+    gen_ledger = _fielded_add_ledger(
+        prompt,
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "fox",
+                "atomic": True,
+                "change_kind": "attribute",
+                "polarity": "affirmative",
+            },
+            {
+                "segment": 0,
+                "kind": "attribute",
+                "excerpt": "red",
+                "atomic": True,
+                "change_kind": "attribute",
+                "depends_on": [0],
+                "negative_target": "none",
+                "polarity": "affirmative",
+            },
+        ],
+        edit_instruction=False,
+    )
+    assert gen_ledger.edit_job is None
+    fox_idx = next(i for i, row in enumerate(gen_ledger.requirements) if row.text == "fox")
+    red_idx = next(i for i, row in enumerate(gen_ledger.requirements) if row.text == "red")
+    fox_id = gen_ledger.requirements[fox_idx].id
+    schema = edit_schema(gen_ledger, (red_idx,), policy())["properties"][f"r{red_idx}"]
+    assert schema["properties"]["action"]["enum"] == ["existing_object:attribute", "needs_human"]
+    assert schema["properties"]["target"] == {"type": "string", "const": "fox"}
+    assert schema["properties"]["target_requirement_id"]["const"] == fox_id
+    assert "target_requirement_id" in schema["required"]
+    assert "selection" in schema["required"]
+
+    reply = {
+        f"r{red_idx}": {
+            "requirement": "red",
+            "instruction": "Make the fox red.",
+            "action": "existing_object:attribute",
+            "target": "fox",
+            "target_requirement_id": fox_id,
+            "selection": "one",
+        }
+    }
+    bad_target_reply = {f"r{red_idx}": {**reply[f"r{red_idx}"], "target": "wolf"}}
+    with pytest.raises(ObservationAuditError, match="different source entity"):
+        parse_edit_proposals(gen_ledger, bad_target_reply, (red_idx,), policy())
+
+    parsed = parse_edit_proposals(gen_ledger, reply, (red_idx,), policy())
+    assert parsed[red_idx].attribute_target_id == fox_id
+    verdicts = tuple(
+        ObservationVerdict(
+            RequirementStatus.VIOLATED if i == red_idx else RequirementStatus.SATISFIED,
+            ObservationType.VISIBLE,
+            "Observed.",
+        )
+        for i in range(len(gen_ledger.requirements))
+    )
+    payload = assemble_audit_plan(
+        ledger=gen_ledger, verdicts=verdicts, proposals=parsed, policy=policy()
+    )
+    grants = grants_from_pairs({(ChangeKind.ATTRIBUTE, ChangeScope.TARGET)})
+    gate = ChangeKindGate(
+        requested=grants,
+        ceiling=grants,
+        requirement_kinds={row.id: row.change_kind for row in gen_ledger.requirements},
+    )
+    context = AuditPlanValidationContext(
+        original_prompt=prompt, policy=policy(), change_kind_gate=gate
+    )
+    plan = AuditPlan.validate_payload(payload, context=context)
+    assert plan.recommendation is Recommendation.EDIT
+    assert len(plan.edits) == 1 and plan.edits[0].change_kind is ChangeKind.ATTRIBUTE
+    assert len(plan.entities) == 1
+    assert plan.entities[0].description == "fox"
+    assert plan.entities[0].visibility.value == "visible"
+    assert plan.edits[0].target_entity_ids == (plan.entities[0].id,)
+
+    # An attribute row with an attribute_target cannot override its violation via already_ok.
+    already_ok_payload = assemble_audit_plan(
+        ledger=gen_ledger,
+        verdicts=verdicts,
+        proposals={red_idx: EditProposal("already_ok", "fox", None, "Already red.")},
+        policy=policy(),
+    )
+    assert already_ok_payload["recommendation"] == "review"
+    assert not already_ok_payload["edits"]
+
+    # Guarded attribute / entity observation states must route to REVIEW, never visible EDIT.
+    for fox_verdict, red_verdict in (
+        (
+            ObservationVerdict(
+                RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "Fox absent."
+            ),
+            ObservationVerdict(
+                RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "Red absent."
+            ),
+        ),
+        (
+            ObservationVerdict(
+                RequirementStatus.SATISFIED, ObservationType.INFERRED_RELATION, "Fox inferred."
+            ),
+            ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Not red."),
+        ),
+        (
+            ObservationVerdict(
+                RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Fox visible."
+            ),
+            ObservationVerdict(
+                RequirementStatus.VIOLATED, ObservationType.NOT_OBSERVED, "Red unobserved."
+            ),
+        ),
+    ):
+        guarded_verdicts = tuple(
+            fox_verdict if i == fox_idx else red_verdict
+            for i in range(len(gen_ledger.requirements))
+        )
+        review_payload = assemble_audit_plan(
+            ledger=gen_ledger, verdicts=guarded_verdicts, proposals=parsed, policy=policy()
+        )
+        assert review_payload["recommendation"] == "review"
+        assert not review_payload["edits"]
+        validated_review = AuditPlan.validate_payload(review_payload, context=context)
+        assert validated_review.recommendation is Recommendation.REVIEW
+
+
+def test_assemble_audit_plan_returns_clean_review_for_inadmissible_change_kinds() -> None:
+    # 1. Untagged requirement (change_kind=None) with forced edit proposal returns clean REVIEW.
+    untagged = ledger(tagged=False)
+    verdicts_untagged = _verdicts(WRONG, SAT, ABSENT, SAT)
+    bad_untagged_proposals = {
+        0: EditProposal(
+            "existing_object",
+            "fox",
+            EditOperationKind.ATTRIBUTE,
+            "Make the fox red.",
+            selection=RegionSelection.ONE,
+        )
+    }
+    review_untagged = assemble_audit_plan(
+        ledger=untagged,
+        verdicts=verdicts_untagged,
+        proposals=bad_untagged_proposals,
+        policy=policy(),
+    )
+    assert review_untagged["recommendation"] == "review"
+    assert review_untagged["open_questions"] and not review_untagged["edits"]
+    validated_untagged = AuditPlan.validate_payload(
+        review_untagged,
+        context=AuditPlanValidationContext(
+            original_prompt=PROMPT,
+            policy=policy(),
+            change_kind_gate=ChangeKindGate(
+                requested=grants_from_pairs({(ChangeKind.ATTRIBUTE, ChangeScope.TARGET)}),
+                ceiling=grants_from_pairs({(ChangeKind.ATTRIBUTE, ChangeScope.TARGET)}),
+                requirement_kinds={row.id: row.change_kind for row in untagged.requirements},
+            ),
+        ),
+    )
+    assert validated_untagged.recommendation is Recommendation.REVIEW
+
+    # 2. Unflagged negative, policy-disallowed change kind, and incompatible scope return REVIEW.
+    prompt = "No hat, change identity, in twilight"
+    mixed = _fielded_add_ledger(
+        prompt,
+        [
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "hat",
+                "atomic": True,
+                "change_kind": "object_remove",
+                "polarity": "negative",
+            },
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "No hat",
+                "atomic": True,
+                "change_kind": "object_remove",
+                "depends_on": [0],
+                "negative_target": 0,
+                "requested_edit": False,
+                "negation_quote": "No hat",
+                "polarity": "negative",
+            },
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "identity",
+                "atomic": True,
+                "change_kind": "identity",
+                "polarity": "affirmative",
+            },
+            {
+                "segment": 0,
+                "kind": "global",
+                "excerpt": "in twilight",
+                "atomic": True,
+                "change_kind": "background",
+                "polarity": "affirmative",
+            },
+        ],
+    )
+    neg_idx = next(
+        i for i, row in enumerate(mixed.requirements) if row.kind is RequirementKind.NEGATIVE
+    )
+    id_idx = next(i for i, row in enumerate(mixed.requirements) if row.text == "identity")
+    bg_idx = next(i for i, row in enumerate(mixed.requirements) if row.text == "in twilight")
+    grants = grants_from_pairs(policy().effective_change_kinds())
+    gate = ChangeKindGate(
+        requested=grants,
+        ceiling=grants,
+        requirement_kinds={row.id: row.change_kind for row in mixed.requirements},
+        negative_requirement_ids=frozenset(
+            row.id for row in mixed.requirements if row.kind is RequirementKind.NEGATIVE
+        ),
+        requested_edit_requirement_ids=frozenset(
+            row.id for row in mixed.requirements if row.requested_edit
+        ),
+    )
+    for bad_idx, bad_proposal in (
+        (
+            neg_idx,
+            EditProposal(
+                "existing_object",
+                "hat",
+                EditOperationKind.REMOVE,
+                "Remove hat.",
+                selection=RegionSelection.ONE,
+            ),
+        ),
+        (
+            id_idx,
+            EditProposal(
+                "existing_object",
+                "identity",
+                EditOperationKind.ATTRIBUTE,
+                "Change identity.",
+                selection=RegionSelection.ONE,
+            ),
+        ),
+        (
+            bg_idx,
+            EditProposal(
+                "existing_object",
+                "background",
+                EditOperationKind.ATTRIBUTE,
+                "Edit background as object.",
+                selection=RegionSelection.ONE,
+            ),
+        ),
+    ):
+        verdicts_bad = tuple(
+            ObservationVerdict(
+                RequirementStatus.VIOLATED if i == bad_idx else RequirementStatus.SATISFIED,
+                ObservationType.VISIBLE
+                if mixed.requirements[i].kind is not RequirementKind.NEGATIVE or i == bad_idx
+                else ObservationType.NOT_OBSERVED,
+                "Checked.",
+            )
+            for i in range(len(mixed.requirements))
+        )
+        assembled = assemble_audit_plan(
+            ledger=mixed,
+            verdicts=verdicts_bad,
+            proposals={bad_idx: bad_proposal},
+            policy=policy(),
+        )
+        assert assembled["recommendation"] == "review"
+        assert assembled["open_questions"] and not assembled["edits"]
+        validated = AuditPlan.validate_payload(
+            assembled,
+            context=AuditPlanValidationContext(
+                original_prompt=prompt, policy=policy(), change_kind_gate=gate
+            ),
+        )
+        assert validated.recommendation is Recommendation.REVIEW
+
+
+def test_wire05_empty_policy_change_kinds_respects_change_kind_ceiling_without_crash(
+    project_tmp: Path,
+) -> None:
+    trusted = ledger(tagged=True)
+    # Wire-0.5 omission leaves policy.change_kinds empty; effective_change_kinds() includes
+    # (LIGHTING_OR_TIME, WHOLE_IMAGE) when allow_global_edit=True, exceeding the restrictive
+    # deployment ceiling (and plain CorrectionPolicy(change_kinds=()) includes OBJECT_REMOVE).
+    wire05_policy = CorrectionPolicy(change_kinds=(), allow_global_edit=True, max_extra_vlm_calls=0)
+    assert (ChangeKind.LIGHTING_OR_TIME, ChangeScope.WHOLE_IMAGE) in (
+        wire05_policy.effective_change_kinds()
+    )
+    restrictive_ceiling = grants_from_pairs({(ChangeKind.ATTRIBUTE, ChangeScope.TARGET)})
+
+    schema = edit_schema(trusted, (3,), wire05_policy, change_kind_ceiling=restrictive_ceiling)
+    actions = schema["properties"]["r3"]["properties"]["action"]["enum"]
+    assert "whole_image" not in actions
+    assert actions == ["needs_human", "already_ok"]
+
+    disallowed_reply = {
+        "r3": {
+            "requirement": "twilight",
+            "instruction": "Change the lighting to twilight.",
+            "action": "whole_image",
+            "target": "scene",
+        }
+    }
+    with pytest.raises(ObservationAuditError):
+        parse_edit_proposals(
+            trusted,
+            disallowed_reply,
+            (3,),
+            wire05_policy,
+            change_kind_ceiling=restrictive_ceiling,
+        )
+
+    forced_proposal = {
+        3: EditProposal("whole_image", "scene", None, "Change the lighting to twilight.")
+    }
+    assembled = assemble_audit_plan(
+        ledger=trusted,
+        verdicts=_verdicts(SAT, SAT, ABSENT, WRONG),
+        proposals=forced_proposal,
+        policy=wire05_policy,
+        change_kind_ceiling=restrictive_ceiling,
+    )
+    assert assembled["recommendation"] == "review"
+    assert assembled["open_questions"] and not assembled["edits"]
+
+    request, source = request_and_source(project_tmp, "wire05-ceiling")
+    request = request.model_copy(update={"original_prompt": PROMPT, "policy": wire05_policy})
+    invocation = AuditInvocation(
+        request=request,
+        source_image=source,
+        change_kind_ceiling=restrictive_ceiling,
+        trusted_requirement_ledger=trusted,
+    )
+    validated = AuditPlan.validate_payload(assembled, context=invocation.validation_context())
+    assert validated.recommendation is Recommendation.REVIEW
+
+    transport = ScriptedTransport(
+        [
+            json.dumps(
+                observations(
+                    "yes - clearly shown",
+                    "yes - clearly shown",
+                    "yes - it is absent",
+                    "no - shown but different",
+                )
+            ),
+            json.dumps(
+                {
+                    "r3": {
+                        "requirement": "twilight",
+                        "instruction": "Lighting adjustment exceeds allowed scope.",
+                        "action": "needs_human",
+                        "target": "scene",
+                    }
+                }
+            ),
+        ]
+    )
+    execution = _service(project_tmp, transport, "observation_first_v1").audit(invocation)
+    assert execution.plan.recommendation is Recommendation.REVIEW
+    assert not execution.plan.edits
+    assert execution.plan.open_questions
+    assert transport.calls[1]["response_schema"]["properties"]["r3"]["properties"]["action"][
+        "enum"
+    ] == ["needs_human", "already_ok"]

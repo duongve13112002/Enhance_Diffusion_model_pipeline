@@ -749,10 +749,6 @@ def test_neighboring_action_sets_keep_their_own_policy(
     schema = edit_schema(ledger, (index,), CorrectionPolicy(allow_global_edit=True))
     fields = schema["properties"][f"r{index}"]["properties"]
     local = {
-        "existing_object:attribute",
-        "existing_object:replace",
-        "existing_object:remove",
-        "add_missing_object",
         "needs_human",
         "already_ok",
     }
@@ -760,9 +756,10 @@ def test_neighboring_action_sets_keep_their_own_policy(
         set(fields["action"]["enum"])
         == {
             "local": local,
-            # shapes.ledger(edit_instruction=True) sets edit_job="edit-v1"; GLOBAL excludes add.
-            "global": (local - {"add_missing_object"}) | {"whole_image"},
+            "count_add": {"add_missing_object", "needs_human"},
+            # shapes.ledger(edit_instruction=True) sets edit_job="edit-v1"; GLOBAL avoids add.
+            "global": {"whole_image", "needs_human", "already_ok"},
             "remove": {"existing_object:remove", "needs_human"},
             "add": {"add_missing_object", "needs_human"},
-        }[expected]
+        }[expected if prompt != "two cups" else "count_add"]
     )
