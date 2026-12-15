@@ -971,6 +971,7 @@ def _pre_review_budget_check(
     route_callbacks=None,
     merged_mode=None,
     captured_out=None,
+    glossary=None,
 ):
     """Compose production with test doubles and return its captured pre-review check.
 
@@ -1052,7 +1053,8 @@ def _pre_review_budget_check(
                 openai_images_for_route=lambda _service_id: SimpleNamespace(),
                 route_uses_cloud_boundary=lambda service_id: service_id in cloud_route_ids,
             ),
-        )
+        ),
+        glossary=glossary,
     )
     replacements = {
         "correction_store_from_runtime": lambda _resolved: object(),
@@ -1445,3 +1447,156 @@ def test_pre_review_preserves_input_refusal_when_another_route_is_over_budget(
     # A separate route's prompt-budget failure must not erase the cloud route's
     # original policy refusal, regardless of route order.
     assert check() == InputRefusalCode.CLOUD_DISALLOWED.value
+
+
+def test_check_a_budget_routes_propagate_resolved_glossary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from prompt_token_fakes import fake_counter
+    from test_audit_plan import valid_plan, validate
+
+    import image_correction.correction_production as production
+    from image_correction.contracts import ImageSize
+    from image_correction.editor_contracts import RewrittenIntent
+    from image_correction.qwen_prompt_tokens import QwenPromptCounter
+
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []
+    payload["requirements"][0]["text"] = "Add a trường kỷ inside the porch."
+    payload["edits"][0]["change_instruction"] = "Place the trường kỷ cleanly."
+    plan = validate(payload)
+    size = ImageSize(width=256, height=256)
+    assets = SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
+    intent = RewrittenIntent(
+        text="Place the trường kỷ beside the porch rail.", keep_pose=False, keep_layout=False
+    )
+
+    from image_correction.csv_glossary import compile_glossary_pairs
+
+    glossary = compile_glossary_pairs(
+        [("trường kỷ", "wooden bench")],
+        render_mode="replace",
+        split_parenthetical_aliases=False,
+        diacritic_fold_min_words=2,
+    )
+
+    def _run_pre_review(family: str) -> list[str]:
+        seen_prompts: list[str] = []
+        captured: dict[str, object] = {}
+
+        def record_prompt(prompt: str, *_args: object, **_kwargs: object) -> bool:
+            seen_prompts.append(prompt)
+            return True
+
+        check = _pre_review_budget_check(
+            monkeypatch,
+            route_ids=("selected",),
+            cloud_route_ids=frozenset(),
+            load_request_assets=lambda *_args, **_kwargs: assets,
+            counter_check=record_prompt,
+            family=family,
+            plan_override=plan,
+            captured_out=captured,
+            glossary=glossary,
+        )
+        assert check() is True
+        rewrite_check = captured["rewrite_fit_check"]
+        assert callable(rewrite_check)
+        assert rewrite_check(
+            plan, SimpleNamespace(request=SimpleNamespace(request_id="rewrite-job")), intent
+        )
+        return seen_prompts
+
+    for family in ("flux", "qwen"):
+        seen_prompts = _run_pre_review(family)
+        assert len(seen_prompts) == 2
+        for rendered in seen_prompts:
+            assert "wooden bench" in rendered
+            assert "trường kỷ" not in rendered
+
+    def _run_direct_registration(route_family: str) -> list[str]:
+        recorded_direct: list[str] = []
+        authorization = SimpleNamespace(
+            authorization_id="authorization-1",
+            actor_id="actor-1",
+            job_id="job-1",
+            service_id="selected",
+            capability_id="capability-1",
+            support_request=SimpleNamespace(
+                evidence=None,
+                max_image_pixels=1,
+                reviewed_plan=SimpleNamespace(plan=plan),
+            ),
+        )
+        resolved = SimpleNamespace(
+            glossary=glossary,
+            settings=SimpleNamespace(
+                editor=SimpleNamespace(
+                    services={"selected": object()}, route_uses_cloud_boundary=lambda _svc: False
+                )
+            ),
+        )
+        composition = production.CorrectionProductionComposition(
+            app=object(),  # type: ignore[arg-type]
+            runtime=SimpleNamespace(load_request_assets=lambda *_args, **_kwargs: assets),  # type: ignore[arg-type]
+            registry=SimpleNamespace(  # type: ignore[arg-type]
+                register=lambda value, **_kw: (value, True),
+                import_manifest=lambda *_a, **_kw: (authorization, False),
+            ),
+            resolved=resolved,
+            route_capability_ids={"selected": "capability-1"},
+        )
+        if route_family == "flux":
+            counter = fake_counter(limit=512)
+            monkeypatch.setattr(
+                counter,
+                "fits",
+                lambda prompt, *_a, **_kw: recorded_direct.append(prompt) is None,
+            )
+            composition.flux_budget_routes["selected"] = (
+                counter,
+                "flux_reference_compact_v2",
+                MaskTransport.NONE,
+                16384,
+            )
+        else:
+            qwen_counter = QwenPromptCounter.__new__(QwenPromptCounter)
+            qwen_counter.contract = SimpleNamespace(
+                condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+            )
+            monkeypatch.setattr(
+                qwen_counter,
+                "check",
+                lambda prompt, *_a, **_kw: recorded_direct.append(prompt),
+            )
+            composition.qwen_budget_routes["selected"] = production._QwenRouteBudget(
+                qwen_counter, 16384, None, 32, 0, "qwen_angle"
+            )
+
+        now = datetime.now(UTC)
+        composition.register_reviewed_authorization(
+            authorization,  # type: ignore[arg-type]
+            idempotency_key="reg-glossary",
+            evaluated_at=now,
+        )
+        monkeypatch.setattr(
+            production, "decode_reviewed_execution_authorization", lambda _payload: authorization
+        )
+        composition.import_reviewed_authorization(
+            b"manifest",
+            idempotency_key="imp-glossary",
+            actor_id="actor-1",
+            job_id="job-1",
+            evaluated_at=now,
+        )
+        return recorded_direct
+
+    for route_family in ("flux", "qwen"):
+        recorded_direct = _run_direct_registration(route_family)
+        assert len(recorded_direct) == 2
+        for rendered in recorded_direct:
+            assert "wooden bench" in rendered
+            assert "trường kỷ" not in rendered
+
+    with pytest.raises(ValueError, match="CompiledGlossary"):
+        production._resolved_glossary(SimpleNamespace(glossary="not-a-glossary"))

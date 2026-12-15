@@ -120,6 +120,7 @@ from image_correction.secrets import SecretLoadError
 
 if TYPE_CHECKING:
     from image_correction.config import GenerationConceptSelectionSettings
+    from image_correction.csv_glossary import CompiledGlossary
     from image_correction.generation_references import GenerationKeyword, GenerationReferenceBundle
 
 # Protocol-bound detail of a keyword that took no call because the provider's session (a leased VLM
@@ -337,6 +338,8 @@ class ConceptSelectionStage:
         provider: SelectionProvider | None = None,
         controller: ClaudeEscalationController | None = None,
         manifest: ArmJobManifest | None = None,
+        glossary: CompiledGlossary | None = None,
+        apply_to_concept_selection: bool = True,
     ) -> None:
         if provider is None:
             if controller is None or manifest is None:
@@ -354,6 +357,8 @@ class ConceptSelectionStage:
         self._settings = settings
         self._provider = provider
         self._pool_client = pool_client
+        self._glossary = glossary
+        self._apply_to_concept_selection = apply_to_concept_selection
 
     @property
     def prompt(self) -> SelectionPrompt:
@@ -614,6 +619,19 @@ class ConceptSelectionStage:
                 return None
             else:
                 row.context = {"status": CONTEXT_UNAVAILABLE_KEYWORD_ONLY, "reason": cut.code}
+        glossary_hints: dict[str, str] | None = None
+        if (
+            self._glossary is not None
+            and self._apply_to_concept_selection
+            and self._prompt.supports_glossary
+        ):
+            collected: dict[str, str] = {}
+            for hint in self._glossary.hints(keyword.query, restored_text=pool.restored_text):
+                collected.setdefault(hint.matched, hint.target)
+            if context_text:
+                for hint in self._glossary.hints(context_text):
+                    collected.setdefault(hint.matched, hint.target)
+            glossary_hints = collected or None
         ids = wire_ids(len(pool.pool))
         wire_to_concept = dict(zip(ids, pool.pool, strict=True))
         user_text = selection_user_text(
@@ -621,6 +639,7 @@ class ConceptSelectionStage:
             pool.restored_text,
             [(wire, item.name, item.description) for wire, item in wire_to_concept.items()],
             context_text,
+            glossary_hints=glossary_hints,
         )
         row.context["user_text_sha256"] = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
         # What a reply must not echo back into the evidence: the instructions and the payload.

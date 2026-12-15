@@ -656,3 +656,34 @@ def test_managed_route_refuses_evidence_recorded_with_other_listener_budgets(
     ):
         with pytest.raises(ExternalServiceConfigurationError, match="other listener budgets"):
             openai_images_config_from_settings(resolved_for({**recorded, **change}), route)
+
+
+def test_openai_images_config_from_settings_forwards_glossary(project_tmp: Path) -> None:
+    from image_correction.csv_glossary import compile_glossary_pairs
+
+    glossary = compile_glossary_pairs(
+        [("trường kỷ", "wooden bench")],
+        render_mode="replace",
+        split_parenthetical_aliases=False,
+        diacritic_fold_min_words=2,
+    )
+    encoded = json.dumps(evidence_payload(), separators=(",", ":")).encode()
+    evidence_path = project_tmp / "glossary-evidence.json"
+    evidence_path.write_bytes(encoded)
+    settings = image_settings(capability_evidence_sha256=hashlib.sha256(encoded).hexdigest())
+
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(editor=EditorSettings(openai_images=settings)),
+        component_paths={"openai_images_capability_evidence": evidence_path},
+        glossary=glossary,
+    )
+    mapped = openai_images_config_from_settings(resolved)  # type: ignore[arg-type]
+    assert mapped.glossary is glossary
+
+    bad_resolved = SimpleNamespace(
+        settings=SimpleNamespace(editor=EditorSettings(openai_images=settings)),
+        component_paths={"openai_images_capability_evidence": evidence_path},
+        glossary="invalid-glossary",
+    )
+    with pytest.raises(ValueError, match="CompiledGlossary"):
+        openai_images_config_from_settings(bad_resolved)  # type: ignore[arg-type]

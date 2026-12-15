@@ -9,7 +9,7 @@ import hashlib
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Annotated, Any, Literal, Protocol, cast
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -20,6 +20,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PlainValidator,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -36,6 +37,10 @@ from image_correction.auto_reference_access import (
     validate_transport_release,
 )
 from image_correction.contracts import ImageSize, require_supported_cloud_logical_calls
+from image_correction.csv_glossary import (
+    CompiledGlossary,
+    require_optional_compiled_glossary,
+)
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
     CancellationSupport,
@@ -112,7 +117,12 @@ class GeminiClientCleanupError(RuntimeError):
 class GeminiEditorSettings(BaseModel):
     """Validated adapter settings; only a reviewed image model can be selected here."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        arbitrary_types_allowed=True,
+    )
 
     # Artifact-bound: a reviewed image model (``GEMINI_REVIEWED_MODELS``); the profile's
     # ``gemini.approved_models`` is enforced on the runtime settings before this is built.
@@ -135,6 +145,10 @@ class GeminiEditorSettings(BaseModel):
     max_safe_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     # Decision 479: the profile's ``trust_env`` (proxy and CA environment variables), no default.
     trust_env: StrictBool
+    # Runtime-loaded admin CSV glossary when configured, excluded from serialized config dumps.
+    glossary: Annotated[
+        CompiledGlossary | None, PlainValidator(require_optional_compiled_glossary)
+    ] = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def require_reviewed_image_model(self) -> GeminiEditorSettings:
@@ -321,7 +335,9 @@ class GeminiEditorPreflight:
         if request.preservation_mode is not PreservationMode.SEMANTIC:
             return "gemini_pixel_exact_unsupported"
         try:
-            expected_instruction = compile_gemini_instruction(request)
+            expected_instruction = compile_gemini_instruction(
+                request, glossary=self._settings.glossary
+            )
         except (TypeError, ValueError):
             return "gemini_instruction_binding_invalid"
         if instruction != expected_instruction:
@@ -930,6 +946,7 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
         max_total_input_bytes=configured.max_total_image_bytes,
         max_safe_transport_attempts=1 + configured.transport_retries,
         trust_env=configured.trust_env,
+        glossary=getattr(resolved, "glossary", None),
     )
 
 

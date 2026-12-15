@@ -103,6 +103,7 @@ from .vlm_selection import PromptEnhancementSettings, identity_digest
 if TYPE_CHECKING:
     from .claude_escalation import ClaudeEscalationController
     from .config import GenerationEnhancementSettings, GenerationPromptTextRecordSettings
+    from .csv_glossary import CompiledGlossary
     from .merged_vlm_service import MergedTextSession
     from .qwen_client import InlineImageAttachment
     from .text_check import TextReader
@@ -1052,10 +1053,12 @@ class PromptEnhancer:
         reference_text_reader: ReferenceImageTextReader | None = None,
         attesting_providers: tuple[str, ...] = (),
         prompt_text_record: GenerationPromptTextRecordSettings | None = None,
+        glossary: CompiledGlossary | None = None,
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
         # None (the default) records no rewritten text: the opt-in is the profile's, never implied.
         self._prompt_text_record = prompt_text_record
+        self._glossary = glossary
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
         on_claude = self.settings.provider_id == PROVIDER_CLAUDE
         if (
@@ -1198,6 +1201,7 @@ class PromptEnhancer:
         # The profile's own opt-in decides whether a refused rewrite's text reaches the record.
         pipeline_settings = resolved.settings.generation_pipeline
         text_record = None if pipeline_settings is None else pipeline_settings.prompt_text_record
+        glossary: CompiledGlossary | None = getattr(resolved, "glossary", None)
         configured = {
             "configured_descriptor": selection.descriptor("prompt_enhancer").model_dump(mode="json")
         }
@@ -1212,6 +1216,7 @@ class PromptEnhancer:
                 cleanup_timeout_seconds=cleanup,
                 generation=generation,
                 model_text_reader=model_text_reader,
+                glossary=glossary,
             )
             instance._setup_reason = reason
             return instance
@@ -1284,6 +1289,7 @@ class PromptEnhancer:
                 reference_text_reader=reference_text_reader,
                 attesting_providers=resolved.settings.verification.attesting_providers,
                 prompt_text_record=text_record,
+                glossary=glossary,
             )
         if enhancement.provider_id == PROVIDER_CLAUDE:
             # Decision 755: the named-window Claude rewrite; no local lease is composed.
@@ -1327,6 +1333,7 @@ class PromptEnhancer:
                 claude_primary=ClaudePrimaryRewriteRoute(
                     controller, manifest, resolved.settings.policy.allow_cloud is True
                 ),
+                glossary=glossary,
             )
         try:
             selected = role_settings(resolved, "prompt_enhancer")
@@ -1375,6 +1382,7 @@ class PromptEnhancer:
             reference_text_reader=reference_text_reader,
             attesting_providers=resolved.settings.verification.attesting_providers,
             prompt_text_record=text_record,
+            glossary=glossary,
         )
         instance._managed_clients = clients
         return instance
@@ -1498,6 +1506,7 @@ class PromptEnhancer:
         merged_image_references: tuple[EnhancerImageReference, ...] | None = None,
         merged_writer_identity: ReaderIdentity | None = None,
         merged_check_session: MergedCheckSession | None = None,
+        glossary_hints: Mapping[str, str] | None = None,
     ) -> EnhancementResult:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
 
@@ -1688,6 +1697,31 @@ class PromptEnhancer:
             return result(self._setup_reason)
         if self._limits is None:
             return result("enhancer_planner_not_configured")
+        resolved_glossary_hints: dict[str, str] | None = None
+        if lineage["origin"] == "vlm":
+            if glossary_hints is not None:
+                resolved_glossary_hints = {
+                    key: value
+                    for key, value in glossary_hints.items()
+                    if isinstance(key, str) and key and isinstance(value, str) and value
+                }
+                if resolved_glossary_hints:
+                    lineage["glossary"] = {
+                        "sha256": None if self._glossary is None else self._glossary.sha256,
+                        "render_mode": (
+                            None if self._glossary is None else self._glossary.render_mode
+                        ),
+                        "match_count": len(resolved_glossary_hints),
+                    }
+            elif self._glossary is not None:
+                matched_hints = self._glossary.hints(original)
+                if matched_hints:
+                    resolved_glossary_hints = {item.matched: item.target for item in matched_hints}
+                lineage["glossary"] = {
+                    "sha256": self._glossary.sha256,
+                    "render_mode": self._glossary.render_mode,
+                    "match_count": len(matched_hints),
+                }
         call_kwargs: dict[str, Any] = {
             "original": original,
             "supplied": supplied,
@@ -1706,6 +1740,7 @@ class PromptEnhancer:
             "model_writer": merged_writer_identity,
             # Decision 760: one read per reference image for the whole job (every attempt).
             "reference_text_cache": {},
+            "glossary_hints": resolved_glossary_hints,
         }
         # Decision 236. Lineage top level always describes the attempt whose result is
         # returned (the local one when every attempt failed); ``escalation`` keeps the other.
@@ -2189,6 +2224,7 @@ class PromptEnhancer:
         merged_check_session: MergedCheckSession | None = None,
         rewrite_max_output_tokens: int | None = None,
         reference_text_cache: dict[str, tuple[str, ...]] | None = None,
+        glossary_hints: Mapping[str, str] | None = None,
     ) -> tuple[str | None, str]:
         generation = self._generation
         candidate = supplied
@@ -2213,13 +2249,24 @@ class PromptEnhancer:
                 if rewrite_max_output_tokens is None
                 else {"max_output_tokens": rewrite_max_output_tokens}
             )
+            rewrite_user_text = (
+                json.dumps(
+                    {"original_prompt": original, "glossary_hints": dict(glossary_hints)},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                if glossary_hints
+                else original
+            )
             try:
                 raw = await _timed(
                     timing,
                     "rewrite_call_seconds",
                     client.request_inline_completion(
                         system_text=system_text,
-                        user_text=original,
+                        user_text=rewrite_user_text,
                         images=tuple(references),
                         owner_run_id=request_id,
                         stage=REWRITE_STAGE,

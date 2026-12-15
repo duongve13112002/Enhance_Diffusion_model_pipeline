@@ -50,6 +50,7 @@ from image_correction.local_editor import (
     SdxlDiffusersBackend,
     SdxlRawInferenceItem,
     _request_seed,
+    request_prompt_text,
     sdxl_native_prompt,
 )
 from tests.config_factories import make_sdxl_backend_config
@@ -689,3 +690,94 @@ def test_sdxl_cpu_config_never_reaches_the_allocator_cap(project_tmp: Path) -> N
     backend.load()
 
     assert queried == ["to:cpu"]
+
+
+def test_sdxl_backend_config_and_edit_batch_propagate_glossary(project_tmp: Path) -> None:
+    from image_correction.csv_glossary import compile_glossary_pairs
+
+    glossary = compile_glossary_pairs(
+        [("trường kỷ", "wooden daybed"), ("tre", "bamboo")],
+        render_mode="replace",
+        split_parenthetical_aliases=False,
+        diacritic_fold_min_words=2,
+    )
+    with pytest.raises(ValueError, match="CompiledGlossary"):
+        backend_config(project_tmp, glossary="invalid-glossary")
+
+    base_request = make_request("glossary-req")
+    translated_req = base_request.model_copy(
+        update={
+            "requirements": (
+                base_request.requirements[0].model_copy(
+                    update={"text": "Add a trường kỷ near the tre."}
+                ),
+            ),
+            "edits": (
+                base_request.edits[0].model_copy(
+                    update={"change_instruction": "Place the trường kỷ near tre."}
+                ),
+            ),
+        }
+    )
+    rendered_text = request_prompt_text(translated_req, glossary=glossary)
+    assert "wooden daybed" in rendered_text
+    assert "bamboo" in rendered_text
+    assert "trường kỷ" not in rendered_text
+
+    transport_req = translated_req.model_copy(update={"transport_prompt": "keep raw tre"})
+    assert request_prompt_text(transport_req, glossary=glossary) == "keep raw tre"
+    assert _request_seed(translated_req, glossary=glossary) != _request_seed(
+        translated_req, glossary=None
+    )
+
+    generators: list[SimpleNamespace] = []
+
+    class Generator:
+        def __init__(self, *, device: str) -> None:
+            self.device = device
+            self.seed = -1
+            generators.append(self)  # type: ignore[arg-type]
+
+        def manual_seed(self, seed: int) -> Generator:
+            self.seed = seed
+            return self
+
+    class Pipeline:
+        def __init__(self) -> None:
+            self.vae = SimpleNamespace(enable_tiling=lambda: None, enable_slicing=lambda: None)
+            self.calls: list[dict[str, object]] = []
+
+        def enable_model_cpu_offload(self, *, gpu_id: int | None, device: str) -> None:
+            del gpu_id, device
+
+        def __call__(self, **kwargs: object) -> object:
+            self.calls.append(kwargs)
+            prompts = kwargs["prompt"]
+            assert isinstance(prompts, list)
+            width = kwargs["width"]
+            height = kwargs["height"]
+            assert type(width) is int and type(height) is int
+            return SimpleNamespace(
+                images=[Image.new("RGB", (width, height), (5, 6, 7)) for _ in prompts]
+            )
+
+    pipeline = Pipeline()
+    torch = SimpleNamespace(
+        backends=fake_precision_backends(),
+        float16="torch.float16",
+        Generator=Generator,
+        cuda=cuda_allocator_double([]),
+    )
+    backend = SdxlDiffusersBackend(
+        backend_config(project_tmp, glossary=glossary),
+        pipeline_loader=lambda *_args, **_kwargs: pipeline,
+        torch_loader=lambda: torch,  # type: ignore[arg-type,return-value]
+    )
+
+    results = backend.edit_batch((EditorWorkItem(translated_req),))
+    assert len(results) == 1
+    assert results[0].status is EditorResultStatus.COMPLETED
+    assert pipeline.calls[0]["prompt"] == [
+        "Add a wooden daybed near the bamboo. Place the wooden daybed near bamboo."
+    ]
+    assert generators[0].seed == _request_seed(translated_req, glossary=glossary)

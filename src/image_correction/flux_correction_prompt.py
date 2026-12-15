@@ -11,6 +11,7 @@ import re
 from typing import Final, Literal
 
 from image_correction.audit_plan import AuditPlan
+from image_correction.csv_glossary import CompiledGlossary, render_glossary_text
 from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
@@ -18,6 +19,7 @@ from image_correction.editor_contracts import (
     editor_rewrite_lines,
     requirement_is_absence,
     requirement_is_positive_repair,
+    rewritten_intent_lines,
 )
 
 FLUX_CORRECTION_PROJECTION: Final[Literal["flux_correction_compact_v1"]] = (
@@ -156,7 +158,10 @@ def _render(
 
 
 def compile_flux_correction_plan(
-    plan: AuditPlan, *, mask_transport: MaskTransport = MaskTransport.NATIVE_MASK
+    plan: AuditPlan,
+    *,
+    mask_transport: MaskTransport = MaskTransport.NATIVE_MASK,
+    glossary: CompiledGlossary | None = None,
 ) -> str:
     """Compile a reference-free plan through the final transport text compiler."""
 
@@ -166,39 +171,59 @@ def compile_flux_correction_plan(
         plan,
         projection=FLUX_CORRECTION_PROJECTION,
         mask_transport=mask_transport,
+        glossary=glossary,
     )
 
 
-def compile_flux_correction_instruction(request: EditRequest) -> str:
+def compile_flux_correction_instruction(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> str:
     """Compile the final transport prompt from the exact validated request."""
 
     if request.references or request.region_guide is not None:
         raise ValueError("the FLUX correction projection requires a reference-free native mask")
     regions = {
-        region.region_id: f"{region.support_kind.value}: {region.description}"
+        region.region_id: (
+            f"{region.support_kind.value}: {render_glossary_text(region.description, glossary)}"
+        )
         for region in request.regions
     }
     requirements = {item.requirement_id: item for item in request.requirements}
+    if request.rewritten_intent is not None and glossary is not None:
+        rendered_rewrite = render_glossary_text(request.rewritten_intent.text, glossary)
+        rewrite_lines = rewritten_intent_lines(
+            request.rewritten_intent.model_copy(update={"text": rendered_rewrite}),
+            membership_change=any(edit.membership_target_ids for edit in request.edits),
+        )
+    else:
+        rewrite_lines = editor_rewrite_lines(request)
     return _render(
-        repairs=_positive_repairs(request),
-        constraints=_negative_constraints(request),
+        repairs=tuple(render_glossary_text(text, glossary) for text in _positive_repairs(request)),
+        constraints=tuple(
+            render_glossary_text(text, glossary) for text in _negative_constraints(request)
+        ),
         protected=tuple(
-            item.text
+            render_glossary_text(item.text, glossary)
             for item in request.requirements
             if item.disposition is RequirementDisposition.PROTECT
         ),
         changes=tuple(
             (
-                edit.change_instruction,
+                render_glossary_text(edit.change_instruction, glossary),
                 tuple(
-                    (requirements[item].text, requirement_is_absence(requirements[item]))
+                    (
+                        render_glossary_text(requirements[item].text, glossary),
+                        requirement_is_absence(requirements[item]),
+                    )
                     for item in edit.requirement_ids
                 ),
                 tuple(regions[item] for item in edit.region_ids),
             )
             for edit in request.edits
         ),
-        preservation=tuple(item.text for item in request.preservation),
+        preservation=tuple(
+            render_glossary_text(item.text, glossary) for item in request.preservation
+        ),
         mask_transport=request.selected_mask_transport,
-        rewrite_lines=editor_rewrite_lines(request),
+        rewrite_lines=rewrite_lines,
     )

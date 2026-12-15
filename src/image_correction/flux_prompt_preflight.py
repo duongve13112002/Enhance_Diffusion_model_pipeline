@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import cast
 
 from image_correction.audit_plan import AuditPlan
+from image_correction.csv_glossary import CompiledGlossary
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     EditRequest,
@@ -40,6 +41,7 @@ def compile_flux_plan_prompt(
     references: BoundReferenceContext | None = None,
     reference_tag_style: str | None = None,
     rewritten_intent: RewrittenIntent | None = None,
+    glossary: CompiledGlossary | None = None,
 ) -> str:
     """Run the final text compiler on support assembly's deterministic plan fields.
 
@@ -187,21 +189,23 @@ def compile_flux_plan_prompt(
     )
     # The same dispatch as the route compiler (``compile_images_edit_instruction``).
     if projection == QWEN_IMAGE_INDEXED_V1:
-        return compile_qwen_indexed_instruction(view, reference_tag_style=reference_tag_style).text
+        return compile_qwen_indexed_instruction(
+            view, reference_tag_style=reference_tag_style, glossary=glossary
+        ).text
     if reference_tag_style is not None:
         raise ReferencePromptError(
             "reference_tag_style_invalid", "only a Qwen projection takes a reference tag style"
         )
     if projection == "flux_correction_compact_v1":
-        return compile_flux_correction_instruction(view)
+        return compile_flux_correction_instruction(view, glossary=glossary)
     if projection == FLUX_REFERENCE_COMPACT_V2:
-        return compile_flux_reference_text(view)
+        return compile_flux_reference_text(view, glossary=glossary)
     if projection == "edit_instruction_v06":
         if reference_views:
             raise ReferencePromptError(
                 "prompt_reference_form_unavailable", "the V06 instruction has no indexed form"
             )
-        return compile_edit_instruction(view).text
+        return compile_edit_instruction(view, glossary=glossary).text
     raise ValueError("unknown Images Edit prompt projection")
 
 

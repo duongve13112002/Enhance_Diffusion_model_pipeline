@@ -21,6 +21,7 @@ from image_correction.config import (
     project_service_secret_loader,
 )
 from image_correction.contracts import ImageSize
+from image_correction.csv_glossary import require_optional_compiled_glossary
 from image_correction.flux_prompt_tokens import (
     FluxPromptTokenCounter,
     FluxPromptTokenizerError,
@@ -250,6 +251,11 @@ def openai_images_config_from_settings(
         capability_evidence=evidence,
         tls_ca_bundle=_ca_bundle(resolved, settings.tls_ca_bundle_file),
         served_by_managed_flux_listener=managed_flux_listener_serves(settings, listener),
+        glossary=(
+            resolved.glossary
+            if isinstance(resolved, ResolvedRuntimeSettings)
+            else require_optional_compiled_glossary(getattr(resolved, "glossary", None))
+        ),
     )
 
 

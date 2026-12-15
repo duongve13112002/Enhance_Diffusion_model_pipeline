@@ -16,13 +16,14 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal, Protocol, cast
+from typing import Annotated, Any, Literal, Protocol, cast
 
 from PIL import Image
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PlainValidator,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -55,6 +56,10 @@ from image_correction.config import (
     ReferenceSizePolicy,
 )
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.csv_glossary import (
+    CompiledGlossary,
+    require_optional_compiled_glossary,
+)
 from image_correction.edit_compiler import (
     CompiledEditorInstruction,
     compile_edit_instruction,
@@ -459,7 +464,11 @@ class OpenAIImagesEditConfig(BaseModel):
     """Explicit operational settings for one external Images Edit endpoint."""
 
     model_config = ConfigDict(
-        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        allow_inf_nan=False,
+        arbitrary_types_allowed=True,
     )
 
     protocol: Literal["openai_images_edit"]
@@ -513,6 +522,10 @@ class OpenAIImagesEditConfig(BaseModel):
     # Resolved, preflighted CA bundle of the binding (``tls_ca_bundle_file``); None
     # keeps the default trust store.
     tls_ca_bundle: Path | None = None
+    # Runtime-loaded admin CSV glossary when configured, excluded from serialized config dumps.
+    glossary: Annotated[
+        CompiledGlossary | None, PlainValidator(require_optional_compiled_glossary)
+    ] = Field(default=None, exclude=True)
     # Derived by composition, never read from a profile (R2 WP12-B2d, QA P3-2): True only
     # when ``config.managed_flux_listener_serves`` finds this profile's managed FLUX.2
     # Klein listener behind ``base_url``. Safety-bound default: False keeps the client-side
@@ -712,7 +725,11 @@ class OpenAIImagesEditConfig(BaseModel):
 
 
 def compile_images_edit_instruction(
-    request: EditRequest, *, projection: str, reference_tag_style: str | None
+    request: EditRequest,
+    *,
+    projection: str,
+    reference_tag_style: str | None,
+    glossary: CompiledGlossary | None = None,
 ) -> CompiledEditorInstruction:
     """Compile the exact ``prompt`` an Images Edit route sends, as its bound instruction.
 
@@ -722,23 +739,25 @@ def compile_images_edit_instruction(
     """
 
     if projection == "qwen_image_indexed_v1":
-        return compile_qwen_indexed_instruction(request, reference_tag_style=reference_tag_style)
+        return compile_qwen_indexed_instruction(
+            request, reference_tag_style=reference_tag_style, glossary=glossary
+        )
     if reference_tag_style is not None:
         raise ReferencePromptError(
             "reference_tag_style_invalid", "only a Qwen projection takes a reference tag style"
         )
     if projection == "flux_reference_compact_v2":
-        return compile_flux_reference_edit_instruction(request)
+        return compile_flux_reference_edit_instruction(request, glossary=glossary)
     if projection == "flux_correction_compact_v1":
-        return compile_flux_correction_edit_instruction(request)
+        return compile_flux_correction_edit_instruction(request, glossary=glossary)
     if projection == "sdxl_clip_v1":
-        return compile_sdxl_clip_instruction(request)
+        return compile_sdxl_clip_instruction(request, glossary=glossary)
     if projection == "edit_instruction_v06":
         if request.references:
             raise ReferencePromptError(
                 "prompt_reference_form_unavailable", "the V06 instruction has no indexed form"
             )
-        return compile_edit_instruction(request)
+        return compile_edit_instruction(request, glossary=glossary)
     raise ReferencePromptError("prompt_projection_unknown", "Images Edit projection is unknown")
 
 
@@ -1255,6 +1274,7 @@ class AsyncOpenAIImagesEditorAdapter:
                 request,
                 projection=self._config.prompt_projection,
                 reference_tag_style=self._config.reference_tag_style,
+                glossary=self._config.glossary,
             )
         except (TypeError, ValueError):
             return "openai_images_instruction_invalid"

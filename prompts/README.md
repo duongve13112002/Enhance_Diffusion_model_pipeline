@@ -106,3 +106,5 @@ Deterministically compile the editor instruction from validated changes rather t
 ## Versioning and evaluation
 
 The English rewrite changes runtime wording, so these are V06 templates even though wire field names remain 0.5. Store template version and hash in every manifest. Do not reuse old approvals/cached plans as if prompts were unchanged. Regression tests must cover paraphrases, negation, multi-entity roles, absence, occlusion, fine detail, events, global changes and no-op. See [prompt evaluation](../tests/VALIDATION_AND_PROMPT_EVAL.md).
+
+Optional V03 generation prompt-enhancer templates (`PROMPT_ENHANCER_GEN_FLUX2_V03`, `PROMPT_ENHANCER_GEN_QWEN_IMAGE_V03`, `PROMPT_ENHANCER_GEN_GEMINI_V03` in `prompts/vlm/`) and `concept_select_guard_pc_r3` (`concept_selection_prompts.py`) support optional admin-configured `glossary_hints` while leaving all committed `*_V02` and `concept_select_guard_pc_r2` digests unchanged.

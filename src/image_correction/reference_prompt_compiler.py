@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
 
+from image_correction.csv_glossary import CompiledGlossary, render_glossary_text
 from image_correction.edit_compiler import (
     CompiledEditorInstruction,
     CompiledImageManifestEntry,
@@ -291,7 +292,10 @@ def compiled_image_indexes(text: str) -> frozenset[int]:
 
 
 def compile_qwen_indexed_instruction(
-    request: EditRequest, *, reference_tag_style: str | None
+    request: EditRequest,
+    *,
+    reference_tag_style: str | None,
+    glossary: CompiledGlossary | None = None,
 ) -> CompiledEditorInstruction:
     """Compile the Qwen-Image-2.1 form; ``<image1>``/``Picture 1`` is the canvas."""
 
@@ -300,7 +304,12 @@ def compile_qwen_indexed_instruction(
             "reference_tag_style_invalid", "the Qwen route has no supported reference tag style"
         )
     assert reference_tag_style is not None
-    text = _render_indexed(request, style=reference_tag_style, plain_without_references=True)
+    text = _render_indexed(
+        request,
+        style=reference_tag_style,
+        plain_without_references=True,
+        glossary=glossary,
+    )
     return compiled_instruction_for_text(
         request,
         prompt_id=QWEN_INDEXED_PROMPT_ID,
@@ -312,26 +321,34 @@ def compile_qwen_indexed_instruction(
     )
 
 
-def compile_flux_reference_text(request: EditRequest) -> str:
+def compile_flux_reference_text(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> str:
     """Return the FLUX.2 Klein reference projection text ("image N", positive wording)."""
 
-    return _render_indexed(request, style="image_n", plain_without_references=False)
+    return _render_indexed(
+        request, style="image_n", plain_without_references=False, glossary=glossary
+    )
 
 
-def compile_flux_reference_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
+def compile_flux_reference_edit_instruction(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> CompiledEditorInstruction:
     """Bind the exact FLUX.2 Klein reference text as the route's compiled instruction."""
 
     return compiled_instruction_for_text(
         request,
         prompt_id=FLUX_REFERENCE_PROMPT_ID,
-        text=compile_flux_reference_text(request),
+        text=compile_flux_reference_text(request, glossary=glossary),
         template_source=_template_source(
             FLUX_REFERENCE_PROMPT_ID, "image_n", _INDEXED_TEMPLATE, request
         ),
     )
 
 
-def compile_gemini_instruction(request: EditRequest) -> CompiledEditorInstruction:
+def compile_gemini_instruction(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> CompiledEditorInstruction:
     """Compile Gemini's final text and the caption sent before each image.
 
     One image (no references, no guide) uses the shape of Google's inpainting template
@@ -348,7 +365,7 @@ def compile_gemini_instruction(request: EditRequest) -> CompiledEditorInstructio
             "prompt_mask_transport_unsupported", "Gemini guide and mask transport disagree"
         )
     _require_plan_texts_unindexed(request)
-    named = _named_references(request)
+    named = _named_references(request, glossary=glossary)
     guide_index = 2 + len(named) if request.region_guide is not None else None
     total = 1 + len(named) + (guide_index is not None)
     lines: list[str] = []
@@ -369,20 +386,25 @@ def compile_gemini_instruction(request: EditRequest) -> CompiledEditorInstructio
         if guide_index is not None:
             lines.append(_GEMINI_GUIDE_LINE.format(GUIDE=guide_index))
             captions.append(_GEMINI_CAPTION_GUIDE.format(INDEX=guide_index, TOTAL=total))
-    lines.extend(_outcome_lines(request))
-    lines.extend(_change_lines(request, named, "image_n"))
+    lines.extend(_outcome_lines(request, glossary=glossary))
+    lines.extend(_change_lines(request, named, "image_n", glossary=glossary))
+    rewrite_lines = _rendered_rewrite_lines(request, glossary)
     if total == 1:
-        lines.extend(_keep_lines(request, _GEMINI_KEEP_ONE, _GEMINI_KEEP_CLOSING_ONE))
-        lines.extend(_constraint_lines(request))
-        lines.extend(editor_rewrite_lines(request))
+        lines.extend(
+            _keep_lines(request, _GEMINI_KEEP_ONE, _GEMINI_KEEP_CLOSING_ONE, glossary=glossary)
+        )
+        lines.extend(_constraint_lines(request, glossary=glossary))
+        lines.extend(rewrite_lines)
         lines.append(_PLAIN_RETURN)
     else:
-        lines.extend(_keep_lines(request, _GEMINI_KEEP_MANY, _GEMINI_KEEP_CLOSING_MANY))
-        lines.extend(_constraint_lines(request))
-        lines.extend(editor_rewrite_lines(request))
+        lines.extend(
+            _keep_lines(request, _GEMINI_KEEP_MANY, _GEMINI_KEEP_CLOSING_MANY, glossary=glossary)
+        )
+        lines.extend(_constraint_lines(request, glossary=glossary))
+        lines.extend(rewrite_lines)
         lines.append(_GEMINI_RETURN_MANY)
     text = "\n".join(lines)
-    _require_reviewed_texts(request, text)
+    _require_reviewed_texts(request, text, glossary=glossary)
     expected = frozenset(range(1, total + 1)) if total > 1 else frozenset()
     found = set(compiled_image_indexes(text))
     for position, caption in enumerate(captions, start=1):
@@ -464,7 +486,25 @@ def editor_prompt_record(compiled: CompiledEditorInstruction) -> dict[str, Any] 
     }
 
 
-def _render_indexed(request: EditRequest, *, style: str, plain_without_references: bool) -> str:
+def _rendered_rewrite_lines(request: EditRequest, glossary: CompiledGlossary | None) -> list[str]:
+    if request.rewritten_intent is None:
+        return []
+    if glossary is None:
+        return editor_rewrite_lines(request)
+    rendered_rewrite = render_glossary_text(request.rewritten_intent.text, glossary)
+    return rewritten_intent_lines(
+        request.rewritten_intent.model_copy(update={"text": rendered_rewrite}),
+        membership_change=any(edit.membership_target_ids for edit in request.edits),
+    )
+
+
+def _render_indexed(
+    request: EditRequest,
+    *,
+    style: str,
+    plain_without_references: bool,
+    glossary: CompiledGlossary | None = None,
+) -> str:
     """Render the Qwen and FLUX form; the canvas is image 1 in ``style``."""
 
     if request.region_guide is not None or (
@@ -474,7 +514,7 @@ def _render_indexed(request: EditRequest, *, style: str, plain_without_reference
             "prompt_mask_transport_unsupported", "this projection has no region-guide form"
         )
     _require_plan_texts_unindexed(request)
-    named = _named_references(request)
+    named = _named_references(request, glossary=glossary)
     plain = plain_without_references and not named
     canvas = _tag(style, 1)
     lines = [_PLAIN_OPEN if plain else _INDEXED_OPEN.format(CANVAS=canvas)]
@@ -483,22 +523,28 @@ def _render_indexed(request: EditRequest, *, style: str, plain_without_reference
     lines.extend(_roster_lines(named, style))
     if named:
         lines.append(_RENDER_LINE.format(CANVAS=canvas))
-    lines.extend(_outcome_lines(request))
-    lines.extend(_change_lines(request, named, style))
+    lines.extend(_outcome_lines(request, glossary=glossary))
+    lines.extend(_change_lines(request, named, style, glossary=glossary))
+    rewrite_lines = _rendered_rewrite_lines(request, glossary)
     if plain:
-        lines.extend(_keep_lines(request, _PLAIN_KEEP, _INDEXED_KEEP_CLOSING))
-        lines.extend(_constraint_lines(request))
-        lines.extend(editor_rewrite_lines(request))
+        lines.extend(_keep_lines(request, _PLAIN_KEEP, _INDEXED_KEEP_CLOSING, glossary=glossary))
+        lines.extend(_constraint_lines(request, glossary=glossary))
+        lines.extend(rewrite_lines)
         lines.append(_PLAIN_RETURN)
     else:
         lines.extend(
-            _keep_lines(request, _INDEXED_KEEP.format(CANVAS=canvas), _INDEXED_KEEP_CLOSING)
+            _keep_lines(
+                request,
+                _INDEXED_KEEP.format(CANVAS=canvas),
+                _INDEXED_KEEP_CLOSING,
+                glossary=glossary,
+            )
         )
-        lines.extend(_constraint_lines(request))
-        lines.extend(editor_rewrite_lines(request))
+        lines.extend(_constraint_lines(request, glossary=glossary))
+        lines.extend(rewrite_lines)
         lines.append(_INDEXED_RETURN.format(CANVAS=canvas))
     text = "\n".join(lines)
-    _require_reviewed_texts(request, text)
+    _require_reviewed_texts(request, text, glossary=glossary)
     expected = frozenset() if plain else frozenset(range(1, 2 + len(named)))
     if compiled_image_indexes(text) != expected:
         raise ReferencePromptError(
@@ -519,7 +565,9 @@ def _tag(style: str, index: int, *, start: bool = False) -> str:
     raise ReferencePromptError("reference_tag_style_invalid", "reference tag style is unknown")
 
 
-def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
+def _named_references(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> tuple[_NamedReference, ...]:
     """Name each sent reference by its subject; collide-only digit markers discriminate."""
 
     nouns: list[str] = []
@@ -532,7 +580,7 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
             raise ReferencePromptError(
                 "reference_subject_missing", "a sent reference has no truthful subject noun"
             )
-        nouns.append(_subject_noun(subject))
+        nouns.append(_subject_noun(render_glossary_text(subject, glossary)))
     keys = nouns  # Exact NFC identity, without merging distinct model subjects.
     totals = Counter(keys)
     seen: Counter[str] = Counter()
@@ -556,7 +604,9 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
                 index=position,
                 name=name,
                 role_phrase=role_phrase,
-                allowed=tuple(reference.allowed_transfers),
+                allowed=tuple(
+                    render_glossary_text(item, glossary) for item in reference.allowed_transfers
+                ),
             )
         )
     # A discriminated name can equal another subject verbatim ("hat", "hat", "hat (1)");
@@ -587,25 +637,33 @@ def _roster_lines(named: Sequence[_NamedReference], style: str) -> list[str]:
     ]
 
 
-def _outcome_lines(request: EditRequest) -> list[str]:
+def _outcome_lines(request: EditRequest, *, glossary: CompiledGlossary | None = None) -> list[str]:
     outcomes = [
-        f"- {item.text}{_optional(item.mandatory)}"
+        f"- {render_glossary_text(item.text, glossary)}{_optional(item.mandatory)}"
         for item in request.requirements
         if requirement_is_positive_repair(item)
     ]
     return [_OUTCOMES, *outcomes] if outcomes else []
 
 
-def _constraint_lines(request: EditRequest) -> list[str]:
+def _constraint_lines(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> list[str]:
     constraints = [
-        f"- {item.text}{_optional(item.mandatory)}"
+        f"- {render_glossary_text(item.text, glossary)}{_optional(item.mandatory)}"
         for item in request.requirements
         if item.disposition is RequirementDisposition.CONSTRAINT
     ]
     return [_KEEP_ABSENT, *constraints] if constraints else []
 
 
-def _change_lines(request: EditRequest, named: Sequence[_NamedReference], style: str) -> list[str]:
+def _change_lines(
+    request: EditRequest,
+    named: Sequence[_NamedReference],
+    style: str,
+    *,
+    glossary: CompiledGlossary | None = None,
+) -> list[str]:
     by_id = {item.reference_id: item for item in named}
     requirements = {item.requirement_id: item for item in request.requirements}
     regions = {region.region_id: region for region in request.regions}
@@ -620,14 +678,16 @@ def _change_lines(request: EditRequest, named: Sequence[_NamedReference], style:
             raise ReferencePromptError(
                 "prompt_binding_invalid", "an edit names a binding the request does not send"
             )
-        parts = [f"{number}. {edit.change_instruction}"]
+        parts = [f"{number}. {render_glossary_text(edit.change_instruction, glossary)}"]
         for requirement_id in edit.requirement_ids:
             requirement = requirements[requirement_id]
             label = "Remove" if requirement_is_absence(requirement) else "For"
-            parts.append(f"{label}: {requirement.text}{_optional(requirement.mandatory)}")
+            req_text = render_glossary_text(requirement.text, glossary)
+            parts.append(f"{label}: {req_text}{_optional(requirement.mandatory)}")
         for region_id in edit.region_ids:
             region = regions[region_id]
-            parts.append(f"{_area_label(region.support_kind)}: {region.description}")
+            region_desc = render_glossary_text(region.description, glossary)
+            parts.append(f"{_area_label(region.support_kind)}: {region_desc}")
         if edit.reference_ids:
             items = [
                 _USE_ITEM.format(NAME=by_id[item].name, TAG=_tag(style, by_id[item].index))
@@ -638,13 +698,22 @@ def _change_lines(request: EditRequest, named: Sequence[_NamedReference], style:
     return lines
 
 
-def _keep_lines(request: EditRequest, header: str, closing: str) -> list[str]:
+def _keep_lines(
+    request: EditRequest,
+    header: str,
+    closing: str,
+    *,
+    glossary: CompiledGlossary | None = None,
+) -> list[str]:
     kept = [
-        f"- {item.text}{_optional(item.mandatory)}"
+        f"- {render_glossary_text(item.text, glossary)}{_optional(item.mandatory)}"
         for item in request.requirements
         if item.disposition is RequirementDisposition.PROTECT
     ]
-    kept.extend(f"- {item.text}{_optional(item.mandatory)}" for item in request.preservation)
+    kept.extend(
+        f"- {render_glossary_text(item.text, glossary)}{_optional(item.mandatory)}"
+        for item in request.preservation
+    )
     return [header, *kept, closing]
 
 
@@ -669,13 +738,17 @@ def _require_plan_texts_unindexed(request: EditRequest) -> None:
         )
 
 
-def _require_reviewed_texts(request: EditRequest, text: str) -> None:
-    required = [item.text for item in request.requirements]
-    required.extend(item.text for item in request.preservation)
-    required.extend(item.change_instruction for item in request.edits)
-    required.extend(item.description for item in request.regions)
+def _require_reviewed_texts(
+    request: EditRequest, text: str, *, glossary: CompiledGlossary | None = None
+) -> None:
+    required = [render_glossary_text(item.text, glossary) for item in request.requirements]
+    required.extend(render_glossary_text(item.text, glossary) for item in request.preservation)
+    required.extend(
+        render_glossary_text(item.change_instruction, glossary) for item in request.edits
+    )
+    required.extend(render_glossary_text(item.description, glossary) for item in request.regions)
     if request.rewritten_intent is not None:
-        required.append(request.rewritten_intent.text)
+        required.append(render_glossary_text(request.rewritten_intent.text, glossary))
     if any(item not in text for item in required):
         raise ReferencePromptError(
             "prompt_reviewed_text_lost", "compiled prompt lost a reviewed requirement"

@@ -189,6 +189,7 @@ IMPLEMENTATION_FILES = (
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "csv_glossary.py",
     "reference_generation.py",
     "reference_dispatch.py",
     "__init__.py",

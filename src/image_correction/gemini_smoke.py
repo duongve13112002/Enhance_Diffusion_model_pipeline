@@ -883,6 +883,7 @@ def _implementation_sha256() -> str:
         "wait_limits.py",
         "reference_prompt_compiler.py",
         "contracts.py",
+        "csv_glossary.py",
         "image_headers.py",
         "paths.py",
         "resources.py",

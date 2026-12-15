@@ -84,6 +84,11 @@ from .contracts import (
     RegistryId,
     Sha256Digest,
 )
+from .csv_glossary import (
+    CompiledGlossary,
+    GlossaryError,
+    load_configured_glossary,
+)
 from .deterministic_composite import (
     MAX_PNG_COMPRESS_LEVEL,
 )
@@ -10415,6 +10420,7 @@ STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "placement_planning",
                 "placement_semantic_guard",
                 "merged_vlm",
+                "glossary",
                 "claude",
                 "gemini",
                 "generation_pipeline",
@@ -12187,6 +12193,54 @@ def _planner_member_identity(settings: Any, kind: str) -> tuple[str, str] | None
     return None
 
 
+class GlossarySettings(FrozenConfigModel):
+    """Optional admin-configured UTF-8 CSV glossary (decision 980)."""
+
+    path: StrictStr = Field(min_length=1)
+    source_column: StrictStr | None
+    target_column: StrictStr | None
+    # Protocol-bound rendering modes implemented by ``CompiledGlossary.render``.
+    render_mode: Literal["replace", "annotate"]
+    split_parenthetical_aliases: StrictBool
+    diacritic_fold_min_words: StrictInt = Field(ge=1)
+    apply_to_concept_selection: StrictBool
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("glossary must declare every setting explicitly")
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def validate_path_not_blank(cls, value: str) -> str:
+        if not value.strip() or value != value.strip():
+            raise ValueError("glossary.path must be non-empty without surrounding whitespace")
+        return value
+
+    @model_validator(mode="after")
+    def validate_columns(self) -> Self:
+        if (self.source_column is None) != (self.target_column is None):
+            raise ValueError(
+                "glossary.source_column and target_column must both be null or both be strings"
+            )
+        if self.source_column is not None and self.target_column is not None:
+            if (
+                not self.source_column.strip()
+                or self.source_column != self.source_column.strip()
+                or not self.target_column.strip()
+                or self.target_column != self.target_column.strip()
+            ):
+                raise ValueError(
+                    "glossary.source_column and target_column must be non-empty without "
+                    "surrounding whitespace"
+                )
+            if self.source_column == self.target_column:
+                raise ValueError("glossary.source_column and target_column must differ")
+        return self
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1)
@@ -12279,6 +12333,9 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+    # Decision 980: optional admin-configured CSV glossary; omitted from dumps while null so
+    # existing runtime identity digests remain unchanged.
+    glossary: GlossarySettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # S4 (decision 371): required key with no source default (G9b, decision 315); every tracked
     # profile declares it.
     scaling: ScalingSettings
@@ -17015,6 +17072,7 @@ class ResolvedRuntimeSettings:
     service_credential_root: Path | None = None
     vlm_source_config_json: str | None = None
     ocr_claude_owner: ResolvedOcrClaudeOwner | None = None
+    glossary: CompiledGlossary | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -17196,6 +17254,8 @@ def runtime_settings_profile_payload(
         raw["placement_planning"] = None
     if settings.merged_vlm is None and settings.service_profile in {None, "correction"}:
         raw["merged_vlm"] = None
+    if settings.glossary is None and settings.service_profile in {None, "correction"}:
+        raw["glossary"] = None
     return raw
 
 
@@ -17993,6 +18053,13 @@ def resolve_runtime_settings(
             service_paths,
             settings.knowledge.embedding.service_api_key_file,
         )
+    glossary: CompiledGlossary | None = None
+    if settings.glossary is not None:
+        try:
+            glossary_path, glossary = load_configured_glossary(settings.glossary, project_paths)
+        except GlossaryError as error:
+            raise ConfigurationError("glossary CSV could not be loaded") from error
+        components["glossary"] = glossary_path
     return ResolvedRuntimeSettings(
         settings=settings,
         project_paths=project_paths,
@@ -18000,6 +18067,7 @@ def resolve_runtime_settings(
         credential_paths=MappingProxyType(credentials.copy()),
         component_paths=MappingProxyType(components.copy()),
         service_credential_root=credential_root,
+        glossary=glossary,
     )
 
 
@@ -18207,6 +18275,11 @@ def load_runtime_settings(
         }
         if required_inference_fields.difference(vision_profile):
             raise ConfigurationError("vision profile must declare inference settings explicitly")
+    # Decision 980: full/correction profiles must explicitly declare glossary (null disables it).
+    if raw.get("service_profile") in {None, "correction"} and "glossary" not in raw:
+        raise ConfigurationError(
+            "configuration must declare glossary explicitly (glossary: null disables it)"
+        )
     try:
         settings = RuntimeSettings.model_validate(raw)
         resolved = resolve_runtime_settings(settings, project_paths.root)

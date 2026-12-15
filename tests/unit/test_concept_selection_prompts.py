@@ -350,3 +350,49 @@ def test_property_a_pick_is_exactly_the_candidates_whose_relation_is_allowed(
 @given(st.text(max_size=300))
 def test_property_the_strict_loader_agrees_with_the_harness_on_any_text(content: str) -> None:
     assert load_strict_reply(content) == route.load_strict_reply(content)
+
+
+# --- decision 979 (Q9A): project-side prompt defining ``context`` and ``glossary_hints`` ----------
+
+R3 = "concept_select_guard_pc_r3"
+
+
+def test_the_glossary_context_prompt_extends_pc_r2_without_altering_r2_or_registry() -> None:
+    assert R3 not in REGISTRY and R3 not in harness.REGISTRY
+    assert set(REGISTRY) == set(harness.REGISTRY)
+    r2 = CONTEXT_REGISTRY[R2]
+    r3 = CONTEXT_REGISTRY[R3]
+    assert r2.sha256 == R2_SHA
+    assert r2.context is True and r2.supports_glossary is False
+    assert r3.context is True and r3.supports_glossary is True and r3.reply == "reading_relations"
+    assert r3.system != r2.system
+    assert "glossary_hints" in r3.system and " | " in r3.system
+    assert r3.system.replace(shipped._CONTEXT_RULE + shipped._GLOSSARY_RULE, "") == (
+        REGISTRY[GUARD_PC].system
+    )
+    assert r3.schema(("C1", "C2"), 50) == REGISTRY[GUARD_PC].schema(("C1", "C2"), 50)
+    assert resolve_prompt(R3, r3.sha256, ["same"])[0] is r3
+    with pytest.raises(SelectionPromptError):
+        resolve_prompt(R3, R2_SHA, ["same"])
+    with pytest.raises(SelectionPromptError):
+        resolve_prompt(R3, r3.sha256, ["unrelated"])
+
+
+def test_selection_user_text_includes_glossary_hints_only_when_non_empty() -> None:
+    candidates = [("C1", "Conical hat | Straw hat", "A hat.")]
+    plain = selection_user_text("nón lá", None, candidates, "Cô gái đội nón lá.")
+    assert selection_user_text("nón lá", None, candidates, "Cô gái đội nón lá.", None) == plain
+    assert selection_user_text("nón lá", None, candidates, "Cô gái đội nón lá.", {}) == plain
+    assert "glossary_hints" not in json.loads(plain)
+
+    with_hints = json.loads(
+        selection_user_text(
+            "nón lá",
+            None,
+            candidates,
+            "Cô gái đội nón lá.",
+            glossary_hints={"nón lá": "conical hat"},
+        )
+    )
+    assert with_hints["glossary_hints"] == {"nón lá": "conical hat"}
+    assert {k: v for k, v in with_hints.items() if k != "glossary_hints"} == json.loads(plain)

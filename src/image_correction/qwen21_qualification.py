@@ -362,6 +362,7 @@ HTTP_IMPLEMENTATION_FILES = (
     # tests/unit/test_evidence_hash_scopes.py checks this list equals that closure).
     "__init__.py",
     "contracts.py",
+    "csv_glossary.py",
     "edit_compiler.py",
     "editor_artifacts.py",
     "editor_concurrency_smoke.py",

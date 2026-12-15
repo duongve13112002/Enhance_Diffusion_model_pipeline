@@ -133,6 +133,14 @@ _CONTEXT_RULE: Final = (
     "itself names it, and the context never makes another entry in it a fit. "
 )
 _PC_CONTEXT: Final = _HEAD + _CONTEXT_RULE + _PC[len(_HEAD) :]
+_GLOSSARY_RULE: Final = (
+    "The payload may also hold glossary_hints, confirmed term-to-English translations from the "
+    "admin glossary for terms appearing in the query or context; use them as reliable meaning "
+    "evidence when deciding what the query refers to. A candidate label containing ' | ' lists "
+    "alternative names or forms for that single entry; evaluate fit against the matched named "
+    "entry rather than penalizing because another listed alias differs. "
+)
+_PC_CONTEXT_GLOSSARY: Final = _HEAD + _CONTEXT_RULE + _GLOSSARY_RULE + _PC[len(_HEAD) :]
 
 
 @dataclass(frozen=True)
@@ -274,6 +282,8 @@ class SelectionPrompt:
     # Whether the system text defines the payload's ``context`` field; a profile may send a
     # sentence only to a prompt that does.
     context: bool = False
+    # Whether the system text defines the optional ``glossary_hints`` field.
+    supports_glossary: bool = False
 
     @property
     def sha256(self) -> str:
@@ -363,8 +373,16 @@ REGISTRY: Final[Mapping[str, SelectionPrompt]] = {p.prompt_id: p for p in (V01, 
 # Project-side prompts the harness never measured: ``REGISTRY`` stays equal to the harness set
 # (a test pins it), these are resolved beside it.
 CONTEXT_PROMPT_ID: Final = "concept_select_guard_pc_r2"
+CONTEXT_GLOSSARY_PROMPT_ID: Final = "concept_select_guard_pc_r3"
 CONTEXT_REGISTRY: Final[Mapping[str, SelectionPrompt]] = {
-    CONTEXT_PROMPT_ID: SelectionPrompt(CONTEXT_PROMPT_ID, _PC_CONTEXT, "reading_relations", True)
+    CONTEXT_PROMPT_ID: SelectionPrompt(CONTEXT_PROMPT_ID, _PC_CONTEXT, "reading_relations", True),
+    CONTEXT_GLOSSARY_PROMPT_ID: SelectionPrompt(
+        CONTEXT_GLOSSARY_PROMPT_ID,
+        _PC_CONTEXT_GLOSSARY,
+        "reading_relations",
+        True,
+        True,
+    ),
 }
 
 
@@ -404,11 +422,12 @@ def selection_user_text(
     restored_text: str | None,
     candidates: Sequence[tuple[str, str, str]],
     context: str | None = None,
+    glossary_hints: Mapping[str, str] | None = None,
 ) -> str:
     """The payload: the keyword text, the restored guess (or null) and the candidates in pool
     order as ``(wire id, label, description)``; an empty description is sent as null. ``context``
-    (the keyword's sentence) is a key only when one is sent, so a context-less payload is
-    byte-identical to the measured one."""
+    (the keyword's sentence) and ``glossary_hints`` are keys only when supplied, so a plain
+    payload is byte-identical to the measured one."""
 
     payload: dict[str, Any] = {
         "task": "concept_selection",
@@ -421,10 +440,13 @@ def selection_user_text(
     }
     if context is not None:
         payload["context"] = context
+    if glossary_hints:
+        payload["glossary_hints"] = dict(glossary_hints)
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 __all__ = [
+    "CONTEXT_GLOSSARY_PROMPT_ID",
     "CONTEXT_PROMPT_ID",
     "CONTEXT_REGISTRY",
     "MAX_REPLY_BYTES",

@@ -23,6 +23,7 @@ from image_correction.config import (
     SDXL_INPAINT_REVISION,
     ConfigurationError,
     GeminiEditorSettings,
+    GlossarySettings,
     LocalEditorSettings,
     ModelSetupSettings,
     PathSettings,
@@ -34,6 +35,8 @@ from image_correction.config import (
     minimum_worker_frame_bytes,
     minimum_worker_response_bytes,
     resolve_runtime_settings,
+    runtime_settings_identity_payload,
+    runtime_settings_profile_payload,
 )
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from image_correction.local_editor import SDXL_MODEL_ID
@@ -41,6 +44,7 @@ from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
 from image_correction.vlm_selection import VlmSelectionSettings
 from tests.config_factories import (
+    glossary_payload,
     make_execution_settings,
     make_runtime_settings,
     managed_segmentation_settings,
@@ -2862,3 +2866,152 @@ def test_correction_preservation_mask_dilation_scope_override_and_refusals() -> 
         ValueError, match="mask_dilation_scope remove_only requires deterministic_composite"
     ):
         RuntimeSettings.model_validate(native_payload)
+
+
+def test_glossary_settings_requires_all_fields_has_no_upper_cap_and_accepts_overrides() -> None:
+    expected_fields = {
+        "path",
+        "source_column",
+        "target_column",
+        "render_mode",
+        "split_parenthetical_aliases",
+        "diacritic_fold_min_words",
+        "apply_to_concept_selection",
+    }
+    assert set(GlossarySettings.model_fields) == expected_fields
+    for key in expected_fields:
+        assert GlossarySettings.model_fields[key].is_required()
+        incomplete = glossary_payload()
+        del incomplete[key]
+        with pytest.raises(ValueError):
+            GlossarySettings.model_validate(incomplete)
+
+    overridden = GlossarySettings.model_validate(
+        glossary_payload(
+            path="./data/custom-terms.csv",
+            source_column="vi",
+            target_column="en",
+            render_mode="annotate",
+            split_parenthetical_aliases=False,
+            diacritic_fold_min_words=10_000,
+            apply_to_concept_selection=False,
+        )
+    )
+    assert overridden.path == "./data/custom-terms.csv"
+    assert overridden.source_column == "vi"
+    assert overridden.target_column == "en"
+    assert overridden.render_mode == "annotate"
+    assert overridden.split_parenthetical_aliases is False
+    assert overridden.diacritic_fold_min_words == 10_000
+    assert overridden.apply_to_concept_selection is False
+
+    invalid_cases = [
+        {"path": ""},
+        {"source_column": "vi", "target_column": None},
+        {"source_column": None, "target_column": "en"},
+        {"source_column": "   ", "target_column": "en"},
+        {"source_column": "same", "target_column": "same"},
+        {"render_mode": "append"},
+        {"split_parenthetical_aliases": "yes"},
+        {"diacritic_fold_min_words": 0},
+        {"diacritic_fold_min_words": True},
+        {"diacritic_fold_min_words": 2.0},
+        {"apply_to_concept_selection": "false"},
+        {"unknown_key": True},
+    ]
+    for patch in invalid_cases:
+        with pytest.raises(ValueError):
+            GlossarySettings.model_validate(glossary_payload(**patch))
+
+
+def test_load_runtime_settings_glossary_invariance_roundtrip_and_refusals(
+    project_root: Path, project_tmp: Path
+) -> None:
+    baseline = load_runtime_settings("configs/dev.yaml", project_root)
+    assert baseline.glossary is None
+    assert "glossary" not in baseline.component_paths
+    assert runtime_settings_profile_payload(baseline.settings)["glossary"] is None
+    assert "glossary" not in runtime_settings_identity_payload(baseline.settings)
+
+    # Omission of explicit ``glossary`` fails closed in both full and correction profiles.
+    for source_yaml in ("configs/dev.yaml", "configs/services/correction.example.yaml"):
+        missing_raw = yaml.safe_load((project_root / source_yaml).read_text(encoding="utf-8"))
+        del missing_raw["glossary"]
+        case_root = project_tmp / f"missing-glossary-{Path(source_yaml).stem}"
+        (case_root / "configs").mkdir(parents=True)
+        (case_root / "configs" / "profile.yaml").write_text(
+            yaml.safe_dump(missing_raw), encoding="utf-8"
+        )
+        with pytest.raises(ConfigurationError, match="must declare glossary explicitly"):
+            load_runtime_settings("configs/profile.yaml", case_root)
+
+    # Non-default valid CSV inside project root compiles and resolves at load time.
+    local_root = project_tmp / "valid-glossary-runtime"
+    (local_root / "configs").mkdir(parents=True)
+    (local_root / "data").mkdir(parents=True)
+    csv_path = local_root / "data" / "terms.csv"
+    csv_path.write_text('vi,en\n"nón lá",conical hat\n', encoding="utf-8")
+    raw = yaml.safe_load((project_root / "configs/dev.yaml").read_text("utf-8"))
+    raw["glossary"] = glossary_payload(
+        path="./data/terms.csv",
+        source_column="vi",
+        target_column="en",
+        render_mode="annotate",
+        split_parenthetical_aliases=False,
+        diacritic_fold_min_words=3,
+        apply_to_concept_selection=False,
+    )
+    config_file = local_root / "configs" / "profile.yaml"
+    config_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    resolved = load_runtime_settings("configs/profile.yaml", local_root)
+    assert resolved.glossary is not None
+    assert resolved.component_paths["glossary"] == csv_path.resolve()
+    assert resolved.glossary.render("đội nón lá") == "đội nón lá (conical hat)"
+    assert runtime_settings_identity_payload(resolved.settings)["glossary"] == raw["glossary"]
+    assert runtime_settings_profile_payload(resolved.settings)["glossary"] == raw["glossary"]
+
+    # Refusals: missing file, outside root, unapproved dirs, bad CSV, symlink escape.
+    outside_csv = project_tmp / "outside.csv"
+    outside_csv.write_text("nón lá,conical hat\n", encoding="utf-8")
+    (local_root / ".secrets").mkdir(parents=True)
+    (local_root / ".secrets" / "secret.csv").write_text("nón lá,conical hat\n", encoding="utf-8")
+    (local_root / ".git").mkdir(parents=True)
+    (local_root / ".git" / "HEAD").write_text("nón lá,conical hat\n", encoding="utf-8")
+    for bad_glossary in (
+        glossary_payload(path="./data/does-not-exist.csv"),
+        glossary_payload(path="../outside.csv"),
+        glossary_payload(path="./.secrets/secret.csv"),
+        glossary_payload(path="./.git/HEAD"),
+        glossary_payload(path="./data/terms.csv", source_column="missing", target_column="en"),
+    ):
+        bad_raw = dict(raw)
+        bad_raw["glossary"] = bad_glossary
+        config_file.write_text(yaml.safe_dump(bad_raw), encoding="utf-8")
+        with pytest.raises(
+            ConfigurationError, match="configuration did not pass validation"
+        ) as raised:
+            load_runtime_settings("configs/profile.yaml", local_root)
+        assert raised.value.__cause__ is not None
+
+    (local_root / "data" / "bad.csv").write_text("only_one_column\n", encoding="utf-8")
+    bad_raw = dict(raw)
+    bad_raw["glossary"] = glossary_payload(path="./data/bad.csv")
+    config_file.write_text(yaml.safe_dump(bad_raw), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="configuration did not pass validation") as raised:
+        load_runtime_settings("configs/profile.yaml", local_root)
+    assert raised.value.__cause__ is not None
+
+    symlink_path = local_root / "data" / "escape.csv"
+    try:
+        symlink_path.symlink_to(outside_csv)
+    except OSError:
+        pass
+    else:
+        esc_raw = dict(raw)
+        esc_raw["glossary"] = glossary_payload(path="./data/escape.csv")
+        config_file.write_text(yaml.safe_dump(esc_raw), encoding="utf-8")
+        with pytest.raises(
+            ConfigurationError, match="configuration did not pass validation"
+        ) as raised:
+            load_runtime_settings("configs/profile.yaml", local_root)
+        assert raised.value.__cause__ is not None

@@ -1095,3 +1095,19 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "max_tokens_per_reference_image": 2_240,
     }
     return {**block, **changes}
+
+
+def glossary_payload(**overrides: object) -> dict[str, object]:
+    """Return an explicit test-owned ``glossary`` configuration mapping."""
+
+    block: dict[str, object] = {
+        "path": "./data/glossary.csv",
+        "source_column": None,
+        "target_column": None,
+        "render_mode": "replace",
+        "split_parenthetical_aliases": True,
+        "diacritic_fold_min_words": 2,
+        "apply_to_concept_selection": True,
+    }
+    block.update(overrides)
+    return block

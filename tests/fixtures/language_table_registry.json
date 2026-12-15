@@ -1755,13 +1755,14 @@
    "file": "src/image_correction/config.py",
    "name": "STANDALONE_OPTIONAL_SECTIONS",
    "class": "protocol-bound",
-   "entries": 10,
+   "entries": 11,
    "reason": "These section names define which optional settings the standalone profile validator admits for each service role.",
    "schema_members": {
     "correction": [
      "placement_planning",
      "placement_semantic_guard",
      "merged_vlm",
+     "glossary",
      "claude",
      "gemini",
      "generation_pipeline",
@@ -2120,6 +2121,34 @@
    "name": "__all__",
    "class": "protocol-bound",
    "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/csv_glossary.py",
+   "name": "GlossaryRenderMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/csv_glossary.py",
+   "name": "GlossaryMatchPass",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/csv_glossary.py",
+   "name": "_PASS_PRIORITY",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/csv_glossary.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
    "reason": "exports"
   },
   {

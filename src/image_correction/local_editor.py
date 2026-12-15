@@ -21,6 +21,11 @@ from image_correction.auto_reference_access import AutomaticReferenceImage
 
 from .config import SDXL_INPAINT_REVISION
 from .contracts import ImageSize
+from .csv_glossary import (
+    CompiledGlossary,
+    render_glossary_text,
+    require_optional_compiled_glossary,
+)
 from .edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from .editor_contracts import (
     CanvasMode,
@@ -237,8 +242,10 @@ class SdxlBackendConfig:
     # ``set_per_process_memory_fraction`` before the pipeline loads; both None on the CPU.
     vram_budget_bytes: int | None = None
     vram_reserve_bytes: int | None = None
+    glossary: CompiledGlossary | None = None
 
     def __post_init__(self) -> None:
+        require_optional_compiled_glossary(self.glossary)
         if self.weights_variant not in {"fp16", "none"} or type(self.allow_tf32) is not bool:
             raise ValueError("SDXL weights_variant or allow_tf32 is invalid")
         if self.device == "cuda":
@@ -390,18 +397,19 @@ class SdxlDiffusersBackend:
             # not instruction-tuned and reads only 77 CLIP tokens, so it receives a
             # deterministic projection of the same validated request. A served Images
             # Edit request carries the caller's already projected prompt verbatim.
-            compile_edit_instruction(request)
+            glossary = self.config.glossary
+            compile_edit_instruction(request, glossary=glossary)
             prompts.append(
                 request.transport_prompt
                 if request.transport_prompt is not None
-                else sdxl_native_prompt(request)
+                else sdxl_native_prompt(request, glossary=glossary)
             )
         raw_items = tuple(
             SdxlRawInferenceItem(
                 prompt=prompt,
                 source=source,
                 mask=mask,
-                seed=_request_seed(item.request),
+                seed=_request_seed(item.request, glossary=self.config.glossary),
                 strength=item.request.strength,
             )
             for item, prompt, source, mask in zip(items, prompts, sources, masks, strict=True)
@@ -755,23 +763,23 @@ def batch_strength(overrides: Sequence[float | None], configured: float) -> floa
     return float(strength)
 
 
-def request_prompt_text(request: EditRequest) -> str:
+def request_prompt_text(request: EditRequest, *, glossary: CompiledGlossary | None = None) -> str:
     """Return the backend prompt: a served transport prompt verbatim, else the V06 text."""
 
     if request.transport_prompt is not None:
         return request.transport_prompt
-    return compile_edit_instruction(request).text
+    return compile_edit_instruction(request, glossary=glossary).text
 
 
-def _request_seed(request: EditRequest) -> int:
+def _request_seed(request: EditRequest, *, glossary: CompiledGlossary | None = None) -> int:
     if request.seed is not None:
         return request.seed
-    instruction = compile_edit_instruction(request)
+    instruction = compile_edit_instruction(request, glossary=glossary)
     material = f"{request.request_id}:{request.plan_sha256}:{instruction.sha256}".encode()
     return int.from_bytes(hashlib.sha256(material).digest()[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF
 
 
-def sdxl_native_prompt(request: EditRequest) -> str:
+def sdxl_native_prompt(request: EditRequest, *, glossary: CompiledGlossary | None = None) -> str:
     """Project a validated request onto a short prompt for a CLIP-conditioned inpainter.
 
     Target states of the repaired requirements come first, then the reviewed change
@@ -783,13 +791,16 @@ def sdxl_native_prompt(request: EditRequest) -> str:
 
     targets = ", ".join(
         dict.fromkeys(
-            " ".join(item.text.split())
+            " ".join(render_glossary_text(item.text, glossary).split())
             for item in request.requirements
             if requirement_is_positive_repair(item)
         )
     )
     parts = [targets] if targets else []
-    parts.extend(" ".join(edit.change_instruction.split()) for edit in request.edits)
+    parts.extend(
+        " ".join(render_glossary_text(edit.change_instruction, glossary).split())
+        for edit in request.edits
+    )
     return ". ".join(dict.fromkeys(part.rstrip(". ") for part in parts if part.strip())) + "."
 
 
@@ -800,7 +811,9 @@ SDXL_CLIP_TEMPLATE_V1 = (
 )
 
 
-def compile_sdxl_clip_instruction(request: EditRequest) -> CompiledEditorInstruction:
+def compile_sdxl_clip_instruction(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> CompiledEditorInstruction:
     """Bind the exact ``sdxl_clip_v1`` text an SDXL route sends (R3-A1).
 
     SDXL has no reference or region-guide input, so a request with either is refused.
@@ -818,7 +831,7 @@ def compile_sdxl_clip_instruction(request: EditRequest) -> CompiledEditorInstruc
     return compiled_instruction_for_text(
         request,
         prompt_id=SDXL_CLIP_PROMPT_ID,
-        text=sdxl_native_prompt(request),
+        text=sdxl_native_prompt(request, glossary=glossary),
         template_source=SDXL_CLIP_TEMPLATE_V1,
     )
 

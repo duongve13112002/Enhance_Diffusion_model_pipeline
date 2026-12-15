@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
+from image_correction.csv_glossary import CompiledGlossary, render_glossary_text
 from image_correction.editor_contracts import (
     EditRequest,
     ImageDescriptor,
@@ -14,6 +15,7 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
     editor_rewrite_lines,
     requirement_is_absence,
+    rewritten_intent_lines,
 )
 from image_correction.flux_correction_prompt import (
     compile_flux_correction_instruction,
@@ -114,22 +116,32 @@ class CompiledEditorInstruction:
     reference_tag_style: str | None = None
 
 
-def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
+def compile_edit_instruction(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> CompiledEditorInstruction:
     """Compile one validated plan without inference, normalization or new edits."""
 
     values = {
-        "REQUIRED_OUTCOMES_TEXT": _render_requirements(request),
-        "VALIDATED_EDITS_TEXT": _render_edits(request),
-        "PRESERVE_CONTENT_TEXT": _render_preservation(request),
-        "REFERENCE_ROLES_TEXT": _render_references(request),
+        "REQUIRED_OUTCOMES_TEXT": _render_requirements(request, glossary),
+        "VALIDATED_EDITS_TEXT": _render_edits(request, glossary),
+        "PRESERVE_CONTENT_TEXT": _render_preservation(request, glossary),
+        "REFERENCE_ROLES_TEXT": _render_references(request, glossary),
         "REGION_GUIDE_ROLES_TEXT": _render_region_guide_role(request),
-        "ALLOWED_CHANGE_SUPPORT_TEXT": _render_regions(request),
+        "ALLOWED_CHANGE_SUPPORT_TEXT": _render_regions(request, glossary),
     }
     # The bound rewrite is one additive section before OUTPUT. Without one the template is exactly
     # EDIT_INSTRUCTION_V06, so every earlier text and digest is unchanged.
     template_text = EDIT_INSTRUCTION_V06
     registered = {*values, _REWRITE_VARIABLE}
-    section = "\n".join(editor_rewrite_lines(request))
+    if request.rewritten_intent is not None and glossary is not None:
+        rendered_rewrite = render_glossary_text(request.rewritten_intent.text, glossary)
+        rewrite_lines = rewritten_intent_lines(
+            request.rewritten_intent.model_copy(update={"text": rendered_rewrite}),
+            membership_change=any(edit.membership_target_ids for edit in request.edits),
+        )
+    else:
+        rewrite_lines = editor_rewrite_lines(request)
+    section = "\n".join(rewrite_lines)
     if section:
         template_text = EDIT_INSTRUCTION_V06.replace(
             "\n\nOUTPUT\n", f"\n\n{{{{{_REWRITE_VARIABLE}}}}}\n\nOUTPUT\n", 1
@@ -172,10 +184,12 @@ def _render_v06(template: str, values: dict[str, str], registered: set[str]) -> 
     return "".join(part if index % 2 == 0 else values[part] for index, part in enumerate(parts))
 
 
-def compile_flux_correction_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
+def compile_flux_correction_edit_instruction(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> CompiledEditorInstruction:
     """Bind the exact compact FLUX transport text in normal compiler evidence."""
 
-    text = compile_flux_correction_instruction(request)
+    text = compile_flux_correction_instruction(request, glossary=glossary)
     encoded = text.encode("utf-8")
     return CompiledEditorInstruction(
         prompt_id="FLUX_CORRECTION_COMPACT_V1",
@@ -191,28 +205,30 @@ def compile_flux_correction_edit_instruction(request: EditRequest) -> CompiledEd
     )
 
 
-def _render_requirements(request: EditRequest) -> str:
+def _render_requirements(request: EditRequest, glossary: CompiledGlossary | None = None) -> str:
     lines = []
     for item in request.requirements:
         authority = "mandatory" if item.mandatory else "optional"
+        item_text = render_glossary_text(item.text, glossary)
         if item.disposition is RequirementDisposition.CONSTRAINT:
             lines.append(
                 f"- [{item.requirement_id}] ({item.disposition.value}, {authority}) "
-                f"Keep absent: {item.text}"
+                f"Keep absent: {item_text}"
             )
         elif requirement_is_absence(item):
-            lines.append(f"- [{item.requirement_id}] (remove, {authority}) Remove: {item.text}")
+            lines.append(f"- [{item.requirement_id}] (remove, {authority}) Remove: {item_text}")
         else:
             lines.append(
-                f"- [{item.requirement_id}] ({item.disposition.value}, {authority}) {item.text}"
+                f"- [{item.requirement_id}] ({item.disposition.value}, {authority}) {item_text}"
             )
     return "\n".join(lines)
 
 
-def _render_edits(request: EditRequest) -> str:
+def _render_edits(request: EditRequest, glossary: CompiledGlossary | None = None) -> str:
     blocks = []
     for edit in request.edits:
         references = ", ".join(edit.reference_ids) if edit.reference_ids else "none"
+        change_text = render_glossary_text(edit.change_instruction, glossary)
         blocks.append(
             "\n".join(
                 (
@@ -221,25 +237,27 @@ def _render_edits(request: EditRequest) -> str:
                     f"Regions: {', '.join(edit.region_ids)}.",
                     f"References: {references}.",
                     f"Preserve: {', '.join(edit.preservation_ids)}.",
-                    f"Change: {edit.change_instruction}",
+                    f"Change: {change_text}",
                 )
             )
         )
     return "\n\n".join(blocks)
 
 
-def _render_preservation(request: EditRequest) -> str:
+def _render_preservation(request: EditRequest, glossary: CompiledGlossary | None = None) -> str:
     lines = []
     for requirement in request.requirements:
         if requirement.disposition is RequirementDisposition.PROTECT:
-            lines.append(f"- Requirement [{requirement.requirement_id}]: {requirement.text}")
+            req_text = render_glossary_text(requirement.text, glossary)
+            lines.append(f"- Requirement [{requirement.requirement_id}]: {req_text}")
     for item in request.preservation:
         authority = "mandatory" if item.mandatory else "optional"
-        lines.append(f"- [{item.preservation_id}] ({authority}) {item.text}")
+        item_text = render_glossary_text(item.text, glossary)
+        lines.append(f"- [{item.preservation_id}] ({authority}) {item_text}")
     return "\n".join(lines)
 
 
-def _render_references(request: EditRequest) -> str:
+def _render_references(request: EditRequest, glossary: CompiledGlossary | None = None) -> str:
     if not request.references:
         return "No REFERENCE images are supplied."
     blocks = []
@@ -247,18 +265,25 @@ def _render_references(request: EditRequest) -> str:
         from image_correction.model_text_contract import require_certified_editor_transfers
 
         require_certified_editor_transfers(reference)
-        allowed = ", ".join(reference.allowed_transfers) or "none"
+        role_description = render_glossary_text(reference.role_description, glossary)
+        allowed = (
+            ", ".join(render_glossary_text(item, glossary) for item in reference.allowed_transfers)
+            or "none"
+        )
+        do_not_transfer = ", ".join(
+            render_glossary_text(item, glossary) for item in reference.do_not_transfer
+        )
         regions = ", ".join(reference.region_ids) or "none"
         blocks.append(
             "\n".join(
                 (
                     f"REFERENCE:{reference.reference_id}",
-                    f"Role: {reference.role.value}. {reference.role_description}",
+                    f"Role: {reference.role.value}. {role_description}",
                     "Applies to: "
                     f"edits {', '.join(reference.edit_ids)}; "
                     f"requirements {', '.join(reference.requirement_ids)}; regions {regions}.",
                     f"Transfer: only {allowed}.",
-                    f"Do not transfer: {', '.join(reference.do_not_transfer)}.",
+                    f"Do not transfer: {do_not_transfer}.",
                 )
             )
         )
@@ -279,9 +304,10 @@ def _render_region_guide_role(request: EditRequest) -> str:
     )
 
 
-def _render_regions(request: EditRequest) -> str:
+def _render_regions(request: EditRequest, glossary: CompiledGlossary | None = None) -> str:
     blocks = []
     for region in request.regions:
+        description = render_glossary_text(region.description, glossary)
         blocks.append(
             "\n".join(
                 (
@@ -289,7 +315,7 @@ def _render_regions(request: EditRequest) -> str:
                     f"Support: {region.support_kind.value}.",
                     f"Applies to: edits {', '.join(region.edit_ids)}; "
                     f"requirements {', '.join(region.requirement_ids)}.",
-                    f"Scope: {region.description}",
+                    f"Scope: {description}",
                 )
             )
         )

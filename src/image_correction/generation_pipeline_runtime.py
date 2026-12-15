@@ -291,6 +291,7 @@ from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, 
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
+    from image_correction.csv_glossary import CompiledGlossary
     from image_correction.route_a_provider import SelectionProvider
 
 # Protocol-bound: the generator families of the enhancer templates and roster styles.
@@ -526,8 +527,10 @@ class ProductionGenerationStages:
         transfer_window_check: Callable[[], None] | None = None,
         identity_route: IdentityJudgeRoute | None = None,
         count_reader_capture: CountReaderFailureCapture | None = None,
+        glossary: CompiledGlossary | None = None,
     ) -> None:
         self._settings = settings
+        self._glossary = glossary
         # Decision 950: the configured identity judge route; when present it replaces ``judge``
         # and is bound to each job (admission, per-job call cap, per-call timeout, provenance).
         self._identity_route = identity_route
@@ -1923,6 +1926,14 @@ class ProductionGenerationStages:
                 send = False
                 caps.append("roster_over_budget")
         candidate = enhanced if enhanced is not None else submission.prompt
+        if enhanced is None and self._glossary is not None:
+            rendered = self._glossary.render_with_matches(submission.prompt)
+            candidate = rendered.text
+            lineage["glossary"] = {
+                "sha256": self._glossary.sha256,
+                "render_mode": self._glossary.render_mode,
+                "match_count": len(rendered.matches),
+            }
         if send:
             refusal = prompt_budget_refusal(budget, compose(candidate), binding.identity, limit)
             if refusal is not None:
@@ -2558,6 +2569,7 @@ def build_production_stages(
         image_reader=getattr(requirement_runtime, "image_reader", None),
         image_reader_identity=getattr(requirement_runtime, "image_reader_identity", None),
         count_reader_capture=getattr(requirement_runtime, "count_reader_capture", None),
+        glossary=getattr(resolved, "glossary", None),
         model_memory=model_memory_stage_from_settings(
             resolved,
             stage_contexts={"verification": verification_context, "audit": audit_context},
@@ -2844,7 +2856,15 @@ def concept_selection_stage_from_settings(
     )
     if observe is not None:
         provider = observe(provider)
-    return ConceptSelectionStage(settings=selection, provider=provider, pool_client=pools)
+    return ConceptSelectionStage(
+        settings=selection,
+        provider=provider,
+        pool_client=pools,
+        glossary=getattr(resolved, "glossary", None),
+        apply_to_concept_selection=(
+            False if settings.glossary is None else settings.glossary.apply_to_concept_selection
+        ),
+    )
 
 
 def concept_pool_client_factory(

@@ -237,6 +237,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "composite_transport.py",
     "config.py",
     "contracts.py",
+    "csv_glossary.py",
     "correction_composition.py",
     "correction_pipeline.py",
     "correction_production.py",

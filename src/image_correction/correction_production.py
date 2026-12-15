@@ -58,6 +58,7 @@ from image_correction.correction_runtime import (
     correction_settings_from_runtime,
     correction_store_from_runtime,
 )
+from image_correction.csv_glossary import CompiledGlossary, require_optional_compiled_glossary
 from image_correction.deterministic_composite import sent_geometry
 from image_correction.editor_contracts import (
     CanvasMode,
@@ -223,11 +224,13 @@ class CorrectionProductionComposition:
             evaluated_at=evaluated_at,
         )
         try:
+            glossary = _resolved_glossary(self.resolved)
             if authorization.service_id in self.flux_budget_routes and not _flux_route_budget_fits(
                 authorization.support_request.reviewed_plan.plan,
                 authorization.service_id,
                 assets.references,
                 self.flux_budget_routes,
+                glossary=glossary,
             ):
                 raise CorrectionProductionError(
                     "FLUX prompt budget is unsupported before authorization"
@@ -238,6 +241,7 @@ class CorrectionProductionComposition:
                 self.qwen_budget_routes[authorization.service_id],
                 assets.references,
                 authorization.support_request,
+                glossary=glossary,
             ):
                 raise CorrectionProductionError(
                     _qwen_budget_refusal(
@@ -410,6 +414,8 @@ def correction_production_from_settings(
         observe_source_marks=correction.source_marks.mode != "off",
     )
 
+    glossary = _resolved_glossary(resolved)
+
     def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
         input_refusal: InputRefusalCode | None = None
         compiler_refusal: str | None = None
@@ -423,7 +429,7 @@ def correction_production_from_settings(
                     evaluated_at=datetime.now(UTC),
                 )
                 if route_id in flux_budget_routes and _flux_route_budget_fits(
-                    plan, route_id, assets.references, flux_budget_routes
+                    plan, route_id, assets.references, flux_budget_routes, glossary=glossary
                 ):
                     return True
                 if route_id in qwen_budget_routes and _qwen_route_budget_fits(
@@ -431,6 +437,7 @@ def correction_production_from_settings(
                     assets.request.source_size,
                     qwen_budget_routes[route_id],
                     assets.references,
+                    glossary=glossary,
                 ):
                     return True
             # CorrectionRuntimeError is the loader's documented refusal for this route's
@@ -482,7 +489,12 @@ def correction_production_from_settings(
                 evaluated_at=datetime.now(UTC),
             )
             if route_id in flux_budget_routes and not _flux_route_budget_fits(
-                plan, route_id, assets.references, flux_budget_routes, intent
+                plan,
+                route_id,
+                assets.references,
+                flux_budget_routes,
+                intent,
+                glossary=glossary,
             ):
                 return False
             if route_id in qwen_budget_routes and not _qwen_route_budget_fits(
@@ -492,6 +504,7 @@ def correction_production_from_settings(
                 assets.references,
                 None,
                 intent,
+                glossary=glossary,
             ):
                 return False
         return True
@@ -1355,6 +1368,7 @@ def _import_reviewed_authorization(
         evaluated_at=evaluated_at,
     )
     try:
+        glossary = _resolved_glossary(resolved)
         if (
             flux_budget_routes
             and authorization.service_id in flux_budget_routes
@@ -1363,6 +1377,7 @@ def _import_reviewed_authorization(
                 authorization.service_id,
                 assets.references,
                 flux_budget_routes,
+                glossary=glossary,
             )
         ):
             raise CorrectionProductionError(
@@ -1377,6 +1392,7 @@ def _import_reviewed_authorization(
                 qwen_budget_routes[authorization.service_id],
                 assets.references,
                 authorization.support_request,
+                glossary=glossary,
             )
         ):
             raise CorrectionProductionError(
@@ -1427,12 +1443,20 @@ def _merged_edit_target(
     return MergedTarget(family=limits[0][0], max_prompt_tokens=min(limit for _, limit in limits))
 
 
+def _resolved_glossary(resolved: object) -> CompiledGlossary | None:
+    if isinstance(resolved, ResolvedRuntimeSettings):
+        return resolved.glossary
+    return require_optional_compiled_glossary(getattr(resolved, "glossary", None))
+
+
 def _flux_route_budget_fits(
     plan: AuditPlan,
     service_id: str,
     references: BoundReferenceContext,
     routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]],
     rewritten_intent: RewrittenIntent | None = None,
+    *,
+    glossary: CompiledGlossary | None = None,
 ) -> bool:
     route = routes.get(service_id)
     if route is None:
@@ -1445,6 +1469,7 @@ def _flux_route_budget_fits(
             mask_transport=mask_transport,
             references=references,
             rewritten_intent=rewritten_intent,
+            glossary=glossary,
         )
         return len(prompt) <= max_prompt_characters and counter.fits(prompt)
     except ReferencePromptError:
@@ -1474,6 +1499,8 @@ def _qwen_route_budget_fits(
     references: BoundReferenceContext | None = None,
     support_request: SupportAssemblyRequest | None = None,
     rewritten_intent: RewrittenIntent | None = None,
+    *,
+    glossary: CompiledGlossary | None = None,
 ) -> bool:
     """Check the final indexed Qwen text and the sent condition geometry before authority.
 
@@ -1508,6 +1535,7 @@ def _qwen_route_budget_fits(
             references=references,
             reference_tag_style=route.reference_tag_style,
             rewritten_intent=rewritten_intent,
+            glossary=glossary,
         )
         contract = route.counter.contract
         sizing = None
