@@ -1737,3 +1737,363 @@ def test_object_fit_dilation_scope_admits_remove_only_and_refuses_all(
     if expected_status is SupportStatus.READY:
         assert work.edit_request is not None and work.edit_request.native_mask is not None
         assert work.edit_request.native_mask.image.data == _mask((2, 2, 6, 6))
+
+
+def _make_candidate_result(
+    request: Any,
+    candidate_image: Image.Image,
+    *,
+    image_id: str = "candidate-1",
+) -> EditorResult:
+    output = io.BytesIO()
+    candidate_image.save(output, format="PNG")
+    candidate_bytes = output.getvalue()
+    candidate_sha = hashlib.sha256(candidate_bytes).hexdigest()
+    candidate = ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=ImageRole.CANDIDATE,
+            sha256=candidate_sha,
+            media_type=ImageMediaType.PNG,
+            size={
+                "width": candidate_image.width,
+                "height": candidate_image.height,
+            },
+            byte_count=len(candidate_bytes),
+        ),
+        data=candidate_bytes,
+    )
+    return EditorResult(
+        request_id=request.request_id,
+        capability_id=request.capabilities.capability_id,
+        status=EditorResultStatus.COMPLETED,
+        candidate=candidate,
+        provenance=RawCandidateProvenance(
+            provenance_id="candidate-provenance-1",
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            raw_candidate_image_id=candidate.descriptor.image_id,
+            raw_candidate_sha256=candidate_sha,
+            raw_candidate_byte_count=len(candidate_bytes),
+            raw_candidate_retained=True,
+        ),
+    )
+
+
+def _passing_visual_report(
+    binding: Any,
+    assembly_request: SupportAssemblyRequest,
+    request: Any,
+    result: EditorResult,
+    *,
+    final_candidate: ImagePayload | None = None,
+) -> VerificationReport:
+    context = VerificationValidationContext(
+        requirements=tuple(
+            {
+                "requirement_id": item.requirement_id,
+                "mandatory": item.mandatory,
+                "applicable": item.applicable,
+            }
+            for item in binding.work.requirements
+        ),
+        preservation_goals=tuple(
+            {
+                "preservation_id": item.preservation_id,
+                "mandatory": item.mandatory,
+            }
+            for item in binding.work.preservation_goals
+        ),
+    )
+    payload = VerificationPayload.validate_payload(
+        {
+            "schema_version": "0.5",
+            "stage": "verify",
+            "checks": [
+                {
+                    "requirement_id": item.requirement_id,
+                    "status": "satisfied",
+                    "evidence": "The requested repair is visible.",
+                }
+                for item in binding.work.requirements
+            ],
+            "preservation_checks": [
+                {
+                    "preservation_id": item.preservation_id,
+                    "status": "passed",
+                    "evidence": "The reviewed preservation goal remains satisfied.",
+                }
+                for item in binding.work.preservation_goals
+            ],
+            "new_issues": [],
+            "uncertainties": [],
+            "recommendation": "accept",
+        },
+        context=context,
+    )
+    candidate = final_candidate if final_candidate is not None else result.candidate
+    assert candidate is not None
+    return VerificationReport(
+        payload=payload,
+        provenance=VerificationProvenance(
+            independence_scope="model",
+            verifier_provider_id="gemini",
+            verifier_model_id="verifier-model",
+            planner_provider_id="qwen-requirement-planner",
+            planner_model_id="qwen3.5-2b",
+            evidence_source="live_service",
+            prompt_revision="V06",
+            prompt_sha256=assembly_request.reviewed_plan.provenance.prompt_sha256,
+            source_sha256=request.source.descriptor.sha256,
+            candidate_sha256=candidate.descriptor.sha256,
+        ),
+    )
+
+
+@pytest.mark.parametrize("mode", ["violate", "clean", "unprotected"])
+def test_composer_populates_protected_mask_for_technical_verification(mode: str) -> None:
+    """R-261 C1: protected_masks populate TechnicalVerificationProfile.protected_mask_png."""
+    from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
+
+    sam = SamExecutor((_mask((4, 4, 7, 7)),))
+    base_request = _approved(_request(), sam)
+    assert base_request.evidence is not None
+    protected_masks = () if mode == "unprotected" else (_mask((0, 0, 2, 2)),)
+    assembly_request = replace(
+        base_request,
+        evidence=replace(base_request.evidence, protected_masks=protected_masks),
+    )
+
+    def editor(request: Any) -> EditorResult:
+        with Image.open(io.BytesIO(request.source.data)) as opened:
+            candidate_image = opened.convert("RGB")
+        candidate_image.putpixel((5, 5), (90, 100, 110))
+        if mode == "violate":
+            candidate_image.putpixel((1, 1), (220, 40, 40))
+        return _make_candidate_result(request, candidate_image)
+
+    capability = _capabilities()
+    route = CorrectionEditorRoute(
+        verify_with_diagnostic_support=False,
+        capabilities=capability,
+        editor=adapt_contract_editor(editor),
+        technical_profile=TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
+            outside_support_mode="report",
+            max_candidate_bytes=1024 * 1024,
+            max_image_pixels=64,
+            preservation=NATIVE_ONLY_PRESERVATION,
+        ),
+        visual_verifier=lambda request, result, _tech, **kwargs: _passing_visual_report(
+            binding,
+            assembly_request,
+            request,
+            result,
+            final_candidate=kwargs.get("final_candidate"),
+        ),
+        cancel_and_cleanup=lambda: None,
+    )
+    binding = ReviewedCorrectionComposer(
+        route_resolver=lambda requested: route if requested == capability else None,
+        sam_executor=sam,
+    ).compose("execution-protected", assembly_request)
+
+    result = binding.runner(binding.work)
+    assert result.technical_report is not None
+    by_id = {item.check_id: item.status for item in result.technical_report.checks}
+    if mode == "violate":
+        assert by_id[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.FAILED
+        assert result.technical_report.pixel_metrics is not None
+        assert result.technical_report.pixel_metrics.protected_changed_pixels == 1
+        assert result.status is PipelineStatus.NOT_COMPLETED
+    elif mode == "clean":
+        assert by_id[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.PASSED
+        assert result.technical_report.pixel_metrics is not None
+        assert result.technical_report.pixel_metrics.protected_changed_pixels == 0
+        assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    else:
+        assert (
+            by_id[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.NOT_APPLICABLE
+        )
+        assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+
+
+@pytest.mark.parametrize("max_resolution", [None, 8])
+def test_composer_dilated_composite_clips_protected_masks_with_optional_downscale(
+    max_resolution: int | None,
+) -> None:
+    """R-261 C1: dilated composite clips protected_masks even if raw touches protected pixels."""
+    from image_correction.correction_pipeline import _support_identity_sha256
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        PreservationStrategy,
+        PreservationStrategyName,
+    )
+    from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
+
+    side = 16 if max_resolution is not None else 8
+    src_img = Image.new("RGB", (side, side), (10, 20, 30))
+    buf = io.BytesIO()
+    src_img.save(buf, format="PNG")
+    src_bytes = buf.getvalue()
+    src_sha = hashlib.sha256(src_bytes).hexdigest()
+
+    def sized_mask(box: tuple[int, int, int, int]) -> bytes:
+        mask_img = Image.new("L", (side, side), 0)
+        mask_img.paste(255, box)
+        return encode_binary_mask(mask_img)
+
+    support_box = (6, 6, 12, 12) if side == 16 else (3, 3, 6, 6)
+    prot_box = (2, 6, 6, 12) if side == 16 else (1, 3, 3, 6)
+    prot_mask = sized_mask(prot_box)
+
+    sam = SamExecutor((sized_mask(support_box),))
+
+    # Override SamExecutor.response_for width/height check for 16x16 case cleanly.
+    def segment_sized(work_item: Any, *, timeout_seconds: float) -> SamResponse:
+        assert 0 < timeout_seconds <= 120
+        sam.calls += 1
+        validated = validate_mask_png(sized_mask(support_box), width=side, height=side)
+        return SamResponse(
+            request_id=work_item.request.request_id,
+            image_id=work_item.request.image_id,
+            results=(
+                SamQueryResult(
+                    query_id=work_item.request.queries[0].query_id,
+                    status="detected",
+                    candidates=(
+                        SamCandidate(
+                            candidate_id="candidate-1",
+                            query_id=work_item.request.queries[0].query_id,
+                            score=0.9,
+                            box=PixelBox(**validated.box.model_dump()),
+                            area_pixels=validated.area_pixels,
+                            mask_png_base64=base64.b64encode(sized_mask(support_box)).decode(),
+                            mask_sha256=validated.sha256,
+                        ),
+                    ),
+                ),
+            ),
+            provenance=_sam_provenance(),
+        )
+
+    sam.segment = segment_sized  # type: ignore[method-assign]
+    base_req = _request()
+    replay = ReviewedPlanReplay(
+        plan=base_req.reviewed_plan.plan,
+        provenance=base_req.reviewed_plan.provenance.model_copy(update={"source_sha256": src_sha}),
+    )
+    work_item_init = assembly_module._sam_work_item(
+        replace(
+            base_req, source_bytes=src_bytes, reviewed_plan=replay, max_image_pixels=side * side
+        ),
+        assembly_module._source_payload(
+            replace(
+                base_req, source_bytes=src_bytes, reviewed_plan=replay, max_image_pixels=side * side
+            )
+        ),
+        tuple(item for item in replay.plan.regions if item.kind.value == "existing"),
+    )
+    resp = segment_sized(work_item_init, timeout_seconds=10.0)
+    sam.calls = 0
+    assert base_req.evidence is not None
+    unprotected_req = replace(
+        base_req,
+        source_bytes=src_bytes,
+        reviewed_plan=replay,
+        max_image_pixels=side * side,
+        evidence=replace(
+            base_req.evidence,
+            source_sha256=src_sha,
+            accepted_candidates={
+                replay.plan.regions[0].id: CandidateApproval(
+                    candidate_id="candidate-1",
+                    sam_response_sha256=assembly_module._sam_response_sha256(resp),
+                )
+            },
+            protected_masks=(),
+        ),
+    )
+    protected_req = replace(
+        unprotected_req,
+        evidence=replace(unprotected_req.evidence, protected_masks=(prot_mask,)),
+    )
+
+    strategy = PreservationStrategy(
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=1024 * 1024,
+        max_image_pixels=side * side,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_px=2,
+        max_resolution=max_resolution,
+        mask_dilation_scope="all",
+    )
+
+    def editor(request: Any) -> EditorResult:
+        size = request.source.descriptor.size
+        # Paint every pixel on the sent canvas to test composite clipping vs protected pixels.
+        return _make_candidate_result(
+            request, Image.new("RGB", (size.width, size.height), (220, 40, 40))
+        )
+
+    capability = _capabilities()
+    route = CorrectionEditorRoute(
+        verify_with_diagnostic_support=False,
+        capabilities=capability,
+        editor=adapt_contract_editor(editor),
+        technical_profile=TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
+            outside_support_mode="report",
+            max_candidate_bytes=1024 * 1024,
+            max_image_pixels=side * side,
+            preservation=strategy,
+        ),
+        visual_verifier=lambda request, result, _tech, **kwargs: _passing_visual_report(
+            binding, protected_req, request, result, final_candidate=kwargs.get("final_candidate")
+        ),
+        cancel_and_cleanup=lambda: None,
+    )
+    composer = ReviewedCorrectionComposer(
+        route_resolver=lambda requested: route if requested == capability else None,
+        sam_executor=sam,
+    )
+    unprotected_binding = composer.compose("exec-unprot", unprotected_req)
+    binding = composer.compose("exec-prot", protected_req)
+    assert unprotected_binding.work.protected_mask_png is None
+    assert binding.work.protected_mask_png == prot_mask
+    assert _support_identity_sha256(binding.work) != _support_identity_sha256(
+        unprotected_binding.work
+    )
+
+    result = binding.runner(binding.work)
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert result.composite is not None
+    # Raw candidate violation inside protected mask was recorded prior to deterministic composite.
+    raw_checks = {
+        item.check_id: item.status for item in result.composite.raw_technical_report.checks
+    }
+    assert raw_checks[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.FAILED
+    # Composite support mask stays disjoint from prot_mask and changes 0 protected pixels.
+    assert not assembly_module.masks_overlap(
+        result.composite.support_mask_png, prot_mask, width=side, height=side
+    )
+    assert result.technical_report is not None
+    final_checks = {item.check_id: item.status for item in result.technical_report.checks}
+    assert final_checks[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.PASSED
+    assert result.technical_report.pixel_metrics is not None
+    assert result.technical_report.pixel_metrics.protected_changed_pixels == 0

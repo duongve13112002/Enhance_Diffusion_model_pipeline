@@ -22,7 +22,13 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.auto_reference_evidence import AutoReferenceEvidence, split_key
+from image_correction.auto_reference_evidence import (
+    AUTO_REFERENCE_EVIDENCE_VERSION,
+    AutoExcludedRequirement,
+    AutoReferenceEvidence,
+    cap_reasons_for,
+    split_key,
+)
 from image_correction.auto_reference_keywords import NegationQuestion
 from image_correction.auto_reference_negation_judge import negation_request_text
 from tests.unit.test_c11_round2_sub_span_references import C11, C11_SPLIT
@@ -449,11 +455,6 @@ def test_a_stored_reply_record_round_trips_and_keeps_its_v1_bytes() -> None:
             StoredReply(sha256=digest, content=content, **bad)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="next task: the first-judgement verdicts are not replayed against their stored reply "
-    "(they come from extract_reference_keywords, another path than the split replay)",
-)
 def test_first_judgement_verdict_is_replayed_against_its_stored_reply(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -470,6 +471,406 @@ def test_first_judgement_verdict_is_replayed_against_its_stored_reply(
         },
     }
     assert _refused(forged, prompt, ledger, records(result))
+
+
+def test_first_judgement_verdict_replay_refuses_forgeries_and_keeps_valid_shapes(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.auto_reference_artifacts import StoredReply
+
+    result, ledger, prompt, _ = _run(project_tmp, monkeypatch, "cat_dog_twice")
+    document = result.evidence.model_dump(mode="json")
+    judgement = document["negation_judgement"]
+    first, second = judgement["verdicts"]
+
+    # 1. Flipping "negated" -> "affirmed" is refused.
+    assert _refused(
+        {
+            **document,
+            "negation_judgement": {
+                **judgement,
+                "verdicts": [{**first, "verdict": "affirmed"}, second],
+            },
+        },
+        prompt,
+        ledger,
+        records(result),
+    )
+
+    # 2. Forging request_sha256 with a matching stored reply for another prompt is refused.
+    bogus_prompt_sha = hashlib.sha256(b"another prompt").hexdigest()
+    bogus_content = json.dumps(
+        {
+            "request_sha256": bogus_prompt_sha,
+            "verdicts": [
+                {"keyword_id": "N1", "verdict": "negated", "reason": "r"},
+                {"keyword_id": "N2", "verdict": "negated", "reason": "r"},
+            ],
+        }
+    )
+    bogus_sha = hashlib.sha256(bogus_content.encode("utf-8")).hexdigest()
+    other_records = tuple(
+        StoredReply(stage="negation_judgement", sha256=bogus_sha, content=bogus_content)
+        if getattr(item, "stage", None) == "negation_judgement"
+        and getattr(item, "request_sha256", None) is None
+        else item
+        for item in records(result)
+    )
+    assert _refused(
+        {
+            **document,
+            "negation_judgement": {
+                **judgement,
+                "request_sha256": bogus_prompt_sha,
+                "reply_sha256s": [bogus_sha],
+            },
+        },
+        prompt,
+        ledger,
+        other_records,
+    )
+
+    # 3. Unsplit evidence (mixed_span_repair=None) with a tampered verdict or out-of-order vs swap:
+    # genuine reply returning [N2, N1] out of JSON order replays, whereas swapping verdicts refuses.
+    prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    reordered_reply = json.dumps(
+        {
+            "request_sha256": prompt_sha,
+            "verdicts": [
+                {"keyword_id": "N2", "verdict": "unknown", "reason": "r2"},
+                {"keyword_id": "N1", "verdict": "negated", "reason": "r1"},
+            ],
+        }
+    )
+    reordered_sha = hashlib.sha256(reordered_reply.encode("utf-8")).hexdigest()
+    unsplit_excluded = (
+        AutoExcludedRequirement(requirement_id=first["requirement_id"], reason="negated"),
+        AutoExcludedRequirement(
+            requirement_id=second["requirement_id"], reason="negation_scope_unproven"
+        ),
+    )
+    unsplit_doc = {
+        "schema_version": AUTO_REFERENCE_EVIDENCE_VERSION,
+        "trigger": document["trigger"],
+        "ledger_sha256": document["ledger_sha256"],
+        "destination": document["destination"],
+        "keywords": [],
+        "excluded": [item.model_dump(mode="json") for item in unsplit_excluded],
+        "audit_calls": 0,
+        "audit_response_sha256s": [],
+        "cap_reasons": list(cap_reasons_for((), retrieval_failure=None, excluded=unsplit_excluded)),
+        "mixed_span_repair": None,
+        "negation_judgement": {
+            **judgement,
+            "reply_sha256s": [reordered_sha],
+            # Run records verdicts in parsed JSON order ([second, first]) via owners[wire_id].
+            "verdicts": [
+                {"requirement_id": second["requirement_id"], "verdict": "unknown"},
+                {"requirement_id": first["requirement_id"], "verdict": "negated"},
+            ],
+        },
+    }
+    unsplit_reply = (
+        StoredReply(stage="negation_judgement", sha256=reordered_sha, content=reordered_reply),
+    )
+    assert not _refused(unsplit_doc, prompt, ledger, unsplit_reply)
+    # Swapping the verdicts between the two entities in evidence is refused by split replay.
+    swapped_excluded = (
+        AutoExcludedRequirement(
+            requirement_id=first["requirement_id"], reason="negation_scope_unproven"
+        ),
+        AutoExcludedRequirement(requirement_id=second["requirement_id"], reason="negated"),
+    )
+    swapped_doc = {
+        **unsplit_doc,
+        "excluded": [item.model_dump(mode="json") for item in swapped_excluded],
+        "cap_reasons": list(cap_reasons_for((), retrieval_failure=None, excluded=swapped_excluded)),
+        "negation_judgement": {
+            **unsplit_doc["negation_judgement"],
+            "verdicts": [
+                {"requirement_id": second["requirement_id"], "verdict": "negated"},
+                {"requirement_id": first["requirement_id"], "verdict": "unknown"},
+            ],
+        },
+    }
+    assert _refused(swapped_doc, prompt, ledger, unsplit_reply)
+
+    # 4. Second-reader reply with CountReader fields passes strict replay cleanly.
+    count_reply = json.dumps(
+        {
+            "request_sha256": prompt_sha,
+            "count_request_sha256": "f" * 64,
+            "counts": [],
+            "verdicts": [
+                {"keyword_id": "N1", "verdict": "negated", "reason": "r1"},
+                {"keyword_id": "N2", "verdict": "negated", "reason": "r2"},
+            ],
+        }
+    )
+    count_sha = hashlib.sha256(count_reply.encode("utf-8")).hexdigest()
+    count_excluded = [
+        {"requirement_id": first["requirement_id"], "reason": "negated"},
+        {"requirement_id": second["requirement_id"], "reason": "negated"},
+    ]
+    second_reader_doc = {
+        **unsplit_doc,
+        "excluded": count_excluded,
+        "cap_reasons": [],
+        "negation_judgement": {
+            **unsplit_doc["negation_judgement"],
+            "mode": "second_reader",
+            "reader": {
+                "provider_id": "local",
+                "model_id": "test-double-vlm",
+                "relation": "same_model",
+                "same_model": True,
+                "require_different_model": False,
+            },
+            "reply_sha256s": [count_sha],
+            "verdicts": [
+                {"requirement_id": first["requirement_id"], "verdict": "negated"},
+                {"requirement_id": second["requirement_id"], "verdict": "negated"},
+            ],
+        },
+    }
+    assert not _refused(
+        second_reader_doc,
+        prompt,
+        ledger,
+        (StoredReply(stage="negation_judgement", sha256=count_sha, content=count_reply),),
+    )
+
+    # 5. Adversarial replay checks on unsplit (mixed_span_repair=None) and second_reader evidence:
+    # forging request_sha256, non-ledger requirement_id, or omitting the stored reply all raise
+    # SplitReplayError directly (never skipped when repair is None).
+    from image_correction.auto_reference_split_replay import SplitReplayError
+
+    count_stored = (StoredReply(stage="negation_judgement", sha256=count_sha, content=count_reply),)
+    for label, base_doc, base_replies in (
+        ("unsplit", unsplit_doc, unsplit_reply),
+        ("second_reader", second_reader_doc, count_stored),
+    ):
+        # 5a. Omitting the stored first-judgement reply raises SplitReplayError.
+        valid_ev = AutoReferenceEvidence.model_validate(base_doc)
+        with pytest.raises(SplitReplayError, match="first-judgement reply"):
+            _replay()(valid_ev, prompt=prompt, ledger=ledger, replies=())
+
+        # 5b. Forging request_sha256 with a reply from another prompt raises SplitReplayError.
+        forged_prompt_ev = AutoReferenceEvidence.model_validate(
+            {
+                **base_doc,
+                "negation_judgement": {
+                    **base_doc["negation_judgement"],
+                    "request_sha256": bogus_prompt_sha,
+                    "reply_sha256s": [bogus_sha],
+                },
+            }
+        )
+        bogus_stored = (
+            StoredReply(stage="negation_judgement", sha256=bogus_sha, content=bogus_content),
+        )
+        with pytest.raises(SplitReplayError, match="answers its own prompt"):
+            _replay()(forged_prompt_ev, prompt=prompt, ledger=ledger, replies=bogus_stored)
+
+        # 5c. Non-ledger requirement_id in verdicts raises SplitReplayError.
+        non_ledger_excluded = [
+            {"requirement_id": "non_ledger_req", "reason": "negated"},
+            {"requirement_id": second["requirement_id"], "reason": "negated"},
+        ]
+        non_ledger_reply = json.dumps(
+            {
+                "request_sha256": prompt_sha,
+                **(
+                    {"count_request_sha256": "f" * 64, "counts": []}
+                    if label == "second_reader"
+                    else {}
+                ),
+                "verdicts": [
+                    {"keyword_id": "N1", "verdict": "negated", "reason": "r1"},
+                    {"keyword_id": "N2", "verdict": "negated", "reason": "r2"},
+                ],
+            }
+        )
+        non_ledger_sha = hashlib.sha256(non_ledger_reply.encode("utf-8")).hexdigest()
+        non_ledger_ev = AutoReferenceEvidence.model_validate(
+            {
+                **base_doc,
+                "excluded": non_ledger_excluded,
+                "cap_reasons": [],
+                "negation_judgement": {
+                    **base_doc["negation_judgement"],
+                    "reply_sha256s": [non_ledger_sha],
+                    "verdicts": [
+                        {"requirement_id": "non_ledger_req", "verdict": "negated"},
+                        {"requirement_id": second["requirement_id"], "verdict": "negated"},
+                    ],
+                },
+            }
+        )
+        with pytest.raises(SplitReplayError, match="ledger ENTITY"):
+            _replay()(
+                non_ledger_ev,
+                prompt=prompt,
+                ledger=ledger,
+                replies=(
+                    StoredReply(
+                        stage="negation_judgement",
+                        sha256=non_ledger_sha,
+                        content=non_ledger_reply,
+                    ),
+                ),
+            )
+
+        # 5d. Prompt/ledger mismatch with repair is None raises SplitReplayError.
+        with pytest.raises(SplitReplayError, match="own prompt and ledger"):
+            _replay()(valid_ev, prompt="different prompt", ledger=ledger, replies=base_replies)
+
+    # 6. End-to-end ReviewedExecutionRegistry.auto_reference_material checks for unsplit &
+    # second_reader jobs (forged request_sha256, non-ledger requirement_id, and missing reply).
+    from image_correction.audit_plan import RequirementKind
+    from image_correction.auto_reference_artifacts import store_replies
+    from image_correction.correction_jobs import AutoReferenceRevokedError
+    from image_correction.reviewed_authorizations import ReviewedAuthorizationError
+    from tests.unit.auto_reference_placement_fixture import addition_fixture
+    from tests.unit.test_auto_reference_execution import Stored, _support
+
+    proposal = addition_fixture()[0].proposal
+    add_prompt_sha = proposal.ledger.original_prompt_sha256
+    entity_id = next(
+        item.id for item in proposal.ledger.requirements if item.kind is RequirementKind.ENTITY
+    )
+    add_support = _support()
+    for reg_mode in ("vlm", "second_reader"):
+        extra_reader = (
+            {
+                "reader": {
+                    "provider_id": "local",
+                    "model_id": "test-double-vlm",
+                    "relation": "same_model",
+                    "same_model": True,
+                    "require_different_model": False,
+                }
+            }
+            if reg_mode == "second_reader"
+            else {}
+        )
+        valid_json = json.dumps(
+            {
+                "request_sha256": add_prompt_sha,
+                **({"count_request_sha256": "e" * 64, "counts": []} if extra_reader else {}),
+                "verdicts": [{"keyword_id": "N1", "verdict": "affirmed", "reason": "r"}],
+            }
+        )
+        valid_reply = StoredReply(
+            stage="negation_judgement",
+            sha256=hashlib.sha256(valid_json.encode("utf-8")).hexdigest(),
+            content=valid_json,
+        )
+
+        def make_stored(
+            sub: str,
+            *,
+            req_sha: str = add_prompt_sha,
+            verdicts: list[dict[str, str]] | None = None,
+            excluded_rows: list[dict[str, str]] | None = None,
+            reply_obj: StoredReply = valid_reply,
+            store_it: bool = True,
+            mode: str = reg_mode,
+            reader_fields: dict[str, Any] = extra_reader,
+        ) -> Stored:
+            verdict_rows = (
+                [{"requirement_id": entity_id, "verdict": "affirmed"}]
+                if verdicts is None
+                else verdicts
+            )
+
+            def forge_ev(ev: AutoReferenceEvidence) -> AutoReferenceEvidence:
+                base = ev.model_dump(mode="python")
+                return AutoReferenceEvidence.model_validate(
+                    {
+                        **base,
+                        **({} if excluded_rows is None else {"excluded": excluded_rows}),
+                        "negation_judgement": {
+                            "mode": mode,
+                            **reader_fields,
+                            "template_id": "correction_negation_judge_v01",
+                            "template_sha256": "b" * 64,
+                            "request_sha256": req_sha,
+                            "calls": 1,
+                            "reply_sha256s": [reply_obj.sha256],
+                            "model": "test-double-vlm",
+                            "failure": None,
+                            "verdicts": verdict_rows,
+                        },
+                    }
+                )
+
+            obj = Stored(project_tmp / f"reg-{mode}-{sub}", add_support, forge=forge_ev)
+            if store_it:
+                store_replies(obj.store, "job-1", (reply_obj,))
+            return obj
+
+        # Genuine unsplit / second_reader succeeds cleanly.
+        ok = make_stored("ok")
+        assert ok.registry.auto_reference_material(ok.authorization) is not None
+
+        # Missing stored reply is refused even with repair=None.
+        missing = make_stored("missing", store_it=False)
+        with pytest.raises(ReviewedAuthorizationError):
+            missing.registry.resolve(missing.authorization.authorization_id, actor_id="reviewer")
+        with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
+            missing.registry.auto_reference_material(missing.authorization)
+
+        # Forged request_sha256 with matching stored reply for another prompt is refused.
+        forged_json = json.dumps(
+            {
+                "request_sha256": bogus_prompt_sha,
+                **({"count_request_sha256": "e" * 64, "counts": []} if extra_reader else {}),
+                "verdicts": [{"keyword_id": "N1", "verdict": "affirmed", "reason": "r"}],
+            }
+        )
+        forged_reply = StoredReply(
+            stage="negation_judgement",
+            sha256=hashlib.sha256(forged_json.encode("utf-8")).hexdigest(),
+            content=forged_json,
+        )
+        forged = make_stored("forged-prompt", req_sha=bogus_prompt_sha, reply_obj=forged_reply)
+        with pytest.raises(ReviewedAuthorizationError):
+            forged.registry.resolve(forged.authorization.authorization_id, actor_id="reviewer")
+        with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
+            forged.registry.auto_reference_material(forged.authorization)
+
+        # Non-ledger requirement_id alongside valid keyword is refused by replay.
+        non_ledger_json = json.dumps(
+            {
+                "request_sha256": add_prompt_sha,
+                **({"count_request_sha256": "e" * 64, "counts": []} if extra_reader else {}),
+                "verdicts": [
+                    {"keyword_id": "N1", "verdict": "affirmed", "reason": "r1"},
+                    {"keyword_id": "N2", "verdict": "negated", "reason": "r2"},
+                ],
+            }
+        )
+        non_ledger_reply_obj = StoredReply(
+            stage="negation_judgement",
+            sha256=hashlib.sha256(non_ledger_json.encode("utf-8")).hexdigest(),
+            content=non_ledger_json,
+        )
+        non_ledger_reg = make_stored(
+            "non-ledger",
+            verdicts=[
+                {"requirement_id": entity_id, "verdict": "affirmed"},
+                {"requirement_id": "non_ledger_req", "verdict": "negated"},
+            ],
+            excluded_rows=[{"requirement_id": "non_ledger_req", "reason": "negated"}],
+            reply_obj=non_ledger_reply_obj,
+        )
+        with pytest.raises(ReviewedAuthorizationError):
+            non_ledger_reg.registry.resolve(
+                non_ledger_reg.authorization.authorization_id, actor_id="reviewer"
+            )
+        with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
+            non_ledger_reg.registry.auto_reference_material(non_ledger_reg.authorization)
 
 
 def _forgery_plans(parents: list[str]) -> list[list[tuple[str, str]]]:

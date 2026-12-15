@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import math
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, cast
+
+from PIL import Image
 
 from image_correction.candidate_text import TextMarkShadow
 from image_correction.correction_api import ReviewedCorrectionBinding
@@ -25,8 +28,11 @@ from image_correction.correction_pipeline import (
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
     CandidateColorMetadata,
+    CompositeRefusalError,
     PreservationStrategy,
     PreservationStrategyName,
+    decode_support_mask,
+    resize_mask,
 )
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -40,6 +46,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_placed_exterior import EditorPlacedVerification
 from image_correction.global_structure_metrics import GlobalStructureParameters
+from image_correction.masking import combine_masks, encode_binary_mask
 from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
@@ -198,7 +205,11 @@ class PipelineTechnicalVerifier:
                 max_candidate_bytes=self._profile.max_candidate_bytes,
                 max_image_pixels=self._profile.max_image_pixels,
                 support_mask_png=support_mask,
-                protected_mask_png=self._profile.protected_mask_png,
+                protected_mask_png=self._protected_mask_for_canvas(
+                    width=width,
+                    height=height,
+                    sent_transformed=raw_support_mask_png is not None,
+                ),
                 global_edit=global_edit,
                 outside_support_mode=self._profile.outside_support_mode,
                 pixel_change_threshold=self._profile.pixel_change_threshold,
@@ -246,6 +257,30 @@ class PipelineTechnicalVerifier:
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
             )
         )
+
+    def _protected_mask_for_canvas(
+        self,
+        *,
+        width: int,
+        height: int,
+        sent_transformed: bool,
+    ) -> bytes | None:
+        protected = self._profile.protected_mask_png
+        if protected is None or not sent_transformed:
+            return protected
+        try:
+            with Image.open(io.BytesIO(protected)) as image:
+                if image.format != "PNG":
+                    return protected
+                mask_width, mask_height = image.size
+                if (mask_width, mask_height) == (width, height):
+                    return protected
+                if mask_width * mask_height > self._profile.max_image_pixels:
+                    return protected
+            decoded = decode_support_mask(protected, width=mask_width, height=mask_height)
+            return encode_binary_mask(resize_mask(decoded.image, (width, height)))
+        except (CompositeRefusalError, OSError, ValueError):
+            return protected
 
 
 def preservation_strategy_from_settings(
@@ -640,12 +675,28 @@ class ReviewedCorrectionComposer:
                 )
             return route.editor(request, instruction)
 
+        protected_mask_png = work.protected_mask_png
+        if route.technical_profile.protected_mask_png is not None:
+            if protected_mask_png is None:
+                protected_mask_png = route.technical_profile.protected_mask_png
+            elif work.edit_request is not None:
+                size = work.edit_request.source.descriptor.size
+                protected_mask_png = combine_masks(
+                    (route.technical_profile.protected_mask_png, protected_mask_png),
+                    width=size.width,
+                    height=size.height,
+                ).png
+        technical_profile = (
+            route.technical_profile
+            if protected_mask_png is None
+            else replace(route.technical_profile, protected_mask_png=protected_mask_png)
+        )
         pipeline = CorrectionPipeline(
             auto_reference_store=auto_reference_store,
             editor=editor_with_exact_placement_support,
             compiler=route.compiler,
             technical_verifier=PipelineTechnicalVerifier(
-                route.technical_profile,
+                technical_profile,
                 diagnostic_support_mask_png=(
                     work.diagnostic_support_mask_png
                     if route.verify_with_diagnostic_support

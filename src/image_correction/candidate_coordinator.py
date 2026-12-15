@@ -3199,6 +3199,7 @@ class CandidateCoordinator:
         composite_artifact_id: str | None = None
         support_mask_artifact_id: str | None = None
         reviewed_mask_artifact_id: str | None = None
+        dilation_clip_artifact_id: str | None = None
         if result.composite is not None:
             # The composite final is a separate artifact; the raw candidate stays retained.
             composite_artifact, _ = self._store.add_artifact(
@@ -3226,12 +3227,30 @@ class CandidateCoordinator:
                     reviewed_mask,
                 )
                 reviewed_mask_artifact_id = reviewed_artifact.artifact_id
+            clip_mask = result.composite.dilation_clip_png
+            clip_digest = result.composite.provenance.dilation_clip_sha256
+            if clip_mask is not None and clip_digest is not None:
+                has_matching_user_mask = any(
+                    item.kind is CorrectionArtifactKind.USER_MASK and item.sha256 == clip_digest
+                    for item in self._store.artifacts_for_job(result.job_id)
+                )
+                if not has_matching_user_mask:
+                    # R-261: protected-clipped dilation masks are not stored as USER_MASK; keep
+                    # them beside the composite support so durable re-verification reproduces it.
+                    clip_artifact, _ = self._store.add_artifact(
+                        result.job_id,
+                        CorrectionArtifactKind.SUPPORT_MASK,
+                        "image/png",
+                        clip_mask,
+                    )
+                    dilation_clip_artifact_id = clip_artifact.artifact_id
         summary_bytes = _summary_bytes(
             _result_summary(
                 result,
                 composite_artifact_id=composite_artifact_id,
                 support_mask_artifact_id=support_mask_artifact_id,
                 reviewed_support_mask_artifact_id=reviewed_mask_artifact_id,
+                dilation_clip_artifact_id=dilation_clip_artifact_id,
             )
         )
         digest = hashlib.sha256(summary_bytes).hexdigest()
@@ -3567,6 +3586,7 @@ class CandidateCoordinator:
             final_id = stored.get("artifact_id")
             mask_id = stored.get("support_mask_artifact_id")
             reviewed_id = stored.get("reviewed_support_mask_artifact_id")
+            clip_id = stored.get("dilation_clip_artifact_id")
             # The stored bytes, not a parsed copy: a summary holds tuples (``asdict``) that
             # only the canonical JSON encoding makes comparable with the stored report.
             if expected_result is not None and report != _summary_bytes(
@@ -3575,6 +3595,7 @@ class CandidateCoordinator:
                     composite_artifact_id=final_id,
                     support_mask_artifact_id=mask_id,
                     reviewed_support_mask_artifact_id=reviewed_id,
+                    dilation_clip_artifact_id=clip_id,
                 )
             ):
                 return False
@@ -3621,6 +3642,26 @@ class CandidateCoordinator:
                         reviewed_id,
                         CorrectionArtifactKind.SUPPORT_MASK,
                         provenance.reviewed_support_mask_sha256,
+                    )
+                )
+                and (
+                    clip_id is None
+                    if provenance.dilation_clip_sha256 is None
+                    else (
+                        bound(
+                            clip_id,
+                            CorrectionArtifactKind.SUPPORT_MASK,
+                            provenance.dilation_clip_sha256,
+                        )
+                        if clip_id is not None
+                        else any(
+                            bound(
+                                item.artifact_id,
+                                CorrectionArtifactKind.USER_MASK,
+                                provenance.dilation_clip_sha256,
+                            )
+                            for item in artifacts.values()
+                        )
                     )
                 )
             )
@@ -4283,15 +4324,27 @@ def verify_stored_composite(
     final = store.read_artifact(final_id)
     # Decisions 30 and 35: the dilation and the resize are re-checked from provenance.
     reviewed = None if reviewed_id is None else store.read_artifact(reviewed_id)
-    # Decision 384: a dilated support clipped to the person's mask is re-derived from it.
+    # Decision 384 / R-261: a dilated support clipped to user and/or protected masks is re-checked.
     clip = None
     if provenance.dilation_clip_sha256 is not None:
-        masks = [
-            item
-            for item in artifacts
-            if item.kind is CorrectionArtifactKind.USER_MASK
-            and item.sha256 == provenance.dilation_clip_sha256
-        ]
+        clip_id = composite.get("dilation_clip_artifact_id")
+        if clip_id is not None:
+            if not isinstance(clip_id, str):
+                raise StoredCompositeError("stored composite dilation clip is not uniquely bound")
+            masks = [
+                item
+                for item in artifacts
+                if item.artifact_id == clip_id
+                and item.kind is CorrectionArtifactKind.SUPPORT_MASK
+                and item.sha256 == provenance.dilation_clip_sha256
+            ]
+        else:
+            masks = [
+                item
+                for item in artifacts
+                if item.kind is CorrectionArtifactKind.USER_MASK
+                and item.sha256 == provenance.dilation_clip_sha256
+            ]
         if len(masks) != 1:
             raise StoredCompositeError("stored composite dilation clip is not uniquely bound")
         clip = store.read_artifact(masks[0].artifact_id)
@@ -4398,6 +4451,7 @@ def _result_summary(
     composite_artifact_id: str | None,
     support_mask_artifact_id: str | None = None,
     reviewed_support_mask_artifact_id: str | None = None,
+    dilation_clip_artifact_id: str | None = None,
     nested: bool = False,
 ) -> dict[str, object]:
     editor = result.editor_result
@@ -4418,6 +4472,9 @@ def _result_summary(
             composite_summary["reviewed_support_mask_artifact_id"] = (
                 reviewed_support_mask_artifact_id
             )
+        if dilation_clip_artifact_id is not None:
+            # Present only when dilation clip differs from a stored USER_MASK artifact.
+            composite_summary["dilation_clip_artifact_id"] = dilation_clip_artifact_id
     summary: dict[str, object] = {
         "job_id": result.job_id,
         "preservation_strategy": result.preservation_strategy.value,

@@ -952,3 +952,212 @@ def test_effective_mask_dilation_px_and_strategy_scoping() -> None:
             )
             == 16
         ), label
+
+
+def test_plan_sent_edit_clips_dilated_mask_against_protected_masks() -> None:
+    """R-261 C1: dilated composite masks never enter protected pixels."""
+    from image_correction.composite_transport import plan_sent_edit
+    from image_correction.contracts import ImageSize
+    from image_correction.editor_contracts import (
+        CancellationSupport,
+        CanvasMode,
+        CanvasRequest,
+        ConcurrencyMode,
+        EditBinding,
+        EditorCapabilities,
+        EditRequest,
+        IdempotencySupport,
+        ImageDescriptor,
+        ImageMediaType,
+        ImagePayload,
+        ImageRole,
+        MaskExecutionEvidence,
+        MaskTransport,
+        PreservationBinding,
+        PreservationMode,
+        ReferenceSupport,
+        RegionBinding,
+        RegionSupportKind,
+        RequirementBinding,
+        RequirementDisposition,
+    )
+    from image_correction.technical_verifier import (
+        TechnicalCheckId,
+        TechnicalCheckStatus,
+        TechnicalOutcome,
+        TechnicalVerificationRequest,
+        verify_raw_candidate,
+    )
+
+    reviewed_mask = _mask((6, 4, 12, 10))
+    protected_left = _mask((4, 4, 6, 10))
+    protected_right = _mask((12, 6, 15, 10))
+    user_mask = _mask((5, 3, 14, 12))
+    source_bytes = _encode(Image.new("RGB", (WIDTH, HEIGHT), (10, 20, 30)))
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+    caps = EditorCapabilities(
+        capability_id="test-composite-cap",
+        backend_id="sdxl_inpainting",
+        provider_id="local",
+        model_id="sdxl-inpaint-test",
+        model_revision="model-rev-1",
+        runtime_revision="runtime-rev-1",
+        mask_transport=MaskTransport.NATIVE_MASK,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.SOURCE_SIZE}),
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        max_concurrent_requests=1,
+        cancellation=CancellationSupport.BEST_EFFORT,
+        idempotency=IdempotencySupport.NONE,
+        raw_candidate_output=True,
+        reference_manifest_required=False,
+        mask_execution_evidence=MaskExecutionEvidence(
+            binding={
+                "evidence_id": "ev-1",
+                "report_sha256": "e" * 64,
+                "backend_id": "sdxl_inpainting",
+                "model_revision": "model-rev-1",
+                "runtime_revision": "runtime-rev-1",
+            },
+            convention="white pixels identify editable source pixels",
+            empty_full_partial_tested=True,
+            source_canvas_tested=True,
+        ),
+    )
+    mask_sha = hashlib.sha256(reviewed_mask).hexdigest()
+    request = EditRequest(
+        request_id="req-dilate-protected",
+        plan_id="plan-1",
+        plan_sha256="a" * 64,
+        prompt_revision="V06",
+        source=ImagePayload(
+            descriptor=ImageDescriptor(
+                image_id="source-1",
+                role=ImageRole.SOURCE,
+                sha256=source_sha,
+                media_type=ImageMediaType.PNG,
+                size=ImageSize(width=WIDTH, height=HEIGHT),
+                byte_count=len(source_bytes),
+            ),
+            data=source_bytes,
+        ),
+        capabilities=caps,
+        regions=(
+            RegionBinding(
+                region_id="r1",
+                support_kind=RegionSupportKind.VISIBLE,
+                requirement_ids=("q1",),
+                edit_ids=("ed1",),
+                source_sha256=source_sha,
+                description="Editable target region.",
+            ),
+        ),
+        edits=(
+            EditBinding(
+                edit_id="ed1",
+                change_instruction="Edit target only.",
+                region_ids=("r1",),
+                requirement_ids=("q1",),
+                preservation_ids=("p1",),
+            ),
+        ),
+        requirements=(
+            RequirementBinding(
+                requirement_id="q1",
+                text="Edit target",
+                disposition=RequirementDisposition.REPAIR,
+                mandatory=True,
+            ),
+        ),
+        preservation=(
+            PreservationBinding(preservation_id="p1", text="Keep rest.", mandatory=True),
+        ),
+        selected_mask_transport=MaskTransport.NATIVE_MASK,
+        native_mask={
+            "image": ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id="mask-1",
+                    role=ImageRole.NATIVE_MASK,
+                    sha256=mask_sha,
+                    media_type=ImageMediaType.PNG,
+                    size=ImageSize(width=WIDTH, height=HEIGHT),
+                    byte_count=len(reviewed_mask),
+                ),
+                data=reviewed_mask,
+            ),
+            "region_ids": ("r1",),
+            "edit_ids": ("ed1",),
+        },
+        canvas=CanvasRequest(mode=CanvasMode.SOURCE_SIZE),
+        preservation_mode=PreservationMode.SEMANTIC,
+    )
+
+    zero_dilate = plan_sent_edit(
+        request,
+        reviewed_mask,
+        _strategy(),
+        size_multiple=1,
+        protected_masks=(protected_left, protected_right),
+    )
+    assert zero_dilate.dilation_clip_png is None
+
+    dilated_strategy = replace(_strategy(), mask_dilation_px=2)
+    for extra_user_mask in (None, user_mask):
+        sent = plan_sent_edit(
+            request,
+            reviewed_mask,
+            dilated_strategy,
+            size_multiple=1,
+            user_mask_png=extra_user_mask,
+            protected_masks=(protected_left, protected_right),
+        )
+        assert sent.dilation_clip_png is not None
+        dilated_img = decode_support_mask(sent.support_mask_png, width=WIDTH, height=HEIGHT).image
+        prot_img = ImageChops.lighter(
+            decode_support_mask(protected_left, width=WIDTH, height=HEIGHT).image,
+            decode_support_mask(protected_right, width=WIDTH, height=HEIGHT).image,
+        )
+        assert ImageChops.darker(dilated_img, prot_img).getextrema() == (0, 0)
+        # Adjacent unprotected pixels still dilate (unless clipped by user_mask).
+        assert dilated_img.getpixel((6, 3)) == 255
+        if extra_user_mask is not None:
+            assert dilated_img.getpixel((14, 4)) == 0
+        else:
+            assert dilated_img.getpixel((13, 4)) == 255
+
+        # Composite an adversarial candidate modifying every pixel across the canvas.
+        all_changed = _encode(Image.new("RGB", (WIDTH, HEIGHT), (240, 120, 60)))
+        inputs = replace(
+            _inputs(source_bytes, all_changed, sent.support_mask_png),
+            reviewed_support_mask_png=sent.reviewed_support_mask_png,
+            dilation_clip_png=sent.dilation_clip_png,
+        )
+        outcome = deterministic_composite(inputs, dilated_strategy)
+        assert verify_composite_outcome(inputs, outcome, max_image_pixels=PIXEL_BOUND)
+        prot_png = _encode(prot_img)
+        report = verify_raw_candidate(
+            TechnicalVerificationRequest(
+                source_bytes=source_bytes,
+                candidate_bytes=outcome.final_png,
+                expected_source_sha256=source_sha,
+                claimed_candidate_sha256=outcome.provenance.final_sha256,
+                claimed_candidate_media_type="image/png",
+                expected_width=WIDTH,
+                expected_height=HEIGHT,
+                max_candidate_bytes=1 << 20,
+                max_image_pixels=PIXEL_BOUND,
+                support_mask_png=sent.support_mask_png,
+                protected_mask_png=prot_png,
+                global_edit=False,
+                outside_support_mode="gate",
+                pixel_change_threshold=0,
+                max_outside_support_change_ratio=0.0,
+                max_protected_change_ratio=0.0,
+            )
+        )
+        assert report.outcome is TechnicalOutcome.PASSED
+        assert report.pixel_metrics is not None
+        assert report.pixel_metrics.protected_changed_pixels == 0
+        by_id = {check.check_id: check.status for check in report.checks}
+        assert by_id[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.PASSED

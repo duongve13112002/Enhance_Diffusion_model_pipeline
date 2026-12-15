@@ -1001,6 +1001,61 @@ async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("composite", [False, True])
+async def test_route_enforces_protected_masks_on_native_and_dilated_composite_candidates(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, composite: bool
+) -> None:
+    """R-261 C1: OpenAI-Images route enforces job protected_masks in verification and dilation."""
+    from image_correction.masking import encode_binary_mask
+
+    protected_img = Image.new("L", (8, 8), 0)
+    protected_img.paste(255, (0, 0, 2, 8))
+    protected_mask = encode_binary_mask(protected_img)
+
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, registry, _runtime, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            composite=composite,
+            preservation={"mask_dilation_px": 2} if composite else None,
+        )
+        # Seed authorization support_request with protected_masks disjoint from (2, 2, 6, 6).
+        auth = registry.for_job_route("protected-job", ROUTE)
+        assert auth.support_request.evidence is not None
+        auth.support_request = replace(
+            auth.support_request,
+            evidence=replace(auth.support_request.evidence, protected_masks=(protected_mask,)),
+        )
+        # Candidate modifies every pixel on the 8x8 canvas (support + protected).
+        mock.candidate_factory = paint_box_candidate((0, 0, 8, 8))
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "protected-job", ROUTE)
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    (candidate,) = store.candidates_for_job(job.job_id)
+    summary = json.loads(store.read_artifact(candidate.result_artifact_id))
+    checks = {row["check_id"]: row["status"] for row in summary["technical_report"]["checks"]}
+    if not composite:
+        assert checks["protected_region_changes"] == "failed"
+        assert summary["technical_report"]["pixel_metrics"]["protected_changed_pixels"] == 16
+        assert candidate.pipeline_status == "not_completed"
+    else:
+        assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+        assert checks["protected_region_changes"] == "passed"
+        assert summary["technical_report"]["pixel_metrics"]["protected_changed_pixels"] == 0
+        assert candidate.pipeline_status == "needs_review"
+        store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+        provenance = summary["composite"]["provenance"]
+        rechecked = verify_stored_composite(
+            store, candidate, max_image_pixels=provenance["width"] * provenance["height"]
+        )
+        assert rechecked.outside_mismatch_pixels == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reference_free", [False, True])
 async def test_flux_character_cap_refuses_before_images_edit_transport(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, reference_free: bool

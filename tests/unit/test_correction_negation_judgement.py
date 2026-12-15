@@ -53,15 +53,13 @@ from image_correction.config import (
     load_runtime_settings,
     runtime_settings_identity_payload,
 )
+from image_correction.correction_jobs import AutoReferenceRevokedError
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.requirement_ledger import (
     RequirementLedger,
 )
-from image_correction.reviewed_authorizations import (
-    ReviewedAuthorizationError,
-    runtime_config_sha256,
-)
+from image_correction.reviewed_authorizations import runtime_config_sha256
 from tests.support.generation_polarity import (
     stated_ledger,
     with_renderer_reuse_stand_in,
@@ -880,9 +878,20 @@ def test_stage_records_rejected_verdicts_as_a_failure(project_tmp: Path) -> None
 # Durable reload: the evidence's negation reply must be stored (T9).
 
 
-def _with_negation(digest: str) -> Callable[[AutoReferenceEvidence], AutoReferenceEvidence]:
+def _with_negation(
+    digest: str,
+    *,
+    request_sha256: str = _SHA,
+    requirement_id: str = "q1",
+) -> Callable[[AutoReferenceEvidence], AutoReferenceEvidence]:
     def forge(evidence: AutoReferenceEvidence) -> AutoReferenceEvidence:
-        record = AutoNegationJudgement.model_validate(_judgement(reply_sha256s=(digest,)))
+        record = AutoNegationJudgement.model_validate(
+            _judgement(
+                request_sha256=request_sha256,
+                reply_sha256s=(digest,),
+                verdicts=({"requirement_id": requirement_id, "verdict": "affirmed"},),
+            )
+        )
         return AutoReferenceEvidence.model_validate(
             {
                 **evidence.model_dump(mode="python"),
@@ -894,10 +903,23 @@ def _with_negation(digest: str) -> Callable[[AutoReferenceEvidence], AutoReferen
 
 
 def test_durable_reload_requires_the_stored_negation_reply(project_tmp: Path) -> None:
-    content = _reply([("N1", "affirmed")])
+    from image_correction.audit_plan import RequirementKind
+    from tests.unit.auto_reference_placement_fixture import addition_fixture
+
+    proposal = addition_fixture()[0].proposal
+    prompt_sha = proposal.ledger.original_prompt_sha256
+    entity_id = next(
+        item.id for item in proposal.ledger.requirements if item.kind is RequirementKind.ENTITY
+    )
+    content = _reply([("N1", "affirmed")], digest=prompt_sha)
     reply = StoredReply(stage="negation_judgement", sha256=_digest(content), content=content)
-    stored = Stored(project_tmp / "stored", _support(), forge=_with_negation(reply.sha256))
-    with pytest.raises(ReviewedAuthorizationError, match="automatic reference material changed"):
+    stored = Stored(
+        project_tmp / "stored",
+        _support(),
+        forge=_with_negation(reply.sha256, request_sha256=prompt_sha, requirement_id=entity_id),
+    )
+    # C11 / R-261: missing unsplit first-judgement reply fails strict replay on reload.
+    with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
         stored.registry.auto_reference_material(stored.authorization)
     store_replies(stored.store, "job-1", (reply,))
     material = stored.registry.auto_reference_material(stored.authorization)

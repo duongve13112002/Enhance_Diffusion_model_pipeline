@@ -64,6 +64,8 @@ from image_correction.correction_jobs import (
     AUTO_REFERENCE_RECORDS_CURRENT,
     AUTO_REFERENCE_RECORDS_LEGACY,
 )
+from image_correction.count_reader import COUNT_REPLY_FIELDS
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.mixed_span_repair import (
     MAX_SPLIT_KEY_CHARACTERS,
     SPLIT_BUDGET_EXHAUSTED,
@@ -171,16 +173,23 @@ def replay_split_repair(
     strict = records_format == AUTO_REFERENCE_RECORDS_CURRENT
     repair = evidence.mixed_span_repair
     stored, calls = _partition(replies)
+    if _sha256(prompt) != ledger.original_prompt_sha256 or evidence.ledger_sha256 != ledger.sha256:
+        raise SplitReplayError("a split repair replays against its own prompt and ledger")
     if repair is None:
         if calls:
             raise SplitReplayError("a stored call record needs its recorded split repair")
         if strict and any(_split_class(item) for item in stored):
             raise SplitReplayError("a stored split or re-judge reply needs its recorded repair")
+        if strict:
+            _replay_first_negation(
+                evidence,
+                prompt=prompt,
+                ledger=ledger,
+                stored=stored,
+            )
         return
     if limits is None:
         raise SplitReplayError("a split repair replays under the profile's split item bound")
-    if _sha256(prompt) != ledger.original_prompt_sha256 or evidence.ledger_sha256 != ledger.sha256:
-        raise SplitReplayError("a split repair replays against its own prompt and ledger")
     if evidence.schema_version != AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION:
         if calls:
             raise SplitReplayError("a v1 split repair has no call record")
@@ -195,17 +204,12 @@ def replay_split_repair(
     ):
         raise SplitReplayError("the evidence binds every stored call record")
     if strict:
-        # Q3: every request-less re-judge-stage reply is a first-judgement reply the evidence
-        # names (a duplicate or an extra copy of a call-bound reply is refused).
-        first = evidence.negation_judgement
-        named = () if first is None else first.reply_sha256s
-        found = Counter(
-            item.sha256
-            for item in stored
-            if item.stage == _REJUDGE_STAGE and item.request_sha256 is None
+        _replay_first_negation(
+            evidence,
+            prompt=prompt,
+            ledger=ledger,
+            stored=stored,
         )
-        if found != Counter(named):
-            raise SplitReplayError("every stored first-judgement reply is named by the evidence")
     if any(item.ledger_sha256 != ledger.sha256 for item in calls):
         raise SplitReplayError("a call record belongs to the evidence's ledger")
     position = {item.id: index for index, item in enumerate(ledger.requirements)}
@@ -304,6 +308,65 @@ def replay_split_repair(
             or keyword.stated_attributes != query.stated_attributes
         ):
             raise SplitReplayError("a sub-span keyword is its own prompt slice and query")
+
+
+def _has_count_reply_fields(content: str) -> bool:
+    try:
+        payload = loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(payload, dict) and COUNT_REPLY_FIELDS.issubset(payload)
+
+
+def _replay_first_negation(
+    evidence: AutoReferenceEvidence,
+    *,
+    prompt: str,
+    ledger: RequirementLedger,
+    stored: tuple[StoredReply, ...],
+) -> None:
+    """Verify first-judgement stored replies and recorded verdicts (R-261)."""
+
+    # Q3: every request-less re-judge-stage reply is a first-judgement reply the evidence
+    # names (a duplicate, missing, or extra copy is refused unconditionally).
+    first = evidence.negation_judgement
+    first_replies = tuple(
+        item for item in stored if item.stage == _REJUDGE_STAGE and item.request_sha256 is None
+    )
+    named = () if first is None else first.reply_sha256s
+    if Counter(item.sha256 for item in first_replies) != Counter(named):
+        raise SplitReplayError("every stored first-judgement reply is named by the evidence")
+    if first is None or not first.verdicts:
+        return
+    if first.failure is not None or len(first.reply_sha256s) != 1:
+        raise SplitReplayError("a judged first-judgement verdict requires one stored reply")
+    reply = next((item for item in first_replies if item.sha256 == first.reply_sha256s[0]), None)
+    if reply is None:
+        raise SplitReplayError("every stored first-judgement reply is named by the evidence")
+    prompt_digest = _sha256(prompt)
+    position = {
+        item.id: index
+        for index, item in enumerate(ledger.requirements)
+        if item.kind is RequirementKind.ENTITY
+    }
+    if not all(item.requirement_id in position for item in first.verdicts):
+        raise SplitReplayError("every first-judgement verdict names a ledger ENTITY")
+    if first.request_sha256 != prompt_digest or prompt_digest != ledger.original_prompt_sha256:
+        raise SplitReplayError("a first-judgement reply answers its own prompt")
+    ordered = sorted(first.verdicts, key=lambda item: position[item.requirement_id])
+    wire_ids = [f"N{index}" for index in range(1, len(ordered) + 1)]
+    count_enabled = first.mode == "second_reader" and _has_count_reply_fields(reply.content)
+    parsed = parse_negation_verdicts(
+        reply.content,
+        wire_ids,
+        prompt_digest,
+        count_enabled=count_enabled,
+    )
+    if parsed is None:
+        raise SplitReplayError("an answered first-judgement call keeps its parsable reply")
+    for item, wire_id in zip(ordered, wire_ids, strict=True):
+        if item.verdict != parsed[wire_id]:
+            raise SplitReplayError("a first-judgement verdict is the stored reply's verdict")
 
 
 def _split_class(item: StoredReply) -> bool:

@@ -285,6 +285,12 @@ class CorrectionPipelineInput(PipelineModel):
     user_mask_png: StrictBytes | None = Field(
         default=None, repr=False, exclude_if=lambda value: value is None
     )
+    # R-261: combined binary protected-region mask (255 = protected), kept so dilated
+    # composite supports clip against it and technical verification enforces it. Omitted
+    # from dumps when the job has none so unprotected inputs keep identical digests.
+    protected_mask_png: StrictBytes | None = Field(
+        default=None, repr=False, exclude_if=lambda value: value is None
+    )
     requirements: Annotated[tuple[FrozenRequirement, ...], Field(min_length=1, max_length=512)]
     # Protocol-bound: the goals are the distinct ``preserve_content`` texts of every edit and
     # travel into the verifier wire schema (``VerificationValidationContext``, ``ResultGateInput``,
@@ -446,6 +452,15 @@ class CompositeRecord(PipelineModel):
     reviewed_support_mask_png: StrictBytes | None = Field(
         default=None, min_length=1, max_length=MAX_MASK_IMAGE_BYTES, repr=False
     )
+    # R-261: allowed dilation clip mask (user mask and/or inverted protected masks) kept so
+    # durable storage can bind and re-verify protected-clipped dilated composites.
+    dilation_clip_png: StrictBytes | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_MASK_IMAGE_BYTES,
+        repr=False,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def final_matches_provenance(self) -> Self:
@@ -456,6 +471,11 @@ class CompositeRecord(PipelineModel):
             self.provenance.reviewed_support_mask_sha256
         ):
             raise ValueError("composite reviewed mask does not match its provenance")
+        clip = self.dilation_clip_png
+        if (None if clip is None else hashlib.sha256(clip).hexdigest()) != (
+            self.provenance.dilation_clip_sha256
+        ):
+            raise ValueError("composite dilation clip does not match its provenance")
         descriptor = self.final.descriptor
         if (
             descriptor.role is not ImageRole.CANDIDATE
@@ -2605,6 +2625,7 @@ class CorrectionPipeline:
             raw_technical_report=raw_technical,
             support_mask_png=mask,
             reviewed_support_mask_png=sent.reviewed_support_mask_png,
+            dilation_clip_png=sent.dilation_clip_png,
         )
 
     def _preflight_result(
@@ -2655,6 +2676,9 @@ class CorrectionPipeline:
                 size_multiple=self._size_multiple,
                 should_stop=lambda: self._composite_should_stop(work.deadline_monotonic),
                 user_mask_png=work.user_mask_png,
+                protected_masks=(
+                    () if work.protected_mask_png is None else (work.protected_mask_png,)
+                ),
             )
         except AutoReferenceRevokedError as error:
             return _revoked(work, PipelineStage.PREFLIGHT, key, disposition, error=error)
@@ -3186,6 +3210,9 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
     if work.user_mask_png is not None:
         # Only a masked job carries the key, so every mask-free identity stays unchanged.
         document["user_mask_sha256"] = digest(work.user_mask_png)
+    if work.protected_mask_png is not None:
+        # Only a protected-mask job carries the key, so every unprotected identity stays unchanged.
+        document["protected_mask_sha256"] = digest(work.protected_mask_png)
     if work.dropped_edit_ids:
         # A dropped scope changes the request and the verification list: never replayed across.
         document["dropped_edit_ids"] = list(work.dropped_edit_ids)

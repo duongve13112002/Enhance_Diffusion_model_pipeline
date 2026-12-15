@@ -70,7 +70,8 @@ class SentEdit:
     reviewed_support_mask_png: bytes | None
     sent_support_mask_png: bytes
     resize: CompositeResize | None
-    # The person's mask a dilated support was clipped back to; None when not clipped.
+    # Allowed mask (user mask and/or inverted protected masks) a dilated support was clipped back
+    # to; None when not clipped.
     dilation_clip_png: bytes | None = None
 
     @property
@@ -199,10 +200,12 @@ def plan_sent_edit(
     size_multiple: int,
     should_stop: StopPredicate | None = None,
     user_mask_png: bytes | None = None,
+    protected_masks: tuple[bytes, ...] = (),
 ) -> SentEdit:
     """Return the request to send for this composite route, or refuse precisely.
 
-    ``user_mask_png`` is the person's edit mask (decision 384). Dilation may grow the
+    ``user_mask_png`` is the person's edit mask (decision 384). ``protected_masks`` are binary
+    masks (255 = protected) that dilated support may never enter (R-261). Dilation may grow the
     support past it, so the dilated support is clipped back (``AND``) to it: the composite
     never changes a pixel outside what the person marked (PM decision, fix 1 Q2).
 
@@ -236,13 +239,32 @@ def plan_sent_edit(
     reviewed_png: bytes | None = None
     support_png = reviewed_mask_png
     support_image: Image.Image = reviewed.image
+    clip_png: bytes | None = None
     if strategy.mask_dilation_px:
         support_image = dilate_mask(
             reviewed.image, strategy.mask_dilation_px, should_stop=should_stop
         )
+        clip_image: Image.Image | None = None
         if user_mask_png is not None:
             user = decode_support_mask(user_mask_png, width=width, height=height)
-            support_image = ImageChops.darker(support_image, user.image)
+            clip_image = user.image
+            clip_png = user_mask_png
+        if protected_masks:
+            protected_image = decode_support_mask(
+                protected_masks[0], width=width, height=height
+            ).image
+            for mask_png in protected_masks[1:]:
+                decoded_mask = decode_support_mask(mask_png, width=width, height=height).image
+                protected_image = ImageChops.lighter(protected_image, decoded_mask)
+            unprotected_image = ImageChops.invert(protected_image)
+            clip_image = (
+                unprotected_image
+                if clip_image is None
+                else ImageChops.darker(clip_image, unprotected_image)
+            )
+            clip_png = encode_mask_png(clip_image, strategy.png_compress_level)
+        if clip_image is not None:
+            support_image = ImageChops.darker(support_image, clip_image)
         if support_image.getextrema() == (255, 255):
             raise CompositeRefusalError(CompositeCode.SUPPORT_MASK_FULL)
         reviewed_png = reviewed_mask_png
@@ -317,7 +339,7 @@ def plan_sent_edit(
         reviewed_support_mask_png=reviewed_png,
         sent_support_mask_png=sent_mask_png,
         resize=resize,
-        dilation_clip_png=user_mask_png if strategy.mask_dilation_px else None,
+        dilation_clip_png=clip_png if strategy.mask_dilation_px else None,
     )
 
 

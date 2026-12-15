@@ -892,6 +892,11 @@ def _assemble_support(
                 "relation_support_area_exceeded",
                 None,
             )
+    protected_mask = (
+        None
+        if request.evidence is None
+        else _protected_mask(request.evidence.protected_masks, source.descriptor.size)
+    )
     work = _pipeline_input(
         request,
         strategy,
@@ -901,6 +906,7 @@ def _assemble_support(
         None,
         edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
+        protected_mask_png=None if protected_mask is None else protected_mask.png,
         dropped_edit_ids=dropped,
         dropped_requirement_ids=dropped_requirements,
         object_fit=object_fit,
@@ -2697,6 +2703,7 @@ def _pipeline_input(
     edit_request: EditRequest | None,
     *,
     diagnostic_support_mask_png: bytes | None = None,
+    protected_mask_png: bytes | None = None,
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = (),
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = (),
     dropped_edit_ids: tuple[str, ...] = (),
@@ -2711,6 +2718,7 @@ def _pipeline_input(
         support_reason_code=reason,
         edit_request=edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
+        protected_mask_png=protected_mask_png,
         user_mask_png=request.user_mask,
         support_envelopes=support_envelopes,
         relation_envelopes=relation_envelopes,
