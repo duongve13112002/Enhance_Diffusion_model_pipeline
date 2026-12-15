@@ -1033,6 +1033,11 @@ def visual_verifier_settings_from_runtime(
     selection = settings.verification if selection is None else selection
     selected_protocol = selection.protocol if protocol is None else protocol
     capture_directory, capture_max_bytes = _failure_capture_fields(selection)
+    watermark_check: Literal["off", "vlm_prompt"] = (
+        "off"
+        if settings.generation_pipeline is None
+        else settings.generation_pipeline.acceptance.candidate_leak_check.watermark_check
+    )
     if selection.provider_id == PROVIDER_CLAUDE:
         claude = settings.claude
         if (
@@ -1055,6 +1060,7 @@ def visual_verifier_settings_from_runtime(
             max_images=selection.max_images,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
+            watermark_check=watermark_check,
         )
     if selection.provider_id == PROVIDER_LOCAL:
         settings.require_vision()
@@ -1069,6 +1075,7 @@ def visual_verifier_settings_from_runtime(
             max_images=selection.max_images,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
+            watermark_check=watermark_check,
         )
     if selection.provider_id == PROVIDER_GEMINI:
         block = settings.gemini_vlm
@@ -1090,6 +1097,7 @@ def visual_verifier_settings_from_runtime(
             max_images=selection.max_images,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
+            watermark_check=watermark_check,
         )
     raise ValueError("verification provider is not allowlisted")
 
@@ -1344,6 +1352,11 @@ def claude_verifier_settings_from_runtime(
         raise ValueError("Claude escalation needs the Claude profile")
     selection = resolved.settings.verification
     capture_directory, capture_max_bytes = _failure_capture_fields(selection)
+    watermark_check: Literal["off", "vlm_prompt"] = (
+        "off"
+        if resolved.settings.generation_pipeline is None
+        else resolved.settings.generation_pipeline.acceptance.candidate_leak_check.watermark_check
+    )
     return VisualVerifierSettings(
         independence_scope=selection.independence_scope,
         verifier_provider_id=PROVIDER_CLAUDE,
@@ -1356,6 +1369,7 @@ def claude_verifier_settings_from_runtime(
         max_images=claude.max_images,
         failure_capture_directory=capture_directory,
         failure_capture_max_bytes=capture_max_bytes,
+        watermark_check=watermark_check,
     )
 
 

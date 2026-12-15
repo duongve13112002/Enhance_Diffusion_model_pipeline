@@ -2348,6 +2348,13 @@ generation_pipeline:
       timeout_seconds: 300  # one identity call (also bounded by the job deadline)
     identity_without_reference: cap
     quoted_identity_exempt: true
+    candidate_leak_check:
+      mode: "off"
+      min_span_bytes: null
+      check_reference_image_text: false
+      check_reference_descriptions: false
+      watermark_check: "off"
+      timeout_seconds: null
 policy:
   allow_cloud: false
   allow_pose_change: true

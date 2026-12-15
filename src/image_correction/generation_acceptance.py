@@ -30,7 +30,9 @@ candidate's failure from touching another's verdict.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import math
 import re
 import time
@@ -48,8 +50,12 @@ from image_correction.auto_reference_audit import (
     JudgedItem,
     run_identity_judgement,
 )
+from image_correction.candidate_text import BoundOcrReader
 from image_correction.change_kinds import ChangeKind
-from image_correction.config import GenerationAcceptanceSettings
+from image_correction.config import (
+    GenerationAcceptanceSettings,
+    GenerationCandidateLeakCheckSettings,
+)
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -75,6 +81,10 @@ from image_correction.generation_reference_second_look import (
 )
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.language_fields import ledger_count_readings
+from image_correction.merged_reference_leak import carries_image_text, carries_reference_text
+from image_correction.merged_vlm_contract import RetrievedConcept
+from image_correction.ocr_client import OcrClientError
+from image_correction.ocr_contracts import CLOUD_OCR_READERS
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.requirement_ledger import (
     ExtractionMethod,
@@ -84,6 +94,7 @@ from image_correction.requirement_ledger import (
     negative_requirement_label,
 )
 from image_correction.result_gate import FinalResultStatus
+from image_correction.text_check import ReaderFailure, reading_from_response
 from image_correction.verification_contracts import (
     NewIssueSeverity,
     VerificationRecommendation,
@@ -134,6 +145,13 @@ _COUNT_BASES: frozenset[str] = frozenset(
 COUNT_ROUTE_NOT_ATTESTED = "count_route_not_attested"
 COUNT_ROUTE_NONE = "count_route_none"
 COUNT_ROUTE_UNQUALIFIED = "count_route_unqualified"
+# Protocol-bound (Audit 953 C3 / R-258 / R-261): post-generation OCR candidate leak check.
+CANDIDATE_REFERENCE_TEXT_LEAK: Final = "candidate_reference_text_leak"
+CANDIDATE_LEAK_CHECK_UNAVAILABLE: Final = "candidate_leak_check_unavailable"
+_LEAK_STATUSES: frozenset[str] = frozenset(
+    {"passed", "no_reference", "leak_detected", "unavailable"}
+)
+_EMPTY_LIST_SHA256: Final = hashlib.sha256(b"[]").hexdigest()
 # Protocol-bound: candidates of one job; admission refuses a larger ``n`` by name
 # (``generation_registry.RequestParserBoundError``), so this never truncates.
 _MAX_CANDIDATES = MAX_CANDIDATES_PER_JOB
@@ -560,6 +578,54 @@ class DinoMetric:
             raise GenerationAcceptanceError("dino_metric_invalid")
 
 
+def leak_extra_references_sha256(
+    extra_reference_images: Sequence[ImagePayload | AutomaticReferenceImage],
+) -> str:
+    """Canonical digest of extra reference images inspected beyond ``GenerationReferenceItem``."""
+
+    digests = sorted({item.descriptor.sha256 for item in extra_reference_images})
+    encoded = json.dumps(digests, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateLeakEvidence:
+    """Bound post-generation OCR leak-check evidence for one candidate (Audit 953 C3)."""
+
+    status: Literal["passed", "no_reference", "leak_detected", "unavailable"]
+    reason: str
+    candidate_sha256: str
+    references_sha256: str
+    original_prompt_sha256: str
+    min_span_bytes: int
+    extra_references_sha256: str = _EMPTY_LIST_SHA256
+    check_reference_image_text: bool = True
+    check_reference_descriptions: bool = True
+
+    def __post_init__(self) -> None:
+        if self.status not in _LEAK_STATUSES:
+            raise GenerationAcceptanceError("leak_check_status_invalid")
+        if type(self.reason) is not str or _REASON_CODE.fullmatch(self.reason) is None:
+            raise GenerationAcceptanceError("leak_check_reason_invalid")
+        if not all(
+            _is_digest(item)
+            for item in (
+                self.candidate_sha256,
+                self.references_sha256,
+                self.original_prompt_sha256,
+                self.extra_references_sha256,
+            )
+        ):
+            raise GenerationAcceptanceError("leak_check_digest_invalid")
+        if type(self.min_span_bytes) is not int or self.min_span_bytes < 1:
+            raise GenerationAcceptanceError("leak_check_span_invalid")
+        if (
+            type(self.check_reference_image_text) is not bool
+            or type(self.check_reference_descriptions) is not bool
+        ):
+            raise GenerationAcceptanceError("leak_check_flags_invalid")
+
+
 @dataclass(frozen=True, slots=True)
 class CandidateVerdict:
     """The one immutable verdict of one candidate of one job.
@@ -625,10 +691,14 @@ class CandidateVerdict:
     # ``verification`` already holds the resulting row statuses: a not-met reading made its row
     # violated and any other non-met reading made it unverifiable.
     second_look: tuple[SecondLookReading, ...] = ()
+    # Audit 953 C3: bound post-generation OCR leak-check evidence (``None`` when mode is ``off``).
+    leak_check: CandidateLeakEvidence | None = None
 
     def __post_init__(self) -> None:
         if type(self.verifier_listed) is not bool:
             raise GenerationAcceptanceError("verdict_identity_invalid")
+        if self.leak_check is not None and not isinstance(self.leak_check, CandidateLeakEvidence):
+            raise GenerationAcceptanceError("verdict_leak_check_invalid")
         if type(self.second_look) is not tuple or not all(
             isinstance(item, SecondLookReading) for item in self.second_look
         ):
@@ -789,6 +859,19 @@ class CandidateVerdict:
             or identity.confirmed_count != self.identity_matches
         ):
             raise GenerationAcceptanceError("verdict_binding_invalid")
+        leak = self.leak_check
+        if leak is not None:
+            if (
+                leak.candidate_sha256 != self.candidate_sha256
+                or leak.references_sha256 != self.references_sha256
+                or leak.original_prompt_sha256 != self.original_prompt_sha256
+            ):
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+            if (
+                leak.status == "leak_detected"
+                and self.status is not FinalResultStatus.NOT_COMPLETED
+            ):
+                raise GenerationAcceptanceError("verdict_binding_invalid")
 
     def _require_complete_pass(self) -> None:
         report = self.verification
@@ -801,6 +884,11 @@ class CandidateVerdict:
             or self.cap_reasons
             or report is None
         ):
+            raise GenerationAcceptanceError("verdict_pass_incomplete")
+        if self.leak_check is not None and self.leak_check.status not in {
+            "passed",
+            "no_reference",
+        }:
             raise GenerationAcceptanceError("verdict_pass_incomplete")
         payload = report.payload
         if (
@@ -1302,6 +1390,232 @@ def _budget_refusal(error: BaseException) -> str | None:
     return None
 
 
+def _ocr_failure_code(error: BaseException) -> str:
+    if isinstance(error, OcrClientError):
+        return _code(error.code)
+    return "ocr_reader_failed"
+
+
+async def _read_ocr_texts(
+    data: bytes,
+    *,
+    source_sha256: str,
+    readers: tuple[BoundOcrReader, ...],
+    deadline_monotonic: float,
+) -> tuple[tuple[str, ...] | None, str | None]:
+    """Read text lines with every configured OCR reader; fail closed unless all succeed."""
+
+    remaining = deadline_monotonic - time.monotonic()
+    if remaining <= 0.0:
+        return None, "ocr_deadline_exceeded"
+
+    async def ask(reader: BoundOcrReader) -> tuple[str | None, str | None]:
+        try:
+            response = await reader.read_bound(data, deadline_monotonic=deadline_monotonic)
+        except TimeoutError:
+            return None, "ocr_timeout"
+        except Exception as error:
+            if is_release_refusal(error):
+                raise
+            return None, _ocr_failure_code(error)
+        if response.reader != reader.reader_id:
+            return None, "ocr_reader_mismatch"
+        reading = reading_from_response(reader.reader_id, response, source_sha256=source_sha256)
+        if isinstance(reading, ReaderFailure):
+            return None, _code(reading.reason_code)
+        if not reading.is_complete:
+            return None, "ocr_reader_incomplete"
+        return "\n".join(reading.lines), None
+
+    try:
+        async with asyncio.timeout(remaining):
+            outcomes = await asyncio.gather(*(ask(reader) for reader in readers))
+    except TimeoutError:
+        return None, "ocr_timeout"
+    for _text, failure in outcomes:
+        if failure is not None:
+            return None, failure
+    return tuple(text for text, _failure in outcomes if text is not None), None
+
+
+def _resolve_ocr_readers(
+    readers: Sequence[BoundOcrReader] | Callable[[], Sequence[BoundOcrReader]],
+) -> tuple[tuple[BoundOcrReader, ...], str | None]:
+    try:
+        items = tuple(readers() if callable(readers) else readers)
+    except Exception as error:
+        if is_release_refusal(error):
+            raise
+        if isinstance(error, OcrClientError):
+            return (), _code(error.code)
+        return (), "ocr_reader_unavailable"
+    if not items:
+        return (), "ocr_readers_unconfigured"
+    if len({item.reader_id for item in items}) != len(items):
+        return (), "ocr_duplicate_reader"
+    return items, None
+
+
+async def check_image_candidate_leak(
+    *,
+    candidate: GenerationCandidate,
+    original_prompt: str,
+    original_prompt_sha256: str,
+    references: Sequence[GenerationReferenceItem] = (),
+    extra_reference_images: Sequence[ImagePayload | AutomaticReferenceImage] = (),
+    reference_concepts: Sequence[RetrievedConcept] = (),
+    settings: GenerationCandidateLeakCheckSettings,
+    readers: Sequence[BoundOcrReader] | Callable[[], Sequence[BoundOcrReader]] = (),
+    allow_cloud: bool = False,
+    cloud_authorized: bool = False,
+    deadline_monotonic: float | None = None,
+    reference_ocr_cache: dict[str, tuple[str, ...]] | None = None,
+) -> CandidateLeakEvidence:
+    """Post-generation OCR leak check of one candidate against reference images & descriptions."""
+
+    if not isinstance(candidate, GenerationCandidate):
+        raise TypeError("candidate must be a GenerationCandidate")
+    if not isinstance(settings, GenerationCandidateLeakCheckSettings):
+        raise TypeError("settings must be GenerationCandidateLeakCheckSettings")
+    if (
+        settings.mode != "ocr"
+        or settings.min_span_bytes is None
+        or settings.timeout_seconds is None
+    ):
+        raise GenerationAcceptanceError("leak_check_mode_invalid")
+    if not _is_digest(original_prompt_sha256) or (
+        generation_prompt_sha256(original_prompt) != original_prompt_sha256
+    ):
+        raise GenerationAcceptanceError("leak_check_prompt_binding_mismatch")
+    digest = hashlib.sha256(candidate.image.data).hexdigest()
+    if digest != candidate.image.descriptor.sha256 or digest != candidate.expected_sha256:
+        raise GenerationAcceptanceError("candidate_bytes_changed")
+    refs = tuple(references)
+    extra_refs = tuple(extra_reference_images)
+    if any(
+        not isinstance(item, ImagePayload | AutomaticReferenceImage)
+        or item.descriptor.role is not ImageRole.REFERENCE
+        for item in extra_refs
+    ):
+        raise GenerationAcceptanceError("extra_reference_invalid")
+    references_digest = references_sha256(refs)
+    extra_digest = leak_extra_references_sha256(extra_refs)
+    min_span_bytes = settings.min_span_bytes
+
+    def _evidence(
+        status: Literal["passed", "no_reference", "leak_detected", "unavailable"],
+        reason: str,
+    ) -> CandidateLeakEvidence:
+        return CandidateLeakEvidence(
+            status=status,
+            reason=reason,
+            candidate_sha256=digest,
+            references_sha256=references_digest,
+            original_prompt_sha256=original_prompt_sha256,
+            min_span_bytes=min_span_bytes,
+            extra_references_sha256=extra_digest,
+            check_reference_image_text=settings.check_reference_image_text,
+            check_reference_descriptions=settings.check_reference_descriptions,
+        )
+
+    unique_images: list[tuple[str, ImagePayload | AutomaticReferenceImage]] = []
+    seen_digests: set[str] = set()
+    if settings.check_reference_image_text:
+        for image in (*(item.image for item in refs), *extra_refs):
+            image_digest = image.descriptor.sha256
+            if (
+                isinstance(image, ImagePayload)
+                and hashlib.sha256(image.data).hexdigest() != image_digest
+            ):
+                raise GenerationAcceptanceError("reference_bytes_changed")
+            if image_digest not in seen_digests:
+                seen_digests.add(image_digest)
+                unique_images.append((image_digest, image))
+    ref_descriptions = (
+        tuple(item.description for item in refs if item.description.strip())
+        if settings.check_reference_descriptions
+        else ()
+    )
+    concepts = tuple(reference_concepts) if settings.check_reference_descriptions else ()
+    has_image_sources = bool(unique_images)
+    has_desc_sources = bool(ref_descriptions) or bool(concepts)
+    if not has_image_sources and not has_desc_sources:
+        return _evidence("no_reference", "no_reference_sources")
+
+    resolved_readers, reader_error = _resolve_ocr_readers(readers)
+    if reader_error is not None:
+        return _evidence("unavailable", reader_error)
+    if any(item.reader_id in CLOUD_OCR_READERS for item in resolved_readers) and not (
+        allow_cloud and cloud_authorized
+    ):
+        return _evidence("unavailable", "ocr_cloud_not_authorized")
+
+    cache = {} if reference_ocr_cache is None else reference_ocr_cache
+    if any(
+        isinstance(image, AutomaticReferenceImage) and image_digest not in cache
+        for image_digest, image in unique_images
+    ):
+        return _evidence("unavailable", "automatic_reference_guarded")
+
+    effective_deadline = time.monotonic() + settings.timeout_seconds
+    if deadline_monotonic is not None:
+        effective_deadline = min(deadline_monotonic, effective_deadline)
+
+    candidate_texts, candidate_failure = await _read_ocr_texts(
+        candidate.image.data,
+        source_sha256=digest,
+        readers=resolved_readers,
+        deadline_monotonic=effective_deadline,
+    )
+    if candidate_texts is None:
+        return _evidence("unavailable", candidate_failure or "ocr_reader_failed")
+
+    reference_image_texts: list[str] = []
+    for image_digest, image in unique_images:
+        cached_texts = cache.get(image_digest)
+        if cached_texts is None:
+            assert isinstance(image, ImagePayload)
+            cached_texts, ref_failure = await _read_ocr_texts(
+                image.data,
+                source_sha256=image_digest,
+                readers=resolved_readers,
+                deadline_monotonic=effective_deadline,
+            )
+            if cached_texts is None:
+                return _evidence("unavailable", ref_failure or "ocr_reader_failed")
+            cache[image_digest] = cached_texts
+        reference_image_texts.extend(cached_texts)
+
+    for text in candidate_texts:
+        if (
+            settings.check_reference_image_text
+            and reference_image_texts
+            and carries_image_text(
+                text,
+                original=original_prompt,
+                image_texts=reference_image_texts,
+                min_span_bytes=min_span_bytes,
+            )
+        ):
+            return _evidence("leak_detected", CANDIDATE_REFERENCE_TEXT_LEAK)
+        if settings.check_reference_descriptions:
+            if concepts and carries_reference_text(
+                text,
+                original=original_prompt,
+                shown=concepts,
+                min_span_bytes=min_span_bytes,
+            ):
+                return _evidence("leak_detected", CANDIDATE_REFERENCE_TEXT_LEAK)
+            if ref_descriptions and carries_image_text(
+                text,
+                original=original_prompt,
+                image_texts=ref_descriptions,
+                min_span_bytes=min_span_bytes,
+            ):
+                return _evidence("leak_detected", CANDIDATE_REFERENCE_TEXT_LEAK)
+    return _evidence("passed", "no_reference_text_leak")
+
+
 def judge_candidate(
     *,
     job_id: str,
@@ -1317,6 +1631,8 @@ def judge_candidate(
     escalation_failure: str | None = None,
     count_gate: GenerationCountGate | None = None,
     second_look: Mapping[str, SecondLookReading] | None = None,
+    leak_check: CandidateLeakEvidence | None = None,
+    extra_references: Sequence[ImagePayload | AutomaticReferenceImage] = (),
 ) -> CandidateVerdict:
     """Return the one verdict of one candidate.
 
@@ -1402,6 +1718,24 @@ def judge_candidate(
     if len({item.keyword_id for item in refs}) != len(refs):
         raise GenerationAcceptanceError("reference_keyword_ids_not_unique")
     references_digest = references_sha256(refs)
+    extra_refs = tuple(extra_references)
+    if any(
+        not isinstance(item, ImagePayload | AutomaticReferenceImage)
+        or item.descriptor.role is not ImageRole.REFERENCE
+        for item in extra_refs
+    ):
+        raise GenerationAcceptanceError("extra_reference_invalid")
+    extra_references_digest = leak_extra_references_sha256(extra_refs)
+    if leak_check is not None:
+        if not isinstance(leak_check, CandidateLeakEvidence):
+            raise TypeError("leak_check must be a CandidateLeakEvidence")
+        if (
+            leak_check.candidate_sha256 != digest
+            or leak_check.references_sha256 != references_digest
+            or leak_check.extra_references_sha256 != extra_references_digest
+            or leak_check.original_prompt_sha256 != ledger.original_prompt_sha256
+        ):
+            raise GenerationAcceptanceError("leak_check_binding_mismatch")
     if identity is not None and not refs:
         raise GenerationAcceptanceError("identity_without_references")
     if identity is not None and identity_failure is not None:
@@ -1548,6 +1882,12 @@ def judge_candidate(
             if any(not item.confirmed and item.verdict != "mismatch" for item in identity.items):
                 soft.append("reference_identity_unconfirmed")
 
+    if leak_check is not None:
+        if leak_check.status == "leak_detected":
+            hard.append(CANDIDATE_REFERENCE_TEXT_LEAK)
+        elif leak_check.status == "unavailable":
+            absent.append(CANDIDATE_LEAK_CHECK_UNAVAILABLE)
+
     capped = [f"capped_{_code(item)}" for item in caps]
     if hard:
         status = FinalResultStatus.NOT_COMPLETED
@@ -1601,6 +1941,7 @@ def judge_candidate(
         count_wrong=count_wrong,
         count_linked_ids=count_linked_ids,
         second_look=second_look_readings,
+        leak_check=leak_check,
     )
 
 
@@ -1914,6 +2255,10 @@ def count_repair_counts(
         verdict.cap_reasons
         or verdict.unverifiable_count
         or verdict.identity_matches != verdict.identity_total
+        or (
+            verdict.leak_check is not None
+            and verdict.leak_check.status in {"leak_detected", "unavailable"}
+        )
         or report.payload.new_issues
         or report.payload.uncertainties
         or any(
@@ -1971,6 +2316,10 @@ def _count_only_miss(verdict: CandidateVerdict) -> bool:
         or verdict.identity_matches != verdict.identity_total
         or not report.provenance.is_trusted_verifier
         or not verdict.verifier_listed
+        or (
+            verdict.leak_check is not None
+            and verdict.leak_check.status in {"leak_detected", "unavailable"}
+        )
         or report.payload.new_issues
         or report.payload.uncertainties
     ):
@@ -2033,6 +2382,8 @@ class _LocalResult:
     escalation_failure: str | None = None
     # Decision 945: the second-look readings by requirement id (``None``: no second look is on).
     second_look: dict[str, SecondLookReading] | None = None
+    # Audit 953 C3: bound post-generation OCR leak-check evidence.
+    leak_check: CandidateLeakEvidence | None = None
 
 
 async def _verify_locally(
@@ -2110,6 +2461,7 @@ def _judge(
     refs: tuple[GenerationReferenceItem, ...],
     cap_reasons: Collection[str],
     count_gate: GenerationCountGate | None = None,
+    extra_references: Sequence[ImagePayload | AutomaticReferenceImage] = (),
 ) -> CandidateVerdict:
     return judge_candidate(
         job_id=job_id,
@@ -2125,6 +2477,8 @@ def _judge(
         escalation_failure=local.escalation_failure,
         count_gate=count_gate,
         second_look=local.second_look,
+        leak_check=local.leak_check,
+        extra_references=extra_references,
     )
 
 
@@ -2143,6 +2497,7 @@ async def _second_look(
     cap_reasons: Collection[str],
     count_gate: GenerationCountGate | None,
     deadline_monotonic: float | None,
+    extra_references: Sequence[ImagePayload | AutomaticReferenceImage] = (),
 ) -> None:
     """Decision 945: ask the reference-bound rows of every candidate that could still pass.
 
@@ -2198,6 +2553,7 @@ async def _second_look(
             refs=refs,
             cap_reasons=cap_reasons,
             count_gate=count_gate,
+            extra_references=extra_references,
         )
 
 
@@ -2213,6 +2569,10 @@ def _fill_can_lift(verdict: CandidateVerdict, local: _LocalResult) -> bool:
         verdict.status is FinalResultStatus.NOT_COMPLETED
         or verdict.cap_reasons
         or local.identity_failure is not None
+        or (
+            local.leak_check is not None
+            and local.leak_check.status in {"leak_detected", "unavailable"}
+        )
         or (verdict.identity is not None and verdict.identity_matches != verdict.identity_total)
     )
 
@@ -2327,6 +2687,11 @@ async def accept_generation_candidates(
     count_gate: GenerationCountGate | None = None,
     verification_requests: Mapping[str, GenerationVerificationRequest] | None = None,
     second_look: SecondLookStage | None = None,
+    leak_readers: Sequence[BoundOcrReader] | Callable[[], Sequence[BoundOcrReader]] | None = None,
+    cloud_authorized: bool = False,
+    extra_reference_images: Sequence[ImagePayload | AutomaticReferenceImage] = (),
+    reference_concepts: Sequence[RetrievedConcept] = (),
+    reference_ocr_cache: dict[str, tuple[str, ...]] | None = None,
 ) -> GenerationAcceptanceResult:
     """Verify, judge identity, measure and rank every candidate of one job.
 
@@ -2360,6 +2725,15 @@ async def accept_generation_candidates(
         raise GenerationAcceptanceError("identity_metric_mode_invalid")
     mode: Literal["off", "report"] = settings.identity_metric
     refs = tuple(references)
+    extra_refs = tuple(extra_reference_images)
+    if any(
+        not isinstance(item, ImagePayload | AutomaticReferenceImage)
+        or item.descriptor.role is not ImageRole.REFERENCE
+        for item in extra_refs
+    ):
+        raise GenerationAcceptanceError("extra_reference_invalid")
+    concepts = tuple(reference_concepts)
+    leak_cache = {} if reference_ocr_cache is None else reference_ocr_cache
     trusted = is_trusted_generation_ledger(ledger) and ledger.enhanced_prompt_id is None
     locals_: dict[int, _LocalResult] = {}
     verdicts: list[CandidateVerdict] = []
@@ -2395,6 +2769,21 @@ async def accept_generation_candidates(
             references=refs,
             deadline_monotonic=deadline_monotonic,
         )
+        if settings.candidate_leak_check.mode == "ocr":
+            local.leak_check = await check_image_candidate_leak(
+                candidate=candidate,
+                original_prompt=original_prompt,
+                original_prompt_sha256=ledger.original_prompt_sha256,
+                references=refs,
+                extra_reference_images=extra_refs,
+                reference_concepts=concepts,
+                settings=settings.candidate_leak_check,
+                readers=() if leak_readers is None else leak_readers,
+                allow_cloud=allow_cloud,
+                cloud_authorized=cloud_authorized,
+                deadline_monotonic=deadline_monotonic,
+                reference_ocr_cache=leak_cache,
+            )
         locals_[candidate.index] = local
         verdicts.append(
             _judge(
@@ -2404,6 +2793,7 @@ async def accept_generation_candidates(
                 refs=refs,
                 cap_reasons=cap_reasons,
                 count_gate=count_gate,
+                extra_references=extra_refs,
             )
         )
     if escalation is not None and allow_cloud is True and trusted:
@@ -2437,6 +2827,7 @@ async def accept_generation_candidates(
                     refs=refs,
                     cap_reasons=cap_reasons,
                     count_gate=count_gate,
+                    extra_references=extra_refs,
                 )
     if second_look is not None and trusted:
         await _second_look(
@@ -2453,6 +2844,7 @@ async def accept_generation_candidates(
             cap_reasons=cap_reasons,
             count_gate=count_gate,
             deadline_monotonic=deadline_monotonic,
+            extra_references=extra_refs,
         )
     return rank_candidates(verdicts, identity_metric=mode)
 
@@ -2464,6 +2856,8 @@ def _remaining(deadline_monotonic: float | None) -> Callable[[], float]:
 
 
 __all__ = [
+    "CANDIDATE_LEAK_CHECK_UNAVAILABLE",
+    "CANDIDATE_REFERENCE_TEXT_LEAK",
     "CLOSED_COUNT_GATE",
     "COUNT_ROUTE_NONE",
     "COUNT_ROUTE_NOT_ATTESTED",
@@ -2471,6 +2865,7 @@ __all__ = [
     "PASS_REASON",
     "SECOND_LOOK_NOT_ASKED",
     "SECOND_LOOK_UNAVAILABLE_REASON",
+    "CandidateLeakEvidence",
     "CandidateVerdict",
     "CountBasis",
     "DinoMetric",
@@ -2488,10 +2883,12 @@ __all__ = [
     "attested_violation_rows",
     "build_generation_verification_request",
     "candidate_request_id",
+    "check_image_candidate_leak",
     "cosine_similarity",
     "count_shortfall_only",
     "judge_candidate",
     "judge_reference_identity",
+    "leak_extra_references_sha256",
     "ledger_requirements_sha256",
     "measure_dino_metric",
     "rank_candidates",

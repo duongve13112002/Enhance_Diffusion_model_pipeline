@@ -83,9 +83,11 @@ from functools import partial
 from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar
 
 from image_correction.audit_plan import RequirementStatus
+from image_correction.auto_reference_access import is_release_refusal
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
 from image_correction.candidate_text import (
+    BoundOcrReader,
     CandidateTextChecker,
     FrozenTextPlan,
     ReviewedTextScope,
@@ -115,8 +117,10 @@ from image_correction.deliverable_label import (
     label_rank,
     prefer_second,
 )
-from image_correction.editor_contracts import ImageRole
+from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.generation_acceptance import (
+    CANDIDATE_LEAK_CHECK_UNAVAILABLE,
+    CANDIDATE_REFERENCE_TEXT_LEAK,
     PASS_REASON,
     CandidateVerdict,
     GenerationAcceptanceError,
@@ -125,6 +129,7 @@ from image_correction.generation_acceptance import (
     GenerationReferenceItem,
     GenerationSelection,
     attested_violation_rows,
+    check_image_candidate_leak,
     count_repair_counts,
     count_shortfall_only,
     has_count_requirement,
@@ -308,6 +313,7 @@ from image_correction.likeness_block import LIKENESS_UNVERIFIED_CODE, likeness_r
 from image_correction.merged_vlm_contract import (
     IntentReading,
     MergedReplyError,
+    RetrievedConcept,
     validate_intent_reading,
 )
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
@@ -948,6 +954,10 @@ class StageContext:
     # R3-GEN-SIZE-REF: the geometry decided from the first sent reference (None keeps the
     # admitted ``submission`` geometry); generation reads it instead of ``submission``.
     output_geometry: OutputGeometry | None = None
+    # Audit 953 C3: job-scoped extra reference images (user/enhancer_saw/unassignable) and
+    # reference OCR cache shared across candidates & reseed rounds.
+    extra_reference_images: tuple[ImagePayload, ...] = ()
+    reference_ocr_cache: dict[str, tuple[str, ...]] | None = None
 
     @property
     def may_escalate(self) -> bool:
@@ -1729,6 +1739,64 @@ def _unmet_ids(
     return tuple(ids), True
 
 
+def _generation_own_label(
+    label_state: GenerationLabelState,
+    decision: _Decision,
+    *,
+    verdict: CandidateVerdict | _RestoredVerdict,
+    candidate_sha256: str,
+    caps: Sequence[str],
+    extra_reasons: Sequence[str] = (),
+) -> DeliverableLabel:
+    """Build the generation candidate's own deliverable label via the single label writer."""
+
+    unmet, unmet_available = _unmet_ids(verdict, candidate_sha256)
+    return generation_label_for(
+        label_state,
+        gate_passed=decision.passed and decision.generation_passed,
+        defect_reasons=(
+            ()
+            if decision.passed
+            else (*(item for item in verdict.reason_codes if item != PASS_REASON), *extra_reasons)
+        ),
+        cap_reasons=tuple(caps),
+        violated_requirement_ids=unmet,
+        unmet_list_available=unmet_available,
+    )
+
+
+def _offered_wins_deliverable(
+    decision: _Decision,
+    *,
+    verdict: CandidateVerdict | _RestoredVerdict | None,
+    stored: _Stored | None,
+    caps: Sequence[str],
+    offered: _CorrectionImage | None,
+) -> bool:
+    """True only when ``_choose_deliverable`` would select an unpassed ``offered`` image."""
+
+    if (
+        decision.passed
+        or decision.state is not GenerationJobState.NOT_COMPLETED
+        or verdict is None
+        or stored is None
+        or offered is None
+        or offered.sha256 == stored.sha256
+    ):
+        return False
+    label_state = _LABEL_STATES.get(decision.state)
+    if label_state is None or label_state in {"failed", "awaiting_selection"}:
+        return False
+    own = _generation_own_label(
+        label_state,
+        decision,
+        verdict=verdict,
+        candidate_sha256=stored.sha256,
+        caps=caps,
+    )
+    return prefer_second(own, demote_unbound(offered.label, ()))
+
+
 def _choose_deliverable(
     decision: _Decision,
     *,
@@ -1768,18 +1836,13 @@ def _choose_deliverable(
         return _Delivery("generation", candidate_index, candidate_sha256, failed, candidate_sha256)
     if verdict is None:
         return None
-    unmet, unmet_available = _unmet_ids(verdict, candidate_sha256)
-    own = generation_label_for(
+    own = _generation_own_label(
         label_state,
-        gate_passed=decision.passed and decision.generation_passed,
-        defect_reasons=(
-            ()
-            if decision.passed
-            else (*(item for item in verdict.reason_codes if item != PASS_REASON), *extra_reasons)
-        ),
-        cap_reasons=tuple(caps),
-        violated_requirement_ids=unmet,
-        unmet_list_available=unmet_available,
+        decision,
+        verdict=verdict,
+        candidate_sha256=candidate_sha256,
+        caps=caps,
+        extra_reasons=extra_reasons,
     )
     other: _CorrectionImage | None = None
     if decision.passed and decision.deliverable == "correction" and claim is not None:
@@ -2120,6 +2183,12 @@ def verdict_summary(verdict: CandidateVerdict, rank: int) -> dict[str, Any]:
     if verdict.identity is not None and verdict.identity.judge is not None:
         # Decision 950: which provider and model judged the reference identity of this candidate.
         summary["identity_judge"] = verdict.identity.judge.record()
+    if verdict.leak_check is not None:
+        # Audit 953 C3: compact payload-free leak-check outcome (never raw OCR text).
+        summary["candidate_leak"] = {
+            "status": verdict.leak_check.status,
+            "reason": verdict.leak_check.reason,
+        }
     provenance = None if verdict.verification is None else verdict.verification.provenance
     escalation = None if provenance is None else provenance.escalation
     if provenance is not None and escalation is not None:
@@ -2194,6 +2263,10 @@ class _Run:
     # Decision 929: the n the job generates with once its trusted ledger is known (None until
     # then); ``submission.n`` stays the admitted value bound into the request digest.
     candidate_n: int | None = None
+    # Audit 953 C3: extra reference images, merged concepts and shared reference OCR cache.
+    extra_reference_images: tuple[ImagePayload, ...] = ()
+    reference_concepts: tuple[RetrievedConcept, ...] = ()
+    reference_ocr_cache: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def n(self) -> int:
@@ -2208,6 +2281,8 @@ class _Run:
             cloud_record=self._register_cloud_record,
             salvage=self.salvaged.append,
             output_geometry=self.output_geometry,
+            extra_reference_images=self.extra_reference_images,
+            reference_ocr_cache=self.reference_ocr_cache,
         )
 
     def _register_cloud_record(self, entry: dict[str, Any]) -> None:
@@ -2254,6 +2329,7 @@ class _Pending:
     images: Mapping[str, bytes] = field(default_factory=dict)
     # The service bundle ids the correction handoff froze (None until a handoff exists).
     frozen_service_ids: tuple[str | None, str | None] | None = None
+    references: tuple[GenerationReferenceItem, ...] = ()
 
 
 @dataclass(slots=True)
@@ -2301,6 +2377,10 @@ class GenerationPipelineService:
         require_edit_source_envelope: bool = False,
         request_capabilities: frozenset[str] = SUPPORTED_REQUEST_FIELDS,
         text_checker: CandidateTextChecker | None = None,
+        leak_readers: (
+            Sequence[BoundOcrReader] | Callable[[], Sequence[BoundOcrReader]] | None
+        ) = None,
+        cloud_authorized: bool | None = None,
     ) -> None:
         correction = settings.correction
         if correction is not None and correction.mode == "after_generation" and corrector is None:
@@ -2311,6 +2391,14 @@ class GenerationPipelineService:
         ):
             raise ValueError("request_capabilities names an unknown request field")
         self._text_checker = text_checker
+        self._leak_readers = (
+            getattr(stages, "leak_readers", None) if leak_readers is None else leak_readers
+        )
+        self._cloud_authorized = (
+            bool(getattr(stages, "cloud_authorized", False))
+            if cloud_authorized is None
+            else cloud_authorized
+        )
         self._capabilities = request_capabilities
         if text_checker is not None and text_checker.can_attest:
             self._capabilities |= {"text_check", "expected_text"}
@@ -4438,6 +4526,45 @@ class GenerationPipelineService:
             if unassignable:
                 run.caps.add(CAP_REFERENCE_NOT_ASSIGNABLE)
 
+        if settings.acceptance.candidate_leak_check.mode == "ocr":
+            item_digests = {item.image.descriptor.sha256 for item in items}
+            saw_indexes = set(prompt.enhancer_saw)
+            extra_records = (
+                *user_records,
+                *edit_user_records,
+                *accepted_records,
+                *sent_records,
+                *(record for record in kb_references if record.roster_index in saw_indexes),
+            )
+            max_extra_pixels = max(
+                limits.reference_max_pixels, settings.reference_send.max_decode_pixels
+            )
+            extra_images: list[ImagePayload] = []
+            seen_extra: set[str] = set()
+            for record in extra_records:
+                data = send_images.get(record.blob_id)
+                if data is None:
+                    continue
+                digest = hashlib.sha256(data).hexdigest()
+                if digest in item_digests or digest in seen_extra:
+                    continue
+                try:
+                    header = read_encoded_image_header(data, max_image_pixels=max_extra_pixels)
+                except ValueError:
+                    raise StageFailureError("reference_evidence_invalid") from None
+                extra_images.append(
+                    build_image_payload(
+                        data,
+                        media=header.media_type,
+                        image_id=f"extra-reference-{record.roster_index}",
+                        role=ImageRole.REFERENCE,
+                        max_image_pixels=max_extra_pixels,
+                    )
+                )
+                seen_extra.add(digest)
+            run.extra_reference_images = tuple(extra_images)
+            run.reference_concepts = () if plan.merged is None else plan.merged.concepts
+
         checker = self._text_checker
         if checker is not None and checker.can_attest:
             mode = run.submission.text_check or checker.settings.default_mode
@@ -4481,13 +4608,22 @@ class GenerationPipelineService:
         await self._model_memory_pass(run, plan, identity_finding, resume)
         run.record["caps"] = sorted(run.caps)
         accept_caps = tuple(sorted(run.caps))
+        accept_context = replace(
+            context,
+            extra_reference_images=run.extra_reference_images,
+            reference_ocr_cache=run.reference_ocr_cache,
+        )
         try:
             result = await self._stage(
                 run,
                 "verification",
                 settings.verification_stage_seconds,
                 lambda: stages.accept(
-                    context, plan, candidates=candidates, references=items, cap_reasons=accept_caps
+                    accept_context,
+                    plan,
+                    candidates=candidates,
+                    references=items,
+                    cap_reasons=accept_caps,
                 ),
                 heavy=True,
             )
@@ -4538,6 +4674,7 @@ class GenerationPipelineService:
             ledger=plan.ledger,
             bundle=bundle,
             images=images,
+            references=items,
         )
         run.record["references_sha256"] = pending.references_sha256
         selection = resolve_selection(
@@ -6236,6 +6373,9 @@ class GenerationPipelineService:
                 if not decision.passed and correction is not None:
                     correction.pop("delivered", None)
                     correction.update(status="not_corrected", reason=decision.reason)
+        decision, correction = await self._check_corrected_candidate_leak(
+            pending, verdict, stored, decision, correction, claim
+        )
         if run.shutdown and correction is not None and correction.get("status") == "interrupted":
             # Interrupt policy (decision 253): a graceful stop in the correction stage ends the
             # job exactly as a crash does, never in the generation verdict's own terminal.
@@ -6327,6 +6467,114 @@ class GenerationPipelineService:
         )
         return _Decision(status, evidence.reason, generation_passed=decision.generation_passed)
 
+    async def _check_corrected_candidate_leak(
+        self,
+        pending: _Pending,
+        verdict: CandidateVerdict | _RestoredVerdict | None,
+        stored: _Stored | None,
+        decision: _Decision,
+        correction: dict[str, Any] | None,
+        claim: _CorrectionClaim | None,
+    ) -> tuple[_Decision, dict[str, Any] | None]:
+        leak_settings = self._settings.acceptance.candidate_leak_check
+        if leak_settings.mode != "ocr":
+            return decision, correction
+        offered = _correction_image(correction)
+        if claim is not None and decision.passed and decision.deliverable == "correction":
+            target_job_id, target_sha256 = claim.correction_job_id, claim.result_sha256
+        elif _offered_wins_deliverable(
+            decision,
+            verdict=verdict,
+            stored=stored,
+            caps=tuple(sorted(pending.run.caps)),
+            offered=offered,
+        ):
+            assert offered is not None
+            target_job_id, target_sha256 = offered.correction_job_id, offered.sha256
+        else:
+            return decision, correction
+
+        run = pending.run
+        deadline = min(
+            run.deadline_monotonic,
+            self._monotonic() + self._settings.deadlines.verification_seconds,
+        )
+        status: Literal["passed", "no_reference", "leak_detected", "unavailable"]
+        reason: str
+        try:
+            if self._corrector is None:
+                raise RuntimeError("corrector_unavailable")
+            async with asyncio.timeout(max(0.0, deadline - self._monotonic())):
+                data, _media = await self._corrector.result_bytes(target_job_id, target_sha256)
+            if hashlib.sha256(data).hexdigest() != target_sha256:
+                raise ValueError("corrected_bytes_mismatch")
+            limits = self._stages.limits(run.submission.generator_id)
+            candidate_index = 0 if stored is None else stored.index
+            candidate_seed = None if stored is None else stored.seed
+            corr_candidate = candidate_payload(
+                candidate_index,
+                candidate_seed,
+                data,
+                target_sha256,
+                max_image_pixels=limits.candidate_max_pixels,
+            )
+            evidence = await check_image_candidate_leak(
+                candidate=corr_candidate,
+                original_prompt=run.submission.prompt,
+                original_prompt_sha256=pending.original_prompt_sha256,
+                references=pending.references,
+                extra_reference_images=run.extra_reference_images,
+                reference_concepts=run.reference_concepts,
+                settings=leak_settings,
+                readers=() if self._leak_readers is None else self._leak_readers,
+                allow_cloud=run.submission.allow_cloud,
+                cloud_authorized=self._cloud_authorized,
+                deadline_monotonic=deadline,
+                reference_ocr_cache=run.reference_ocr_cache,
+            )
+            status, reason = evidence.status, evidence.reason
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if is_release_refusal(error):
+                raise
+            status, reason = "unavailable", "corrected_leak_check_unavailable"
+        run.record["corrected_candidate_leak"] = {
+            "status": status,
+            "reason": reason,
+            "candidate_sha256": target_sha256,
+        }
+        if status == "leak_detected":
+            if correction is not None:
+                correction.pop("delivered", None)
+                correction.update(status="not_corrected", reason=CANDIDATE_REFERENCE_TEXT_LEAK)
+            return (
+                _Decision(
+                    GenerationJobState.NOT_COMPLETED,
+                    CANDIDATE_REFERENCE_TEXT_LEAK,
+                    generation_passed=decision.generation_passed,
+                ),
+                correction,
+            )
+        if status == "unavailable":
+            if correction is not None:
+                correction.pop("delivered", None)
+                correction.update(status="not_corrected", reason=CANDIDATE_LEAK_CHECK_UNAVAILABLE)
+            next_state = (
+                decision.state
+                if decision.state is GenerationJobState.NOT_COMPLETED
+                else GenerationJobState.COMPLETED_UNVERIFIED
+            )
+            return (
+                _Decision(
+                    next_state,
+                    CANDIDATE_LEAK_CHECK_UNAVAILABLE,
+                    generation_passed=decision.generation_passed,
+                ),
+                correction,
+            )
+        return decision, correction
+
     def _verdict_terminal_record(
         self,
         pending: _Pending,
@@ -6396,6 +6644,12 @@ class GenerationPipelineService:
             _stamp_model_memory_label(update)
         # Every job that has an image delivers it: the label comes from the one label writer,
         # and the record is written in the same terminal write as the state.
+        extra_reasons = (
+            (decision.reason,)
+            if not decision.passed
+            and decision.reason in {CANDIDATE_REFERENCE_TEXT_LEAK, CANDIDATE_LEAK_CHECK_UNAVAILABLE}
+            else ()
+        )
         delivery = _choose_deliverable(
             decision,
             verdict=verdict,
@@ -6404,6 +6658,7 @@ class GenerationPipelineService:
             caps=tuple(sorted(run.caps)),
             claim=claim,
             offered=_correction_image(correction),
+            extra_reasons=extra_reasons,
         )
         if delivery is not None:
             update["deliverable"] = delivery.document(state)

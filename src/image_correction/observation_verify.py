@@ -205,6 +205,14 @@ _GEN_VERIFY_TAIL = (
 GEN_VERIFY_SYSTEM_TEXT = _GEN_VERIFY_HEAD + _GEN_VERIFY_NUMBER + _GEN_VERIFY_TAIL
 # Decision 940: a call that asks a count row never tells the verifier to compare with a number.
 GEN_BLIND_VERIFY_SYSTEM_TEXT = _GEN_VERIFY_HEAD + _GEN_VERIFY_TAIL
+# Audit 953 C3: appended only to generation calls when
+# acceptance.candidate_leak_check.watermark_check is "vlm_prompt" (leaving GEN_VERIFY_SYSTEM_TEXT
+# and GEN_BLIND_VERIFY_SYSTEM_TEXT unchanged).
+GEN_WATERMARK_CHECK_TEXT: Final = (
+    "Watermark check: also inspect CANDIDATE for any visible watermark, stock-agency logo, "
+    "QR or corner stamp, copyright attribution overlay, or leaked reference label/text not "
+    "requested by the prompt; if present, describe it under other and mark other damage."
+)
 
 
 _COUNT_STATUS_TEXT = (

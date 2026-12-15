@@ -10017,6 +10017,54 @@ class GenerationIdentityJudgeSettings(FrozenConfigModel):
         return self
 
 
+class GenerationCandidateLeakCheckSettings(FrozenConfigModel):
+    """Post-generation candidate watermark and reference-text leak check (Audit 953 C3)."""
+
+    mode: Literal["off", "ocr"]
+    min_span_bytes: StrictInt | None = Field(ge=1)
+    check_reference_image_text: StrictBool
+    check_reference_descriptions: StrictBool
+    watermark_check: Literal["off", "vlm_prompt"]
+    timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError(
+                "generation candidate_leak_check must declare every setting explicitly"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_candidate_leak_check(self) -> Self:
+        if self.mode == "off":
+            if (
+                self.min_span_bytes is not None
+                or self.timeout_seconds is not None
+                or self.check_reference_image_text
+                or self.check_reference_descriptions
+            ):
+                raise ValueError(
+                    "generation candidate_leak_check mode off requires null bounds and false "
+                    "reference leak flags"
+                )
+            return self
+        if self.min_span_bytes is None or self.timeout_seconds is None:
+            raise ValueError(
+                "generation candidate_leak_check mode ocr requires min_span_bytes and "
+                "timeout_seconds"
+            )
+        if not (self.check_reference_image_text or self.check_reference_descriptions):
+            raise ValueError(
+                "generation candidate_leak_check mode ocr requires check_reference_image_text or "
+                "check_reference_descriptions"
+            )
+        return self
+
+
 class GenerationAcceptanceSettings(FrozenConfigModel):
     """Candidate selection and acceptance (GEN-SELECT-ACCEPT, R-221, R-222, R-218).
 
@@ -10052,6 +10100,7 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     identity_judge: GenerationIdentityJudgeSettings
     identity_without_reference: Literal["cap", "uncapped"]
     quoted_identity_exempt: StrictBool
+    candidate_leak_check: GenerationCandidateLeakCheckSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -15668,6 +15717,21 @@ class RuntimeSettings(FrozenConfigModel):
             )
 
     @model_validator(mode="after")
+    def validate_generation_candidate_leak_check(self) -> RuntimeSettings:
+        pipeline = self.generation_pipeline
+        if pipeline is None:
+            return self
+        check = pipeline.acceptance.candidate_leak_check
+        if check.mode == "ocr" and (
+            self.text_verification is None or not self.text_verification.readers
+        ):
+            raise ValueError(
+                "generation_pipeline.acceptance.candidate_leak_check.mode ocr needs "
+                "text_verification with at least one configured reader"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_standalone_roles(self) -> RuntimeSettings:
         kind = self.service_profile
         if kind != "vlm" and self.vision is not None and self.vision.deployment_mode == "attached":
@@ -17225,6 +17289,10 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         retrieval = settings.generation_pipeline.retrieval
         if not retrieval.catalogue_required:
             payload["generation_pipeline"]["retrieval"].pop("catalogue_required", None)
+        leak_check = settings.generation_pipeline.acceptance.candidate_leak_check
+        if leak_check.mode == "off" and leak_check.watermark_check == "off":
+            # An inert off/off candidate leak check preserves pre-C3 identity digests.
+            payload["generation_pipeline"]["acceptance"].pop("candidate_leak_check", None)
     # T-LANG-MODEL-FIRST: ``language_fields.mode: off`` is the wire-v7 protocol and prompt V22 byte
     # for byte, so its inert block is omitted and every pre-existing identity digest stays put;
     # ``required`` is part of the identity (a different prompt, schema and authority list).

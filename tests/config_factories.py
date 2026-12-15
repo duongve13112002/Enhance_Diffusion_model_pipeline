@@ -591,6 +591,21 @@ def generation_identity_judge_payload(**overrides: object) -> dict[str, object]:
     return block
 
 
+def generation_candidate_leak_check_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit off ``acceptance.candidate_leak_check`` block of tracked profiles."""
+
+    block: dict[str, object] = {
+        "mode": "off",
+        "min_span_bytes": None,
+        "check_reference_image_text": False,
+        "check_reference_descriptions": False,
+        "watermark_check": "off",
+        "timeout_seconds": None,
+    }
+    block.update(overrides)
+    return block
+
+
 def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
     """Return the explicit ``generation_pipeline.acceptance`` block of the tracked profiles."""
 
@@ -604,6 +619,7 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
         "identity_judge": generation_identity_judge_payload(),
         "identity_without_reference": "cap",
         "quoted_identity_exempt": True,
+        "candidate_leak_check": generation_candidate_leak_check_payload(),
     }
     block.update(overrides)
     return block

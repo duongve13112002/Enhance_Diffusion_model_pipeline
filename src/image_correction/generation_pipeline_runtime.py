@@ -52,7 +52,7 @@ from image_correction.auto_reference_negation_judge import (
     run_negation_judgement,
 )
 from image_correction.call_limits import admits
-from image_correction.candidate_text import candidate_text_from_settings
+from image_correction.candidate_text import BoundOcrReader, candidate_text_from_settings
 from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     StoreTransferWindowError,
@@ -257,6 +257,7 @@ from image_correction.model_memory_stage import (
     ModelMemoryStage,
     StageLimits,
 )
+from image_correction.ocr_client import text_readers_from_settings
 from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_SKIPPED_REASONS,
@@ -528,9 +529,13 @@ class ProductionGenerationStages:
         identity_route: IdentityJudgeRoute | None = None,
         count_reader_capture: CountReaderFailureCapture | None = None,
         glossary: CompiledGlossary | None = None,
+        leak_readers: Callable[[], Sequence[BoundOcrReader]] | None = None,
+        cloud_authorized: bool = False,
     ) -> None:
         self._settings = settings
         self._glossary = glossary
+        self._leak_readers = leak_readers
+        self._cloud_authorized = cloud_authorized
         # Decision 950: the configured identity judge route; when present it replaces ``judge``
         # and is bound to each job (admission, per-job call cap, per-call timeout, provenance).
         self._identity_route = identity_route
@@ -598,6 +603,14 @@ class ProductionGenerationStages:
         self._cloud_references: dict[str, tuple[GeminiReference, ...]] = {}
         # The local enhancement attempt's timing, kept when the stage deadline cancels it.
         self._enhancement_timing: dict[str, dict[str, Any]] = {}
+
+    @property
+    def leak_readers(self) -> Callable[[], Sequence[BoundOcrReader]] | None:
+        return self._leak_readers
+
+    @property
+    def cloud_authorized(self) -> bool:
+        return self._cloud_authorized
 
     # --- facts -----------------------------------------------------------------------
 
@@ -2257,6 +2270,11 @@ class ProductionGenerationStages:
                 count_gate=self._count_gate,
                 verification_requests=requests,
                 second_look=self._second_look_stage(),
+                leak_readers=self._leak_readers,
+                cloud_authorized=self._cloud_authorized,
+                extra_reference_images=context.extra_reference_images,
+                reference_concepts=() if plan.merged is None else plan.merged.concepts,
+                reference_ocr_cache=context.reference_ocr_cache,
                 escalation=(
                     self._escalation_factory()
                     if self._escalation_factory is not None and escalating
@@ -2575,6 +2593,12 @@ def build_production_stages(
             stage_contexts={"verification": verification_context, "audit": audit_context},
             ledger=getattr(requirement_runtime, "claude_call_ledger", None),
         ),
+        leak_readers=(
+            (lambda: text_readers_from_settings(resolved))
+            if settings.text_verification is not None and settings.text_verification.readers
+            else None
+        ),
+        cloud_authorized=settings.policy.allow_cloud,
     )
 
 
@@ -2983,15 +3007,18 @@ def generation_service_from_runtime(
         ),
         configured.sqlite_policy,
     )
+    stages = build_production_stages(resolved, requirement_runtime=requirement_runtime)
     return GenerationPipelineService(
         settings=pipeline,
         store=store,
-        stages=build_production_stages(resolved, requirement_runtime=requirement_runtime),
+        stages=stages,
         config_sha256=config_sha256,
         corrector=corrector,
         edit_source_envelope=_edit_source_envelope(resolved),
         require_edit_source_envelope=True,
         text_checker=candidate_text_from_settings(resolved),
+        leak_readers=stages.leak_readers,
+        cloud_authorized=stages.cloud_authorized,
     )
 
 

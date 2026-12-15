@@ -52,6 +52,7 @@ from image_correction.observation_verify import (
     GEN_BLIND_VERIFY_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
     GEN_VERIFY_SYSTEM_TEXT,
+    GEN_WATERMARK_CHECK_TEXT,
     NOT_APPLICABLE_SYSTEM_TEXT,
     SOURCE_COUNT_SYSTEM_TEXT,
     VERIFY_FAILURE_CODES,
@@ -777,6 +778,9 @@ class VisualVerifierSettings(VerificationModel):
     # both ``None`` when off or when a caller composes no capture (a count-route verifier).
     failure_capture_directory: str | None = None
     failure_capture_max_bytes: StrictInt | None = Field(default=None, ge=1)
+    # Audit 953 C3: generation-only watermark prompt switch from
+    # ``generation_pipeline.acceptance.candidate_leak_check.watermark_check``.
+    watermark_check: Literal["off", "vlm_prompt"] = "off"
 
     @model_validator(mode="after")
     def require_whole_capture(self) -> Self:
@@ -1332,6 +1336,8 @@ class VisualVerifier:
         if asks_count(requirements):
             # Decision 940: no sentence of a count call compares anything with a number.
             system_text = GEN_BLIND_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
+        if self._settings.watermark_check == "vlm_prompt":
+            system_text = system_text + "\n\n" + GEN_WATERMARK_CHECK_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
