@@ -356,11 +356,39 @@ def test_downscaled_route_restores_the_candidate_and_keeps_every_outside_pixel(
 def test_without_max_resolution_the_same_source_is_refused_before_the_editor(
     large_source: bytes,
 ) -> None:
-    binding, editor, _ = _compose(_strategy())
+    binding, editor, _ = _compose(NATIVE_ONLY_PRESERVATION)
     result = binding.runner(binding.work)
     assert editor.requests == []
     assert result.status is PipelineStatus.UNSUPPORTED
     assert result.reason_codes == ("source_geometry_unsupported",)
+
+    tight_min = SourceGeometryBounds(
+        min_side=56, max_side=80, max_pixels=4096, size_multiple=MULTIPLE
+    )
+    composite_binding, composite_editor, _ = _compose(_strategy(), bounds=tight_min)
+    composite_result = composite_binding.runner(composite_binding.work)
+    assert composite_editor.requests == []
+    assert composite_result.status is PipelineStatus.UNSUPPORTED
+    assert composite_result.reason_codes == ("source_geometry_unsupported",)
+
+
+def test_without_max_resolution_a_composite_route_downscales_to_route_bounds(
+    large_source: bytes,
+) -> None:
+    binding, editor, _ = _compose(_strategy())
+    result = binding.runner(binding.work)
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    (sent,) = editor.requests
+    assert (sent.source.descriptor.size.width, sent.source.descriptor.size.height) == SENT
+    assert result.sent_resize == CompositeResize(
+        sent_width=SENT[0],
+        sent_height=SENT[1],
+        size_multiple=MULTIPLE,
+        max_resolution=BOUNDS.max_side,
+        sent_source_sha256=sent.source.descriptor.sha256,
+        source_resample="bicubic",
+        max_pixels=BOUNDS.max_pixels,
+    )
 
 
 def test_a_source_within_max_resolution_is_sent_unchanged(large_source: bytes) -> None:
@@ -420,6 +448,7 @@ def test_every_downscaled_terminal_result_carries_the_resize_record(
         max_resolution=MAX_RESOLUTION,
         sent_source_sha256=sent.source.descriptor.sha256,
         source_resample="bicubic",
+        max_pixels=BOUNDS.max_pixels,
     )
     assert passed.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
     assert passed.sent_resize == expected
@@ -437,11 +466,12 @@ def test_every_downscaled_terminal_result_carries_the_resize_record(
         "max_resolution": MAX_RESOLUTION,
         "sent_source_sha256": expected.sent_source_sha256,
         "source_resample": expected.source_resample,
+        "max_pixels": BOUNDS.max_pixels,
     }
     json.dumps(summary)
 
     # The deferred preflight refuses the sent canvas itself; the record still names it.
-    narrow = SourceGeometryBounds(min_side=8, max_side=64, max_pixels=4096, size_multiple=MULTIPLE)
+    narrow = SourceGeometryBounds(min_side=56, max_side=80, max_pixels=4096, size_multiple=MULTIPLE)
     unused = SizedEditor()
     refused_binding = _compose_with(strategy, unused, narrow)
     refused = refused_binding.runner(refused_binding.work)

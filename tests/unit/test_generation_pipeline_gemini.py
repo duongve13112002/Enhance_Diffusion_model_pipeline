@@ -1076,7 +1076,10 @@ async def test_a_generator_of_another_identity_is_refused_and_not_cached(
 
 def test_the_gemini_family_names_one_approved_enhancer_template() -> None:
     assert FAMILY_GEMINI == "gemini"
-    assert GENERATION_ENHANCER_PROMPT_IDS[FAMILY_GEMINI] == ("PROMPT_ENHANCER_GEN_GEMINI_V02",)
+    assert GENERATION_ENHANCER_PROMPT_IDS[FAMILY_GEMINI] == (
+        "PROMPT_ENHANCER_GEN_GEMINI_V02",
+        "PROMPT_ENHANCER_GEN_GEMINI_V03",
+    )
 
 
 @pytest.mark.asyncio

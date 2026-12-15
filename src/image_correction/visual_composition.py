@@ -25,7 +25,12 @@ from pydantic import (
 from image_correction.admitted_threads import OperationGroup, run_admitted_thread
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_audit import inline_judgement
-from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings, VerificationSettings
+from image_correction.config import (
+    GenerationPipelineSettings,
+    ResolvedRuntimeSettings,
+    RuntimeSettings,
+    VerificationSettings,
+)
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.count_removal import CountBinding, count_bindings
 from image_correction.editor_contracts import (
@@ -1013,6 +1018,13 @@ def _count_fields(
     }
 
 
+def _watermark_check_from_settings(settings: RuntimeSettings) -> Literal["off", "vlm_prompt"]:
+    """Read candidate leak watermark mode from runtime settings or narrow test doubles."""
+
+    gp: GenerationPipelineSettings | None = getattr(settings, "generation_pipeline", None)
+    return "off" if gp is None else gp.acceptance.candidate_leak_check.watermark_check
+
+
 def visual_verifier_settings_from_runtime(
     settings: RuntimeSettings,
     *,
@@ -1033,11 +1045,7 @@ def visual_verifier_settings_from_runtime(
     selection = settings.verification if selection is None else selection
     selected_protocol = selection.protocol if protocol is None else protocol
     capture_directory, capture_max_bytes = _failure_capture_fields(selection)
-    watermark_check: Literal["off", "vlm_prompt"] = (
-        "off"
-        if settings.generation_pipeline is None
-        else settings.generation_pipeline.acceptance.candidate_leak_check.watermark_check
-    )
+    watermark_check = _watermark_check_from_settings(settings)
     if selection.provider_id == PROVIDER_CLAUDE:
         claude = settings.claude
         if (
@@ -1352,11 +1360,7 @@ def claude_verifier_settings_from_runtime(
         raise ValueError("Claude escalation needs the Claude profile")
     selection = resolved.settings.verification
     capture_directory, capture_max_bytes = _failure_capture_fields(selection)
-    watermark_check: Literal["off", "vlm_prompt"] = (
-        "off"
-        if resolved.settings.generation_pipeline is None
-        else resolved.settings.generation_pipeline.acceptance.candidate_leak_check.watermark_check
-    )
+    watermark_check = _watermark_check_from_settings(resolved.settings)
     return VisualVerifierSettings(
         independence_scope=selection.independence_scope,
         verifier_provider_id=PROVIDER_CLAUDE,

@@ -3008,6 +3008,10 @@ def generation_service_from_runtime(
         configured.sqlite_policy,
     )
     stages = build_production_stages(resolved, requirement_runtime=requirement_runtime)
+    leak_readers: Sequence[BoundOcrReader] | Callable[[], Sequence[BoundOcrReader]] | None = (
+        getattr(stages, "leak_readers", None)
+    )
+    cloud_authorized = bool(getattr(stages, "cloud_authorized", False))
     return GenerationPipelineService(
         settings=pipeline,
         store=store,
@@ -3017,8 +3021,8 @@ def generation_service_from_runtime(
         edit_source_envelope=_edit_source_envelope(resolved),
         require_edit_source_envelope=True,
         text_checker=candidate_text_from_settings(resolved),
-        leak_readers=stages.leak_readers,
-        cloud_authorized=stages.cloud_authorized,
+        leak_readers=leak_readers,
+        cloud_authorized=cloud_authorized,
     )
 
 

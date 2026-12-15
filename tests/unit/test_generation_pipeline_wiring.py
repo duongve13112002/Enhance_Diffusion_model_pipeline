@@ -86,6 +86,8 @@ def test_the_store_opens_at_the_profile_paths_with_the_profile_limits(
         resolved, requirement_runtime="runtime", config_sha256=SHA
     )
     assert service is not None and len(scripted) == 1
+    assert service._leak_readers is None
+    assert service._cloud_authorized is False
     store = service._store
     assert store.database_path == (tmp_path / "data" / "gen-x" / "jobs.sqlite3").resolve()
     assert store.artifact_root == (tmp_path / "runs" / "gen-x").resolve()
@@ -100,6 +102,32 @@ def test_the_store_opens_at_the_profile_paths_with_the_profile_limits(
         limits.max_resumes_bound,
     ) == (1234, 77, 11, 9, "fail", 2, 10)
     assert not any(item for item in tmp_path.parent.glob("gen-x*"))
+
+
+def test_generation_service_from_runtime_forwards_leak_readers_and_cloud_authorized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = enabled_resolved(tmp_path)
+
+    def sentinel_readers() -> tuple[()]:
+        return ()
+
+    def build_with_attrs(
+        res: ResolvedRuntimeSettings, *, requirement_runtime: Any
+    ) -> ScriptedStages:
+        del requirement_runtime
+        stages = ScriptedStages(res.settings.generation_pipeline)
+        stages.leak_readers = sentinel_readers  # type: ignore[attr-defined]
+        stages.cloud_authorized = True  # type: ignore[attr-defined]
+        return stages
+
+    monkeypatch.setattr(runtime_module, "build_production_stages", build_with_attrs)
+    service = generation_service_from_runtime(
+        resolved, requirement_runtime="runtime", config_sha256=SHA
+    )
+    assert service is not None
+    assert service._leak_readers is sentinel_readers
+    assert service._cloud_authorized is True
 
 
 def mounted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> FastAPI:

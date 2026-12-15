@@ -731,6 +731,7 @@ def test_qwen_builder_reads_explicit_verification_budgets() -> None:
     assert built.max_response_bytes != vision.max_response_bytes
     assert built.max_prompt_bytes == selection.max_prompt_bytes == 131_072
     assert built.max_images == selection.max_images == 3
+    assert built.watermark_check == "off"
 
 
 def test_claude_builder_never_touches_vision_and_binds_the_verified_revision() -> None:
@@ -760,6 +761,7 @@ def test_claude_builder_never_touches_vision_and_binds_the_verified_revision() -
     assert built.timeout_seconds != claude.request_timeout_seconds
     assert built.max_prompt_bytes == settings.verification.max_prompt_bytes
     assert built.max_images == settings.verification.max_images
+    assert built.watermark_check == "off"
     assert seen == []
 
 

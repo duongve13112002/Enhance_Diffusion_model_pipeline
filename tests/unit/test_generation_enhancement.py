@@ -73,6 +73,11 @@ IDS = {
     "qwen_image": "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02",
     "gemini": "PROMPT_ENHANCER_GEN_GEMINI_V02",
 }
+V03_IDS = {
+    "flux2": "PROMPT_ENHANCER_GEN_FLUX2_V03",
+    "qwen_image": "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V03",
+    "gemini": "PROMPT_ENHANCER_GEN_GEMINI_V03",
+}
 # The happy-path original has no negation and no count: additions beside either are
 # restricted (see ``_addition_scope_refusal``), so ORIGINAL (with "no hat") is used where
 # a negation is the point of the test.
@@ -293,7 +298,7 @@ def test_unregistered_or_legacy_template_ids_are_refused() -> None:
     for prompt_id in (
         "PROMPT_ENHANCER_V07",
         "PROMPT_ENHANCER_GEN_FLUX2_V01",
-        "PROMPT_ENHANCER_GEN_FLUX2_V03",
+        "PROMPT_ENHANCER_GEN_FLUX2_V04",
         "",
         "VLM_BASE_V06",
     ):
@@ -1014,12 +1019,19 @@ def test_the_enhancement_reference_cap_has_no_source_ceiling(count: int) -> None
 
 
 def test_the_registry_names_one_template_file_per_family() -> None:
-    assert {family: ids[-1] for family, ids in GENERATION_ENHANCER_PROMPT_IDS.items()} == IDS
+    assert {family: ids[0] for family, ids in GENERATION_ENHANCER_PROMPT_IDS.items()} == IDS
+    assert {family: ids[-1] for family, ids in GENERATION_ENHANCER_PROMPT_IDS.items()} == V03_IDS
+    renderer = VlmPromptRenderer(ROOT)
     for family in IDS:
-        text = (ROOT / f"prompts/vlm/prompt-enhancer-{family.replace('_', '-')}.md").read_text(
+        v02_text = (ROOT / f"prompts/vlm/prompt-enhancer-{family.replace('_', '-')}.md").read_text(
             encoding="utf-8"
         )
-        assert text.startswith(f"# {IDS[family]}\n")
+        assert v02_text.startswith(f"# {IDS[family]}\n")
+        v03_text = (
+            ROOT / f"prompts/vlm/prompt-enhancer-{family.replace('_', '-')}-v03.md"
+        ).read_text(encoding="utf-8")
+        assert v03_text.startswith(f"# {V03_IDS[family]}\n")
+        assert renderer.generation_enhancer_system(V03_IDS[family])[1].prompt_id == V03_IDS[family]
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])
