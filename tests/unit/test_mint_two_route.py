@@ -23,14 +23,16 @@ import test_correction_runtime as runtime_tests
 from test_correction_gate import UnusedQwenProvider
 
 import image_correction.correction_review_operator as operator_module
-from image_correction.audit_service import AuditInvocation, QwenAuditService
+from image_correction.audit_service import QwenAuditService
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.correction_gate import CorrectionGateInvocation
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_review_operator import OperatorReviewError
 from image_correction.count_removal import CountSelectionOutcome
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.language_fields import attach_language_record, ledger_count_readings
 from image_correction.masking import combine_masks
+from image_correction.observation_audit import _requirement_label
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClient, qwen_client_config_from_settings
 from image_correction.requirement_ledger import (
@@ -143,6 +145,7 @@ async def counted_harness(
     items = PAIR_ITEMS if pair else SINGLE_ITEMS
     declarations = {
         0: {
+            "change_kind": "object_remove",
             "depends_on": [1],
             "count_basis": "total",
             "count_value": 2,
@@ -150,11 +153,12 @@ async def counted_harness(
             "count_quote": "two",
             "count_noun_quote": "cups",
         },
-        1: {"plain_noun_phrase": True},
+        1: {"change_kind": "attribute", "plain_noun_phrase": True},
     }
     if pair:
         declarations |= {
             2: {
+                "change_kind": "object_remove",
                 "depends_on": [3],
                 "count_basis": "total",
                 "count_value": 2,
@@ -162,11 +166,11 @@ async def counted_harness(
                 "count_quote": "2",
                 "count_noun_quote": "plates",
             },
-            3: {"plain_noun_phrase": True},
-            4: {"depends_on": [1]},
+            3: {"change_kind": "attribute", "plain_noun_phrase": True},
+            4: {"change_kind": "layout", "depends_on": [1]},
         }
     else:
-        declarations[2] = {"depends_on": [1]}
+        declarations[2] = {"change_kind": "layout", "depends_on": [1]}
 
     def prompted(source: bytes) -> Any:
         return original_request(source).model_copy(update={"original_prompt": prompt})
@@ -174,26 +178,28 @@ async def counted_harness(
     proposals = {0: COUNTED, 2: PLATES} if pair else {0: COUNTED}
 
     def observation_auditor(
-        root: Path, _invocation: AuditInvocation, calls: list[str]
+        root: Path, _invocation: CorrectionGateInvocation, calls: list[str]
     ) -> QwenAuditService:
         # The model double supplies observations and proposals. The real audit service
         # attaches preservation provenance after validation and records the audit receipt.
+        ledger = planner_ledger(_invocation.planning.original_prompt)
         observed = {
             f"r{index}": {
-                "requirement": text,
+                "requirement": _requirement_label(ledger, ledger.requirements[index]),
                 "evidence": "Visible in the source.",
                 "answer": "no - shown but different"
                 if index in proposals
                 else "yes - clearly shown",
             }
-            for index, (_, text) in enumerate(items)
+            for index in range(len(items))
         }
         proposed = {
             f"r{index}": {
-                "requirement": items[index][1],
+                "requirement": _requirement_label(ledger, ledger.requirements[index]),
                 "instruction": proposal.instruction,
                 "action": "existing_object:remove",
                 "target": proposal.target,
+                "target_requirement_id": ledger.requirements[index + 1].id,
                 "selection": "all",
                 "remove_count": proposal.remove_count,
                 "target_quote": proposal.target_quote,

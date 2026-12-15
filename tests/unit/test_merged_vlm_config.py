@@ -113,7 +113,9 @@ def test_the_loader_refuses_a_profile_that_omits_the_block_and_accepts_null(
     # The loader only reads project-local ``configs/`` files, so the copy lives in a scratch root.
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "omitted.yaml").write_text(head, encoding="utf-8")
-    (tmp_path / "configs" / "null.yaml").write_text(head + "merged_vlm: null\n", encoding="utf-8")
+    (tmp_path / "configs" / "null.yaml").write_text(
+        head + "merged_vlm: null\nglossary: null\n", encoding="utf-8"
+    )
 
     with pytest.raises(ConfigurationError, match="declare merged_vlm explicitly"):
         load_runtime_settings("configs/omitted.yaml", tmp_path)

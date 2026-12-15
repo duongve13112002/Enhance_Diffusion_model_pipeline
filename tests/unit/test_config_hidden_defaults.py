@@ -13,17 +13,22 @@ denies); ``defect`` rows are hidden defaults still to move into the profiles and
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from image_correction.config import (
+    ConfigurationError,
     RuntimeSettings,
     load_runtime_settings,
     runtime_settings_identity_payload,
     runtime_settings_profile_payload,
 )
+from image_correction.reviewed_authorizations import runtime_config_sha256
+from tests.config_factories import glossary_payload
 from tests.support import config_default_scan as scan
 from tests.support.source_root import source_root
 
@@ -155,3 +160,36 @@ def test_standalone_knowledge_policy_denies_by_default_and_preserves_identity(
     )
     assert override.policy.allow_cloud
     assert runtime_settings_identity_payload(override)["policy"] != policy.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    "profile", ["configs/dev.yaml", "configs/services/correction.example.yaml"]
+)
+def test_explicit_null_glossary_preserves_dump_and_identity(
+    project_root: Path, profile: str
+) -> None:
+    resolved = load_runtime_settings(profile, project_root)
+    settings = resolved.settings
+    assert settings.glossary is None
+    assert settings.model_dump(mode="json")["glossary"] is None
+    assert runtime_settings_profile_payload(settings, mode="json")["glossary"] is None
+    assert "glossary" not in runtime_settings_identity_payload(settings)
+
+    raw = yaml.safe_load((project_root / profile).read_text(encoding="utf-8"))
+    del raw["glossary"]
+    with pytest.raises(ConfigurationError, match="declare glossary explicitly"):
+        load_runtime_settings(profile, project_root, encoded=yaml.safe_dump(raw).encode("utf-8"))
+
+    # Override test validates non-null glossary in RuntimeSettings and identity payload.
+    raw_override = yaml.safe_load((project_root / profile).read_text(encoding="utf-8"))
+    raw_override["glossary"] = glossary_payload(path="data/glossary.csv")
+    overridden = RuntimeSettings.model_validate(raw_override)
+    assert "glossary" in runtime_settings_identity_payload(overridden)
+    assert runtime_config_sha256(replace(resolved, settings=overridden)) != runtime_config_sha256(
+        resolved
+    )
+
+    standalone = load_runtime_settings("configs/services/knowledge.example.yaml", project_root)
+    standalone_dump = standalone.settings.model_dump(mode="json")
+    assert RuntimeSettings.model_validate(standalone_dump).glossary is None
+    assert "glossary" not in runtime_settings_identity_payload(standalone.settings)

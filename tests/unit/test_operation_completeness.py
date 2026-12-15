@@ -857,7 +857,6 @@ def test_global_attribute_uses_global_requirement_and_policy() -> None:
             "target": "scene",
             "instruction": raw,
             "action": "whole_image",
-            "selection": "one",
         }
     }
     denied = CorrectionPolicy(allow_global_edit=False)

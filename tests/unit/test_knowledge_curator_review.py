@@ -10,12 +10,17 @@ import shutil
 from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
 
-from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+    runtime_settings_profile_payload,
+)
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
     KnowledgeApiError,
@@ -174,7 +179,7 @@ def make_curator_project(project_root: Path, project_tmp: Path) -> Path:
 
     # The managed knowledge embedding the dev profile carried before decision 426.
     settings = RuntimeSettings.model_validate(managed_knowledge_dev_payload(project_root))
-    payload = settings.model_dump(mode="json")
+    payload = cast(dict[str, Any], runtime_settings_profile_payload(settings, mode="json"))
     payload["knowledge"]["embedding"]["dimensions"] = 3
     RuntimeSettings.model_validate(payload)
     configs = project_tmp / "configs"

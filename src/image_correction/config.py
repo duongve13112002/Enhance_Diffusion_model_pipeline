@@ -12384,9 +12384,9 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
-    # Decision 980: optional admin-configured CSV glossary; omitted from dumps while null so
-    # existing runtime identity digests remain unchanged.
-    glossary: GlossarySettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Decision 980: optional admin-configured CSV glossary; omitted from runtime identity
+    # payloads while null so existing runtime identity digests remain unchanged.
+    glossary: GlossarySettings | None = None
     # S4 (decision 371): required key with no source default (G9b, decision 315); every tracked
     # profile declares it.
     scaling: ScalingSettings
@@ -17209,6 +17209,9 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    if settings.glossary is None:
+        # Decision 980: a disabled glossary keeps pre-change runtime identity digests.
+        payload.pop("glossary", None)
     if settings.knowledge is not None and settings.knowledge.api.curator_context is None:
         # A disabled Curator context preserves the pre-AUD-005 runtime identity.
         payload["knowledge"]["api"].pop("curator_context")

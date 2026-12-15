@@ -1421,6 +1421,20 @@ def restore_pinned_stack_payload(
     restore_pre_945_second_look(payload)
     # AUD-005 made the disabled Curator context explicit in these stacks.
     assert payload["knowledge"]["api"].pop("curator_context") is None
+    # Decision 980 / C3 / host_contact_base_fraction: inert post-pin additions stripped here to
+    # match the historical A1 pins (runtime_settings_identity_payload omits them too).
+    assert payload.pop("glossary") is None
+    if payload.get("placement_planning") is not None:
+        assert payload["placement_planning"].pop("host_contact_base_fraction") == 1.0
+    if payload.get("generation_pipeline") is not None:
+        assert payload["generation_pipeline"]["acceptance"].pop("candidate_leak_check") == {
+            "mode": "off",
+            "min_span_bytes": None,
+            "check_reference_image_text": False,
+            "check_reference_descriptions": False,
+            "watermark_check": "off",
+            "timeout_seconds": None,
+        }
 
     # Decision 889 declared the historical limits. Check their values before removing the leaves.
     vision_profiles = [

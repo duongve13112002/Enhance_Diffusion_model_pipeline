@@ -235,6 +235,7 @@ def test_claude_observation_audit_uses_real_validator_and_a_v2_receipt(tmp_path:
 
 def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: Path) -> None:
     import json
+    from dataclasses import replace
 
     from image_correction.observation_audit import (
         OBSERVATION_AUDIT_OBSERVE_REVISION,
@@ -242,6 +243,7 @@ def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: P
     )
     from tests.support.model_ledger_fixtures import audit_proposal_row
     from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
+    from tests.unit.test_observation_audit import ledger as trusted_ledger
     from tests.unit.test_observation_audit import observations
 
     wrong = observations(
@@ -251,18 +253,18 @@ def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: P
         "no - shown but different",
     )
     edit = {
-        "r3": {
-            **audit_proposal_row(
-                requirement="twilight",
-                instruction="Change the lighting to twilight.",
-                action="whole_image",
-                target="scene",
-            ),
-            "selection": "one",
-        }
+        "r3": audit_proposal_row(
+            requirement="twilight",
+            instruction="Change the lighting to twilight.",
+            action="whole_image",
+            target="scene",
+        )
     }
     audit = claude_audit(tmp_path, [json.dumps(wrong), json.dumps(edit)])
-    receipt = audit.service.audit(cloud_invocation(tmp_path)).audit_receipt
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
+    receipt = audit.service.audit(invoked).audit_receipt
     assert receipt is not None
     verdict, proposal = (call.prompt_revision for call in receipt.calls)
     # The two stage labels both bind their own request identities.

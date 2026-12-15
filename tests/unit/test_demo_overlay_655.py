@@ -149,6 +149,25 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     curator_context = b"\n    curator_context: null\n"
     assert data.count(curator_context) == 1
     data = data.replace(curator_context, b"\n")
+    # Post-pin inert declarations (host_contact_base_fraction, off/off candidate_leak_check,
+    # Decision 980 glossary: null): each occurs once so any other byte change still moves the pin.
+    for inert_block in (
+        b"\n  host_contact_base_fraction: 1.0\n",
+        (
+            b"\n    candidate_leak_check:\n"
+            b'      mode: "off"\n'
+            b"      min_span_bytes: null\n"
+            b"      check_reference_image_text: false\n"
+            b"      check_reference_descriptions: false\n"
+            b'      watermark_check: "off"\n'
+            b"      timeout_seconds: null\n"
+        ),
+    ):
+        assert data.count(inert_block) == 1
+        data = data.replace(inert_block, b"\n")
+    glossary_line = b"\nglossary: null\n"
+    assert data.endswith(glossary_line)
+    data = data[: -len(glossary_line)] + b"\n"
 
     # Decision 889 added seven declarations to each base while keeping its effective limits.
     for declaration, count in (
