@@ -1247,6 +1247,11 @@ def propose_relation_envelope(
             if settings.placement_planning is None
             else settings.placement_planning.min_host_contact_fraction
         ),
+        host_contact_base_fraction=(
+            1.0
+            if settings.placement_planning is None
+            else settings.placement_planning.host_contact_base_fraction
+        ),
     )
     if not isinstance(resolved_support, tuple):
         raise RelationProposalRefusedError(resolved_support.reason)
@@ -1768,6 +1773,11 @@ def register_human_reviewed_plan(
                 None
                 if settings.placement_planning is None
                 else settings.placement_planning.min_host_contact_fraction
+            ),
+            host_contact_base_fraction=(
+                1.0
+                if settings.placement_planning is None
+                else settings.placement_planning.host_contact_base_fraction
             ),
         )
         if assembled.support_status is not SupportStatus.READY:

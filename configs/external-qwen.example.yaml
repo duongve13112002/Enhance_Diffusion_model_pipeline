@@ -371,6 +371,7 @@ placement_planning:
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3
   min_host_contact_fraction: 0.2
+  host_contact_base_fraction: 1.0
   host_match_min_iou: 0.9
   max_adjacency_gap_fraction: 0.05
   max_instance_scale_ratio: 3.0

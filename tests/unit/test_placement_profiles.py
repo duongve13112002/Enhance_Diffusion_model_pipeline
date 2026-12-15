@@ -15,7 +15,9 @@ from image_correction.config import (
     PlacementPlanningSettings,
     RuntimeSettings,
     load_runtime_settings,
+    placement_host_contact_base_fraction,
     placement_host_contact_fraction,
+    runtime_settings_identity_payload,
     runtime_settings_profile_payload,
 )
 from image_correction.observation_audit import placement_groups
@@ -44,6 +46,7 @@ SETTING_OVERRIDES = (
     ("max_box_area_fraction", 0.4),
     ("max_occlusion_fraction", 0.1),
     ("min_host_contact_fraction", 0.5),
+    ("host_contact_base_fraction", 0.25),
     ("max_adjacency_gap_fraction", 0.1),
     ("max_instance_scale_ratio", 2.0),
     ("max_schema_repairs", 0),
@@ -81,6 +84,7 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         "max_box_area_fraction": 0.25,
         "max_occlusion_fraction": 0.2,
         "min_host_contact_fraction": 0.2,
+        "host_contact_base_fraction": 1.0,
         "host_match_min_iou": 0.9,
         "max_adjacency_gap_fraction": 0.05,
         "max_instance_scale_ratio": 3.0,
@@ -290,6 +294,10 @@ def test_each_placement_setting_is_overridable_and_reaches_the_limits(
         ({"max_occlusion_fraction": "0.3"}, "valid number"),
         ({"host_match_min_iou": 0.0}, "greater than 0"),
         ({"host_match_min_iou": 1.5}, "less than or equal to 1"),
+        ({"host_contact_base_fraction": 0.0}, "greater than 0"),
+        ({"host_contact_base_fraction": 1.5}, "less than or equal to 1"),
+        ({"host_contact_base_fraction": True}, "valid number"),
+        ({"host_contact_base_fraction": "0.25"}, "valid number"),
     ],
 )
 def test_invalid_placement_settings_fail_validation(
@@ -311,6 +319,10 @@ def test_placement_profile_must_be_explicit_and_needs_the_observation_audit() ->
     del no_iou["placement_planning"]["host_match_min_iou"]
     with pytest.raises(ValueError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(no_iou)
+    no_base = copy.deepcopy(payload)
+    del no_base["placement_planning"]["host_contact_base_fraction"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(no_base)
     legacy = copy.deepcopy(payload)
     legacy["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
     with pytest.raises(ValueError, match="observation-first"):
@@ -401,16 +413,60 @@ def test_host_contact_has_no_source_quality_floor() -> None:
         payload["placement_planning"]["min_host_contact_fraction"] = invalid
         with pytest.raises(ValueError):
             RuntimeSettings.model_validate(payload)
+    base_payload = _example_payload()
+    base_payload["placement_planning"]["host_contact_base_fraction"] = 0.05
+    base_settings = RuntimeSettings.model_validate(base_payload)
+    assert placement_host_contact_base_fraction(base_settings) == 0.05
+    for invalid in (0.0, -0.1, 1.01, 1.1, float("nan"), float("inf"), True, "0.25"):
+        base_payload["placement_planning"]["host_contact_base_fraction"] = invalid
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(base_payload)
 
 
 def test_host_contact_reaches_support_assembly_only_when_placement_is_enabled() -> None:
     payload = _example_payload()
     payload["placement_planning"]["min_host_contact_fraction"] = 0.45
-    assert placement_host_contact_fraction(RuntimeSettings.model_validate(payload)) == 0.45
+    payload["placement_planning"]["host_contact_base_fraction"] = 0.25
+    validated = RuntimeSettings.model_validate(payload)
+    assert placement_host_contact_fraction(validated) == 0.45
+    assert placement_host_contact_base_fraction(validated) == 0.25
     payload["placement_planning"]["enabled"] = False
-    assert placement_host_contact_fraction(RuntimeSettings.model_validate(payload)) is None
+    disabled = RuntimeSettings.model_validate(payload)
+    assert placement_host_contact_fraction(disabled) is None
+    assert placement_host_contact_base_fraction(disabled) is None
     payload["placement_planning"] = None
-    assert placement_host_contact_fraction(RuntimeSettings.model_validate(payload)) is None
+    absent = RuntimeSettings.model_validate(payload)
+    assert placement_host_contact_fraction(absent) is None
+    assert placement_host_contact_base_fraction(absent) is None
+
+
+def test_host_contact_base_fraction_identity_omits_legacy_full_box_only() -> None:
+    from types import SimpleNamespace
+
+    from image_correction.r1_cli_manifests import runtime_settings_sha256
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+
+    base = _example_payload()
+    assert base["placement_planning"]["host_contact_base_fraction"] == 1.0
+    legacy = RuntimeSettings.model_validate(base)
+    legacy_identity = runtime_settings_identity_payload(legacy)
+    assert "host_contact_base_fraction" not in legacy_identity["placement_planning"]
+    assert (
+        runtime_settings_profile_payload(legacy)["placement_planning"]["host_contact_base_fraction"]
+        == 1.0
+    )
+
+    overridden_raw = copy.deepcopy(base)
+    overridden_raw["placement_planning"]["host_contact_base_fraction"] = 0.25
+    overridden = RuntimeSettings.model_validate(overridden_raw)
+    overridden_identity = runtime_settings_identity_payload(overridden)
+    assert overridden_identity["placement_planning"]["host_contact_base_fraction"] == 0.25
+    assert runtime_config_sha256(SimpleNamespace(settings=overridden)) != runtime_config_sha256(
+        SimpleNamespace(settings=legacy)
+    )
+    assert runtime_settings_sha256(SimpleNamespace(settings=overridden)) != runtime_settings_sha256(
+        SimpleNamespace(settings=legacy)
+    )
 
 
 def test_configuration_bounds_match_the_protocol_limits() -> None:
@@ -447,7 +503,9 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
     resolved = _resolved(project_tmp)
     configured = resolved.settings.placement_planning
     assert configured is not None and configured.enabled
-    changed = configured.model_copy(update={"max_occlusion_fraction": 0.05})
+    changed = configured.model_copy(
+        update={"max_occlusion_fraction": 0.05, "host_contact_base_fraction": 0.25}
+    )
     resolved = replace(
         resolved, settings=resolved.settings.model_copy(update={"placement_planning": changed})
     )
@@ -478,6 +536,12 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
         assert placed.ordinal_requests is True
         assert placed.automatic is True
         assert placed.max_occlusion_fraction == 0.05
+        assert placed.host_contact_base_fraction == 0.25
+        from image_correction.automatic_placement import (
+            placement_limits as automatic_placement_limits,
+        )
+
+        assert automatic_placement_limits(changed, guard).host_contact_base_fraction == 0.25
         # Automatic/ordinal configuration reaches the auditor; lexical veto tables are retired.
         assert placed != placement_limits_from_settings(changed)
         assert not hasattr(placed, "semantic_vetoes")

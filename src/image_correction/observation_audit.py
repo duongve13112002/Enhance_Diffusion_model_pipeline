@@ -2782,6 +2782,11 @@ def _append_placement_edit(
                 "selection": None,
                 "selector_box_xyxy_norm": None,
                 "parent_region_id": parent_id,
+                **(
+                    {"host_relation": anchor.relation}
+                    if parent_id is not None and anchor is not None
+                    else {}
+                ),
                 "box_xyxy_norm": list(box),
                 "purpose": (
                     f"Future footprint for the added {group.target}, "
@@ -3075,6 +3080,8 @@ class PlacementLimits:
     # when its worst case would end past this budget. None is a replay or a single-call F4
     # plan, which the stage timeout alone bounds.
     planning_budget_seconds: float | None = None
+    # Fraction of the candidate box's bottom height checked for "on" host contact; 1.0 = full box.
+    host_contact_base_fraction: float = 1.0
 
     def __post_init__(self) -> None:
         budget = self.planning_budget_seconds
@@ -3107,6 +3114,8 @@ class PlacementLimits:
             raise ValueError("placement occlusion fraction is invalid")
         if not _unit_fraction(self.min_host_contact_fraction, low_open=True):
             raise ValueError("placement host contact fraction is invalid")
+        if not _unit_fraction(self.host_contact_base_fraction, low_open=True):
+            raise ValueError("placement host contact base fraction is invalid")
         if not _unit_fraction(self.host_match_min_iou, low_open=True):
             raise ValueError("placement host match IoU is invalid")
         if not _unit_fraction(self.max_adjacency_gap_fraction, low_open=False):
@@ -4622,7 +4631,14 @@ def _relation_holds(anchor: PlacementAnchor, box: Box, limits: PlacementLimits) 
     center_x = (box[0] + box[2]) / 2
     center_y = (box[1] + box[3]) / 2
     if anchor.relation in _HOST_RELATIONS:
-        contact = _intersection(box, host) / _area(box)
+        contact_box = box
+        if anchor.relation == "on" and limits.host_contact_base_fraction < 1.0:
+            base_top = max(box[1], box[3] - limits.host_contact_base_fraction * (box[3] - box[1]))
+            contact_box = (box[0], base_top, box[2], box[3])
+        contact_area = _area(contact_box)
+        if contact_area <= 0.0:
+            return False
+        contact = _intersection(contact_box, host) / contact_area
         point_y = box[3] if anchor.relation == "on" else center_y
         return contact >= limits.min_host_contact_fraction and _inside(center_x, point_y, host)
     # A directional relation needs the whole footprint past the anchor's edge, so an

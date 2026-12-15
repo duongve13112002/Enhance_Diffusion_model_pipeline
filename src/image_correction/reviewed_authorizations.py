@@ -2097,6 +2097,11 @@ class ReviewedExecutionRegistry:
                         if self._resolved.settings.placement_planning is None
                         else self._resolved.settings.placement_planning.min_host_contact_fraction
                     ),
+                    host_contact_base_fraction=(
+                        1.0
+                        if self._resolved.settings.placement_planning is None
+                        else self._resolved.settings.placement_planning.host_contact_base_fraction
+                    ),
                 )
                 if assembled.support_status is not SupportStatus.READY:
                     raise ValueError("frozen support preflight refused")

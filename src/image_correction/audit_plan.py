@@ -385,6 +385,11 @@ class RegionProposal(AuditModel):
     source_selector_box_xyxy_norm: NormalizedBox | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Optional relation between a hosted PLACEMENT region and its parent EXISTING host;
+    # omitted when None so unhosted and pre-existing plans keep identical canonical hashes.
+    host_relation: Literal["on", "in"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("sam_text", "purpose")
     @classmethod
@@ -473,6 +478,10 @@ class RegionProposal(AuditModel):
         else:
             # Fail closed: a new kind adds its own branch instead of inheriting one.
             raise ValueError("region kind is unsupported")
+        if self.host_relation is not None and (
+            self.kind is not RegionKind.PLACEMENT or self.parent_region_id is None
+        ):
+            raise ValueError("host_relation requires a hosted placement region")
         return self
 
 

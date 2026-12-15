@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Protocol
 
+from PIL import Image
 from pydantic import InstanceOf
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
@@ -87,6 +88,7 @@ from .masking import (
     ValidatedMask,
     build_edit_support,
     combine_masks,
+    encode_binary_mask,
     intersect_masks,
     masks_overlap,
     normalized_box_to_pixels,
@@ -530,6 +532,7 @@ def assemble_correction_pipeline_input(
     cancel_requested: Callable[[], bool] = lambda: False,
     monotonic: Callable[[], float] = time.monotonic,
     min_host_contact_fraction: float | None = None,
+    host_contact_base_fraction: float = 1.0,
     placement_authority: object = None,
     reference_pass: ReferencePass | None = None,
     text_plan_sha256: str | None = None,
@@ -560,6 +563,7 @@ def assemble_correction_pipeline_input(
         cancel_requested=cancel_requested,
         monotonic=monotonic,
         min_host_contact_fraction=min_host_contact_fraction,
+        host_contact_base_fraction=host_contact_base_fraction,
         placement_authority=placement_authority,
         reference_pass=reference_pass,
         text_plan_sha256=text_plan_sha256,
@@ -624,6 +628,7 @@ def _assemble_support(
     cancel_requested: Callable[[], bool],
     monotonic: Callable[[], float],
     min_host_contact_fraction: float | None,
+    host_contact_base_fraction: float = 1.0,
     placement_authority: object,
     reference_pass: ReferencePass | None,
     text_plan_sha256: str | None,
@@ -639,6 +644,13 @@ def _assemble_support(
         or not 0.0 < min_host_contact_fraction <= 1.0
     ):
         raise ValueError("support assembly host contact fraction is invalid")
+    if (
+        isinstance(host_contact_base_fraction, bool)
+        or not isinstance(host_contact_base_fraction, (int, float))
+        or not math.isfinite(host_contact_base_fraction)
+        or not 0.0 < host_contact_base_fraction <= 1.0
+    ):
+        raise ValueError("support assembly host contact base fraction is invalid")
     strategy = preservation_strategy
     plan = request.reviewed_plan.plan
     if hashlib.sha256(request.source_bytes).hexdigest() != (
@@ -717,6 +729,7 @@ def _assemble_support(
         cancel_requested=cancel_requested,
         monotonic=monotonic,
         min_host_contact_fraction=min_host_contact_fraction,
+        host_contact_base_fraction=host_contact_base_fraction,
     )
     if isinstance(resolved_support, _SupportFailure):
         return _pipeline_input(
@@ -1252,6 +1265,7 @@ def _resolve_regions(
     cancel_requested: Callable[[], bool],
     monotonic: Callable[[], float],
     min_host_contact_fraction: float | None,
+    host_contact_base_fraction: float = 1.0,
 ) -> tuple[dict[str, ValidatedMask], SamResponse | None] | _SupportFailure:
     """Resolve every region; also return the frozen response when one is bound."""
     plan = request.reviewed_plan.plan
@@ -1573,7 +1587,22 @@ def _resolve_regions(
                     return EditSupportResult(
                         "review_required", None, "placement", "empty_host_intersection"
                     )
-                if contact.area_pixels < min_host_contact_fraction * result.mask.area_pixels:
+                check_mask = (
+                    _bottom_base_strip_mask(result.mask, base_fraction=host_contact_base_fraction)
+                    if region.host_relation == "on" and host_contact_base_fraction < 1.0
+                    else result.mask
+                )
+                base_contact = (
+                    contact
+                    if check_mask is result.mask
+                    else intersect_masks(
+                        (check_mask.png, host.mask.png), width=size.width, height=size.height
+                    )
+                )
+                if (
+                    base_contact is None
+                    or base_contact.area_pixels < min_host_contact_fraction * check_mask.area_pixels
+                ):
                     return EditSupportResult(
                         "review_required", None, "placement", "insufficient_host_contact"
                     )
@@ -2601,6 +2630,23 @@ def _effective_region_ids(plan: AuditPlan) -> tuple[str, ...]:
             if region_id not in parent_ids and region_id not in effective:
                 effective.append(region_id)
     return tuple(effective)
+
+
+def _bottom_base_strip_mask(mask: ValidatedMask, *, base_fraction: float) -> ValidatedMask:
+    """Return the bottom ``base_fraction`` strip of ``mask`` (or ``mask`` when ``1.0``)."""
+
+    if base_fraction >= 1.0:
+        return mask
+    box = mask.box
+    strip_height = max(1, math.ceil(base_fraction * (box.y1 - box.y0)))
+    strip_y0 = max(box.y0, box.y1 - strip_height)
+    with Image.new("L", (mask.width, mask.height), 0) as band:
+        band.paste(255, (0, strip_y0, mask.width, box.y1))
+        stripped = intersect_masks(
+            (mask.png, encode_binary_mask(band)), width=mask.width, height=mask.height
+        )
+    assert stripped is not None
+    return stripped
 
 
 def _is_hosted_placement(

@@ -10572,6 +10572,8 @@ class PlacementPlanningSettings(FrozenConfigModel):
     max_occlusion_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Configured minimum contact; its mathematical domain is (0, 1].
     min_host_contact_fraction: StrictFloat = Field(gt=0.0, le=1.0)
+    # Fraction of a box's height from its bottom edge checked for "on" host contact; (0, 1].
+    host_contact_base_fraction: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     # R3-EXPLICIT-CONFIG (decision 314; was ``observation_audit.HOST_MATCH_MIN_IOU``,
     # decision 126): smallest IoU between a kept object's reported box and the anchor box
     # for that object to count as the host of an "on" or "in" relation (both boxes come
@@ -17095,6 +17097,15 @@ def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:
     return placement.min_host_contact_fraction
 
 
+def placement_host_contact_base_fraction(settings: RuntimeSettings) -> float | None:
+    """Configured bottom base-strip fraction for ``on`` host-contact checks, else None."""
+
+    placement = settings.placement_planning
+    if placement is None or not placement.enabled:
+        return None
+    return placement.host_contact_base_fraction
+
+
 # Protocol-bound: the named preflight code of decision 653 (also the run record's refusal code).
 REFERENCES_TRANSFER_READER_OFF = "references_transfer_reader_off"
 
@@ -17155,6 +17166,12 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     if settings.vlm is not None and not settings.vlm.enhancement.same_intent.enabled:
         # A disabled comparison keeps the pre-787 identity of an existing profile.
         payload["vlm"]["enhancement"].pop("same_intent")
+    if (
+        settings.placement_planning is not None
+        and settings.placement_planning.host_contact_base_fraction == 1.0
+    ):
+        # Full-box base contact preserves pre-change profile identity digests.
+        payload["placement_planning"].pop("host_contact_base_fraction", None)
     count = settings.count_verification
     if (
         count is not None

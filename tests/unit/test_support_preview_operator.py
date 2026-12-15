@@ -562,3 +562,541 @@ def test_preview_packet_duplicate_keys_and_untrusted_reason_codes_fail_closed():
         ).status
         == "unresolved"
     )
+
+
+@pytest.mark.asyncio
+async def test_register_automatic_plan_hosted_on_placement_uses_host_contact_base_fraction(
+    project_tmp, project_root, monkeypatch
+):
+    """F1: preview-backed hosted 'on' placement forwards host_contact_base_fraction."""
+    import base64
+    import hashlib
+    import io
+    from contextlib import contextmanager
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+    from typing import Any, cast
+
+    from fastapi import FastAPI
+    from PIL import Image, ImageDraw
+
+    import image_correction.correction_review_operator as operator_module
+    from image_correction.audit_service import (
+        UNGATED_CHANGE_KINDS,
+        AuditInvocation,
+        QwenAuditService,
+    )
+    from image_correction.automatic_placement import accept_automatic_placement, placement_limits
+    from image_correction.automatic_review import AutomaticAuthorizationResult, AutomaticRefusal
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+    from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
+    from image_correction.correction_gate import (
+        CorrectionGateInvocation,
+        PreEditorStatus,
+        RequirementAuditCoordinator,
+    )
+    from image_correction.correction_jobs import (
+        CorrectionArtifactKind,
+        CorrectionJobState,
+        CorrectionJobStore,
+        CorrectionStoreLimits,
+        correction_request_digest,
+    )
+    from image_correction.correction_pipeline import SupportStatus
+    from image_correction.correction_production import CorrectionProductionComposition
+    from image_correction.correction_review_operator import (
+        OperatorSupportRefusal,
+        register_automatic_plan,
+    )
+    from image_correction.editor_contracts import ReferenceSupport
+    from image_correction.masking import validate_mask_png
+    from image_correction.paths import ProjectPaths
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+    from image_correction.qwen_client import LocalImageAttachment, QwenClient
+    from image_correction.requirement_planner import (
+        PlannerImage,
+        PlannerServiceDecision,
+        RequirementPlannerService,
+        RequirementPlanningInvocation,
+        RequirementPlanningResult,
+    )
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+    from image_correction.sam3_contracts import (
+        PixelBox,
+        SamCandidate,
+        SamQueryResult,
+        SamResponse,
+    )
+    from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
+    from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+    from tests.config_factories import make_requirement_planner_service
+    from tests.integration.test_qwen_audit_service import response as qwen_response
+    from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
+    from tests.support.model_text import enable_fixture_reader
+    from tests.support.tracked_configs import copy_tracked_tree
+    from tests.unit.reviewed_placement_fixtures import TEST_GUARD
+    from tests.unit.test_correction_gate import UnusedQwenProvider
+    from tests.unit.test_correction_runtime import composed_runtime
+    from tests.unit.test_missing_object_placement import _v6_edit_ledger
+    from tests.unit.test_support_assembly import _capabilities
+
+    src_buf = io.BytesIO()
+    Image.new("RGB", (1000, 1000), (20, 20, 20)).save(src_buf, format="PNG")
+    source_bytes = src_buf.getvalue()
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+
+    # Exact thin edit-obj-01 r19 windowsill [215, 440, 890, 500] at 1000x1000.
+    sill_img = Image.new("L", (1000, 1000), 0)
+    ImageDraw.Draw(sill_img).rectangle([215, 440, 889, 499], fill=255)
+    mask_buf = io.BytesIO()
+    sill_img.save(mask_buf, format="PNG")
+    sill_mask_bytes = mask_buf.getvalue()
+    validated_sill = validate_mask_png(sill_mask_bytes, width=1000, height=1000)
+
+    class HostedSillSamDouble:
+        def __init__(self, provenance: Any) -> None:
+            self._provenance = provenance
+
+        def segment(self, work_item: Any, *, timeout_seconds: float) -> SamResponse:
+            assert timeout_seconds > 0
+            results = []
+            for query in work_item.request.queries:
+                results.append(
+                    SamQueryResult(
+                        query_id=query.query_id,
+                        status="detected",
+                        candidates=(
+                            SamCandidate(
+                                candidate_id=f"{query.query_id}-sill-1",
+                                query_id=query.query_id,
+                                score=0.95,
+                                box=PixelBox(**validated_sill.box.model_dump()),
+                                area_pixels=validated_sill.area_pixels,
+                                mask_png_base64=base64.b64encode(sill_mask_bytes).decode(),
+                                mask_sha256=validated_sill.sha256,
+                            ),
+                        ),
+                    )
+                )
+            return SamResponse(
+                request_id=work_item.request.request_id,
+                image_id=work_item.request.image_id,
+                results=tuple(results),
+                provenance=self._provenance,
+            )
+
+    async def _run_case(
+        *,
+        label: str,
+        host_contact_base_fraction: float,
+        vlm_sill_box: list[int],
+    ) -> tuple[AutomaticAuthorizationResult | AutomaticRefusal, list[tuple[SupportStatus, str]]]:
+        root = project_tmp / f"hosted-on-{label}"
+        root.mkdir(parents=True, exist_ok=True)
+        for directory in ("configs", "prompts"):
+            copy_tracked_tree(project_root, root, directory)
+        raw_cfg = load_runtime_settings("configs/dev.yaml", root).settings.model_dump(mode="python")
+        raw_cfg["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
+        raw_cfg["placement_planning"]["host_contact_base_fraction"] = host_contact_base_fraction
+        raw_cfg["correction"]["review"]["automatic_add"]["placement_fallback"] = "primary_only"
+        enable_fixture_reader(raw_cfg)
+        resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), root)
+        config_sha = runtime_config_sha256(resolved)
+
+        prompt_text = "Put a small potted plant on a windowsill."
+        ledger = _v6_edit_ledger(
+            prompt_text,
+            [
+                {
+                    "segment": 0,
+                    "excerpt": "a windowsill",
+                    "kind": "entity",
+                    "atomic": True,
+                    "change_kind": "layout",
+                    "role": "final",
+                    "left_context": "on ",
+                    "right_context": ".",
+                    "plain_noun_phrase": True,
+                    "polarity": "affirmative",
+                },
+                {
+                    "segment": 0,
+                    "excerpt": "a small potted plant",
+                    "kind": "entity",
+                    "atomic": True,
+                    "change_kind": "object_add",
+                    "role": "final",
+                    "left_context": "Put ",
+                    "right_context": " on",
+                    "plain_noun_phrase": True,
+                    "polarity": "affirmative",
+                },
+                {
+                    "segment": 0,
+                    "excerpt": "on a windowsill",
+                    "kind": "relation",
+                    "atomic": True,
+                    "change_kind": "object_add",
+                    "role": "final",
+                    "left_context": "plant ",
+                    "right_context": ".",
+                    "depends_on": [1, 0],
+                    "relation_type": "on",
+                    "relation_anchor": 0,
+                    "polarity": "affirmative",
+                },
+            ],
+            non_visual=[
+                {
+                    "segment": 0,
+                    "excerpt": "Put",
+                    "left_context": "",
+                    "right_context": " a small potted plant",
+                }
+            ],
+            stage_count_review=False,
+            edit_instruction=False,
+        )
+
+        by_text = {item.text: (idx, item) for idx, item in enumerate(ledger.requirements)}
+        sill_idx, sill_req = by_text["a windowsill"]
+        plant_idx, plant_req = by_text["a small potted plant"]
+        rel_idx, rel_req = by_text["on a windowsill"]
+
+        class ExactLedgerPlanner(RequirementPlannerService):
+            async def plan(
+                self, _invocation: RequirementPlanningInvocation
+            ) -> RequirementPlanningResult:
+                return RequirementPlanningResult(
+                    ledger=ledger, decision=PlannerServiceDecision.COMPLETE, fallback_used=False
+                )
+
+        runs_dir = root / "runs" / "hosted-on"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        source_path = runs_dir / "source.png"
+        source_path.write_bytes(source_bytes)
+
+        assert resolved.settings.correction is not None
+        request = CorrectionRequest(
+            request_id=f"job-hosted-on-{label}",
+            original_prompt=prompt_text,
+            enhanced_prompt=None,
+            source_image_id="source-1",
+            source_sha256=source_sha,
+            source_size=ImageSize(width=1000, height=1000),
+            user_selections={},
+            explicit_reference_ids=(),
+            policy=CorrectionPolicy(
+                placement_approval="review_required",
+                preservation_mode="semantic",
+                max_extra_vlm_calls=1,
+            ),
+            provider_profile_id="test-profile",
+            output_dir="runs/hosted-on",
+            upstream_metadata={"fixture": "edit-obj-01-r19"},
+        )
+        attachment = LocalImageAttachment(
+            ImageManifestEntry(
+                label="SOURCE", image_id="source-1", sha256=source_sha, width=1000, height=1000
+            ),
+            source_path,
+        )
+        invocation = CorrectionGateInvocation(
+            request=request,
+            planning=RequirementPlanningInvocation(
+                edit_instruction=False,
+                request_id=request.request_id,
+                allow_cloud=False,
+                original_prompt=build_prompt_envelope(
+                    prompt_id=ledger.original_prompt_id,
+                    role=PromptRole.ORIGINAL,
+                    raw_content=prompt_text,
+                    declared_format=PromptFormat.NATURAL_LANGUAGE,
+                ),
+                source_image=PlannerImage(
+                    image_id="source-1",
+                    sha256=source_sha,
+                    media_type="image/png",
+                    width=1000,
+                    height=1000,
+                    data=source_bytes,
+                ),
+            ),
+            audit=AuditInvocation(
+                request=request,
+                source_image=attachment,
+                change_kind_ceiling=UNGATED_CHANGE_KINDS,
+            ),
+            deadline_monotonic=1e12,
+        )
+
+        class GateScriptedTransport:
+            def __init__(self) -> None:
+                self.replies = [
+                    json.dumps(
+                        {
+                            f"r{sill_idx}": {
+                                "requirement": sill_req.text,
+                                "evidence": "The windowsill is visible.",
+                                "answer": "yes - clearly shown",
+                            },
+                            f"r{plant_idx}": {
+                                "requirement": plant_req.text,
+                                "evidence": "The small potted plant is missing.",
+                                "answer": "no - missing",
+                            },
+                            f"r{rel_idx}": {
+                                "requirement": rel_req.text,
+                                "evidence": "The plant is not on the windowsill.",
+                                "answer": "no - missing",
+                            },
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            f"r{plant_idx}": {
+                                "requirement": plant_req.text,
+                                "instruction": "Add a small potted plant.",
+                                "action": "add_missing_object",
+                                "target": plant_req.text,
+                                "target_requirement_id": plant_req.id,
+                            },
+                            f"r{rel_idx}": {
+                                "requirement": rel_req.text,
+                                "instruction": "Put a small potted plant on a windowsill.",
+                                "action": "add_missing_object",
+                                "target": plant_req.text,
+                                "target_requirement_id": plant_req.id,
+                            },
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "object": plant_req.text,
+                            "count_form": "unquantified",
+                            "count_value": 1,
+                            "count_span": plant_req.text,
+                            "existing_boxes": [],
+                            "visible_count": 0,
+                            "anchor": {
+                                "name": sill_req.text,
+                                "relation": "on",
+                                "keep_item": "k0",
+                                "box": vlm_sill_box,
+                            },
+                            "keep": {
+                                "k0": {
+                                    "item": sill_req.text,
+                                    "boxes": [vlm_sill_box],
+                                }
+                            },
+                            "scene_objects": [],
+                            "new_boxes": [[225, 370, 295, 455]],
+                            "status": "proposed",
+                        }
+                    ),
+                ]
+                self.index = 0
+
+            def create_completion(self, **_kwargs: Any) -> dict[str, Any]:
+                content = self.replies[self.index]
+                self.index += 1
+                return qwen_response(content)
+
+            def close(self) -> None:
+                return None
+
+        transport = GateScriptedTransport()
+
+        @contextmanager
+        def qwen_client_context() -> Any:
+            with QwenClient(
+                project_root=root,
+                config=QwenClientConfig(
+                    base_url="http://127.0.0.1:8080/v1", expected_model="qwen35-2b"
+                ),
+                transport=transport,
+            ) as client:
+                yield client
+
+        assert resolved.settings.placement_planning is not None
+        auditor = QwenAuditService(
+            paths=ProjectPaths(root),
+            renderer=VlmPromptRenderer(root),
+            client_context=qwen_client_context,
+            protocol="observation_first_v1",
+            not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
+            placement=replace(
+                placement_limits(
+                    resolved.settings.placement_planning,
+                    resolved.settings.placement_semantic_guard,
+                    automatic=True,
+                ),
+                planning_budget_seconds=600.0,
+            ),
+        )
+        coordinator = RequirementAuditCoordinator(
+            planner=make_requirement_planner_service(
+                ExactLedgerPlanner,
+                qwen=UnusedQwenProvider(),
+                include_source_image=False,
+                primary_repair_attempts=0,
+                max_attempts=4,
+            ),
+            auditor=auditor,
+        )
+        outcome = await coordinator.run(invocation)
+        assert outcome.status is PreEditorStatus.NEEDS_REVIEW, outcome.reason_codes
+        assert outcome.placement_proposal is not None, (
+            outcome.reason_codes,
+            outcome.provider_failures,
+            transport.index,
+        )
+
+        store_dir = runs_dir / "store"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        store = CorrectionJobStore(
+            root,
+            store_dir / "jobs.sqlite3",
+            store_dir / "artifacts",
+            CorrectionStoreLimits(
+                busy_timeout_ms=1000,
+                handoff_max_attempts=3,
+                handoff_retry_backoff_seconds=0.05,
+                max_transaction_records=3,
+                max_recovery_jobs=10,
+                retention_seconds=0,
+            ),
+        )
+        request_bytes = request.model_dump_json().encode("utf-8")
+        job, _ = store.create_job(
+            request.request_id,
+            actor_id="actor-1",
+            idempotency_key=f"hosted-on-{label}",
+            request_sha256=correction_request_digest(request_bytes, source_bytes, b"", b""),
+            candidate_review_mode="automatic",
+            deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+        for state in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
+            job = store.transition(job.job_id, state, expected_etag=job.etag)
+        store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.REQUEST,
+            "application/json",
+            request_bytes,
+        )
+        store.add_artifact(
+            job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source_bytes
+        )
+        store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.PLANNING_EVIDENCE,
+            "application/json",
+            outcome.model_dump_json().encode("utf-8"),
+        )
+        registry = ReviewedExecutionRegistry(store, config_sha256=config_sha, resolved=resolved)
+        route_id = resolved.settings.correction.candidate_policy.ordered_service_ids[0]
+        capability = _capabilities(references=ReferenceSupport.MULTIPLE)
+        monkeypatch.setattr(operator_module, "_load_route_capabilities", lambda *_: capability)
+        assert resolved.settings.correction.review.automatic_add is not None
+        bundle = accept_automatic_placement(
+            store=store,
+            registry=registry,
+            request=request,
+            job=job,
+            outcome=outcome,
+            planning=resolved.settings.placement_planning,
+            guard=resolved.settings.placement_semantic_guard,
+            limits=resolved.settings.correction.review.automatic_add,
+            config_sha256=config_sha,
+            service_id=route_id,
+            capability_id=capability.capability_id,
+            editor_seed=resolved.settings.correction.review.placement_editor_seed,
+        )
+        store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+            "application/json",
+            bundle.model_dump_json().encode("utf-8"),
+        )
+        await_job = store.transition(
+            job.job_id,
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            expected_etag=store.get_job(job.job_id).etag,  # type: ignore[union-attr]
+            reason_code="reviewed_replay_required",
+        )
+        assert await_job.state is CorrectionJobState.AWAITING_PLAN_REVIEW
+
+        runtime = composed_runtime(root)
+        runtime._store = store
+        runtime._settings = replace(
+            runtime._settings,
+            config_sha256=config_sha,
+            max_source_image_pixels=resolved.settings.correction.service.max_image_pixels,
+            max_request_bytes=resolved.settings.correction.service.max_request_bytes,
+        )
+        composition = CorrectionProductionComposition(
+            app=cast(FastAPI, object()),
+            runtime=runtime,
+            registry=registry,
+            resolved=resolved,
+            route_capability_ids={route_id: capability.capability_id},
+        )
+        seen_human_refusals: list[tuple[SupportStatus, str]] = []
+        real_human_register = operator_module.register_human_reviewed_plan
+
+        def spy_human_register(*args: object, **kwargs: object) -> tuple[str, bool]:
+            try:
+                return real_human_register(*args, **kwargs)  # type: ignore[arg-type]
+            except OperatorSupportRefusal as error:
+                seen_human_refusals.append((error.status, error.reason))
+                raise
+
+        monkeypatch.setattr(operator_module, "register_human_reviewed_plan", spy_human_register)
+        try:
+            expected_sam = operator_module._preview_sam_provenance(
+                resolved.settings.require_segmentation(),
+                resolved.settings.correction.support_preview,
+            )
+            result = register_automatic_plan(
+                composition,
+                job.job_id,
+                evaluated_at=datetime.now(UTC),
+                sam_executor=HostedSillSamDouble(expected_sam),
+            )
+            return result, seen_human_refusals
+        except AutomaticRefusal as refusal:
+            return refusal, seen_human_refusals
+        finally:
+            await runtime.close()
+
+    # Exact thin sill at 0.25 passes planning, SAM preview & human/auto registration.
+    admitted, admitted_refusals = await _run_case(
+        label="admit-025",
+        host_contact_base_fraction=0.25,
+        vlm_sill_box=[215, 440, 890, 500],
+    )
+    assert isinstance(admitted, AutomaticAuthorizationResult)
+    assert len(admitted.authorization_ids) == 1
+    assert admitted_refusals == []
+
+    # Under 1.0, even if C2 sees a taller keep box and stops with r19, preview-backed
+    # SAM support against the thin sill refuses at register_human_reviewed_plan & G36.
+    refused, human_refusals = await _run_case(
+        label="refuse-100",
+        host_contact_base_fraction=1.0,
+        vlm_sill_box=[215, 350, 890, 500],
+    )
+    assert isinstance(refused, AutomaticRefusal)
+    assert (refused.gate_id, refused.reason_code) == (
+        "G36",
+        "automatic_support_insufficient_host_contact",
+    )
+    assert human_refusals == [(SupportStatus.NEEDS_REVIEW, "support_insufficient_host_contact")]

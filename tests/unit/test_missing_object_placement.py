@@ -9447,3 +9447,177 @@ def test_r5_f1_unbound_and_retained_dependents_fail_closed() -> None:
         prec_prompt,
         expected_code=PlacementCode.RELATION_UNSUPPORTED,
     )
+
+
+def test_edit_obj_01_r19_tall_plant_on_windowsill_uses_bottom_base_fraction() -> None:
+    """edit-obj-01 r19: bottom base-strip check admits a tall plant resting on a thin sill."""
+    prompt = "a windowsill, a small potted plant, plant on the windowsill"
+    ledger = make_ledger(
+        prompt,
+        [
+            ("entity", "a windowsill"),
+            ("entity", "a small potted plant"),
+            ("relation", "plant on the windowsill"),
+        ],
+        relations={2: ("on", 0)},
+    )
+    verdict_tuple = verdicts(SAT, MISSING, WRONG)
+    proposals = {
+        1: add("small potted plant"),
+        2: add("small potted plant", "Put the small potted plant on the windowsill."),
+    }
+    sill_px = [215, 440, 890, 500]
+    plant_px = [225, 370, 295, 455]
+    sill_box = (0.215, 0.440, 0.890, 0.500)
+    plant_box = (0.225, 0.370, 0.295, 0.455)
+    anchor = PlacementAnchor("a windowsill", "on", sill_box)
+
+    assert not _relation_holds(anchor, plant_box, LIMITS)
+    narrow_limits = replace(LIMITS, host_contact_base_fraction=0.25)
+    assert _relation_holds(anchor, plant_box, narrow_limits)
+    assert not _relation_holds(anchor, (0.225, 0.300, 0.295, 0.435), narrow_limits)
+    assert not _relation_holds(anchor, (0.225, 0.440, 0.295, 0.580), narrow_limits)
+
+    def _reply(new_box: list[int]) -> dict[str, Any]:
+        return {
+            "object": "small potted plant",
+            "count_form": "unquantified",
+            "count_value": 1,
+            "count_span": "a small potted plant",
+            "existing_boxes": [],
+            "visible_count": 0,
+            "anchor": {
+                "name": "a windowsill",
+                "relation": "on",
+                "keep_item": "k0",
+                "box": sill_px,
+            },
+            "keep": {"k0": {"item": "a windowsill", "boxes": [sill_px]}},
+            "scene_objects": [],
+            "new_boxes": [new_box],
+            "status": "proposed",
+        }
+
+    assert codes_for(ledger, verdict_tuple, proposals, _reply(plant_px), limits=LIMITS) == (
+        PlacementCode.RELATION_UNSATISFIED.value,
+    )
+    outcome = decide(ledger, verdict_tuple, proposals, _reply(plant_px), limits=narrow_limits)
+    assert outcome.review_reason_codes() == ()
+    plan_dict = assemble_audit_plan(
+        ledger=ledger, verdicts=verdict_tuple, proposals=proposals, placements=outcome
+    )
+    placement_regions = [item for item in plan_dict["regions"] if item["kind"] == "placement"]
+    assert len(placement_regions) == 1
+    assert placement_regions[0]["host_relation"] == "on"
+    validated = validate_plan(plan_dict, prompt)
+    assert validated.regions[1].host_relation == "on"
+    reconciliation = reconcile_audit_plan(ledger, validated)
+    assert reconciliation.outcome is ReconciliationOutcome.EDIT and reconciliation.edit_authorized
+
+    # Floating above or base overhanging below the sill still fails under narrowed base contact.
+    assert codes_for(
+        ledger, verdict_tuple, proposals, _reply([225, 300, 295, 435]), limits=narrow_limits
+    ) == (PlacementCode.RELATION_UNSATISFIED.value,)
+    # Sub-ULP positive base fraction produces a zero-area strip and returns False safely.
+    assert not _relation_holds(anchor, plant_box, replace(LIMITS, host_contact_base_fraction=1e-17))
+    assert codes_for(
+        ledger, verdict_tuple, proposals, _reply([225, 440, 295, 580]), limits=narrow_limits
+    ) == (PlacementCode.RELATION_UNSATISFIED.value,)
+
+    for bad in (0.0, -0.1, 1.1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            replace(LIMITS, host_contact_base_fraction=bad)
+
+
+def test_in_relation_keeps_full_box_contact_when_base_fraction_is_narrowed() -> None:
+    """'in' relation enforces full-box overlap even when host_contact_base_fraction < 1.0."""
+    from image_correction.audit_plan import RegionProposal
+
+    frame_px = [250, 250, 500, 500]
+    painting_px = [300, 100, 400, 420]
+    host_box = (0.25, 0.25, 0.50, 0.50)
+    cand_box = (0.30, 0.10, 0.40, 0.42)
+    anchor = PlacementAnchor("a frame", "in", host_box)
+
+    strict_in = replace(LIMITS, min_host_contact_fraction=0.6, host_contact_base_fraction=0.25)
+    assert not _relation_holds(anchor, cand_box, strict_in)
+
+    prompt = "a frame, a painting, painting in the frame"
+    ledger = make_ledger(
+        prompt,
+        [("entity", "a frame"), ("entity", "a painting"), ("relation", "painting in the frame")],
+        relations={2: ("in", 0)},
+    )
+    verdict_tuple = verdicts(SAT, MISSING, WRONG)
+    proposals = {
+        1: add("painting"),
+        2: add("painting", "Put the painting in the frame."),
+    }
+    reply = {
+        "object": "painting",
+        "count_form": "unquantified",
+        "count_value": 1,
+        "count_span": "a painting",
+        "existing_boxes": [],
+        "visible_count": 0,
+        "anchor": {"name": "a frame", "relation": "in", "keep_item": "k0", "box": frame_px},
+        "keep": {"k0": {"item": "a frame", "boxes": [frame_px]}},
+        "scene_objects": [],
+        "new_boxes": [painting_px],
+        "status": "proposed",
+    }
+    assert codes_for(ledger, verdict_tuple, proposals, reply, limits=strict_in) == (
+        PlacementCode.RELATION_UNSATISFIED.value,
+    )
+
+    relaxed_in = replace(LIMITS, min_host_contact_fraction=0.5, host_contact_base_fraction=0.25)
+    outcome = decide(ledger, verdict_tuple, proposals, reply, limits=relaxed_in)
+    assert outcome.review_reason_codes() == ()
+    plan_dict = assemble_audit_plan(
+        ledger=ledger, verdicts=verdict_tuple, proposals=proposals, placements=outcome
+    )
+    validated = validate_plan(plan_dict, prompt)
+    assert validated.regions[1].host_relation == "in"
+
+    # Unhosted placement omits host_relation completely so serialized plan digest stays unchanged.
+    cat_ledger_val, cat_verdicts, cat_proposals = cat_case()
+    cat_outcome = decide(cat_ledger_val, cat_verdicts, cat_proposals, cat_reply())
+    cat_plan = validate_plan(
+        assemble_audit_plan(
+            ledger=cat_ledger_val,
+            verdicts=cat_verdicts,
+            proposals=cat_proposals,
+            placements=cat_outcome,
+        ),
+        CAT_PROMPT,
+    )
+    assert "host_relation" not in cat_plan.regions[0].model_dump()
+
+    for bad_payload in (
+        {
+            "id": "r1",
+            "kind": "existing",
+            "target_entity_ids": ["e1"],
+            "sam_text": "table",
+            "selection": "one",
+            "selector_box_xyxy_norm": None,
+            "parent_region_id": None,
+            "box_xyxy_norm": None,
+            "host_relation": "on",
+            "purpose": "Existing table.",
+        },
+        {
+            "id": "r1",
+            "kind": "placement",
+            "target_entity_ids": ["e1"],
+            "sam_text": None,
+            "selection": None,
+            "selector_box_xyxy_norm": None,
+            "parent_region_id": None,
+            "box_xyxy_norm": [0.1, 0.1, 0.5, 0.5],
+            "host_relation": "on",
+            "purpose": "Unhosted placement.",
+        },
+    ):
+        with pytest.raises(ValidationError, match="host_relation requires a hosted placement"):
+            RegionProposal.model_validate(bad_payload)

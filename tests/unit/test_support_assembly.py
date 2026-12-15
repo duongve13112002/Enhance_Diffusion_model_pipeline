@@ -2097,3 +2097,367 @@ def test_composer_dilated_composite_clips_protected_masks_with_optional_downscal
     assert final_checks[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.PASSED
     assert result.technical_report.pixel_metrics is not None
     assert result.technical_report.pixel_metrics.protected_changed_pixels == 0
+
+
+def _run_hosted_placement_contact_check(
+    *,
+    host_box_px: tuple[int, int, int, int],
+    placement_box_px: tuple[int, int, int, int],
+    host_relation: str | None,
+    min_host_contact_fraction: float,
+    host_contact_base_fraction: float,
+) -> Any:
+    """Assemble support on a 1000x1000 canvas for a hosted ADD placement plan."""
+    from datetime import UTC, datetime, timedelta
+
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        PreservationStrategy,
+        PreservationStrategyName,
+    )
+    from image_correction.placement_authority import (
+        _PLACEMENT_RESOLUTION_KEY,
+        RegistryResolvedPlacement,
+    )
+
+    side = 1000
+    src_img = Image.new("RGB", (side, side), (10, 20, 30))
+    buf = io.BytesIO()
+    src_img.save(buf, format="PNG")
+    src_bytes = buf.getvalue()
+    src_sha = hashlib.sha256(src_bytes).hexdigest()
+
+    host_mask_img = Image.new("L", (side, side), 0)
+    host_mask_img.paste(255, host_box_px)
+    host_mask_png = encode_binary_mask(host_mask_img)
+
+    def _norm(box: tuple[int, int, int, int]) -> list[float]:
+        return [coord / side for coord in box]
+
+    policy = CorrectionPolicy(
+        allow_layout_change=False,
+        allow_pose_change=False,
+        allow_global_edit=False,
+        preservation_mode="semantic",
+        placement_approval="review_required",
+        max_extra_vlm_calls=1,
+    )
+    place_region: dict[str, Any] = {
+        "id": "r-place",
+        "kind": "placement",
+        "target_entity_ids": ["e-add"],
+        "sam_text": None,
+        "selection": None,
+        "selector_box_xyxy_norm": None,
+        "parent_region_id": "r-host",
+        "box_xyxy_norm": _norm(placement_box_px),
+        "purpose": "Add object on host.",
+    }
+    if host_relation is not None:
+        place_region["host_relation"] = host_relation
+
+    plan_payload: dict[str, Any] = {
+        "schema_version": "0.5",
+        "stage": "audit_plan",
+        "requirements": [
+            {
+                "id": "q1",
+                "kind": "entity",
+                "text": "Add the missing object.",
+                "source": {
+                    "kind": "user_prompt",
+                    "ref": "original_prompt",
+                    "span": PROMPT,
+                },
+                "depends_on": [],
+                "status": "violated",
+                "evidence": "The object is missing.",
+                "observation_type": "not_observed",
+            }
+        ],
+        "entities": [
+            {
+                "id": "e-host",
+                "description": "The visible host.",
+                "visibility": "visible",
+                "box_xyxy_norm": _norm(host_box_px),
+            },
+            {
+                "id": "e-add",
+                "description": "The added object.",
+                "visibility": "not_observed",
+                "box_xyxy_norm": None,
+            },
+        ],
+        "knowledge_decisions": [],
+        "regions": [
+            {
+                "id": "r-host",
+                "kind": "existing",
+                "target_entity_ids": ["e-host"],
+                "sam_text": "host",
+                "selection": "one",
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": "Segment host.",
+            },
+            place_region,
+        ],
+        "edits": [
+            {
+                "id": "ed1",
+                "requirement_ids": ["q1"],
+                "operation": "add",
+                "target_entity_ids": ["e-add"],
+                "region_ids": ["r-host", "r-place"],
+                "reference_ids": [],
+                "change_instruction": "Add the missing object.",
+                "preserve_content": ["Keep host intact."],
+                "preserve_requirement_ids": [[]],
+            }
+        ],
+        "retrieval_requests": [],
+        "recommendation": "edit",
+        "open_questions": [],
+        "coverage_notes": "Hosted placement coverage.",
+    }
+    seed_plan = AuditPlan.validate_payload(
+        plan_payload,
+        context=AuditPlanValidationContext(
+            original_prompt=PROMPT,
+            policy=policy.model_copy(update={"placement_approval": "approved_scope"}),
+        ),
+    )
+    digest = canonical_plan_sha256(seed_plan)
+    base_req = _request()
+    caps = _capabilities(MaskTransport.NATIVE_MASK)
+    now = datetime.now(UTC)
+    assert base_req.evidence is not None
+    authority = RegistryResolvedPlacement(
+        job_id=base_req.job_id,
+        actor_id="reviewer-1",
+        proposal_id="proposal-1",
+        proposal_sha256="b" * 64,
+        config_sha256=base_req.evidence.config_sha256,
+        policy_sha256=assembly_module.policy_sha256(policy),
+        plan_sha256=digest,
+        edit_ids=frozenset({"ed1"}),
+        region_ids=frozenset({"r-place"}),
+        deadline_at=now + timedelta(minutes=5),
+        evaluated_at=now,
+        service_id="correction",
+        capability_id=caps.capability_id,
+        editor_seed=base_req.editor_seed,
+        _key=_PLACEMENT_RESOLUTION_KEY,
+    )
+    validated = AuditPlan.validate_payload(
+        plan_payload,
+        context=AuditPlanValidationContext(original_prompt=PROMPT, policy=policy),
+        placement_authority=authority,
+    )
+    replay = ReviewedPlanReplay(
+        plan=validated,
+        provenance=ReviewedPlanProvenance(
+            replay_id="replay-hosted-1",
+            plan_id="plan-hosted-1",
+            evidence_source=PlannerEvidenceSource.QWEN_LIVE,
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            prompt_revision="V06",
+            prompt_sha256="a" * 64,
+            source_sha256=src_sha,
+            config_sha256=base_req.evidence.config_sha256,
+            plan_sha256=digest,
+            reviewed=True,
+            frozen=True,
+            reviewed_by="reviewer-1",
+        ),
+    )
+    sam = SamExecutor((host_mask_png,))
+
+    def segment_sized(work_item: Any, *, timeout_seconds: float) -> SamResponse:
+        assert 0 < timeout_seconds <= 120
+        sam.calls += 1
+        validated_mask = validate_mask_png(host_mask_png, width=side, height=side)
+        return SamResponse(
+            request_id=work_item.request.request_id,
+            image_id=work_item.request.image_id,
+            results=(
+                SamQueryResult(
+                    query_id=work_item.request.queries[0].query_id,
+                    status="detected",
+                    candidates=(
+                        SamCandidate(
+                            candidate_id="candidate-1",
+                            query_id=work_item.request.queries[0].query_id,
+                            score=0.95,
+                            box=PixelBox(**validated_mask.box.model_dump()),
+                            area_pixels=validated_mask.area_pixels,
+                            mask_png_base64=base64.b64encode(host_mask_png).decode(),
+                            mask_sha256=validated_mask.sha256,
+                        ),
+                    ),
+                ),
+            ),
+            provenance=_sam_provenance(),
+        )
+
+    sam.segment = segment_sized  # type: ignore[method-assign]
+    seed_req = replace(
+        base_req,
+        source_bytes=src_bytes,
+        reviewed_plan=replay,
+        capabilities=caps,
+        policy=policy,
+        max_image_pixels=side * side,
+    )
+    work_item_init = assembly_module._sam_work_item(
+        seed_req,
+        assembly_module._source_payload(seed_req),
+        tuple(item for item in replay.plan.regions if item.kind.value == "existing"),
+    )
+    frozen_resp = segment_sized(work_item_init, timeout_seconds=10.0)
+    sam.calls = 0
+    request = replace(
+        seed_req,
+        evidence=replace(
+            base_req.evidence,
+            plan_sha256=digest,
+            source_sha256=src_sha,
+            policy_sha256=assembly_module.policy_sha256(policy),
+            accepted_candidates={
+                "r-host": CandidateApproval(
+                    candidate_id="candidate-1",
+                    sam_response_sha256=assembly_module._sam_response_sha256(frozen_resp),
+                )
+            },
+            approved_placement_region_ids=frozenset({"r-place"}),
+        ),
+    )
+    strategy = PreservationStrategy(
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=1 << 22,
+        max_image_pixels=side * side,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_px=0,
+        max_resolution=None,
+        mask_dilation_scope="remove_only",
+    )
+    return assemble_correction_pipeline_input(
+        request,
+        sam_executor=sam,
+        preservation_strategy=strategy,
+        placement_authority=authority,
+        min_host_contact_fraction=min_host_contact_fraction,
+        host_contact_base_fraction=host_contact_base_fraction,
+    )
+
+
+def test_support_assembly_hosted_placement_base_strip_host_contact() -> None:
+    """edit-obj-01 r19: support assembly checks bottom base strip only for 'on' relations."""
+    sill = (215, 440, 890, 500)
+    plant = (225, 370, 295, 455)
+
+    ready = _run_hosted_placement_contact_check(
+        host_box_px=sill,
+        placement_box_px=plant,
+        host_relation="on",
+        min_host_contact_fraction=0.2,
+        host_contact_base_fraction=0.25,
+    )
+    assert ready.support_status is SupportStatus.READY
+    assert ready.support_reason_code is None
+
+    legacy_default = _run_hosted_placement_contact_check(
+        host_box_px=sill,
+        placement_box_px=plant,
+        host_relation="on",
+        min_host_contact_fraction=0.2,
+        host_contact_base_fraction=1.0,
+    )
+    assert legacy_default.support_status is SupportStatus.NEEDS_REVIEW
+    assert legacy_default.support_reason_code == "support_insufficient_host_contact"
+
+    floating = _run_hosted_placement_contact_check(
+        host_box_px=sill,
+        placement_box_px=(225, 300, 295, 435),
+        host_relation="on",
+        min_host_contact_fraction=0.2,
+        host_contact_base_fraction=0.25,
+    )
+    assert floating.support_status is SupportStatus.NEEDS_REVIEW
+    assert floating.support_reason_code == "support_empty_host_intersection"
+
+    overhang_base_ok_full = _run_hosted_placement_contact_check(
+        host_box_px=sill,
+        placement_box_px=(225, 440, 295, 580),
+        host_relation="on",
+        min_host_contact_fraction=0.2,
+        host_contact_base_fraction=1.0,
+    )
+    assert overhang_base_ok_full.support_status is SupportStatus.READY
+    overhang_base_rejected = _run_hosted_placement_contact_check(
+        host_box_px=sill,
+        placement_box_px=(225, 440, 295, 580),
+        host_relation="on",
+        min_host_contact_fraction=0.2,
+        host_contact_base_fraction=0.25,
+    )
+    assert overhang_base_rejected.support_status is SupportStatus.NEEDS_REVIEW
+    assert overhang_base_rejected.support_reason_code == "support_insufficient_host_contact"
+
+    # 'in' relation retains full-box contact even when host_contact_base_fraction is narrowed.
+    frame = (250, 250, 500, 500)
+    painting = (300, 100, 400, 420)
+    in_rejected = _run_hosted_placement_contact_check(
+        host_box_px=frame,
+        placement_box_px=painting,
+        host_relation="in",
+        min_host_contact_fraction=0.6,
+        host_contact_base_fraction=0.25,
+    )
+    assert in_rejected.support_status is SupportStatus.NEEDS_REVIEW
+    assert in_rejected.support_reason_code == "support_insufficient_host_contact"
+
+    in_ready = _run_hosted_placement_contact_check(
+        host_box_px=frame,
+        placement_box_px=painting,
+        host_relation="in",
+        min_host_contact_fraction=0.5,
+        host_contact_base_fraction=0.25,
+    )
+    assert in_ready.support_status is SupportStatus.READY
+
+    # Legacy plan with host_relation=None conservatively uses full-box (1.0).
+    legacy_none = _run_hosted_placement_contact_check(
+        host_box_px=sill,
+        placement_box_px=plant,
+        host_relation=None,
+        min_host_contact_fraction=0.2,
+        host_contact_base_fraction=0.25,
+    )
+    assert legacy_none.support_status is SupportStatus.NEEDS_REVIEW
+    assert legacy_none.support_reason_code == "support_insufficient_host_contact"
+
+
+@pytest.mark.parametrize(
+    "bad_fraction",
+    [0.0, -0.1, 1.1, float("nan"), float("inf"), True],
+)
+def test_support_assembly_rejects_invalid_host_contact_base_fraction(
+    bad_fraction: Any,
+) -> None:
+    """Out-of-domain host_contact_base_fraction values fail validation explicitly."""
+    with pytest.raises(ValueError, match="host contact base fraction"):
+        assemble_correction_pipeline_input(
+            _request("unchanged"),
+            sam_executor=SamExecutor(()),
+            preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            host_contact_base_fraction=bad_fraction,
+        )

@@ -2859,3 +2859,350 @@ def test_envelope_dilation_scope_admits_remove_only_and_refuses_all() -> None:
     )
     assert admitted_plural.support_status is SupportStatus.READY
     assert admitted_plural.support_reason_code is None
+
+
+def test_propose_relation_envelope_forwards_host_contact_base_fraction(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: propose_relation_envelope forwards placement_planning.host_contact_base_fraction."""
+    from datetime import timedelta
+
+    from fastapi import FastAPI
+
+    import image_correction.correction_review_operator as operator_module
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.contracts import CorrectionRequest, ImageSize
+    from image_correction.correction_gate import CorrectionReviewBundle
+    from image_correction.correction_jobs import (
+        CorrectionArtifactKind,
+        CorrectionJobState,
+        CorrectionJobStore,
+        CorrectionStoreLimits,
+        correction_request_digest,
+    )
+    from image_correction.correction_production import CorrectionProductionComposition
+    from image_correction.correction_review_operator import (
+        RelationEnvelopeProposalRequestFile,
+        SupportPreviewRequestFile,
+        preview_reviewed_support,
+    )
+    from image_correction.editor_contracts import ReferenceSupport
+    from image_correction.language_fields import attach_language_record
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+    from image_correction.requirement_ledger import (
+        LOCAL_PLANNER_PROVIDER_ID,
+        ExtractionMethod,
+        RequirementPlannerPayload,
+        ledger_from_planner_payload,
+    )
+    from image_correction.requirement_reconciliation import reconcile_audit_plan
+    from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+    from tests.unit.test_correction_runtime import composed_runtime
+    from tests.unit.test_language_fields_runtime import Judge
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 10, 10)).save(img_buf, format="PNG")
+    source_bytes = img_buf.getvalue()
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+
+    def _run_proposal(fraction: float) -> tuple[dict[str, object], list[float]]:
+        root = project_tmp / f"proposal-{fraction}"
+        root.mkdir(parents=True, exist_ok=True)
+        for directory in ("configs", "prompts"):
+            copy_tracked_tree(project_root, root, directory)
+        raw_cfg = load_runtime_settings("configs/dev.yaml", root).settings.model_dump(mode="python")
+        raw_cfg["correction"]["support_preview"]["relation_envelope_mode"] = "reviewed_hull"
+        raw_cfg["correction"]["support_preview"]["envelope_dilation_px"] = 0
+        raw_cfg["correction"]["support_preview"]["max_envelope_fraction"] = 0.4
+        raw_cfg["correction"]["support_preview"]["relation_envelope_fraction_ceiling"] = 0.4
+        raw_cfg["policy"]["placement_approval"] = "approved_scope"
+        raw_cfg["placement_planning"]["host_contact_base_fraction"] = fraction
+        raw_cfg["requirement_planner"] = reader_settings().model_dump(mode="python")
+        resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), root)
+        config_sha = runtime_config_sha256(resolved)
+
+        affirmative = [
+            {"segment": 0, "kind": "entity", "excerpt": "man", "atomic": True},
+            {"segment": 0, "kind": "entity", "excerpt": "cup", "atomic": True},
+            {
+                "segment": 0,
+                "kind": "relation",
+                "excerpt": "holding",
+                "atomic": True,
+                "depends_on": [0, 1],
+                "negative_target": "none",
+            },
+        ]
+        original = build_prompt_envelope(
+            prompt_id="original-prompt",
+            role=PromptRole.ORIGINAL,
+            raw_content=PROMPT,
+            declared_format=PromptFormat.NATURAL_LANGUAGE,
+        )
+        planner_payload = RequirementPlannerPayload.model_validate(
+            {
+                "contract_version": "4",
+                "coverage_complete": True,
+                "requirements": affirmative_items(affirmative),
+            }
+        )
+        assert resolved.settings.requirement_planner is not None
+        built_ledger = ledger_from_planner_payload(
+            original=original,
+            enhanced=None,
+            payload=planner_payload,
+            extraction_method=ExtractionMethod.LOCAL,
+            provider_id=LOCAL_PLANNER_PROVIDER_ID,
+            attempts=reader_attempts(),
+            edit_instruction=False,
+            order_verdicts=None,
+        )
+        ledger = attach_language_record(
+            built_ledger,
+            planner_payload,
+            original,
+            max_quote_characters=(
+                resolved.settings.requirement_planner.language_fields.max_quote_characters or 64
+            ),
+        )
+        by_kind = {item.kind: item for item in ledger.requirements}
+        man_id = next(item.id for item in ledger.requirements if item.text == "man")
+        cup_id = next(item.id for item in ledger.requirements if item.text == "cup")
+        hold_id = by_kind[RequirementKind.RELATION].id
+
+        policy = relation_policy(placement_approval="approved_scope")
+        payload = base_payload(relocate=True, footprint=(0.25, 0.0, 0.375, 0.25))
+        payload["requirements"] = [
+            {
+                "id": item.id,
+                "kind": item.kind.value,
+                "text": item.text,
+                "source": {
+                    "kind": "user_prompt",
+                    "ref": "original_prompt",
+                    "span": item.source.excerpt,
+                },
+                "depends_on": list(item.depends_on),
+                "status": "violated" if item.kind is RequirementKind.RELATION else "satisfied",
+                "evidence": "The trusted review recorded this state.",
+                "observation_type": "visible",
+            }
+            for item in ledger.requirements
+        ]
+        payload["edits"][0]["requirement_ids"] = [hold_id]
+        plan = AuditPlan.validate_payload(
+            payload,
+            context=AuditPlanValidationContext(original_prompt=PROMPT, policy=policy),
+        )
+        plan_sha = canonical_plan_sha256(plan)
+
+        request = CorrectionRequest(
+            request_id=f"job-prop-{fraction}".replace(".", "-"),
+            original_prompt=PROMPT,
+            enhanced_prompt=None,
+            source_image_id="source-1",
+            source_sha256=source_sha,
+            source_size=ImageSize(width=8, height=8),
+            user_selections={},
+            explicit_reference_ids=(),
+            policy=policy,
+            provider_profile_id="test-profile",
+            output_dir="runs/relation-proposal",
+            upstream_metadata={"fixture": "relation-proposal"},
+        )
+        bundle = CorrectionReviewBundle(
+            request_id=request.request_id,
+            original_prompt_id=ledger.original_prompt_id,
+            original_prompt_sha256=ledger.original_prompt_sha256,
+            enhanced_prompt_id=ledger.enhanced_prompt_id,
+            enhanced_prompt_sha256=ledger.enhanced_prompt_sha256,
+            source_image_id=request.source_image_id,
+            source_sha256=request.source_sha256,
+            policy_sha256=policy_sha256(policy),
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=plan_sha,
+            audit_plan=plan,
+            reconciliation=reconcile_audit_plan(ledger, plan),
+        )
+
+        store_dir = root / "runs" / "store"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        store = CorrectionJobStore(
+            root,
+            store_dir / "jobs.sqlite3",
+            store_dir / "artifacts",
+            CorrectionStoreLimits(
+                busy_timeout_ms=1000,
+                handoff_max_attempts=3,
+                handoff_retry_backoff_seconds=0.05,
+                max_transaction_records=3,
+                max_recovery_jobs=10,
+                retention_seconds=0,
+            ),
+        )
+        request_bytes = request.model_dump_json().encode("utf-8")
+        job, _ = store.create_job(
+            request.request_id,
+            actor_id="actor-1",
+            idempotency_key=f"rel-prop-{fraction}",
+            request_sha256=correction_request_digest(request_bytes, source_bytes, b"", b""),
+            candidate_review_mode="policy_selectable",
+            deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+        for state in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
+            job = store.transition(job.job_id, state, expected_etag=job.etag)
+        store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.REQUEST,
+            "application/json",
+            request_bytes,
+        )
+        store.add_artifact(
+            job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source_bytes
+        )
+        bundle_record, _ = store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+            "application/json",
+            bundle.model_dump_json().encode("utf-8"),
+        )
+        job = store.transition(
+            job.job_id,
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            expected_etag=job.etag,
+            reason_code="reviewed_replay_required",
+        )
+        runtime = composed_runtime(root)
+        runtime._store = store
+        runtime._settings = replace(runtime._settings, config_sha256=config_sha)
+        registry = ReviewedExecutionRegistry(store, config_sha256=config_sha, resolved=resolved)
+        assert resolved.settings.correction is not None
+        route_id = resolved.settings.correction.candidate_policy.ordered_service_ids[0]
+        capability = _capabilities(references=ReferenceSupport.MULTIPLE)
+        composition = CorrectionProductionComposition(
+            app=cast(FastAPI, object()),
+            runtime=runtime,
+            registry=registry,
+            resolved=resolved,
+            route_capability_ids={route_id: capability.capability_id},
+        )
+        try:
+            expected_sam = operator_module._preview_sam_provenance(
+                resolved.settings.require_segmentation(),
+                resolved.settings.correction.support_preview,
+            )
+
+            class LocalRelationSam(RelationSam):
+                def segment(self, work_item: Any, *, timeout_seconds: float) -> SamResponse:
+                    return (
+                        super()
+                        .segment(work_item, timeout_seconds=min(timeout_seconds, 120.0))
+                        .model_copy(update={"provenance": expected_sam})
+                    )
+
+            sam = LocalRelationSam({"r-man": (HOLDER,), "r-cup": ((2, 0, 4, 2),)})
+            preview_packet = SupportPreviewRequestFile(
+                schema_version="correction-support-preview-request-v1",
+                job_id=job.job_id,
+                actor_id=job.actor_id,
+                expected_job_etag=job.etag,
+                expected_bundle_sha256=bundle_record.sha256,
+            )
+            previewed = preview_reviewed_support(
+                composition,
+                preview_packet,
+                evaluated_at=datetime.now(UTC),
+                sam_executor=sam,
+                report_path=False,
+            )
+            frozen_preview = FrozenSupportPreview.model_validate_json(
+                store.read_artifact(str(previewed["preview_artifact_id"])), strict=True
+            )
+            sam_response_sha = frozen_preview.sam_response_sha256
+            proposal_packet = RelationEnvelopeProposalRequestFile.model_validate_json(
+                json.dumps(
+                    {
+                        "schema_version": "correction-relation-envelope-proposal-request-v1",
+                        "job_id": job.job_id,
+                        "actor_id": job.actor_id,
+                        "expected_job_etag": job.etag,
+                        "expected_bundle_sha256": bundle_record.sha256,
+                        "support_evidence": {
+                            "evidence_id": "evidence-rel-1",
+                            "plan_sha256": plan_sha,
+                            "source_image_id": request.source_image_id,
+                            "source_sha256": bundle.source_sha256,
+                            "config_sha256": config_sha,
+                            "policy_sha256": bundle.policy_sha256,
+                            "reviewed_by": "reviewer-1",
+                            "reviewed": True,
+                            "frozen": True,
+                            "accepted_candidates": {
+                                "r-man": {
+                                    "candidate_id": "candidate-1",
+                                    "sam_response_sha256": sam_response_sha,
+                                },
+                                "r-cup": {
+                                    "candidate_id": "candidate-1",
+                                    "sam_response_sha256": sam_response_sha,
+                                },
+                            },
+                            "approved_placement_region_ids": [],
+                            "approved_global_region_ids": [],
+                            "protected_masks": [],
+                            "protected_evidence_complete": True,
+                            "preview_artifact_id": previewed["preview_artifact_id"],
+                            "preview_sha256": previewed["preview_sha256"],
+                        },
+                        "selection": {
+                            "group_id": "group-hold",
+                            "relation_type": "manual_hold",
+                            "method": "hull",
+                            "edit_id": "ed-hold",
+                            "holder_region_id": "r-man",
+                            "holder_entity_id": "e-man",
+                            "holder_candidate_id": "candidate-1",
+                            "held_object_region_id": "r-cup",
+                            "held_object_entity_id": "e-cup",
+                            "held_object_candidate_id": "candidate-1",
+                            "relation_requirement_ids": [hold_id],
+                            "role_requirement_bindings": [
+                                {"requirement_id": man_id, "role": "holder"},
+                                {"requirement_id": cup_id, "role": "held_object"},
+                            ],
+                            "held_object_motion": "relocate",
+                            "future_footprint_region_id": "r-spot",
+                            "sam_response_sha256": sam_response_sha,
+                        },
+                    }
+                )
+            )
+
+            seen_fractions: list[float] = []
+            real_resolve = operator_module._resolve_regions
+
+            def spy_resolve(*args: object, **kwargs: object) -> Any:
+                seen_fractions.append(float(cast(float, kwargs["host_contact_base_fraction"])))
+                return real_resolve(*args, **kwargs)  # type: ignore[arg-type]
+
+            monkeypatch.setattr(operator_module, "_resolve_regions", spy_resolve)
+            proposal = propose_relation_envelope(
+                composition,
+                proposal_packet,
+                evaluated_at=datetime.now(UTC),
+                second_reader=Judge(),
+            )
+            return proposal.report, seen_fractions
+        finally:
+            import asyncio
+
+            asyncio.run(runtime.close())
+
+    report_025, seen_025 = _run_proposal(0.25)
+    assert report_025["status"] == "proposed"
+    assert seen_025 == [0.25]
+
+    report_100, seen_100 = _run_proposal(1.0)
+    assert report_100["status"] == "proposed"
+    assert seen_100 == [1.0]
