@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import logging
 from dataclasses import replace
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from image_correction.correction_review_operator import _CandidateDecisionFile, 
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.masking import combine_masks, encode_binary_mask, validate_mask_png
+from image_correction.sam3_client import Sam3ClientError
 from image_correction.support_assembly import (
     CandidateApproval,
     assemble_correction_pipeline_input,
@@ -695,3 +697,82 @@ def test_external_identity_override_and_missing_binding_are_effective(project_ro
     assert executor.calls == 1
     with pytest.raises(SupportPreviewError, match="support_preview_invalid"):
         _preview_sam_provenance(segmentation, configured)
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_code", "expected_class", "expected_detail"),
+    [
+        (
+            lambda secret: Sam3ClientError("connection_refused", secret),
+            "sam_execution_failed",
+            "Sam3ClientError",
+            "connection_refused",
+        ),
+        (
+            lambda secret: type("CodedSamError", (Exception,), {"code": "connection_refused"})(
+                secret
+            ),
+            "sam_execution_failed",
+            "CodedSamError",
+            "connection_refused",
+        ),
+        (
+            lambda secret: RuntimeError(secret),
+            "sam_execution_failed",
+            "RuntimeError",
+            None,
+        ),
+        (
+            lambda secret: type("DirtyCodeError", (Exception,), {"code": f"bad {secret}"})(secret),
+            "sam_execution_failed",
+            "DirtyCodeError",
+            None,
+        ),
+        (
+            lambda secret: type("StartupSamError", (Exception,), {"code": "startup_timed_out"})(
+                secret
+            ),
+            "sam_startup_timed_out",
+            "StartupSamError",
+            "startup_timed_out",
+        ),
+    ],
+)
+def test_sam_execution_failure_logs_closed_warning_without_sensitive_text(
+    caplog: pytest.LogCaptureFixture,
+    exc_factory,
+    expected_code: str,
+    expected_class: str,
+    expected_detail: str | None,
+) -> None:
+    secret_text = "SENSITIVE_PROMPT_SECRET_12345"
+    request = replace(_request(selection="all"), support_preview_settings=settings())
+
+    class FailingExecutor:
+        def segment(self, *args, **kwargs):
+            raise exc_factory(secret_text)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="image_correction.support_preview"),
+        pytest.raises(SupportPreviewError, match=rf"^{expected_code}$") as exc_info,
+    ):
+        create_support_preview(request, FailingExecutor(), max_bytes=1_000_000)
+
+    error = exc_info.value
+    assert error.code == expected_code
+    assert error.detail_code == expected_detail
+    assert str(error) == expected_code
+    assert secret_text not in str(error)
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert getattr(record, "reason_code", None) == expected_code
+    assert getattr(record, "error_class", None) == expected_class
+    assert getattr(record, "error_code", None) == expected_detail
+    assert expected_code in caplog.text
+    assert expected_class in caplog.text
+    assert (expected_detail or "none") in caplog.text
+    assert secret_text not in caplog.text
+    assert SupportPreviewError("unknown_reason").code == "support_preview_invalid"
+    assert SupportPreviewError("sam_execution_failed", detail_code="bad secret").detail_code is None

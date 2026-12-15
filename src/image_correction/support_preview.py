@@ -6,6 +6,8 @@ import base64
 import hashlib
 import io
 import json
+import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -321,11 +323,22 @@ class FrozenSupportPreview(PreviewModel):
     regions: tuple[PreviewRegion, ...]
 
 
+_CLOSED_ERROR_CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+logger = logging.getLogger(__name__)
+
+
+def _closed_identifier(value: object) -> str | None:
+    if type(value) is str and _CLOSED_ERROR_CODE.fullmatch(value) is not None:
+        return value
+    return None
+
+
 class SupportPreviewError(ValueError):
     """Fixed-code refusal; no provider exception or private payload is exposed."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, detail_code: str | None = None) -> None:
         self.code = code if code in SUPPORT_PREVIEW_REASON_CODES else "support_preview_invalid"
+        self.detail_code = _closed_identifier(detail_code)
         super().__init__(self.code)
 
 
@@ -543,12 +556,25 @@ def create_support_preview(
         try:
             response = executor.segment(work_item, timeout_seconds=float(remaining))
         except Exception as error:
+            detail_code = _closed_identifier(getattr(error, "code", None))
+            error_class = _closed_identifier(type(error).__name__) or "Exception"
             code = (
                 "sam_startup_timed_out"
-                if getattr(error, "code", None) == "startup_timed_out"
+                if detail_code == "startup_timed_out"
                 else "sam_execution_failed"
             )
-            raise SupportPreviewError(code) from None
+            logger.warning(
+                "%s error_class=%s error_code=%s",
+                code,
+                error_class,
+                detail_code or "none",
+                extra={
+                    "reason_code": code,
+                    "error_class": error_class,
+                    "error_code": detail_code,
+                },
+            )
+            raise SupportPreviewError(code, detail_code=detail_code) from None
         if _validate_sam_response(work_item, response) is not None:
             raise SupportPreviewError("sam_response_invalid")
         if response.provenance != request.expected_sam_provenance:

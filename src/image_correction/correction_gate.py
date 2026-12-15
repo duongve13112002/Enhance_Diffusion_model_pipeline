@@ -90,6 +90,7 @@ from image_correction.count_reader import (
     COUNT_READER_REVISION,
     CountReader,
     CountReaderReceipt,
+    CountTarget,
     StagedCountReview,
     count_targets,
 )
@@ -820,16 +821,18 @@ class RequirementAuditCoordinator:
             return None
         if invocation.prior is not None:
             receipt = invocation.prior.count_receipt
-            if receipt is None or receipt.model_id != identity["model_id"]:
-                return None
-            return StagedCountReview(
-                (),
-                None,
-                receipt.verdicts,
-                receipt.request_sha256,
-                receipt.reply_sha256,
-                receipt.model_id,
-            )
+            if receipt is not None:
+                if receipt.model_id != identity["model_id"]:
+                    return None
+                if _prior_receipt_covers_targets(receipt, ledger, targets, original.sha256):
+                    return StagedCountReview(
+                        (),
+                        None,
+                        receipt.verdicts,
+                        receipt.request_sha256,
+                        receipt.reply_sha256,
+                        receipt.model_id,
+                    )
         request = invocation.request
         try:
             request.policy.extra_vlm_calls_limit()
@@ -2003,6 +2006,39 @@ def _retag_granted(invocation: CorrectionGateInvocation, ledger: RequirementLedg
         and required <= invocation.request.policy.effective_change_kinds()
         and (not isinstance(ceiling, tuple) or required <= grant_pairs(ceiling))
     )
+
+
+def _prior_receipt_covers_targets(
+    receipt: CountReaderReceipt,
+    ledger: RequirementLedger,
+    targets: tuple[CountTarget, ...],
+    original_sha256: str,
+) -> bool:
+    """Return True when every target is covered by a receipt verdict or generation abstention."""
+
+    gen_targets = count_targets(ledger)
+    for target in targets:
+        covered_by_verdict = any(
+            verdict.matches(
+                prompt_sha256=original_sha256,
+                target_ids=target.target_ids,
+                basis=verdict.basis,
+                value=verdict.value,
+                owner=target.owner,
+            )
+            for verdict in receipt.verdicts
+        )
+        if covered_by_verdict:
+            continue
+        covered_by_gen_abstention = any(
+            gen_target.target_ids == target.target_ids
+            and gen_target.owner[0] <= target.owner[0]
+            and target.owner[1] <= gen_target.owner[1]
+            for gen_target in gen_targets
+        )
+        if not covered_by_gen_abstention:
+            return False
+    return True
 
 
 def _prior_ledger_matches_request(ledger: RequirementLedger, request: CorrectionRequest) -> bool:
