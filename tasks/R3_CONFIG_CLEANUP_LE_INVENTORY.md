@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1083** in 129 files. Classes: protocol-bound 800, artifact-bound 140, safety-bound 143.
+Total caps: **1085** in 129 files. Classes: protocol-bound 802, artifact-bound 140, safety-bound 143.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1102,6 +1102,8 @@ Total caps: **1083** in 129 files. Classes: protocol-bound 800, artifact-bound 1
 | 1081 | `wp8_report.py` | `AdjudicationRecord` | `rationale` | `max_length=4096` | - | safety-bound | keep | R556 |
 | 1082 | `mark_inventory.py` | `MarkInventoryCapability.inventory` | `parsed` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R576 |
 | 1083 | `mark_inventory.py` | `MarkInventoryCapability.judge_candidate` | `states` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R576 |
+| 1084 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_x` | `1` | `gt=0` | protocol-bound | keep | R577 |
+| 1085 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_y` | `1` | `gt=0` | protocol-bound | keep | R577 |
 
 ## Reasons
 
@@ -1683,6 +1685,7 @@ Total caps: **1083** in 129 files. Classes: protocol-bound 800, artifact-bound 1
 | R574 | protocol-bound | 5 | Verifier request text carries plan text already bounded by the planner ledger width (MAX_LEDGER_TEXT 4,096). |
 | R575 | protocol-bound | 1 | Verifier request list of ledger items, within the planner ledger's 512-item domain (MAX_LEDGER_REQUIREMENTS). |
 | R576 | safety-bound | 2 | The mark-inventory reply reader receives the validated response budget of the capability (correction.source_marks.mark_inventory.max_response_bytes, required and at least 1 when enabled, no source ceiling), so an oversized reply is refused instead of parsed; the budget is a profile value, not a source constant. |
+| R577 | protocol-bound | 2 | Mathematical downscale/no-upscale invariant for sent_width/width and sent_height/height (le=1 allows a one-axis size_multiple snap while paired with expected == (self.width, self.height) refusal at deterministic_composite.py:1248). |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

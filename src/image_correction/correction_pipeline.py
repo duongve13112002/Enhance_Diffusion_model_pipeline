@@ -1080,27 +1080,34 @@ def route_size_multiple(bounds: SourceGeometryBounds | None) -> int:
     return bounds.size_multiple
 
 
-def route_capability_preflight(bounds: SourceGeometryBounds | None) -> CapabilityPreflight:
-    """Return the contract preflight plus the route's source-geometry envelope, if known."""
+@dataclass(frozen=True, slots=True)
+class _RouteCapabilityPreflight:
+    source_geometry: SourceGeometryBounds | None
 
-    if bounds is not None and not isinstance(bounds, SourceGeometryBounds):
-        raise TypeError("route source geometry bounds are invalid")
-
-    def preflight(request: EditRequest) -> tuple[str, ...]:
+    def __call__(self, request: EditRequest) -> tuple[str, ...]:
         issues = _contract_preflight(request)
         size = request.source.descriptor.size
-        if bounds is not None and not bounds.admits(size.width, size.height):
+        if self.source_geometry is not None and not self.source_geometry.admits(
+            size.width, size.height
+        ):
             issues = (*issues, SOURCE_GEOMETRY_UNSUPPORTED)
-        if bounds is not None and any(
-            not bounds.admits_reference(
-                reference.image.descriptor.size.width, reference.image.descriptor.size.height
+        if self.source_geometry is not None and any(
+            not self.source_geometry.admits_reference(
+                reference.image.descriptor.size.width,
+                reference.image.descriptor.size.height,
             )
             for reference in request.references
         ):
             issues = (*issues, REFERENCE_GEOMETRY_UNSUPPORTED)
         return issues
 
-    return preflight
+
+def route_capability_preflight(bounds: SourceGeometryBounds | None) -> CapabilityPreflight:
+    """Return the contract preflight plus the route's source-geometry envelope, if known."""
+
+    if bounds is not None and not isinstance(bounds, SourceGeometryBounds):
+        raise TypeError("route source geometry bounds are invalid")
+    return _RouteCapabilityPreflight(bounds)
 
 
 class TechnicalVerifier(Protocol):
@@ -1180,6 +1187,7 @@ class CorrectionPipeline:
         global_structure_decides: bool = False,
         timing_clock: Callable[[], float] = time.monotonic,
         text_mark_shadow: TextMarkShadow | None = None,
+        source_geometry: SourceGeometryBounds | None = None,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
@@ -1201,11 +1209,32 @@ class CorrectionPipeline:
             auto_reference_store, CorrectionJobStore
         ):
             raise TypeError("automatic reference consuming store is invalid")
+        if source_geometry is not None and not isinstance(source_geometry, SourceGeometryBounds):
+            raise TypeError("route source geometry bounds are invalid")
+        preflight_geometry = getattr(capability_preflight, "source_geometry", None)
+        if preflight_geometry is not None and not isinstance(
+            preflight_geometry, SourceGeometryBounds
+        ):
+            raise TypeError("route source geometry bounds are invalid")
+        if (
+            source_geometry is not None
+            and preflight_geometry is not None
+            and source_geometry != preflight_geometry
+        ):
+            raise ValueError("route source geometry bounds conflict")
+        resolved_source_geometry = (
+            source_geometry if source_geometry is not None else preflight_geometry
+        )
         self._preservation = preservation
         # Decision 55: the route's per-reference pixel cap, applied before transport.
         self._reference_cap = reference_cap
-        # The route's source size multiple; a ``max_resolution`` downscale rounds to it.
-        self._size_multiple = size_multiple
+        self._source_geometry: SourceGeometryBounds | None = resolved_source_geometry
+        # The route's source size multiple; a downscale rounds to it.
+        self._size_multiple = (
+            resolved_source_geometry.size_multiple
+            if resolved_source_geometry is not None and size_multiple == 1
+            else size_multiple
+        )
         self._editor = editor
         self._technical_verifier = technical_verifier
         self._visual_verifier = visual_verifier
@@ -1402,7 +1431,14 @@ class CorrectionPipeline:
                 disposition,
             )
         # Decision 35: a downscaling route is preflighted on the canvas it actually sends.
-        defer_preflight = composite_route and self._preservation.max_resolution is not None
+        defer_preflight = composite_route and (
+            self._preservation.max_resolution is not None
+            or (
+                self._source_geometry is not None
+                and self._preservation.source_resample is not None
+                and self._preservation.restore_resample is not None
+            )
+        )
         if not defer_preflight and work._edit_reference_plan is None:
             refused = self._preflight_result(work, request, base_key, disposition)
             if refused is not None:
@@ -2667,6 +2703,7 @@ class CorrectionPipeline:
         """Derive the dilated and/or downscaled request, or stop before the editor call."""
 
         try:
+            source_geometry = self._source_geometry
             return self._use(
                 work,
                 plan_sent_edit,
@@ -2674,6 +2711,8 @@ class CorrectionPipeline:
                 mask,
                 self._effective_preservation(work),
                 size_multiple=self._size_multiple,
+                max_resolution=None if source_geometry is None else source_geometry.max_side,
+                max_pixels=None if source_geometry is None else source_geometry.max_pixels,
                 should_stop=lambda: self._composite_should_stop(work.deadline_monotonic),
                 user_mask_png=work.user_mask_png,
                 protected_masks=(

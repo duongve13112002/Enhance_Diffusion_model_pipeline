@@ -1609,3 +1609,236 @@ def test_transport_gate_and_owned_call_are_bounded_and_idempotent() -> None:
             await task
 
     asyncio.run(call())
+
+
+@pytest.mark.asyncio
+async def test_non_multiple_over_pixel_source_sends_snapped_canvas_and_restores_exact_size(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-261: 1199x1312 (> max_pixels and non-multiple) snaps cleanly via CorrectionPipeline."""
+
+    import sys
+
+    import test_support_assembly as assembly_fixtures
+
+    from image_correction.correction_pipeline import SourceGeometryBounds
+
+    width, height = 1199, 1312
+    image = Image.new("RGB", (width, height), (20, 40, 60))
+    image.paste((90, 140, 180), (0, 0, width // 2, height // 2))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    large = buffer.getvalue()
+    monkeypatch.setattr(assembly_fixtures, "SOURCE", large)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(large).hexdigest())
+    monkeypatch.setattr(sys.modules[__name__], "SOURCE", large)
+    bounds = SourceGeometryBounds(
+        min_side=64, max_side=1536, max_pixels=1_572_864, size_multiple=16
+    )
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, registry, _, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            preservation={"mask_dilation_px": 1, "max_resolution": 1536},
+            source_size_multiple=16,
+            max_input_pixels=1_572_864,
+            reference_free=True,
+        )
+        executor._source_geometry = bounds
+        # Placement footprint [0.25, 0.75] on the snapped 1184x1312 canvas.
+        mock.candidate_factory = paint_box_candidate((296, 328, 888, 984))
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "vn03-geom-job", ROUTE)
+        authorization = registry.for_job_route(job.job_id, ROUTE)
+        authorization.support_request = replace(
+            authorization.support_request, max_image_pixels=width * height
+        )
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, outcome.reason_code
+    (received,) = mock.requests
+    (source_part,) = received.image_parts()
+    with Image.open(io.BytesIO(source_part.data)) as sent:
+        assert sent.size == (1184, 1312)
+        assert bounds.admits(*sent.size)
+    (candidate,) = store.candidates_for_job(job.job_id)
+    summary = json.loads(store.read_artifact(candidate.result_artifact_id))
+    provenance = summary["composite"]["provenance"]
+    assert (provenance["width"], provenance["height"]) == (width, height)
+    assert (provenance["sent_width"], provenance["sent_height"]) == (1184, 1312)
+    assert provenance["max_pixels"] == bounds.max_pixels
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", large)
+    rechecked = verify_stored_composite(store, candidate, max_image_pixels=width * height)
+    assert rechecked.outside_mismatch_pixels == 0
+
+
+def test_f4_placement_authority_refusal_preserved_on_bounds_resized_request(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-261 F4: deferred max_pixels/max_side resize still triggers placement_authority refusal."""
+
+    import sys
+
+    import test_support_assembly as assembly_fixtures
+
+    from image_correction.correction_composition import (
+        CorrectionEditorRoute,
+        ReviewedCorrectionComposer,
+    )
+    from image_correction.correction_pipeline import (
+        PipelineStatus,
+        SourceGeometryBounds,
+        SupportStatus,
+    )
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    width, height = 1199, 1312
+    image = Image.new("RGB", (width, height), (20, 40, 60))
+    image.paste((90, 140, 180), (0, 0, width // 2, height // 2))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    large = buffer.getvalue()
+    monkeypatch.setattr(assembly_fixtures, "SOURCE", large)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(large).hexdigest())
+    monkeypatch.setattr(sys.modules[__name__], "SOURCE", large)
+
+    bounds = SourceGeometryBounds(
+        min_side=64, max_side=1536, max_pixels=1_572_864, size_multiple=16
+    )
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, registry, _, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            preservation={"mask_dilation_px": 0, "max_resolution": None},
+            source_size_multiple=16,
+            max_input_pixels=1_572_864,
+            reference_free=True,
+        )
+    authorization = registry.for_job_route("f4-resize-job", ROUTE)
+    support_request = replace(authorization.support_request, max_image_pixels=width * height)
+    editor_calls: list[EditRequest] = []
+
+    def unreachable_editor(req: EditRequest, _instruction: Any) -> EditorResult:
+        editor_calls.append(req)
+        return EditorResult(
+            request_id=req.request_id,
+            capability_id=req.capabilities.capability_id,
+            status=EditorResultStatus.UNSUPPORTED,
+            reason_codes=("unexpected_editor_call",),
+        )
+
+    route = CorrectionEditorRoute(
+        capabilities=capabilities,
+        compiler=compile_edit_instruction,
+        editor=unreachable_editor,
+        visual_verifier=Visual(),
+        technical_profile=replace(
+            executor._technical_profile,
+            max_image_pixels=width * height,
+            max_candidate_bytes=10 << 20,
+            preservation=replace(
+                executor._technical_profile.preservation,
+                max_image_pixels=width * height,
+                max_final_bytes=10 << 20,
+            ),
+        ),
+        cancel_and_cleanup=lambda: None,
+        verify_with_diagnostic_support=True,
+        source_geometry=bounds,
+    )
+    composer = ReviewedCorrectionComposer(route_resolver=lambda _cap: route)
+    binding = composer.compose(
+        "exec-f4-resize",
+        support_request,
+        placement_authority=object(),
+    )
+    assert binding.work.support_status is SupportStatus.READY
+    result = binding.runner(binding.work)
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert "placement_support_transform_unqualified" in result.reason_codes
+    assert result.sent_resize is not None
+    assert (result.sent_resize.sent_width, result.sent_resize.sent_height) == (1184, 1312)
+    assert editor_calls == []
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "max_resolution", "expected_sent"),
+    [
+        (1774, 887, None, (1536, 768)),
+        (1672, 941, None, (1536, 864)),
+        (1200, 1312, 1536, (1184, 1296)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_executor_check_sent_source_admits_bounds_resized_and_max_pixels_sources(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    height: int,
+    max_resolution: int | None,
+    expected_sent: tuple[int, int],
+) -> None:
+    """F-02: _check_sent_source forwards route bounds for max_resolution=None and max_pixels."""
+
+    import sys
+
+    import test_support_assembly as assembly_fixtures
+
+    from image_correction.correction_pipeline import SourceGeometryBounds
+
+    image = Image.new("RGB", (width, height), (20, 40, 60))
+    image.paste((90, 140, 180), (0, 0, width // 2, height // 2))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    large = buffer.getvalue()
+    monkeypatch.setattr(assembly_fixtures, "SOURCE", large)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(large).hexdigest())
+    monkeypatch.setattr(sys.modules[__name__], "SOURCE", large)
+    bounds = SourceGeometryBounds(
+        min_side=64, max_side=1536, max_pixels=1_572_864, size_multiple=16
+    )
+    sent_w, sent_h = expected_sent
+    box = (sent_w // 4, sent_h // 4, (sent_w * 3) // 4, (sent_h * 3) // 4)
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, registry, _, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            preservation={"mask_dilation_px": 1, "max_resolution": max_resolution},
+            source_size_multiple=16,
+            max_input_pixels=1_572_864,
+            reference_free=True,
+        )
+        executor._source_geometry = bounds
+        mock.candidate_factory = paint_box_candidate(box)
+        store = job_store(project_tmp)
+        job = queue_candidate(store, f"f02-{width}x{height}", ROUTE)
+        authorization = registry.for_job_route(job.job_id, ROUTE)
+        authorization.support_request = replace(
+            authorization.support_request, max_image_pixels=width * height
+        )
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, outcome.reason_code
+    (received,) = mock.requests
+    (source_part,) = received.image_parts()
+    with Image.open(io.BytesIO(source_part.data)) as sent:
+        assert sent.size == expected_sent
+        assert bounds.admits(*sent.size)
+    (candidate,) = store.candidates_for_job(job.job_id)
+    summary = json.loads(store.read_artifact(candidate.result_artifact_id))
+    provenance = summary["composite"]["provenance"]
+    assert (provenance["width"], provenance["height"]) == (width, height)
+    assert (provenance["sent_width"], provenance["sent_height"]) == expected_sent
+    assert provenance["max_pixels"] == bounds.max_pixels
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", large)
+    rechecked = verify_stored_composite(store, candidate, max_image_pixels=width * height)
+    assert rechecked.outside_mismatch_pixels == 0

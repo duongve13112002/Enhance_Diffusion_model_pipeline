@@ -5,7 +5,6 @@
     "unit-domain": "Open unit-interval domain: the value is a probability, confidence level, score threshold or fraction of an area, so 1 is the mathematical limit and a bound of 1 or more has no meaning.",
     "relative-error": "Relative-error tolerance of an aspect ratio: a tolerance of 1 or more would accept any shape, so the exclusive 1 is the mathematical limit of the measure.",
     "edit-strength": "Editor strength is the denoising fraction of the provider-neutral edit contract, defined on the open interval (0, 1); 1 is not a valid strength on the wire.",
-    "sent-scale": "sent_scale is the factor of a recorded downscale; the record exists only when the reference was reduced, so a factor of 1 or more is not a downscale.",
     "trim-fraction": "Trimmed-estimator fraction cut from each tail: 0.5 per tail would discard every sample, so the exclusive 0.5 is the mathematical limit.",
     "record-index": "Zero-based record index below the wire collection bound named in the bound (the bound is the length limit of the list the index points into).",
     "seed-wire": "Seed wire range of the generator contract (MAX_SEED/SEED_MAX); the seed value itself is configured.",
@@ -90,16 +89,6 @@
       "key": "src-lt::image_correction/count_qualification.py::Thresholds::confidence::lt=1.0",
       "class": "protocol-bound",
       "reason": "unit-domain"
-    },
-    {
-      "key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_x::lt=1",
-      "class": "protocol-bound",
-      "reason": "sent-scale"
-    },
-    {
-      "key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_y::lt=1",
-      "class": "protocol-bound",
-      "reason": "sent-scale"
     },
     {
       "key": "src-lt::image_correction/editor_contracts.py::DenoiseSchedule::requested_strength::lt=1",

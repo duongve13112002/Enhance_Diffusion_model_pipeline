@@ -1091,3 +1091,331 @@ def test_single_pass_composite_visual_verifier_receives_deadline_monotonic(
     res = pipeline.run(work)
     assert res.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
     assert seen_deadlines == [300.0]
+
+
+def _composite_geometry_pipeline_work(
+    width: int,
+    height: int,
+    *,
+    mask_box: tuple[int, int, int, int],
+    protected_box: tuple[int, int, int, int] | None = None,
+) -> tuple[CorrectionPipelineInput, bytes, bytes]:
+    import io
+
+    from PIL import Image
+
+    src_buf = io.BytesIO()
+    src_img = Image.new("RGB", (width, height), (18, 28, 38))
+    src_img.paste((90, 130, 170), (0, 0, width // 2, height // 2))
+    src_img.save(src_buf, format="PNG")
+    src_png = src_buf.getvalue()
+    src_sha = hashlib.sha256(src_png).hexdigest()
+
+    mask_img = Image.new("L", (width, height), 0)
+    mask_img.paste(255, mask_box)
+    mask_buf = io.BytesIO()
+    mask_img.save(mask_buf, format="PNG")
+    mask_png = mask_buf.getvalue()
+
+    protected_png: bytes | None = None
+    if protected_box is not None:
+        prot_img = Image.new("L", (width, height), 0)
+        prot_img.paste(255, protected_box)
+        prot_buf = io.BytesIO()
+        prot_img.save(prot_buf, format="PNG")
+        protected_png = prot_buf.getvalue()
+
+    validated = AuditPlan.validate_payload(edit_plan_payload(), context=audit_context())
+    artifact = {
+        "plan": edit_plan_payload(),
+        "provenance": {
+            "replay_id": f"replay-{width}x{height}",
+            "plan_id": "plan-1",
+            "evidence_source": "qwen_live",
+            "planner_provider_id": "qwen",
+            "planner_model_id": "qwen3.5-2b",
+            "prompt_revision": "V06",
+            "prompt_sha256": PROMPT_SHA256,
+            "source_sha256": src_sha,
+            "config_sha256": CONFIG_SHA256,
+            "plan_sha256": canonical_plan_sha256(validated),
+            "reviewed": True,
+            "frozen": True,
+            "reviewed_by": "reviewer-1",
+        },
+    }
+    replay = import_reviewed_plan_replay(
+        artifact,
+        context=audit_context(),
+        expected=ReplayExpectations(
+            evidence_source="qwen_live",
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            reviewed_by="reviewer-1",
+            prompt_revision="V06",
+            prompt_sha256=PROMPT_SHA256,
+            source_sha256=src_sha,
+            config_sha256=CONFIG_SHA256,
+        ),
+    )
+    base_req = edit_request(replay)
+    req = base_req.model_copy(
+        update={
+            "source": ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id="source-image",
+                    role=ImageRole.SOURCE,
+                    sha256=src_sha,
+                    media_type=ImageMediaType.PNG,
+                    size=ImageSize(width=width, height=height),
+                    byte_count=len(src_png),
+                ),
+                data=src_png,
+            ),
+            "regions": tuple(
+                region.model_copy(update={"source_sha256": src_sha}) for region in base_req.regions
+            ),
+            "preservation_mode": PreservationMode.SEMANTIC,
+        }
+    )
+    work = pipeline_input(replay=replay, request=req).model_copy(
+        update={
+            "preservation_strategy": PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+            "diagnostic_support_mask_png": mask_png,
+            "protected_mask_png": protected_png,
+        }
+    )
+    return work, src_png, mask_png
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "max_res", "expected_sent", "edit_box", "prot_box"),
+    [
+        (1774, 887, None, (1536, 768), (400, 300, 600, 500), None),
+        (1672, 941, None, (1536, 864), (400, 300, 600, 500), None),
+        (1199, 1312, None, (1184, 1312), (400, 300, 600, 500), (360, 300, 400, 500)),
+        (1000, 800, 1536, (992, 800), (400, 300, 600, 500), None),
+        (1199, 1312, 1280, (1168, 1280), (400, 300, 600, 500), None),
+    ],
+)
+def test_correction_pipeline_admits_resized_sources_under_bounds_and_preserves_c1_protection(
+    width: int,
+    height: int,
+    max_res: int | None,
+    expected_sent: tuple[int, int],
+    edit_box: tuple[int, int, int, int],
+    prot_box: tuple[int, int, int, int] | None,
+) -> None:
+    import io
+
+    from PIL import Image
+
+    from image_correction.correction_pipeline import route_size_multiple
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        PreservationStrategy,
+    )
+    from image_correction.technical_verifier import (
+        TechnicalVerificationRequest,
+        verify_raw_candidate,
+    )
+
+    bounds = SourceGeometryBounds(
+        min_side=64, max_side=1536, max_pixels=1_572_864, size_multiple=16
+    )
+    work, _src_png, _mask_png = _composite_geometry_pipeline_work(
+        width, height, mask_box=edit_box, protected_box=prot_box
+    )
+    strategy = PreservationStrategy(
+        mask_dilation_px=2 if prot_box is not None else 0,
+        max_resolution=max_res,
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=10 << 20,
+        max_image_pixels=4_000_000,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_scope="all",
+    )
+    seen_sizes: list[tuple[int, int]] = []
+
+    def editor(req: EditRequest, _instruction) -> EditorResult:
+        size = req.source.descriptor.size
+        seen_sizes.append((size.width, size.height))
+        assert bounds.admits(size.width, size.height)
+        cand_buf = io.BytesIO()
+        Image.new("RGB", (size.width, size.height), (220, 90, 40)).save(cand_buf, format="PNG")
+        cand_bytes = cand_buf.getvalue()
+        cand_sha = hashlib.sha256(cand_bytes).hexdigest()
+        return EditorResult(
+            request_id=req.request_id,
+            capability_id=req.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            candidate=ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id="cand-1",
+                    role=ImageRole.CANDIDATE,
+                    sha256=cand_sha,
+                    media_type=ImageMediaType.PNG,
+                    size=size,
+                    byte_count=len(cand_bytes),
+                ),
+                data=cand_bytes,
+            ),
+            provenance=RawCandidateProvenance(
+                provenance_id="prov-1",
+                request_id=req.request_id,
+                capability_id=req.capabilities.capability_id,
+                raw_candidate_image_id="cand-1",
+                raw_candidate_sha256=cand_sha,
+                raw_candidate_byte_count=len(cand_bytes),
+                raw_candidate_retained=True,
+            ),
+        )
+
+    def technical(
+        req: EditRequest,
+        res: EditorResult,
+        *,
+        final_candidate: ImagePayload | None = None,
+        composite_support_mask_png: bytes | None = None,
+        raw_support_mask_png: bytes | None = None,
+        **_kwargs,
+    ):
+        target = final_candidate or res.candidate
+        assert target is not None
+        mask = (
+            composite_support_mask_png
+            if final_candidate is not None
+            else (raw_support_mask_png or work.diagnostic_support_mask_png)
+        )
+        return verify_raw_candidate(
+            TechnicalVerificationRequest(
+                source_bytes=req.source.data,
+                candidate_bytes=target.data,
+                expected_source_sha256=req.source.descriptor.sha256,
+                claimed_candidate_sha256=target.descriptor.sha256,
+                claimed_candidate_media_type="image/png",
+                expected_width=req.source.descriptor.size.width,
+                expected_height=req.source.descriptor.size.height,
+                max_candidate_bytes=10 << 20,
+                max_image_pixels=4_000_000,
+                support_mask_png=mask,
+                protected_mask_png=(
+                    work.protected_mask_png if final_candidate is not None else None
+                ),
+                global_edit=False,
+                outside_support_mode="gate" if final_candidate is not None else "report",
+                pixel_change_threshold=0,
+                max_outside_support_change_ratio=0.0 if final_candidate is not None else 1.0,
+                max_protected_change_ratio=0.0,
+            )
+        )
+
+    def visual(_req: EditRequest, _res: EditorResult, tech, **_kwargs):
+        return visual_report().model_copy(
+            update={
+                "provenance": visual_report().provenance.model_copy(
+                    update={
+                        "source_sha256": work.reviewed_plan.provenance.source_sha256,
+                        "candidate_sha256": tech.candidate_sha256,
+                    }
+                )
+            }
+        )
+
+    # Also verify passing source_geometry omits needing explicit size_multiple.
+    kwargs: dict[str, object] = (
+        {"source_geometry": bounds}
+        if max_res is None and prot_box is None
+        else {"size_multiple": route_size_multiple(bounds)}
+    )
+    pipeline = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=technical,
+        visual_verifier=visual,
+        capability_preflight=route_capability_preflight(bounds),
+        preservation=strategy,
+        **kwargs,  # type: ignore[arg-type]
+    )
+    result = pipeline.run(work)
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert seen_sizes == [expected_sent]
+    assert result.sent_resize is not None
+    assert (result.sent_resize.sent_width, result.sent_resize.sent_height) == expected_sent
+    assert result.composite is not None
+    assert result.composite.final.descriptor.size == ImageSize(width=width, height=height)
+    assert result.composite.provenance.max_pixels == bounds.max_pixels
+    assert result.technical_report is not None
+    assert result.technical_report.pixel_metrics is not None
+    assert result.technical_report.pixel_metrics.outside_support_changed_pixels == 0
+    if prot_box is not None:
+        assert result.composite.provenance.dilation_clip_sha256 is not None
+        assert result.technical_report.pixel_metrics.protected_changed_pixels == 0
+
+
+def test_correction_pipeline_still_refuses_too_small_or_conflicting_geometry() -> None:
+    from image_correction.deterministic_composite import (
+        CandidateColorMetadata,
+        CompositeCode,
+        PreservationStrategy,
+    )
+
+    bounds = SourceGeometryBounds(
+        min_side=64, max_side=1536, max_pixels=1_572_864, size_multiple=16
+    )
+    strategy = PreservationStrategy(
+        mask_dilation_px=0,
+        max_resolution=None,
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_final_bytes=10 << 20,
+        max_image_pixels=4_000_000,
+        max_feather_pixel_passes=1 << 30,
+        candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+        restore_resample="bicubic",
+        source_resample="bicubic",
+        mask_dilation_scope="all",
+    )
+    calls = 0
+
+    def unreachable_editor(_req: EditRequest, _instruction) -> EditorResult:
+        nonlocal calls
+        calls += 1
+        return editor_result()
+
+    pipeline = CorrectionPipeline(
+        editor=unreachable_editor,
+        technical_verifier=lambda _r, _res: technical_report(),
+        visual_verifier=lambda _r, _res, _tech: visual_report(),
+        capability_preflight=route_capability_preflight(bounds),
+        preservation=strategy,
+    )
+    below_min_side, _, _ = _composite_geometry_pipeline_work(32, 32, mask_box=(4, 4, 24, 24))
+    res_small = pipeline.run(below_min_side)
+    assert res_small.status is PipelineStatus.UNSUPPORTED
+    assert res_small.terminal_stage is PipelineStage.PREFLIGHT
+    assert res_small.reason_codes == (SOURCE_GEOMETRY_UNSUPPORTED,)
+
+    below_multiple, _, _ = _composite_geometry_pipeline_work(12, 100, mask_box=(2, 10, 10, 80))
+    res_tiny = pipeline.run(below_multiple)
+    assert res_tiny.status is PipelineStatus.UNSUPPORTED
+    assert res_tiny.terminal_stage is PipelineStage.PREFLIGHT
+    assert res_tiny.reason_codes == (CompositeCode.RESOLUTION_UNSUPPORTED.value,)
+    assert calls == 0
+
+    with pytest.raises(ValueError, match="conflict"):
+        CorrectionPipeline(
+            editor=unreachable_editor,
+            technical_verifier=lambda _r, _res: technical_report(),
+            visual_verifier=lambda _r, _res, _tech: visual_report(),
+            capability_preflight=route_capability_preflight(bounds),
+            source_geometry=SourceGeometryBounds(
+                min_side=64, max_side=1280, max_pixels=1_572_864, size_multiple=16
+            ),
+            preservation=strategy,
+        )

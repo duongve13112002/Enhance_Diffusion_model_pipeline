@@ -528,11 +528,18 @@ class OpenAIImagesCorrectionRouteExecutor:
         the sent bytes are re-derived here too, so no other image reaches the provider.
         """
 
+        source_geometry = self._source_geometry
         if not is_planned_sent_source(
             request.source.data,
             reviewed_source,
             self._technical_profile.preservation,
-            size_multiple=self._config.source_size_multiple,
+            size_multiple=(
+                self._config.source_size_multiple
+                if source_geometry is None
+                else source_geometry.size_multiple
+            ),
+            max_resolution=None if source_geometry is None else source_geometry.max_side,
+            max_pixels=None if source_geometry is None else source_geometry.max_pixels,
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit source changed")
 

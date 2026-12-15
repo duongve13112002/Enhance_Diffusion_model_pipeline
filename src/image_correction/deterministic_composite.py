@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import re
 import struct
 import warnings
@@ -836,25 +837,71 @@ def encode_mask_png(mask: Image.Image, compress_level: int) -> bytes:
 
 
 def sent_geometry(
-    width: int, height: int, max_resolution: int | None, size_multiple: int
+    width: int,
+    height: int,
+    max_resolution: int | None,
+    size_multiple: int,
+    *,
+    max_pixels: int | None = None,
 ) -> tuple[int, int]:
-    """Return the canvas sent to the editor under a route's ``max_resolution``.
+    """Return the shrink-only canvas sent to the editor under route geometry bounds.
 
-    Downscale only: the longest side becomes ``max_resolution`` with the aspect ratio
-    kept, then both sides are rounded down to ``size_multiple``. A source that already
-    fits is sent unchanged. A side that would round to zero is refused.
+    Preserves legacy no-op behavior when both ``max_resolution`` and ``max_pixels`` are
+    ``None``. When either bound is active, returns ``(width, height)`` unchanged only if it
+    already satisfies every active bound and is aligned to ``size_multiple``; otherwise
+    shrinks/floors down to multiples of ``size_multiple`` within all active bounds. A side
+    that would drop below ``size_multiple`` is refused.
     """
 
     if type(size_multiple) is not int or size_multiple < 1:
         raise ValueError("route size multiple is invalid")
-    longest = max(width, height)
-    if max_resolution is None or longest <= max_resolution:
+    if max_resolution is not None and (type(max_resolution) is not int or max_resolution < 1):
+        raise ValueError("route max resolution is invalid")
+    if max_pixels is not None and (type(max_pixels) is not int or max_pixels < 1):
+        raise ValueError("route max pixels is invalid")
+    if type(width) is not int or type(height) is not int or width < 1 or height < 1:
+        raise ValueError("source canvas dimensions are invalid")
+    if max_resolution is None and max_pixels is None:
         return width, height
-    scaled = (width * max_resolution // longest, height * max_resolution // longest)
-    sent = tuple(side // size_multiple * size_multiple for side in scaled)
-    if min(sent) < size_multiple:
+    longest = max(width, height)
+    within_resolution = max_resolution is None or longest <= max_resolution
+    within_pixels = max_pixels is None or width * height <= max_pixels
+    aligned = width % size_multiple == 0 and height % size_multiple == 0
+    if within_resolution and within_pixels and aligned:
+        return width, height
+    if not within_resolution:
+        assert max_resolution is not None
+        scaled_w = width * max_resolution // longest
+        scaled_h = height * max_resolution // longest
+    else:
+        scaled_w, scaled_h = width, height
+    sent_w = scaled_w // size_multiple * size_multiple
+    sent_h = scaled_h // size_multiple * size_multiple
+    if min(sent_w, sent_h) < size_multiple:
         raise CompositeRefusalError(CompositeCode.RESOLUTION_UNSUPPORTED)
-    return sent[0], sent[1]
+    if max_pixels is not None and sent_w * sent_h > max_pixels:
+        scale = math.sqrt(max_pixels / (width * height))
+        if max_resolution is not None:
+            scale = min(scale, max_resolution / longest)
+        scaled_w = min(width, math.floor(width * scale))
+        scaled_h = min(height, math.floor(height * scale))
+        if max_resolution is not None:
+            scaled_w = min(scaled_w, max_resolution)
+            scaled_h = min(scaled_h, max_resolution)
+        sent_w = scaled_w // size_multiple * size_multiple
+        sent_h = scaled_h // size_multiple * size_multiple
+        while sent_w * sent_h > max_pixels:
+            can_shrink_w = sent_w - size_multiple >= size_multiple
+            can_shrink_h = sent_h - size_multiple >= size_multiple
+            if not can_shrink_w and not can_shrink_h:
+                raise CompositeRefusalError(CompositeCode.RESOLUTION_UNSUPPORTED)
+            if can_shrink_w and (not can_shrink_h or sent_w * height >= sent_h * width):
+                sent_w -= size_multiple
+            else:
+                sent_h -= size_multiple
+    if min(sent_w, sent_h) < size_multiple:
+        raise CompositeRefusalError(CompositeCode.RESOLUTION_UNSUPPORTED)
+    return sent_w, sent_h
 
 
 def resize_rgb(image: Image.Image, size: tuple[int, int], resample: RestoreResample) -> Image.Image:
@@ -878,9 +925,10 @@ class CompositeResize:
     sent_width: int
     sent_height: int
     size_multiple: int
-    max_resolution: int
+    max_resolution: int | None
     sent_source_sha256: str
     source_resample: RestoreResample
+    max_pixels: int | None = None
 
 
 def downscaled_png(
@@ -912,6 +960,8 @@ def _restored_candidate(
     compress_level: int,
     restore_resample: RestoreResample | None,
     source_resample: RestoreResample | None,
+    *,
+    max_pixels: int | None = None,
 ) -> tuple[CanonicalImage, str | None]:
     """Return the candidate on the source canvas, resized back when it was downscaled.
 
@@ -923,12 +973,23 @@ def _restored_candidate(
         if max_resolution is not None and max(source.size) > max_resolution:
             # The route bounds the sent canvas, so a full-size call is not this route's.
             raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
+        if max_pixels is not None and source.size[0] * source.size[1] > max_pixels:
+            raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
         if candidate.size != source.size:
             raise CompositeRefusalError(CompositeCode.CANDIDATE_CANVAS_MISMATCH)
         return candidate, None
-    expected = sent_geometry(*source.size, resize.max_resolution, resize.size_multiple)
+    expected = sent_geometry(
+        *source.size, resize.max_resolution, resize.size_multiple, max_pixels=resize.max_pixels
+    )
+    resolution_mismatch = max_resolution is not None and (
+        resize.max_resolution is None or resize.max_resolution > max_resolution
+    )
+    pixels_mismatch = max_pixels is not None and (
+        resize.max_pixels is None or resize.max_pixels > max_pixels
+    )
     if (
-        max_resolution != resize.max_resolution
+        resolution_mismatch
+        or pixels_mismatch
         or source_resample != resize.source_resample
         or expected != (resize.sent_width, resize.sent_height)
         or expected == source.size
@@ -1098,9 +1159,10 @@ class CompositeProvenance(BaseModel):
     # (big-endian width and height, then the RGBA8 samples). All null without a resize.
     sent_width: StrictInt | None = Field(default=None, gt=0)
     sent_height: StrictInt | None = Field(default=None, gt=0)
-    sent_scale_x: StrictFloat | None = Field(default=None, gt=0, lt=1)
-    sent_scale_y: StrictFloat | None = Field(default=None, gt=0, lt=1)
+    sent_scale_x: StrictFloat | None = Field(default=None, gt=0, le=1)
+    sent_scale_y: StrictFloat | None = Field(default=None, gt=0, le=1)
     max_resolution: StrictInt | None = Field(default=None, ge=1)
+    max_pixels: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     size_multiple: StrictInt | None = Field(default=None, ge=1)
     sent_source_sha256: Sha256Digest | None = None
     restored_candidate_sha256: Sha256Digest | None = None
@@ -1151,12 +1213,15 @@ class CompositeProvenance(BaseModel):
             self.dilation_band_changed_pixels <= self.dilation_band_pixels <= self.support_pixels
         ):
             raise ValueError("composite dilation band counts are inconsistent")
+        resize_bound_present = (
+            True if (self.max_resolution is not None or self.max_pixels is not None) else None
+        )
         resize = (
             self.sent_width,
             self.sent_height,
             self.sent_scale_x,
             self.sent_scale_y,
-            self.max_resolution,
+            resize_bound_present,
             self.size_multiple,
             self.sent_source_sha256,
             self.restored_candidate_sha256,
@@ -1166,16 +1231,23 @@ class CompositeProvenance(BaseModel):
             raise ValueError("composite resize evidence must be complete or absent")
         if self.sent_width is not None:
             assert self.sent_height is not None
-            assert self.max_resolution is not None and self.size_multiple is not None
+            assert self.size_multiple is not None
+            assert self.max_resolution is not None or self.max_pixels is not None
             try:
                 expected = sent_geometry(
-                    self.width, self.height, self.max_resolution, self.size_multiple
+                    self.width,
+                    self.height,
+                    self.max_resolution,
+                    self.size_multiple,
+                    max_pixels=self.max_pixels,
                 )
             except CompositeRefusalError:
                 raise ValueError("composite resize geometry is inconsistent") from None
             if (
                 expected != (self.sent_width, self.sent_height)
                 or expected == (self.width, self.height)
+                or self.sent_width > self.width
+                or self.sent_height > self.height
                 or self.sent_scale_x != self.sent_width / self.width
                 or self.sent_scale_y != self.sent_height / self.height
             ):
@@ -1373,6 +1445,7 @@ def deterministic_composite(
         strategy.png_compress_level,
         strategy.restore_resample,
         strategy.source_resample,
+        max_pixels=None if inputs.resize is None else inputs.resize.max_pixels,
     )
     interpretation = candidate_color_interpretation(source.color, candidate.color)
     if interpretation is None:
@@ -1445,6 +1518,7 @@ def deterministic_composite(
         sent_scale_x=None if resize is None else resize.sent_width / width,
         sent_scale_y=None if resize is None else resize.sent_height / height,
         max_resolution=None if resize is None else resize.max_resolution,
+        max_pixels=None if resize is None else resize.max_pixels,
         size_multiple=None if resize is None else resize.size_multiple,
         sent_source_sha256=None if resize is None else resize.sent_source_sha256,
         restored_candidate_sha256=restored_sha256,
@@ -1482,7 +1556,7 @@ def _resize_from_provenance(provenance: CompositeProvenance) -> CompositeResize 
         return None
     assert provenance.sent_height is not None
     assert provenance.size_multiple is not None
-    assert provenance.max_resolution is not None
+    assert provenance.max_resolution is not None or provenance.max_pixels is not None
     assert provenance.sent_source_sha256 is not None
     return CompositeResize(
         sent_width=provenance.sent_width,
@@ -1491,6 +1565,7 @@ def _resize_from_provenance(provenance: CompositeProvenance) -> CompositeResize 
         max_resolution=provenance.max_resolution,
         sent_source_sha256=provenance.sent_source_sha256,
         source_resample=provenance.source_resample,
+        max_pixels=provenance.max_pixels,
     )
 
 
@@ -1541,6 +1616,7 @@ def verify_composite_outcome(
         provenance.png_compress_level,
         provenance.restore_resample,
         provenance.source_resample,
+        max_pixels=provenance.max_pixels,
     )
     final = canonical_rgba8(outcome.final_png, max_image_pixels=max_image_pixels, role="final")
     interpretation = candidate_color_interpretation(source.color, candidate.color)

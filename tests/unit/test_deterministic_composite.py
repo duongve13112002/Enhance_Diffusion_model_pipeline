@@ -37,6 +37,7 @@ from image_correction.deterministic_composite import (
     deterministic_composite,
     feather_budget_refusal,
     route_output_color_refusal,
+    sent_geometry,
     verify_composite_outcome,
 )
 
@@ -1161,3 +1162,301 @@ def test_plan_sent_edit_clips_dilated_mask_against_protected_masks() -> None:
         assert report.pixel_metrics.protected_changed_pixels == 0
         by_id = {check.check_id: check.status for check in report.checks}
         assert by_id[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.PASSED
+
+
+def test_sent_geometry_handles_max_pixels_max_resolution_and_size_multiple() -> None:
+    from image_correction.correction_pipeline import SourceGeometryBounds
+
+    bounds = SourceGeometryBounds(
+        min_side=64, max_side=1536, max_pixels=1_572_864, size_multiple=16
+    )
+    # Exact legacy no-op behavior when both max_resolution and max_pixels are None.
+    for size in ((1774, 887), (1672, 941), (1199, 1312), (1000, 800)):
+        assert sent_geometry(*size, None, 16) == size
+        assert sent_geometry(*size, None, 16, max_pixels=None) == size
+
+    expected_cases = {
+        (1774, 887): {1280: (1280, 640), 1536: (1536, 768), None: (1760, 880)},
+        (1672, 941): {1280: (1280, 720), 1536: (1536, 864), None: (1664, 928)},
+        (1199, 1312): {1280: (1168, 1280), 1536: (1184, 1312), None: (1184, 1312)},
+        (1000, 800): {1280: (992, 800), 1536: (992, 800), None: (992, 800)},
+    }
+    for (width, height), by_max_res in expected_cases.items():
+        for max_res, expected in by_max_res.items():
+            sent = sent_geometry(
+                width, height, max_res, bounds.size_multiple, max_pixels=bounds.max_pixels
+            )
+            assert sent == expected
+            sent_w, sent_h = sent
+            assert sent_w <= width and sent_h <= height
+            assert sent_w % bounds.size_multiple == 0 and sent_h % bounds.size_multiple == 0
+            assert sent_w * sent_h <= bounds.max_pixels
+            assert min(sent_w, sent_h) >= bounds.size_multiple
+            if max_res is not None:
+                assert max(sent_w, sent_h) <= max_res
+                assert bounds.admits(sent_w, sent_h)
+            elif max(sent_w, sent_h) <= bounds.max_side:
+                assert bounds.admits(sent_w, sent_h)
+
+    # Already-multiple canvases that still exceed max_pixels shrink proportionally.
+    assert sent_geometry(1200, 1312, 1536, 16, max_pixels=1_572_864) == (1184, 1296)
+    assert sent_geometry(2048, 2048, None, 16, max_pixels=1_572_864) == (1248, 1248)
+    # Already-admitted aligned dimensions stay untouched.
+    assert sent_geometry(1280, 720, 1536, 16, max_pixels=1_572_864) == (1280, 720)
+    # Non-default size_multiple override.
+    assert sent_geometry(1000, 800, 1536, 32, max_pixels=1_572_864) == (992, 800)
+
+    # Too-small refusal and invalid argument validation.
+    with pytest.raises(CompositeRefusalError) as small_exc:
+        sent_geometry(15, 100, 1536, 16, max_pixels=1_572_864)
+    assert small_exc.value.code is CompositeCode.RESOLUTION_UNSUPPORTED
+
+    with pytest.raises(CompositeRefusalError) as tiny_budget_exc:
+        sent_geometry(32, 32, None, 16, max_pixels=200)
+    assert tiny_budget_exc.value.code is CompositeCode.RESOLUTION_UNSUPPORTED
+
+    for invalid in (
+        (100, 100, 1536, 0, None),
+        (100, 100, 0, 16, None),
+        (100, 100, None, 16, 0),
+        (100, 100, None, 16, True),
+    ):
+        with pytest.raises(ValueError):
+            sent_geometry(invalid[0], invalid[1], invalid[2], invalid[3], max_pixels=invalid[4])
+
+
+def test_plan_sent_edit_and_composite_roundtrip_under_max_pixels_with_c1_protection() -> None:
+    from image_correction.composite_transport import is_planned_sent_source, plan_sent_edit
+    from image_correction.contracts import ImageSize
+    from image_correction.correction_pipeline import SourceGeometryBounds
+    from image_correction.editor_contracts import (
+        CancellationSupport,
+        CanvasMode,
+        CanvasRequest,
+        ConcurrencyMode,
+        EditBinding,
+        EditorCapabilities,
+        EditRequest,
+        IdempotencySupport,
+        ImageDescriptor,
+        ImageMediaType,
+        ImagePayload,
+        ImageRole,
+        MaskExecutionEvidence,
+        MaskTransport,
+        PreservationBinding,
+        PreservationMode,
+        ReferenceSupport,
+        RegionBinding,
+        RegionSupportKind,
+        RequirementBinding,
+        RequirementDisposition,
+    )
+    from image_correction.technical_verifier import (
+        TechnicalCheckId,
+        TechnicalCheckStatus,
+        TechnicalOutcome,
+        TechnicalVerificationRequest,
+        verify_raw_candidate,
+    )
+
+    bounds = SourceGeometryBounds(
+        min_side=64, max_side=1536, max_pixels=1_572_864, size_multiple=16
+    )
+    caps = EditorCapabilities(
+        capability_id="test-composite-cap",
+        backend_id="sdxl_inpainting",
+        provider_id="local",
+        model_id="sdxl-inpaint-test",
+        model_revision="model-rev-1",
+        runtime_revision="runtime-rev-1",
+        mask_transport=MaskTransport.NATIVE_MASK,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.SOURCE_SIZE}),
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        max_concurrent_requests=1,
+        cancellation=CancellationSupport.BEST_EFFORT,
+        idempotency=IdempotencySupport.NONE,
+        raw_candidate_output=True,
+        reference_manifest_required=False,
+        mask_execution_evidence=MaskExecutionEvidence(
+            binding={
+                "evidence_id": "ev-1",
+                "report_sha256": "e" * 64,
+                "backend_id": "sdxl_inpainting",
+                "model_revision": "model-rev-1",
+                "runtime_revision": "runtime-rev-1",
+            },
+            convention="white pixels identify editable source pixels",
+            empty_full_partial_tested=True,
+            source_canvas_tested=True,
+        ),
+    )
+    base_strategy = replace(
+        _strategy(),
+        max_final_bytes=10 << 20,
+        max_image_pixels=4_000_000,
+        max_resolution=None,
+        mask_dilation_px=2,
+    )
+
+    cases = (
+        (1774, 887, None, (1536, 768)),
+        (1672, 941, None, (1536, 864)),
+        (1199, 1312, None, (1184, 1312)),
+        (1000, 800, None, (992, 800)),
+        (1199, 1312, 1280, (1168, 1280)),
+    )
+    for width, height, max_res, expected_sent in cases:
+        strategy = replace(base_strategy, max_resolution=max_res)
+        src_img = Image.new("RGB", (width, height), (12, 24, 36))
+        src_img.paste((90, 140, 180), (0, 0, width // 2, height // 2))
+        source_bytes = _encode(src_img)
+        source_sha = hashlib.sha256(source_bytes).hexdigest()
+        edit_box = (400, 300, 600, 500)
+        prot_box = (360, 300, 400, 500)
+        reviewed_mask = _mask(edit_box, size=(width, height))
+        protected_mask = _mask(prot_box, size=(width, height))
+        mask_sha = hashlib.sha256(reviewed_mask).hexdigest()
+        request = EditRequest(
+            request_id=f"req-{width}x{height}",
+            plan_id="plan-1",
+            plan_sha256="a" * 64,
+            prompt_revision="V06",
+            source=ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id="source-1",
+                    role=ImageRole.SOURCE,
+                    sha256=source_sha,
+                    media_type=ImageMediaType.PNG,
+                    size=ImageSize(width=width, height=height),
+                    byte_count=len(source_bytes),
+                ),
+                data=source_bytes,
+            ),
+            capabilities=caps,
+            regions=(
+                RegionBinding(
+                    region_id="r1",
+                    support_kind=RegionSupportKind.VISIBLE,
+                    requirement_ids=("q1",),
+                    edit_ids=("ed1",),
+                    source_sha256=source_sha,
+                    description="Editable target region.",
+                ),
+            ),
+            edits=(
+                EditBinding(
+                    edit_id="ed1",
+                    change_instruction="Edit target only.",
+                    region_ids=("r1",),
+                    requirement_ids=("q1",),
+                    preservation_ids=("p1",),
+                ),
+            ),
+            requirements=(
+                RequirementBinding(
+                    requirement_id="q1",
+                    text="Edit target",
+                    disposition=RequirementDisposition.REPAIR,
+                    mandatory=True,
+                ),
+            ),
+            preservation=(
+                PreservationBinding(preservation_id="p1", text="Keep rest.", mandatory=True),
+            ),
+            selected_mask_transport=MaskTransport.NATIVE_MASK,
+            native_mask={
+                "image": ImagePayload(
+                    descriptor=ImageDescriptor(
+                        image_id="mask-1",
+                        role=ImageRole.NATIVE_MASK,
+                        sha256=mask_sha,
+                        media_type=ImageMediaType.PNG,
+                        size=ImageSize(width=width, height=height),
+                        byte_count=len(reviewed_mask),
+                    ),
+                    data=reviewed_mask,
+                ),
+                "region_ids": ("r1",),
+                "edit_ids": ("ed1",),
+            },
+            canvas=CanvasRequest(mode=CanvasMode.SOURCE_SIZE),
+            preservation_mode=PreservationMode.SEMANTIC,
+        )
+        sent = plan_sent_edit(
+            request,
+            reviewed_mask,
+            strategy,
+            size_multiple=bounds.size_multiple,
+            max_resolution=bounds.max_side,
+            max_pixels=bounds.max_pixels,
+            protected_masks=(protected_mask,),
+        )
+        assert sent.resize is not None
+        assert (sent.resize.sent_width, sent.resize.sent_height) == expected_sent
+        assert sent.resize.max_pixels == bounds.max_pixels
+        assert bounds.admits(*expected_sent)
+        assert is_planned_sent_source(
+            sent.request.source.data,
+            source_bytes,
+            strategy,
+            size_multiple=bounds.size_multiple,
+            max_resolution=bounds.max_side,
+            max_pixels=bounds.max_pixels,
+        )
+        if max_res is None:
+            assert not is_planned_sent_source(
+                sent.request.source.data,
+                source_bytes,
+                strategy,
+                size_multiple=bounds.size_multiple,
+            )
+
+        cand_bytes = _encode(Image.new("RGB", expected_sent, (240, 120, 60)))
+        inputs = replace(
+            _inputs(source_bytes, cand_bytes, sent.support_mask_png),
+            reviewed_support_mask_png=sent.reviewed_support_mask_png,
+            dilation_clip_png=sent.dilation_clip_png,
+            resize=sent.resize,
+        )
+        outcome = deterministic_composite(inputs, strategy)
+        measurements = verify_composite_outcome(inputs, outcome, max_image_pixels=width * height)
+        assert measurements.outside_mismatch_pixels == 0
+        assert (outcome.provenance.width, outcome.provenance.height) == (width, height)
+        assert outcome.provenance.max_pixels == bounds.max_pixels
+        dumped = outcome.provenance.model_dump(mode="json")
+        assert dumped["max_pixels"] == bounds.max_pixels
+        assert CompositeProvenance.model_validate(dumped) == outcome.provenance
+
+        report = verify_raw_candidate(
+            TechnicalVerificationRequest(
+                source_bytes=source_bytes,
+                candidate_bytes=outcome.final_png,
+                expected_source_sha256=source_sha,
+                claimed_candidate_sha256=outcome.provenance.final_sha256,
+                claimed_candidate_media_type="image/png",
+                expected_width=width,
+                expected_height=height,
+                max_candidate_bytes=10 << 20,
+                max_image_pixels=width * height,
+                support_mask_png=sent.support_mask_png,
+                protected_mask_png=protected_mask,
+                global_edit=False,
+                outside_support_mode="gate",
+                pixel_change_threshold=0,
+                max_outside_support_change_ratio=0.0,
+                max_protected_change_ratio=0.0,
+            )
+        )
+        assert report.outcome is TechnicalOutcome.PASSED
+        assert report.pixel_metrics is not None
+        assert report.pixel_metrics.outside_support_changed_pixels == 0
+        assert report.pixel_metrics.protected_changed_pixels == 0
+        by_id = {check.check_id: check.status for check in report.checks}
+        assert by_id[TechnicalCheckId.PROTECTED_REGION_CHANGES] is TechnicalCheckStatus.PASSED
+
+    # Legacy provenance dump without resize keeps max_pixels omitted.
+    legacy = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy()).provenance
+    assert "max_pixels" not in legacy.model_dump(mode="json")

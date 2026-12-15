@@ -154,12 +154,35 @@ def _sent_reference(
     return reference.model_copy(update={"image": replacement})
 
 
+def _effective_max_resolution(
+    strategy_max_resolution: int | None,
+    bound_max_resolution: int | None,
+) -> int | None:
+    if bound_max_resolution is not None and (
+        type(bound_max_resolution) is not int or bound_max_resolution < 1
+    ):
+        raise ValueError("route max resolution is invalid")
+    if strategy_max_resolution is None:
+        return bound_max_resolution
+    if bound_max_resolution is None:
+        return strategy_max_resolution
+    return min(strategy_max_resolution, bound_max_resolution)
+
+
+def _validated_max_pixels(max_pixels: int | None) -> int | None:
+    if max_pixels is not None and (type(max_pixels) is not int or max_pixels < 1):
+        raise ValueError("route max pixels is invalid")
+    return max_pixels
+
+
 def is_planned_sent_source(
     sent_data: bytes,
     reviewed_source: bytes,
     strategy: PreservationStrategy,
     *,
     size_multiple: int,
+    max_resolution: int | None = None,
+    max_pixels: int | None = None,
 ) -> bool:
     """Return whether ``sent_data`` is the reviewed source or its planned downscale.
 
@@ -168,9 +191,11 @@ def is_planned_sent_source(
     source, is not the planned one and must be refused before transport.
     """
 
+    effective_max_resolution = _effective_max_resolution(strategy.max_resolution, max_resolution)
+    _validated_max_pixels(max_pixels)
     if sent_data == reviewed_source:
         return True
-    if not strategy.is_composite or strategy.max_resolution is None:
+    if not strategy.is_composite or (effective_max_resolution is None and max_pixels is None):
         return False
     assert strategy.max_image_pixels is not None
     assert strategy.png_compress_level is not None
@@ -178,7 +203,12 @@ def is_planned_sent_source(
         decoded = canonical_rgba8(
             reviewed_source, max_image_pixels=strategy.max_image_pixels, role="source"
         )
-        target = sent_geometry(*decoded.rgba.size, strategy.max_resolution, size_multiple)
+        target = sent_geometry(
+            *decoded.rgba.size,
+            effective_max_resolution,
+            size_multiple,
+            max_pixels=max_pixels,
+        )
     except CompositeRefusalError:
         return False
     if target == decoded.rgba.size:
@@ -198,6 +228,8 @@ def plan_sent_edit(
     strategy: PreservationStrategy,
     *,
     size_multiple: int,
+    max_resolution: int | None = None,
+    max_pixels: int | None = None,
     should_stop: StopPredicate | None = None,
     user_mask_png: bytes | None = None,
     protected_masks: tuple[bytes, ...] = (),
@@ -219,9 +251,17 @@ def plan_sent_edit(
         raise TypeError("a sent edit plan requires the deterministic_composite strategy")
     assert strategy.max_image_pixels is not None
     assert strategy.png_compress_level is not None
+    effective_max_resolution = _effective_max_resolution(strategy.max_resolution, max_resolution)
+    _validated_max_pixels(max_pixels)
     size = request.source.descriptor.size
     width, height = size.width, size.height
-    sent_size = sent_geometry(width, height, strategy.max_resolution, size_multiple)
+    sent_size = sent_geometry(
+        width,
+        height,
+        effective_max_resolution,
+        size_multiple,
+        max_pixels=max_pixels,
+    )
     oversized_reference = strategy.max_resolution is not None and any(
         max(item.image.descriptor.size.width, item.image.descriptor.size.height)
         > strategy.max_resolution
@@ -273,7 +313,7 @@ def plan_sent_edit(
     resize: CompositeResize | None = None
     sent_mask_png = support_png
     if sent_size != (width, height):
-        assert strategy.max_resolution is not None
+        assert effective_max_resolution is not None or max_pixels is not None
         assert strategy.source_resample is not None
         source = canonical_rgba8(
             request.source.data, max_image_pixels=strategy.max_image_pixels, role="source"
@@ -297,9 +337,10 @@ def plan_sent_edit(
             sent_width=sent_size[0],
             sent_height=sent_size[1],
             size_multiple=size_multiple,
-            max_resolution=strategy.max_resolution,
+            max_resolution=effective_max_resolution,
             sent_source_sha256=sent_source.descriptor.sha256,
             source_resample=strategy.source_resample,
+            max_pixels=max_pixels,
         )
         update["source"] = sent_source
         update["regions"] = tuple(
