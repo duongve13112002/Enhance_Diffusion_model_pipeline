@@ -2115,6 +2115,12 @@
       "class": "test-only",
       "reason": "The unit test passes a 1024-byte capture limit from its fixture settings to verify written, deduplicated, and too_large capture outcomes; no runtime limit.",
       "call_sha256": "cab839e1cb52382086d7db9e94c40231009df8e0372817990c961c08f50741e4"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_sam_execution_failure_logs_closed_warning_without_sensitive_text::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "The unit test supplies a 1,000,000-byte synthetic support-preview budget while asserting that SAM execution failures log closed warning metadata without secret text.",
+      "call_sha256": "63d97de1bd942f6d9734f90f5818fe3a69cd70a90f74a802f873fab95020e27c"
     }
   ]
 }

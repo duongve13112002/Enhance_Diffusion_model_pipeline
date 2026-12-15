@@ -38,6 +38,7 @@ from image_correction.support_preview import (
     SupportPreviewError,
 )
 from tests.unit.test_correction_jobs_api import api_limits, authorize
+from tests.unit.test_missing_object_placement import _v6_edit_ledger
 from tests.unit.test_reviewed_fork import SAM, _decision, _packet, _planned_parent
 
 TEST_OPERATOR_OUTPUT_BYTES = 65_536
@@ -644,7 +645,6 @@ async def test_register_automatic_plan_hosted_on_placement_uses_host_contact_bas
     from tests.unit.reviewed_placement_fixtures import TEST_GUARD
     from tests.unit.test_correction_gate import UnusedQwenProvider
     from tests.unit.test_correction_runtime import composed_runtime
-    from tests.unit.test_missing_object_placement import _v6_edit_ledger
     from tests.unit.test_support_assembly import _capabilities
 
     src_buf = io.BytesIO()

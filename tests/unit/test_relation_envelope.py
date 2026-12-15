@@ -194,6 +194,7 @@ from tests.support.reviewed_fork_profile import affirmative_items
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit import test_support_preview as plural_fixtures
 from tests.unit.test_deterministic_composite import _inputs, _rgba, _strategy
+from tests.unit.test_language_fields_runtime import Judge
 from tests.unit.test_plural_decision_codec import decision_document
 from tests.unit.test_relation_reader import _settings as reader_settings
 from tests.unit.test_reviewed_ledger_simulation import _attempts as reader_attempts
@@ -2898,7 +2899,6 @@ def test_propose_relation_envelope_forwards_host_contact_base_fraction(
     from image_correction.requirement_reconciliation import reconcile_audit_plan
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
     from tests.unit.test_correction_runtime import composed_runtime
-    from tests.unit.test_language_fields_runtime import Judge
 
     img_buf = io.BytesIO()
     Image.new("RGB", (8, 8), (10, 10, 10)).save(img_buf, format="PNG")

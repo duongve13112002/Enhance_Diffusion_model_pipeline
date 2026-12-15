@@ -2813,7 +2813,7 @@
    "file": "src/image_correction/generation_acceptance.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 13,
+   "entries": 14,
    "reason": "Export list or display label; no user-language matching."
   },
   {
@@ -9959,7 +9959,10 @@
   {"file": "tests/unit/test_vast_flow_profile.py", "name": "DINO_FLOWS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_negplan_rc3_rc6.py", "name": "NEG01_FIXTURE", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_negplan_rc3_rc6.py", "name": "PLANFAIL_FIXTURE", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
-  {"file": "src/image_correction/deterministic_composite.py", "name": "NATIVE_ONLY_PRESERVATION", "class": "protocol-bound", "entries": 1, "reason": "Immutable protocol sentinel instance for PreservationStrategyName.NATIVE_ONLY with composite settings unset and mask_dilation_scope='all' (decision 973); profiles select native_only explicitly."}
+  {"file": "src/image_correction/deterministic_composite.py", "name": "NATIVE_ONLY_PRESERVATION", "class": "protocol-bound", "entries": 1, "reason": "Immutable protocol sentinel instance for PreservationStrategyName.NATIVE_ONLY with composite settings unset and mask_dilation_scope='all' (decision 973); profiles select native_only explicitly."},
+  {"file": "src/image_correction/generation_acceptance.py", "name": "_LEAK_STATUSES", "class": "protocol-bound", "entries": 2, "reason": "Closed candidate-leak status vocabulary recorded in generation acceptance evidence; machine status tokens, not natural-language text."},
+  {"file": "src/image_correction/visual_verifier.py", "name": "VisualVerifierSettings.watermark_check", "class": "protocol-bound", "entries": 1, "reason": "Closed configuration mode default ('off' or 'vlm_prompt') for VisualVerifierSettings.watermark_check forwarded from candidate_leak_check."},
+  {"file": "tests/unit/test_candidate_leak_check_config.py", "name": "LEAK_FIELDS", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
  ],
  "data_files": [],
  "reasons": {
