@@ -2924,6 +2924,20 @@ ABSENT_SELECTORS = SelectorBaseline("absent")
 UNREADABLE_SELECTORS = SelectorBaseline("unreadable")
 
 
+_SELECTOR_NONVISUAL_OVERLAP_DETAIL = "Source selector overlaps non_visual."
+
+
+def _is_nonvisual_selector_overlap_issue(issue: PlannerIssue) -> bool:
+    return (
+        issue.blocking
+        and issue.code == "binding_selector_scope"
+        and issue.role == "selector"
+        and issue.selector_index is not None
+        and bool(issue.spans)
+        and issue.detail == _SELECTOR_NONVISUAL_OVERLAP_DETAIL
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class NegativeScopeBaseline:
     declared: frozenset[NegativeScopeBinding]
@@ -2937,6 +2951,13 @@ class NegativeScopeBaseline:
     # Spans of unflagged predicate negatives with empty depends_on tolerated so a repair can move
     # unanchored preservation/negation prose to non_visual.
     participantless_predicate_spans: frozenset[Span] = frozenset()
+    # Uncovered prompt spans on a v16 edit attempt so repair can declare missed filler in non_visual
+    # while holding requirements and selectors frozen.
+    uncovered_spans: frozenset[Span] = frozenset()
+    # Valid v16 edit selector spans that overlapped non_visual on attempt 0 so repair can drop the
+    # redundant non_visual overlap while keeping those exact selectors and requirements frozen.
+    nonvisual_selector_spans: frozenset[Span] = frozenset()
+    before_non_visual_spans: tuple[Span, ...] = ()
 
     @property
     def repair_evidence(self) -> Literal["absent", "recoverable"] | None:
@@ -2968,6 +2989,7 @@ def selector_baseline(
     omit_removal_carriers_for: frozenset[Span] = frozenset(),
     participantless_predicate_spans: frozenset[Span] = frozenset(),
     include_non_visual: bool = True,
+    allow_nonvisual_selector_overlap: bool = False,
     edit_instruction: bool | None = None,
 ) -> SelectorBaseline:
     if payload.source_selectors is None:
@@ -2978,7 +3000,12 @@ def selector_baseline(
     effective_edit = (
         bool(payload.source_selectors) if edit_instruction is None else edit_instruction
     )
-    _, issues, _, trace = _resolve_planner_reply(original, payload, edit_instruction=effective_edit)
+    _, issues, _, trace = _resolve_planner_reply(
+        original,
+        payload,
+        edit_instruction=effective_edit,
+        allow_nonvisual_selector_overlap=allow_nonvisual_selector_overlap,
+    )
     if (
         any(
             issue.blocking and (issue.item is not None or issue.selector_index is not None)
@@ -3489,6 +3516,12 @@ def _scope_free_contextual_declarations(
             relation_problem == "relation_incomplete" and row.relation_anchor is not None
         ):
             scalars.pop("relation_type", None)
+        if {"kind", "change_kind", "requested_edit", "role"}.isdisjoint(unreadable):
+            allowed_roles, role_need = contextual_role_rule(row)
+            if (
+                row.role not in allowed_roles or not _role_need_met(row, role_need)
+            ) and _role_conflict_is_repairable(row):
+                scalars.pop("role", None)
         for name, value in scalars.items():
             normalized = unicodedata.normalize("NFC", value) if isinstance(value, str) else value
             declarations.add(json.dumps((key, name, normalized)))
@@ -3579,25 +3612,23 @@ def _alnum_offsets(raw: str, spans: Iterable[Span]) -> set[int]:
     return {pos for start, end in spans for pos in range(start, end) if raw[pos].isalnum()}
 
 
-def _non_visual_only_absorbs_predicate_spans(
+def _non_visual_only_absorbs_spans(
     original: PromptEnvelope,
-    first_payload: RequirementPlannerPayload,
+    before_non_visual_spans: Sequence[Span],
     repaired: RequirementPlannerPayload,
-    participantless_spans: frozenset[Span],
     *,
+    allowed_added_spans: frozenset[Span] = frozenset(),
+    removable_spans: frozenset[Span] = frozenset(),
     edit_instruction: bool | None = None,
 ) -> bool:
-    before_edit = (
-        bool(first_payload.source_selectors) if edit_instruction is None else edit_instruction
-    )
     after_edit = bool(repaired.source_selectors) if edit_instruction is None else edit_instruction
-    _, _, _, before = _resolve_planner_reply(original, first_payload, edit_instruction=before_edit)
     _, _, _, after = _resolve_planner_reply(original, repaired, edit_instruction=after_edit)
     raw = original.raw_content
-    before_nv = _alnum_offsets(raw, before.non_visual_spans)
+    before_nv = _alnum_offsets(raw, before_non_visual_spans)
     after_nv = _alnum_offsets(raw, after.non_visual_spans)
-    allowed = before_nv | _alnum_offsets(raw, participantless_spans)
-    return before_nv <= after_nv <= allowed
+    required = before_nv - _alnum_offsets(raw, removable_spans)
+    allowed = before_nv | _alnum_offsets(raw, allowed_added_spans)
+    return required <= after_nv <= allowed
 
 
 def repair_changes_selectors(
@@ -3625,6 +3656,16 @@ def repair_changes_selectors(
         if baseline is not None and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
         else frozenset()
     )
+    uncovered = (
+        baseline.uncovered_spans
+        if baseline is not None and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        else frozenset()
+    )
+    nonvisual_selectors = (
+        baseline.nonvisual_selector_spans
+        if baseline is not None and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        else frozenset()
+    )
     after = selector_baseline(
         original,
         repaired,
@@ -3649,49 +3690,91 @@ def repair_changes_selectors(
         or first.selectors != after.selectors
     ):
         return True
-    if first.declaration_sha256 == after.declaration_sha256:
+    allow_nv_repair = bool(
+        uncarried_removal_spans or participantless or uncovered or nonvisual_selectors
+    )
+    if first.declaration_sha256 == after.declaration_sha256 and not allow_nv_repair:
         return False
-    if (
-        (uncarried_removal_spans or participantless)
-        and first_payload is not None
-        and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
-        and first_payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
-    ):
-        first_base = selector_baseline(
-            original,
-            first_payload,
-            missing_negative_spans=missing,
-            role_conflict_spans=role_conflicts,
-            omit_removal_carriers_for=uncarried_removal_spans,
-            participantless_predicate_spans=participantless,
-            include_non_visual=not participantless,
-            edit_instruction=edit_instruction,
-        )
+    if allow_nv_repair and repaired.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+        allow_nv_flex = bool(participantless or uncovered or nonvisual_selectors)
+        if uncarried_removal_spans:
+            if (
+                first_payload is None
+                or first_payload.contract_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+            ):
+                return True
+            first_base = selector_baseline(
+                original,
+                first_payload,
+                missing_negative_spans=missing,
+                role_conflict_spans=role_conflicts,
+                omit_removal_carriers_for=uncarried_removal_spans,
+                participantless_predicate_spans=participantless,
+                include_non_visual=not allow_nv_flex,
+                allow_nonvisual_selector_overlap=bool(nonvisual_selectors),
+                edit_instruction=edit_instruction,
+            )
+            if first_base.state != "present" or first_base.declaration_sha256 is None:
+                return True
+            first_sha = first_base.declaration_sha256
+        elif (
+            first_payload is not None
+            and first_payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
+        ):
+            first_base = selector_baseline(
+                original,
+                first_payload,
+                missing_negative_spans=missing,
+                role_conflict_spans=role_conflicts,
+                participantless_predicate_spans=participantless,
+                include_non_visual=False,
+                allow_nonvisual_selector_overlap=bool(nonvisual_selectors),
+                edit_instruction=edit_instruction,
+            )
+            if first_base.state != "present" or first_base.declaration_sha256 is None:
+                return True
+            first_sha = first_base.declaration_sha256
+        elif allow_nv_flex and first.declaration_sha256 is not None:
+            first_sha = first.declaration_sha256
+        else:
+            return True
+
         after_base = selector_baseline(
             original,
             repaired,
             missing_negative_spans=missing,
             role_conflict_spans=role_conflicts,
             omit_removal_carriers_for=uncarried_removal_spans,
-            include_non_visual=not participantless,
+            include_non_visual=not allow_nv_flex,
             edit_instruction=edit_instruction,
         )
-        if (
-            first_base.state != "present"
-            or after_base.state != "present"
-            or first_base.declaration_sha256 is None
-            or first_base.declaration_sha256 != after_base.declaration_sha256
-        ):
+        if after_base.state != "present" or after_base.declaration_sha256 != first_sha:
             return True
-        return bool(
-            participantless
-            and not _non_visual_only_absorbs_predicate_spans(
+        if not allow_nv_flex:
+            return False
+        before_nv_spans: tuple[Span, ...] = (
+            baseline.before_non_visual_spans if baseline is not None else ()
+        )
+        if not before_nv_spans and first_payload is not None:
+            before_edit = (
+                bool(first_payload.source_selectors)
+                if edit_instruction is None
+                else edit_instruction
+            )
+            _, _, _, before_trace = _resolve_planner_reply(
                 original,
                 first_payload,
-                repaired,
-                participantless,
-                edit_instruction=edit_instruction,
+                edit_instruction=before_edit,
+                allow_nonvisual_selector_overlap=bool(nonvisual_selectors),
             )
+            before_nv_spans = before_trace.non_visual_spans
+        return not _non_visual_only_absorbs_spans(
+            original,
+            before_nv_spans,
+            repaired,
+            allowed_added_spans=participantless | uncovered,
+            removable_spans=nonvisual_selectors,
+            edit_instruction=edit_instruction,
         )
     return True
 
@@ -3743,11 +3826,40 @@ def negative_scope_baseline(
         bound, issues, _, trace = _resolve_planner_reply(
             original, payload, edit_instruction=effective_edit
         )
+    contextual_edit = (
+        payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION and effective_edit
+    )
+    nonvisual_overlap_issues = [
+        issue for issue in issues if _is_nonvisual_selector_overlap_issue(issue)
+    ]
     if any(
-        issue.blocking and (issue.item in protected or issue.selector_index is not None)
+        issue.blocking
+        and (issue.item in protected or issue.selector_index is not None)
+        and not _is_nonvisual_selector_overlap_issue(issue)
         for issue in issues
-    ):
+    ) or (nonvisual_overlap_issues and not contextual_edit):
         return None
+    nonvisual_selector_spans: frozenset[Span] = frozenset()
+    effective_trace = trace
+    if nonvisual_overlap_issues:
+        _, recovered_issues, _, recovered_trace = _resolve_planner_reply(
+            original,
+            payload,
+            edit_instruction=effective_edit,
+            allow_nonvisual_selector_overlap=True,
+        )
+        if (
+            any(
+                issue.blocking and (issue.item in protected or issue.selector_index is not None)
+                for issue in recovered_issues
+            )
+            or not recovered_trace.source_selectors
+        ):
+            return None
+        nonvisual_selector_spans = frozenset(
+            (selector.start, selector.end) for selector in recovered_trace.source_selectors
+        )
+        effective_trace = recovered_trace
     ids = {_bound_key(item): _bound_requirement_id(original, item) for item in bound}
     declared: set[NegativeScopeBinding] = set()
     untyped: dict[tuple[int, int], UntypedNegativeScope] = {}
@@ -3794,12 +3906,19 @@ def negative_scope_baseline(
         if payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
         else frozenset()
     )
+    uncovered_spans = (
+        frozenset((start, end) for _, start, end in effective_trace.uncovered)
+        if contextual_edit
+        else frozenset()
+    )
+    allow_nv_flex = bool(participantless_spans or uncovered_spans or nonvisual_selector_spans)
     selectors = selector_baseline(
         original,
         payload,
         role_conflict_spans=role_conflict_spans,
         participantless_predicate_spans=frozenset(participantless_spans),
-        include_non_visual=not participantless_spans,
+        include_non_visual=not allow_nv_flex,
+        allow_nonvisual_selector_overlap=bool(nonvisual_selector_spans),
         edit_instruction=edit_instruction,
     )
     if selectors.state == "unreadable":
@@ -3810,6 +3929,9 @@ def negative_scope_baseline(
         selectors=selectors,
         role_conflict_spans=role_conflict_spans,
         participantless_predicate_spans=frozenset(participantless_spans),
+        uncovered_spans=uncovered_spans,
+        nonvisual_selector_spans=nonvisual_selector_spans,
+        before_non_visual_spans=effective_trace.non_visual_spans,
     )
 
 
@@ -4021,6 +4143,7 @@ def _resolve_planner_reply(
     *,
     edit_instruction: bool = False,
     order_verdicts: OrderCheckVerdicts | None = None,
+    allow_nonvisual_selector_overlap: bool = False,
 ) -> tuple[
     tuple[BoundRequirement, ...],
     tuple[PlannerIssue, ...],
@@ -4288,6 +4411,7 @@ def _resolve_planner_reply(
             if index in bound_items and index not in conflicting_items and index not in duplicate
         },
         nonvisual_spans,
+        allow_nonvisual_overlap=allow_nonvisual_selector_overlap,
     )
     issues.extend(selector_issues)
     if edit_instruction and payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
@@ -4482,6 +4606,8 @@ def _bind_source_selectors(
     places: Mapping[int, Span],
     bound: Mapping[int, BoundRequirement],
     nonvisual: Sequence[Span],
+    *,
+    allow_nonvisual_overlap: bool = False,
 ) -> tuple[tuple[BoundSourceSelector, ...], tuple[PlannerIssue, ...]]:
     proposals = payload.source_selectors or ()
     if not proposals:
@@ -4603,7 +4729,7 @@ def _bind_source_selectors(
             )
         ):
             span = None
-        if span is None or any(_selector_overlap(span, other) for other in nonvisual):
+        if span is None:
             issues.append(issue)
             continue
         conflict = next(
@@ -4632,6 +4758,19 @@ def _bind_source_selectors(
         ):
             issues.append(issue)
             continue
+        if not allow_nonvisual_overlap:
+            nonvisual_overlaps = tuple(
+                other for other in nonvisual if _selector_overlap(span, other)
+            )
+            if nonvisual_overlaps:
+                issues.append(
+                    replace(
+                        issue,
+                        detail=_SELECTOR_NONVISUAL_OVERLAP_DETAIL,
+                        spans=nonvisual_overlaps,
+                    )
+                )
+                continue
         selected.append(
             BoundSourceSelector(
                 segment=selector.segment,
@@ -4646,27 +4785,29 @@ def _bind_source_selectors(
                 remove_count=count,
             )
         )
-    # Detect omitted material between declarations on selector-bearing segments. This is a
-    # structural rejection only. A complete set of spans cannot establish semantic coverage.
-    for admitted in selected:
-        segment = segments[admitted.segment]
-        evidence = sorted(
-            [*places.values(), *nonvisual, *((item.start, item.end) for item in selected)]
-        )
-        if _has_uncovered_material(raw, segment, evidence):
-            issues.append(
-                PlannerIssue(
-                    "binding_selector_scope",
-                    admitted.segment,
-                    "Selector segment has undeclared text.",
-                    role="selector",
-                    selector_index=next(
-                        index
-                        for index, item in enumerate(proposals)
-                        if item.segment == admitted.segment
-                    ),
-                )
+    # Detect omitted material between declarations on selector-bearing segments in pre-v16
+    # replies; v16 validates edit-segment coverage directly via ``segment_uncovered`` while
+    # preserving valid selectors so repair remains eligible.
+    if payload.contract_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+        for admitted in selected:
+            segment = segments[admitted.segment]
+            evidence = sorted(
+                [*places.values(), *nonvisual, *((item.start, item.end) for item in selected)]
             )
+            if _has_uncovered_material(raw, segment, evidence):
+                issues.append(
+                    PlannerIssue(
+                        "binding_selector_scope",
+                        admitted.segment,
+                        "Selector segment has undeclared text.",
+                        role="selector",
+                        selector_index=next(
+                            index
+                            for index, item in enumerate(proposals)
+                            if item.segment == admitted.segment
+                        ),
+                    )
+                )
     return (() if issues else tuple(sorted(selected, key=lambda item: item.start))), tuple(issues)
 
 

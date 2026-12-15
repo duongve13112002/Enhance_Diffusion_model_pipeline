@@ -433,7 +433,9 @@ async def test_reconstructed_v16_replay(
         qwen=unsafe,
         wire_revision="v16",
         include_source_image=False,
-        max_attempts=1 if job == "gen-cnt-01" else 2,
+        # gen-cnt-01 (binding_ambiguous) and neg-01 (segment_uncovered with valid selectors)
+        # remain repair-eligible when max_attempts >= 2; this fixture tests a 1-reply refusal.
+        max_attempts=1 if job in {"gen-cnt-01", "neg-01"} else 2,
         primary_repair_attempts=0,
     ).plan(request)
     assert refusal.decision is PlannerServiceDecision.NEEDS_REVIEW

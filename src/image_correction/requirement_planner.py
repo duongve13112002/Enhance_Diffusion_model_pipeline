@@ -2202,12 +2202,13 @@ def _unmet_obligations(
         for item in requirement_rows
         if item.source.start is not None and item.source.end is not None
     ]
-    folded_remove_events = {
-        (fragment.start, fragment.end)
+    folded_edit_events = {
+        (fragment.start, fragment.end, fragment.change_kind)
         for fragment in folded_fragments
         if getattr(fragment, "reason", None) == "edit_verb_event"
         and getattr(fragment, "kind", None) is RequirementKind.EVENT
-        and getattr(fragment, "change_kind", None) is ChangeKind.OBJECT_REMOVE
+        and getattr(fragment, "change_kind", None)
+        in {ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE}
     }
     absorbed_remove_carriers = [
         (item.source.start, item.source.end)
@@ -2250,12 +2251,12 @@ def _unmet_obligations(
             return True
         if (
             obligation.kind is RequirementKind.EVENT
-            and obligation.change_kind is ChangeKind.OBJECT_REMOVE
+            and obligation.change_kind in {ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE}
             and (obligation.start, obligation.end) in flagged_events
         ):
-            if (obligation.start, obligation.end) in folded_remove_events:
+            if (obligation.start, obligation.end, obligation.change_kind) in folded_edit_events:
                 return True
-            if any(
+            if obligation.change_kind is ChangeKind.OBJECT_REMOVE and any(
                 start <= obligation.start and obligation.end <= end
                 for start, end in absorbed_remove_carriers
             ):
@@ -3099,6 +3100,19 @@ def _feedback_text(
             "change_kind object_remove, count_basis removed, depends_on naming that entity "
             "index); point any removal command event's covered_by at that carrier"
         )
+    if issue.code == "binding_selector_scope" and issue.spans:
+        detail = issue.detail
+        if raw is not None:
+            snippets = [
+                f"{raw[start:end]!r}" for start, end in issue.spans if 0 <= start < end <= len(raw)
+            ]
+            if snippets:
+                detail = (
+                    f"{detail} Overlapping non_visual text: {', '.join(snippets)}. "
+                    "Remove the overlapping text from non_visual while keeping "
+                    "source_selectors and requirements unchanged"
+                )
+        return f"{where}: {issue.code}: {detail}"
     if issue.code.startswith("binding_") or issue.code in OPERATION_ISSUE_CODES:
         return f"{where}: {issue.code}: {issue.detail}"
     if issue.code == "segment_not_atomic":
@@ -3462,6 +3476,8 @@ def _review_ledger(
             **base.model_dump(mode="python"),
             "status": LedgerStatus.NEEDS_REVIEW,
             "coverage_verdict": coverage_verdict or base.coverage_verdict,
+            "source_selectors": (),
+            "source_selector_count": 0,
             "diagnostics": tuple(diagnostics.values()),
             "planner_attempts": attempts,
         }
