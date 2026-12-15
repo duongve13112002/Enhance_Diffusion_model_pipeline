@@ -21,7 +21,14 @@ on:
   # User decision 118 (2026-10-02): pushes and pull requests run Ubuntu only. The
   # Windows leg runs, together with Ubuntu, through this manual dispatch whenever a feature is complete
   # and before a release, because Windows minutes cost more of the private-repo quota.
+  # Decision 982 (2026-12-15): optional run_windows input (default true) lets manual runs skip Windows.
   workflow_dispatch:
+    inputs:
+      run_windows:
+        description: "Run Windows leg alongside Ubuntu (Decision 118 default true)"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,7 +40,8 @@ permissions:
 env:
   # Decision 269: number of test shards per OS; equals the length of matrix.shard.
   # Decision 390 (2026-10-16): 4 shards per OS, because 2 shards took close to 2 hours.
-  CI_SHARD_TOTAL: "4"
+  # Decision 982 (2026-12-15): 8 duration-balanced shards per OS to bring runtime to ~15-25 min.
+  CI_SHARD_TOTAL: "8"
 
 jobs:
   test:
@@ -47,10 +55,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["windows-latest", "ubuntu-24.04"]') || fromJSON('["ubuntu-24.04"]') }}
+        os: ${{ github.event_name == 'workflow_dispatch' && inputs.run_windows != false && inputs.run_windows != 'false' && fromJSON('["windows-latest", "ubuntu-24.04"]') || fromJSON('["ubuntu-24.04"]') }}
         # User decision 269 (2026-10-11): the test step runs as parallel shards per OS.
-        # The workflow-level CI_SHARD_TOTAL must equal the length of this list.
-        shard: [1, 2, 3, 4]
+        # Decision 982 (2026-12-15): 8 shards per OS; CI_SHARD_TOTAL must equal the length of this list.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PIP_REQUIRE_VIRTUALENV: "1"
       PYTHONNOUSERSITE: "1"
@@ -146,13 +154,12 @@ jobs:
           $env:TMP = $env:TEMP
           $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
-          # Decision 118: two xdist workers match the 2-core private-repo runner, the
-          # slowest tests are listed for follow-up, and the 85% coverage gate is measured
-          # on Ubuntu only because coverage tracing slows the Windows leg most. Tests
-          # marked serial_lifecycle (tests/conftest.py) start real owned child processes
-          # under short deadlines, so they run afterwards on one worker. Decision 269:
-          # each job runs one shard of the test files (scripts/ci_test_shard.py); a shard
-          # without serial_lifecycle tests makes the second pytest exit 5 (no tests).
+          # Decision 982: -n auto uses all runner cores for non-serial tests, while the 85%
+          # coverage gate stays Ubuntu-only because tracing slows Windows most. Tests marked
+          # serial_lifecycle (tests/conftest.py) start real owned child processes under short
+          # deadlines, so they run afterwards on one worker. Decision 269: each job runs one
+          # duration-balanced shard (scripts/ci_test_shard.py); a shard without serial_lifecycle
+          # tests makes the second pytest exit 5 (no tests).
           & $python scripts/ci_test_shard.py --index ${{ matrix.shard }} --total $env:CI_SHARD_TOTAL --output .tmp/ci-shard.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $shardArgs = "@.tmp/ci-shard.txt"
@@ -170,7 +177,7 @@ jobs:
           # the running test, memory and load, so a frozen process or runner shows in the log.
           if (-not $IsWindows) { $env:CI_HEARTBEAT_SECONDS = "120" }
           [string[]]$stall = if ($IsWindows) { @("-q") } else { @("-v", "-o", "faulthandler_timeout=600", "-o", "faulthandler_exit_on_timeout=true") }
-          & $python -m pytest -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" @stall @cov $shardArgs
+          & $python -m pytest -rfE --tb=line -n auto --durations=30 -m "not serial_lifecycle" @stall @cov $shardArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [string[]]$covAppend = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-append", "--cov-report=", "--cov-fail-under=0") }
           & $python -m pytest -rfE --tb=line --durations=15 -m serial_lifecycle @stall @covAppend $shardArgs
