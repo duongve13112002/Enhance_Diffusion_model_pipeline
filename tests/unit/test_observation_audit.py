@@ -1764,7 +1764,7 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
 
 
 def test_untagged_and_unflagged_rows_restrict_actions_and_refuse_invalid_edits() -> None:
-    untagged = ledger(tagged=False)
+    untagged = ledger(tagged=False).model_copy(update={"planner_payload_version": "5"})
     schema = edit_schema(untagged, (0, 1, 2, 3), policy())["properties"]
     for key in ("r0", "r1", "r2", "r3"):
         row_schema = schema[key]
@@ -2247,3 +2247,55 @@ def test_wire05_empty_policy_change_kinds_respects_change_kind_ceiling_without_c
     assert transport.calls[1]["response_schema"]["properties"]["r3"]["properties"]["action"][
         "enum"
     ] == ["needs_human", "already_ok"]
+
+
+@pytest.mark.parametrize("version", ["5", "6"])
+def test_ungated_assemble_audit_plan_accepts_untagged_selector_ledger_and_gated_refuses(
+    version: str,
+) -> None:
+    untagged = ledger(tagged=False).model_copy(update={"planner_payload_version": version})
+    verdicts = _verdicts(WRONG, SAT, ABSENT, WRONG)
+    proposals = {
+        0: EditProposal(
+            "existing_object",
+            "fox",
+            EditOperationKind.ATTRIBUTE,
+            "Make the fox red.",
+            selection=RegionSelection.ONE,
+        ),
+        3: EditProposal("whole_image", "scene", None, "Change the lighting to twilight."),
+    }
+    ungated = assemble_audit_plan(ledger=untagged, verdicts=verdicts, proposals=proposals)
+    assert ungated["recommendation"] == "edit" and len(ungated["edits"]) == 2
+
+    gated_policy = assemble_audit_plan(
+        ledger=untagged, verdicts=verdicts, proposals=proposals, policy=policy()
+    )
+    assert gated_policy["recommendation"] == "review" and not gated_policy["edits"]
+
+    ceiling = grants_from_pairs({(ChangeKind.ATTRIBUTE, ChangeScope.TARGET)})
+    gated_ceiling = assemble_audit_plan(
+        ledger=untagged, verdicts=verdicts, proposals=proposals, change_kind_ceiling=ceiling
+    )
+    assert gated_ceiling["recommendation"] == "review" and not gated_ceiling["edits"]
+
+
+@pytest.mark.parametrize("version", ["3", "4"])
+def test_legacy_untagged_rows_preserve_edit_actions_except_negative_and_global(
+    version: str,
+) -> None:
+    legacy = ledger(tagged=False).model_copy(update={"planner_payload_version": version})
+    schema = edit_schema(legacy, (0, 1, 2, 3), policy())["properties"]
+    for key in ("r0", "r1"):
+        actions = schema[key]["properties"]["action"]["enum"]
+        assert "add_missing_object" in actions and "existing_object:attribute" in actions
+        assert "selection" in schema[key]["required"]
+    for key in ("r2", "r3"):
+        assert schema[key]["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
+        assert "selection" not in schema[key]["required"]
+
+    v6_untagged = ledger(tagged=False).model_copy(update={"planner_payload_version": "6"})
+    v6_schema = edit_schema(v6_untagged, (0, 1, 2, 3), policy())["properties"]
+    for key in ("r0", "r1", "r2", "r3"):
+        assert v6_schema[key]["properties"]["action"]["enum"] == ["needs_human", "already_ok"]
+        assert "selection" not in v6_schema[key]["required"]

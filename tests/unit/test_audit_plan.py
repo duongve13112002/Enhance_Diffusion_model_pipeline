@@ -598,3 +598,71 @@ def test_context_source_registries_are_immutable_disjoint_and_authorized() -> No
         validation_context(
             policy=CorrectionPolicy(allow_global_edit="yes")  # type: ignore[arg-type]
         )
+
+
+def test_host_relation_is_application_owned_and_hidden_from_model_schema() -> None:
+    region_properties = AuditPlan.model_json_schema()["$defs"]["RegionProposal"]["properties"]
+    assert "host_relation" not in region_properties
+
+    payload = valid_plan()
+    payload["requirements"].append(  # type: ignore[union-attr]
+        {
+            "id": "q3",
+            "kind": "entity",
+            "text": "The park setting",
+            "source": {
+                "kind": "user_prompt",
+                "ref": "original_prompt",
+                "span": "in a park",
+            },
+            "depends_on": [],
+            "status": "violated",
+            "evidence": "The park setting is missing.",
+            "observation_type": "not_observed",
+        }
+    )
+    payload["entities"].append(  # type: ignore[union-attr]
+        {
+            "id": "e2",
+            "description": "The requested park setting",
+            "visibility": "not_observed",
+            "box_xyxy_norm": None,
+        }
+    )
+    payload["regions"].append(  # type: ignore[union-attr]
+        {
+            "id": "r2",
+            "kind": "placement",
+            "target_entity_ids": ["e2"],
+            "sam_text": None,
+            "selection": None,
+            "selector_box_xyxy_norm": None,
+            "parent_region_id": "r1",
+            "box_xyxy_norm": [0.3, 0.2, 0.5, 0.4],
+            "purpose": "Place the park setting relative to the person.",
+            "host_relation": "on",
+        }
+    )
+    payload["edits"].append(  # type: ignore[union-attr]
+        {
+            "id": "ed2",
+            "requirement_ids": ["q3"],
+            "operation": "add",
+            "target_entity_ids": ["e2"],
+            "region_ids": ["r2"],
+            "reference_ids": [],
+            "change_instruction": "Add the requested park setting.",
+            "preserve_content": ["The person at image center"],
+        }
+    )
+    context = validation_context(policy={"placement_approval": "approved_scope"})
+
+    with pytest.raises(ValidationError) as exc_info:
+        AuditPlan.validate_model_reply(payload, context=context)
+    assert any(
+        err["type"] == "extra_forbidden" and err["loc"] == ("regions", 1, "host_relation")
+        for err in exc_info.value.errors()
+    )
+
+    plan = AuditPlan.validate_payload(payload, context=context)
+    assert plan.regions[1].host_relation == "on"

@@ -1163,13 +1163,17 @@ class AuditPlan(_PlanData):
                 ((name,), payload[name])
                 for name in sorted(APPLICATION_OWNED_PLAN_FIELDS & payload.keys())
             ]
-            edits = payload.get("edits")
-            if isinstance(edits, (list, tuple)):
-                owned.extend(
-                    (("edits", index, "preserve_requirement_ids"), edit["preserve_requirement_ids"])
-                    for index, edit in enumerate(edits)
-                    if isinstance(edit, Mapping) and "preserve_requirement_ids" in edit
-                )
+            for container, field in (
+                ("regions", "host_relation"),
+                ("edits", "preserve_requirement_ids"),
+            ):
+                items = payload.get(container)
+                if isinstance(items, (list, tuple)):
+                    owned.extend(
+                        ((container, index, field), item[field])
+                        for index, item in enumerate(items)
+                        if isinstance(item, Mapping) and field in item
+                    )
             if owned:
                 raise ValidationError.from_exception_data(
                     cls.__name__,
@@ -1195,7 +1199,9 @@ class AuditPlan(_PlanData):
         kinds["enum"] = [item for item in kinds["enum"] if item != RegionKind.EDITOR_PLACED]
         selections = schema["$defs"]["RegionSelection"]
         selections["enum"] = [item for item in selections["enum"] if item != RegionSelection.COUNT]
-        schema["$defs"]["RegionProposal"]["properties"].pop("selection_count")
+        region_properties = schema["$defs"]["RegionProposal"]["properties"]
+        region_properties.pop("selection_count")
+        region_properties.pop("host_relation")
         schema["properties"].pop("edit_job")
         version = schema["properties"]["schema_version"]
         title = version["title"]

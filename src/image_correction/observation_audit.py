@@ -831,7 +831,12 @@ def _row_actions(
         allow_global=allow_global,
         effective_kinds=admissible_kinds,
     )
-    if attribute is None and intent is None:
+    legacy_untagged = (
+        requirement.change_kind is None
+        and requirement.kind not in {RequirementKind.NEGATIVE, RequirementKind.GLOBAL}
+        and ledger.planner_payload_version not in SELECTOR_PAYLOAD_VERSIONS
+    )
+    if attribute is None and intent is None and not legacy_untagged:
         return ["needs_human", "already_ok"]
     disallowed: set[str] = set()
     if ledger.edit_job is not None and (
@@ -1913,9 +1918,6 @@ def _proposal_admissible_reason(
         return None
     requirement = ledger.requirements[index]
     attested_scope = attested_removals.get(requirement.id)
-    enforce_untagged = (
-        effective_kinds is not None or ledger.planner_payload_version in SELECTOR_PAYLOAD_VERSIONS
-    )
     if requirement.id in replacements:
         if replacements[requirement.id] is None:
             return f"Requirement {requirement.id} has no bound replacement source."
@@ -1982,7 +1984,7 @@ def _proposal_admissible_reason(
         return f"Requirement {requirement.id} is an unflagged negative without edit authority."
     kind = requirement.change_kind
     if kind is None:
-        if enforce_untagged:
+        if effective_kinds is not None:
             return f"Requirement {requirement.id} has no change kind for automatic editing."
         return None
     scope = (
