@@ -79,7 +79,8 @@
     "review:tools/agent-workflow/hooks/guard_config.py:<module>:DEFAULT_PATH": "The guard loader selects its committed guard_config.json input artifact when invoked without an explicit alternate file.",
     "review:tools/agent-workflow/hooks/pm_invariants.py:<module>:DEFAULT_CONFIG": "The invariants hook uses its committed pm_invariants_config.json input artifact by default and validates an explicit alternate file.",
     "review:tools/agent-workflow/tests/test_cli_worker_codex.py:<module>:DEFAULT_HOME": "The Codex worker test fixture uses the explicit CLI-owned home token when constructing validation cases.",
-    "process-exit-status": "Accepted exit status of a spawned process: zero is the success convention of POSIX and Windows; a caller widens it per command and the default makes no provider, model, cost, path or acceptance choice."
+    "process-exit-status": "Accepted exit status of a spawned process: zero is the success convention of POSIX and Windows; a caller widens it per command and the default makes no provider, model, cost, path or acceptance choice.",
+    "verifier-watermark-prompt-mode": "Internal prompt-clause toggle on VisualVerifierSettings kept at 'off' for non-generation callers (count/edit verifiers) while GenerationCandidateLeakCheckSettings in config.py requires the profile field explicitly and visual_composition forwards it."
   },
   "rows": [
     {
@@ -585,6 +586,12 @@
       "class": "protocol-bound",
       "reason": "record-state",
       "default": "'V06'"
+    },
+    {
+      "key": "field-default::image_correction/visual_verifier.py::VisualVerifierSettings::watermark_check",
+      "class": "protocol-bound",
+      "reason": "verifier-watermark-prompt-mode",
+      "default": "'off'"
     },
     {
       "key": "field-default::image_correction/vlm_prompts.py::PromptBudget::max_system_bytes",

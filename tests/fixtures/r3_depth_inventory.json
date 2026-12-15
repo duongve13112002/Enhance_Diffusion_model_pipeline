@@ -105,6 +105,16 @@
     "reason": "R3-ADD-OPTIONS option 4 VLM negation reply: request wire depth after a 65,536-character cap; duplicate keys and non-finite constants refused."
   },
   {
+    "file": "auto_reference_split_replay.py",
+    "function": "_has_count_reply_fields",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Count reply JSON probe in split replay: explicit MAX_REQUEST_JSON_DEPTH bound before schema validation; ValueError and RecursionError fail closed to False."
+  },
+  {
     "file": "auto_reference_synthesis.py",
     "function": "_synthesize_absent",
     "parser": "json.loads",

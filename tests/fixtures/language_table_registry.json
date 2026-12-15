@@ -8116,6 +8116,7 @@
   {"file": "tests/unit/test_generation_enhancement.py", "name": "COUNT_ITEMS", "class": "test-only", "entries": 6, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-08.md:61."},
   {"file": "tests/unit/test_generation_enhancement.py", "name": "IDS", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-08.md:63."},
   {"file": "tests/unit/test_generation_enhancement.py", "name": "ROOM_ITEMS", "class": "test-only", "entries": 8, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_generation_enhancement.py", "name": "V03_IDS", "class": "test-only", "entries": 1, "reason": "Test-owned prompt-enhancer V03 template ID fixture alongside IDS (V02), outside the runtime package."},
   {"file": "tests/unit/test_generation_entity_span_rows.py", "name": "PHO_ITEMS", "class": "test-only", "entries": 22, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_generation_first_intact.py", "name": "DAMAGE", "class": "test-only", "entries": 2, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-08.md:69."},
   {"file": "tests/unit/test_generation_http_client.py", "name": "IDENTITY", "class": "test-only", "entries": 4, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-08.md:70."},

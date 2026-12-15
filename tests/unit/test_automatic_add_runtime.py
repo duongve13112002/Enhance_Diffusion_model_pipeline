@@ -25,6 +25,7 @@ from image_correction.candidate_coordinator import (
 from image_correction.correction_gate import PreEditorStatus
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_runtime import CorrectionRuntimeError
+from tests.unit import test_missing_object_placement as mp
 from tests.unit.test_automatic_add_record import automatic_job
 from tests.unit.test_automatic_coordinator import build
 from tests.unit.test_automatic_dispatch import automatic_runtime
@@ -301,7 +302,6 @@ def _tagged_a3_fixture() -> Any:
         validate_placement,
     )
     from image_correction.reviewed_placement import PendingPlacementEvidence, data_plan_sha256
-    from tests.unit import test_missing_object_placement as mp
     from tests.unit.reviewed_placement_fixtures import placement_fixture
 
     fx = placement_fixture("A3")

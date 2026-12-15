@@ -6754,7 +6754,7 @@
       ["tests/unit/test_client_failure_codes.py::UNRAISED",1,58,1,"83317a77b3870a6e3b19b3d45800f1b338bd18e31ed2a98380db62e3316ecba3","unchanged",3103],
       ["tests/unit/test_client_failure_codes.py::_EXTRA_SHAPES",1,360,1,"c2ee6c8f7ed754ad17c149c11956ad98dcc4797d368585122f9fa47dea2f6923","unchanged",3103],
       ["tests/unit/test_client_failure_codes.py::_RAISERS",1,25,2,"2e2ede7fd0c855e9e6e422afee040c7949be14c32187fbaa5da5439cdb3cc4d9","unchanged",3103],
-      ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,8,"3dc2f5d2eeee1b4b7728d585f027edb5788ce5449a7edb3be8d58b0a510e7f1d","unchanged",3103],
+      ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3102],
       ["tests/unit/test_cold_start_harness.py::ALL_FLAGS",1,532,1,"e8eafa9da45884685086f357f1581a08c91d686dd6e8598584e123913f0db68b","unchanged",1739],
       ["tests/unit/test_cold_start_harness.py::LISTENER",1,229,1,"701ce2d885ea7dc8b7a7e0620bb96c37e77bd88e2303055b6cc8dcba72d313b2","unchanged",1740],
       ["tests/unit/test_cold_start_harness.py::MUTATIONS",1,818,3,"2b0ac1029099ff23bf4bd0ca3c2127ed09c6a3f0c1038a26fd66da72fddb9a0b","unchanged",1741],
@@ -8779,6 +8779,7 @@
     ]},
     {"id": "4D-tests-01", "cluster": "C25", "rows": [
       ["tests/unit/test_c4a_profile_caps.py::RULING_CASES",1,486,7,"4db0f1c4d5ff991492d138e181624b07ab03dfc103a4c767c4f8e5cdfc67699f","changed",3103],
+      ["tests/unit/test_generation_enhancement.py::V03_IDS",1,76,1,"94e21366098cc0e7ef93440f41be6f07ca4134de2b3e266cc15cdfd123e97e31","changed",3102],
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3103]
     ]}
   ]
