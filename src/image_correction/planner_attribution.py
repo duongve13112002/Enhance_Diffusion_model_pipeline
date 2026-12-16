@@ -40,7 +40,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 LedgerCause = Literal["model", "prompt_or_system", "unclassified"]
-EditDiagnosticRole = Literal["planner", "reader", "verification", "count", "placement"]
+EditDiagnosticRole = Literal["planner", "audit", "reader", "verification", "count", "placement"]
 # Each role has a bounded share of the diagnostic wire record.
 MAX_EDIT_PROVIDER_FAILURES: Final = MAX_PLANNER_ATTEMPTS * len(get_args(EditDiagnosticRole))
 
@@ -139,7 +139,7 @@ def record_edit_provider_failure(
 
 def record_claude_refusal(role: str, phase: str, reason: str, error: BaseException) -> None:
     # Planner refusals already have attempt-bound evidence in the requirement ledger.
-    if role in {"verification", "reader", "count"}:
+    if role in {"audit", "verification", "reader", "count"}:
         record_edit_provider_failure(
             provider=PROVIDER_CLAUDE,
             role=role,

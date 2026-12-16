@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from image_correction.contracts import CorrectionPolicy
-from image_correction.deliverable_label import REASON_EDITOR_MASK_REQUIRED
+from image_correction.deliverable_label import REASON_EDITOR_MASK_REQUIRED, REASON_TOKEN
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 # Protocol-bound reason of jobs queued for fallback by an earlier version.
@@ -51,6 +51,24 @@ _AUDIT_DETAIL = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}$"
 )
 
+# Protocol-bound: the closed audit codes (``audit_provider_clients``) of a call that never produced
+# a reply because the provider, its slot, its ledger or its budget refused or failed. A refused or
+# invalid reply (``audit_reply_*``, ``response_validation_failed``) is not among them.
+PROVIDER_FAILURE_AUDIT_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "audit_provider_failure",
+        "audit_slot_refused",
+        "audit_ledger_refused",
+        "audit_budget_exhausted",
+        "audit_deadline_exceeded",
+        "audit_safety_blocked",
+        "audit_setup_refused",
+    }
+)
+_AUDIT_ERROR_PREFIX: Final = "audit_error:"
+# Protocol-bound: the detail prefix of a failed merged VLM call (the call itself was unavailable).
+_MERGED_UNAVAILABLE_PREFIX: Final = "merged_vlm_unavailable:"
+
 # Protocol-bound named reasons a refused best-effort run records beside the unchanged outcome.
 REFUSED_REFERENCES: Final = "best_effort_references_unsupported"
 REFUSED_NOT_SEMANTIC: Final = "best_effort_not_semantic"
@@ -73,6 +91,28 @@ def _codes_allowed(codes: Sequence[str], allowed: frozenset[str]) -> str | None:
         return None
     first = next((item for item in codes if item in allowed), None)
     return first
+
+
+def provider_failure_detail(reason_codes: Sequence[str]) -> str | None:
+    """The redacted detail naming a failed provider call behind a planning stop, else ``None``.
+
+    The gate adds ``audit_error:<code>`` (a closed code of ``PROVIDER_FAILURE_AUDIT_CODES``) or
+    ``merged_vlm_unavailable:<code>`` when a provider call (or its slot, ledger or budget) ended
+    the step, so the missing mask is not the reason the job ended. An invalid reply, an unexpected
+    auditor exception (``audit_error_class:``) and every detail-free trigger keep their reading.
+    """
+
+    for item in reason_codes:
+        if not (
+            isinstance(item, str) and _AUDIT_DETAIL.fullmatch(item) and REASON_TOKEN.fullmatch(item)
+        ):
+            continue
+        if item.startswith(_MERGED_UNAVAILABLE_PREFIX) or (
+            item.startswith(_AUDIT_ERROR_PREFIX)
+            and item.removeprefix(_AUDIT_ERROR_PREFIX) in PROVIDER_FAILURE_AUDIT_CODES
+        ):
+            return item
+    return None
 
 
 def planning_trigger(reason_codes: Sequence[str]) -> str | None:

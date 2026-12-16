@@ -70,6 +70,7 @@ from image_correction.deterministic_composite import (
     route_ineligibility,
     verify_composite_outcome,
 )
+from image_correction.edit_round_reasons import without_round_annotations
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
 from image_correction.global_structure_metrics import (
     GlobalStructureParameters,
@@ -3059,13 +3060,18 @@ class CandidateCoordinator:
             return None, ()
         choice = self.best_effort_decision(job_id)
         if choice.action == "source":
-            return self._best_effort_source(job, trigger=trigger), ()
+            detail = effort.provider_failure_detail(reason_codes)
+            return self._best_effort_source(job, trigger=trigger, provider_detail=detail), ()
         return None, (choice.reason,)
 
     def _best_effort_source(
-        self, job: DurableCorrectionJob, *, trigger: str
+        self, job: DurableCorrectionJob, *, trigger: str, provider_detail: str | None = None
     ) -> DurableCorrectionJob:
-        """E8: every route needs a mask and the request has none, so the source is the answer."""
+        """E8: every route needs a mask and the request has none, so the source is the answer.
+
+        When a provider call (or its slot or ledger) ended the planning step, that failure is the
+        primary reason and the redacted detail names it; the missing mask was never requested.
+        """
 
         if job.cancel_requested:
             return self._store.transition(
@@ -3074,12 +3080,13 @@ class CandidateCoordinator:
                 expected_etag=job.etag,
                 reason_code="cancellation_acknowledged",
             )
+        primary = REASON_EDITOR_MASK_REQUIRED if provider_detail is None else trigger
         settled = self._store.transition(
             job.job_id,
             CorrectionJobState.COMPLETED_UNVERIFIED,
             expected_etag=job.etag,
-            reason_code=REASON_EDITOR_MASK_REQUIRED,
-            source_deliverable_reasons=(REASON_EDITOR_MASK_REQUIRED,),
+            reason_code=primary,
+            source_deliverable_reasons=(primary,),
         )
         write_disposition(
             self._store,
@@ -3088,7 +3095,11 @@ class CandidateCoordinator:
             outcome="completed_unverified",
             pool=None,
             delivered=None,
-            reason_codes=(REASON_EDITOR_MASK_REQUIRED, trigger),
+            reason_codes=(
+                (REASON_EDITOR_MASK_REQUIRED, trigger)
+                if provider_detail is None
+                else (trigger, provider_detail)
+            ),
             passed_automated_checks=False,
         )
         return settled
@@ -4120,7 +4131,9 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
         and technical.source_sha256 == result.replay_key.source_sha256
         and technical.candidate_sha256 == delivered_sha256
         and decision.candidate_retained_sha256 == delivered_sha256
-        and decision.reason_codes == result.reason_codes
+        # The round loop may append its named skip codes to the result after the gate decided;
+        # they are annotations, not gate output, so only they are set aside (fail closed).
+        and decision.reason_codes == without_round_annotations(result.reason_codes)
     )
 
 

@@ -1924,7 +1924,7 @@ def test_named_edit_claude_audit_service_books_observation_and_edit_calls(
         # Re-running the audit on the same registered case cannot re-spend slot 0.
         with pytest.raises(AuditExecutionError) as re_run_error:
             service.audit(invocation)
-        assert re_run_error.value.code == "audit_provider_failure"
+        assert re_run_error.value.code == "audit_slot_refused"
     assert loader.calls == len(scripted.calls) == 2
     ledger_cfg = varied.settings.claude.ledger
     assert read_named_edit_counts(root / ledger_cfg.path, ledger_cfg) == {"audit_succeeded": 2}

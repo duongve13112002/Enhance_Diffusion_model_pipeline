@@ -5751,7 +5751,7 @@
       ["src/image_correction/placement_verification.py::_PLAN_STATUSES",1,402,3,"fd0370fd68787e735d3a87ab21ba068c64191a202c47991e0ea1ba6b30fe0b77","unchanged",1178],
       ["src/image_correction/placement_verification.py::__all__",1,599,7,"c34574a58034036ce29b66cce3e8c5c1dbbcbab9019adc067d9914be7c7faf3a","unchanged",988],
       ["src/image_correction/planner_attribution.py::ESCALATION_SCOPE",1,161,1,"780605505af90343697ea76153f8beb678bb7a7dd02ac5ef70b5aba2a12302b2","unchanged",123],
-      ["src/image_correction/planner_attribution.py::EditDiagnosticRole",1,43,5,"73cc8a4422adaa7998c52bccd1a41fd5cc9543c6dc3aa232908f56dd2cdc0653","unchanged",1156],
+      ["src/image_correction/planner_attribution.py::EditDiagnosticRole",1,43,6,"cfc0231223bfd9d67ff4a096c1f830f925a259db89c7968d81bf5d4cc3495410","unchanged",1156],
       ["src/image_correction/planner_attribution.py::EditProviderFailure.model_config",1,51,1,"83b70cc1b6c764c0fd785cadd4b78fa1ceefb3b32428c84dc2a3b4b86929e9d6","unchanged",986],
       ["src/image_correction/planner_attribution.py::LABEL_MIXED",1,163,1,"1ac327267462d8273ae487b31970868365212ac80b4947ee82c114dfcedb9d63","unchanged",123],
       ["src/image_correction/planner_attribution.py::LABEL_NONE",1,164,1,"b9b71cdc9a5ed03dcaa2fb1515e8ef74996c2b40fb2bcb3bff80a7d02428be45","unchanged",123],

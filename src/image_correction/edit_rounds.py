@@ -16,6 +16,12 @@ from image_correction.correction_pipeline import (
     PipelineStatus,
     editor_placed_settled,
 )
+from image_correction.edit_round_reasons import (
+    EDIT_ROUNDS_EXHAUSTED,
+    ROUND_SCOPE_UNSUPPORTED,
+    ROUNDS_DEADLINE_UNAVAILABLE,
+    ROUNDS_NOT_APPLICABLE_RESIZED,
+)
 from image_correction.reference_multipass import ReferencePass, ReferencePassExecution
 from image_correction.reference_pass_execution import _persist_pass
 from image_correction.region_scope import narrowed_plan
@@ -33,10 +39,6 @@ if TYPE_CHECKING:
 # failures, blocking issues, structural verdicts and unknowns stop the loop.
 RETRYABLE_REASON_CODES = frozenset({"mandatory_visual_failure", "mandatory_requirement_failed"})
 EDIT_ROUND_PREFIX = "edit-round-"
-# Named skips (RR2): a retry-shaped result that gets no further round always says why.
-ROUND_SCOPE_UNSUPPORTED = "edit_round_scope_unsupported"
-ROUNDS_NOT_APPLICABLE_RESIZED = "edit_rounds_not_applicable_resized"
-ROUNDS_DEADLINE_UNAVAILABLE = "edit_rounds_deadline_unavailable"
 
 
 def effective_edit_rounds(
@@ -233,7 +235,7 @@ def run_edit_rounds(
                 whole = _with_reason(whole, ROUND_SCOPE_UNSUPPORTED)
             return _chain(whole, results)
     if round_scope(current, bindings[-1], support, max_rounds + 1) is not None:
-        current = _with_reason(current, "edit_rounds_exhausted")
+        current = _with_reason(current, EDIT_ROUNDS_EXHAUSTED)
     elif (skipped := round_skip_reason(current, bindings[-1], support)) is not None:
         current = _with_reason(current, skipped)
     return _chain(current, results)

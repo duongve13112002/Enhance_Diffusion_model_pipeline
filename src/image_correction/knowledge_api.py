@@ -344,6 +344,8 @@ INDEX_BUILD_FAILURE_CODES = frozenset(
         "audit_deadline_exceeded",
         "audit_safety_blocked",
         "audit_provider_failure",
+        "audit_slot_refused",
+        "audit_ledger_refused",
         "audit_setup_refused",
         "audit_internal_error",
         "audit_job_not_admitted",

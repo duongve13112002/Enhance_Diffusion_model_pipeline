@@ -32,6 +32,7 @@ from image_correction.edit_batching import (
     partition_digest,
     partition_passes,
 )
+from image_correction.edit_round_reasons import EDIT_ROUNDS_EXHAUSTED, ROUND_SCOPE_UNSUPPORTED
 from image_correction.editor_contracts import EditorReferenceBinding, ReferenceSupport
 from image_correction.reference_multipass import (
     ReferencePass,
@@ -188,7 +189,6 @@ def _run_reference_passes(
     sequential = batching is None and _sequential_add(resolved, plan)
     # Local import: ``edit_rounds`` imports this module's persistence helper.
     from image_correction.edit_rounds import (
-        ROUND_SCOPE_UNSUPPORTED,
         effective_edit_rounds,
         retry_shaped,
         round_skip_reason,
@@ -507,7 +507,7 @@ def _run_reference_passes(
             owners = _retry_owners(result, binding, scoped_support, scope)
             if owners is None or pass_round >= rounds:
                 if owners is not None and rounds > 1:
-                    result = _with_reason(result, "edit_rounds_exhausted")
+                    result = _with_reason(result, EDIT_ROUNDS_EXHAUSTED)
                 elif rounds > 1 and (
                     skipped := round_skip_reason(
                         result, binding, scoped_support, within=scope.edit_ids

@@ -319,6 +319,19 @@ def named_edit_planner_normal_index(generation: int) -> int:
     return 2 * generation
 
 
+def named_edit_renewed_index(job: NamedEditJob, cap: int, slot: int) -> int:
+    """The wire index of a per-case role slot in the job's current grant generation.
+
+    One rerun grant is one fresh attempt of the whole case, so every role that has a fixed
+    ``cap`` of slots gets its own block of ``cap`` wire indices per grant. Generation zero keeps
+    its original indices; a slot outside ``0 <= slot < cap`` has no index at all.
+    """
+
+    if type(slot) is not int or type(cap) is not int or not 0 <= slot < cap:
+        raise ClaudePreDispatchError("request_admission", "named_edit_slot_refused")
+    return len(job.planner_rerun_grants) * cap + slot
+
+
 def named_edit_visual_slot(suffix: str) -> int:
     """Map correction's whole and focused checks to distinct registered call slots."""
     if not suffix:
@@ -390,8 +403,7 @@ def admit_edit_call(
             or candidate.candidate_sha256 == source.job.source_sha256
         ):
             raise ClaudePreDispatchError("request_admission", "named_edit_candidate_refused")
-        cap = grant.verification
-        index = candidate.round_index
+        index = named_edit_renewed_index(source.job, grant.verification, candidate.round_index)
         expected = (("SOURCE", source.job.source_sha256), ("CANDIDATE", candidate.candidate_sha256))
     elif source.job.arm != "flux":
         raise ClaudePreDispatchError("request_admission", "named_edit_role_refused")
@@ -399,23 +411,25 @@ def admit_edit_call(
         offset = named_edit_planner_normal_index(len(source.job.planner_rerun_grants))
         cap = offset + grant.planner
         index = offset + int(request.attempt == "repair")
+        if type(index) is not int or not 0 <= index < cap:
+            raise ClaudePreDispatchError("request_admission", "named_edit_slot_refused")
         if images:
             expected = (("SOURCE", source.job.source_sha256),)
     elif phase == "audit":
         audit_slot = _audit_slot.get()
-        cap = grant.audit
-        index = 0 if audit_slot is None else audit_slot
+        index = named_edit_renewed_index(
+            source.job, grant.audit, 0 if audit_slot is None else audit_slot
+        )
         if images:
             expected = (("SOURCE", source.job.source_sha256),)
     else:
         # Each reader invocation currently issues one call. A second call to the same
         # surface requires its own stable protocol slot before it can be enabled.
-        cap = 0 if reader is None else grant.readers.get(reader, 0)
-        index = 0
+        index = named_edit_renewed_index(
+            source.job, 0 if reader is None else grant.readers.get(reader, 0), 0
+        )
         if images:
             expected = (("SOURCE", source.job.source_sha256),)
-    if type(index) is not int or not 0 <= index < cap:
-        raise ClaudePreDispatchError("request_admission", "named_edit_slot_refused")
     if tuple((image.label, image.sha256) for image in images) != expected:
         raise ClaudePreDispatchError("request_preparation", "named_edit_attachment_refused")
     for image in images:

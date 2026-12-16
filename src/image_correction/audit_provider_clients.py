@@ -62,6 +62,7 @@ from image_correction.vlm_prompts import RenderedVlmPrompt
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 
 if TYPE_CHECKING:
+    from image_correction.claude_capabilities import ClaudePreDispatchError
     from image_correction.claude_client import ClaudeStageClient
     from image_correction.gemini_vlm_provider import GeminiVlmProvider
 
@@ -462,6 +463,23 @@ def _budget_or(error: PlannerProviderError, default: str) -> str:
     }.get(error.outcome, default)
 
 
+# Protocol-bound: the pre-dispatch refusal codes (``ClaudeRefusalCode``) that name a registered
+# call slot the window did not grant or has already spent.
+_SLOT_REFUSALS: Final = frozenset({"named_edit_slot_refused", "named_edit_slot_already_reserved"})
+# Protocol-bound: the pre-dispatch stages (``ClaudeRefusalStage``) at which the ledger refused.
+_LEDGER_REFUSAL_STAGES: Final = frozenset({"ledger_reservation", "ledger_dispatch"})
+
+
+def _pre_dispatch_code(refused: ClaudePreDispatchError) -> str:
+    """The closed audit code of a local refusal made before the call was sent."""
+
+    if refused.refusal_code in _SLOT_REFUSALS:
+        return "audit_slot_refused"
+    if refused.stage in _LEDGER_REFUSAL_STAGES:
+        return "audit_ledger_refused"
+    return "audit_setup_refused"
+
+
 class ClaudeAuditClient(_CloudAuditClient):
     """Claude role ``audit`` (or ``reader``) behind the seam; the call is counted in the Claude
     ledger under that role."""
@@ -506,7 +524,12 @@ class ClaudeAuditClient(_CloudAuditClient):
         allow_cloud: bool,
         timeout_seconds: float | None,
     ) -> _Answer:
-        from image_correction.claude_capabilities import ClaudeSetupError
+        from image_correction.claude_call_ledger import (
+            ClaudeBudgetExhaustedError,
+            ClaudeLedgerError,
+            ClaudeNamedEditSlotReservedError,
+        )
+        from image_correction.claude_capabilities import ClaudePreDispatchError, ClaudeSetupError
         from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
         from image_correction.route_a_reply_capture import capturing
 
@@ -553,8 +576,17 @@ class ClaudeAuditClient(_CloudAuditClient):
                 if reply_failure is not None:
                     raise _error(reply_failure) from None
                 raise _error(_budget_or(error, "audit_provider_failure")) from None
+            except ClaudePreDispatchError as refused:
+                raise _error(_pre_dispatch_code(refused)) from None
             except ClaudeSetupError:
                 raise _error("audit_setup_refused") from None
+            except ClaudeNamedEditSlotReservedError:
+                # A spent registered slot is a protocol refusal, never a provider outage.
+                raise _error("audit_slot_refused") from None
+            except ClaudeBudgetExhaustedError:
+                raise _error("audit_budget_exhausted") from None
+            except ClaudeLedgerError:
+                raise _error("audit_ledger_refused") from None
             except (OSError, RuntimeError):
                 raise _error("audit_provider_failure") from None
         verified = completion.receipt.get("response_identity_verified") is True

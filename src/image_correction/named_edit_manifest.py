@@ -333,13 +333,14 @@ def validate_edit_capacity(paths: ProjectPaths, settings: RuntimeSettings) -> No
     }
     for grant in block.slots:
         jobs = [job for job in manifest.jobs if job.arm == grant.arm]
-        # Budget for potentially spent earlier generations as well as the active one.
-        planner_generations = len(jobs) + sum(len(job.planner_rerun_grants) for job in jobs)
+        # Budget for potentially spent earlier generations as well as the active one: a rerun
+        # grant renews every per-case role slot, so each role scales with the generations.
+        generations = len(jobs) + sum(len(job.planner_rerun_grants) for job in jobs)
         for role, calls in (
-            ("verification", len(jobs) * grant.verification),
-            ("planner", planner_generations * grant.planner),
-            ("audit", len(jobs) * grant.audit),
-            ("reader", len(jobs) * sum(grant.readers.values())),
+            ("verification", generations * grant.verification),
+            ("planner", generations * grant.planner),
+            ("audit", generations * grant.audit),
+            ("reader", generations * sum(grant.readers.values())),
         ):
             key = ("evaluation", role)
             costs[key] = costs.get(key, 0) + calls * claude.attempts_per_call
