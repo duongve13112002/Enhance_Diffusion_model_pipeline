@@ -10,6 +10,8 @@ paths built at run time). Codex starts only with a per-task user go (905).
     stop    --name N            kill the console tree (recorded PID + creation time), keep the row
     retire  --name N            stop and close the row
     watch   --name N            detached: marks exit, closes an idle console after `<backend>.idle_close_minutes`
+    wait    --name N [--poll-seconds S] [--idle-minutes M]   background: 0 result, 3 dead, 4 timeout, 5 unknown,
+                                6 idle at prompt (no result, no progress for the role's `wait_idle_minutes`, n7idle)
 
 Chat (Step 0 Q4): a busy Claude worker gets the mailbox (PostToolUse ctx_nudge and the Stop hook worker_chat.py
 deliver it); a busy Codex worker gets `codex queue --thread <id> --message <text>` (PM-measured grammar; delivery
@@ -45,6 +47,8 @@ import pm_invariants  # noqa: E402
 import cli_binary  # noqa: E402
 import cli_worker as cw  # noqa: E402
 import shared_file  # noqa: E402
+import tool_marks  # noqa: E402
+import wait_idle  # noqa: E402
 
 CONFIG = TOOLS / "interactive_workers.json"
 BACKENDS = ("claude", "codex", "agy")
@@ -226,6 +230,16 @@ def load_config(path: Path = CONFIG) -> dict[str, Any]:
         _choice(f"{backend}.chat", block["chat"], CHAT_MODES[backend])
         _positive(f"{backend}.idle_close_minutes", block["idle_close_minutes"])
     return cfg
+
+
+def role_idle_minutes(owner: str, role: Mapping[str, Any]) -> float:
+    """The role's `wait_idle_minutes` (n7idle, wait_idle.py); a missing or invalid value refuses the start."""
+    if wait_idle.KEY not in role:
+        refuse(f"{owner}: missing field {wait_idle.KEY!r}")
+    try:
+        return wait_idle.minutes(role[wait_idle.KEY])
+    except ValueError as exc:
+        refuse(f"{owner}, field {wait_idle.KEY!r}: {exc}")
 
 
 def under_root(relative: str) -> Path:
@@ -617,9 +631,29 @@ def claude_plan(
         post.insert(
             0, {"matcher": "*", "hooks": [cw._hook(py, "ctx_nudge.py", "--thresholds", "off")]}
         )
+    # n7idle: the PostToolUse nudge hook also stamps progress and ends its call's marker; PreToolUse starts the marker,
+    # PostToolUseFailure ends it and Stop drops every marker (a call a guard refused never reaches PostToolUse).
+    for group in post:
+        for hook in group["hooks"]:
+            if "ctx_nudge.py" in " ".join(map(str, hook["args"])):
+                hook["args"] += ["--job-dir", str(job)]
+    marker = ["--job-dir", str(job), "--tool-mark"]
+    hooks["PreToolUse"].append(
+        {"matcher": "*", "hooks": [cw._hook(py, "ctx_nudge.py", *marker, "start")]}
+    )
+    hooks.setdefault("PostToolUseFailure", []).append(
+        {"matcher": "*", "hooks": [cw._hook(py, "ctx_nudge.py", *marker, "end")]}
+    )
     state_file = job / "state.json"
     chat_args = ["--inbox-dir", str(mailbox_dir()), "--state-file", str(state_file)]
-    hooks["Stop"] = [{"hooks": [cw._hook(py, "worker_chat.py", "--event", "Stop", *chat_args)]}]
+    hooks["Stop"] = [
+        {
+            "hooks": [
+                cw._hook(py, "ctx_nudge.py", *marker, "clear"),
+                cw._hook(py, "worker_chat.py", "--event", "Stop", *chat_args),
+            ]
+        }
+    ]
     hooks["UserPromptSubmit"] = [
         {"hooks": [cw._hook(py, "worker_chat.py", "--event", "UserPromptSubmit", *chat_args)]}
     ]
@@ -671,6 +705,7 @@ def claude_plan(
         "model": model,
         "effort": effort,
         "timeout_minutes": profile["timeout_minutes"],
+        "wait_idle_minutes": profile["wait_idle_minutes"],
         "row": {
             "session": session,
             "state_file": str(state_file),
@@ -762,6 +797,7 @@ def codex_plan(
         "model": model,
         "effort": effort,
         "timeout_minutes": cx["timeout_minutes"],
+        "wait_idle_minutes": role_idle_minutes(f"codex role {a.role!r}", profiles["roles"][a.role]),
         "row": {
             "codex_go": a.codex_go,
             "binary": binary,
@@ -960,6 +996,7 @@ def agy_plan(cfg: Mapping[str, Any], a: argparse.Namespace, job: Path, cwd: Path
         "model": model,
         "effort": effort,
         "timeout_minutes": role["timeout_minutes"],
+        "wait_idle_minutes": role_idle_minutes(f"agy role {a.role!r}", role),
         "row": {
             "binary": binary,
             "policy": str(policy_file),
@@ -1209,10 +1246,16 @@ def start(cfg: dict[str, Any], a: argparse.Namespace) -> int:
             "job": str(job),
             "argv": plan["argv"],
             "timeout_minutes": plan["timeout_minutes"],
+            "wait_idle_minutes": plan[
+                "wait_idle_minutes"
+            ],  # stored: a profile edit never changes a running worker
             "chat": cfg[a.backend]["chat"],
             "idle_close_minutes": cfg[a.backend]["idle_close_minutes"],
         }
         argv = turn_argv(row, prompt, resume=False)
+        tool_marks.clear_tools(
+            job
+        )  # a marker of an earlier worker of this name would hide an idle one
         for stale in mailbox_targets(row):
             stale.unlink(
                 missing_ok=True
@@ -1376,6 +1419,31 @@ def permission_prompt(
     return {"at": stamp(at), "message": record.get("message"), "waiting": waiting}
 
 
+def progress_epoch(row: Mapping[str, Any]) -> float | None:
+    """The newest progress signal of the worker (epoch seconds), all written by the worker side: the launch of the
+    current console, the job's progress stamp (ctx_nudge hooks, Claude), the Claude state file, the Codex or agy hook
+    receipts and the agy log. Never read from a CLI home."""
+    candidates: list[float] = []
+    with contextlib.suppress(ValueError, TypeError):
+        candidates.append(dt.datetime.fromisoformat(str(row["started"])).timestamp())
+    job = Path(row["job"])
+    paths = [job / tool_marks.PROGRESS_NAME, job / "agy.log"]
+    paths += [Path(row[key]) for key in ("state_file", "receipts") if row.get(key)]
+    for path in paths:
+        with contextlib.suppress(OSError):
+            candidates.append(path.stat().st_mtime)
+    return max(candidates) if candidates else None
+
+
+def progress_fields(row: Mapping[str, Any], at: float) -> dict[str, Any]:
+    signal = progress_epoch(row)
+    return {
+        "wait_idle_minutes": row.get(wait_idle.KEY),
+        "progress_idle_minutes": round((at - signal) / 60, 1) if signal is not None else None,
+        "tool_running": bool(tool_marks.running_tools(Path(row["job"]))),
+    }
+
+
 def describe(name: str, row: Mapping[str, Any], cfg: Mapping[str, Any]) -> dict[str, Any]:
     if not managed(row):
         return {"name": name, "state": row.get("state"), "managed": False, "note": UNMANAGED}
@@ -1383,6 +1451,7 @@ def describe(name: str, row: Mapping[str, Any], cfg: Mapping[str, Any]) -> dict[
     since = idle_since(row) if alive == cw.ALIVE else None
     slack = cfg["claude"]["permission_prompt_slack_seconds"]
     return {
+        **(progress_fields(row, time.time()) if alive == cw.ALIVE else {}),
         "name": name,
         "backend": row.get("backend"),
         "model": row.get("model"),
@@ -1407,6 +1476,100 @@ def status(cfg: dict[str, Any], a: argparse.Namespace) -> int:
     for name, row in rows.items():
         print(json.dumps(describe(name, row, cfg)))
     return 0
+
+
+WAIT_EXIT = {
+    "finished": 0,
+    "dead": 3,
+    "timeout": 4,
+    "unknown": 5,
+    "idle_at_prompt": 6,
+}  # protocol-bound: exit codes
+
+
+def idle_limit_minutes(name: str, row: Mapping[str, Any], override: float | None) -> float:
+    """The minutes without a progress signal after which `wait` reports the worker idle at its prompt: `--idle-minutes`,
+    else the row's `wait_idle_minutes`, which `start` copied from the worker's role. A row started before the key
+    existed stores none and is refused (pass --idle-minutes or restart the worker)."""
+    try:
+        if override is not None:
+            return wait_idle.minutes(override)
+        if row.get(wait_idle.KEY) is None:
+            refuse(
+                f"worker {name} (backend {row.get('backend')}, role {row.get('role')}): no idle threshold was stored "
+                f"at start (it started before {wait_idle.KEY!r} existed): pass --idle-minutes <minutes> or restart it"
+            )
+        return wait_idle.minutes(row[wait_idle.KEY])
+    except ValueError as exc:
+        where = (
+            "--idle-minutes" if override is not None else f"worker {name}: stored {wait_idle.KEY}"
+        )
+        refuse(f"{where}: {exc}")
+
+
+def wait_verdict(
+    name: str, row: Mapping[str, Any], limit_minutes: float, at: float
+) -> tuple[int, str] | None:
+    """The `wait` outcome of one registry snapshot, or None to keep polling. A non-empty result file ends it first
+    (0). Then: the row or its console gone without a result (3), the console identity cannot be judged (5), the job
+    deadline passed (4), or no progress signal for the idle threshold while no tool call of the worker runs (6: it
+    likely waits for the PM at its prompt; the console is left running). A running tool call is progress, however
+    long (Claude only: Codex and agy write no marker)."""
+    result = Path(row["result"])
+    with contextlib.suppress(OSError):
+        if result.stat().st_size > 0:
+            return WAIT_EXIT["finished"], f"{name}: finished; result file: {result}"
+    if row.get("state") not in LIVE_STATES:
+        return WAIT_EXIT[
+            "dead"
+        ], f"{name}: ended without a result (state={row.get('state')}); result file: {result}"
+    alive = console_state(row)
+    if alive == cw.GONE:
+        return WAIT_EXIT["dead"], f"{name}: console gone without a result; result file: {result}"
+    if alive == cw.UNKNOWN:
+        return WAIT_EXIT[
+            "unknown"
+        ], f"{name}: console identity unknown; close its window by hand, then retire it"
+    try:
+        deadline = dt.datetime.fromisoformat(str(row["deadline"])).timestamp()
+    except (KeyError, ValueError):
+        return WAIT_EXIT["unknown"], f"{name}: the row has no readable deadline"
+    if at >= deadline:
+        return WAIT_EXIT[
+            "timeout"
+        ], f"{name}: deadline {row['deadline']} passed; stop it (console PID {row['console_pid']})"
+    job = Path(row["job"])
+    # Markers first, the stamp second: the hook stamps progress before it removes a marker.
+    tools_running = bool(tool_marks.running_tools(job))
+    signal = progress_epoch(row)
+    if not tools_running and signal is not None and at - signal > limit_minutes * 60:
+        return WAIT_EXIT["idle_at_prompt"], (
+            f"{name}: idle at prompt for {round((at - signal) / 60, 1)} min without a result (likely waiting for the PM: "
+            f"read its window, then chat or answer there); job folder: {job}; console PID {row['console_pid']} left running"
+        )
+    return None
+
+
+def wait(cfg: dict[str, Any], a: argparse.Namespace) -> int:
+    """Poll the registry row until `wait_verdict` ends it; exit codes in WAIT_EXIT. Run it in the background."""
+    poll = cfg["watch_poll_seconds"] if a.poll_seconds is None else a.poll_seconds
+    if not poll > 0:
+        refuse("--poll-seconds must be positive")
+    path = registry_path(cfg)
+
+    def current() -> dict[str, Any]:
+        row = read_registry(path).get(a.name) or refuse(f"worker {a.name} is not registered")
+        if not managed(row):
+            refuse(f"worker {a.name}: {UNMANAGED}")
+        return row
+
+    limit = idle_limit_minutes(a.name, current(), a.idle_minutes)
+    while True:
+        verdict = wait_verdict(a.name, current(), limit, time.time())
+        if verdict is not None:
+            print(verdict[1])
+            return verdict[0]
+        time.sleep(poll)
 
 
 def kill_console(row: Mapping[str, Any]) -> bool:
@@ -1580,6 +1743,7 @@ def resume(cfg: Mapping[str, Any], a: argparse.Namespace, row: dict[str, Any], c
         command, flags, title = render_launch(cfg, a.name, row, argv, launch_cwd, minutes)
         if alive == cw.ALIVE and not kill_console(row):
             refuse(f"worker {a.name}: the console could not be stopped; chat refused")
+        tool_marks.clear_tools(Path(row["job"]))  # the old console's running calls ended with it
         if row["backend"] == "claude":
             Path(row["state_file"]).unlink(
                 missing_ok=True
@@ -1735,6 +1899,20 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="clear a row whose console identity is unknown, only after verifying that console is not running "
         "as ours (no valid PID, no such process, or a process created after the console started)",
     )
+    w = sub.add_parser(
+        "wait",
+        help="run in the background; exit codes: 0 result, 3 dead, 4 timeout, 5 unknown, 6 idle",
+    )
+    w.add_argument("--name", required=True)
+    w.add_argument(
+        "--poll-seconds", type=float, default=None, help="default: watch_poll_seconds of the config"
+    )
+    w.add_argument(
+        "--idle-minutes",
+        type=float,
+        default=None,
+        help="minutes without progress before exit 6; overrides the row's wait_idle_minutes (the role's value at start)",
+    )
     st = sub.add_parser("status")
     st.add_argument("--name")
     c = sub.add_parser("chat")
@@ -1753,6 +1931,7 @@ COMMANDS: dict[str, Callable[[dict[str, Any], argparse.Namespace], int]] = {
     "stop": stop,
     "retire": retire,
     "watch": watch,
+    "wait": wait,
 }
 
 

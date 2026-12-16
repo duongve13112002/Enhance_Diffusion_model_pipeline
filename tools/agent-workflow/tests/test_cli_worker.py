@@ -379,6 +379,7 @@ GOOD = {
     "cache_ttl": "1h",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off",
 }
 
@@ -399,6 +400,7 @@ def test_committed_profiles_match_decision_379() -> None:
             profiles[role]["cache_ttl"],
         ) == (window, nudge, ttl)
         assert "model" not in profiles[role] and "effort" not in profiles[role]
+        assert profiles[role]["wait_idle_minutes"] == 3.0  # n7idle: the peer value, unmeasured here
 
 
 def test_profile_loader_accepts_optional_model_effort_and_off(tmp_path: Path) -> None:
@@ -412,6 +414,7 @@ def test_profile_loader_accepts_optional_model_effort_and_off(tmp_path: Path) ->
         "cache_ttl": "1h",
         "loop_warning": 5,
         "timeout_minutes": 300,
+        "wait_idle_minutes": 3.0,
         "advisor": "off",
         "model": "sonnet",
         "effort": "high",
@@ -427,6 +430,14 @@ def test_profile_loader_accepts_optional_model_effort_and_off(tmp_path: Path) ->
             {k: v for k, v in GOOD.items() if k != "autocompact_window"},
             "'r'.*missing field 'autocompact_window'",
         ),
+        (
+            {k: v for k, v in GOOD.items() if k != "wait_idle_minutes"},
+            "'r'.*missing field 'wait_idle_minutes'",
+        ),
+        *[
+            ({**GOOD, "wait_idle_minutes": bad}, "'r'.*'wait_idle_minutes'.*positive finite")
+            for bad in (0, -1, "3", True, None, float("nan"), float("inf"), [3])
+        ],
         ({**GOOD, "extra": 1}, "'r'.*unknown key.*extra"),
         ({**GOOD, "cache_ttl": "2h"}, "'r'.*'cache_ttl'"),
         ({**GOOD, "autocompact_window": 50000}, "'r'.*'autocompact_window'"),

@@ -115,7 +115,15 @@ ENV_ALLOWLIST = frozenset(
 CREDENTIAL_NAME = re.compile(
     r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|ANTHROPIC|OPENAI", re.IGNORECASE
 )
-ROLE_KEYS = ("model", "effort", "web_search", "timeout_minutes", "hook_allowed_tools")
+# wait_idle_minutes (n7idle): the `interactive_worker.py wait` idle threshold, validated by wait_idle.py.
+ROLE_KEYS = (
+    "model",
+    "effort",
+    "web_search",
+    "timeout_minutes",
+    "wait_idle_minutes",
+    "hook_allowed_tools",
+)
 USAGE_KEYS = (
     "stale_minutes",
     "session_file_limit",
@@ -482,7 +490,16 @@ def validate_role(role: str, entry: object) -> dict[str, Any]:
         "effort": validate_effort(owner, entry["effort"]),
         "web_search": web,
         "timeout_minutes": _positive_int(owner, "timeout_minutes", entry["timeout_minutes"]),
+        "wait_idle_minutes": wait_idle_minutes(owner, entry["wait_idle_minutes"]),
     }
+
+
+def wait_idle_minutes(owner: str, value: object) -> float:
+    """`wait_idle_minutes` of a role, checked by wait_idle.py (the validator worker_profiles.json and agy roles use)."""
+    try:
+        return float(_sibling("wait_idle").minutes(value))
+    except ValueError as exc:
+        refuse(f"{owner}, field 'wait_idle_minutes': {exc}")
 
 
 def read_config(path: Path | None) -> dict[str, Any]:

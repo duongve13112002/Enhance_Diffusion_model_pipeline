@@ -13,6 +13,8 @@ worker's configured auto-compact window, named in the nudge text (compaction fir
 `--role pm` is for the PM session: the nudge asks for a rewrite of the continuation note (`--compaction-near` is the
 token count named as the point where the user's setting compacts, default 370000), the loop warning window defaults
 to 4 and suggests waiting for the supervisor, and the state file is prefixed `pm-` so it never collides with a worker's.
+Interactive workers (n7idle): `--job-dir <abs job folder>` also stamps `progress.stamp` and ends the call's marker;
+`--tool-mark start|end|clear` (PreToolUse, PostToolUseFailure, Stop) only keeps the tool-running markers (tool_marks.py).
 `--role pm` also delivers the configured PM mailbox's `pm.events.md` (worker turn-end events, decision 353)
 once, with the same claim-by-rename protocol as the worker inbox; `--role worker` never reads it.
 """
@@ -275,6 +277,34 @@ def read_event() -> str:
     return raw.decode("utf-8-sig", errors="replace")
 
 
+def progress_end(value: str, event: dict[str, Any]) -> None:
+    """PostToolUse of an interactive worker: stamp the job's progress file, then end this call's tool-running marker
+    (stamp first, so `wait` never sees neither a fresh stamp nor a marker). Never raises."""
+    marks = load_tool("tool_marks")
+    job = marks.job_dir(value)
+    if job is not None:
+        marks.touch_progress(job)
+        marks.mark_tool(job, event, running=False)
+
+
+def tool_mark(value: str | None, mode: str, event: Any) -> None:
+    """`--tool-mark`: `start` (PreToolUse) creates this call's marker without stamping (the marker itself holds `wait`
+    off); `end` (PostToolUseFailure) stamps and removes it; `clear` (Stop) stamps and removes every marker of the job."""
+    marks = load_tool("tool_marks")
+    job = marks.job_dir(value)
+    if job is None:
+        return
+    if mode == "start":
+        if isinstance(event, dict):
+            marks.mark_tool(job, event, running=True)
+        return
+    marks.touch_progress(job)
+    if mode == "end" and isinstance(event, dict):
+        marks.mark_tool(job, event, running=False)
+    elif mode == "clear":
+        marks.clear_tools(job)
+
+
 def emit_context(text: str) -> None:
     print(
         json.dumps(
@@ -292,12 +322,24 @@ def main() -> int:
     ap.add_argument("--autocompact-window", type=int, default=0)
     ap.add_argument("--state-dir", default=str(DEFAULT_STATE))
     ap.add_argument("--inbox-dir", type=Path)
+    # Interactive workers (n7idle): the job's absolute folder; every call stamps its progress file and ends its marker.
+    ap.add_argument("--job-dir", default=None)
+    # Interactive workers: only keep the job's tool-running markers (tool_marks.py) on PreToolUse, PostToolUseFailure
+    # and Stop; prints nothing.
+    ap.add_argument("--tool-mark", choices=["start", "end", "clear"], default=None)
     a = ap.parse_args()
     try:
         event = json.loads(read_event())
     except ValueError:
+        event = None
+    if a.tool_mark:
+        tool_mark(a.job_dir, a.tool_mark, event)
         return 0
-    if not isinstance(event, dict) or not event.get("session_id"):
+    if not isinstance(event, dict):
+        return 0
+    if a.job_dir:
+        progress_end(a.job_dir, event)
+    if not event.get("session_id"):
         return 0
     # A cli_worker started in the canonical root also loads the PM's project hooks; it gets its own worker-role
     # nudge through --settings, so the PM-role copy stays silent there (cli_worker sets this switch for workers only).

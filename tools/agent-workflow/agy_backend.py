@@ -86,6 +86,7 @@ ROLE_KEYS = {
     "effort",
     "access",
     "timeout_minutes",
+    "wait_idle_minutes",  # n7idle: `interactive_worker.py wait` idle threshold, validated by wait_idle.py
     "print_timeout_minutes",
     "command_min_wait_ms",
     "command_max_wait_ms",
@@ -771,6 +772,10 @@ def validate_role(value: object, *, stop_role: bool = False, base: bool = True) 
         raise ValueError("access must be write or readonly")
     for field in ("timeout_minutes", "print_timeout_minutes"):
         positive(role[field], field)
+    try:
+        module("wait_idle").minutes(role["wait_idle_minutes"])
+    except ValueError as exc:
+        raise ValueError(f"wait_idle_minutes: {exc}") from None
     if stop_role and role["timeout_minutes"] >= role["print_timeout_minutes"]:
         raise ValueError("A5 stop role: owned process deadline must precede the print timeout")
     if not stop_role and role["print_timeout_minutes"] >= role["timeout_minutes"]:
@@ -1139,7 +1144,13 @@ def validate_binding(
         uses_stop_role(rt, ax["role"], hook_stop_probe=hook_stop_probe)
     settings = validate_role(ax["settings"], stop_role=stop_role, base=False)
     original = validate_role(cfg["roles"][ax["role"]], stop_role=stop_role)
-    if any(settings[k] != original[k] for k in ROLE_KEYS - {"model", "effort", "timeout_minutes"}):
+    unbound = {
+        "model",
+        "effort",
+        "timeout_minutes",
+        "wait_idle_minutes",
+    }  # not permissions: start may override them
+    if any(settings[k] != original[k] for k in ROLE_KEYS - unbound):
         raise ValueError("stored role permissions changed")
     if MANAGE_TASK in settings["allowed_tools"] and not manage_task_label(
         rt, ax["executable"]["sha256"]

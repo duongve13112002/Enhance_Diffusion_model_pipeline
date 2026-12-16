@@ -57,6 +57,7 @@ launch (measured 2026-12-08).
     --cwd <worktree> --brief <brief.md> --result <abs result.md> [--model M] [--effort E] [--task-file F] \
     [--git-guard readonly|merge] [--mcp default|minimal] [--codex-config F --codex-go <text>] [--agy-config F] [--lint-waive W]
 ... status [--name N] | chat --name N --message T | stop --name N | retire --name N [--force-unknown] | watch --name N
+... wait --name N [--idle-minutes M] [--poll-seconds S]   # background; exit 0 result, 3 dead, 4 timeout, 5 unknown, 6 idle at prompt
 ```
 
 **Supervisor gate (decision 939):** `start` and `chat` refuse before any side effect (exit != 0) unless this project's
@@ -78,6 +79,16 @@ too). Fix: run `.tmp/pm-scripts/pm-supervisor.ps1 -MaxMinutes 45` as a PM backgr
   idle console after `<backend>.idle_close_minutes`. `stop` and `retire` kill by PID + creation time (never by
   name); an unknown identity refuses, `retire --force-unknown` clears the row only when the console is provably
   not ours. Rows without `console_pid` (old draft rows) are ignored.
+- **`wait` and idle at prompt (n7idle, port of prompt-enhancer-pipeline 7f7c1e3, read from its working tree: the
+  commit diff was refused by the tool guard):** `wait` exits 6 when the worker has no result and no progress signal
+  for `wait_idle_minutes` (required validated key in every role of `worker_profiles.json`, `agy_profiles.json`,
+  `codex_profiles.json`, committed value 3 = the peer value, unmeasured here; `start` stores it in the row,
+  `--idle-minutes` overrides, a row from before the key refuses without the flag). Claude consoles keep
+  `<job>/progress.stamp` and `<job>/tool-running.<key>` through `ctx_nudge.py --job-dir/--tool-mark` hooks
+  (PreToolUse, PostToolUse, PostToolUseFailure, Stop), so a long tool call is not idle; Codex and agy have no
+  marker (receipts and `agy.log` are their only signals). Editing `agy_backend.py` changes its host code hash:
+  recorded agy probes go stale and need a re-probe (not run here). Local agy/codex profile copies need
+  `wait_idle_minutes` in every role. Unmeasured: live behaviour of the hooks and of `wait` on a real console.
 - **State machine:** `running` -> `idle` (result file or Stop receipt) -> `closed` (`close_reason`: exit,
   idle, stop, gone, forced) -> `retired`. The deadline applies only while `running`; `job_deadline` is set at
   start and no resume console runs past it. Row schema: TASK file of cliint, section "Registry row schema".

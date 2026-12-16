@@ -729,6 +729,7 @@ def test_web_tool_needs_the_allowlist_and_web_search(admitted: tuple) -> None:
         "effort": "high",
         "web_search": "disabled",
         "timeout_minutes": 5,
+        "wait_idle_minutes": 3,
         "hook_allowed_tools": ["Bash", "webrun"],
     }
     with pytest.raises(SystemExit, match="web tool"):

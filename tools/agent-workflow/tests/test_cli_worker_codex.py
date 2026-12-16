@@ -196,6 +196,7 @@ class World:
                     "effort": "high",
                     "web_search": "disabled",
                     "timeout_minutes": 30,
+                    "wait_idle_minutes": 3,
                     "hook_allowed_tools": ["Bash", "apply_patch", "view_image"],
                 },
             },

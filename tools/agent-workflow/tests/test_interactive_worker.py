@@ -104,6 +104,7 @@ def fake_plan(backend: str) -> Any:
             "model": a.model or "m1",
             "effort": "high",
             "timeout_minutes": 30,
+            "wait_idle_minutes": 3.0,
             "row": row,
         }
 
@@ -375,6 +376,7 @@ def test_start_registers_and_launches(
     assert iw.start(cfg, start_args(area, model="claude-sonnet-5-5")) == 0
     row = registry(cfg)["w1"]
     assert row["state"] == "running" and row["console_pid"] == 4001 and row["watcher_pid"] == 99
+    assert row["wait_idle_minutes"] == 3.0  # stored at start from the plan's role value
     assert (
         row["chat"] == "mailbox"
         and row["idle_close_minutes"] == 60
@@ -463,6 +465,7 @@ def test_claude_plan_hooks_and_flags(
         "cache_ttl": "1h",
         "loop_warning": 0,
         "timeout_minutes": 240,
+        "wait_idle_minutes": 7.5,
         "advisor": "off",
     }  # fmt: skip  (committed profiles say "off")
     monkeypatch.setattr(cw, "resolve_profile", lambda role: profile)
@@ -521,6 +524,29 @@ def test_claude_plan_hooks_and_flags(
         assert f"{tool}({tools_rule})" in settings["permissions"]["deny"]
         assert f"{tool}({venv_rule})" in settings["permissions"]["deny"]
     assert plan["env"] == {"TTL": "1h", "W": "300000"} and plan["timeout_minutes"] == 240
+    assert plan["wait_idle_minutes"] == 7.5  # the role's value, not a source default
+    # n7idle: every tool-running marker hook carries the job folder; Stop clears before it delivers chat.
+    marks = [
+        h["args"]
+        for g in settings["hooks"]["PreToolUse"]
+        for h in g["hooks"]
+        if "--tool-mark" in h["args"]
+    ]
+    assert marks == [["-B", "-I", marks[0][2], "--job-dir", str(job), "--tool-mark", "start"]]
+    assert marks[0][2].endswith("hooks/ctx_nudge.py")
+    failure = settings["hooks"]["PostToolUseFailure"]
+    assert failure[-1]["hooks"][0]["args"][-2:] == ["--tool-mark", "end"]
+    stop = settings["hooks"]["Stop"][0]["hooks"]
+    assert stop[0]["args"][-2:] == ["--tool-mark", "clear"] and "worker_chat.py" in json.dumps(
+        stop[1]
+    )
+    nudge = [
+        h["args"]
+        for g in settings["hooks"]["PostToolUse"]
+        for h in g["hooks"]
+        if "ctx_nudge.py" in json.dumps(h)
+    ]
+    assert nudge and all(a[-2:] == ["--job-dir", str(job)] for a in nudge)
     with pytest.raises(iw.Refused):
         iw.claude_plan(cfg, start_args(area, model="m", effort="extreme"), job, iw.ROOT)
 
@@ -1384,3 +1410,172 @@ def test_gate_reads_the_configured_heartbeat_name(
     other = state / "other.json"
     other.write_text((state / "pm-supervisor.json").read_text(encoding="utf-8"), encoding="utf-8")
     assert iw.main(list(GATED_ARGV[1])) == 0 and ran == ["chat"]
+
+
+# --- wait: idle at prompt (n7idle) ---------------------------------------------------------------------------------
+
+
+def wait_args(**extra: Any) -> argparse.Namespace:
+    return argparse.Namespace(**{"name": "w1", "poll_seconds": 0.01, "idle_minutes": None, **extra})
+
+
+def stamped(row: dict[str, Any]) -> float:
+    return dt.datetime.fromisoformat(row["started"]).timestamp()
+
+
+def test_wait_exit_codes_are_distinct_and_six_is_new() -> None:
+    assert sorted(iw.WAIT_EXIT.values()) == [0, 3, 4, 5, 6] and iw.WAIT_EXIT["idle_at_prompt"] == 6
+
+
+def test_wait_idle_at_prompt_after_the_stored_threshold(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    start = stamped(row)
+    assert (
+        iw.wait_verdict("w1", row, 3.0, start + 170) is None
+    )  # 2.8 min: still within the threshold
+    code, text = iw.wait_verdict("w1", row, 3.0, start + 190) or (None, "")
+    assert code == 6 and "idle at prompt for 3.2 min" in text and "left running" in text
+    assert iw.wait_verdict("w1", row, 1.0, start + 70) is not None  # non-default threshold
+    assert iw.wait_verdict("w1", row, 120.0, start + 190) is None
+
+
+def test_wait_progress_signals_push_the_idle_clock_per_backend(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    start = stamped(row)
+    job = Path(row["job"])
+    far = start + 600
+    assert iw.wait_verdict("w1", row, 3.0, far) is not None
+    for name in (
+        "progress.stamp",
+        "agy.log",
+        "r.jsonl",
+    ):  # the hook stamp, the agy log, a receipt file
+        path = job / name
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (far - 60, far - 60))
+        probe = {**row, "receipts": str(job / "r.jsonl")}
+        assert iw.wait_verdict("w1", probe, 3.0, far) is None, name
+        path.unlink()
+    state = Path(row["state_file"])  # the Claude Stop/UserPromptSubmit state file counts too
+    state.write_text("{}", encoding="utf-8")
+    os.utime(state, (far - 60, far - 60))
+    assert iw.wait_verdict("w1", row, 3.0, far) is None
+
+
+def test_wait_running_tool_call_is_not_idle_until_its_marker_goes(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    far = stamped(row) + 25 * 60  # inside the 30 min job deadline of the plan double
+    job = Path(row["job"])
+    iw.tool_marks.mark_tool(job, {"tool_use_id": "toolu_1"}, running=True)
+    assert iw.wait_verdict("w1", row, 3.0, far) is None  # 25 min inside one tool call
+    assert iw.progress_fields(row, far)["tool_running"] is True
+    iw.tool_marks.mark_tool(job, {"tool_use_id": "toolu_1"}, running=False)
+    assert iw.wait_verdict("w1", row, 3.0, far) is not None
+
+
+def test_wait_result_and_dead_and_unknown_and_timeout(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    now_ = stamped(row) + 10
+    assert iw.wait_verdict("w1", row, 3.0, now_) is None
+    doubles["state"]["console"] = cw.GONE
+    assert iw.wait_verdict("w1", row, 3.0, now_)[0] == 3  # type: ignore[index]
+    doubles["state"]["console"] = cw.UNKNOWN
+    assert iw.wait_verdict("w1", row, 3.0, now_)[0] == 5  # type: ignore[index]
+    doubles["state"]["console"] = cw.ALIVE
+    assert iw.wait_verdict("w1", {**row, "state": "closed"}, 3.0, now_)[0] == 3  # type: ignore[index]
+    deadline = dt.datetime.fromisoformat(row["deadline"]).timestamp()
+    assert iw.wait_verdict("w1", row, 10**6, deadline + 1)[0] == 4  # type: ignore[index]
+    assert iw.wait_verdict("w1", {**row, "deadline": "garbage"}, 3.0, now_)[0] == 5  # type: ignore[index]
+    Path(row["result"]).write_text("done", encoding="utf-8")
+    doubles["state"]["console"] = cw.GONE
+    assert iw.wait_verdict("w1", row, 3.0, deadline + 1)[0] == 0  # type: ignore[index]  # a result wins
+    Path(row["result"]).write_text("", encoding="utf-8")  # an empty result file is not a result
+    assert iw.wait_verdict("w1", row, 3.0, now_)[0] == 3  # type: ignore[index]
+
+
+def test_wait_threshold_source_override_and_refusals(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = started(cfg, area, monkeypatch, "claude")
+    assert iw.idle_limit_minutes("w1", row, None) == 3.0
+    assert iw.idle_limit_minutes("w1", {**row, "wait_idle_minutes": 0.5}, None) == 0.5
+    assert iw.idle_limit_minutes("w1", row, 12) == 12.0  # --idle-minutes overrides the stored value
+    old = {
+        k: v for k, v in row.items() if k != "wait_idle_minutes"
+    }  # a row from before the key existed
+    with pytest.raises(iw.Refused, match="--idle-minutes"):
+        iw.idle_limit_minutes("w1", old, None)
+    assert iw.idle_limit_minutes("w1", old, 4) == 4.0
+    for bad in (0, -1, float("nan"), float("inf"), True):
+        with pytest.raises(iw.Refused, match="--idle-minutes"):
+            iw.idle_limit_minutes("w1", row, bad)  # type: ignore[arg-type]
+    for stored in ("3", 0, -2, False, [3], float("nan")):
+        with pytest.raises(iw.Refused, match="stored wait_idle_minutes"):
+            iw.idle_limit_minutes("w1", {**row, "wait_idle_minutes": stored}, None)
+
+
+def test_wait_command_returns_the_verdict_code(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    row = started(cfg, area, monkeypatch, "claude")
+    stale = iw.stamp(dt.datetime.fromtimestamp(stamped(row) - 3600).astimezone())
+    write_registry(cfg, {"w1": {**row, "started": stale}})
+    assert iw.wait(cfg, wait_args()) == 6 and "idle at prompt" in capsys.readouterr().out
+    Path(row["result"]).write_text("done", encoding="utf-8")
+    assert iw.wait(cfg, wait_args(idle_minutes=10**6)) == 0
+    with pytest.raises(iw.Refused, match="not registered"):
+        iw.wait(cfg, wait_args(name="nobody"))
+    with pytest.raises(iw.Refused, match="--poll-seconds"):
+        iw.wait(cfg, wait_args(poll_seconds=0))
+
+
+def test_status_reports_progress_and_threshold(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    started(cfg, area, monkeypatch, "claude")
+    assert iw.status(cfg, argparse.Namespace(name="w1")) == 0
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["wait_idle_minutes"] == 3.0 and line["tool_running"] is False
+    assert isinstance(line["progress_idle_minutes"], float)
+
+
+def test_start_clears_markers_and_resume_clears_them(
+    cfg: dict[str, Any], area: Path, doubles: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = idle_claude(cfg, area, monkeypatch)
+    marker = Path(row["job"]) / "tool-running.toolu_9"
+    marker.write_text("", encoding="utf-8")
+    monkeypatch.setattr(iw, "resume_env", lambda row: ({"PATH": "y"}, {}))
+    assert iw.chat(cfg, chat_args("next step")) == 0
+    assert not marker.exists()  # the old console's running call ended with it
+
+
+@pytest.mark.parametrize("backend", ["codex", "agy"])
+def test_codex_and_agy_plans_take_the_role_value_and_refuse_a_bad_one(backend: str) -> None:
+    role = {"wait_idle_minutes": 2.5}
+    assert iw.role_idle_minutes(f"{backend} role 'r'", role) == 2.5
+    for broken in (
+        {},
+        {"wait_idle_minutes": 0},
+        {"wait_idle_minutes": "3"},
+        {"wait_idle_minutes": True},
+    ):
+        with pytest.raises(iw.Refused, match="wait_idle_minutes"):
+            iw.role_idle_minutes(f"{backend} role 'r'", broken)
+
+
+def test_main_dispatches_wait_without_the_supervisor_gate() -> None:
+    assert "wait" in iw.COMMANDS and "wait" not in iw.GATED_COMMANDS
+    parsed = iw.parse_args(["wait", "--name", "w1", "--idle-minutes", "2.5", "--poll-seconds", "1"])
+    assert (parsed.idle_minutes, parsed.poll_seconds, parsed.command) == (2.5, 1.0, "wait")
+    assert iw.parse_args(["wait", "--name", "w1"]).idle_minutes is None

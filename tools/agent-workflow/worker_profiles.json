@@ -5,6 +5,7 @@
     "cache_ttl": "1h",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off"
   },
   "dev-medium": {
@@ -13,6 +14,7 @@
     "cache_ttl": "1h",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off"
   },
   "dev-small": {
@@ -21,6 +23,7 @@
     "cache_ttl": "1h",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off"
   },
   "review": {
@@ -29,6 +32,7 @@
     "cache_ttl": "5m",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off"
   },
   "spike": {
@@ -37,6 +41,7 @@
     "cache_ttl": "1h",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off"
   },
   "scout": {
@@ -45,6 +50,7 @@
     "cache_ttl": "5m",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off"
   },
   "helper": {
@@ -53,6 +59,7 @@
     "cache_ttl": "5m",
     "loop_warning": 5,
     "timeout_minutes": 300,
+    "wait_idle_minutes": 3,
     "advisor": "off"
   }
 }

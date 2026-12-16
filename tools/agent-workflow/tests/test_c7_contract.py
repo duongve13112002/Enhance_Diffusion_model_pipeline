@@ -117,7 +117,13 @@ def test_admission_invalid_cap_refuses(cap):
 
 
 @pytest.mark.parametrize(
-    "field,value", [("loop_warning", 2), ("timeout_minutes", 7), ("advisor", "configured-advisor")]
+    "field,value",
+    [
+        ("loop_warning", 2),
+        ("timeout_minutes", 7),
+        ("wait_idle_minutes", 7),
+        ("advisor", "configured-advisor"),
+    ],
 )
 def test_worker_required_setting_override_and_refusal(tmp_path, field, value):
     cw = load("c7_worker", "cli_worker.py")

@@ -152,6 +152,9 @@ PROFILE_REQUIRED = (
     "advisor",
 )
 PROFILE_OPTIONAL = ("model", "effort")
+# Required in every role of the file but no start flag (n7idle): the minutes without progress after which
+# `interactive_worker.py wait` reports the worker idle at its prompt; `start` stores the role's value in the row.
+PROFILE_FILE_REQUIRED = ("wait_idle_minutes",)
 CACHE_TTLS = ("5m", "1h")
 BACKENDS = ("claude", "codex", "agy")
 # One JSONL row per worker turn (usage_snapshot.append_ledger); same state directory as the registry.
@@ -266,6 +269,15 @@ def nudge_window_error(nudge: str, window: int | None) -> str | None:
     return None
 
 
+def validate_wait_idle_minutes(value: Any) -> float:
+    """A console `wait` idle threshold (n7idle): `wait_idle.minutes`, the one validator the agy and Codex role files
+    use too, its refusal raised as SystemExit."""
+    try:
+        return float(sibling("wait_idle").minutes(value))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+
+
 def _profile_field(role: str, field: str, check: Any, value: Any) -> Any:
     try:
         return check(value)
@@ -302,10 +314,11 @@ def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
     for role, entry in raw.items():
         if not isinstance(entry, dict):
             raise SystemExit(f"worker profile {role!r}: expected an object")
-        unknown = sorted(set(entry) - set(PROFILE_REQUIRED) - set(PROFILE_OPTIONAL))
+        known = {*PROFILE_REQUIRED, *PROFILE_FILE_REQUIRED, *PROFILE_OPTIONAL}
+        unknown = sorted(set(entry) - known)
         if unknown:
             raise SystemExit(f"worker profile {role!r}: unknown key(s) {', '.join(unknown)}")
-        for field in PROFILE_REQUIRED:
+        for field in (*PROFILE_REQUIRED, *PROFILE_FILE_REQUIRED):
             if field not in entry:
                 raise SystemExit(f"worker profile {role!r}: missing field {field!r}")
         window_raw, nudge_raw = entry["autocompact_window"], entry["ctx_nudge"]
@@ -331,6 +344,9 @@ def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
             "autocompact_window": window,
             "ctx_nudge": nudge,
             "cache_ttl": ttl,
+            "wait_idle_minutes": _profile_field(
+                role, "wait_idle_minutes", validate_wait_idle_minutes, entry["wait_idle_minutes"]
+            ),
         }
         for key in ("loop_warning", "timeout_minutes"):
             v = entry[key]
@@ -1803,7 +1819,9 @@ def release_retained_turn(name: str) -> int:
     try:
         require_recovery_integrity(snapshot, root, cwd, policy)
     except (OSError, ValueError) as exc:
-        raise SystemExit(native_refusal(f"the worktree integrity check did not pass ({exc})")) from exc
+        raise SystemExit(
+            native_refusal(f"the worktree integrity check did not pass ({exc})")
+        ) from exc
     if "acl" in reasons:
         try:
             acl.check(root, cwd, policy, after=True)
@@ -2994,9 +3012,13 @@ def run_agy_turn(
                 problems.append("post-turn ACL inspection failed (lease retained): " + str(exc))
         if launched and integrity_enabled:
             integrity = sibling("worktree_integrity")
-            hook_violation = True  # Preserve an indeterminate verdict if verification is interrupted.
+            hook_violation = (
+                True  # Preserve an indeterminate verdict if verification is interrupted.
+            )
             try:
-                hook_violation = hook_stop or evidence is None or integrity.recorded_violation(evidence)
+                hook_violation = (
+                    hook_stop or evidence is None or integrity.recorded_violation(evidence)
+                )
                 root, cwd = Path(ax["root"]), Path(ax["cwd"])
                 reason = None
                 if exit_established:
@@ -3010,7 +3032,9 @@ def run_agy_turn(
             except BaseException as exc:
                 integrity_refused = True
                 hook_violation = True
-                acl_verified = False  # Preserve exclusion when durable refusal could not be established.
+                acl_verified = (
+                    False  # Preserve exclusion when durable refusal could not be established.
+                )
                 problems.append(
                     "worktree integrity refusal state unavailable (lease retained): " + str(exc)
                 )
