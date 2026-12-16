@@ -1632,7 +1632,8 @@ def _flux_measure(
         monkeypatch.setattr(counter, "fits", broken_fits)
     monkeypatch.setattr(production_module, "compile_flux_plan_prompt", compile_double)
     routes = {"r": (counter, "flux_reference_compact_v2", MaskTransport.NONE, max_characters)}
-    return production_module._flux_route_budget_measure(object(), "r", None, routes)  # type: ignore[arg-type]
+    measure = production_module._flux_route_budget_measure
+    return measure(object(), "r", None, routes)  # type: ignore[arg-type]
 
 
 def test_flux_budget_measure_gives_each_outcome_its_own_evidence(
