@@ -2425,7 +2425,9 @@ def test_on_relation_checks_surface_width_not_2d_area_for_tall_objects() -> None
     (group,) = plan.groups
     sill = [215, 451, 899, 498]  # width 0.684, height 0.047, area 0.032148
 
-    def _run(new_box: list[int], existing_boxes: list[list[int]] | None = None):  # type: ignore[no-untyped-def]
+    def _run(  # type: ignore[no-untyped-def]
+        new_box: list[int], existing_boxes: list[list[int]] | None = None
+    ):
         reply_payload = {
             "object": "a small potted plant",
             "count_form": "unquantified",
