@@ -80,6 +80,14 @@ independent preserve goal. The editor uses these groups to scope the current cal
 retains the original obligations. A legacy plan omits the field and cannot scope an unbound goal
 against omitted requirements. The field is excluded from the model schema and refused in model replies.
 
+A counted removal (an edit whose region has `selection: count`) keeps some instances of its entity and
+takes others away, so the entity rows its requirement depends on (or the row itself when it is an
+entity) are no unqualified preserve goal: the audit leaves them out of `preserve_content` and the
+editor projection leaves them out of the editor requirements and their preserve entries (n7fix, one
+rule: `counted_removal_source_ids`). Unlike a replaced entity (decision 562) they stay applicable, so
+the post-edit check still judges them, and the kept instances stay protected by the native mask
+outside the selected instances' support. An ordinary edit keeps every satisfied entity as before.
+
 `operation`: `attribute|add|remove|replace|reshape_pose|interaction|relation|global`.
 
 `change_kind` (R-259, optional, omitted from the dump while absent so stored plan digests are unchanged): one of the 15 `ChangeKind` values. The application, never the model, stamps it from the ledger: it is the one kind shared by every requirement the edit binds, and stays empty when the bound requirements disagree or carry none. When the validation context carries a `change_kind_gate` (built by `AuditInvocation.change_kind_gate()` from the request grants, the deployment `policy.change_kind_ceiling` and the trusted ledger tags; built only from a required `AuditInvocation.change_kind_ceiling`; a harness without a deployment profile passes the named opt-out `UNGATED_CHANGE_KINDS` and gets no gate, and `None` or any non-grant value is refused), every edit must pass it or the plan is refused with `change_kind_untagged`, `change_kind_mismatch`, `change_kind_binding_ambiguous`, `change_kind_not_permitted`, `change_kind_above_ceiling` or `change_kind_scope_not_permitted`. The scope is `whole_image` for a `global` operation or region and `target` otherwise. A negative requirement authorises nothing unless the planner flagged it `requested_edit` (F-REMOVAL, [REQUIREMENT_PLANNER](REQUIREMENT_PLANNER.md)): an edit bound to any negative is permitted only when EVERY bound negative is flagged with a kind in `{object_remove, object_replace, text}` and the edit's `operation` is `remove` or `replace`; one unflagged negative, another kind or another operation refuses the whole edit with `change_kind_not_permitted`. The remove-count path binds the affirmative count requirement only. The gate runs in addition to the three flag checks above, which stay unchanged.

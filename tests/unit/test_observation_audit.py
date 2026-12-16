@@ -30,6 +30,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.audit_receipt import STAGE_EDIT_PROPOSALS, STAGE_PLACEMENT
+from image_correction.audit_reply_failure import classify_audit_reply_error
 from image_correction.audit_service import (
     _PLACEMENT_REPLY_FAILURES,
     UNGATED_CHANGE_KINDS,
@@ -42,6 +43,7 @@ from image_correction.contracts import CorrectionPolicy
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.language_fields import attach_language_record, ledger_count_readings
 from image_correction.observation_audit import (
+    MAX_INSTRUCTION_CHARACTERS,
     MAX_TARGET_CHARACTERS,
     OBSERVATION_AUDIT_OBSERVE_REVISION,
     OBSERVATION_AUDIT_REVISION,
@@ -2603,3 +2605,42 @@ def test_edit_obj_01_r20_instance_scale_ratio_behavior() -> None:
         original_prompt="Add a small potted plant on the windowsill.",
     )
     assert ratio_6.code is None
+
+
+def test_an_over_bound_target_is_refused_under_its_own_label_and_the_bound_is_stated() -> None:
+    """n7rca case 2: an 82-character target was reported as "non-blank bounded text"."""
+
+    prompt = "Đổi bát mì trên bàn thành một bát phở bò."
+    built = _fielded_add_ledger(
+        prompt,
+        [{"segment": 0, "kind": "entity", "excerpt": "bát mì", "atomic": True}],
+    )
+    schema = edit_schema(built, (0,), policy())["properties"]["r0"]["properties"]
+    # The bounds are stated where a provider that ignores maxLength can read them.
+    assert str(MAX_TARGET_CHARACTERS) in schema["target"]["description"]
+    assert str(MAX_INSTRUCTION_CHARACTERS) in schema["instruction"]["description"]
+    base = {
+        "requirement": schema["requirement"]["const"],
+        "instruction": "Replace the noodle bowl with a bowl of beef pho.",
+        "action": "needs_human",
+        "target": "bowl",
+    }
+    cases = {
+        "target": ("x" * (MAX_TARGET_CHARACTERS + 1), "target exceeds its character bound"),
+        "instruction": (
+            "x" * (MAX_INSTRUCTION_CHARACTERS + 1),
+            "instruction exceeds its character bound",
+        ),
+    }
+    for field, (value, message) in cases.items():
+        with pytest.raises(ObservationAuditError) as raised:
+            parse_edit_proposals(built, {"r0": {**base, field: value}}, (0,), policy())
+        assert str(raised.value) == message
+        assert classify_audit_reply_error(raised.value).codes == (message.replace(" ", "_"),)
+    # The bound itself is accepted; blank and non-text keep their own sentences.
+    edge = {**base, "target": "x" * MAX_TARGET_CHARACTERS}
+    assert parse_edit_proposals(built, {"r0": edge}, (0,), policy())[0].target == edge["target"]
+    for value, message in (("  ", "target must not be blank"), (7, "target must be text")):
+        with pytest.raises(ObservationAuditError) as raised:
+            parse_edit_proposals(built, {"r0": {**base, "target": value}}, (0,), policy())
+        assert str(raised.value) == message

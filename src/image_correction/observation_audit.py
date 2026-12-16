@@ -112,28 +112,32 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_reconciliation import (
     NEGATIVE_CARRIER_EVIDENCE,
     NEGATIVE_EDIT_CARRIER_PREFIX,
+    counted_removal_source_ids,
     pending_recheck_ids,
     predicate_only_participants,
     replaced_entity_ids,
 )
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
-OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V22"
+# Task n7fix: V25-V29 supersede V22-V24, COUNT_V03, QUOTE_V03, V15 and V16. The edit schema now
+# states the ``instruction`` and ``target`` character bounds in a ``description``, which changes
+# the bytes of every edit call, so every edit revision id moved with it.
+OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V25"
 # The observation and edit revisions bind the typed requirement projection.
 OBSERVATION_AUDIT_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V07"
 # Separate edit revisions bind the count-removal and target-quote fields.
-COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_COUNT_V03"
+COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_COUNT_V04"
 # The target quote is offered for eligible language-fields ledgers.
-COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_QUOTE_V03"
+COUNT_REMOVAL_QUOTE_REVISION = "OBSERVATION_AUDIT_QUOTE_V04"
 # Artifact-bound revisions for the typed, existing-entity attribute projection.
 ATTRIBUTE_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V08"
-ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V23"
+ATTRIBUTE_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V26"
 # Decision 930 (M3): the edit call that carries a verified count (artifact-bound revision).
-COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V24"
+COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V27"
 # Corfix: the edit call that carries an attested-violated negative (artifact-bound revision).
-ATTESTED_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V15"
+ATTESTED_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V28"
 # Decision 943, route ``prompt_only``: the attested removal asks for the whole-image action.
-ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V16"
+ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V29"
 # Safety-bound (decision 930, M2): these kinds always name something a picture shows, so their
 # row is never offered "not applicable", whatever ``audit_not_applicable_kinds`` lists.
 AUDIT_ALWAYS_VISUAL_KINDS: frozenset[str] = frozenset(
@@ -950,16 +954,20 @@ def edit_schema(
                     "type": "string",
                     "const": _requirement_label(ledger, requirement),
                 },
+                # n7rca: a provider that does not enforce maxLength (Claude) reads the bound here;
+                # the reply is still refused over the bound, with its own label (``_text``).
                 "instruction": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_INSTRUCTION_CHARACTERS,
+                    "description": f"At most {MAX_INSTRUCTION_CHARACTERS} characters.",
                 },
                 "action": {"type": "string", "enum": actions},
                 "target": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_TARGET_CHARACTERS,
+                    "description": f"A noun phrase of at most {MAX_TARGET_CHARACTERS} characters.",
                 },
             },
         }
@@ -1576,8 +1584,14 @@ def render_edit_prompt(
 
 
 def _text(value: object, *, limit: int, label: str) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
-        raise ObservationAuditError(f"{label} must be non-blank bounded text")
+    # n7rca: one fixed sentence per failure, so a reason code says which rule broke (it used to say
+    # "non-blank" for a reply that was only over its bound).
+    if not isinstance(value, str):
+        raise ObservationAuditError(f"{label} must be text")
+    if not value.strip():
+        raise ObservationAuditError(f"{label} must not be blank")
+    if len(value) > limit:
+        raise ObservationAuditError(f"{label} exceeds its character bound")
     return unicodedata.normalize("NFC", value)
 
 
@@ -2115,6 +2129,17 @@ def assemble_audit_plan(
         {item.id: status for item, status in zip(ledger.requirements, statuses, strict=True)},
         {ledger.requirements[index].id for index in violated},
     )
+    # n7fix: a counted removal keeps some instances of its entity and takes others away. Keeping
+    # "the entity" unqualified would contradict the removal in the same editor prompt; the kept
+    # instances stay protected by the edit's own support mask, and the entity stays verified.
+    counted_removals = {
+        ledger.requirements[index].id
+        for index in violated
+        if (proposal := proposals.get(index)) is not None
+        and proposal.scope == "existing_object"
+        and proposal.operation is EditOperationKind.REMOVE
+        and proposal.remove_count is not None
+    }
     preserve = _bound_preservation_goals(
         ledger,
         tuple(
@@ -2125,7 +2150,12 @@ def assemble_audit_plan(
             )
             for item in requirements
         ),
-        exclude_ids=pending | replacement_edits.keys(),
+        exclude_ids=pending
+        | replacement_edits.keys()
+        | counted_removal_source_ids(
+            ((item.id, item.kind, item.depends_on) for item in ledger.requirements),
+            counted_removals,
+        ),
     )
     open_questions: list[str] = []
     carriers = ledger.negative_carrier_ids(include_edit_targets=False)

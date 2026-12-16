@@ -583,7 +583,7 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
     )
     assert json.loads(observation.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_OBSERVE_V08"
     assert (
-        json.loads(proposal_prompt.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_EDIT_V23"
+        json.loads(proposal_prompt.user_text)["protocol_revision"] == "OBSERVATION_AUDIT_EDIT_V26"
     )
     plan = AuditPlan.validate_payload(payload, context=context)
     (edit,) = plan.edits

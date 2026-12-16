@@ -164,6 +164,36 @@ def replaced_entity_ids(
     )
 
 
+def counted_removal_source_ids(
+    rows: Iterable[tuple[str, RequirementKind, Collection[str]]], counted_ids: Collection[str]
+) -> frozenset[str]:
+    """Entities a counted removal takes some, not all, of the instances from (n7fix).
+
+    ``rows`` are ``(id, kind, depends_on)`` and ``counted_ids`` are the requirements one counted
+    removal repairs. The entity is the row itself when it is an entity, or the entity rows it
+    depends on, the same structure the ledger's
+    ``bound_edit_counts`` binds. Unlike ``replaced_entity_ids`` the entity stays applicable after
+    the edit (the kept instances are still there), so only the unqualified "keep this entity"
+    goal and editor requirement are dropped, never its verification.
+    """
+
+    items = {identifier: (kind, depends_on) for identifier, kind, depends_on in rows}
+    taken: set[str] = set()
+    for identifier in counted_ids:
+        row = items.get(identifier)
+        if row is None:
+            continue
+        kind, depends_on = row
+        if kind is RequirementKind.ENTITY:
+            taken.add(identifier)
+        taken.update(
+            target
+            for target in depends_on
+            if target in items and items[target][0] is RequirementKind.ENTITY
+        )
+    return frozenset(taken)
+
+
 def plan_carrier_row(item: Any) -> CarrierRow:
     return CarrierRow(
         item.id,
@@ -187,6 +217,25 @@ def plan_replaced_entity_ids(plan: Any) -> frozenset[str]:
     return legacy | {
         edit.replacement_source_id for edit in plan.edits if edit.replacement_source_id is not None
     }
+
+
+def plan_counted_removal_source_ids(plan: Any) -> frozenset[str]:
+    """``counted_removal_source_ids`` over a plan: the requirements of every count-region edit."""
+
+    counted_regions = {
+        region.id
+        for region in plan.regions
+        if getattr(region, "selection", None) is RegionSelection.COUNT
+    }
+    return counted_removal_source_ids(
+        ((item.id, item.kind, item.depends_on) for item in plan.requirements),
+        {
+            identifier
+            for edit in plan.edits
+            if counted_regions.intersection(edit.region_ids)
+            for identifier in edit.requirement_ids
+        },
+    )
 
 
 def pending_recheck_ids(

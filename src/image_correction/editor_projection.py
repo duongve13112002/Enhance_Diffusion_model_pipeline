@@ -21,6 +21,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.requirement_reconciliation import (
     pending_ids_from_rows,
+    plan_counted_removal_source_ids,
     plan_replaced_entity_ids,
 )
 
@@ -73,6 +74,7 @@ def editor_requirements(
         )
         excluded |= (
             plan_replaced_entity_ids(current)
+            | (plan_counted_removal_source_ids(current) - repair_ids)
             | pending
             | frozenset(
                 item.id

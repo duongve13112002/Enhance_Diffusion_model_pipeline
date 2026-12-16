@@ -693,18 +693,19 @@ PINNED_DIGESTS: dict[str, str] = {
     "concept-relations": "ccd0e2169f3a5e2d3d9c09f6e08b63fffc0efd6f9fe0aa6832d1d84ddc95b1b2",
     "concept-selection": "bb3c64569058ff9a9b4e21852c679f99488dc6cbb399d99bfe12078d909c9a09",
     "count-removal-selection": "5ac9e10fb81b7c068b373974b3d6125b9c0464f0907c3f97aa94bf3f2227e9d6",
-    "edit-proposals": "3ddef6d7b66738274635710001d7604542941ca6fc9ff5b1e5290515ff836491",
+    # n7fix: edit_schema target/instruction gained a bound `description` (V25-V29 bumps).
+    "edit-proposals": "ad1fff9a5376bb884a4c2ea02c7a6a3c18995ffb6d1c4a59ed72b12f7cb53451",
     "edit-proposals-add-target": (
-        "0536c061f51781e50021a95a433ca764eaecee3812ee312737c8f8fc324f8a6f"
+        "6706cf9d8c01073a6f57f3dbcbafece201e249af1a04e1a781e5d3c6f843631f"
     ),
     "edit-proposals-count-removal": (
-        "21fd267ab094e73bf632c282dd576d55a3ed06dafe08b412ae8f44f5fb0e81e3"
+        "fb297ed1267e35cde2612e032f820c7925df3c74dbd6a2906855a5a3150e10df"
     ),
     "edit-proposals-replacement": (
-        "104e4d70cc8efc425d1ff6a89fe14ce7ffaf0048f003ff445b847940977e5b24"
+        "10347492875842659ff3df3416748c314783fdc1b20527f65594f3e7a46ad58e"
     ),
     "edit-proposals-replacement-review": (
-        "7c425dee867ea160130100497afd354468aeef7e336aa75b9fe864f50e906286"
+        "49c8b30ad38ee1e393cd7061008253638c9b24e62688720e92ed86d9dcbcc24d"
     ),
     "editor-placed-exterior": "dea2413be4fefbf8cbf0b0d663c249a143bc06f56002c65aebd71e83808636b6",
     "fold-order-check": "c517253e5a63d6c579a477e394db5300bc8987069d6c25dafa6058dc5c8a8dfa",

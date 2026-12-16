@@ -165,7 +165,7 @@ def test_the_whole_image_route_gets_its_own_revision_and_only_whole_image_or_rev
     prompt, schema = _prompt(ledger, negative, "prompt_only", removal_policy())
     payload = json.loads(prompt.user_text)
     assert payload["protocol_revision"] == ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION
-    assert ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION == "OBSERVATION_AUDIT_EDIT_V16"
+    assert ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION == "OBSERVATION_AUDIT_EDIT_V29"
     (row,) = [r for r in payload["violated_requirements"] if r["requirement_id"] == negative]
     assert row["attested_violation"] is True
     (key,) = schema["required"]
