@@ -8295,7 +8295,7 @@
       ["tools/agent-workflow/agy_backend.py::EDIT_LIST_KEY",1,315,1,"14ade89ce8e4ab709fe95326b6a1ae6acb8c3703355bffd866a1436d58f6f6f8","unchanged",1176],
       ["tools/agent-workflow/agy_backend.py::EDIT_PATH_KEY",1,314,1,"f1467cfdbb6fa29b9ee5622d875b5504d46853e0157ae5885b6c10b1e7c140b5","unchanged",1176],
       ["tools/agent-workflow/agy_backend.py::RESIDUAL_KEYS",1,102,3,"fd45624ad9f226ff620edb97ba6f015fbb7557dfec4e4f1a09652a6c445ec959","unchanged",1164],
-      ["tools/agent-workflow/agy_backend.py::ROLE_KEYS",1,84,3,"e91bae902ff439e66f3ec05bc4282a68686fd0684b92b52f04c1b125075ebbff","unchanged",1164],
+      ["tools/agent-workflow/agy_backend.py::ROLE_KEYS",1,84,3,"e22c4ff2a900ffb2571d085dbe09fec247836d7b4c06f537096a19ddcfade801","unchanged",1164],
       ["tools/agent-workflow/agy_backend.py::RUNTIME_KEYS",1,37,5,"93fecad811651eb155801216d44b1e13abb103c4eb0e14906a01b421bd552300","unchanged",1164],
       ["tools/agent-workflow/agy_hook_probe.py::A1_UNRECEIPTED_EXIT",1,53,1,"6339a8a74963b301c45a9734cc23f79eae6fc757a67e53cf1da64866702aee55","unchanged",236],
       ["tools/agent-workflow/agy_hook_probe.py::ALLOWED_CELLS",1,98,2,"1564bc0a8165ec548ad9a5a40d4346dd4942530e91d9c34386c75843522b5903","unchanged",224],
@@ -8367,7 +8367,7 @@
       ["tools/agent-workflow/codex_backend.py::INSTALLED_VERSION",1,62,1,"7a97b9548e34dd710be77e3695b88d991329a3d1e74b9011efe1056944df200d","unchanged",195],
       ["tools/agent-workflow/codex_backend.py::REFUSED_EFFORTS",1,130,1,"799180c9c0f169afbb2f21a75d2d0089aec509e8a6a4a6cc832df89c95ce42d9","unchanged",1285],
       ["tools/agent-workflow/codex_backend.py::REFUSED_KEYS",1,132,2,"74d7dabe6048c2c57938fd50a77979af55d031f91c670d3a9348f51ff95d9704","unchanged",1261],
-      ["tools/agent-workflow/codex_backend.py::ROLE_KEYS",1,118,2,"b68cb9969eaa62871a81ecd0c583ff0e24553d35eb378cda308e5c26b0bceee4","unchanged",196],
+      ["tools/agent-workflow/codex_backend.py::ROLE_KEYS",1,119,2,"655f1c3f289915a6231faf3b66f2fa6460896bb9389687c5fc339378a3a5b48f","unchanged",196],
       ["tools/agent-workflow/codex_backend.py::RUNTIME_KEYS",1,34,3,"2734cedc8116ca3c3077afef6b4ff988e07229c3b6224f5dc4e4833c78de718c","unchanged",1003],
       ["tools/agent-workflow/codex_backend.py::TOP_KEYS",1,33,3,"f779b4e2e3e97ebe37416cf706cccca2c5f2fa7fa6afb01ab6eb19067c9dc710","unchanged",197],
       ["tools/agent-workflow/codex_backend.py::WEB_SEARCH",1,127,3,"ae04954297bfd45eb126a1d32c4313b7516c071fcf833d938893dffee6d51419","unchanged",8],
@@ -8537,13 +8537,13 @@
       ["tools/agent-workflow/interactive_worker.py::CLAUDE_PERMISSION_MODES",1,53,5,"1504928091390f93c53ae39847b8b659588043051e109fa9601cb76b37abef59","unchanged",264],
       ["tools/agent-workflow/interactive_worker.py::CLAUDE_WRITE_TOOLS",1,465,3,"f9b4a43da22d4fc536146d7b6407fc7c13e2b4520db2c88cd8c1455e0b186df2","unchanged",264],
       ["tools/agent-workflow/interactive_worker.py::CODEX_APPROVALS",1,55,2,"c1e0351dc3d15055bd163e78ddee15e81f0eec71a3aa2ad898b71e871ef73ac4","unchanged",264],
-      ["tools/agent-workflow/interactive_worker.py::COMMANDS",1,1749,6,"f5e018522c27ea1ddd5bae63da94611d74cf4f414d4a43dbd1b02223c2e1affa","unchanged",264],
+      ["tools/agent-workflow/interactive_worker.py::COMMANDS",1,1927,7,"2bd3f5c622faf42dcd04c54426813979f08e51725d9a574e51072a3596c21284","changed",264],
       ["tools/agent-workflow/interactive_worker.py::GATED_COMMANDS",1,1759,2,"687f01ae27adf91b3939f97bf39fae40e0400824e924069d0f9da185528ecf53","unchanged",264],
       ["tools/agent-workflow/interactive_worker.py::GIT_SECTIONS",1,508,4,"6d97f2aa625cdb83f222a951d85323aabc3a34479ef50bebe8ec0d8ce863f8b1","unchanged",264],
       ["tools/agent-workflow/interactive_worker.py::LIVE_STATES",1,57,2,"5c41504946147fefeebd84e7b42158e8e59f6b59fd109c26a9f38b8dfc3fc496","unchanged",264]
     ]},
     {"id": "4C-existing-42", "cluster": "C25", "rows": [
-      ["tools/agent-workflow/interactive_worker.py::PLANS",1,989,3,"76f02267d97452c6879e0c1233e848a143a0f88082d9831f078bd2d2d61c6915","unchanged",264],
+      ["tools/agent-workflow/interactive_worker.py::PLANS",1,1026,3,"2879265506ed433197315be5f202cc1e956c5c36fa5e99431e407f71d95893ee","unchanged",264],
       ["tools/agent-workflow/interactive_worker.py::STATES",1,56,4,"463bd5d5a428faea7efb51c7391544ec6e6997968eb459a1e284ee61e0728093","unchanged",264],
       ["tools/agent-workflow/memory_hooks_config.py::MAILBOX_ROOT",1,20,1,"4ab32e1b200e01a7b819c09cf148407195e893adea7894dfb36ba5e4497f33e7","unchanged",18],
       ["tools/agent-workflow/native_authority.py::NATIVE_WINDOWS",1,26,1,"872ca9e1cd534e5b48bf124c4ea6d574deb253073fa8615fe3cee743304a9d28","unchanged",663],
@@ -8655,7 +8655,7 @@
       ["tools/agent-workflow/tests/test_cli_binary.py::SHA",1,23,1,"f46b8a1f4c82563cc32cdfe982e2f9858e05106f55fb2b16e2ae1e90ac8c7c12","unchanged",3062],
       ["tools/agent-workflow/tests/test_cli_binary.py::WINDOWS_ONLY",1,120,1,"abd4c2858357341326e02012a583d8b9cbb92c6b05c68da02c7bc1d96350eea6","unchanged",3063],
       ["tools/agent-workflow/tests/test_cli_binary_checks.py::COMMON_BAD",1,803,15,"5ea2702f9f4edd1ebfc36c58faf7cba8805d65a61652d364c90f74d6a742d3fe","unchanged",3064],
-      ["tools/agent-workflow/tests/test_cli_worker.py::GOOD",1,376,2,"f50be3b9664b442a46412d89bd164857a07dbf85f56374b64dcff66cb0dad529","unchanged",3065],
+      ["tools/agent-workflow/tests/test_cli_worker.py::GOOD",1,376,2,"69a3658643138cf93550d699edcdecedeba329150811ad2d2b9b4d2244c7fbb2","unchanged",3065],
       ["tools/agent-workflow/tests/test_cli_worker.py::PROFILE_TABLE",1,367,4,"9359cd2ad08ea3bd37994cee76c28ce9fc2dc220b191e790ed93f3cb2800d302","unchanged",3066],
       ["tools/agent-workflow/tests/test_cli_worker.py::WORKER",1,34,9,"1e0dd9d5a9bc695afce17a860c4c3f380eb730d7ba7d08b39f82a32ba942de32","unchanged",3067],
       ["tools/agent-workflow/tests/test_cli_worker_codex.py::FORBIDDEN_INSERTS",1,508,5,"92850bed0cb532d7353d42042959b64cd1b94be14bd35b2dd02323f3370f1528","unchanged",3068],
@@ -8783,7 +8783,15 @@
     {"id": "4D-tests-01", "cluster": "C25", "rows": [
       ["tests/unit/test_c4a_profile_caps.py::RULING_CASES",1,486,7,"4db0f1c4d5ff991492d138e181624b07ab03dfc103a4c767c4f8e5cdfc67699f","changed",3103],
       ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3103],
+      ["tests/unit/test_n7fix_counted_removal_preserve.py::BIRDS",1,43,1,"825ee906a44fe3b5ed9a88c791d5f69a52579f5afa01404a5313cdeb6ed44f6f","unregistered",null],
+      ["tests/unit/test_n7fix_counted_removal_preserve.py::WIRE",1,44,1,"91fc9281cd2aec270dc561ad9649ffb5ee089083d0a80e2bd1d193a561dd4579","unregistered",null],
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3103]
+    ]},
+    {"id": "4D-tools-01", "cluster": "C25", "rows": [
+      ["tools/agent-workflow/interactive_worker.py::WAIT_EXIT",1,1481,4,"d364d9eeca4c32b847565ca4e152b479cd6098c03236c98de2538001905a6f2f","unregistered",null]
+    ]},
+    {"id": "4D-workflow-tests-01", "cluster": "C25", "rows": [
+      ["tools/agent-workflow/tests/test_wait_idle.py::BAD_VALUES",1,23,1,"34aec776db6e010001d0b280c5cdaf049d1b654b52eafe0a381357661dc4eebf","unregistered",null]
     ]}
   ]
 }
