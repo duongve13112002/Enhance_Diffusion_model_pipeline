@@ -1535,6 +1535,12 @@
           "max(-1.0, min(1.0, cosine))",
           "min(1.0, cosine)"
         ],
+        "image_correction/support_assembly.py": [
+          "max(0.0, normalized.x0 - margin_x)",
+          "max(0.0, normalized.y0 - margin_y)",
+          "min(1.0, normalized.x1 + margin_x)",
+          "min(1.0, normalized.y1 + margin_y)"
+        ],
         "scripts/lmf1_scoring.py": [
           "min(1.0, (centre + margin) / denominator)"
         ],
@@ -1738,6 +1744,7 @@
           "max(0.0, deadline - time.monotonic())"
         ],
         "image_correction/observation_audit.py": [
+          "max(0.0, box[2] - box[0])",
           "max(0.0, box[2] - box[0])",
           "max(0.0, box[3] - box[1])",
           "max(0.0, host[0] - box[2], box[0] - host[2])",
