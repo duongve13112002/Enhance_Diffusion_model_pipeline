@@ -26,6 +26,7 @@
   {"file": "src/image_correction/requirement_ledger.py", "name": "NegativeScopeBaseline.state", "class": "protocol-bound", "entries": 1, "reason": "Closed first-reply repair scope state and its record default."},
   {"file": "src/image_correction/requirement_ledger.py", "name": "ABSENT_NEGATIVE_SCOPE", "class": "protocol-bound", "entries": 1, "reason": "Repair evidence classification for an absent first-reply declaration."},
   {"file": "src/image_correction/requirement_ledger.py", "name": "UNSAFE_NEGATIVE_SCOPE", "class": "protocol-bound", "entries": 1, "reason": "Repair evidence classification for an unsafe first reply."},
+  {"file": "src/image_correction/requirement_ledger.py", "name": "WHOLE_REFUSAL_SCOPE", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {
    "file": "scripts/generate_knowledge_unicode_tables.py",
    "name": "NEUTRAL_SCRIPTS",
