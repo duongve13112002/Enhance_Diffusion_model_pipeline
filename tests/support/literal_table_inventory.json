@@ -165,7 +165,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Dispatch of one configured counter kind to the cloud reading branch versus the sam or vlm branch of _route_readings_attest; the counters belong to the qualified route the profile chose.",
-      "source_sha256": "7f2881c737925d1ce0d7514337e0d21904bce6aa508d2673502c93a2186e662b"
+      "source_sha256": "68fe63b29cf2490cfde6382f663f044c5860372d844bc96446ea5cb9aeeeb37a"
     },
     {
       "key": "image_correction/candidate_coordinator.py::CandidateCoordinatorSettings.__post_init__::name-set::claude,gemini",
@@ -173,7 +173,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Closed list of count route kinds the coordinator can execute; settings.count_route comes from the profile and an unknown kind is refused, so the tuple selects no deployment route.",
-      "source_sha256": "7f2881c737925d1ce0d7514337e0d21904bce6aa508d2673502c93a2186e662b"
+      "source_sha256": "68fe63b29cf2490cfde6382f663f044c5860372d844bc96446ea5cb9aeeeb37a"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude",
@@ -501,7 +501,7 @@
       "action": "keep",
       "owner": "",
       "reason": "CALLER_IDS: the two request ids the FLUX private-HTTP qualification harness sends in its concurrency check; evidence-format identifiers of that harness, not a deployment choice.",
-      "source_sha256": "aa3732880063a0ae30255db0ea2abb68678f10c7d7caabd94a43ef115b2ce573"
+      "source_sha256": "7e719fb145d62428f0870d11919d089e81b6e6f0346caac1456daf21d089feef"
     },
     {
       "key": "image_correction/flux2_private_http.py::HttpInput::name-set::flux-http-a,flux-http-b",
@@ -509,7 +509,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of the HttpInput evidence record, tying a stored input digest set to the harness request it fed; part of the qualification evidence schema.",
-      "source_sha256": "aa3732880063a0ae30255db0ea2abb68678f10c7d7caabd94a43ef115b2ce573"
+      "source_sha256": "7e719fb145d62428f0870d11919d089e81b6e6f0346caac1456daf21d089feef"
     },
     {
       "key": "image_correction/flux2_private_http.py::HttpRawCandidate::name-set::flux-http-a,flux-http-b",
@@ -517,7 +517,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of the HttpRawCandidate evidence record, tying a stored candidate to the harness request it answered; the two ids are the evidence schema's, not a configurable value.",
-      "source_sha256": "aa3732880063a0ae30255db0ea2abb68678f10c7d7caabd94a43ef115b2ce573"
+      "source_sha256": "7e719fb145d62428f0870d11919d089e81b6e6f0346caac1456daf21d089feef"
     },
     {
       "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-a",
@@ -525,7 +525,7 @@
       "action": "keep",
       "owner": "",
       "reason": "First (request id, mask name, seed) tuple of run_flux_http_qualification: the harness request flux-http-a with its batch_a mask; the seed is a parameter and the id is the evidence schema's.",
-      "source_sha256": "aa3732880063a0ae30255db0ea2abb68678f10c7d7caabd94a43ef115b2ce573"
+      "source_sha256": "7e719fb145d62428f0870d11919d089e81b6e6f0346caac1456daf21d089feef"
     },
     {
       "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-b",
@@ -533,7 +533,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Second (request id, mask name, seed) tuple of run_flux_http_qualification: the harness request flux-http-b with its batch_b mask; the seed is a parameter and the id is the evidence schema's.",
-      "source_sha256": "aa3732880063a0ae30255db0ea2abb68678f10c7d7caabd94a43ef115b2ce573"
+      "source_sha256": "7e719fb145d62428f0870d11919d089e81b6e6f0346caac1456daf21d089feef"
     },
     {
       "key": "image_correction/flux2_service_concurrency_smoke.py::<module>::name-set::flux-service-concurrency-a,flux-service-concurrency-b",
@@ -565,7 +565,7 @@
       "action": "keep",
       "owner": "",
       "reason": "SERVED_RUNTIME_DISTRIBUTIONS: the installed Python distributions (torch, diffusers, openai and others) whose versions the served-runtime report records; openai is a library name, not a provider choice.",
-      "source_sha256": "961bc325df61e2ecae4e28e7c3a81cb323bc2b2193456802ad367cce94ed72ac"
+      "source_sha256": "073f50a6c4e8c1b475781bf0f723550453643ef546d306d5b7d961cc35e84696"
     },
     {
       "key": "image_correction/merged_concept_evidence.py::<module>::name-set::claude,gemini",
@@ -629,7 +629,7 @@
       "action": "keep",
       "owner": "",
       "reason": "HTTP_CALLER_IDS: the two caller ids of the Qwen-Image-2.1 HTTP qualification harness; fixed evidence-schema identifiers, not a configurable value.",
-      "source_sha256": "32d7c10aa40d8589979e6b3d6efac84a11eeeb1c931913e7e50a256cd4f6b7af"
+      "source_sha256": "57ed5b51419c80ee5d67f681db96ff2c1aae83344803d537b90fb20a38871370"
     },
     {
       "key": "image_correction/qwen21_qualification.py::<module>::name-set::qwen-service-a,qwen-service-b",
@@ -637,7 +637,7 @@
       "action": "keep",
       "owner": "",
       "reason": "SERVICE_IDS: the two request ids the Qwen-Image-2.1 service qualification sends together; evidence identifiers of that harness, not a deployment choice.",
-      "source_sha256": "32d7c10aa40d8589979e6b3d6efac84a11eeeb1c931913e7e50a256cd4f6b7af"
+      "source_sha256": "57ed5b51419c80ee5d67f681db96ff2c1aae83344803d537b90fb20a38871370"
     },
     {
       "key": "image_correction/qwen21_qualification.py::Qwen21CaseEvidence::name-set::qwen-base-instruction,qwen-base-reference",
@@ -645,7 +645,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of Qwen21CaseEvidence pairing the instruction and reference base cases with their fixed ids (_BASE_CASE_IDS); part of the qualification evidence schema.",
-      "source_sha256": "32d7c10aa40d8589979e6b3d6efac84a11eeeb1c931913e7e50a256cd4f6b7af"
+      "source_sha256": "57ed5b51419c80ee5d67f681db96ff2c1aae83344803d537b90fb20a38871370"
     },
     {
       "key": "image_correction/qwen21_qualification.py::Qwen21HttpCandidate::name-set::qwen-http-a,qwen-http-b,qwen-http-reference",
@@ -653,7 +653,7 @@
       "action": "keep",
       "owner": "",
       "reason": "request_id literal of Qwen21HttpCandidate: the three request ids an HTTP qualification candidate may carry (a, b and the reference request); evidence-schema ids, not a deployment value.",
-      "source_sha256": "32d7c10aa40d8589979e6b3d6efac84a11eeeb1c931913e7e50a256cd4f6b7af"
+      "source_sha256": "57ed5b51419c80ee5d67f681db96ff2c1aae83344803d537b90fb20a38871370"
     },
     {
       "key": "image_correction/qwen21_qualification.py::_run_http_qualification::name-set::qwen-http-a",
@@ -661,7 +661,7 @@
       "action": "keep",
       "owner": "",
       "reason": "First (request id, seed) pair of the HTTP qualification request dict: qwen-http-a with seed_a; the id is the harness evidence id and the seed is a function parameter.",
-      "source_sha256": "32d7c10aa40d8589979e6b3d6efac84a11eeeb1c931913e7e50a256cd4f6b7af"
+      "source_sha256": "57ed5b51419c80ee5d67f681db96ff2c1aae83344803d537b90fb20a38871370"
     },
     {
       "key": "image_correction/qwen21_qualification.py::_run_http_qualification::name-set::qwen-http-b",
@@ -669,7 +669,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Second (request id, seed) pair of the HTTP qualification request dict: qwen-http-b with seed_b; the id is the harness evidence id and the seed is a function parameter.",
-      "source_sha256": "32d7c10aa40d8589979e6b3d6efac84a11eeeb1c931913e7e50a256cd4f6b7af"
+      "source_sha256": "57ed5b51419c80ee5d67f681db96ff2c1aae83344803d537b90fb20a38871370"
     },
     {
       "key": "image_correction/qwen_prompt_contract.py::QwenPromptContract::name-set::qwen21-raw-template-rope-v1,qwen21-raw-template-rope-sglang-v1",
@@ -813,7 +813,7 @@
       "action": "keep",
       "owner": "",
       "reason": "EditArm is the on-disk manifest discriminator for registered Flux and Codex artifacts. The profile and manifest supply the active arms.",
-      "source_sha256": "406db238bbb6156d9bd44bc69fdc5330034d0ff105dbc9fab06ea5991ccf9e76"
+      "source_sha256": "a79007367e2ae6032616e2778da2077390c912a3fdaf915dff943ea104bad1f6"
     },
     {
       "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude",
@@ -821,7 +821,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The registered Flux arm uses its named Claude planner slots. Profile admission refuses any chain that could bypass the manifest's planner and reader accounting.",
-      "source_sha256": "d68ea96b73026ecc3c1a6618e435ca42b70a8adf2d7bc9d38dd99f91dc3e2ce9"
+      "source_sha256": "858212b281bb0e995b9ffb5c1f6d44f051a240f0d9695cd3fa95b32a488fde69"
     },
     {
       "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude#2",
@@ -829,7 +829,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The diagnostic-only arm admits local planning or the same Claude-only chain; a fallback chain could dispatch work outside its registered authority.",
-      "source_sha256": "d68ea96b73026ecc3c1a6618e435ca42b70a8adf2d7bc9d38dd99f91dc3e2ce9"
+      "source_sha256": "858212b281bb0e995b9ffb5c1f6d44f051a240f0d9695cd3fa95b32a488fde69"
     },
     {
       "key": "image_correction/config.py::OcrSettings::name-set::gemini,claude",
