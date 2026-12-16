@@ -448,6 +448,19 @@ class PlannerDetailUncovered(LedgerModel):
         return self
 
 
+class PlannerDetailSpan(LedgerModel):
+    """A source span as offsets only (a non_visual row the binder dropped, never its text)."""
+
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def validate_span(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("detail span is empty")
+        return self
+
+
 class PlannerDetailTruncation(LedgerModel):
     """How many entries a bound cut; present only when something was cut, never silent."""
 
@@ -485,6 +498,11 @@ class PlannerAttemptDetail(LedgerModel):
     negative_target_from_repair: tuple[
         Annotated[StrictInt, Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)], ...
     ] = Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: not value)
+    # n7fx3: non_visual rows fully inside a bound selector span, dropped at admission because the
+    # selector already covers those letters. Sorted, unique, offsets only; omitted while empty.
+    dropped_non_visual: tuple[PlannerDetailSpan, ...] = Field(
+        default=(), max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: not value
+    )
     truncation: PlannerDetailTruncation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -494,6 +512,9 @@ class PlannerAttemptDetail(LedgerModel):
         supplied = self.negative_target_from_repair
         if supplied != tuple(sorted(set(supplied))):
             raise ValueError("supplied negative targets must be in first-reply index order")
+        dropped = [(item.start, item.end) for item in self.dropped_non_visual]
+        if dropped != sorted(set(dropped)):
+            raise ValueError("dropped non_visual spans must be sorted and unique")
         cut = self.truncation or PlannerDetailTruncation.model_construct(
             omitted_items=0, omitted_issues=0, omitted_uncovered=0
         )
@@ -2865,6 +2886,8 @@ class PlannerReplyTrace:
     uncovered: tuple[tuple[int, int, int], ...]
     source_selectors: tuple[BoundSourceSelector, ...] = ()
     non_visual_spans: tuple[Span, ...] = ()
+    # non_visual spans fully inside a bound selector, dropped at admission (not in the above).
+    dropped_non_visual_spans: tuple[Span, ...] = ()
 
 
 CreditedSpan = tuple[int, int, int]
@@ -4426,6 +4449,10 @@ def _resolve_planner_reply(
         allow_nonvisual_overlap=allow_nonvisual_selector_overlap,
     )
     issues.extend(selector_issues)
+    nonvisual_spans_kept, dropped_nonvisual = _drop_selector_covered_non_visual(
+        nonvisual_spans, selectors
+    )
+    nonvisual_spans = list(nonvisual_spans_kept)
     if edit_instruction and payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
         evidence = [
             span
@@ -4456,6 +4483,7 @@ def _resolve_planner_reply(
         uncovered=tuple(uncovered_runs),
         source_selectors=selectors,
         non_visual_spans=tuple(nonvisual_spans),
+        dropped_non_visual_spans=dropped_nonvisual,
     )
     return (
         ordered,
@@ -4568,6 +4596,30 @@ def _has_uncovered_material(raw: str, segment: PromptSegment, evidence: Sequence
 
 def _selector_overlap(a: Span, b: Span) -> bool:
     return a[0] < b[1] and b[0] < a[1]
+
+
+def _span_within(inner: Span, outer: Span) -> bool:
+    """Whether a non-empty ``inner`` span lies fully inside ``outer`` (equality counts)."""
+
+    return outer[0] <= inner[0] < inner[1] <= outer[1]
+
+
+def _drop_selector_covered_non_visual(
+    nonvisual: Sequence[Span], selectors: Sequence[BoundSourceSelector]
+) -> tuple[tuple[Span, ...], tuple[Span, ...]]:
+    """Split ``non_visual`` spans into kept and fully selector-covered (dropped) ones.
+
+    A selector already covers its own letters, so a non_visual row fully inside one is a
+    redundant second declaration of the same text and carries no obligation. Partial overlaps
+    never reach here as droppable: the binder refuses them, or the repair path recovers them.
+    """
+
+    spans = [(item.start, item.end) for item in selectors]
+    kept: list[Span] = []
+    dropped: list[Span] = []
+    for other in nonvisual:
+        (dropped if any(_span_within(other, span) for span in spans) else kept).append(other)
+    return tuple(kept), tuple(dropped)
 
 
 def _selector_destinations(payload: RequirementPlannerPayload, source: int) -> frozenset[int]:
@@ -4749,7 +4801,7 @@ def _bind_source_selectors(
                 peer
                 for peer, other in places.items()
                 if _selector_overlap(span, other)
-                and not (peer in anchors and span[0] <= other[0] < other[1] <= span[1])
+                and not (peer in anchors and _span_within(other, span))
                 and not (
                     span == other
                     and rows[peer].kind is RequirementKind.RELATION
@@ -4771,8 +4823,11 @@ def _bind_source_selectors(
             issues.append(issue)
             continue
         if not allow_nonvisual_overlap:
+            # A row fully inside the selector is dropped by the resolver, not refused.
             nonvisual_overlaps = tuple(
-                other for other in nonvisual if _selector_overlap(span, other)
+                other
+                for other in nonvisual
+                if _selector_overlap(span, other) and not _span_within(other, span)
             )
             if nonvisual_overlaps:
                 issues.append(
@@ -5210,6 +5265,7 @@ def analyse_planner_reply(
     for span_start, span_end in (
         *(item for item in trace.item_spans if item is not None),
         *((start, end) for _, start, end in trace.uncovered),
+        *trace.dropped_non_visual_spans,
     ):
         if not 0 <= span_start < span_end <= len(raw):
             raise ValueError("planner detail span lies outside the prompt")
@@ -5223,6 +5279,10 @@ def analyse_planner_reply(
         items=tuple(items[:DETAIL_MAX_ITEMS]),
         issues=tuple(entries[:DETAIL_MAX_ISSUES]),
         uncovered=tuple(runs[:DETAIL_MAX_UNCOVERED]),
+        dropped_non_visual=tuple(
+            PlannerDetailSpan(start=start, end=end)
+            for start, end in sorted(set(trace.dropped_non_visual_spans))
+        ),
         item_count=len(items),
         issue_count=len(entries),
         blocking_issue_count=sum(item.blocking for item in entries),

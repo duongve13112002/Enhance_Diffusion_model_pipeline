@@ -556,11 +556,32 @@ def test_2b1_v15_legacy_selector_segment_uncovered_stays_binding_selector_scope(
     )
 
 
+def _vn_partial_overlap(reply: dict[str, Any]) -> dict[str, Any]:
+    """The vn-02 reply with a non_visual row that STRADDLES the selector start (partial overlap).
+
+    A row fully inside the selector is dropped at admission (n7fx3); only a straddling row still
+    needs the repair path, so the repair and tamper guards below start from this shape.
+    """
+
+    reply = copy.deepcopy(reply)
+    reply["non_visual"] = [
+        {"segment": 0, "excerpt": "mì trên", "left_context": "bát ", "right_context": " bàn"}
+    ]
+    return reply
+
+
+# The repaired row keeps the letters outside the selector ("mì") and drops the covered ones.
+def _vn_repaired_non_visual() -> list[dict[str, Any]]:
+    return [{"segment": 0, "excerpt": "mì", "left_context": "bát ", "right_context": " trên"}]
+
+
 @pytest.mark.asyncio
 async def test_2b2_v16_nonvisual_selector_overlap_repair_and_tamper_guards() -> None:
-    # Exact Haiku edit-vn-02 r11 shape: attempt 0 is untrusted with clear non_visual overlap
-    # feedback, and repair reaches SUCCEEDED without selector-scope or selector-change errors.
-    prompt_cnt, vn_cnt0 = _vn_prompt_and_reply(include_count=True)
+    # Edit-vn-02 r11 shape with a partial overlap: attempt 0 is untrusted with clear non_visual
+    # overlap feedback, and repair reaches SUCCEEDED without selector-scope or selector-change
+    # errors.
+    prompt_cnt, vn_cnt_full = _vn_prompt_and_reply(include_count=True)
+    vn_cnt0 = _vn_partial_overlap(vn_cnt_full)
     orig_cnt = _env(prompt_cnt)
     single_cnt, _ = await _run_claude_service(prompt_cnt, [vn_cnt0], primary_repair_attempts=0)
     assert single_cnt.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
@@ -574,12 +595,12 @@ async def test_2b2_v16_nonvisual_selector_overlap_repair_and_tamper_guards() -> 
     assert (issue0.code, issue0.detail, issue0.spans) == (
         "binding_selector_scope",
         "Source selector overlaps non_visual.",
-        ((11, 15),),
+        ((8, 15),),
     )
-    assert "'trên'" in _feedback_text(issue0, raw=prompt_cnt)
+    assert "'mì trên'" in _feedback_text(issue0, raw=prompt_cnt)
 
     vn_cnt_rep = copy.deepcopy(vn_cnt0)
-    vn_cnt_rep["non_visual"] = []
+    vn_cnt_rep["non_visual"] = _vn_repaired_non_visual()
     res_cnt, provider_cnt = await _run_claude_service(prompt_cnt, [vn_cnt0, vn_cnt_rep])
     assert provider_cnt.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     assert [attempt.outcome for attempt in res_cnt.ledger.planner_attempts] == [
@@ -590,9 +611,10 @@ async def test_2b2_v16_nonvisual_selector_overlap_repair_and_tamper_guards() -> 
 
     # Count-free object_replace variant passes full E2E trust & _hold_repair_to_first_reply
     # (including folded OBJECT_REPLACE edit_verb_event) and catches tampering without crashing.
-    prompt_vn, vn0 = _vn_prompt_and_reply(include_count=False)
+    prompt_vn, vn_full = _vn_prompt_and_reply(include_count=False)
+    vn0 = _vn_partial_overlap(vn_full)
     vn_rep = copy.deepcopy(vn0)
-    vn_rep["non_visual"] = []
+    vn_rep["non_visual"] = _vn_repaired_non_visual()
     res_ok, prov_ok = await _run_claude_service(prompt_vn, [vn0, vn_rep])
     assert prov_ok.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     assert res_ok.decision is PlannerServiceDecision.COMPLETE
@@ -648,9 +670,10 @@ async def test_2b2_dropping_non_overlapping_non_visual_is_refused() -> None:
     prompt, base = _neg_prompt_and_reply()
     orig = _env(prompt)
     attempt0 = copy.deepcopy(base)
+    # "beach and" straddles the selector end ("from the beach" ends before "and"): a partial
+    # overlap, so it still needs the repair path (a row fully inside is dropped at admission).
     attempt0["non_visual"] = [
-        {"segment": 0, "excerpt": "from", "left_context": "people ", "right_context": " the beach"},
-        {"segment": 0, "excerpt": "and", "left_context": "beach ", "right_context": " keep"},
+        {"segment": 0, "excerpt": "beach and", "left_context": "the ", "right_context": " keep"},
         {
             "segment": 0,
             "excerpt": "keep the rest unchanged",

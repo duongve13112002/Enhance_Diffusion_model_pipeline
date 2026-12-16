@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import (
     BaseModel,
@@ -27,6 +27,7 @@ from pydantic import (
     Field,
     SkipValidation,
     StrictFloat,
+    StrictInt,
     StrictStr,
     TypeAdapter,
     model_validator,
@@ -301,6 +302,61 @@ class CorrectionReviewBundle(GateModel):
         return self
 
 
+class PromptPreflightEvidence(GateModel):
+    """What the pre-review FLUX prompt check measured when it refused a plan (n7fx3).
+
+    Three outcomes, three reason codes: the compiled text is too long in characters or in tokens,
+    or the compiler or tokenizer raised (not a budget failure). The measured values and the
+    profile limits (``max_prompt_characters``, ``flux_prompt_contract.max_tokens``) are kept, never
+    the prompt text, so the next occurrence can be replayed. A value never reached is ``None``:
+    tokens are not counted for a prompt already over the character limit, and a raised error
+    keeps the measurements taken before it.
+    """
+
+    outcome: Literal["characters_exceeded", "tokens_exceeded", "compile_failed"]
+    route_id: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
+    prompt_characters: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    max_prompt_characters: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+    prompt_tokens: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+    max_tokens: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    error_class: Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]{0,47}$")] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def reason_code(self) -> str:
+        return f"flux_prompt_{self.outcome}"
+
+    @model_validator(mode="after")
+    def validate_measurements(self) -> PromptPreflightEvidence:
+        chars, limit = self.prompt_characters, self.max_prompt_characters
+        if self.outcome == "compile_failed":
+            if self.error_class is None or self.prompt_tokens is not None:
+                raise ValueError("a compile failure names its error class and counted no tokens")
+            return self
+        if self.error_class is not None:
+            raise ValueError("only a compile failure names an error class")
+        if chars is None or limit is None:
+            raise ValueError("a length refusal records the characters and their limit")
+        if self.outcome == "characters_exceeded":
+            if chars <= limit or self.prompt_tokens is not None:
+                raise ValueError("a character refusal exceeds the limit and counted no tokens")
+        elif (
+            chars > limit
+            or self.prompt_tokens is None
+            or self.max_tokens is None
+            or self.prompt_tokens <= self.max_tokens
+        ):
+            raise ValueError("a token refusal fits the characters and exceeds the token limit")
+        return self
+
+
 class PreEditorOutcome(GateModel):
     """Typed result returned before any support or editor object is created."""
 
@@ -363,6 +419,10 @@ class PreEditorOutcome(GateModel):
     # B7b: reader 2's evidence of the request's image numbers, on every outcome of a run that
     # asked it (the stopped ones included, where there is no bundle); omitted while off.
     image_reading: ImageReadingEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # n7fx3: the measurement behind a pre-review FLUX prompt refusal; omitted while absent.
+    prompt_preflight: PromptPreflightEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -577,7 +637,10 @@ class RequirementAuditCoordinator:
         *,
         planner: RequirementPlannerService,
         auditor: AuditExecutor,
-        pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
+        pre_review_check: Callable[
+            [AuditPlan, CorrectionGateInvocation], bool | str | PromptPreflightEvidence
+        ]
+        | None = None,
         auto_references: AutoReferenceStage | None = None,
         merged: MergedEditPlanner | None = None,
         region_replan: RegionReplanHook | None = None,
@@ -1278,15 +1341,17 @@ class RequirementAuditCoordinator:
         if self._pre_review_check is not None:
             try:
                 fits = self._pre_review_check(execution.plan, invocation)
-            except (TypeError, ValueError, FluxPromptTokenizerError):
-                fits = False
+            except (TypeError, ValueError, FluxPromptTokenizerError) as error:
+                fits = _preflight_error_evidence(error)
             if fits is not True:
+                reason, preflight = _pre_review_refusal(fits)
                 return _blocked(
                     invocation.request.request_id,
-                    fits if type(fits) is str else "flux_prompt_budget_unsupported",
+                    reason,
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
                     region_replan=region_replan,
+                    prompt_preflight=preflight,
                 )
         auto = await self._run_auto_references(invocation, ledger, execution, merged_plan)
         if isinstance(auto, PreEditorOutcome):
@@ -1623,6 +1688,7 @@ class RequirementAuditCoordinator:
         reconciliation = reconcile_audit_plan(ledger, plan)
         reason: str | None = None
         refusal: str | None = None
+        preflight: PromptPreflightEvidence | None = None
         if (
             reconciliation.outcome is not ReconciliationOutcome.EDIT
             or not reconciliation.edit_authorized
@@ -1631,10 +1697,10 @@ class RequirementAuditCoordinator:
         elif self._pre_review_check is not None:
             try:
                 fits = self._pre_review_check(plan, invocation)
-            except (TypeError, ValueError, FluxPromptTokenizerError):
-                fits = False
+            except (TypeError, ValueError, FluxPromptTokenizerError) as error:
+                fits = _preflight_error_evidence(error)
             if fits is not True:
-                reason = fits if type(fits) is str else "flux_prompt_budget_unsupported"
+                reason, preflight = _pre_review_refusal(fits)
         if reason is None:
             try:
                 return self._review_outcome(
@@ -1664,6 +1730,7 @@ class RequirementAuditCoordinator:
             audit_plan_sha256=plan_sha256,
             auto_references=auto.evidence,
             auto_reference_payload=auto,
+            prompt_preflight=preflight,
         )
 
     def _review_outcome(
@@ -2529,6 +2596,25 @@ def _unplanned_attested_violations(
     )
 
 
+def _preflight_error_evidence(error: Exception) -> PromptPreflightEvidence:
+    """A compile or tokenizer error that escaped the check: its class only, never its text."""
+
+    return PromptPreflightEvidence(
+        outcome="compile_failed", error_class=provider_failure_detail(error).partition(":")[0]
+    )
+
+
+def _pre_review_refusal(
+    fits: bool | str | PromptPreflightEvidence,
+) -> tuple[str, PromptPreflightEvidence | None]:
+    """The reason code and measurement of a refused pre-review check (``fits`` is not True)."""
+
+    if isinstance(fits, PromptPreflightEvidence):
+        return fits.reason_code, fits
+    # A plain refusal keeps the generic budget code; a string is the check's own fixed code.
+    return (fits if type(fits) is str else "flux_prompt_budget_unsupported"), None
+
+
 def _blocked(
     request_id: str,
     *reason_codes: str,
@@ -2536,6 +2622,7 @@ def _blocked(
     audit_plan_sha256: str | None = None,
     region_replan: RegionReplanEvidence | None = None,
     planner_error_class: str | None = None,
+    prompt_preflight: PromptPreflightEvidence | None = None,
 ) -> PreEditorOutcome:
     unique = tuple(dict.fromkeys(reason_codes)) or ("pre_editor_blocked",)
     return PreEditorOutcome(
@@ -2547,4 +2634,5 @@ def _blocked(
         planner_error_class=planner_error_class,
         audit_plan_sha256=audit_plan_sha256,
         region_replan=region_replan,
+        prompt_preflight=prompt_preflight,
     )

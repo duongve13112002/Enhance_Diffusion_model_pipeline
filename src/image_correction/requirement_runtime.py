@@ -67,7 +67,11 @@ from image_correction.config import (
     project_service_secret_loader,
 )
 from image_correction.contracts import require_supported_cloud_logical_calls
-from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
+from image_correction.correction_gate import (
+    CorrectionGateInvocation,
+    PromptPreflightEvidence,
+    RequirementAuditCoordinator,
+)
 from image_correction.count_reader_failure_capture import (
     CountReaderFailureCapture,
     count_reader_failure_capture_from_settings,
@@ -262,7 +266,10 @@ def requirement_audit_runtime_from_settings(
     claude_client_factory: ClaudeClientFactory | None = None,
     gemini_vlm_client_factory: Any | None = None,
     secret_loader: SecretLoader | None = None,
-    pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
+    pre_review_check: Callable[
+        [AuditPlan, CorrectionGateInvocation], bool | str | PromptPreflightEvidence
+    ]
+    | None = None,
     auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
     merged_target: MergedTarget | None = None,
     merged_transport: MergedVlmTransport | None = None,

@@ -996,6 +996,8 @@ def _pre_review_budget_check(
 
         counter = fake_counter(limit=512)
         monkeypatch.setattr(counter, "fits", counter_check)
+        # ``fits`` decides; the production check counts only to measure a refusal (n7fx3).
+        monkeypatch.setattr(counter, "count", lambda _prompt: 513)
     captured = {}
 
     class RuntimeDouble:
@@ -1602,3 +1604,113 @@ def test_check_a_budget_routes_propagate_resolved_glossary(
 
     with pytest.raises(ValueError, match="CompiledGlossary"):
         production._resolved_glossary(SimpleNamespace(glossary="not-a-glossary"))
+
+
+def _flux_measure(
+    monkeypatch: pytest.MonkeyPatch,
+    compiled: str | BaseException,
+    *,
+    limit: int = 8,
+    max_characters: int = 100,
+    fits_error: BaseException | None = None,
+):
+    """Measure a labelled compile double against a real counter over the word-count fake."""
+
+    from prompt_token_fakes import fake_counter
+
+    def compile_double(*_args, **_kwargs):
+        if isinstance(compiled, BaseException):
+            raise compiled
+        return compiled
+
+    counter = fake_counter(limit=limit)
+    if fits_error is not None:
+
+        def broken_fits(_prompt: str) -> bool:
+            raise fits_error
+
+        monkeypatch.setattr(counter, "fits", broken_fits)
+    monkeypatch.setattr(production_module, "compile_flux_plan_prompt", compile_double)
+    routes = {"r": (counter, "flux_reference_compact_v2", MaskTransport.NONE, max_characters)}
+    return production_module._flux_route_budget_measure(object(), "r", None, routes)  # type: ignore[arg-type]
+
+
+def test_flux_budget_measure_gives_each_outcome_its_own_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
+
+    # Word tokenizer: tokens = words + 2 wrapper tokens. Boundaries fit (<=), one over refuses.
+    assert _flux_measure(monkeypatch, "a b c") is None
+    assert _flux_measure(monkeypatch, "a b c d e f", limit=8) is None
+    assert _flux_measure(monkeypatch, "x" * 100, max_characters=100, limit=8) is None
+
+    tokens = _flux_measure(monkeypatch, "a b c d e f g", limit=8)
+    assert tokens is not None and tokens.reason_code == "flux_prompt_tokens_exceeded"
+    assert (tokens.prompt_characters, tokens.max_prompt_characters) == (13, 100)
+    assert (tokens.prompt_tokens, tokens.max_tokens, tokens.route_id) == (9, 8, "r")
+    assert tokens.error_class is None
+
+    characters = _flux_measure(monkeypatch, "x" * 101, max_characters=100, limit=8)
+    assert characters is not None and characters.reason_code == "flux_prompt_characters_exceeded"
+    assert (characters.prompt_characters, characters.max_prompt_characters) == (101, 100)
+    # Tokens are not counted for a prompt already over the character limit.
+    assert (characters.prompt_tokens, characters.max_tokens) == (None, 8)
+
+    for error in (TypeError("t"), ValueError("v"), FluxPromptTokenizerError("f")):
+        compile_failed = _flux_measure(monkeypatch, error)
+        assert compile_failed is not None
+        assert compile_failed.reason_code == "flux_prompt_compile_failed"
+        assert compile_failed.error_class == type(error).__name__
+        assert compile_failed.prompt_characters is None
+        assert (compile_failed.max_prompt_characters, compile_failed.max_tokens) == (100, 8)
+
+    # A tokenizer error after a successful compile keeps the measured length.
+    late = _flux_measure(monkeypatch, "a b c", fits_error=FluxPromptTokenizerError("late"))
+    assert late is not None and late.reason_code == "flux_prompt_compile_failed"
+    assert (late.prompt_characters, late.error_class) == (5, "FluxPromptTokenizerError")
+
+
+def test_flux_budget_measure_lets_a_reference_compiler_refusal_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction.reference_prompt_compiler import ReferencePromptError
+
+    with pytest.raises(ReferencePromptError):
+        _flux_measure(monkeypatch, ReferencePromptError("reference_subject_missing", "private"))
+
+
+@pytest.mark.parametrize("site", ["counter", "assets"])
+def test_production_pre_review_returns_flux_measurement_not_the_budget_code(
+    monkeypatch: pytest.MonkeyPatch, site: str
+) -> None:
+    from image_correction.contracts import ImageSize
+
+    monkeypatch.setattr(
+        production_module, "compile_flux_plan_prompt", lambda *_a, **_k: "test-owned prompt"
+    )
+    size = ImageSize(width=256, height=256)
+
+    def load_request_assets(*_args, **_kwargs):
+        if site == "assets":
+            raise TypeError("test-owned invalid input")
+        return SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
+
+    check = _pre_review_budget_check(
+        monkeypatch,
+        route_ids=("first",),
+        cloud_route_ids=frozenset(),
+        load_request_assets=load_request_assets,
+        counter_check=lambda *_args, **_kwargs: False,
+        family="flux",
+    )
+    evidence = check()
+    assert isinstance(evidence, production_module.PromptPreflightEvidence)
+    assert evidence.route_id == "first"
+    if site == "counter":
+        assert evidence.reason_code == "flux_prompt_tokens_exceeded"
+        assert (evidence.prompt_characters, evidence.max_prompt_characters) == (17, 16384)
+        assert (evidence.prompt_tokens, evidence.max_tokens) == (513, 512)
+    else:
+        assert evidence.reason_code == "flux_prompt_compile_failed"
+        assert evidence.error_class == "TypeError"

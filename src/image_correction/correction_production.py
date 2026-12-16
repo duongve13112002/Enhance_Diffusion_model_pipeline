@@ -43,7 +43,7 @@ from image_correction.contracts import (
 from image_correction.correction_composition import (
     technical_profiles_from_runtime,
 )
-from image_correction.correction_gate import CorrectionGateInvocation
+from image_correction.correction_gate import CorrectionGateInvocation, PromptPreflightEvidence
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionAuthorizationRecord
 from image_correction.correction_jobs_api import (
     PlanReviewAuthorization,
@@ -116,7 +116,11 @@ from image_correction.qwen_prompt_tokens import (
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.reference_prompt_compiler import ReferencePromptError
 from image_correction.region_replan import RegionReplanHook, RegionVerdict
-from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
+from image_correction.requirement_planner import (
+    PlannerImage,
+    RequirementPlanningInvocation,
+    provider_failure_detail,
+)
 from image_correction.requirement_runtime import (
     RequirementAuditRuntime,
     requirement_audit_runtime_from_settings,
@@ -416,9 +420,13 @@ def correction_production_from_settings(
 
     glossary = _resolved_glossary(resolved)
 
-    def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
+    def pre_review_check(
+        plan: AuditPlan, invocation: CorrectionGateInvocation
+    ) -> bool | str | PromptPreflightEvidence:
         input_refusal: InputRefusalCode | None = None
         compiler_refusal: str | None = None
+        # The first budget refusal in route order: a FLUX measurement or the fixed Qwen code.
+        budget_refusal: PromptPreflightEvidence | str | None = None
         for route_id in correction.candidate_policy.route_chain:
             if route_id not in flux_budget_routes and route_id not in qwen_budget_routes:
                 return True
@@ -428,18 +436,25 @@ def correction_production_from_settings(
                     cloud_editor=settings.editor.route_uses_cloud_boundary(route_id),
                     evaluated_at=datetime.now(UTC),
                 )
-                if route_id in flux_budget_routes and _flux_route_budget_fits(
-                    plan, route_id, assets.references, flux_budget_routes, glossary=glossary
-                ):
-                    return True
-                if route_id in qwen_budget_routes and _qwen_route_budget_fits(
-                    plan,
-                    assets.request.source_size,
-                    qwen_budget_routes[route_id],
-                    assets.references,
-                    glossary=glossary,
-                ):
-                    return True
+                if route_id in flux_budget_routes:
+                    measured = _flux_route_budget_measure(
+                        plan, route_id, assets.references, flux_budget_routes, glossary=glossary
+                    )
+                    if measured is None:
+                        return True
+                    if budget_refusal is None:
+                        budget_refusal = measured
+                if route_id in qwen_budget_routes:
+                    if _qwen_route_budget_fits(
+                        plan,
+                        assets.request.source_size,
+                        qwen_budget_routes[route_id],
+                        assets.references,
+                        glossary=glossary,
+                    ):
+                        return True
+                    if budget_refusal is None:
+                        budget_refusal = "qwen_prompt_budget_unsupported"
             # CorrectionRuntimeError is the loader's documented refusal for this route's
             # inputs (cloud disallowed by policy, unusable reference bundle, binding
             # deadline, ambiguous or invalid recovery artifacts), so the next route is
@@ -458,7 +473,19 @@ def correction_production_from_settings(
                 if compiler_refusal is None:
                     compiler_refusal = error.code
                 continue
-            except (TypeError, ValueError, FluxPromptTokenizerError):
+            except (TypeError, ValueError, FluxPromptTokenizerError) as error:
+                # A raised error is not a budget failure: a FLUX route reports it as its own
+                # outcome with the error class; a Qwen route keeps its fixed budget code.
+                if budget_refusal is None:
+                    budget_refusal = (
+                        PromptPreflightEvidence(
+                            outcome="compile_failed",
+                            route_id=route_id,
+                            error_class=provider_failure_detail(error).partition(":")[0],
+                        )
+                        if route_id in flux_budget_routes
+                        else "qwen_prompt_budget_unsupported"
+                    )
                 continue
         # Non-budget refusals are never masked by another route's prompt budget
         # (R3-RESID): report the first compiler refusal, then the first input refusal.
@@ -467,6 +494,8 @@ def correction_production_from_settings(
             return compiler_refusal
         if input_refusal is not None:
             return input_refusal.value
+        if budget_refusal is not None:
+            return budget_refusal
         return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
 
     def rewrite_fit_check(
@@ -1449,7 +1478,7 @@ def _resolved_glossary(resolved: object) -> CompiledGlossary | None:
     return require_optional_compiled_glossary(getattr(resolved, "glossary", None))
 
 
-def _flux_route_budget_fits(
+def _flux_route_budget_measure(
     plan: AuditPlan,
     service_id: str,
     references: BoundReferenceContext,
@@ -1457,11 +1486,19 @@ def _flux_route_budget_fits(
     rewritten_intent: RewrittenIntent | None = None,
     *,
     glossary: CompiledGlossary | None = None,
-) -> bool:
+) -> PromptPreflightEvidence | None:
+    """Measure the compiled FLUX prompt against the route's profile limits.
+
+    ``None`` means it fits. Otherwise the evidence names which of the three failures happened
+    (too many characters, too many tokens, a compiler or tokenizer error) with the measured
+    values and the limits, so a refusal can be replayed without the plan.
+    """
+
     route = routes.get(service_id)
     if route is None:
-        return True
+        return None
     counter, projection, mask_transport, max_prompt_characters = route
+    characters: int | None = None
     try:
         prompt = compile_flux_plan_prompt(
             plan,
@@ -1471,11 +1508,59 @@ def _flux_route_budget_fits(
             rewritten_intent=rewritten_intent,
             glossary=glossary,
         )
-        return len(prompt) <= max_prompt_characters and counter.fits(prompt)
+        characters = len(prompt)
+        if characters > max_prompt_characters:
+            return PromptPreflightEvidence(
+                outcome="characters_exceeded",
+                route_id=service_id,
+                prompt_characters=characters,
+                max_prompt_characters=max_prompt_characters,
+                max_tokens=counter.limit,
+            )
+        if counter.fits(prompt):
+            return None
+        # ``fits`` decides; the count only measures the refusal for its evidence.
+        return PromptPreflightEvidence(
+            outcome="tokens_exceeded",
+            route_id=service_id,
+            prompt_characters=characters,
+            max_prompt_characters=max_prompt_characters,
+            prompt_tokens=counter.count(prompt),
+            max_tokens=counter.limit,
+        )
     except ReferencePromptError:
         raise
-    except (TypeError, ValueError, FluxPromptTokenizerError):
-        return False
+    except (TypeError, ValueError, FluxPromptTokenizerError) as error:
+        return PromptPreflightEvidence(
+            outcome="compile_failed",
+            route_id=service_id,
+            prompt_characters=characters,
+            max_prompt_characters=max_prompt_characters,
+            max_tokens=counter.limit,
+            error_class=provider_failure_detail(error).partition(":")[0],
+        )
+
+
+def _flux_route_budget_fits(
+    plan: AuditPlan,
+    service_id: str,
+    references: BoundReferenceContext,
+    routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]],
+    rewritten_intent: RewrittenIntent | None = None,
+    *,
+    glossary: CompiledGlossary | None = None,
+) -> bool:
+    return (
+        _flux_route_budget_measure(
+            plan,
+            service_id,
+            references,
+            routes,
+            rewritten_intent,
+            glossary=glossary,
+        )
+        is None
+    )
 
 
 def _qwen_budget_refusal(plan: AuditPlan, route: _QwenRouteBudget) -> str:

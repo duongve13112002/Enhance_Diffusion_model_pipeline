@@ -192,3 +192,27 @@ Hash scope: `requirement_planner.py` is in the four qualification lists
 (`flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`,
 `gemini_reference_smoke.py`); no list was edited, but the recorded source hash of those
 qualifications changes.
+
+## n7fx3: a non_visual row inside a bound selector is dropped, not refused
+
+Cause (RCA `n7rca3`): a reply that declared a `non_visual` row fully inside its own source-selector
+span (cnt-02-r12 repair `db9a94e6` "from" in "from the wire"; vn-02 `2565fc10`, `3de27c27` "trên"
+in "trên bàn") was refused whole with `binding_selector_scope` "Source selector overlaps
+non_visual.". The repair-time drop never ran because the first reply bound nothing. Fix
+(`requirement_ledger.py` `_drop_selector_covered_non_visual`, `_span_within`): in
+`_resolve_planner_reply`, after the selectors bind, a `non_visual` span with
+`selector.start <= span.start < span.end <= selector.end` is dropped; `_bind_source_selectors` now
+refuses only a straddling row. The rule is span geometry: no word list, no per-language or
+per-case rule. The offsets go to `PlannerReplyTrace.dropped_non_visual_spans` and the redacted
+`PlannerAttemptDetail.dropped_non_visual` (offsets only, sorted, unique, omitted when empty, so old
+evidence bytes are unchanged). A partly overlapping row keeps its refusal, and a reply refused for
+another reason drops nothing. Replay of the four recorded replies: `db9a94e6`, `2565fc10`,
+`3de27c27` now bind (0 blocking issues); `4e3dc0ab` stays refused (`final_dependent`, a different
+cause). Tests: `test_selector_nonvisual_admission.py` (six containment forms, several rows, two
+selectors, partial overlap, Hypothesis containment/overlap property, the four replays from
+`tests/fixtures/n7fx3_selector_nonvisual_replies.json`); the two `selector_repair_regressions`
+repair tests now use a straddling row. Live effect unmeasured (needs paid calls). Hash scope:
+`requirement_ledger.py`, `correction_gate.py`, `correction_production.py` and
+`requirement_runtime.py` are listed in `flux2_private_http.py`'s source-hash list (checked); no
+list was edited, but the recorded source hash of the qualifications that use it changes. The
+FLUX preflight codes of the same task are in N068 row P12.

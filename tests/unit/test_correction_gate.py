@@ -28,6 +28,7 @@ from image_correction.correction_gate import (
     GatedReviewedCorrectionComposer,
     PreEditorOutcome,
     PreEditorStatus,
+    PromptPreflightEvidence,
     RequirementAuditCoordinator,
 )
 from image_correction.evaluation_replay import (
@@ -502,8 +503,98 @@ async def test_pre_review_budget_input_errors_refuse_and_programming_errors_prop
     else:
         outcome = await coordinator.run(_gate_invocation(tmp_path))
         assert outcome.status is PreEditorStatus.NEEDS_REVIEW
-        assert outcome.reason_codes == ("flux_prompt_budget_unsupported",)
+        # n7fx3: a raised error is a compile failure, not a budget failure, and names its class.
+        assert outcome.reason_codes == ("flux_prompt_compile_failed",)
+        assert outcome.prompt_preflight is not None
+        assert outcome.prompt_preflight.outcome == "compile_failed"
+        assert outcome.prompt_preflight.error_class == type(error).__name__
         assert outcome.review_bundle is None
+
+
+@pytest.mark.asyncio
+async def test_pre_review_plain_false_keeps_the_generic_budget_code(tmp_path: Path) -> None:
+    coordinator = _coordinator(ScriptedAuditor(mode="edit"))
+    coordinator._pre_review_check = lambda _plan, _invocation: False
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.reason_codes == ("flux_prompt_budget_unsupported",)
+    assert outcome.prompt_preflight is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        PromptPreflightEvidence(
+            outcome="characters_exceeded",
+            route_id="route-a",
+            prompt_characters=20000,
+            max_prompt_characters=16384,
+            max_tokens=512,
+        ),
+        PromptPreflightEvidence(
+            outcome="tokens_exceeded",
+            route_id="route-a",
+            prompt_characters=1538,
+            max_prompt_characters=16384,
+            prompt_tokens=600,
+            max_tokens=512,
+        ),
+        PromptPreflightEvidence(
+            outcome="compile_failed",
+            route_id="route-a",
+            prompt_characters=900,
+            max_prompt_characters=16384,
+            max_tokens=512,
+            error_class="FluxPromptTokenizerError",
+        ),
+    ],
+)
+async def test_pre_review_refusal_persists_its_measurement_under_its_own_code(
+    tmp_path: Path, evidence: PromptPreflightEvidence
+) -> None:
+    coordinator = _coordinator(ScriptedAuditor(mode="edit"))
+    coordinator._pre_review_check = lambda _plan, _invocation: evidence
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == (f"flux_prompt_{evidence.outcome}",)
+    assert outcome.prompt_preflight == evidence
+    assert outcome.review_bundle is None
+    # The measurement is part of the persisted outcome bytes (``outcome.model_dump_json``).
+    stored = json.loads(outcome.model_dump_json())["prompt_preflight"]
+    assert stored["outcome"] == evidence.outcome
+    assert stored["max_tokens"] == 512
+    assert "prompt_text" not in stored
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"outcome": "characters_exceeded", "prompt_characters": 10, "max_prompt_characters": 10},
+        {"outcome": "characters_exceeded"},
+        {
+            "outcome": "tokens_exceeded",
+            "prompt_characters": 5,
+            "max_prompt_characters": 10,
+            "prompt_tokens": 512,
+            "max_tokens": 512,
+        },
+        {
+            "outcome": "tokens_exceeded",
+            "prompt_characters": 50,
+            "max_prompt_characters": 10,
+            "prompt_tokens": 600,
+            "max_tokens": 512,
+        },
+        {"outcome": "compile_failed"},
+        {"outcome": "compile_failed", "error_class": "ValueError", "prompt_tokens": 3},
+        {"outcome": "compile_failed", "error_class": "bad class name"},
+    ],
+)
+def test_prompt_preflight_evidence_refuses_inconsistent_measurements(
+    fields: dict[str, Any],
+) -> None:
+    with pytest.raises(ValueError):
+        PromptPreflightEvidence(**fields)
 
 
 @pytest.mark.asyncio

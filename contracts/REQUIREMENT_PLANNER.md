@@ -251,6 +251,15 @@ records remain historical evidence. A typed declaration
 can still be semantically mistaken. `entity_negative_target_count` supplies the
 denominator for external adjudication of that error.
 
+A `non_visual` row lying fully inside a bound `source_selectors` span (equality included) is a
+redundant second declaration: the selector already covers those letters. Admission drops such a
+row by span containment alone (no word, case or language rule) before the overlap check and
+records its offsets as `dropped_non_visual` in the redacted attempt detail (absent when none).
+A row that only partly overlaps a selector stays refused (`binding_selector_scope`, "Source
+selector overlaps non_visual."); the one repair then handles it as before. Nothing is dropped
+from a reply that is refused for another reason. No schema, revision or digest changes: the new
+detail field is optional and omitted when empty.
+
 A flagged command event supplies `covered_by`: reply-local indexes of retained
 visual requirements that the model declares to carry its intent. They must be
 distinct, bound, atomic and cannot point to the command itself or another command.
