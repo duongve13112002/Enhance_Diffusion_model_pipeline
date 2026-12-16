@@ -270,7 +270,9 @@ def classify_planner_validation_error(error: ValidationError) -> PlannerSchemaCl
 # (``_hold_repair_to_first_reply``: the first reply bound nothing, so the repair may carry no edit
 # flag), so a repair raises no authority. A refused repair is final. Decision 988 adds an extra key
 # (``field_extra``): the repair names its object by list position, never the model-written key
-# (a malformed key such as ``", right_context"`` ended a job with no repair).
+# (a malformed key such as ``", right_context"`` ended a job with no repair). Decision 990: every
+# first reply refused with only these labels gets that one repair on every route, including a v16
+# edit whose selectors cannot be read back (no selector baseline is invented).
 REPAIRABLE_SCHEMA_CODES: frozenset[PlannerSchemaCode] = frozenset(
     {
         "field_missing",

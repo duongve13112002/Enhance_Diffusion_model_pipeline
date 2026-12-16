@@ -178,6 +178,16 @@ capture `381d8c23`) now gets the one configured repair on the Claude and local r
 reply binds nothing, so the repair has no baseline (PM decision pending user review: no selector or
 flag is read back, the repaired reply is validated as a fresh reply); the repair prompt names the
 object by position, not the key. Every other final label is unchanged. Live effect unmeasured.
+Decision 990 (2026-12-16, "Ok theo đề xuất ... tránh xa đà vào edge case dẫn đến fix kiểu hardcode
+và rule base nha"): the same whole-refusal path now serves every first reply refused with only
+repairable labels (`planner_refusal_repairable`), not `field_extra` alone; no code list was added.
+Trigger: lr779-edit-cnt-02-r10 (capture `25350c29`, Haiku) refused `requested_edit_not_negative`
+(flag on a count row; `stage` also absent, hidden because the root validator is skipped while an
+item fails) and skipped its repair at the selector baseline gate. A final label (e.g. `stage`
+missing alone, `binding_version`) still stops. Tests: `test_planner_whole_refusal_repair.py`
+(replay, per-family sweep on both routes, Hypothesis invariant); `test_planner_v16_binding.py` and
+`test_planner_v16_selector_repair_regressions.py` expectations of "no repair" for payload-refused
+selector/carrier replies now expect the one repair. Live effect unmeasured (needs paid calls).
 Hash scope: `requirement_planner.py` is in the four qualification lists
 (`flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`,
 `gemini_reference_smoke.py`); no list was edited, but the recorded source hash of those

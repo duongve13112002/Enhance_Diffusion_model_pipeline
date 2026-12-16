@@ -1589,11 +1589,12 @@ class RequirementPlannerService:
             )
             if (
                 negative_scopes.repair_skip_reason == SELECTOR_REPAIR_SKIPPED
-                and _refused_for_extra_key(attempts)
+                and _refused_as_whole_repairable(attempts)
             ):
-                # Decision 988: a first reply refused as a whole for an extra key and whose
-                # selectors are unreadable has no selector baseline. Nothing is read back or
-                # copied from it; the repaired reply's selectors are validated as a fresh reply's.
+                # Decisions 988, 990: a first reply the payload model refused as a whole, with
+                # only repairable labels and unreadable selectors, has no selector baseline.
+                # Nothing is read back or copied from it; the repaired reply's selectors are
+                # validated as a fresh reply's.
                 negative_scopes = WHOLE_REFUSAL_SCOPE
             skip_reason = negative_scopes.repair_skip_reason
             if skip_reason is not None:
@@ -2093,12 +2094,12 @@ def _refused_field_attempt(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
     )
 
 
-def _refused_for_extra_key(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
-    """Whether the standing attempt is a first reply refused as a whole for an extra key.
+def _refused_as_whole_repairable(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
+    """Whether the standing attempt is a first reply the payload model refused, all-repairable.
 
-    Provider-neutral (decision 988): a Claude reply is a ``RESPONSE_FAILURE``, a local reply a
-    ``SCHEMA_FAILURE``; both carry the fixed ``field_extra`` label of the same payload model. A
-    reply that also holds any final label stays final, so the whole code set must be repairable.
+    Provider-neutral (decisions 988, 990): a Claude reply is a ``RESPONSE_FAILURE``, a local reply
+    a ``SCHEMA_FAILURE``; both carry the fixed labels of the same payload model. A reply that also
+    holds any final label stays final, so the whole code set must be repairable.
     """
 
     if not attempts:
@@ -2108,8 +2109,6 @@ def _refused_for_extra_key(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
         standing.outcome
         in (PlannerAttemptOutcome.RESPONSE_FAILURE, PlannerAttemptOutcome.SCHEMA_FAILURE)
         and standing.attempt is not PlannerAttemptKind.REPAIR
-        and standing.schema_error_category == "payload_validation"
-        and "field_extra" in standing.schema_error_codes
         and planner_refusal_repairable(standing.schema_error_category, standing.schema_error_codes)
     )
 

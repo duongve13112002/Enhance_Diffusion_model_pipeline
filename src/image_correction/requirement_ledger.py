@@ -2958,8 +2958,9 @@ class NegativeScopeBaseline:
     # redundant non_visual overlap while keeping those exact selectors and requirements frozen.
     nonvisual_selector_spans: frozenset[Span] = frozenset()
     before_non_visual_spans: tuple[Span, ...] = ()
-    # Decision 988: the first reply was refused as a whole (an extra key). It binds nothing, so the
-    # repaired reply is validated as a fresh reply: no first-reply baseline is read or invented.
+    # Decisions 988, 990: the first reply was refused as a whole (repairable labels only). It binds
+    # nothing, so the repaired reply is validated as a fresh reply: no first-reply baseline is
+    # read or invented.
     whole_reply_refused: bool = False
 
     @property

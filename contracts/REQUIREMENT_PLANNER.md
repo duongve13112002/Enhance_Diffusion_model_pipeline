@@ -41,14 +41,17 @@ source-only qualifier text and overlaps no row but its retained anchors (`bindin
 an object carries only the schema's keys and every required key, `stage` included
 (`field_extra`, `planner_binding_version`). No validator or role rule changed. A refused
 declared negative or selector baseline still skips the one repair (decision 795 supplies only an
-omitted `negative_target`). Decision 988 reverses "`field_extra` stays final": a first reply refused
-for an extra or malformed key (`field_extra`, either provider route) gets the one configured repair.
-The repair names the object by list position (`source_selectors[0]: has a key the output schema does
-not define; delete every such key`), never the model-written key, and a reply holding an escaped
-credential is never shown back. Such a reply is refused as a whole, so it has no baseline: no
-selector or flag is read back from it (`WHOLE_REFUSAL_SCOPE`), and the repaired reply is validated
-exactly as a fresh reply. Every other final label (`string_not_unicode`, wrong shapes,
-`binding_version`, `other_validation`, the historical labels) stays final.
+omitted `negative_target`). Decision 988 reverses "`field_extra` stays final" and decision 990
+generalizes it: a first reply the payload model refused with only repairable labels
+(`planner_refusal_repairable`; either provider route, a v16 edit with selectors included) gets the
+one configured repair. The repair names the object by list position (`source_selectors[0]: has a
+key the output schema does not define; delete every such key`), never the model-written key, and a
+reply holding an escaped credential is never shown back. Such a reply is refused as a whole, so it
+has no baseline: no selector or flag is read back from it (`WHOLE_REFUSAL_SCOPE`), and the repaired
+reply is validated exactly as a fresh reply. A reply holding any final label
+(`string_not_unicode`, wrong shapes, `binding_version`, `other_validation`, the historical labels)
+stays final; a `stage` missing beside an item fault is not reported with it, so the repaired reply
+is checked in full.
 An edit job now takes `REQUIREMENT_LEDGER_V44` (removefix): V43 plus the removal-carrier rule
 requiring every `object_remove` edit to emit either a `negative` row (`role: "negative"`,
 `change_kind: "object_remove"`, `requested_edit: true`, `negative_target` and `depends_on`

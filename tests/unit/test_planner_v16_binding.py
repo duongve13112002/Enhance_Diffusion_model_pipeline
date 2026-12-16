@@ -426,8 +426,17 @@ async def test_reconstructed_v16_replay(
     assert admitted.ledger.planner_payload_version == "6"
     assert provider.calls == [PlannerAttemptKind.NORMAL]
 
+    unsafe_text = json.dumps(unsafe_reply(body, change), ensure_ascii=False)
+    try:
+        decode_planner_reply(json.loads(unsafe_text), "v16")
+    except ValidationError:
+        # Decision 990: a reply the payload model refuses with repairable labels gets the one
+        # repair; the repair here is the same unsafe reply, refused again, which ends the unit.
+        whole_refusal = True
+    else:
+        whole_refusal = False
     unsafe = ScriptedProvider(
-        PlannerProviderKind.LOCAL, [json.dumps(unsafe_reply(body, change), ensure_ascii=False)]
+        PlannerProviderKind.LOCAL, [unsafe_text, unsafe_text] if whole_refusal else [unsafe_text]
     )
     refusal = await make_requirement_planner_service(
         qwen=unsafe,
@@ -440,7 +449,11 @@ async def test_reconstructed_v16_replay(
     ).plan(request)
     assert refusal.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert refusal.ledger.coverage_verdict is not CoverageVerdict.TRUSTED
-    assert unsafe.calls == [PlannerAttemptKind.NORMAL]
+    assert unsafe.calls == (
+        [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+        if whole_refusal
+        else [PlannerAttemptKind.NORMAL]
+    )
 
 
 def _on_wire(body: dict[str, Any], revision: str) -> dict[str, Any]:
@@ -670,7 +683,6 @@ async def test_selector_free_generation_uses_existing_repair_slot(wire: Any, fau
 @pytest.mark.parametrize(
     ("damage", "reason"),
     [
-        ("selector", "planner_repair_skipped_source_selector"),
         ("negative", "planner_repair_skipped_undeclared_negative"),
         ("unknown", "planner_repair_skipped_unreadable_scope"),
     ],
@@ -680,9 +692,7 @@ async def test_v16_repair_holds_when_protected_scopes_cannot_be_read(
 ) -> None:
     _, raw, _, body, _ = replay_cases()[0]
     body["requirements"][-1]["depends_on"] = [0, 9]
-    if damage == "selector":
-        body["source_selectors"] = [selector("from the wire", 2, 0, 1)]
-    elif damage == "negative":
+    if damage == "negative":
         body["requirements"].append(negative("unbound scope", "object_remove", 0))
     else:
         body.pop("source_selectors")
@@ -697,6 +707,31 @@ async def test_v16_repair_holds_when_protected_scopes_cannot_be_read(
     ).plan(invocation(raw=raw).model_copy(update={"edit_instruction": False}))
     assert provider.calls == [PlannerAttemptKind.NORMAL]
     assert result.ledger.planner_attempts[0].repair_skip_reason == reason
+
+
+@pytest.mark.asyncio
+async def test_v16_whole_refusal_with_unreadable_selectors_gets_one_repair() -> None:
+    """Decision 990: the selector baseline of a refused reply is unreadable and is not invented.
+
+    The first reply is refused by the payload model with repairable labels, so it gets the one
+    repair as a fresh reply; a repair refused again is final.
+    """
+
+    _, raw, _, body, _ = replay_cases()[0]
+    body["requirements"][-1]["depends_on"] = [0, 9]
+    body["source_selectors"] = [selector("from the wire", 2, 0, 1)]
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [json.dumps(body), json.dumps(body)])
+    result = await make_requirement_planner_service(
+        qwen=provider,
+        wire_revision="v16",
+        include_source_image=False,
+        local_attempts=2,
+        max_attempts=2,
+        primary_repair_attempts=0,
+    ).plan(invocation(raw=raw).model_copy(update={"edit_instruction": False}))
+    assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert result.ledger.planner_attempts[0].repair_skip_reason is None
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
 
 
 @pytest.mark.asyncio

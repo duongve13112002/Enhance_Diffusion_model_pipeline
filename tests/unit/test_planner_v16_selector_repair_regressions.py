@@ -528,12 +528,15 @@ async def test_2b1_v16_uncovered_repair_rejects_selector_tampering_and_broken_ca
         baseline, orig, decode_planner_reply(dropped_nv, "v16"), edit_instruction=True
     )
 
-    # A genuinely broken edit_carrier still skips repair immediately.
+    # Decision 990: a broken edit_carrier is refused by the payload model with a repairable label
+    # (``binding_kind``), so it gets the one repair as a whole refusal (no selector baseline is
+    # read); a repair that stays broken is refused again and ends the unit.
     bad_carrier = copy.deepcopy(attempt0)
     bad_carrier["source_selectors"][0]["edit_carrier"] = 0
-    res_bad, provider = await _run_claude_service(prompt, [bad_carrier])
-    assert provider.calls == [PlannerAttemptKind.NORMAL]
-    assert res_bad.ledger.planner_attempts[0].repair_skip_reason == SELECTOR_REPAIR_SKIPPED
+    res_bad, provider = await _run_claude_service(prompt, [bad_carrier, bad_carrier])
+    assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert res_bad.ledger.planner_attempts[0].repair_skip_reason is None
+    assert res_bad.decision is PlannerServiceDecision.NEEDS_REVIEW
 
 
 def test_2b1_v15_legacy_selector_segment_uncovered_stays_binding_selector_scope() -> None:
