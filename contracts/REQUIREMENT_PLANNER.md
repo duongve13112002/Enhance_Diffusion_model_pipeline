@@ -257,7 +257,8 @@ row by span containment alone (no word, case or language rule) before the overla
 records its offsets as `dropped_non_visual` in the redacted attempt detail (absent when none).
 A row that only partly overlaps a selector stays refused (`binding_selector_scope`, "Source
 selector overlaps non_visual."); the one repair then handles it as before. Nothing is dropped
-from a reply that is refused for another reason. No schema, revision or digest changes: the new
+while a selector is refused (a reply refused for another reason may still record the dropped spans as
+evidence). No schema, revision or digest changes: the new
 detail field is optional and omitted when empty.
 
 A flagged command event supplies `covered_by`: reply-local indexes of retained

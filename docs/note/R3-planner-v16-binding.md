@@ -205,8 +205,8 @@ non_visual.". The repair-time drop never ran because the first reply bound nothi
 refuses only a straddling row. The rule is span geometry: no word list, no per-language or
 per-case rule. The offsets go to `PlannerReplyTrace.dropped_non_visual_spans` and the redacted
 `PlannerAttemptDetail.dropped_non_visual` (offsets only, sorted, unique, omitted when empty, so old
-evidence bytes are unchanged). A partly overlapping row keeps its refusal, and a reply refused for
-another reason drops nothing. Replay of the four recorded replies: `db9a94e6`, `2565fc10`,
+evidence bytes are unchanged). A partly overlapping row keeps its refusal, and nothing is dropped
+while a selector is refused (another refusal may still record the dropped spans as evidence). Replay of the four recorded replies: `db9a94e6`, `2565fc10`,
 `3de27c27` now bind (0 blocking issues); `4e3dc0ab` stays refused (`final_dependent`, a different
 cause). Tests: `test_selector_nonvisual_admission.py` (six containment forms, several rows, two
 selectors, partial overlap, Hypothesis containment/overlap property, the four replays from

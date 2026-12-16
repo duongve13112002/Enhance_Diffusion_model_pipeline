@@ -46,7 +46,7 @@ def _row(prompt: str, start: int, end: int) -> dict[str, Any]:
     return {
         "segment": 0,
         "excerpt": prompt[start:end],
-        "left_context": prompt[max(0, start - 8) : start],
+        "left_context": prompt[:start][-8:],
         "right_context": prompt[end : end + 8],
     }
 
