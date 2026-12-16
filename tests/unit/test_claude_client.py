@@ -1053,6 +1053,61 @@ async def test_a_reply_refused_for_a_field_bound_is_kept_for_one_repair(tmp_path
     assert ledger.counts()["successful"] == 1
 
 
+def _extra_key_reply(note: str) -> str:
+    return json.dumps(
+        {
+            "contract_version": "3",
+            "requirements": [{"segment": 0, "kind": "entity", "excerpt": "sign", "note": note}],
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_extra_key_reply_is_kept_for_one_repair(tmp_path: Path) -> None:
+    """Decision 988: ``field_extra`` is repairable, so the reply is kept for the one repair."""
+
+    text = _extra_key_reply("plain")
+    transport, _, _ = client(tmp_path, fake=FakeClient(message(text)))
+    with pytest.raises(PlannerProviderError) as raised:
+        await transport.complete(request(role="planner"), RequirementPlannerPayload.model_validate)
+    assert raised.value.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+    assert raised.value.schema_classification is not None
+    assert raised.value.schema_classification.codes == ("field_extra",)
+    assert raised.value.refused_content == text
+
+
+@pytest.mark.asyncio
+async def test_a_kept_reply_is_withheld_when_an_escaped_credential_hides_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The withholding is its own guard on ``refused_content`` (the decode check is stubbed)."""
+
+    monkeypatch.setattr(
+        "image_correction.claude_client._contains_escaped_credential", lambda *_: True
+    )
+    transport, _, _ = client(tmp_path, fake=FakeClient(message(_extra_key_reply("plain"))))
+    with pytest.raises(PlannerProviderError) as raised:
+        await transport.complete(request(role="planner"), RequirementPlannerPayload.model_validate)
+    assert raised.value.schema_classification is not None
+    assert raised.value.schema_classification.codes == ("field_extra",)
+    assert raised.value.refused_content is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("escaped", [False, True])
+async def test_a_reply_that_reflects_the_credential_keeps_no_text_and_no_label(
+    tmp_path: Path, escaped: bool
+) -> None:
+    text = _extra_key_reply(DUMMY_KEY)
+    if escaped:
+        text = text.replace(DUMMY_KEY, "".join(f"\\u{ord(char):04x}" for char in DUMMY_KEY))
+    transport, _, _ = client(tmp_path, fake=FakeClient(message(text)))
+    with pytest.raises(PlannerProviderError) as raised:
+        await transport.complete(request(role="planner"), RequirementPlannerPayload.model_validate)
+    assert raised.value.refused_content is None
+    assert raised.value.schema_classification is None
+
+
 @pytest.mark.asyncio
 async def test_another_role_keeps_no_refused_text(tmp_path: Path) -> None:
     transport, _, _ = client(tmp_path, fake=FakeClient(message(FIELD_REFUSED_TEXT)))

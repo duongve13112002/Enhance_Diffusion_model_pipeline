@@ -87,9 +87,11 @@ from image_correction.requirement_ledger import (
     NEGATIVE_REPAIR_SKIPPED,
     OPERATION_ISSUE_CODES,
     OPERATION_REPAIR_CHANGED,
+    SELECTOR_REPAIR_SKIPPED,
     UNREADABLE_REPAIR_SCOPE,
     UNSAFE_NEGATIVE_SCOPE,
     UNSAFE_SELECTOR_SCOPE,
+    WHOLE_REFUSAL_SCOPE,
     BoundRequirement,
     CoverageVerdict,
     ExtractionMethod,
@@ -1585,6 +1587,14 @@ class RequirementPlannerService:
                 edit_instruction=invocation.edit_instruction,
                 wire_revision=self._wire_revision,
             )
+            if (
+                negative_scopes.repair_skip_reason == SELECTOR_REPAIR_SKIPPED
+                and _refused_for_extra_key(attempts)
+            ):
+                # Decision 988: a first reply refused as a whole for an extra key and whose
+                # selectors are unreadable has no selector baseline. Nothing is read back or
+                # copied from it; the repaired reply's selectors are validated as a fresh reply's.
+                negative_scopes = WHOLE_REFUSAL_SCOPE
             skip_reason = negative_scopes.repair_skip_reason
             if skip_reason is not None:
                 record_repair_skip(attempts, skip_reason)
@@ -1963,7 +1973,11 @@ class RequirementPlannerService:
             ledger = _with_attempts(ledger, tuple(attempts))
         if attempt is PlannerAttemptKind.REPAIR:
             # Decision 276: every provider's repair is held to the first reply here, not at
-            # a call site, so no repair path (Claude, Qwen or a later provider) can skip it.
+            # a call site, so no repair path (Claude, Qwen or a later provider) can skip it. Under
+            # decision 988 a first reply refused as a whole (``whole_reply_refused``) decodes to no
+            # bindings, so only the selector, negative-target and flag comparisons lose their
+            # baseline on this path (PM decision under 988, pending user review; see
+            # ``_hold_repair_to_first_reply``).
             text = _reply_text_carriers(
                 invocation.original_prompt,
                 previous_content,
@@ -2009,6 +2023,7 @@ class RequirementPlannerService:
                 edit_instruction=invocation.edit_instruction,
                 declarations=None if proof is None else analysis.declared_requirements(),
                 uncarried_removals=uncarried,
+                scope_unread=negative_scopes is not None and negative_scopes.whole_reply_refused,
             )
             # The exact graph comparison includes all selector bindings for the approved retag.
             uncarried_spans = frozenset(
@@ -2074,6 +2089,27 @@ def _refused_field_attempt(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
     return (
         standing.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
         and standing.attempt is not PlannerAttemptKind.REPAIR
+        and planner_refusal_repairable(standing.schema_error_category, standing.schema_error_codes)
+    )
+
+
+def _refused_for_extra_key(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
+    """Whether the standing attempt is a first reply refused as a whole for an extra key.
+
+    Provider-neutral (decision 988): a Claude reply is a ``RESPONSE_FAILURE``, a local reply a
+    ``SCHEMA_FAILURE``; both carry the fixed ``field_extra`` label of the same payload model. A
+    reply that also holds any final label stays final, so the whole code set must be repairable.
+    """
+
+    if not attempts:
+        return False
+    standing = attempts[-1]
+    return (
+        standing.outcome
+        in (PlannerAttemptOutcome.RESPONSE_FAILURE, PlannerAttemptOutcome.SCHEMA_FAILURE)
+        and standing.attempt is not PlannerAttemptKind.REPAIR
+        and standing.schema_error_category == "payload_validation"
+        and "field_extra" in standing.schema_error_codes
         and planner_refusal_repairable(standing.schema_error_category, standing.schema_error_codes)
     )
 
@@ -2377,12 +2413,16 @@ def _hold_repair_to_first_reply(
     edit_instruction: bool = False,
     declarations: tuple[LedgerRequirement, ...] | None = None,
     uncarried_removals: frozenset[str] = frozenset(),
+    scope_unread: bool = False,
 ) -> RequirementLedger:
     """Trust a repaired ledger only if it keeps every obligation of the first reply.
 
     The one check every REPAIR attempt of every provider goes through (``_attempt``),
     so a repair can never launder a dropped, re-typed or re-tagged (R-259) requirement, or a
-    newly raised edit flag (F-REMOVAL), into a trusted ledger.
+    newly raised edit flag (F-REMOVAL), into a trusted ledger. ``scope_unread`` (decision 988) is
+    a first reply refused as a whole: it decodes to no scope, flag or binding, so the selector,
+    negative-target and flag comparisons have no baseline on this path and the repaired reply's
+    flags stand as a fresh reply's (PM decision under 988, pending user review).
     """
 
     # A text the first reply could not bind stays unbound whatever the repair says (a repair that
@@ -2407,11 +2447,16 @@ def _hold_repair_to_first_reply(
             folded_fragments=repaired.folded_fragments,
             uncarried_removals=uncarried_removals,
         )
-        or repair_raises_edit_flag(
-            bindings.flagged_negatives,
-            (item for item in repaired.requirements if item.negative_target is None),
+        or (
+            not scope_unread
+            and (
+                repair_raises_edit_flag(
+                    bindings.flagged_negatives,
+                    (item for item in repaired.requirements if item.negative_target is None),
+                )
+                or repair_raises_edit_command(bindings.flagged_events, repaired.folded_fragments)
+            )
         )
-        or repair_raises_edit_command(bindings.flagged_events, repaired.folded_fragments)
     )
     if not dropped and repair_changes_text(
         bindings.text_carriers,

@@ -1618,12 +1618,14 @@ class ClaudeStageClient:
                 response_sha256=digest,
                 schema_classification=classified,
                 schema_capture=saved,
-                # Only approved payload-validation failures may be shown back to one repair.
+                # Only approved payload-validation failures may be shown back to one repair, and
+                # only when no escaped form of the credential hides in the text (decision 988).
                 refused_content=(
                     content
                     if request.role == "planner"
                     and classified is not None
                     and planner_refusal_repairable(classified.category, classified.codes)
+                    and not _contains_escaped_credential(content, credential)
                     else None
                 ),
             ) from None

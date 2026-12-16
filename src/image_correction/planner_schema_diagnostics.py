@@ -268,11 +268,14 @@ def classify_planner_validation_error(error: ValidationError) -> PlannerSchemaCl
 # question that is not one line, and every deterministic binding rule. The repaired reply is
 # validated by the same payload model and held to the first reply like any repair
 # (``_hold_repair_to_first_reply``: the first reply bound nothing, so the repair may carry no edit
-# flag), so a repair raises no authority. A refused repair is final.
+# flag), so a repair raises no authority. A refused repair is final. Decision 988 adds an extra key
+# (``field_extra``): the repair names its object by list position, never the model-written key
+# (a malformed key such as ``", right_context"`` ended a job with no repair).
 REPAIRABLE_SCHEMA_CODES: frozenset[PlannerSchemaCode] = frozenset(
     {
         "field_missing",
         "field_invalid",
+        "field_extra",
         "excerpt_blank",
         "requested_edit_not_negative",
         "clarification_question_invalid",
@@ -286,17 +289,16 @@ REPAIRABLE_SCHEMA_CODES: frozenset[PlannerSchemaCode] = frozenset(
         "negative_target_binding",
     }
 )
-# Everything else is final. A wrong shape (no item to point at), an extra key (its name is masked,
-# so no problem could name it), a lone surrogate (cannot be shown back), an unsupported contract
-# version and an unclassified error are refused as before; the historical labels are kept only so
-# durable evidence revalidates and no validator of the current payload raises them.
+# Everything else is final. A wrong shape (no item to point at), a lone surrogate (cannot be shown
+# back), an unsupported contract version and an unclassified error are refused as before; the
+# historical labels are kept only so durable evidence revalidates and no validator of the current
+# payload raises them.
 FINAL_SCHEMA_CODES: frozenset[PlannerSchemaCode] = frozenset(
     {
         "item_non_object",
         "root_non_object",
         "non_visual_item_non_object",
         "clarification_non_object",
-        "field_extra",
         "string_not_unicode",
         "binding_version",
         "other_validation",
@@ -354,6 +356,9 @@ _BOUND_LABELS: dict[str, str] = {
     "int_type": "has the wrong type",
     "string_type": "has the wrong type",
     "tuple_type": "has the wrong type",
+    # Decision 988: the key name is untrusted model text and is never shown; the position names the
+    # object that holds it (``planner_field_problems`` drops the key from the location).
+    "extra_forbidden": "has a key the output schema does not define; delete every such key",
 }
 MAX_REFUSAL_PROBLEMS = 8
 # Protocol-bound repair phrase of an empty ``clarification.question`` (fixed text, no value).
@@ -476,7 +481,11 @@ def planner_field_problems(
         if label is None:
             continue
         path = ""
-        for part in item["loc"]:
+        location = tuple(item["loc"])
+        if error_type == "extra_forbidden":
+            # The last part of this location is the offending key itself: point at its object.
+            location = location[:-1]
+        for part in location:
             if isinstance(part, int):
                 path += f"[{part}]"
             else:

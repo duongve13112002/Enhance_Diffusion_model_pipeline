@@ -413,7 +413,9 @@ def test_named_edit_planner_keeps_attempt_evidence(
         assert loader.calls == len(transport.calls) == 0
         assert read_named_edit_counts(root / claude.ledger.path, claude.ledger) == {}
         return
-    assert loader.calls == len(transport.calls) == 1 and transport.closed
+    # The fake reply is refused for an extra key, which gets its one repair call (decision 988),
+    # so the normal call and the repair each take a ledger slot and a secret load.
+    assert loader.calls == len(transport.calls) == 2 and transport.closed
     assert read_named_edit_counts(root / claude.ledger.path, claude.ledger) == {
-        "planner_succeeded": 1
+        "planner_succeeded": 2
     }

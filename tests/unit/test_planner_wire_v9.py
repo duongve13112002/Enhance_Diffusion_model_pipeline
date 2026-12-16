@@ -717,10 +717,14 @@ def test_missing_and_short_lists_and_unknown_names_are_masked_or_named() -> None
     with pytest.raises(ValidationError) as raised:
         RequirementPlannerPayload.model_validate(reply)
     classified = classify_planner_validation_error(raised.value)
-    # An extra key is not a presence or bound refusal: the whole refusal stays non-repairable.
+    # Decision 988: an extra key is repaired too, named by its object's position, never by its name.
     assert "field_extra" in classified.codes
-    assert not planner_refusal_repairable(classified.category, classified.codes)
+    assert planner_refusal_repairable(classified.category, classified.codes)
     problems = planner_field_problems(raised.value)
+    assert (
+        "requirements[1]: has a key the output schema does not define; delete every such key"
+        in problems
+    )
     assert "requirements[0].kind: required field is absent" in problems
     assert "language: has fewer entries than the minimum" in problems
     assert all(PRIVATE not in text for text in problems)
@@ -733,7 +737,10 @@ def test_repairable_means_every_label_is_a_field_presence_or_bound() -> None:
     assert not planner_refusal_repairable("payload_validation", ())
     # Part 6: a deterministic binding rule is named by item position, so it is repairable too.
     assert planner_refusal_repairable("payload_validation", ("field_invalid", "binding_cycle"))
-    assert not planner_refusal_repairable("payload_validation", ("field_invalid", "field_extra"))
+    assert planner_refusal_repairable("payload_validation", ("field_invalid", "field_extra"))
+    assert not planner_refusal_repairable(
+        "payload_validation", ("field_invalid", "item_non_object")
+    )
     assert not planner_refusal_repairable("json_structure", ("field_invalid",))
     assert not planner_refusal_repairable(None, ("field_invalid",))
     assert not planner_refusal_repairable("payload_validation", ("other_validation",))
@@ -794,10 +801,14 @@ def test_only_a_first_refused_field_reply_with_no_ledger_is_repairable() -> None
     assert not _field_refusal_repairable(
         refused, None, [*ok, _standing(PlannerAttemptKind.REPAIR, refused)]
     )
-    # A first reply refused for another reason (binding, extra key, no classification) is not.
+    # Decision 988: an extra key beside a repairable label is repaired too.
+    assert _field_refusal_repairable(
+        refused, None, [_standing(first, refused, codes=("field_invalid", "field_extra"))]
+    )
+    # A first reply refused for another reason (legacy label, wrong shape, none) is not.
     for other in (
         _standing(first, refused, codes=("self_dependency",)),
-        _standing(first, refused, codes=("field_invalid", "field_extra")),
+        _standing(first, refused, codes=("field_invalid", "item_non_object")),
         _standing(first, refused, category="json_structure", codes=()),
         _standing(first, refused, category=None, codes=()),
     ):

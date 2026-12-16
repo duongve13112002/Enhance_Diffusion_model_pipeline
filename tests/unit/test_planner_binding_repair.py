@@ -85,10 +85,13 @@ def test_every_schema_label_is_repairable_or_final_exactly_once() -> None:
 def test_the_binding_labels_are_repairable_except_the_version_gate() -> None:
     bindings = {code for code in get_args(PlannerSchemaCode) if code.startswith("binding_")}
     assert bindings - REPAIRABLE_SCHEMA_CODES == {"binding_version"}
-    # Wrong shape, an extra (masked) key, a lone surrogate and the catch-all stay refused as before.
-    for code in ("item_non_object", "field_extra", "string_not_unicode", "other_validation"):
+    # Wrong shape, a lone surrogate and the catch-all stay refused as before. An extra key moved to
+    # the one repair on decision 988 (named by its object's position, never by the key).
+    for code in ("item_non_object", "string_not_unicode", "other_validation"):
         assert not planner_refusal_repairable("payload_validation", (code,))
-    assert not planner_refusal_repairable("payload_validation", ("binding_cycle", "field_extra"))
+    assert planner_refusal_repairable("payload_validation", ("field_extra",))
+    assert planner_refusal_repairable("payload_validation", ("binding_cycle", "field_extra"))
+    assert not planner_refusal_repairable("payload_validation", ("field_extra", "item_non_object"))
 
 
 @pytest.mark.parametrize(

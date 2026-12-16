@@ -2958,6 +2958,9 @@ class NegativeScopeBaseline:
     # redundant non_visual overlap while keeping those exact selectors and requirements frozen.
     nonvisual_selector_spans: frozenset[Span] = frozenset()
     before_non_visual_spans: tuple[Span, ...] = ()
+    # Decision 988: the first reply was refused as a whole (an extra key). It binds nothing, so the
+    # repaired reply is validated as a fresh reply: no first-reply baseline is read or invented.
+    whole_reply_refused: bool = False
 
     @property
     def repair_evidence(self) -> Literal["absent", "recoverable"] | None:
@@ -2978,6 +2981,7 @@ ABSENT_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="absent")
 UNSAFE_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="unsafe")
 UNSAFE_SELECTOR_SCOPE = replace(UNSAFE_NEGATIVE_SCOPE, selectors=UNREADABLE_SELECTORS)
 UNREADABLE_REPAIR_SCOPE = replace(UNSAFE_NEGATIVE_SCOPE, scope_unreadable=True)
+WHOLE_REFUSAL_SCOPE = NegativeScopeBaseline(frozenset(), state="absent", whole_reply_refused=True)
 
 
 def selector_baseline(
@@ -3640,6 +3644,10 @@ def repair_changes_selectors(
     uncarried_removal_spans: frozenset[Span] = frozenset(),
     edit_instruction: bool | None = None,
 ) -> bool:
+    if baseline is not None and baseline.whole_reply_refused:
+        # Decision 988: no selector was read from the refused reply, so there is nothing to
+        # change; the repaired selectors were validated as a fresh reply's when its ledger formed.
+        return False
     first = ABSENT_SELECTORS if baseline is None else baseline.selectors
     missing = (
         frozenset((scope[0], scope[1]) for _, scope in baseline.missing)
@@ -4074,6 +4082,9 @@ def repair_supplied_negative_targets(
     """Match repaired negative rows to first-reply indices. Fresh rows have no prior indices."""
     if baseline is None or baseline.state == "unsafe":
         return None
+    if baseline.whole_reply_refused:
+        # Decision 988: no scope was read from the refused reply, so every negative is fresh.
+        return {}
     negatives = (
         item
         for item in requirements

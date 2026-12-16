@@ -170,9 +170,15 @@ no grammar stops a reply from breaking the contract.
 
 Fix: edit prompt `REQUIREMENT_LEDGER_V43` restates the three rules (no validator change, no word
 list). The conforming encoding of each reply validates and binds in the tests. Repair skip is decided
-behaviour: decision 795 repairs only an omitted `negative_target`, the contract refuses a
-conflicting selector baseline, and `field_extra` is final; moving any of these is a user decision.
-Live effect unmeasured. Hash scope: `requirement_planner.py` is in the four qualification lists
+behaviour: decision 795 repairs only an omitted `negative_target` and the contract refuses a
+conflicting selector baseline; moving either is a user decision. `field_extra` was final until
+decision 988 (2026-12-16, "Ok nha cho dừa 1 lần nha ..."): a first reply refused for an extra or
+malformed key (recorded: Haiku wrote the selector key `", right_context"` in lr779-edit-neg-03-r15,
+capture `381d8c23`) now gets the one configured repair on the Claude and local routes. The refused
+reply binds nothing, so the repair has no baseline (PM decision pending user review: no selector or
+flag is read back, the repaired reply is validated as a fresh reply); the repair prompt names the
+object by position, not the key. Every other final label is unchanged. Live effect unmeasured.
+Hash scope: `requirement_planner.py` is in the four qualification lists
 (`flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`,
 `gemini_reference_smoke.py`); no list was edited, but the recorded source hash of those
 qualifications changes.

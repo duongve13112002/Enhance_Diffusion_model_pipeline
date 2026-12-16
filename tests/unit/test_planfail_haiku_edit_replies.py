@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from image_correction.planner_schema_diagnostics import (
     classify_planner_validation_error,
+    planner_field_problems,
     planner_refusal_repairable,
 )
 from image_correction.requirement_ledger import (
@@ -144,8 +145,13 @@ def test_invented_keys_and_a_missing_stage_are_still_refused() -> None:
     assert {e["type"] for e in error.errors()} == {"extra_forbidden"}
     classification = classify_planner_validation_error(error)
     assert classification.codes == ("field_extra",)
-    # The name of an invented key is masked, so a refusal for it is final by design.
-    assert not planner_refusal_repairable("payload_validation", classification.codes)
+    # Decision 988: the name of an invented key stays masked; the repair names its object by
+    # position instead, so the refusal reaches the one repair.
+    assert planner_refusal_repairable("payload_validation", classification.codes)
+    assert planner_field_problems(error) == (
+        "non_visual[0]: has a key the output schema does not define; delete every such key",
+        "non_visual[1]: has a key the output schema does not define; delete every such key",
+    )
 
 
 def test_the_reply_with_only_the_schema_keys_validates() -> None:
