@@ -45,7 +45,9 @@ class _RaisingStage:
 
 
 def _code_of(tmp_path: Path, error: BaseException, role: str = "audit") -> str:
-    client = ClaudeAuditClient(ProjectPaths(tmp_path), _RaisingStage(error), role)  # type: ignore[arg-type]
+    client = ClaudeAuditClient(
+        ProjectPaths(tmp_path), _RaisingStage(error), role  # type: ignore[arg-type]
+    )
     prompt = SimpleNamespace(system_text="system", user_text="user", templates=())
     with pytest.raises(QwenClientError) as refused:
         asyncio.run(
