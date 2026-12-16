@@ -102,6 +102,7 @@ from image_correction.requirement_ledger import (
     ReplacementBindings,
     RequirementLedger,
     effective_count_edit,
+    is_replacement_count_row,
     ledger_carrier_row,
     negative_requirement_plain_label,
     operation_facts,
@@ -558,7 +559,7 @@ def remove_count_offered(ledger: RequirementLedger, index: int, *, count_removal
     if not count_removal or requirement.kind is RequirementKind.NEGATIVE:
         return False
     if (
-        requirement.change_kind is ChangeKind.COUNT
+        is_replacement_count_row(requirement)
         and replacement_bindings(ledger).sources.get(requirement.id) is not None
     ):
         return False
@@ -4878,7 +4879,7 @@ def _audit_counts_authorized(
         claim = claims.get(row.id)
         if (
             row.kind is RequirementKind.COUNT
-            and row.change_kind is ChangeKind.COUNT
+            and is_replacement_count_row(row)
             and proposal is not None
             and proposal.scope == "existing_object"
             and proposal.operation is EditOperationKind.REPLACE

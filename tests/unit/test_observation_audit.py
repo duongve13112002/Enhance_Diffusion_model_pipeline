@@ -1440,7 +1440,17 @@ def test_audit_counts_authorized_allows_unplaced_add_counts_and_keeps_remove_gat
             assert bad_plan["open_questions"] == [EDIT_COUNT_VERDICT_REQUIRED]
 
 
-def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> None:
+@pytest.mark.parametrize(
+    ("count_change_kind", "count_basis", "other_basis"),
+    [
+        ("count", "total", "added"),
+        ("object_add", "total", "added"),
+        ("object_add", "added", "total"),
+    ],
+)
+def test_replacement_count_audit_requires_verdict_and_skips_remove_count(
+    count_change_kind: str, count_basis: str, other_basis: str
+) -> None:
     prompt = "Đổi bát mì trên bàn thành một bát phở bò."
     original = build_prompt_envelope(
         prompt_id="vn02-replace-count",
@@ -1508,7 +1518,7 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
                 "segment": 0,
                 "excerpt": "một bát phở bò",
                 "kind": "count",
-                "change_kind": "count",
+                "change_kind": count_change_kind,
                 "atomic": True,
                 "depends_on": [3],
                 "negative_target": "none",
@@ -1517,7 +1527,7 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
                 "left_context": "thành ",
                 "right_context": ".",
                 "role": "final",
-                "count_basis": "total",
+                "count_basis": count_basis,
                 "count_value": 1,
                 "count_unit": "single",
                 "count_quote": "một",
@@ -1658,7 +1668,7 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
     matching_verdict = PromptCountVerdict(
         prompt_sha256=trusted.original_prompt_sha256,
         target_ids=(trusted.requirements[dest_idx].id,),
-        basis="total",
+        basis=count_basis,
         unit="single",
         value=1,
         value_high=None,
@@ -1668,7 +1678,7 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
     wrong_value_verdict = PromptCountVerdict(
         prompt_sha256=trusted.original_prompt_sha256,
         target_ids=(trusted.requirements[dest_idx].id,),
-        basis="total",
+        basis=count_basis,
         unit="single",
         value=2,
         value_high=None,
@@ -1678,7 +1688,7 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
     wrong_span_verdict = PromptCountVerdict(
         prompt_sha256=trusted.original_prompt_sha256,
         target_ids=(trusted.requirements[dest_idx].id,),
-        basis="total",
+        basis=count_basis,
         unit="single",
         value=1,
         value_high=None,
@@ -1688,7 +1698,7 @@ def test_replacement_count_audit_requires_verdict_and_skips_remove_count() -> No
     wrong_basis_verdict = PromptCountVerdict(
         prompt_sha256=trusted.original_prompt_sha256,
         target_ids=(trusted.requirements[dest_idx].id,),
-        basis="added",
+        basis=other_basis,
         unit="single",
         value=1,
         value_high=None,

@@ -5942,6 +5942,9 @@ _REPLACEMENT_ATTACHMENT_PAIRS: Final = frozenset(
     {
         (RequirementKind.ATTRIBUTE, ChangeKind.ATTRIBUTE),
         (RequirementKind.COUNT, ChangeKind.COUNT),
+        # A quantity stated on the destination ("two cups") may be typed as an added count; the
+        # edit-count readers (`effective_count_edit`, `_bound_edit_counts`) accept the same shape.
+        (RequirementKind.COUNT, ChangeKind.OBJECT_ADD),
     }
 )
 
@@ -5949,7 +5952,11 @@ _REPLACEMENT_ATTACHMENT_PAIRS: Final = frozenset(
 def _replacement_attachment_source(
     row: LedgerRequirement, core: Mapping[str, str | None], destinations: set[str]
 ) -> str | None:
-    """Only ungated attribute and count modifiers inherit a replacement destination's source."""
+    """Only ungated attribute and count modifiers inherit a replacement destination's source.
+
+    The single-parent guard keeps a count row naming a source, a retained entity, a removal
+    target or two parents refused: it binds only when its one parent is the destination.
+    """
     if (
         (row.kind, row.change_kind) in _REPLACEMENT_ATTACHMENT_PAIRS
         and len(row.depends_on) == 1
@@ -5957,6 +5964,19 @@ def _replacement_attachment_source(
     ):
         return core.get(row.depends_on[0])
     return None
+
+
+def is_replacement_count_row(row: LedgerRequirement) -> bool:
+    """A count row that may bind to a replacement destination (typed ``count`` or ``object_add``).
+
+    One predicate for every consumer that special-cases a replacement-bound count (the audit
+    stage's remove-count offer and count authorization), so the two typings agree.
+    """
+
+    return row.change_kind is ChangeKind.COUNT or (
+        row.kind is RequirementKind.COUNT
+        and (row.kind, row.change_kind) in _REPLACEMENT_ATTACHMENT_PAIRS
+    )
 
 
 def replacement_sources(ledger: RequirementLedger) -> dict[str, str | None]:

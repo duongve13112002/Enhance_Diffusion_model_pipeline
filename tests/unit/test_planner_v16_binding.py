@@ -2376,7 +2376,7 @@ def _run_v49_recorded_reply(
             work_deadline: float | None = None,
         ) -> PlannerProviderCompletion:
             assert prompt.wire_revision == "v16"
-            assert prompt.prompt_revision == "REQUIREMENT_LEDGER_V49"
+            assert prompt.prompt_revision == "REQUIREMENT_LEDGER_V50"
             raw = json.dumps(reply_payload, ensure_ascii=False)
             return PlannerProviderCompletion(
                 provider_id=self.descriptor.provider_id,
@@ -2522,7 +2522,7 @@ def test_v49_edit_prompt_active_with_structural_rules() -> None:
         previous_content=None,
         wire_revision="v16",
     )
-    assert edit_prompt.prompt_revision == "REQUIREMENT_LEDGER_V49"
+    assert edit_prompt.prompt_revision == "REQUIREMENT_LEDGER_V50"
     assert gen_prompt.prompt_revision == "REQUIREMENT_LEDGER_V47"
     assert "object_remove or object_replace entity" in edit_prompt.system_text
     assert "put that locating phrase only in source_selectors" in edit_prompt.system_text

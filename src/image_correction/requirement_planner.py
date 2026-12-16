@@ -2890,7 +2890,9 @@ _PLANNER_EDIT_REPLY_TEXT = (
     " strictly for proper named persons, characters, brands, designs, or places: keep generic"
     " category or type descriptors inside the entity excerpt or as an attribute row (kind"
     " attribute, change_kind attribute), never as a separate identity row on an object_add"
-    " replacement entity. Each object has only the keys OUTPUT_SCHEMA lists and every key it"
+    " replacement entity. A quantity on an object_add replacement destination is a count row"
+    " (change_kind count or object_add) whose depends_on names only that destination entity."
+    " Each object has only the keys OUTPUT_SCHEMA lists and every key it"
     " requires, stage included."
 )
 
@@ -3275,9 +3277,9 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = PLANNER_RETAG_REPAIR_REVISION
     if wire_revision == "v16":
         prompt_revision = (
-            "REQUIREMENT_LEDGER_RETAG_REPAIR_V47"
+            "REQUIREMENT_LEDGER_RETAG_REPAIR_V48"
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V49"
+            else "REQUIREMENT_LEDGER_V50"
             if edit_instruction
             else "REQUIREMENT_LEDGER_V47"
         )
