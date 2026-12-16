@@ -7,12 +7,14 @@
 `change_kind` and `role`, so a schema reader never sees `negative` on an entity row; the
 validator and the config value `v16` are unchanged, and reports labelled `-v16` carry the
 full seven-role enum) and `REQUIREMENT_LEDGER_V47` (generation; supersedes `V45`) /
-`REQUIREMENT_LEDGER_V49` (edit; supersedes `V48`; aligns spatial/positional locators on
+`REQUIREMENT_LEDGER_V50` (edit; supersedes `V49`, adding that a quantity on a replace destination is
+a `count` row depending only on that destination, bound to its source like the typed `count` form; V49
+aligns spatial/positional locators on
 removed/replaced targets strictly to `source_selectors` + `retained_anchors` with no linking
 `relation`, and requires `change_kind="object_replace"` on `object_replace` removal
 `negative` rows while reserving `kind="identity"` for proper named subjects rather than generic
 category descriptors on `object_add` replacements) for the standalone Claude, Gemini and local
-Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V47` (v15 uses
+Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V48` (v15 uses
 `REQUIREMENT_LEDGER_RETAG_REPAIR_V35`). V47/V48 resolve the `_CONTEXTUAL_PLANNER_TEXT`
 contradiction (`negplan`): an entity-anchored preservation constraint is an unflagged `negative`
 (`depends_on` naming that entity, `negative_target: "predicate"`), whereas a participantless
