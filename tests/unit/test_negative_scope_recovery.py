@@ -55,6 +55,12 @@ CASES = [
 ]
 ROUTES = ("standalone_repair", "standalone_escalation", "merged_repair")
 MAX_REPLY_BYTES = 8192
+# These tests check which repairs run, not a deadline. The shared merged doubles default to a 0.2 s
+# local and escalation budget (``FAST``), and a stall of that size between the first reply and its
+# repair (a GC pause or a loaded CI runner) skips the repair and fails the call-count assertion
+# with ``[False]`` instead of ``[False, True]`` (CI 50041285768); the budgets of the example
+# profile keep the repair path independent of timing.
+ROOMY_BUDGETS = {"local_timeout_seconds": 6.0, "escalation_timeout_seconds": 9.0}
 
 
 def repaired_payload():
@@ -116,7 +122,9 @@ class UnboundNegativeTransport:
 
 def test_unbound_merged_qwen_negative_can_still_escalate_to_independent_claude():
     cloud = RouteDouble(steps=[lambda call: merged_content(call, repaired_payload())])
-    result = asyncio.run(execute(UnboundNegativeTransport(), cloud, "no hat", concepts=()))
+    result = asyncio.run(
+        execute(UnboundNegativeTransport(), cloud, "no hat", concepts=(), **ROOMY_BUDGETS)
+    )
     assert result.ledger_trusted and [call.repair for call in cloud.calls] == [False]
     first, fallback = result.attempts
     assert first.detail is not None
@@ -137,7 +145,7 @@ def test_first_reply_negative_scope_controls_recovery(tmp_path, case, baseline, 
                 lambda call: merged_content(call, repaired),
             ]
         )
-        result = asyncio.run(execute(outage(), cloud, "no hat", concepts=()))
+        result = asyncio.run(execute(outage(), cloud, "no hat", concepts=(), **ROOMY_BUDGETS))
         ledger = result.ledger
         assert [call.repair for call in cloud.calls] == (
             [False] if baseline == "unsafe" else [False, True]
@@ -208,6 +216,7 @@ def run_scope_route(
                 prompt,
                 concepts=(),
                 planning=fast_planning(max_response_bytes=MAX_REPLY_BYTES),
+                **ROOMY_BUDGETS,
             )
         )
         assert [call.repair for call in cloud.calls] == ([False] if blocked else [False, True])

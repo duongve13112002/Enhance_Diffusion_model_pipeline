@@ -8,6 +8,7 @@
     "url-default-port": "default ports of the http and https schemes (RFC 9110 section 4.2)",
     "standalone-block": "block that a standalone service profile does not read; load_runtime_settings refuses the omission in a full or correction profile (restrict_standalone_sections) and the value is inert",
     "evidence-zero": "evidence counter omitted while zero so older records keep their bytes; zero means none, no setting is hidden",
+    "record-form-omitted": "the original form of a recorded repair is omitted so evidence stored before the second form existed keeps its bytes and still validates; the form names what the recorded repair changed and holds no deployment setting",
     "scheduler-rank": "relative rank inside the in-process heavy-slot queue, part of the scheduler algorithm, not a deployment value",
     "lock-label": "label written into the GPU lease file; part of the lease file format",
     "verifier-registry": "registry of the built-in group verification functions; code, not a value",
@@ -208,6 +209,18 @@
       "class": "protocol-bound",
       "reason": "evidence-zero",
       "default": "lambda value: value == 0"
+    },
+    {
+      "key": "field-default::image_correction/requirement_ledger.py::OperationRetagEvidence::form",
+      "class": "protocol-bound",
+      "reason": "record-form-omitted",
+      "default": "'entity_attribute'"
+    },
+    {
+      "key": "exclude-if::image_correction/requirement_ledger.py::OperationRetagEvidence::-",
+      "class": "protocol-bound",
+      "reason": "record-form-omitted",
+      "default": "lambda value: value == 'entity_attribute'"
     },
     {
       "key": "exclude-if::image_correction/requirement_ledger.py::RequirementLedger::-#2",

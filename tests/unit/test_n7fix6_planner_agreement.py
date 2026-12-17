@@ -48,6 +48,7 @@ from image_correction.requirement_planner import (
     PLANNER_V16_RETAG_REPAIR_REVISION,
     PlannerProviderKind,
     PlannerServiceDecision,
+    RequirementPlanningInvocation,
     render_requirement_planner_prompt_for_envelopes,
 )
 from image_correction.requirement_reconciliation import (
@@ -62,6 +63,7 @@ from image_correction.requirement_reconciliation import (
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_ledger_fold import PHO, WRONG, _bindings, reconciliation_ledger
+from tests.unit.test_operation_retag import ATTR_02, _jacket, _standalone
 from tests.unit.test_planner_binding_invariants import typed_wire
 from tests.unit.test_planner_contract_v3 import blocking, is_trusted
 from tests.unit.test_planner_v16_binding import _v49_captured_cases, _v49_original_envelope
@@ -254,8 +256,6 @@ class _Recorder(ScriptedProvider):
 
 
 def _plan(prompt: str, replies: list[dict[str, Any]]) -> tuple[Any, _Recorder]:
-    from image_correction.requirement_planner import RequirementPlanningInvocation
-
     provider = _Recorder([json.dumps(reply, ensure_ascii=False) for reply in replies])
     service = make_requirement_planner_service(
         qwen=provider,
@@ -311,25 +311,10 @@ def test_a_removal_negative_retag_is_admitted_and_bound_to_its_own_form() -> Non
 
 
 def test_a_stored_attribute_retag_proof_keeps_its_bytes_without_the_form_field() -> None:
-    from tests.unit.test_operation_retag import ATTR_02, _jacket, _standalone
-
     ledger, _calls = _standalone(ATTR_02, _jacket(), _jacket("attribute"))
     proof = ledger.operation_retag
     assert proof is not None and proof.form == "entity_attribute"
     assert "form" not in json.loads(proof.model_dump_json())
-
-
-_REFUSED_DELTAS = (
-    "entity_to_remove",
-    "negative_kind_other",
-    "entity_kind_other",
-    "dropped_row",
-    "extra_row",
-    "span_moved",
-    "requested_edit_flipped",
-    "polarity_flipped",
-    "unchanged",
-)
 
 
 def _repaired(conforming: dict[str, Any], delta: str) -> dict[str, Any]:
@@ -357,7 +342,20 @@ def _repaired(conforming: dict[str, Any], delta: str) -> dict[str, Any]:
     return reply
 
 
-@pytest.mark.parametrize("delta", _REFUSED_DELTAS)
+@pytest.mark.parametrize(
+    "delta",
+    [
+        "entity_to_remove",
+        "negative_kind_other",
+        "entity_kind_other",
+        "dropped_row",
+        "extra_row",
+        "span_moved",
+        "requested_edit_flipped",
+        "polarity_flipped",
+        "unchanged",
+    ],
+)
 def test_a_removal_negative_repair_that_changes_anything_else_is_refused(delta: str) -> None:
     _case, prompt, first, conforming = _vn02()
     repaired = _repaired(conforming, delta)
@@ -426,7 +424,6 @@ def test_the_exact_removal_retag_is_admitted_at_the_graph_level() -> None:
 
 
 @settings(
-    max_examples=60,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )

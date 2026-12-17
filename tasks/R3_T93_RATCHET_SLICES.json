@@ -8795,7 +8795,6 @@
       ["tests/support/config_effect_allowlist.py::EXEMPTIONS",1,1267,9,"73c6ecf991e7dcf92154d4e9085e0f123ba87a0bb8d00a6422ebb910ca31b99a","changed",3106],
       ["tests/unit/test_c4a_profile_caps.py::RULING_CASES",1,486,7,"4db0f1c4d5ff991492d138e181624b07ab03dfc103a4c767c4f8e5cdfc67699f","changed",3106],
       ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3106],
-      ["tests/unit/test_n7fix6_planner_agreement.py::_REFUSED_DELTAS",1,322,1,"6545bb6d485a6f4751cf01befb2118a5dd4caff76fa66fd090ce8671d5902f3b","unregistered",null],
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3106]
     ]}
   ]
