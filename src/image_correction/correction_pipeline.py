@@ -92,6 +92,7 @@ from image_correction.editor_placed_exterior import (
 )
 from image_correction.editor_projection import (
     UnboundPreservationError,
+    bound_requirement_ids,
     editor_requirements,
     membership_targets,
     preservation_bindings,
@@ -3060,7 +3061,7 @@ def _request_binding_problem(
     for item in request.edits:
         planned = plan_edits[item.edit_id]
         if (
-            item.requirement_ids != planned.requirement_ids
+            item.requirement_ids != bound_requirement_ids(planned.requirement_ids, excluded)
             or item.region_ids != planned.region_ids
             or item.reference_ids
             != tuple(

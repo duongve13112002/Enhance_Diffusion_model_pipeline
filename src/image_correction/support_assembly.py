@@ -10,7 +10,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Protocol
@@ -74,6 +74,7 @@ from .editor_contracts import (
 )
 from .editor_projection import (
     UnboundPreservationError,
+    bound_requirement_ids,
     editor_requirements,
     membership_targets,
     preservation_bindings,
@@ -2063,6 +2064,7 @@ def _reference_bindings(
     # B4a: a dropped edit contributes no asset, edit or requirement; the evidence already
     # matched the full plan on the first (undropped) call, so a subset is expected here.
     plan = narrowed_plan(full_plan, dropped)
+    effective_plan = plan
     withheld = set(withheld_requirement_ids(full_plan, dropped))
     effective = effective_reference_ids(request)
     ordered_assets = tuple(
@@ -2094,6 +2096,12 @@ def _reference_bindings(
         ):
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "unreferenced_reference_evidence")
         return ()
+    # The reference rows name requirements the editor request binds, so they use the same
+    # excluded set as `_edit_request` (the withheld ids plus every replaced or inapplicable id).
+    try:
+        _, excluded = editor_requirements(effective_plan, plan.edits, withheld=withheld)
+    except ValueError:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "edit_request_binding_invalid")
     assert request.capabilities is not None
     capabilities = request.capabilities
     if capabilities.reference_support is ReferenceSupport.NONE:
@@ -2128,7 +2136,7 @@ def _reference_bindings(
     for asset_id in ordered_assets:
         user = user_references.get(asset_id)
         if user is not None:
-            bound = _user_reference_binding(user, request, plan, effective, withheld)
+            bound = _user_reference_binding(user, request, plan, effective, excluded)
             if isinstance(bound, _SupportFailure):
                 return bound
             result.append(bound)
@@ -2176,7 +2184,10 @@ def _reference_bindings(
         edit_ids = tuple(edit.id for edit in plan.edits if asset_id in effective[edit.id])
         accepted_requirement_ids = {item.requirement_id for item in candidates}
         if any(
-            not (accepted_requirement_ids & set(edit.requirement_ids))
+            not (
+                accepted_requirement_ids
+                & set(bound_requirement_ids(edit.requirement_ids, excluded))
+            )
             for edit in plan.edits
             if asset_id in effective[edit.id]
         ):
@@ -2212,7 +2223,7 @@ def _reference_bindings(
         requirement_ids = tuple(
             item.id
             for item in plan.requirements
-            if item.id in accepted_requirement_ids and item.id not in withheld
+            if item.id in accepted_requirement_ids and item.id not in excluded
         )
         result.append(
             EditorReferenceBinding(
@@ -2245,7 +2256,7 @@ def _user_reference_binding(
     request: SupportAssemblyRequest,
     plan: AuditPlan,
     effective: Mapping[str, tuple[str, ...]],
-    withheld: set[str],
+    excluded: Collection[str],
 ) -> EditorReferenceBinding | _SupportFailure:
     """The editor binding of one user-supplied reference (E1c, decision 497).
 
@@ -2254,10 +2265,12 @@ def _user_reference_binding(
     default-deny transfer scope. It is a plain payload, never an automatic-reference carrier."""
 
     carrying = [edit for edit in plan.edits if user.reference_id in effective[edit.id]]
-    carried = {value for edit in carrying for value in edit.requirement_ids}
-    requirement_ids = tuple(
-        item.id for item in plan.requirements if item.id in carried and item.id not in withheld
-    )
+    carried = {
+        value
+        for edit in carrying
+        for value in bound_requirement_ids(edit.requirement_ids, excluded)
+    }
+    requirement_ids = tuple(item.id for item in plan.requirements if item.id in carried)
     if not carrying or not requirement_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_assignment_mismatch")
     region_ids = tuple(
@@ -2333,7 +2346,7 @@ def _edit_request(
                     requirement_id
                     for edit in plan.edits
                     if region.id in edit.region_ids
-                    for requirement_id in edit.requirement_ids
+                    for requirement_id in bound_requirement_ids(edit.requirement_ids, excluded)
                 )
             ),
             edit_ids=tuple(edit.id for edit in plan.edits if region.id in edit.region_ids),
@@ -2346,7 +2359,7 @@ def _edit_request(
     edits = tuple(
         EditBinding(
             edit_id=edit.id,
-            requirement_ids=edit.requirement_ids,
+            requirement_ids=bound_requirement_ids(edit.requirement_ids, excluded),
             region_ids=edit.region_ids,
             reference_ids=tuple(
                 value

@@ -15,6 +15,7 @@ from image_correction.editor_contracts import (
     RewrittenIntent,
 )
 from image_correction.editor_projection import (
+    bound_requirement_ids,
     editor_requirements,
     membership_targets,
     preservation_bindings,
@@ -68,7 +69,7 @@ def compile_flux_plan_prompt(
                     requirement_id
                     for edit in plan.edits
                     if region.id in edit.region_ids
-                    for requirement_id in edit.requirement_ids
+                    for requirement_id in bound_requirement_ids(edit.requirement_ids, excluded)
                 )
             ),
         )
@@ -78,7 +79,7 @@ def compile_flux_plan_prompt(
         SimpleNamespace(
             edit_id=edit.id,
             change_instruction=edit.change_instruction,
-            requirement_ids=edit.requirement_ids,
+            requirement_ids=bound_requirement_ids(edit.requirement_ids, excluded),
             region_ids=edit.region_ids,
             reference_ids=edit.reference_ids,
             preservation_ids=tuple(

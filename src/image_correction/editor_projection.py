@@ -55,6 +55,13 @@ def _is_removal_requirement(item: Requirement, bound_edits: Collection[EditOpera
     return bool(bound_edits) and all(_edit_is_removal(item, edit) for edit in bound_edits)
 
 
+def bound_requirement_ids(
+    requirement_ids: Collection[str], excluded: Collection[str]
+) -> tuple[str, ...]:
+    """The ids of an edit or region that the editor request binds (excluded ids have no row)."""
+    return tuple(identifier for identifier in requirement_ids if identifier not in excluded)
+
+
 def editor_requirements(
     plan: AuditPlan, edits: tuple[EditOperation, ...], *, withheld: Collection[str] = ()
 ) -> tuple[tuple[RequirementBinding, ...], frozenset[str]]:
@@ -82,8 +89,15 @@ def editor_requirements(
                 if item.status is RequirementStatus.NOT_APPLICABLE and item.id not in repair_ids
             )
         )
-    if repair_ids & excluded:
-        raise ValueError("an editor repair binds an inapplicable requirement")
+    # An edit's own replacement source is bound to that edit by design (the observe step marks
+    # the still-visible source violated) and stays excluded from the prompt bindings; any other
+    # excluded id bound by a repair is a real conflict. An edit with nothing left to bind after
+    # the projection has no request row either, so every caller refuses it for this one reason.
+    for edit in edits:
+        if (set(edit.requirement_ids) - {edit.replacement_source_id}) & excluded:
+            raise ValueError("an editor repair binds an inapplicable requirement")
+        if not bound_requirement_ids(edit.requirement_ids, excluded):
+            raise ValueError("an editor edit binds no requirement after projection")
     bindings = []
     for item in plan.requirements:
         if item.id in excluded:
