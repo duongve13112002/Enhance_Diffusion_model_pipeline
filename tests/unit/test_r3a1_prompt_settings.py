@@ -106,11 +106,11 @@ def test_qwen_route_accepts_the_picture_n_override() -> None:
 @pytest.mark.parametrize(
     ("route", "value", "message"),
     [
-        (QWEN_ROUTES[0], None, "reference tag style is required by, and only valid for, Qwen"),
+        (QWEN_ROUTES[0], None, "only valid for, a family that indexes its references"),
         (QWEN_ROUTES[0], "image_n", "reference_tag_style"),
         (QWEN_ROUTES[0], "QWEN_ANGLE", "reference_tag_style"),
-        ("flux2-klein-images-edit", "qwen_angle", "only valid for, Qwen"),
-        ("sdxl-images-edit", "picture_n", "only valid for, Qwen"),
+        ("flux2-klein-images-edit", "qwen_angle", "only valid for, a family that indexes"),
+        ("sdxl-images-edit", "picture_n", "only valid for, a family that indexes"),
     ],
 )
 def test_reference_tag_style_is_explicit_and_only_valid_on_qwen(

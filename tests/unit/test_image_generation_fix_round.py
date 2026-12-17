@@ -496,9 +496,9 @@ async def test_qualified_requests_keep_heartbeat_and_cache_loaded_source_identit
 @pytest.mark.parametrize(
     "listener,expected",
     [
-        ("flux2-klein", "7164469d204f154e493df6c317a31c4a76553bd3131681882b3ff901f73c73e4"),
-        ("qwen-image", "f9f15393ec4dc7e9407b0edf5a988ee7ed6f6904d3067c994f1194753aeee4dd"),
-        ("qwen-image-2048", "3805e74481e8135a7afda6e43d654a343471c733b477337f472bbb9c6e586674"),
+        ("flux2-klein", "c34901247ab3fd94f00e1efb0d772d618470ece1d8fdce78ff6c3693a3467b05"),
+        ("qwen-image", "ec2cefe5eb161c9c9e48a93ba35855455f301c3655956bb7461a013e1eaefdde"),
+        ("qwen-image-2048", "5009d03a4c922c7022a797dbebee909e4b26e2f4414cb1b4f0287fd493769af9"),
         ("sdxl", "bd5db9ff9276f61dac1805c4f178399efb853d78e8e9fa03d1b1a6397965fc57"),
     ],
 )
@@ -511,7 +511,11 @@ def test_removed_config_keys_leave_listener_digest_bytes_unchanged(
     # and VRAM floors/fractions, WeeLLM byte budgets, residency, idle grace, warm-pool switch)
     # into the bound ``resources`` block and renamed ``gpu_sharing`` to ``gpu_lease``; the
     # Q2 constants are unchanged (see the next test). The values were identical on Windows
-    # and Ubuntu in CI run 39000861347.
+    # and Ubuntu in CI run 39000861347. Re-pinned again by n7ci1 for the FLUX and both Qwen
+    # listeners (SDXL unchanged): decision 994 (commit 530e7074) binds the generic
+    # ``prompt_contract`` block into the digest (FLUX renamed its ``flux_prompt_contract`` key;
+    # Qwen gains the contract it did not bind before and its ``qwen_image.max_prompt_tokens``
+    # moved into it). The values match CI run 49994685803 on Windows and Ubuntu.
     from image_correction.managed_service_server import generation_listener_digest
 
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))

@@ -666,7 +666,6 @@ policy:
 #   condition_resolution: 1024
 #   condition_size_policy: runtime_default
 #   use_kv_cache: false
-#   max_prompt_tokens: 2048
 
 # D3 architecture_components override for editor.local (offline; not live qualified).
 # model_package_id: qwen-image-2.1-safetensors-components-v1
@@ -709,7 +708,6 @@ policy:
 #   condition_resolution: 1024
 #   condition_size_policy: runtime_default
 #   use_kv_cache: false
-#   max_prompt_tokens: 2048
 
 
 # R-256 (R3-COUNT-ROUTES): the count verifier route; see

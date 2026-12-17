@@ -39,7 +39,7 @@ R1_PRIVATE = "configs/r1-private-flux-evaluation.example.yaml"
 VLLM_OMNI = "configs/external-vllm-omni-flux2-klein.example.yaml"
 FLUX_ROUTE = "flux2-klein-images-edit"
 FOUR_B_TOKENIZER = "./models/editors/flux2-klein-native-mask/components/tokenizer"
-GUARD_MESSAGE = "FLUX and Qwen Images Edit routes require a project-local prompt tokenizer"
+GUARD_MESSAGE = "a tokenizer-bound Images Edit route requires a project-local prompt tokenizer"
 
 
 def _raw(profile: str) -> dict[str, Any]:

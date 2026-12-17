@@ -405,7 +405,8 @@ def test_every_generation_listener_field_bound(field: str) -> None:
         ("qwen_image", "vae_artifact_manifest_path"),
         ("qwen_image", "vae_directory"),
         ("qwen_image", "use_kv_cache"),
-        ("qwen_image", "max_prompt_tokens"),
+        # Decision 994: the per-listener limit lives in the generic prompt_contract block.
+        ("prompt_contract", "max_prompt_tokens"),
         ("service", "service_id"),
         ("service", "bind_host"),
         ("service", "port"),

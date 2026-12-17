@@ -344,15 +344,22 @@ def test_prompt_projection_is_bound_to_the_model_variant() -> None:
         max_reference_images=0,
         observed_reference_images=0,
     )
-    with pytest.raises(ValidationError, match="requires the compact correction projection"):
+    with pytest.raises(ValidationError, match="valid only on a route that sends references"):
         config(
             capability_evidence=flux_without_references,
             max_reference_images=0,
             prompt_projection="flux_reference_compact_v2",
         )
     # The evidence must record the projection its reference edit exercised.
-    with pytest.raises(ValidationError, match="reference prompt projection does not fit"):
+    # A family-less projection cannot be a reference projection at all (generic family rule).
+    with pytest.raises(ValidationError, match="has no indexed reference prompt projection"):
         evidence(reference_prompt_projection="edit_instruction_v06")
+    # A registered projection that differs from the route's own is refused as not exercised.
+    with pytest.raises(ValidationError, match="reference prompt projection does not fit"):
+        evidence(
+            prompt_projection="flux_reference_compact_v2",
+            reference_prompt_projection="edit_instruction_v06",
+        )
     with pytest.raises(ValidationError, match="reference prompt projection does not fit"):
         evidence(
             reference_support=ReferenceSupport.NONE,

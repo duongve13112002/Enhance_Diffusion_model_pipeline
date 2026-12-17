@@ -99,10 +99,11 @@ def test_a_flux_reference_route_must_declare_projection_and_cap(key: str) -> Non
 def test_a_flux_reference_route_refuses_the_v06_projection() -> None:
     payload = _raw(R1_PRIVATE)
     _r1_route(payload)["prompt_projection"] = "edit_instruction_v06"
-    _refused(payload, "compact FLUX reference projection is required by")
-    # R3-A1: the retired v1 projection is no longer a selectable route projection.
+    _refused(payload, "prompt projection does not fit the model family")
+    # R3-A1: the retired v1 projection is no longer a selectable route projection (the registry
+    # row marks it listener-only).
     _r1_route(payload)["prompt_projection"] = "flux_reference_compact_v1"
-    _refused(payload, "flux_reference_compact_v2")
+    _refused(payload, "this prompt projection is valid only on a listener")
     # WP12-B2c QA P3-3: a FLUX.2 Klein reference route is never uncapped, so an explicit
     # null cap (with its null raw ceiling) is refused too.
     _r1_route(payload)["prompt_projection"] = "flux_reference_compact_v2"
@@ -119,7 +120,7 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
     assert images.prompt_projection == "flux_reference_compact_v2"
     assert images.reference_max_pixels == 1_048_576 == images.max_input_pixels
     payload["editor"]["openai_images"]["prompt_projection"] = "edit_instruction_v06"
-    _refused(payload, "compact FLUX reference projection is required by")
+    _refused(payload, "prompt projection does not fit the model family")
     payload["editor"]["openai_images"]["prompt_projection"] = "flux_reference_compact_v2"
     # The source size multiple is 32 here, so 1024 is one multiple squared.
     payload["editor"]["openai_images"]["reference_max_pixels"] = 1_023
@@ -136,7 +137,7 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
         (
             FLUX_ROUTE,
             {"prompt_projection": "flux_reference_compact_v2"},
-            "reference-free FLUX correction requires the compact projection",
+            "valid only on a route that sends references",
         ),
         (FLUX_ROUTE, {"reference_max_pixels": 262_144}, "applies only to a FLUX.2 Klein route"),
         ("sdxl-images-edit", {"reference_max_pixels": 262_144}, "applies only to a FLUX.2"),
@@ -145,11 +146,11 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
             {"reference_max_pixels": 262_144},
             "unsupported for qwen-image-2.1",
         ),
-        # R3-A1: the Qwen route's own indexed-projection rule refuses a FLUX projection.
+        # The generic family rule refuses a projection owned by another model family.
         (
             "qwen-image-images-edit",
             {"prompt_projection": "flux_reference_compact_v2"},
-            "indexed Qwen projection is required by, and only valid for, a Qwen route",
+            "prompt projection does not fit the model family",
         ),
     ],
 )
