@@ -290,7 +290,9 @@ def test_selector_coverage_is_disjoint_local_and_bounded(variant: str) -> None:
     body = _reply()
     prompt = PROMPT
     if variant == "nonvisual":
-        body["non_visual"] = [{"segment": 0, "excerpt": "leaning"}]
+        # A non_visual row fully inside a bound selector is dropped at admission (n7fx3);
+        # one that straddles the selector boundary stays refused.
+        body["non_visual"] = [{"segment": 0, "excerpt": "wall."}]
     elif variant == "overlap":
         body["source_selectors"].append(deepcopy(body["source_selectors"][0]))
     elif variant == "segment":

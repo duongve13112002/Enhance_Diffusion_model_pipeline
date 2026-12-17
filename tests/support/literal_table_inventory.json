@@ -405,7 +405,7 @@
       "action": "keep",
       "owner": "",
       "reason": "In _merged_edit_target, labels a FLUX route's token limit with its family flux2; the limit is the profile route's own counter and the chain order comes from candidate_policy.route_chain.",
-      "source_sha256": "0c67b9f12130f6f0cf51745c3d233d8e81aaf31d7db4e15386f0cc15496cdf3e"
+      "source_sha256": "2f1f4de05fa27af274cedddd62d421c41421a55f4e3d96b0efa384a3ebaad5c4"
     },
     {
       "key": "image_correction/count_qualification.py::<module>::name-set::claude",
