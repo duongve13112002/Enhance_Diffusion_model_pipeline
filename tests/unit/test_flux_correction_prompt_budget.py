@@ -78,8 +78,8 @@ def _route_fits(
         routes,
         route_id,
         plan,
-        size,
-        context,  # type: ignore[arg-type]
+        size,  # type: ignore[arg-type]
+        context,
     )
     return finding is None
 
