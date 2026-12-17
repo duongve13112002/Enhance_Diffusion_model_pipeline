@@ -348,8 +348,8 @@ def test_direct_named_route_validates_selected_flux_without_rebinding_evidence_p
     assert binding.route_id == "flux2-klein"
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None
-    assert binding.capabilities.flux_prompt_contract == local.flux_prompt_contract
-    assert binding.capabilities.flux_prompt_projections == local.flux_prompt_projections
+    assert binding.capabilities.prompt_contract == local.prompt_contract
+    assert binding.capabilities.prompt_projections == local.prompt_projections
     assert verified_from == [resolved, resolved]
     assert len(validated_from) == 2 and validated_from[0] is validated_from[1]
 

@@ -262,7 +262,7 @@ def single_route(
         # listener keeps the v1 list its evidence binds, so the reference profile
         # widens it to the position-indexed v2 projection the route now selects.
         editor["local_services"]["flux2-klein"].update(
-            flux_prompt_projections=[
+            prompt_projections=[
                 "flux_correction_compact_v1",
                 "flux_reference_compact_v2",
             ],

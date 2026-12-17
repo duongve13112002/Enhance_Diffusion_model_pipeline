@@ -84,8 +84,8 @@ def served_capabilities(binding: Any) -> EditorCapabilities:
     payload = _flux_capabilities(2).model_dump(mode="python")
     payload.update(
         model_id=binding.model,
-        flux_prompt_contract=binding.flux_prompt_contract,
-        flux_prompt_projections=(binding.prompt_projection,),
+        prompt_contract=binding.prompt_contract,
+        prompt_projections=(binding.prompt_projection,),
     )
     return EditorCapabilities.model_validate(payload)
 

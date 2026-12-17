@@ -42,7 +42,6 @@ from typing import Any, Final
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .config import (
-    FLUX_IMAGES_MODEL_VARIANTS,
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
     binds_flux_global_projection,
@@ -57,6 +56,7 @@ from .editor_contracts import (
     ReferenceSupport,
 )
 from .flux2_operations import GLOBAL_EDIT_EVIDENCE_SCHEMA, global_edit_capability
+from .flux_prompt_contract import FLUX_IMAGES_MODEL_VARIANTS
 from .image_generation import implementation_digest, json_digest
 from .images_edit_capacity_one_qualification import (
     OVERLOADED_CODE,
@@ -159,7 +159,7 @@ def plan_global_edit_qualification(
     if (
         plan.binding.max_concurrent_requests != 1
         or plan.binding.max_reference_images != 0
-        or plan.binding.flux_prompt_contract is None
+        or plan.binding.prompt_contract is None
     ):
         raise ImagesEditQualificationError(
             "global-edit binding is not capacity one without references"
@@ -332,9 +332,9 @@ def build_global_edit_evidence(
         raise ImagesEditQualificationError("served model identity differs from the binding")
     if (
         plan_binding.model_variant not in FLUX_IMAGES_MODEL_VARIANTS
-        or plan_binding.flux_prompt_contract is None
-        or capabilities.flux_prompt_contract != plan_binding.flux_prompt_contract
-        or plan_binding.prompt_projection not in capabilities.flux_prompt_projections
+        or plan_binding.prompt_contract is None
+        or capabilities.prompt_contract != plan_binding.prompt_contract
+        or plan_binding.prompt_projection not in capabilities.prompt_projections
     ):
         raise ImagesEditQualificationError("served FLUX prompt contract differs from the binding")
     if (
@@ -405,8 +405,7 @@ def build_global_edit_evidence(
             capacity_rejection_observed=True,
             reference_prompt_projection=None,
             prompt_projection=plan_binding.prompt_projection,
-            flux_prompt_contract=plan_binding.flux_prompt_contract,
-            qwen_prompt_contract=None,
+            prompt_contract=plan_binding.prompt_contract,
             reference_tag_style=plan_binding.reference_tag_style,
             managed_listener_budget=listener_budget,
         )

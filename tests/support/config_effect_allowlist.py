@@ -1384,13 +1384,13 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     ),
     *_exempt(
         "evidence-identity",
-        "FLUX prompt contract identity bound whole into the generation listener digest",
-        "managed_service_server.py|generation_listener_digest|flux_prompt_contract",
+        "Tokenizer pin of the one prompt contract: bound whole into the listener digest and "
+        "compared whole with the family's approved artifact (n7gen1)",
+        "managed_service_server.py|generation_listener_digest|prompt_contract",
         (
-            "flux_prompt_contract.FluxPromptContract.chat_template_revision",
-            "flux_prompt_contract.FluxPromptContract.files",
-            "flux_prompt_contract.FluxPromptContract.repository",
-            "flux_prompt_contract.FluxPromptContract.revision",
+            "prompt_contract.TokenizerPin.files",
+            "prompt_contract.TokenizerPin.repository",
+            "prompt_contract.TokenizerPin.revision",
         ),
     ),
     *_exempt(
@@ -1409,17 +1409,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "vlm_selection.VlmProviderDescriptor.quantization",
             "vlm_selection.VlmProviderDescriptor.task",
             "vlm_selection.VlmProviderDescriptor.variant",
-        ),
-    ),
-    *_exempt(
-        "evidence-identity",
-        "Qwen prompt contract identity, compared whole with the editor capabilities",
-        "editor_service.py|editor_service_from_settings|qwen_prompt_contract",
-        (
-            "qwen_prompt_contract.QwenPromptContract.processor_files_sha256",
-            "qwen_prompt_contract.QwenPromptContract.processor_manifest_sha256",
-            "qwen_prompt_contract.QwenPromptContract.processor_repository",
-            "qwen_prompt_contract.QwenPromptContract.processor_revision",
         ),
     ),
     # Section 10 pixel integrity (safety-bound): false is the only admitted value.

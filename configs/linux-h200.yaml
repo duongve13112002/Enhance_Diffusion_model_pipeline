@@ -368,13 +368,24 @@ editor:
       extension_fields: [seed]
       prompt_projection: qwen_image_indexed_v1
       reference_tag_style: picture_n
-      qwen_prompt_contract:
-        processor_repository: Qwen/Qwen-Image-2.1
-        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
-        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
-        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
-        algorithm_revision: qwen21-raw-template-rope-sglang-v1
+      prompt_contract:
+        model_family: qwen-image-2.1
         max_prompt_tokens: 2048
+        tokenizer:
+          repository: Qwen/Qwen-Image-2.1
+          revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+          manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+          files:
+            added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
+            chat_template.jinja: 3636d0f0bd6bef02654cdffdc447b79cb2cef8ab02cc75267345946291a489e4
+            merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
+            preprocessor_config.json: 93585062a80db5e8ca038efc7726a3e6411d9db948472d81d63c6303993be8c5
+            special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
+            tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+            tokenizer_config.json: 81ec7bb9530159b326c0bef1d0b6c33d392090524014ea3f0123a3c1eb9c2af5
+            video_preprocessor_config.json: 59c5c9eb52182eb14c06ffb10ca9effd29adce5f238a95de23ca14a38dbd2cb1
+            vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
+        template_revision: qwen21-raw-template-rope-sglang-v1
         condition_resolution: null
         condition_size_policy: runtime_default
       source_size_multiple: 32
@@ -427,20 +438,22 @@ editor:
       mask_encoding: none
       extension_fields: [seed]
       prompt_projection: flux_reference_compact_v2
-      flux_prompt_contract:
-        max_tokens: 512
-        repository: black-forest-labs/FLUX.2-klein-4B
-        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
-        manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
-        files:
-          added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
-          chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
-          merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
-          special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
-          tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
-          tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
-          vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
-        chat_template_revision: transformers-5.17.0-flux-chat-v1
+      prompt_contract:
+        model_family: flux2-klein
+        max_prompt_tokens: 512
+        tokenizer:
+          repository: black-forest-labs/FLUX.2-klein-4B
+          revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+          manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
+          files:
+            added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
+            chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
+            merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
+            special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
+            tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+            tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
+            vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
+        template_revision: transformers-5.17.0-flux-chat-v1
       source_size_multiple: 32
       reference_max_aspect_error: 0.02
       production_qualification: none
@@ -675,21 +688,23 @@ editor:
           webp_method: 4
         evidence_path: null
         evidence_sha256: null
-      flux_prompt_contract:
-        max_tokens: 512
-        repository: black-forest-labs/FLUX.2-klein-4B
-        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
-        manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
-        files:
-          added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
-          chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
-          merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
-          special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
-          tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
-          tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
-          vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
-        chat_template_revision: transformers-5.17.0-flux-chat-v1
-      flux_prompt_projections:
+      prompt_contract:
+        model_family: flux2-klein
+        max_prompt_tokens: 512
+        tokenizer:
+          repository: black-forest-labs/FLUX.2-klein-4B
+          revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+          manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
+          files:
+            added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
+            chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
+            merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
+            special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
+            tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+            tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
+            vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
+        template_revision: transformers-5.17.0-flux-chat-v1
+      prompt_projections:
       - flux_correction_compact_v1
       - flux_reference_compact_v1
       model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1

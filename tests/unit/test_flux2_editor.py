@@ -861,8 +861,8 @@ def flux_capabilities() -> EditorCapabilities:
             observed_concurrent_requests=2,
         ),
         pixel_exact_evidence=None,
-        flux_prompt_contract=fake_contract(),
-        flux_prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v1"),
+        prompt_contract=fake_contract(),
+        prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v1"),
     )
     return EditorCapabilities.model_validate(base)
 

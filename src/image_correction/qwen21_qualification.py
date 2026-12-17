@@ -159,6 +159,7 @@ from .linux_process_ownership import (
 from .local_editor import EditorWorkItem, LocalEditorError
 from .managed_service_server import managed_runtime_environment
 from .paths import ProjectPathError, resolve_project_path
+from .prompt_contract import PromptContract
 from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .qwen21_artifacts import Qwen21PackageError
 from .qwen21_component_mapping import (
@@ -185,7 +186,6 @@ from .qwen_condition_size import (
     QwenSizingPlan,
     build_sizing_plan,
 )
-from .qwen_prompt_contract import QwenPromptContract
 from .qwen_smoke import _gpu_memory_snapshot
 from .references import ReferenceRole
 from .resource_envelope import (
@@ -225,6 +225,8 @@ BASE_IMPLEMENTATION_FILES = (
     "reference_generation.py",
     "reference_dispatch.py",
     "qwen21_qualification.py",
+    "prompt_contract.py",
+    "prompt_budget.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen_condition_size.py",
@@ -257,6 +259,8 @@ SERVICE_IMPLEMENTATION_FILES = (
     "reference_generation.py",
     "reference_dispatch.py",
     "qwen21_qualification.py",
+    "prompt_contract.py",
+    "prompt_budget.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen_condition_size.py",
@@ -286,6 +290,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "reference_generation.py",
     "reference_dispatch.py",
     "qwen21_qualification.py",
+    "prompt_contract.py",
+    "prompt_budget.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen_condition_size.py",
@@ -1469,8 +1475,9 @@ def _run_live_qualification(
         config_sha256,
         local.reference_hard_limit,
         references_enabled,
-        local.qwen_prompt_contract,
+        local.prompt_contract,
         reference_manifest_required=local.reference_manifest_required,
+        prompt_projections=local.prompt_projections,
     )
     size = ImageSize(width=width, height=height)
     adapter = EditorProcessAdapter(process_config)
@@ -1734,8 +1741,9 @@ def _run_service_qualification(
     capabilities = _service_base_capabilities(
         base,
         base_sha256,
-        local.qwen_prompt_contract,
+        local.prompt_contract,
         reference_manifest_required=local.reference_manifest_required,
+        prompt_projections=local.prompt_projections,
     )
     source_bytes = _read_run_file(paths.root, base_path.parent / base.source_file)
     size = ImageSize(width=base.source_width, height=base.source_height)
@@ -2112,7 +2120,8 @@ def load_qwen21_route_binding(
         max_concurrent_requests=2,
         raw_candidate_output=True,
         reference_manifest_required=local.reference_manifest_required,
-        qwen_prompt_contract=local.qwen_prompt_contract,
+        prompt_contract=local.prompt_contract,
+        prompt_projections=local.prompt_projections,
         concurrency_evidence=ConcurrencyEvidence(
             binding=binding,
             mode=ConcurrencyMode.MICRO_BATCH,
@@ -2953,9 +2962,10 @@ def _base_capabilities(
     config_sha256: str,
     hard_limit: int,
     references_enabled: bool,
-    prompt_contract: QwenPromptContract | None = None,
+    prompt_contract: PromptContract | None = None,
     *,
     reference_manifest_required: bool,
+    prompt_projections: tuple[str, ...] = (),
 ) -> EditorCapabilities:
     limit = hard_limit if references_enabled else 0
     return EditorCapabilities(
@@ -2975,16 +2985,18 @@ def _base_capabilities(
         max_concurrent_requests=1,
         raw_candidate_output=True,
         reference_manifest_required=reference_manifest_required,
-        qwen_prompt_contract=prompt_contract,
+        prompt_contract=prompt_contract,
+        prompt_projections=prompt_projections,
     )
 
 
 def _service_base_capabilities(
     base: Qwen21QualificationReport,
     base_sha256: str,
-    prompt_contract: QwenPromptContract | None,
+    prompt_contract: PromptContract | None,
     *,
     reference_manifest_required: bool,
+    prompt_projections: tuple[str, ...] = (),
 ) -> EditorCapabilities:
     return EditorCapabilities(
         capability_id=f"qwen21-capacity-one-{base_sha256[:24]}",
@@ -3003,7 +3015,8 @@ def _service_base_capabilities(
         max_concurrent_requests=1,
         raw_candidate_output=True,
         reference_manifest_required=reference_manifest_required,
-        qwen_prompt_contract=prompt_contract,
+        prompt_contract=prompt_contract,
+        prompt_projections=prompt_projections,
     )
 
 
@@ -3016,11 +3029,11 @@ def _prove_prompt_rejection(
 ) -> Qwen21RejectionEvidence:
     """Reject an over-token-budget instruction whose characters are within bounds."""
 
-    qwen = local.qwen_image
-    assert qwen is not None
+    assert local.qwen_image is not None and local.prompt_contract is not None
+    max_prompt_tokens = local.prompt_contract.max_prompt_tokens
     # One short word per token keeps the character count far below the bound while
     # the token count passes ``max_prompt_tokens``; split across requirement texts.
-    words = ["red"] * (qwen.max_prompt_tokens + 64)
+    words = ["red"] * (max_prompt_tokens + 64)
     chunk = MAX_TEXT_LENGTH // 4
     texts = [" ".join(words[start : start + chunk]) for start in range(0, len(words), chunk)]
     request = qwen21_request(
@@ -3054,7 +3067,7 @@ def _prove_prompt_rejection(
         code="prompt_too_long",
         compiled_prompt_characters=characters,
         max_prompt_characters=local.max_prompt_characters,
-        max_prompt_tokens=qwen.max_prompt_tokens,
+        max_prompt_tokens=max_prompt_tokens,
         rejected_by_token_budget=True,
         child_spawned=False,
     )
@@ -3100,7 +3113,7 @@ def _run_base_case(
         (candidate.descriptor.size.width, candidate.descriptor.size.height),
     )
     output_file = f"candidate-{name}.png"
-    contract = request.capabilities.qwen_prompt_contract
+    contract = request.capabilities.prompt_contract
     if contract is not None and contract.condition_size_policy != "runtime_default":
         if provenance.qwen_geometry is None:
             raise Qwen21QualificationError("missing_geometry_observations")
@@ -3541,7 +3554,8 @@ def _require_position_budget(
         qwen is None
         or budget.condition_count != len(sizes)
         or budget.condition_frames != condition_frames(resolution, sizes)
-        or budget.prompt_tokens > qwen.max_prompt_tokens
+        or local.prompt_contract is None
+        or budget.prompt_tokens > local.prompt_contract.max_prompt_tokens
     ):
         raise Qwen21QualificationError("Qwen position budget differs from the bound conditions")
 

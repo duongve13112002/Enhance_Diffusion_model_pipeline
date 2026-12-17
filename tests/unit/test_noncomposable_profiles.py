@@ -71,18 +71,18 @@ def test_the_sglang_example_is_no_longer_registered_and_loads() -> None:
     assert not is_noncomposable(SGLANG_QWEN)
     resolved = load_runtime_settings(SGLANG_QWEN, ROOT)
     images = resolved.settings.editor.openai_images
-    assert images is not None and images.qwen_prompt_contract is not None
+    assert images is not None and images.prompt_contract is not None
 
 
 def test_removing_the_sglang_contract_still_names_the_missing_rule() -> None:
     """Negative control: the example is not loadable by accident, the contract carries it."""
 
     raw = yaml.safe_load((ROOT / SGLANG_QWEN).read_text(encoding="utf-8"))
-    raw["editor"]["openai_images"]["qwen_prompt_contract"] = None
+    raw["editor"]["openai_images"]["prompt_contract"] = None
     with pytest.raises(ValidationError) as caught:
         RuntimeSettings.model_validate(raw)
     assert [error["msg"] for error in caught.value.errors()] == [
-        "Value error, Qwen Images Edit route requires its explicit prompt contract"
+        "Value error, a tokenizer-bound Images Edit route requires its prompt contract"
     ]
 
 
@@ -92,7 +92,7 @@ def test_an_additional_invalid_setting_is_not_hidden_by_the_registry(
     """Negative control: a second, unrelated error must break the exact-refusal check."""
 
     raw = yaml.safe_load((ROOT / SGLANG_QWEN).read_text(encoding="utf-8"))
-    raw["editor"]["openai_images"]["qwen_prompt_contract"] = None
+    raw["editor"]["openai_images"]["prompt_contract"] = None
     raw["policy"]["allow_cloud"] = "false"
     with pytest.raises(ValidationError) as caught:
         RuntimeSettings.model_validate(raw)

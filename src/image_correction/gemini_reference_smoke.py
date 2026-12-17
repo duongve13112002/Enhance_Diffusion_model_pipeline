@@ -365,6 +365,8 @@ IMPLEMENTATION_FILES = (
     "flux2_service_concurrency_smoke.py",
     "flux2_smoke.py",
     "flux_correction_prompt.py",
+    "prompt_contract.py",
+    "prompt_budget.py",
     "flux_prompt_contract.py",
     "flux_prompt_preflight.py",
     "flux_prompt_tokens.py",

@@ -28,22 +28,22 @@ MUTATIONS = (
     (
         "review_wiring",
         "correction_production.py",
-        "pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,",
-        "pre_review_check=pre_review_check if flux_budget_routes else None,",
+        "pre_review_check=pre_review_check if budget_routes else None,",
+        "pre_review_check=None,",
         "test_production_composition_wires_qwen_review_guard",
     ),
     (
         "registration",
         "correction_production.py",
-        "if authorization.service_id in self.qwen_budget_routes and not _qwen_route_budget_fits(",
-        "if False and not _qwen_route_budget_fits(",
+        "if authorization.service_id in self.budget_routes:",
+        "if False:",
         "test_selected_registration_and_import_refuse_before_registry",
     ),
     (
         "import",
         "correction_production.py",
-        "and authorization.service_id in qwen_budget_routes",
-        "and False",
+        "if authorization.service_id in (budget_routes or {}):",
+        "if False:",
         "test_selected_registration_and_import_refuse_before_registry",
     ),
     (
@@ -59,8 +59,8 @@ MUTATIONS = (
     (
         "model_runtime_mapping",
         "qwen_prompt_contract.py",
-        "if model != QWEN_PROMPT_MODEL_ID or runtime_revision != QWEN_PROMPT_RUNTIME_REVISION:",
-        "if False:",
+        "        or model != QWEN_PROMPT_MODEL_ID\n",
+        "        or False\n",
         "test_descriptor_omission_and_managed_override_validation",
     ),
     (

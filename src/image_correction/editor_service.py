@@ -1502,15 +1502,11 @@ def editor_service_from_settings(
             "capability_mismatch", "Configured editor backend and capability identity differ."
         )
     require_package_capability(resolved, settings, capabilities, package_identity)
-    if settings.backend == "flux2_klein_native_mask" and (
-        capabilities.flux_prompt_contract != settings.flux_prompt_contract
-        or capabilities.flux_prompt_projections != settings.flux_prompt_projections
+    if (
+        capabilities.prompt_contract != settings.prompt_contract
+        or capabilities.prompt_projections != settings.prompt_projections
     ):
-        raise LocalEditorError("capability_mismatch", "FLUX prompt capability differs")
-    if settings.backend == "qwen_image_2_1" and (
-        capabilities.qwen_prompt_contract != settings.qwen_prompt_contract
-    ):
-        raise LocalEditorError("capability_mismatch", "Qwen prompt capability differs")
+        raise LocalEditorError("capability_mismatch", "Prompt capability differs")
     if expected_backend in _WEELLM_SERVICE_BACKENDS and (
         capabilities.concurrency_mode.value == "capacity_one"
         or capabilities.concurrency_evidence is None
@@ -1705,20 +1701,24 @@ def qwen21_backend_config_from_settings(
     """Build the child backend settings from the declared (admitted) byte budgets."""
 
     qwen = settings.qwen_image
-    if qwen is None or any(
-        getattr(settings, name) is None
-        for name in (
-            "device",
-            "dtype",
-            "source_min_side",
-            "source_max_side",
-            "source_max_pixels",
-            "source_size_multiple",
-            "enable_vae_tiling",
-            "enable_vae_slicing",
-            "weellm_prefetch",
-            "weellm_cache_to_ram",
-            "resources",
+    if (
+        qwen is None
+        or settings.prompt_contract is None
+        or any(
+            getattr(settings, name) is None
+            for name in (
+                "device",
+                "dtype",
+                "source_min_side",
+                "source_max_side",
+                "source_max_pixels",
+                "source_size_multiple",
+                "enable_vae_tiling",
+                "enable_vae_slicing",
+                "weellm_prefetch",
+                "weellm_cache_to_ram",
+                "resources",
+            )
         )
     ):
         raise LocalEditorError("setup_required", "Qwen-Image-2.1 settings are incomplete.")
@@ -1751,7 +1751,7 @@ def qwen21_backend_config_from_settings(
         if settings.images_generations is None
         else settings.images_generations.model_dump_json(),
         use_kv_cache=qwen.use_kv_cache,
-        max_prompt_tokens=qwen.max_prompt_tokens,
+        max_prompt_tokens=settings.prompt_contract.max_prompt_tokens,
         max_output_bytes=settings.max_output_bytes,
         enable_vae_tiling=settings.enable_vae_tiling,
         enable_vae_slicing=settings.enable_vae_slicing,
@@ -1876,11 +1876,11 @@ def _registry_factory_from_settings(
                 gpu_id=gpu_ids[slot],
             )
         elif settings.backend == "flux2_klein_native_mask":
-            assert settings.flux_prompt_contract is not None
+            assert settings.prompt_contract is not None
             assert settings.weellm_prefetch is not None
             assert settings.weellm_cache_to_ram is not None
             backend_config = Flux2BackendConfig(
-                prompt_max_tokens=settings.flux_prompt_contract.max_tokens,
+                prompt_max_tokens=settings.prompt_contract.max_prompt_tokens,
                 project_root=paths.root,
                 component_snapshot_path=proof.snapshot
                 if proof is not None

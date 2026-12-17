@@ -538,7 +538,7 @@ def test_an_editor_serve_binding_counts_before_transport(project_root: Path) -> 
         counter.limit
         == resolved.settings.editor.openai_images_routes[
             "flux2-klein-images-edit"
-        ].flux_prompt_contract.max_tokens
+        ].prompt_contract.max_prompt_tokens
     )
 
 

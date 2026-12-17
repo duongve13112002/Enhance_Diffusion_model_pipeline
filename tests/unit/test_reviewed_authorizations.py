@@ -277,6 +277,11 @@ def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields(
     # input shape only for the frozen-byte check, after checking the current codec.
     del current["support_request"]["capabilities"]["reference_manifest_required"]
     del current["support_request"]["sam_max_candidates"]
+    # n7gen1 merged the per-family prompt keys; the frozen bytes still spell the retired ones.
+    capabilities = current["support_request"]["capabilities"]
+    assert capabilities.pop("prompt_contract") is None
+    capabilities["flux_prompt_contract"] = capabilities["qwen_prompt_contract"] = None
+    capabilities["flux_prompt_projections"] = capabilities.pop("prompt_projections")
     current["review_bundle_sha256"] = _historical_review_bundle_sha256(authorization)
     historical = json.dumps(
         current, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False

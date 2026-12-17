@@ -1579,8 +1579,8 @@ def test_external_editor_profile_requires_https_and_never_claims_local_artifacts
         "configs/flux2-klein-native-mask.example.yaml", project_root
     ).settings.editor.local
     assert flux_local is not None
-    payload["editor"]["local"]["flux_prompt_contract"] = flux_local.flux_prompt_contract
-    payload["editor"]["local"]["flux_prompt_projections"] = flux_local.flux_prompt_projections
+    payload["editor"]["local"]["prompt_contract"] = flux_local.prompt_contract
+    payload["editor"]["local"]["prompt_projections"] = flux_local.prompt_projections
     with pytest.raises(ValueError, match="identity comes from capabilities"):
         RuntimeSettings.model_validate(payload)
 

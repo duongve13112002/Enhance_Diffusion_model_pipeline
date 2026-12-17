@@ -188,6 +188,7 @@ from image_correction.wp8_evaluation import (
     validate_plan_decision,
 )
 from tests.registry_authority_fixtures import review_registry
+from tests.support.profile_identity_history import pre_n7gen1_authorization
 from tests.support.repin_638 import FIXTURE as REPIN_638
 from tests.support.repin_638 import pre_638_authorization
 from tests.support.reviewed_fork_profile import affirmative_items
@@ -1627,15 +1628,23 @@ def test_legacy_authorization_bytes_are_unchanged_by_the_reader_stamp(tmp_path: 
     )
     (row,) = (item for item in REPIN_638["authorizations"] if item["name"] == "relation-plain")
     assert hashlib.sha256(plain).hexdigest() == row["new"]
-    assert hashlib.sha256(pre_638_authorization(plain)).hexdigest() == row["old"]
+    # n7gen1 (decision 994) renamed the prompt-contract capability keys: the pin of the tree
+    # before it is reproduced by restoring exactly those keys (values checked by the restorer).
+    before_n7gen1 = pre_n7gen1_authorization(plain)
+    assert hashlib.sha256(before_n7gen1).hexdigest() == row["pre_n7gen1"]
+    assert hashlib.sha256(pre_638_authorization(before_n7gen1)).hexdigest() == row["old"]
     related = _authorization(tmp_path / "related", relation=True)
     legacy = encode_reviewed_execution_authorization(related)
     assert (
-        hashlib.sha256(pre_638_authorization(legacy)).hexdigest()
+        hashlib.sha256(pre_638_authorization(pre_n7gen1_authorization(legacy))).hexdigest()
         == "50af0134637c5bd0db5e406231d27e6e1e8406ddc94e68ff033d3b3680cb3e3f"
     )
     assert b"second_reader_ledger_sha256" not in legacy
     assert decode_reviewed_execution_authorization(legacy) == related
+    # A bundle stored before n7gen1 (retired per-family capability keys) is read, not rewritten.
+    stored_before_n7gen1 = pre_n7gen1_authorization(legacy)
+    assert b"flux_prompt_contract" in stored_before_n7gen1
+    assert decode_reviewed_execution_authorization(stored_before_n7gen1) == related
     # A null stamp is a second byte form of "no stamp": refused, never normalized.
     forged = json.loads(legacy)
     for approval in forged["support_request"]["evidence"]["relation_envelopes"]:

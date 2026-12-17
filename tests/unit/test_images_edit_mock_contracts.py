@@ -46,11 +46,9 @@ from image_correction.openai_images_editor import (
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
 from image_correction.qwen_prompt_contract import (
-    QWEN_PROCESSOR_FILES_SHA256,
-    QWEN_PROCESSOR_MANIFEST_SHA256,
     QWEN_PROMPT_MODEL_ID,
     QWEN_PROMPT_RUNTIME_REVISION,
-    QwenPromptContract,
+    qwen_prompt_contract,
 )
 from tests.support.images_edit_mocks import (
     OPENAI_REFERENCE,
@@ -70,15 +68,7 @@ DUMMY_KEY = "test-owned-dummy-images-key"
 
 # The approved Qwen descriptor. P3 still refuses the SGLang mapping with it, so these
 # values never reach a tokenizer.
-QWEN_TEST_CONTRACT = QwenPromptContract(
-    processor_repository="Qwen/Qwen-Image-2.1",
-    processor_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
-    processor_manifest_sha256=QWEN_PROCESSOR_MANIFEST_SHA256,
-    processor_files_sha256=QWEN_PROCESSOR_FILES_SHA256,
-    algorithm_revision="qwen21-raw-template-rope-v1",
-    max_prompt_tokens=2048,
-    condition_resolution=1024,
-)
+QWEN_TEST_CONTRACT = qwen_prompt_contract(max_prompt_tokens=2048, condition_resolution=1024)
 
 # Per-runtime route identity used only by these tests; the example profiles carry the
 # operator-facing values.
@@ -199,10 +189,13 @@ def route_config(
                 if qwen
                 else "edit_instruction_v06"
             ),
-            "flux_prompt_contract": (
-                fake_contract() if spec["model_variant"].startswith("flux2-klein-") else None
+            "prompt_contract": (
+                fake_contract()
+                if spec["model_variant"].startswith("flux2-klein-")
+                else QWEN_TEST_CONTRACT
+                if qwen
+                else None
             ),
-            "qwen_prompt_contract": QWEN_TEST_CONTRACT if qwen else None,
             "reference_tag_style": tag_style,
             "managed_listener_budget": None,
         }
@@ -241,9 +234,10 @@ def route_config(
             "transport_retries": 0,
             "backend_extension_policy": "forbid",
             "prompt_projection": route_projection(evidence),
-            "flux_prompt_contract": evidence.flux_prompt_contract,
-            "qwen_prompt_contract": (
-                QWEN_TEST_CONTRACT if spec["model_variant"] == "qwen-image-2.1" else None
+            "prompt_contract": (
+                QWEN_TEST_CONTRACT
+                if spec["model_variant"] == "qwen-image-2.1"
+                else evidence.prompt_contract
             ),
             "reference_tag_style": tag_style,
             # QA P3-3 and decision 63: a FLUX.2 Klein reference route declares its cap and
@@ -654,8 +648,7 @@ def supported_qwen_route(tag_style: str) -> OpenAIImagesEditConfig:
         "max_reference_images": 0,
         "source_size_multiple": 32,
         "prompt_projection": "qwen_image_indexed_v1",
-        "flux_prompt_contract": None,
-        "qwen_prompt_contract": QWEN_TEST_CONTRACT,
+        "prompt_contract": QWEN_TEST_CONTRACT,
         "reference_tag_style": tag_style,
     }
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
@@ -700,26 +693,31 @@ def test_qwen_evidence_binds_its_tag_style_only_in_v7() -> None:
     assert supported_qwen_route("qwen_angle").reference_tag_style == "qwen_angle"
     payload = evidence.model_dump(mode="json")
     for change, message in (
-        ({"reference_tag_style": None}, "only v7 Images Edit evidence names a reference tag"),
+        ({"reference_tag_style": None}, "evidence revisions that say so name a reference tag"),
         (
             {"evidence_revision": "openai_images_edit_probe_v6"},
-            "only v7 Images Edit evidence names a reference tag",
+            "requires the exact family prompt contract",
         ),
         ({"reference_tag_style": "image_n"}, "reference_tag_style"),
-        ({"prompt_projection": "edit_instruction_v06"}, "exact Qwen indexed prompt contract"),
-        ({"qwen_prompt_contract": None}, "exact Qwen indexed prompt contract"),
+        (
+            {"prompt_projection": "edit_instruction_v06"},
+            "requires the exact family prompt contract",
+        ),
+        ({"prompt_contract": None}, "requires the exact family prompt contract"),
     ):
         with pytest.raises(ValidationError, match=message):
             OpenAIImagesEditCapabilityEvidence.model_validate({**payload, **change})
     # A FLUX evidence file cannot carry a tag style either.
     flux = route_config("vllm_omni", "http://127.0.0.1:1/v1").capability_evidence
-    with pytest.raises(ValidationError, match="only v7 Images Edit evidence names a reference tag"):
+    with pytest.raises(
+        ValidationError, match="evidence revisions that say so name a reference tag"
+    ):
         OpenAIImagesEditCapabilityEvidence.model_validate(
             {**flux.model_dump(mode="json"), "reference_tag_style": "qwen_angle"}
         )
     # The route's tag style must be the one its evidence exercised.
     other = evidence.model_copy(update={"reference_tag_style": "qwen_angle"})
-    with pytest.raises(ValidationError, match="Qwen prompt contract differs"):
+    with pytest.raises(ValidationError, match="prompt contract differs"):
         OpenAIImagesEditConfig.model_validate(
             {**config.model_dump(mode="python"), "capability_evidence": other}
         )

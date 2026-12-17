@@ -29,17 +29,19 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from image_correction.correction_gate import PromptPreflightEvidence
 from image_correction.correction_production import (
     CorrectionProductionComposition,
     CorrectionProductionError,
-    _qwen_route_budget_fits,
-    _QwenRouteBudget,
+    _route_budget_finding,
 )
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import MaskTransport
 from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
 from image_correction.paths import ProjectPaths
-from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION, QwenPromptContract
+from image_correction.prompt_budget import PromptBudgetRoute
+from image_correction.prompt_contract import PromptContract
+from image_correction.qwen_prompt_contract import qwen_prompt_contract
 from image_correction.qwen_prompt_tokens import (
     QWEN21_PROMPT_RESERVED_TOKEN,
     QWEN21_PROMPT_TOO_LONG,
@@ -79,16 +81,65 @@ def counter() -> QwenPromptCounter:
         pytest.skip(f"approved Qwen processor is absent: {PROCESSOR.relative_to(ROOT).as_posix()}")
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     route = resolved.settings.editor.openai_images_routes["qwen-image-images-edit"]
-    assert route.qwen_prompt_contract is not None
+    assert route.prompt_contract is not None
     return load_qwen_prompt_counter(
         resolved.project_paths,
         tokenizer_path=PROCESSOR,
-        contract=route.qwen_prompt_contract,
+        contract=route.prompt_contract,
     )
 
 
-def _contract(counter: QwenPromptCounter, **changes: object) -> QwenPromptContract:
-    return QwenPromptContract.model_validate({**counter.contract.model_dump(), **changes})
+def _contract(counter: QwenPromptCounter, **changes: object) -> PromptContract:
+    return PromptContract.model_validate({**counter.contract.model_dump(), **changes})
+
+
+def _route(
+    counter: QwenPromptCounter,
+    max_characters: int,
+    max_resolution: int | None,
+    size_multiple: int,
+    max_references: int,
+    route_id: str = "qwen",
+) -> PromptBudgetRoute:
+    """One guarded Qwen route of the single budget map (n7gen1)."""
+
+    return PromptBudgetRoute(
+        route_id=route_id,
+        model_family=counter.model_family,
+        counter=counter,
+        projection="qwen_image_indexed_v1",
+        mask_transport=MaskTransport.NONE,
+        max_prompt_characters=max_characters,
+        max_reference_images=max_references,
+        size_multiple=size_multiple,
+        max_resolution=max_resolution,
+        reference_tag_style="qwen_angle",
+    )
+
+
+def _fits(
+    plan: object,
+    source: object,
+    route: PromptBudgetRoute,
+    references: object = None,
+    support: object = None,
+) -> bool:
+    finding = _route_budget_finding(
+        {route.route_id: route},
+        route.route_id,
+        plan,  # type: ignore[arg-type]
+        source,  # type: ignore[arg-type]
+        references,  # type: ignore[arg-type]
+        support,  # type: ignore[arg-type]
+    )
+    return finding is None
+
+
+class _DoubleCounter(QwenPromptCounter):
+    """Test double over the real Qwen counter: ``check`` is replaced, the rest is production."""
+
+    def __init__(self, contract: PromptContract) -> None:
+        self.contract = contract
 
 
 def test_v06_plan_projection_is_the_final_instruction() -> None:
@@ -206,10 +257,9 @@ def test_old_qwen_v4_evidence_cannot_claim_the_v6_contract() -> None:
         evidence_revision="openai_images_edit_probe_v4",
         model_variant="qwen-image-2.1",
         prompt_projection=None,
-        flux_prompt_contract=None,
-        qwen_prompt_contract=None,
+        prompt_contract=None,
     )
-    with pytest.raises(ValidationError, match="v4 Images Edit evidence cannot claim"):
+    with pytest.raises(ValidationError, match="evidence_revision does not fit the model family"):
         OpenAIImagesEditCapabilityEvidence.model_validate(old)
 
 
@@ -358,7 +408,7 @@ def test_processor_requires_exact_project_local_files(
 
 def test_descriptor_omission_and_managed_override_validation(counter: QwenPromptCounter) -> None:
     _assert_source_origin()
-    for key, field in QwenPromptContract.model_fields.items():
+    for key, field in PromptContract.model_fields.items():
         # condition_size_policy is optional: its runtime_default value is omitted from the
         # dump so pre-R3-GEN-WIRE contract digests stay stable.
         if not field.is_required():
@@ -366,20 +416,20 @@ def test_descriptor_omission_and_managed_override_validation(counter: QwenPrompt
         data = counter.contract.model_dump()
         data.pop(key)
         with pytest.raises(ValidationError):
-            QwenPromptContract.model_validate(data)
+            PromptContract.model_validate(data)
     omitted = counter.contract.model_dump()
     assert "condition_size_policy" not in omitted
-    assert QwenPromptContract.model_validate(omitted).condition_size_policy == "runtime_default"
+    assert PromptContract.model_validate(omitted).condition_size_policy == "runtime_default"
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
-    route["qwen_prompt_contract"]["max_prompt_tokens"] = 1536
-    with pytest.raises(ValidationError, match="Qwen route prompt identity differs"):
+    route["prompt_contract"]["max_prompt_tokens"] = 1536
+    with pytest.raises(ValidationError, match="route prompt identity differs"):
         RuntimeSettings.model_validate(raw)
     raw = copy.deepcopy(raw)
     route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
-    route["qwen_prompt_contract"]["max_prompt_tokens"] = 2048
-    route["qwen_prompt_contract"] = None
-    with pytest.raises(ValidationError, match="Qwen Images Edit route requires"):
+    route["prompt_contract"]["max_prompt_tokens"] = 2048
+    route["prompt_contract"] = None
+    with pytest.raises(ValidationError, match="requires its prompt contract"):
         RuntimeSettings.model_validate(raw)
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
@@ -389,7 +439,7 @@ def test_descriptor_omission_and_managed_override_validation(counter: QwenPrompt
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
     route["max_prompt_characters"] -= 1
-    with pytest.raises(ValidationError, match="Qwen route prompt identity differs"):
+    with pytest.raises(ValidationError, match="route prompt identity differs"):
         RuntimeSettings.model_validate(raw)
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
@@ -408,22 +458,20 @@ def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
     plan = validate(payload)
     recorded: list[tuple[tuple[int, int], ...]] = []
 
-    class RecordingCounter:
+    class RecordingCounter(_DoubleCounter):
         # R2 P4a: pre-review budgets read the pinned condition resolution for references.
-        contract = counter.contract
-
-        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
+        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:  # type: ignore[override]
             recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
 
-    double = RecordingCounter()
-    route = _QwenRouteBudget(double, 16384, 512, 32, 0, "qwen_angle")  # type: ignore[arg-type]
-    assert _qwen_route_budget_fits(plan, SimpleNamespace(width=2048, height=1000), route)
+    double = RecordingCounter(counter.contract)
+    route = _route(double, 16384, 512, 32, 0)
+    assert _fits(plan, SimpleNamespace(width=2048, height=1000), route)
     assert recorded == [((512, 224),)]
     # Without a resolution cap the unscaled 1000-pixel side is not a multiple of 32.
-    assert not _qwen_route_budget_fits(
+    assert not _fits(
         plan,
         SimpleNamespace(width=2048, height=1000),
-        _QwenRouteBudget(counter, 16384, None, 32, 1, "qwen_angle"),
+        _route(counter, 16384, None, 32, 1),
     )
 
 
@@ -470,24 +518,22 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     recorded: list[tuple[tuple[int, int], ...]] = []
     refuse = {"over": False}
 
-    class RecordingCounter:
+    class RecordingCounter(_DoubleCounter):
         """Test double: records the counted conditions and can refuse the budget."""
 
-        contract = SimpleNamespace(
-            condition_resolution=1024, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
-        )
-
-        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
+        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:  # type: ignore[override]
             recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
             if refuse["over"]:
                 raise QwenPromptError(QWEN21_PROMPT_TOO_LONG, "test double: frames exceeded")
 
     def fits(*args: object) -> bool:
-        return _qwen_route_budget_fits(*args)  # type: ignore[arg-type]
+        return _fits(*args)  # type: ignore[arg-type]
 
     source = SimpleNamespace(width=2048, height=1000)
-    double = RecordingCounter()
-    route = _QwenRouteBudget(double, 16384, 512, 32, 2, "qwen_angle")  # type: ignore[arg-type]
+    double = RecordingCounter(
+        qwen_prompt_contract(max_prompt_tokens=2048, condition_resolution=1024)
+    )
+    route = _route(double, 16384, 512, 32, 2)
     # Pre-review has no bytes yet: each reference counts as a square condition.
     assert fits(plan, source, route, bound)
     assert recorded.pop() == ((512, 224), (1024, 1024), (1024, 1024))
@@ -500,7 +546,7 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     assert fits(validate(payload), source, route)
     assert recorded.pop() == ((512, 224),)
     # More ordered references than the route carries are refused before counting.
-    narrow = _QwenRouteBudget(double, 16384, 512, 32, 1, "qwen_angle")  # type: ignore[arg-type]
+    narrow = _route(double, 16384, 512, 32, 1)
     assert not fits(plan, source, narrow, bound, support)
     assert recorded == []
     # Bytes that differ from the destination digest, or absent evidence, never fit.
@@ -572,10 +618,10 @@ def test_selected_registration_and_import_refuse_before_registry(
         registry=Registry(),
         resolved=SimpleNamespace(settings=settings),
         route_capability_ids={"qwen": "capability-1"},
-        qwen_budget_routes={"qwen": _QwenRouteBudget(counter, 1, None, 32, 0, "qwen_angle")},
+        budget_routes={"qwen": _route(counter, 1, None, 32, 0)},
     )
     now = datetime(2028, 1, 1, tzinfo=UTC)
-    with pytest.raises(CorrectionProductionError, match="Qwen prompt budget"):
+    with pytest.raises(CorrectionProductionError, match="Prompt budget is unsupported"):
         composition.register_reviewed_authorization(
             authorization,
             idempotency_key="register-1",
@@ -584,7 +630,7 @@ def test_selected_registration_and_import_refuse_before_registry(
     monkeypatch.setattr(
         production, "decode_reviewed_execution_authorization", lambda _data: authorization
     )
-    with pytest.raises(CorrectionProductionError, match="Qwen prompt budget"):
+    with pytest.raises(CorrectionProductionError, match="Prompt budget is unsupported"):
         composition.import_reviewed_authorization(
             b"manifest",
             idempotency_key="import-1",
@@ -645,15 +691,12 @@ def test_registration_and_import_count_the_exact_reference_sizes(
     recorded: list[tuple[tuple[int, int], ...]] = []
     calls: list[tuple[str, object]] = []
 
-    class SquareOnlyCounter:
+    class SquareOnlyCounter(_DoubleCounter):
         """Test double: records the conditions; optionally fits square references only."""
 
-        contract = SimpleNamespace(
-            condition_resolution=1024, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
-        )
         squares_only = False
 
-        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
+        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:  # type: ignore[override]
             sizes = tuple(condition_sizes)  # type: ignore[arg-type]
             recorded.append(sizes)
             if self.squares_only and any(width != height for width, height in sizes[1:]):
@@ -675,15 +718,17 @@ def test_registration_and_import_count_the_exact_reference_sizes(
             calls.append(("import", kwargs["destination_references"]))
             return SimpleNamespace(authorization_id="authorization-1"), True
 
-    counter = SquareOnlyCounter()
-    route = _QwenRouteBudget(counter, 16384, 512, 32, 2, "qwen_angle")  # type: ignore[arg-type]
+    counter = SquareOnlyCounter(
+        qwen_prompt_contract(max_prompt_tokens=2048, condition_resolution=1024)
+    )
+    route = _route(counter, 16384, 512, 32, 2)
     composition = CorrectionProductionComposition(
         app=object(),  # type: ignore[arg-type]
         runtime=Runtime(),  # type: ignore[arg-type]
         registry=Registry(),  # type: ignore[arg-type]
         resolved=SimpleNamespace(settings=settings),
         route_capability_ids={"qwen": "capability-1"},
-        qwen_budget_routes={"qwen": route},
+        budget_routes={"qwen": route},
     )
     monkeypatch.setattr(
         production, "decode_reviewed_execution_authorization", lambda _data: authorization
@@ -715,7 +760,7 @@ def test_registration_and_import_count_the_exact_reference_sizes(
     counter.squares_only = True
     recorded.clear()
     for action in (register, import_manifest):
-        with pytest.raises(CorrectionProductionError, match="Qwen prompt budget"):
+        with pytest.raises(CorrectionProductionError, match="Prompt budget is unsupported"):
             action()
     assert recorded == [exact, exact]
     assert len(calls) == 2
@@ -760,6 +805,7 @@ def test_production_composition_wires_qwen_review_guard(
         max_prompt_characters=1,
         source_size_multiple=32,
         max_reference_images=0,
+        mask_encoding="none",
     )
 
     class Executor:
@@ -827,7 +873,10 @@ def test_production_composition_wires_qwen_review_guard(
     payload["edits"][0]["reference_ids"] = []  # type: ignore[index]
     plan = validate(payload)
     invocation = SimpleNamespace(request=SimpleNamespace(request_id="job-1"))
-    assert check(plan, invocation) == "qwen_prompt_budget_unsupported"  # type: ignore[operator]
+    refused = check(plan, invocation)  # type: ignore[operator]
+    assert isinstance(refused, PromptPreflightEvidence)
+    assert refused.reason_code == "prompt_budget_unsupported"
+    assert refused.route_id == "qwen" and refused.model_family == "qwen-image-2.1"
     # A fitting alternative can justify review; selected Qwen registration still refuses.
     # The check walks route_chain (primary then fallback, R3-FIX-282-A).
     correction.candidate_policy.ordered_service_ids = ("qwen", "other")
@@ -880,7 +929,7 @@ async def test_final_client_preflight_refuses_before_provider(
         model=QWEN_PROMPT_MODEL_ID,
         runtime_revision=QWEN_PROMPT_RUNTIME_REVISION,
         backend_id="qwen_image_2_1",
-        qwen_prompt_contract=contract,
+        prompt_contract=contract,
         source_size_multiple=32,
         mask_transport=MaskTransport.NONE,
         reference_support=ReferenceSupport.NONE,
@@ -894,7 +943,7 @@ async def test_final_client_preflight_refuses_before_provider(
         capability_evidence=selected,
         model=QWEN_PROMPT_MODEL_ID,
         runtime_revision=QWEN_PROMPT_RUNTIME_REVISION,
-        qwen_prompt_contract=contract,
+        prompt_contract=contract,
         prompt_projection="qwen_image_indexed_v1",
         reference_tag_style="qwen_angle",
         source_size_multiple=32,

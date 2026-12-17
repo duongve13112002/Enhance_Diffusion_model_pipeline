@@ -117,6 +117,7 @@ from image_correction.placement_authority import (
     plan_edit_facts,
     plan_sha256_of,
 )
+from image_correction.prompt_contract import upgrade_legacy_prompt_contract_keys
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, EditReferencePlan
@@ -3106,6 +3107,20 @@ def runtime_config_sha256(resolved: object) -> str:
     return hashlib.sha256(_canonical_json(runtime_settings_identity_payload(settings))).hexdigest()
 
 
+def _support_with_current_capability_keys(support: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Read a stored bundle whose capabilities spell the retired per-family prompt keys.
+
+    A strict JSON model validator cannot do this (a Python before-validator turns the strict
+    JSON parse into a strict Python one), so the stored mapping is upgraded before it parses.
+    """
+
+    capabilities = support.get("capabilities")
+    upgraded = upgrade_legacy_prompt_contract_keys(capabilities)
+    if upgraded is capabilities or not isinstance(upgraded, dict):
+        return support
+    return {**support, "capabilities": upgraded}
+
+
 def _object_fit_enabled(support: SupportAssemblyRequest) -> bool:
     return support.object_fit_settings is not None and support.object_fit_settings.enabled
 
@@ -3269,7 +3284,7 @@ def _decode_authorization(
         )
         support_wire = validate_json_bounded(
             _SupportWire,
-            _canonical_json(wire.support_request),
+            _canonical_json(_support_with_current_capability_keys(wire.support_request)),
             strict=True,
             extra="forbid",
             context={

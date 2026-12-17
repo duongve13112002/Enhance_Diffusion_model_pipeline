@@ -13,7 +13,7 @@ editor:
       max_total_reference_pixels: 4194304
       max_pixels_per_reference: 1048576
       reference_size_policy: one_size
-      flux_prompt_projections: [flux_correction_compact_v1, flux_reference_compact_v2]
+      prompt_projections: [flux_correction_compact_v1, flux_reference_compact_v2]
   openai_images_routes:
     flux2-klein-images-edit:
       prompt_projection: flux_reference_compact_v2

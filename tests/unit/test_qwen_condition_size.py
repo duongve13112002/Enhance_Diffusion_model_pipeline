@@ -76,6 +76,7 @@ from image_correction.openai_images_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
+from image_correction.prompt_contract import PromptContract
 from image_correction.qwen_condition_diagnostic import (
     QwenDiagnosticProcess,
     diagnostic_inference,
@@ -89,10 +90,7 @@ from image_correction.qwen_condition_size import (
     exact_condition_scalar,
     observe_condition_geometry,
 )
-from image_correction.qwen_prompt_contract import (
-    QwenPromptContract,
-    require_supported_qwen_prompt_mapping,
-)
+from image_correction.qwen_prompt_contract import require_supported_qwen_prompt_mapping
 from image_correction.qwen_prompt_tokens import (
     QwenPromptCounter,
     QwenPromptError,
@@ -124,12 +122,12 @@ def plan(
     )
 
 
-def contract(policy: str, resolution: int = 1024, tokens: int = 8192) -> QwenPromptContract:
-    payload = _qwen_capabilities().qwen_prompt_contract.model_dump()
+def contract(policy: str, resolution: int = 1024, tokens: int = 8192) -> PromptContract:
+    payload = _qwen_capabilities().prompt_contract.model_dump()
     payload.update(
         condition_size_policy=policy, condition_resolution=resolution, max_prompt_tokens=tokens
     )
-    return QwenPromptContract.model_validate(payload)
+    return PromptContract.model_validate(payload)
 
 
 def request(
@@ -242,7 +240,7 @@ def test_atk_bind_02_cross_binding_policy_disagreement_fails_config_validation()
     with pytest.raises(ValidationError, match="differs from backend"):
         LocalEditorSettings.model_validate(payload)
     settings = load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
-    settings["editor"]["openai_images_routes"]["qwen-image-images-edit"]["qwen_prompt_contract"][
+    settings["editor"]["openai_images_routes"]["qwen-image-images-edit"]["prompt_contract"][
         "condition_size_policy"
     ] = "match_output"
     with pytest.raises(ValidationError, match="differs from its managed listener"):
@@ -255,7 +253,7 @@ def test_atk_bind_03_stale_policy_evidence_fails_qualification_for_different_pol
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     local = resolved.settings.editor.local_services["qwen-image"]
     payload = local.model_dump(mode="python")
-    for key in ("qwen_image", "qwen_prompt_contract"):
+    for key in ("qwen_image", "prompt_contract"):
         payload[key]["condition_size_policy"] = "match_output"
     monkeypatch.setattr(
         qualification, "_qwen_local", lambda _: LocalEditorSettings.model_validate(payload)
@@ -385,9 +383,7 @@ def test_a_none_geometry_bound_is_left_to_the_route_and_a_given_bound_still_refu
 @pytest.mark.asyncio
 async def test_atk_proto_01_images_edit_endpoint_refuses_match_condition() -> None:
     record = {"batches": [], "lock": threading.Lock()}
-    caps = _qwen_capabilities().model_copy(
-        update={"qwen_prompt_contract": contract("match_condition")}
-    )
+    caps = _qwen_capabilities().model_copy(update={"prompt_contract": contract("match_condition")})
     service = _service(record, caps, references=2)
     app = create_editor_app(
         service,
@@ -417,7 +413,7 @@ def test_atk_proto_02_response_extension_plan_digest_mismatch_rejected(tmp_path:
         max_candidate_bytes=1_000_000,
         max_output_pixels=2048**2,
         output_format="png",
-        qwen_prompt_contract=contract("match_output"),
+        prompt_contract=contract("match_output"),
     )
     assert (
         parser._parse_response(req, wire, output_size=req.source.descriptor.size).status
@@ -442,7 +438,7 @@ def test_atk_proto_03_external_routes_refuse_condition_size_policy(runtime: str)
     adapter = SimpleNamespace(
         _config=SimpleNamespace(
             capability_evidence=None,
-            qwen_prompt_contract=contract("match_output"),
+            prompt_contract=contract("match_output"),
             runtime_revision=runtime,
             runtime_id="sglang-diffusion",
             provider_id="self-hosted-sglang-diffusion",
@@ -539,7 +535,7 @@ def comparison_fixture(
             source_max_side=2048,
             source_max_pixels=2048**2,
             max_total_reference_pixels=2048**2,
-            max_prompt_tokens=local.qwen_image.max_prompt_tokens,
+            max_prompt_tokens=local.prompt_contract.max_prompt_tokens,
         ),
     )
     monkeypatch.setattr(module, "_process_config", lambda root, cfg, *_: process_config(cfg))
@@ -807,7 +803,7 @@ def test_atk_cfg_02_invalid_condition_size_policy_rejected(policy: Any) -> None:
     payload = contract("runtime_default").model_dump()
     payload["condition_size_policy"] = policy
     with pytest.raises(ValidationError):
-        QwenPromptContract.model_validate(payload)
+        PromptContract.model_validate(payload)
     from image_correction.config import QwenImageRouteSettings
 
     payload = (
@@ -929,7 +925,7 @@ def test_nondefault_configured_resolution_and_dynamic_override(tmp_path: Path) -
     req = req.model_copy(
         update={
             "capabilities": req.capabilities.model_copy(
-                update={"qwen_prompt_contract": contract("match_output", 512)}
+                update={"prompt_contract": contract("match_output", 512)}
             )
         }
     )
@@ -1160,7 +1156,7 @@ def test_http_geometry_extension_refuses_each_foreign_hash_independently(
         max_candidate_bytes=1_000_000,
         max_output_pixels=2048**2,
         output_format="png",
-        qwen_prompt_contract=contract("match_output"),
+        prompt_contract=contract("match_output"),
     )
     assert parser._parse_response(req, wire, output_size=req.source.descriptor.size).status is (
         EditorResultStatus.COMPLETED
@@ -1179,7 +1175,7 @@ def test_qualification_compares_full_plan_even_when_policy_and_output_agree() ->
         "qwen-image"
     ]
     payload = local.model_dump()
-    for key in ("qwen_image", "qwen_prompt_contract"):
+    for key in ("qwen_image", "prompt_contract"):
         payload[key]["condition_size_policy"] = "match_output"
     local = LocalEditorSettings.model_validate(payload)
     sizes = ((1536, 1024),)
@@ -1368,7 +1364,11 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
     from test_openai_images_editor import config, evidence
 
     import image_correction.correction_production as production
-    from image_correction.editor_contracts import CancellationSupport, ConcurrencyMode
+    from image_correction.editor_contracts import (
+        CancellationSupport,
+        ConcurrencyMode,
+        MaskTransport,
+    )
     from image_correction.openai_images_editor import (
         compile_images_edit_instruction,
         managed_listener_budget,
@@ -1386,15 +1386,33 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
     payload = valid_plan()
     payload["edits"][0]["reference_ids"] = []
     audit_plan = validate(payload)
-    route = production._QwenRouteBudget(counter, 65536, None, 32, 0, "qwen_angle")
-    assert production._qwen_route_budget_fits(audit_plan, ImageSize(width=1536, height=1024), route)
+    from image_correction.prompt_budget import PromptBudgetRoute
+
+    route = PromptBudgetRoute(
+        route_id="qwen",
+        model_family=counter.model_family,
+        counter=counter,
+        projection="qwen_image_indexed_v1",
+        mask_transport=MaskTransport.NONE,
+        max_prompt_characters=65536,
+        max_reference_images=0,
+        size_multiple=32,
+        max_resolution=None,
+        reference_tag_style="qwen_angle",
+    )
+    assert (
+        production._route_budget_finding(
+            {"qwen": route}, "qwen", audit_plan, ImageSize(width=1536, height=1024), None
+        )
+        is None
+    )
     pre_review = counted.pop()
 
     req = request(policy)
     caps = _qwen_capabilities().model_copy(
         update={
             "provider_id": "project-editor-serve",
-            "qwen_prompt_contract": counter.contract,
+            "prompt_contract": counter.contract,
             "runtime_revision": QWEN_PROMPT_RUNTIME_REVISION,
             "concurrency_evidence": None,
             "concurrency_mode": ConcurrencyMode.REQUEST_OVERLAP,
@@ -1424,7 +1442,7 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
         concurrency_mode=caps.concurrency_mode,
         mask_empty_full_partial_tested=False,
         mask_source_canvas_tested=False,
-        qwen_prompt_contract=counter.contract,
+        prompt_contract=counter.contract,
         source_size_multiple=32,
         managed_listener_budget=managed_listener_budget(
             load_runtime_settings("configs/dev.yaml", ROOT).settings.editor.local_for_route(
@@ -1440,7 +1458,7 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
             provider_id=caps.provider_id,
             runtime_id="editor-serve",
             runtime_revision=caps.runtime_revision,
-            qwen_prompt_contract=counter.contract,
+            prompt_contract=counter.contract,
             reference_tag_style="qwen_angle",
             max_reference_images=2,
             max_input_pixels=2048**2,
@@ -1460,7 +1478,7 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
     assert prepared.prompt == instruction.text and prepared.images[0][1] == req.source.data
     client = counted.pop()
     if policy == "runtime_default":
-        assert "sizing_plan" not in pre_review and client["sizing_plan"] is None
+        assert pre_review["sizing_plan"] is None and client["sizing_plan"] is None
     else:
         assert pre_review["sizing_plan"] == client["sizing_plan"]
         assert client["sizing_plan"].configured_condition_resolution == 512

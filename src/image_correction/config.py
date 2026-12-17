@@ -116,7 +116,7 @@ from .endpoint_settings import (
     single_endpoint_url,
 )
 from .flux2_operations import FluxGlobalEditSettings
-from .flux_prompt_contract import FluxPromptContract
+from .flux_prompt_contract import FLUX_IMAGES_MODEL_VARIANTS
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from .gemini_models import (
     GEMINI_REVIEWED_MODELS,
@@ -196,12 +196,16 @@ from .preservation_calibration import (
     verify_pre_registration,
 )
 from .preservation_metric import PreservationMetricParameters
-from .qualification_settings import QualificationCriteria
-from .qwen_prompt_contract import (
-    QwenPromptContract,
-    require_supported_condition_transport,
-    require_supported_qwen_prompt_mapping,
+from .prompt_contract import (
+    PromptContract,
+    family_for_backend,
+    family_for_variant,
+    projection_spec,
+    refuse_legacy_contract_keys,
+    upgrade_legacy_prompt_contract_keys,
+    validate_route_prompt_binding,
 )
+from .qualification_settings import QualificationCriteria
 from .reference_generation import QWEN21_MAX_CONDITION_IMAGES
 from .resource_admission import check_warm_binding
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
@@ -2616,9 +2620,6 @@ class QwenImageRouteSettings(FrozenConfigModel):
     # Prefix KV cache of text and condition tokens after the first step. Enabled and
     # disabled runs are distinct but equally valid samples (pinned pipeline docstring).
     use_kv_cache: StrictBool
-    # Instruction token budget checked before compute; the adapter also enforces the
-    # full RoPE position budget with the actual image geometry.
-    max_prompt_tokens: StrictInt = Field(ge=64, le=QWEN21_ROPE_POSITION_LIMIT)
 
     @model_validator(mode="after")
     def require_pinned_components(self) -> QwenImageRouteSettings:
@@ -2784,9 +2785,8 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
         "images_edit",
         "images_generations",
         "reference_generation",
-        "flux_prompt_contract",
-        "flux_prompt_projections",
-        "qwen_prompt_contract",
+        "prompt_contract",
+        "prompt_projections",
     }
 )
 
@@ -2854,20 +2854,14 @@ class LocalEditorSettings(FrozenConfigModel):
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None
-    flux_prompt_contract: FluxPromptContract | None = None
-    qwen_prompt_contract: QwenPromptContract | None = None
-
-    # Projections a FLUX listener accepts. ``flux_reference_compact_v1`` stays valid here
-    # because existing listener evidence binds this list; R3-A1 adds v2, the only
-    # reference projection a correction route can now select.
-    flux_prompt_projections: tuple[
-        Literal[
-            "flux_correction_compact_v1",
-            "flux_reference_compact_v1",
-            "flux_reference_compact_v2",
-        ],
-        ...,
-    ] = ()
+    # The one model-neutral prompt contract (``prompt_contract``): the per-model token limit and
+    # the pinned tokenizer, required exactly when the backend's family has a tokenizer.
+    prompt_contract: PromptContract | None = None
+    # Projections the listener accepts, each owned by the contract's family (a registry row, see
+    # ``prompt_contract``). ``flux_reference_compact_v1`` stays valid here because existing
+    # listener evidence binds this list; R3-A1 adds v2, the only FLUX reference projection a
+    # correction route can select.
+    prompt_projections: tuple[str, ...] = ()
     model_package_id: (
         Literal[
             "flux2-klein-4b-distilled-native-mask-gguf-v1",
@@ -3023,6 +3017,10 @@ class LocalEditorSettings(FrozenConfigModel):
         # Also refuses a pre-B3 recorded projection: that evidence is stale, never reinterpreted.
         refuse_removed_resource_keys(value, EDITOR_REMOVED_RESOURCE_KEYS, "local editor")
         if info.context == EDIT_EVIDENCE_PROJECTION_CONTEXT:
+            # Recorded evidence may still spell the retired per-family keys: read-side upgrade.
+            upgraded = upgrade_legacy_prompt_contract_keys(value)
+            assert isinstance(upgraded, Mapping)
+            value = upgraded
             # A recorded ``edit_evidence_projection()`` carries every setting except the
             # independent operation policies. An absent policy keeps its unset default and
             # is never read from a projection; a present one is validated as usual.
@@ -3034,6 +3032,7 @@ class LocalEditorSettings(FrozenConfigModel):
             if missing:
                 raise ValueError("local editor profile must declare every setting explicitly")
             return value
+        refuse_legacy_contract_keys(value, label="local editor")
         missing = set(cls.model_fields).difference(value) - _LOCAL_EDITOR_OPTIONAL_KEYS
         if (
             value.get("backend") != "flux2_klein_native_mask"
@@ -3193,18 +3192,19 @@ class LocalEditorSettings(FrozenConfigModel):
                 or gen.max_prompt_characters > self.max_prompt_characters
             ):
                 raise ValueError("generation geometry exceeds shared worker envelope")
+            if self.prompt_contract is None or (
+                gen.max_prompt_tokens > self.prompt_contract.max_prompt_tokens
+            ):
+                raise ValueError("generation tokens exceed the listener prompt contract")
             if self.backend == "qwen_image_2_1":
                 if (
                     self.qwen_image is None
-                    or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens
                     or gen.geometry_divisor() != GEOMETRY_MULTIPLE
                     or gen.guidance_policy() != "true_cfg"
                 ):
                     raise ValueError("generation tokens or policy differ from Qwen runtime")
             elif (
-                self.flux_prompt_contract is None
-                or gen.max_prompt_tokens > self.flux_prompt_contract.max_tokens
-                or gen.geometry_divisor() != self.source_size_multiple
+                gen.geometry_divisor() != self.source_size_multiple
                 or gen.guidance_policy() != "distilled"
                 or gen.min_cfg != 1.0
                 or gen.max_cfg != 1.0
@@ -3523,30 +3523,25 @@ class LocalEditorSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def validate_flux_prompt_contract(self) -> LocalEditorSettings:
-        flux = self.backend == "flux2_klein_native_mask"
-        qwen = self.backend == "qwen_image_2_1"
-        if flux != (self.flux_prompt_contract is not None):
-            raise ValueError("FLUX listener requires its explicit prompt contract")
-        if qwen != (self.qwen_prompt_contract is not None):
-            raise ValueError("Qwen listener requires its explicit prompt contract")
-        if qwen and (
-            self.qwen_image is None
-            or self.qwen_prompt_contract is None
-            or self.qwen_prompt_contract.max_prompt_tokens != self.qwen_image.max_prompt_tokens
-            or self.qwen_prompt_contract.condition_resolution
-            != self.qwen_image.condition_resolution
-            or self.qwen_prompt_contract.condition_size_policy
-            != self.qwen_image.condition_size_policy
-        ):
-            raise ValueError("Qwen listener prompt contract differs from backend settings")
-        if flux:
-            if not self.flux_prompt_projections or len(set(self.flux_prompt_projections)) != len(
-                self.flux_prompt_projections
-            ):
-                raise ValueError("FLUX listener projections must be explicit and unique")
-        elif self.flux_prompt_projections:
-            raise ValueError("only FLUX listeners have prompt projections")
+    def validate_prompt_contract(self) -> LocalEditorSettings:
+        family = family_for_backend(self.backend)
+        contract = self.prompt_contract
+        if (family is not None) != (contract is not None):
+            raise ValueError("a tokenizer-bound listener requires its explicit prompt contract")
+        if family is None or contract is None:
+            if self.prompt_projections:
+                raise ValueError("only a listener with a prompt contract has prompt projections")
+            return self
+        if contract.model_family != family.model_family:
+            raise ValueError("the prompt contract belongs to another model family")
+        if family.check_listener is not None:
+            family.check_listener(contract, self)
+        projections = self.prompt_projections
+        if not projections or len(set(projections)) != len(projections):
+            raise ValueError("listener prompt projections must be explicit and unique")
+        for projection in projections:
+            if projection_spec(projection).model_family != family.model_family:
+                raise ValueError("a listener projection belongs to another model family")
         return self
 
     @model_validator(mode="after")
@@ -3927,15 +3922,8 @@ OpenAIImagesModelVariant = Literal[
 # R2 WP12-B2b decision 54 adds the compact FLUX reference projection
 # (``flux_reference_prompt``), which a FLUX.2 Klein reference route must use. R3-A1
 # replaces it with the position-indexed ``flux_reference_compact_v2`` and adds
-# ``qwen_image_indexed_v1``, which every Qwen-Image-2.1 route must use
-# (``reference_prompt_compiler``). Only those two may carry references.
-ImagesEditPromptProjection = Literal[
-    "edit_instruction_v06",
-    "sdxl_clip_v1",
-    "flux_reference_compact_v2",
-    "flux_correction_compact_v1",
-    "qwen_image_indexed_v1",
-]
+# ``qwen_image_indexed_v1``. The ids are a registry (``prompt_contract.projection_spec``):
+# each names its owning family and whether references are required, forbidden or optional.
 # Keys whose omission keeps the earlier behaviour, so the ignored local evaluation
 # profiles keep loading: ``reference_tag_style`` (R3-A1) stays null. Tracked profiles declare
 # them; a Qwen route must declare it. ``prompt_projection`` is required on every binding
@@ -3943,13 +3931,10 @@ ImagesEditPromptProjection = Literal[
 # since WP12-B2c (QA P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
 _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
     {
-        "flux_prompt_contract",
-        "qwen_prompt_contract",
+        "prompt_contract",
         "reference_tag_style",
     }
 )
-# Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
-FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
 # Protocol-bound ``runtime_id`` of the project's own served ``editor-serve`` endpoint; a
 # binding to a managed listener must name it. The token guard does not key on this label
 # (R2 WP12-B2d, QA P3-2): ``managed_flux_listener_serves`` decides it by model identity.
@@ -4100,9 +4085,9 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         max_length=len(get_args(ImagesEditExtensionField))
     )
     # Required (G9a, decision 315); the SDXL variant requires sdxl_clip_v1.
-    prompt_projection: ImagesEditPromptProjection
-    flux_prompt_contract: FluxPromptContract | None = None
-    qwen_prompt_contract: QwenPromptContract | None = None
+    prompt_projection: str
+    # Required exactly on a route whose model family has a tokenizer (``prompt_contract``).
+    prompt_contract: PromptContract | None = None
 
     # R3-A1: how a Qwen-Image-2.1 prompt names its input images: ``qwen_angle``
     # (``<image1>`` is the canvas, ``<imageN>`` each reference) or ``picture_n``
@@ -4170,16 +4155,22 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         value = refuse_endpoint_list(value, label="OpenAI Images Edit")
         if not isinstance(value, Mapping):
             return value
-        if value.get("model_variant") == "qwen-image-2.1" and not {
-            "qwen_prompt_contract",
-            "prompt_tokenizer_path",
-            "prompt_projection",
-            "reference_tag_style",
-        }.issubset(value):
+        refuse_legacy_contract_keys(value, label="OpenAI Images Edit")
+        family = family_for_variant(value.get("model_variant"))
+        if (
+            family is not None
+            and family.reference_tags
+            and not {
+                "prompt_contract",
+                "prompt_tokenizer_path",
+                "prompt_projection",
+                "reference_tag_style",
+            }.issubset(value)
+        ):
             # R3-A1: omission would silently pick the prompt or its image tag convention.
             raise ValueError(
-                "Qwen Images Edit route must declare its prompt contract, tokenizer path, "
-                "prompt projection and reference tag style"
+                f"{family.model_family} Images Edit route must declare its prompt contract, "
+                "tokenizer path, prompt projection and reference tag style"
             )
         references = value.get("max_reference_images")
         if (
@@ -4251,58 +4242,18 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         flux_reference_route = (
             self.model_variant in FLUX_IMAGES_MODEL_VARIANTS and self.max_reference_images >= 1
         )
-        flux = self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-        qwen = self.model_variant == "qwen-image-2.1"
-        if flux != (self.flux_prompt_contract is not None):
-            raise ValueError("FLUX Images Edit route requires its explicit prompt contract")
-        if qwen != (self.qwen_prompt_contract is not None):
-            raise ValueError("Qwen Images Edit route requires its explicit prompt contract")
-        if qwen != (self.prompt_projection == "qwen_image_indexed_v1"):
-            raise ValueError(
-                "the indexed Qwen projection is required by, and only valid for, a Qwen route"
-            )
-        if qwen != (self.reference_tag_style is not None):
-            raise ValueError("a reference tag style is required by, and only valid for, Qwen")
-        if qwen:
-            require_supported_condition_transport(
-                self.runtime_id,
-                self.provider_id,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
-            )
-            assert self.qwen_prompt_contract is not None
-            require_supported_qwen_prompt_mapping(
-                self.model,
-                self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy,
-                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
-                runtime_id=self.runtime_id,
-            )
-            if self.source_size_multiple != 32:
-                raise ValueError("Qwen Images Edit source geometry requires multiple 32")
-        if (
-            flux
-            and not flux_reference_route
-            and self.prompt_projection != "flux_correction_compact_v1"
-        ):
-            raise ValueError("reference-free FLUX correction requires the compact projection")
-        if not flux and self.prompt_projection == "flux_correction_compact_v1":
-            raise ValueError("FLUX correction projection belongs only to FLUX")
-        if (self.prompt_projection == "flux_reference_compact_v2") != flux_reference_route:
-            # Decision 54: the V06 text with FLUX references exceeds the 512-token encoder
-            # and a FLUX runtime would truncate it; the compact text fits nothing else.
-            raise ValueError(
-                "the compact FLUX reference projection is required by, and only valid for, "
-                "a FLUX.2 Klein route that sends references"
-            )
-        if self.max_reference_images >= 1 and self.prompt_projection not in {
-            "flux_reference_compact_v2",
-            "qwen_image_indexed_v1",
-        }:
-            # R3-A1: an editor that receives references must be told which input image
-            # is which; only the position-indexed projections can say so.
-            raise ValueError("a reference route requires a position-indexed prompt projection")
+        family = validate_route_prompt_binding(
+            model_variant=self.model_variant,
+            model=self.model,
+            provider_id=self.provider_id,
+            runtime_id=self.runtime_id,
+            runtime_revision=self.runtime_revision,
+            source_size_multiple=self.source_size_multiple,
+            max_reference_images=self.max_reference_images,
+            prompt_contract=self.prompt_contract,
+            prompt_projection=self.prompt_projection,
+            reference_tag_style=self.reference_tag_style,
+        )
         if flux_reference_route and self.reference_max_pixels is None:
             # Decisions 55 and 59: an uncapped reference could exceed what a FLUX.2 Klein
             # runtime admits (the managed listener refuses it), so the cap is never absent.
@@ -4346,9 +4297,9 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             and self.reference_max_pixels <= self.max_raw_reference_pixels
         ):
             raise ValueError("max_raw_reference_pixels is outside its supported range")
-        if (self.prompt_tokenizer_path is not None) != (flux or qwen):
+        if (self.prompt_tokenizer_path is not None) != (family is not None):
             raise ValueError(
-                "FLUX and Qwen Images Edit routes require a project-local prompt tokenizer"
+                "a tokenizer-bound Images Edit route requires a project-local prompt tokenizer"
             )
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
@@ -4923,25 +4874,21 @@ class EditorSettings(FrozenConfigModel):
                 raise ValueError("two different managed editors share one listener URL")
         for images in self.openai_images_bindings():
             local = managed.get(validate_base_url(images.base_url, allow_remote_endpoint=True))
+            listener_family = None if local is None else family_for_backend(local.backend)
             if (
                 local is not None
-                and managed_flux_listener_serves(images, local)
+                and listener_family is not None
                 and (
-                    images.flux_prompt_contract != local.flux_prompt_contract
-                    or images.prompt_projection not in local.flux_prompt_projections
+                    family_for_variant(images.model_variant) != listener_family
+                    or images.prompt_contract != local.prompt_contract
+                    or images.prompt_projection not in local.prompt_projections
+                    or (
+                        listener_family.route_characters_match_listener
+                        and images.max_prompt_characters != local.max_prompt_characters
+                    )
                 )
             ):
-                raise ValueError("FLUX route prompt identity differs from its managed listener")
-            if (
-                local is not None
-                and local.backend == "qwen_image_2_1"
-                and (
-                    images.model_variant != "qwen-image-2.1"
-                    or images.qwen_prompt_contract != local.qwen_prompt_contract
-                    or images.max_prompt_characters != local.max_prompt_characters
-                )
-            ):
-                raise ValueError("Qwen route prompt identity differs from its managed listener")
+                raise ValueError("route prompt identity differs from its managed listener")
             if local is None:
                 continue
             served = local.images_edit

@@ -53,7 +53,7 @@ def test_real_capability_call_includes_required_policy():
 
     expression = compile(ast.Expression(calls[0]), "<owned-capability-call>", "eval")
     for required in (False, True):
-        local = SimpleNamespace(reference_manifest_required=required, qwen_prompt_contract=object())
+        local = SimpleNamespace(reference_manifest_required=required, prompt_contract=object())
         assert (
             eval(
                 expression,
@@ -80,7 +80,7 @@ def test_manifest_policy_is_forwarded_without_a_default(monkeypatch, required):
         return "labelled capability double"
 
     monkeypatch.setattr(module, "_base_capabilities", capabilities)
-    local = SimpleNamespace(reference_manifest_required=required, qwen_prompt_contract=object())
+    local = SimpleNamespace(reference_manifest_required=required, prompt_contract=object())
     assert (
         module._comparison_capabilities(object(), "digest", local) == "labelled capability double"
     )

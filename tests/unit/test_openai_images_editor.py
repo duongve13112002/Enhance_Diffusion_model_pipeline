@@ -57,6 +57,7 @@ from image_correction.editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
+from image_correction.flux_prompt_tokens import FluxPromptTokenCounter
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditCapabilityEvidence,
@@ -198,7 +199,7 @@ def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
     )
     values.setdefault("prompt_projection", projection)
     values.setdefault(
-        "flux_prompt_contract",
+        "prompt_contract",
         fake_contract() if values["model_variant"] in FLUX_IMAGES_MODEL_VARIANTS else None,
     )
     return OpenAIImagesEditCapabilityEvidence.model_validate(values)
@@ -261,7 +262,7 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
         "transport_retries": 0,
         "backend_extension_policy": "forbid",
         "prompt_projection": route_projection(selected_evidence),
-        "flux_prompt_contract": selected_evidence.flux_prompt_contract,
+        "prompt_contract": selected_evidence.prompt_contract,
         "capability_evidence": selected_evidence,
     }
     values.update(overrides)
@@ -1107,8 +1108,8 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
     # Exactly at the limit (words plus the fake chat wrapper) passes.
     at_limit = AsyncOpenAIImagesEditorAdapter(
         config(
-            capability_evidence=evidence(flux_prompt_contract=fake_contract(words + 2)),
-            flux_prompt_contract=fake_contract(words + 2),
+            capability_evidence=evidence(prompt_contract=fake_contract(words + 2)),
+            prompt_contract=fake_contract(words + 2),
         ),
         lambda: SECRET,
         transport=transport,
@@ -1118,8 +1119,8 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
     assert len(transport.calls) == 1
     over = AsyncOpenAIImagesEditorAdapter(
         config(
-            capability_evidence=evidence(flux_prompt_contract=fake_contract(words + 1)),
-            flux_prompt_contract=fake_contract(words + 1),
+            capability_evidence=evidence(prompt_contract=fake_contract(words + 1)),
+            prompt_contract=fake_contract(words + 1),
         ),
         lambda: SECRET,
         transport=transport,
@@ -1141,12 +1142,12 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
         settings,
         lambda: SECRET,
         transport=transport,
-        prompt_token_counter=images_module.FluxPromptTokenCounter(
+        prompt_token_counter=FluxPromptTokenCounter(
             model_variant="flux2-klein-4b",
-            manifest_sha256=settings.flux_prompt_contract.manifest_sha256,
+            manifest_sha256=settings.prompt_contract.tokenizer.manifest_sha256,
             tokenizer=BrokenTokenizer(),
             # The counter's limit is required (no source default): the contract's own budget.
-            limit=settings.flux_prompt_contract.max_tokens,
+            limit=settings.prompt_contract.max_prompt_tokens,
         ),
     )
     failed = await broken.edit(request, prompt)
@@ -1155,16 +1156,16 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
     assert len(transport.calls) == 1
     # The route cannot be built without its counter, with a foreign one, or with a
     # counter it does not need.
-    with pytest.raises(images_module.FluxPromptTokenizerError):
+    with pytest.raises(images_module.PromptCounterSetupError):
         AsyncOpenAIImagesEditorAdapter(settings, lambda: SECRET, transport=transport)
-    with pytest.raises(images_module.FluxPromptTokenizerError):
+    with pytest.raises(images_module.PromptCounterSetupError):
         AsyncOpenAIImagesEditorAdapter(
             settings,
             lambda: SECRET,
             transport=transport,
             prompt_token_counter=fake_counter("flux2-klein-9b"),
         )
-    with pytest.raises(images_module.FluxPromptTokenizerError):
+    with pytest.raises(images_module.PromptCounterSetupError):
         OpenAIImagesEditorAdapter(
             settings,
             lambda: SECRET,
@@ -1177,7 +1178,7 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
         capability_evidence=evidence(runtime_id="editor-serve"),
     )
     assert relabelled.requires_prompt_token_guard
-    with pytest.raises(images_module.FluxPromptTokenizerError):
+    with pytest.raises(images_module.PromptCounterSetupError):
         AsyncOpenAIImagesEditorAdapter(relabelled, lambda: SECRET, transport=transport)
     with pytest.raises(ValueError, match=r"only a self-hosted FLUX\.2 Klein editor-serve route"):
         config(served_by_managed_flux_listener=True)
@@ -1187,7 +1188,7 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
         served_by_managed_flux_listener=True,
     )
     assert managed.requires_prompt_token_guard
-    with pytest.raises(images_module.FluxPromptTokenizerError):
+    with pytest.raises(images_module.PromptCounterSetupError):
         AsyncOpenAIImagesEditorAdapter(managed, lambda: SECRET, transport=transport)
     managed_adapter = AsyncOpenAIImagesEditorAdapter(
         managed, lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
@@ -1209,12 +1210,12 @@ async def test_compact_flux_check_b_refuses_before_network_dispatch() -> None:
         reference_support=ReferenceSupport.NONE,
         max_reference_images=0,
         observed_reference_images=0,
-        flux_prompt_contract=fake_contract(12),
+        prompt_contract=fake_contract(12),
     )
     settings = config(
         capability_evidence=selected,
         max_reference_images=0,
-        flux_prompt_contract=fake_contract(12),
+        prompt_contract=fake_contract(12),
     )
     transport = FakeTransport()
     adapter_instance = AsyncOpenAIImagesEditorAdapter(
@@ -1230,18 +1231,18 @@ async def test_compact_flux_check_b_refuses_before_network_dispatch() -> None:
 
 
 def test_flux_listener_capability_identity_mismatch_is_rejected() -> None:
-    listener = evidence(flux_prompt_contract=fake_contract(384))
+    listener = evidence(prompt_contract=fake_contract(384))
     with pytest.raises(ValidationError, match="prompt contract differs from listener capability"):
-        config(capability_evidence=listener, flux_prompt_contract=fake_contract(383))
+        config(capability_evidence=listener, prompt_contract=fake_contract(383))
     historical = evidence(
         evidence_revision="openai_images_edit_probe_v4",
         prompt_projection=None,
-        flux_prompt_contract=None,
+        prompt_contract=None,
     )
     with pytest.raises(ValidationError, match="prompt contract differs from listener capability"):
         config(
             capability_evidence=historical,
-            flux_prompt_contract=fake_contract(),
+            prompt_contract=fake_contract(),
             prompt_projection="flux_reference_compact_v2",
         )
 

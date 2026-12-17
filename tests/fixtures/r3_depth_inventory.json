@@ -3283,7 +3283,7 @@
     "function": "_decode_authorization",
     "parser": "validate_json_bounded",
     "ordinal": 3,
-    "call": "validate_json_bounded(_SupportWire, _canonical_json(wire.support_request), strict=True, extra='forbid', context={'audit_plan_validation_context': audit_context, 'placement_authority': placement_authority}, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "validate_json_bounded(_SupportWire, _canonical_json(_support_with_current_capability_keys(wire.support_request)), strict=True, extra='forbid', context={'audit_plan_validation_context': audit_context, 'placement_authority': placement_authority}, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

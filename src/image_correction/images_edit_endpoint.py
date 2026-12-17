@@ -167,15 +167,9 @@ class ImagesEditEndpointConfig:
             "response_format": "b64_json",
             "output_format": "png",
         }
-        if capabilities.flux_prompt_contract is not None:
-            advertised["flux_prompt_contract"] = capabilities.flux_prompt_contract.model_dump(
-                mode="json"
-            )
-            advertised["flux_prompt_projections"] = list(capabilities.flux_prompt_projections)
-        if capabilities.qwen_prompt_contract is not None:
-            advertised["qwen_prompt_contract"] = capabilities.qwen_prompt_contract.model_dump(
-                mode="json"
-            )
+        if capabilities.prompt_contract is not None:
+            advertised["prompt_contract"] = capabilities.prompt_contract.model_dump(mode="json")
+            advertised["prompt_projections"] = list(capabilities.prompt_projections)
         return advertised
 
 
@@ -377,8 +371,8 @@ def build_images_edit_request(
         # Edit semantics (image 1 = SOURCE) never apply to a canvas-declared request.
         raise ImagesEditInputError("canvas_unsupported")
     if (
-        capabilities.qwen_prompt_contract is not None
-        and capabilities.qwen_prompt_contract.condition_size_policy == "match_condition"
+        capabilities.prompt_contract is not None
+        and capabilities.prompt_contract.condition_size_policy == "match_condition"
     ):
         raise ImagesEditInputError("condition_output_size_mismatch")
     prompt = fields.get("prompt")
@@ -534,7 +528,7 @@ def images_edit_response(
         body["x_torch_execution_precision"] = result.provenance.execution_precision.model_dump(
             mode="json"
         )
-    contract = request.capabilities.qwen_prompt_contract
+    contract = request.capabilities.prompt_contract
     if contract is not None and contract.condition_size_policy != "runtime_default":
         if result.provenance is None or result.provenance.qwen_geometry is None:
             raise ValueError("missing_geometry_observations")

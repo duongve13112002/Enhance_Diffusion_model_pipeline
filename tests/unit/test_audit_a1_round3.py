@@ -21,14 +21,7 @@ import image_correction.merged_vlm_contract as merged
 from image_correction.contracts import ImageSize
 from image_correction.correction_jobs import AutoReferenceRevokedError
 from image_correction.editor_contracts import ImageDescriptor, ImageMediaType, ImageRole
-from image_correction.flux_prompt_contract import (
-    FLUX_CHAT_TEMPLATE_REVISION,
-    FLUX_TOKENIZER_FILES,
-    FLUX_TOKENIZER_MANIFEST_SHA256,
-    FLUX_TOKENIZER_REPOSITORY,
-    FLUX_TOKENIZER_REVISION,
-    FluxPromptContract,
-)
+from image_correction.flux_prompt_contract import flux_prompt_contract
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 
@@ -71,15 +64,8 @@ def test_explicit_flux_budget_has_no_source_ceiling(limit):
         tokenizer=TokenizerDouble(),
         limit=limit,
     )
-    contract = FluxPromptContract(
-        max_tokens=limit,
-        repository=FLUX_TOKENIZER_REPOSITORY,
-        revision=FLUX_TOKENIZER_REVISION,
-        manifest_sha256=FLUX_TOKENIZER_MANIFEST_SHA256,
-        files=FLUX_TOKENIZER_FILES,
-        chat_template_revision=FLUX_CHAT_TEMPLATE_REVISION,
-    )
-    assert counter.limit == contract.max_tokens == limit
+    contract = flux_prompt_contract(max_prompt_tokens=limit)
+    assert counter.limit == contract.max_prompt_tokens == limit
     assert counter.fits("x" * (limit - 1))
     assert not counter.fits("x" * limit)
 
@@ -94,14 +80,7 @@ def test_flux_budget_refuses_invalid_explicit_limits(limit):
             limit=limit,
         )
     with pytest.raises(ValueError):
-        FluxPromptContract(
-            max_tokens=limit,
-            repository=FLUX_TOKENIZER_REPOSITORY,
-            revision=FLUX_TOKENIZER_REVISION,
-            manifest_sha256=FLUX_TOKENIZER_MANIFEST_SHA256,
-            files=FLUX_TOKENIZER_FILES,
-            chat_template_revision=FLUX_CHAT_TEMPLATE_REVISION,
-        )
+        flux_prompt_contract(max_prompt_tokens=limit)
 
 
 def test_flux_counter_requires_an_explicit_limit():

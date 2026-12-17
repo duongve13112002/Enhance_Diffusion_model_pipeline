@@ -10,30 +10,20 @@ from __future__ import annotations
 from typing import Any
 
 from image_correction.flux_prompt_contract import (
-    FLUX_CHAT_TEMPLATE_REVISION,
-    FLUX_TOKENIZER_FILES,
     FLUX_TOKENIZER_MANIFEST_SHA256,
-    FLUX_TOKENIZER_REPOSITORY,
-    FLUX_TOKENIZER_REVISION,
-    FluxPromptContract,
+    flux_prompt_contract,
 )
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter
+from image_correction.prompt_contract import PromptContract
 
 # The fixed wrapper adds exactly two tokens around the user's words.
 WRAPPER_TOKENS = 2
 
 
-def fake_contract(max_tokens: int = 512) -> FluxPromptContract:
-    """Test-owned explicit copy of the approved artifact identity."""
+def fake_contract(max_tokens: int = 512) -> PromptContract:
+    """The generic prompt contract of the approved FLUX artifact identity."""
 
-    return FluxPromptContract(
-        max_tokens=max_tokens,
-        repository=FLUX_TOKENIZER_REPOSITORY,
-        revision=FLUX_TOKENIZER_REVISION,
-        manifest_sha256=FLUX_TOKENIZER_MANIFEST_SHA256,
-        files=FLUX_TOKENIZER_FILES,
-        chat_template_revision=FLUX_CHAT_TEMPLATE_REVISION,
-    )
+    return flux_prompt_contract(max_prompt_tokens=max_tokens)
 
 
 class WordTokenizer:
@@ -81,4 +71,4 @@ def counter_for(config: Any) -> FluxPromptTokenCounter | None:
 
     if not config.requires_prompt_token_guard:
         return None
-    return fake_counter(config.model_variant, limit=config.flux_prompt_contract.max_tokens)
+    return fake_counter(config.model_variant, limit=config.prompt_contract.max_prompt_tokens)

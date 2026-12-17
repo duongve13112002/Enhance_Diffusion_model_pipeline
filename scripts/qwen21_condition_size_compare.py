@@ -118,7 +118,7 @@ def _comparison_capabilities(identity: Any, digest: str, local: LocalEditorSetti
         digest,
         0,
         False,
-        local.qwen_prompt_contract,
+        local.prompt_contract,
         reference_manifest_required=required,
     )
 
@@ -207,7 +207,7 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
         try:
             payload = selected.model_dump(mode="python")
             payload["qwen_image"]["condition_size_policy"] = policy
-            payload["qwen_prompt_contract"]["condition_size_policy"] = policy
+            payload["prompt_contract"]["condition_size_policy"] = policy
             local = LocalEditorSettings.model_validate(payload)
             arm_resolved = _route_resolved(resolved, local)
             _write_json(output / f"profile-{arm}.json", local.model_dump(mode="json"))

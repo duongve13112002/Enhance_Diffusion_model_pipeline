@@ -188,7 +188,7 @@ def test_evidence_production_flag_needs_a_live_self_hosted_qualification() -> No
         document = evidence_document(LOOPBACK, model_variant="operator-declared", **overrides)
         if overrides.get("data_boundary") is None:
             document["model_variant"] = "flux2-klein-4b"
-            document["flux_prompt_contract"] = fake_contract().model_dump(mode="json")
+            document["prompt_contract"] = fake_contract().model_dump(mode="json")
         with pytest.raises(ValidationError, match="production qualification requires"):
             OpenAIImagesEditCapabilityEvidence.model_validate(document)
 
@@ -483,7 +483,7 @@ def test_compact_flux_check_b_stops_before_route_network_call(
 
     result = _probe_edit(project_tmp, monkeypatch, overlong, reference_free=True)
     assert result.status.value == "unsupported"
-    assert result.reason_codes == ("flux_prompt_budget_unsupported",)
+    assert result.reason_codes == ("prompt_budget_unsupported",)
 
 
 def test_reference_flux_check_b_stops_before_route_network_call(
@@ -507,7 +507,7 @@ def test_reference_flux_check_b_stops_before_route_network_call(
 
     result = _probe_edit(project_tmp, monkeypatch, overlong)
     assert result.status.value == "unsupported"
-    assert result.reason_codes == ("flux_prompt_budget_unsupported",)
+    assert result.reason_codes == ("prompt_budget_unsupported",)
 
 
 def _request_for(executor: OpenAIImagesCorrectionRouteExecutor, **updates: Any) -> Any:

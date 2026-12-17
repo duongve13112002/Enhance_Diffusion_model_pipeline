@@ -510,8 +510,8 @@ def test_qwen_edit_route_is_the_external_sglang_service_and_unqualified(
         "sglang-diffusion",
         SGLANG_REVISION,
     )
-    assert binding.qwen_prompt_contract is not None
-    assert binding.qwen_prompt_contract.processor_revision == QWEN_SNAPSHOT
+    assert binding.prompt_contract is not None
+    assert binding.prompt_contract.tokenizer.revision == QWEN_SNAPSHOT
     assert binding.model_license_acknowledgement is None
     assert binding.production_qualification == "none"
     assert binding.capability_evidence_sha256 == ZERO_DIGEST
@@ -554,8 +554,8 @@ def test_qwen_generator_and_edit_route_are_one_sglang_service(project_root: Path
     assert client.runtime == "sglang_diffusion"
     assert client.identity["runtime_revision"] == binding.runtime_revision == SGLANG_REVISION
     assert client.identity["model_revision"] == QWEN_SNAPSHOT
-    assert binding.qwen_prompt_contract is not None
-    assert binding.qwen_prompt_contract.processor_revision == client.identity["model_revision"]
+    assert binding.prompt_contract is not None
+    assert binding.prompt_contract.tokenizer.revision == client.identity["model_revision"]
     assert served_model_key(client.identity["model"]) == served_model_key(binding.model)
     assert client.request.mode == "disabled"
     assert client.reference_generation is not None

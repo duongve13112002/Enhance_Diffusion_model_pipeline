@@ -182,7 +182,7 @@ def qwen_dispatch(
         update={
             "model_variant": "qwen-image-2.1",
             "prompt_projection": prompt_projection,
-            "qwen_prompt_contract": counter.contract,
+            "prompt_contract": counter.contract,
             "max_prompt_characters": 65536,
             "max_input_pixels": 2048**2,
             "max_reference_images": 2,
@@ -483,7 +483,10 @@ def test_qwen_executor_dispatches_with_request_bound_plan_and_preserves_default_
     sizes = [(1536, 1024), *((512, 768), (768, 512))] if references else [(1536, 1024)]
     assert recorded[0]["condition_sizes"] == sizes
     assert recorded[0]["target_size"] == sizes[0]
-    assert recorded[0]["sizing_plan"] == plan(policy, tuple(sizes))
+    # The shared budget counter plans only the non-default policies (runtime_default keeps
+    # the contract scalar, which the counter already reads).
+    expected_plan = None if policy == "runtime_default" else plan(policy, tuple(sizes))
+    assert recorded[0]["sizing_plan"] == expected_plan
 
 
 def test_qwen_executor_refuses_dynamic_rope_overflow_before_transport(
@@ -510,7 +513,7 @@ def test_qwen_executor_refuses_dynamic_rope_overflow_before_transport(
     compiled = replace(instruction, text=prompt)
     counter = QwenPromptCounter(FakeTokenizer(), contract("match_output"))
     result, dispatched = qwen_dispatch(monkeypatch, req, compiled, counter)
-    assert result.reason_codes == ("qwen_prompt_budget_unsupported",) and dispatched == []
+    assert result.reason_codes == ("prompt_budget_unsupported",) and dispatched == []
 
 
 @pytest.mark.parametrize(
@@ -536,7 +539,7 @@ def test_qwen_executor_refuses_unrepresentable_over_budget_or_production_b_befor
         QwenPromptCounter(FakeTokenizer(), contract(policy)),
         **limits,
     )
-    assert result.reason_codes == ("qwen_prompt_budget_unsupported",) and dispatched == []
+    assert result.reason_codes == ("prompt_budget_unsupported",) and dispatched == []
 
 
 @pytest.fixture(autouse=True)
@@ -615,7 +618,7 @@ def evidence_document(
         ),
     )
     document.setdefault(
-        "flux_prompt_contract",
+        "prompt_contract",
         fake_contract().model_dump(mode="json")
         if str(document["model_variant"]).startswith("flux2-klein-")
         else None,
@@ -1077,7 +1080,7 @@ async def test_flux_character_cap_refuses_before_images_edit_transport(
     assert outcome.state is CorrectionJobState.NEEDS_REVIEW
     assert outcome.reason_code == "candidate_outcome_not_retry_safe"
     (candidate,) = store.candidates_for_job(job.job_id)
-    assert candidate.reason_codes == ("editor_unsupported", "flux_prompt_budget_unsupported")
+    assert candidate.reason_codes == ("editor_unsupported", "prompt_budget_unsupported")
     assert mock.requests == []
     assert executor._calls == {}
 
@@ -1346,8 +1349,8 @@ def test_example_profiles_fail_composition_without_real_evidence(project_tmp: Pa
     raw = yaml.safe_load(
         (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
     )
-    contract = raw["editor"]["openai_images"]["qwen_prompt_contract"]
-    contract["algorithm_revision"] = "qwen21-raw-template-rope-v1"
+    contract = raw["editor"]["openai_images"]["prompt_contract"]
+    contract["template_revision"] = "qwen21-raw-template-rope-v1"
     contract["condition_resolution"] = 1024
     with pytest.raises(ValueError, match="unsupported for this model/runtime"):
         RuntimeSettings.model_validate(raw)
@@ -1407,7 +1410,7 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
     assert composition.route_capability_ids == {ROUTE: f"{ROUTE}-capability"}
     assert len(built) == 1 and built[0]._cloud_editor is False
     assert built[0]._prompt_token_counter is counter
-    assert composition.flux_budget_routes[ROUTE][3] == 271
+    assert composition.budget_routes[ROUTE].max_prompt_characters == 271
     # Decision 63: references decode up to the raw ceiling and are sent under the cap.
     assert (built[0]._reference_cap.max_pixels, built[0]._reference_cap.max_decode_pixels) == (
         1_048_576,

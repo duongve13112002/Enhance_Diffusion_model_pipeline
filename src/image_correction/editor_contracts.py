@@ -24,9 +24,12 @@ from pydantic import (
 
 from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
-from image_correction.flux_prompt_contract import FluxPromptContract
+from image_correction.prompt_contract import (
+    PromptContract,
+    family_for_backend,
+    prompt_family,
+)
 from image_correction.qwen_condition_size import QwenGeometryObservation
-from image_correction.qwen_prompt_contract import QwenPromptContract
 from image_correction.references import ReferenceRole, StoreTransferProof
 
 EDITOR_SCHEMA_VERSION: Literal["0.1"] = "0.1"
@@ -555,17 +558,28 @@ class EditorCapabilities(EditorContractModel):
     max_concurrent_requests: StrictInt = Field(ge=1)
     raw_candidate_output: StrictBool
     reference_manifest_required: StrictBool
-    flux_prompt_contract: FluxPromptContract | None = None
-    qwen_prompt_contract: QwenPromptContract | None = None
-    flux_prompt_projections: tuple[str, ...] = ()
+    prompt_contract: PromptContract | None = None
+    prompt_projections: tuple[str, ...] = ()
     mask_execution_evidence: MaskExecutionEvidence | None = None
     pixel_exact_evidence: PixelExactEvidence | None = None
     concurrency_evidence: ConcurrencyEvidence | None = None
 
     @model_validator(mode="after")
     def capabilities_are_evidence_bound(self) -> Self:
-        if self.backend_id != "qwen_image_2_1" and self.qwen_prompt_contract is not None:
-            raise ValueError("Qwen prompt contract belongs only to Qwen capabilities")
+        family = family_for_backend(self.backend_id)
+        contract_family = (
+            None
+            if self.prompt_contract is None
+            else prompt_family(self.prompt_contract.model_family)
+        )
+        if contract_family is not None and (
+            contract_family.contract_needs_listener_backend
+            if family is None
+            else family.model_family != contract_family.model_family
+        ):
+            raise ValueError("the prompt contract belongs to another backend's capabilities")
+        if self.prompt_contract is None and self.prompt_projections and family is not None:
+            raise ValueError("prompt projections require the family's prompt contract")
         if not self.raw_candidate_output:
             raise ValueError("editor capability must expose its raw candidate")
         if self.reference_support is ReferenceSupport.NONE and self.max_reference_images != 0:

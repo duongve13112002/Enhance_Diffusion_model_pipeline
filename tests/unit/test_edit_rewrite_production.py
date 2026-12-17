@@ -15,28 +15,37 @@ import pytest
 from prompt_token_fakes import fake_counter
 from test_audit_plan import valid_plan, validate
 
-import image_correction.correction_production as production
 from image_correction.contracts import ImageSize
-from image_correction.correction_production import (
-    CorrectionProductionError,
-    _merged_edit_target,
-    _QwenRouteBudget,
-)
+from image_correction.correction_production import CorrectionProductionError, _merged_edit_target
 from image_correction.editor_contracts import MaskTransport, RewrittenIntent
 from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
+from image_correction.prompt_budget import PromptBudgetRoute
+from image_correction.qwen_prompt_contract import qwen_prompt_contract
 from image_correction.reference_prompt_compiler import ReferencePromptError
-from tests.unit.test_correction_production import _pre_review_budget_check
+from tests.unit.test_correction_production import (
+    _budget_route,
+    _patch_compile,
+    _pre_review_budget_check,
+    _qwen_double,
+)
 
 REWRITE = "A distinctive restated request"
 
 
-def flux_route(limit: int) -> tuple[Any, str, MaskTransport, int]:
-    return (fake_counter(limit=limit), "flux_reference_compact_v2", MaskTransport.NONE, 16_384)
+def flux_route(limit: int, route_id: str = "f") -> PromptBudgetRoute:
+    return _budget_route(
+        fake_counter(limit=limit),
+        route_id=route_id,
+        projection="flux_reference_compact_v2",
+        size_multiple=16,
+        tag_style=None,
+    )
 
 
-def qwen_route(limit: int) -> _QwenRouteBudget:
-    counter = SimpleNamespace(contract=SimpleNamespace(max_prompt_tokens=limit))
-    return _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
+def qwen_route(limit: int, route_id: str = "q") -> PromptBudgetRoute:
+    counter = _qwen_double()
+    counter.contract = qwen_prompt_contract(max_prompt_tokens=limit, condition_resolution=512)
+    return _budget_route(counter, route_id=route_id)
 
 
 def resolved_for(chain: tuple[str, ...], mode: str | None = "on") -> Any:
@@ -55,8 +64,11 @@ def test_smallest_guarded_route_budget_enforced_at_gate() -> None:
     chain = ("big-flux", "small-qwen", "mid-flux")
     target = _merged_edit_target(
         resolved_for(chain),
-        {"big-flux": flux_route(512), "mid-flux": flux_route(256)},
-        {"small-qwen": qwen_route(128)},
+        {
+            "big-flux": flux_route(512),
+            "mid-flux": flux_route(256),
+            "small-qwen": qwen_route(128),
+        },
     )
 
     assert target is not None
@@ -68,8 +80,7 @@ def test_smallest_guarded_route_budget_enforced_at_gate() -> None:
 def test_the_family_follows_the_first_guarded_route_of_the_chain() -> None:
     target = _merged_edit_target(
         resolved_for(("sdxl", "q", "f")),
-        {"f": flux_route(512)},
-        {"q": qwen_route(1024)},
+        {"f": flux_route(512), "q": qwen_route(1024)},
     )
 
     assert target is not None and target.family == "qwen_image"
@@ -78,17 +89,17 @@ def test_the_family_follows_the_first_guarded_route_of_the_chain() -> None:
 
 @pytest.mark.parametrize("mode", [None, "off"])
 def test_there_is_no_target_while_the_step_is_off(mode: str | None) -> None:
-    assert _merged_edit_target(resolved_for(("f",), mode), {"f": flux_route(512)}, {}) is None
+    assert _merged_edit_target(resolved_for(("f",), mode), {"f": flux_route(512)}) is None
 
 
 def test_a_chain_without_a_guarded_route_has_no_budget_and_is_refused() -> None:
-    with pytest.raises(CorrectionProductionError, match="guarded FLUX or Qwen route"):
-        _merged_edit_target(resolved_for(("gemini", "sdxl")), {}, {})
+    with pytest.raises(CorrectionProductionError, match="guarded tokenizer-bound route"):
+        _merged_edit_target(resolved_for(("gemini", "sdxl")), {})
 
 
 def test_a_budget_route_outside_the_chain_never_lowers_the_target() -> None:
     target = _merged_edit_target(
-        resolved_for(("f",)), {"f": flux_route(512), "other": flux_route(8)}, {}
+        resolved_for(("f",)), {"f": flux_route(512), "other": flux_route(8, "other")}
     )
 
     assert target is not None and target.max_prompt_tokens == 512
@@ -201,7 +212,7 @@ def test_a_compiler_refusal_propagates_to_the_gate_which_withdraws_the_rewrite(
     def refusing(*_args: Any, **_kwargs: Any) -> str:
         raise ReferencePromptError("prompt_index_token_in_plan_text", "private payload")
 
-    monkeypatch.setattr(production, "compile_flux_plan_prompt", refusing)
+    _patch_compile(monkeypatch, refusing)
     captured = captured_for(
         monkeypatch, routes=("only",), counter_check=lambda *_a, **_k: True, mode="on"
     )

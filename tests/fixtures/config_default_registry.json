@@ -24,7 +24,7 @@
     "project-owned-artifacts": "artifact ownership of a service descriptor: project managed, the only mode that keeps every artifact below the project root (CLAUDE.md section 6)",
     "review-by-default": "an omitted placement approval keeps the human review; omission can only make the service refuse more, never accept more (CLAUDE.md section 10)",
     "request-schema-default": "documented default of a field of the versioned request schema (contracts/DATA_MODEL.md: semantic is the request default; the deployment value is the required profile key policy.preservation_mode and the job records which of the two applied); making the wire field required would refuse every versioned request that omits it",
-    "dump-omission-default": "the model dump drops runtime_default so the hashes of stored capability documents stay valid, and an omitted key can only come from such a stored document; a profile never relies on it (the profile route classes refuse a qwen_prompt_contract without the key)",
+    "dump-omission-default": "the model dump drops runtime_default so the hashes of stored capability documents stay valid, and an omitted key can only come from such a stored document; a profile never relies on it (the profile route classes refuse a prompt_contract without the key)",
     "offline-scenario": "Default scenario for the explicitly labelled offline dry-run double only; the live provider path never consumes this fixture selector and its results are never live evidence.",
     "operator-wire-state": "Initial evidence state, schema/page identity, format auto-detection, output column name or diagnostic heading: these describe records/parser output and make no provider, model, cost, path or acceptance choice.",
     "beta-numerics": "Fixed double-precision continued-fraction convergence parameters. The separately required confidence alpha controls reported uncertainty; these parameters only bound numerical evaluation of that chosen statistic.",
@@ -402,6 +402,12 @@
       "default": "'idle'"
     },
     {
+      "key": "field-default::image_correction/prompt_contract.py::PromptContract::condition_size_policy",
+      "class": "artifact-bound",
+      "reason": "dump-omission-default",
+      "default": "'runtime_default'"
+    },
+    {
       "key": "field-default::image_correction/prompts.py::PromptEnvelope::parser_name",
       "class": "artifact-bound",
       "reason": "artifact-identity",
@@ -430,12 +436,6 @@
       "class": "protocol-bound",
       "reason": "parser-bound",
       "default": "4096"
-    },
-    {
-      "key": "field-default::image_correction/qwen_prompt_contract.py::QwenPromptContract::condition_size_policy",
-      "class": "artifact-bound",
-      "reason": "dump-omission-default",
-      "default": "'runtime_default'"
     },
     {
       "key": "field-default::image_correction/requirement_ledger.py::RequirementLedger::stage",

@@ -945,7 +945,7 @@ def test_flux_backend_and_process_settings_are_complete_and_project_bound(
 ) -> None:
     backend = _backend(project_tmp)
     settings = SimpleNamespace(
-        flux_prompt_contract=fake_contract(384),
+        prompt_contract=fake_contract(384),
         device="cuda",
         dtype="bfloat16",
         allow_tf32=False,

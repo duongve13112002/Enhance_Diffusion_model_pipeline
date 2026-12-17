@@ -7,7 +7,6 @@ messages are asserted beside their existing tests.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,9 +16,11 @@ from test_audit_plan import valid_plan, validate
 from test_flux2_generation import policy
 
 from image_correction.config import CorrectionCandidatePolicySettings
-from image_correction.correction_production import _qwen_budget_refusal, _QwenRouteBudget
+from image_correction.contracts import ImageSize
+from image_correction.correction_production import _budget_refusal, _route_budget_finding
 from image_correction.image_generation import GenerationError, limit_detail, normalize_generation
 from image_correction.observation_audit import preservation_goals
+from tests.unit.test_correction_production import _budget_route, _qwen_double
 from tests.unit.test_missing_object_placement import SAT, make_ledger, verdicts
 
 _ROUTE_IDS = st.lists(st.sampled_from([f"r{index}" for index in range(80)]), unique=True)
@@ -83,19 +84,21 @@ def test_a_generation_size_outside_the_geometry_names_the_side(size: str) -> Non
     assert refused.value.detail.startswith("size: side ")
 
 
-def _route(max_reference_images: int) -> Any:
-    counter: Any = SimpleNamespace(contract=SimpleNamespace(condition_resolution=512))
-    return _QwenRouteBudget(counter, 16384, None, 32, max_reference_images, "qwen_angle")
+def _refusal(plan: Any, max_reference_images: int) -> str:
+    route = _budget_route(_qwen_double(), max_references=max_reference_images)
+    finding = _route_budget_finding(
+        {route.route_id: route}, route.route_id, plan, ImageSize(width=256, height=256), None
+    )
+    assert finding is not None
+    return _budget_refusal(finding)
 
 
 def test_the_qwen_budget_refusal_names_the_reference_count_when_it_is_the_cause() -> None:
     plan = validate(valid_plan())
     referenced = len({ref for edit in plan.edits for ref in edit.reference_ids})
     assert referenced >= 1
-    assert _qwen_budget_refusal(plan, _route(referenced - 1)).endswith(
+    assert _refusal(plan, referenced - 1).endswith(
         f"{referenced} reference images requested, the route allows {referenced - 1}"
     )
     # Within the reference limit, another budget failed: the message does not blame the count.
-    assert _qwen_budget_refusal(plan, _route(referenced)) == (
-        "Qwen prompt budget is unsupported before authorization"
-    )
+    assert _refusal(plan, referenced) == "Prompt budget is unsupported before authorization"

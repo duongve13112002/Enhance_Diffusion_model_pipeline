@@ -1053,7 +1053,7 @@ class Qwen21ReferenceEditBackend:
         size = request.source.descriptor.size
         self._validate_geometry(size.width, size.height)
         plan = self.sizing_plan(request, diagnostic=diagnostic)
-        contract = capabilities.qwen_prompt_contract
+        contract = capabilities.prompt_contract
         if contract is not None and (
             contract.condition_size_policy != self.config.condition_size_policy
             or contract.condition_resolution != self.config.condition_resolution

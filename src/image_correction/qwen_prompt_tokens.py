@@ -15,6 +15,15 @@ from typing import Any
 from .config import QWEN21_METADATA_MANIFEST_PATH, QWEN21_METADATA_MANIFEST_SHA256
 from .model_artifacts import ArtifactManifestError, load_artifact_manifest
 from .paths import ProjectPathError, ProjectPaths
+from .prompt_budget import (
+    CounterAdapter,
+    PromptBudgetFinding,
+    PromptBudgetRoute,
+    PromptCounterSetupError,
+    SentEnvelope,
+    register_counter_adapter,
+)
+from .prompt_contract import PromptContract
 from .qwen_condition_size import (
     QwenSizingError,
     QwenSizingPlan,
@@ -23,9 +32,9 @@ from .qwen_condition_size import (
 )
 from .qwen_condition_size import condition_dimensions as condition_dimensions
 from .qwen_prompt_contract import (
+    QWEN_MODEL_FAMILY,
     QWEN_PROCESSOR_FILES,
     QWEN_PROMPT_SGLANG_ALGORITHM_REVISION,
-    QwenPromptContract,
 )
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 
@@ -39,7 +48,7 @@ _MAX_PROCESSOR_FILE_BYTES = 64 * 1024 * 1024  # Bounded parser input.
 
 
 def prompt_sizing_plan(
-    contract: QwenPromptContract,
+    contract: PromptContract,
     *,
     condition_sizes: Sequence[tuple[int, int]],
     target_size: tuple[int, int],
@@ -66,10 +75,10 @@ def prompt_sizing_plan(
     return plan
 
 
-def reference_floor_size(contract: QwenPromptContract, sent: tuple[int, int]) -> tuple[int, int]:
+def reference_floor_size(contract: PromptContract, sent: tuple[int, int]) -> tuple[int, int]:
     """Square stand-in for an unseen reference: the fewest RoPE frames any aspect ratio yields."""
 
-    if contract.algorithm_revision == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION:
+    if contract.template_revision == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION:
         side = max(
             _GEOMETRY_MULTIPLE,
             round(math.sqrt(sent[0] * sent[1]) / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
@@ -175,7 +184,7 @@ def prompt_position_budget(
 class QwenPromptCounter:
     """One immutable verified processor with serialized tokenizer calls."""
 
-    def __init__(self, tokenizer: PinnedQwenTokenizer, contract: QwenPromptContract) -> None:
+    def __init__(self, tokenizer: PinnedQwenTokenizer, contract: PromptContract) -> None:
         self._tokenizer = tokenizer
         self.contract = contract
         self._drop_tokens = system_drop_tokens(tokenizer)
@@ -202,7 +211,7 @@ class QwenPromptCounter:
             )
         resolution = self.contract.condition_resolution
         output_area: int | None = None
-        if self.contract.algorithm_revision == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION:
+        if self.contract.template_revision == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION:
             if sizing_plan is not None:
                 raise QwenPromptError(QWEN21_PROMPT_SETUP_REQUIRED, "Qwen sizing plan differs")
             output_area = target_size[0] * target_size[1]
@@ -238,6 +247,161 @@ class QwenPromptCounter:
                 "Qwen instruction and condition images exceed the position budget",
             )
         return budget
+
+    # ``PromptBudgetCounter`` protocol (``prompt_budget``): this class is the Qwen adapter.
+    model_family = QWEN_MODEL_FAMILY
+
+    @property
+    def max_prompt_tokens(self) -> int:
+        return self.contract.max_prompt_tokens
+
+    def matches(self, contract: PromptContract, model_variant: str) -> bool:
+        del model_variant  # One approved processor serves every Qwen variant.
+        return self.contract == contract
+
+    def check_sent(
+        self,
+        prompt: str,
+        *,
+        sizes: Sequence[tuple[int, int]],
+        max_prompt_characters: int,
+        envelope: SentEnvelope,
+    ) -> PromptBudgetFinding | None:
+        try:
+            self.check(
+                prompt,
+                condition_sizes=sizes,
+                target_size=sizes[0],
+                max_prompt_characters=max_prompt_characters,
+                sizing_plan=prompt_sizing_plan(
+                    self.contract,
+                    condition_sizes=sizes,
+                    target_size=sizes[0],
+                    max_side=envelope.max_side,
+                    max_pixels=envelope.max_pixels,
+                    max_reference_pixels=envelope.max_reference_pixels,
+                ),
+            )
+        except QwenPromptError as error:
+            if error.code == QWEN21_PROMPT_TOO_LONG:
+                return PromptBudgetFinding("tokens_exceeded", error.code)
+            return PromptBudgetFinding("budget_unsupported", error.code)
+        except QwenSizingError as error:
+            return PromptBudgetFinding("budget_unsupported", error.code, namespaced=False)
+        return None
+
+    def preflight(
+        self,
+        route: PromptBudgetRoute,
+        plan: Any,
+        *,
+        source_size: tuple[int, int],
+        references: Any,
+        support_request: Any,
+        rewritten_intent: Any,
+        glossary: Any,
+    ) -> PromptBudgetFinding | None:
+        """Check the final indexed text and the sent condition geometry before authority.
+
+        The pinned Qwen RoPE counts the sent source plus every ordered reference. With
+        ``support_request`` (registration and import) each reference is counted at its exact
+        hash-bound header size, which a Qwen route sends unchanged because it forbids a reference
+        pixel cap. Pre-review has no reference bytes yet, so it counts each reference as a square
+        condition, the fewest frames any aspect ratio yields: a plan refused there can never fit,
+        and registration rechecks the exact sizes.
+        """
+
+        from .deterministic_composite import sent_geometry
+        from .editor_contracts import MaskTransport
+        from .flux_prompt_preflight import compile_flux_plan_prompt
+        from .reference_prompt_compiler import ReferencePromptError
+
+        ordered = tuple(
+            dict.fromkeys(
+                reference_id for edit in plan.edits for reference_id in edit.reference_ids
+            )
+        )
+        if len(ordered) > route.max_reference_images:
+            return PromptBudgetFinding(
+                "budget_unsupported",
+                reason=(
+                    "Prompt budget is unsupported before authorization: "
+                    f"{len(ordered)} reference images requested, the route allows "
+                    f"{route.max_reference_images}"
+                ),
+            )
+        unsupported = PromptBudgetFinding(
+            "budget_unsupported", reason="Prompt budget is unsupported before authorization"
+        )
+        try:
+            sent = sent_geometry(
+                source_size[0], source_size[1], route.max_resolution, route.size_multiple
+            )
+            if sent[0] % route.size_multiple or sent[1] % route.size_multiple:
+                return unsupported
+            if support_request is None:
+                reference_sizes: tuple[tuple[int, int], ...] = (
+                    reference_floor_size(self.contract, sent),
+                ) * len(ordered)
+            else:
+                reference_sizes = _exact_reference_sizes(ordered, references, support_request)
+            prompt = compile_flux_plan_prompt(
+                plan,
+                projection=route.projection,
+                mask_transport=MaskTransport.NONE,
+                references=references,
+                reference_tag_style=route.reference_tag_style,
+                rewritten_intent=rewritten_intent,
+                glossary=glossary,
+            )
+            # Route input limits are enforced again by the adapter and managed admission; the
+            # plan here carries no geometry bound of its own (no source constant stands in for a
+            # profile value).
+            finding = self.check_sent(
+                prompt,
+                sizes=(sent, *reference_sizes),
+                max_prompt_characters=route.max_prompt_characters,
+                envelope=SentEnvelope(),
+            )
+        except ReferencePromptError:
+            raise
+        except (TypeError, ValueError):
+            return unsupported
+        return None if finding is None else unsupported
+
+
+def _exact_reference_sizes(
+    ordered: tuple[str, ...], references: Any, support_request: Any
+) -> tuple[tuple[int, int], ...]:
+    """Read each ordered reference's header size from its frozen-hash-bound bytes."""
+
+    import hashlib
+
+    from .image_headers import read_encoded_image_header
+    from .support_assembly import ReferenceImageEvidence
+
+    if not ordered:
+        # A reference-free plan needs no reference evidence; its support request may
+        # legitimately carry none.
+        return ()
+    evidence = support_request.evidence
+    if references is None or evidence is None:
+        raise ValueError("Qwen reference evidence is absent")
+    digests: dict[str, set[str]] = {}
+    for entry in references.editor_references:
+        digests.setdefault(entry.reference_asset_id, set()).add(entry.reference_sha256)
+    sizes: list[tuple[int, int]] = []
+    for asset_id in ordered:
+        image = evidence.reference_images.get(asset_id)
+        if not isinstance(image, ReferenceImageEvidence) or digests.get(asset_id) != {
+            hashlib.sha256(image.data).hexdigest()
+        }:
+            raise ValueError("Qwen reference bytes differ from the destination reference")
+        header = read_encoded_image_header(
+            image.data, max_image_pixels=support_request.max_image_pixels
+        )
+        sizes.append((header.width, header.height))
+    return tuple(sizes)
 
 
 def reserved_tokens(tokenizer: Any) -> tuple[str, ...]:
@@ -316,10 +480,34 @@ def load_verified_qwen_tokenizer(
 
 
 def load_qwen_prompt_counter(
-    paths: ProjectPaths, *, tokenizer_path: str | Path, contract: QwenPromptContract
+    paths: ProjectPaths, *, tokenizer_path: str | Path, contract: PromptContract
 ) -> QwenPromptCounter:
     """Verify all approved processor files and build from verified tokenizer bytes."""
 
     return QwenPromptCounter(
         load_verified_qwen_tokenizer(paths, tokenizer_path=tokenizer_path), contract
     )
+
+
+def _load_qwen_counter(
+    paths: ProjectPaths,
+    *,
+    contract: PromptContract,
+    model_variant: str,
+    tokenizer_path: str | Path,
+) -> QwenPromptCounter:
+    del model_variant
+    try:
+        return load_qwen_prompt_counter(paths, tokenizer_path=tokenizer_path, contract=contract)
+    except QwenPromptError as error:
+        raise PromptCounterSetupError(
+            "the approved Qwen prompt processor is not set up at prompt_tokenizer_path"
+        ) from error
+
+
+# The merged VLM call names its edit target with this artifact-bound label.
+register_counter_adapter(
+    CounterAdapter(
+        model_family=QWEN_MODEL_FAMILY, target_label="qwen_image", load=_load_qwen_counter
+    )
+)

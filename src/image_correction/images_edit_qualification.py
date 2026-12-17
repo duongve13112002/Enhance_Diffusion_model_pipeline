@@ -84,7 +84,6 @@ from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
     APPROVAL_DECISION_PATTERN,
-    FLUX_IMAGES_MODEL_VARIANTS,
     OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
     WARM_PROFILE_LABEL_PATTERN,
     WEELLM_EDITOR_BACKENDS,
@@ -180,9 +179,7 @@ from .images_edit_served_evidence import (
 from .linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from .local_editor import LocalEditorError
 from .openai_images_editor import (
-    OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
     OPENAI_SDK_REVISION,
-    QWEN_IMAGES_EDIT_EVIDENCE_REVISION,
     ExtensionField,
     ManagedListenerBudget,
     OpenAIImagesEditCapabilityEvidence,
@@ -194,6 +191,7 @@ from .outbound_tls import client_verify, resolve_ca_bundle
 from .owned_service_diagnostics import CREDENTIALS_REFUSED, SETUP_REFUSED, startup_refusal
 from .owned_service_events import StartupPhase
 from .process_origin import child_origin_environment
+from .prompt_contract import family_for_variant
 from .qualification_settings import (
     QualificationCriteria,
     QualificationFixturePlan,
@@ -3387,17 +3385,14 @@ def build_capability_evidence(
     if observed < plan_binding.max_concurrent_requests:
         raise ImagesEditQualificationError("observed concurrency is below the binding")
     projection = exercise.reference_prompt_projection
-    if plan_binding.flux_prompt_contract is not None and (
-        capabilities.flux_prompt_contract != plan_binding.flux_prompt_contract
-        or plan_binding.prompt_projection not in capabilities.flux_prompt_projections
+    family = family_for_variant(plan_binding.model_variant)
+    if family is not None and (
+        plan_binding.prompt_contract is None
+        or capabilities.prompt_contract != plan_binding.prompt_contract
+        or plan_binding.prompt_projection not in capabilities.prompt_projections
+        or (family.reference_tags and plan_binding.reference_tag_style is None)
     ):
-        raise ImagesEditQualificationError("listener FLUX prompt capability differs")
-    if plan_binding.model_variant == "qwen-image-2.1" and (
-        capabilities.qwen_prompt_contract != plan_binding.qwen_prompt_contract
-        or plan_binding.prompt_projection != QWEN_IMAGE_INDEXED_V1
-        or plan_binding.reference_tag_style is None
-    ):
-        raise ImagesEditQualificationError("listener Qwen prompt capability differs")
+        raise ImagesEditQualificationError("listener prompt capability differs")
     if projection != (plan_binding.prompt_projection if references else None):
         # Decision 54: the evidence names the projection its reference edit exercised.
         raise ImagesEditQualificationError("exercised reference prompt projection differs")
@@ -3405,13 +3400,9 @@ def build_capability_evidence(
         return OpenAIImagesEditCapabilityEvidence(
             reference_manifest_required=plan_binding.reference_manifest_required,
             evidence_revision=(
-                OPENAI_IMAGES_EDIT_EVIDENCE_REVISION
-                if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-                else (
-                    QWEN_IMAGES_EDIT_EVIDENCE_REVISION
-                    if plan_binding.model_variant == "qwen-image-2.1"
-                    else "openai_images_edit_probe_v4"
-                )
+                "openai_images_edit_probe_v4"
+                if family is None
+                else family.current_evidence_revision
             ),
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,
@@ -3452,14 +3443,8 @@ def build_capability_evidence(
             observed_concurrent_requests=observed,
             capacity_rejection_observed=False,
             reference_prompt_projection=projection,
-            prompt_projection=(
-                plan_binding.prompt_projection
-                if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-                or plan_binding.model_variant == "qwen-image-2.1"
-                else None
-            ),
-            flux_prompt_contract=plan_binding.flux_prompt_contract,
-            qwen_prompt_contract=plan_binding.qwen_prompt_contract,
+            prompt_projection=None if family is None else plan_binding.prompt_projection,
+            prompt_contract=plan_binding.prompt_contract,
             reference_tag_style=plan_binding.reference_tag_style,
             managed_listener_budget=listener_budget,
         )

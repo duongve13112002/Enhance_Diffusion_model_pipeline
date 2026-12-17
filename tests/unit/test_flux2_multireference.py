@@ -817,8 +817,8 @@ def test_reference_mode_requires_exact_route_and_validated_profile(
             {
                 **payload,
                 "backend": "sdxl_inpainting",
-                "flux_prompt_contract": None,
-                "flux_prompt_projections": (),
+                "prompt_contract": None,
+                "prompt_projections": (),
             }
         )
     with pytest.raises(ValueError, match="HTTP qualification"):

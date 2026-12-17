@@ -47,7 +47,6 @@ from image_correction.auto_reference_access import (
     verify_material,
 )
 from image_correction.config import (
-    FLUX_IMAGES_MODEL_VARIANTS,
     FLUX_REFERENCE_MAX_PIXELS,
     OPENAI_IMAGES_EXTENSION_FIELDS,
     PROJECT_EDITOR_RUNTIME_ID,
@@ -87,13 +86,7 @@ from image_correction.editor_contracts import (
     ReferenceSupport,
     reference_input_manifest,
 )
-from image_correction.flux_prompt_contract import FluxPromptContract
-from image_correction.flux_prompt_tokens import (
-    PROMPT_TOKENIZER_SETUP_CODE,
-    PROMPT_TOO_LONG_CODE,
-    FluxPromptTokenCounter,
-    FluxPromptTokenizerError,
-)
+from image_correction.flux_prompt_contract import FLUX_IMAGES_MODEL_VARIANTS
 from image_correction.image_headers import (
     read_encoded_image_header,
     read_png_structure,
@@ -104,21 +97,26 @@ from image_correction.local_editor import compile_sdxl_clip_instruction
 from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.openai_transport_safety import reject_ambient_openai_configuration
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
-from image_correction.qwen_client import CredentialProvider, validate_base_url
-from image_correction.qwen_condition_size import (
-    QwenGeometryTransport,
-    QwenSizingError,
+from image_correction.prompt_budget import (
+    PROMPT_TOKENIZER_SETUP_CODE,
+    PROMPT_TOO_LONG_CODE,
+    PromptBudgetCounter,
+    PromptCounterSetupError,
+    SentEnvelope,
+    counter_matches,
 )
+from image_correction.prompt_contract import (
+    PromptContract,
+    family_for_variant,
+    projection_spec,
+    upgrade_legacy_prompt_contract_keys,
+    validate_route_prompt_binding,
+)
+from image_correction.qwen_client import CredentialProvider, validate_base_url
+from image_correction.qwen_condition_size import QwenGeometryTransport, QwenSizingError
 from image_correction.qwen_prompt_contract import (
     QWEN_PROMPT_RUNTIME_REVISION,
-    QwenPromptContract,
     require_supported_condition_transport,
-    require_supported_qwen_prompt_mapping,
-)
-from image_correction.qwen_prompt_tokens import (
-    QwenPromptCounter,
-    QwenPromptError,
-    prompt_sizing_plan,
 )
 from image_correction.reference_dispatch import (
     EDIT_REFERENCE_PLAN,
@@ -160,19 +158,9 @@ DataBoundary = Literal["self_hosted", "third_party"]
 ModelVariant = Literal[
     "flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "sdxl-inpaint-0.1", "operator-declared"
 ]
-# R3-A1 replaces ``flux_reference_compact_v1`` with the position-indexed v2 and adds the
-# Qwen-Image-2.1 projection; evidence that names a retired projection no longer parses.
-PromptProjection = Literal[
-    "edit_instruction_v06",
-    "sdxl_clip_v1",
-    "flux_reference_compact_v2",
-    "flux_correction_compact_v1",
-    "qwen_image_indexed_v1",
-]
-# Evidence revision a Qwen-Image-2.1 route binds since R3-A1 (adds the tag style).
-QWEN_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v7"] = (
-    "openai_images_edit_probe_v7"
-)
+# A prompt projection id is a registry entry (``prompt_contract.projection_spec``); R3-A1
+# retired ``flux_reference_compact_v1``, so evidence that names it no longer parses.
+PromptProjection = str
 ExtensionValue = int | float
 ProductionQualification = Literal["none", "live_endpoint"]
 # ``contract_probe`` records a reviewed request-shape probe; ``live_endpoint`` records a
@@ -252,12 +240,8 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     reference_manifest_required: StrictBool
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    evidence_revision: Literal[
-        "openai_images_edit_probe_v4",
-        "openai_images_edit_probe_v5",
-        "openai_images_edit_probe_v6",
-        "openai_images_edit_probe_v7",
-    ]
+    # A wire identifier: families register the revisions they may carry (``PromptFamily``).
+    evidence_revision: Annotated[str, Field(pattern=r"^openai_images_edit_probe_v[0-9]{1,3}$")]
     report_sha256: Sha256Digest
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
@@ -300,10 +284,10 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     # endpoint advertises no references (decision 54).
     reference_prompt_projection: PromptProjection | None
     prompt_projection: PromptProjection | None = None
-    flux_prompt_contract: FluxPromptContract | None = None
-    qwen_prompt_contract: QwenPromptContract | None = None
-    # R3-A1: the Qwen image tag convention the exercised prompt used; required by v7 and
-    # absent from every earlier revision, so historical evidence keeps its exact bytes.
+    prompt_contract: PromptContract | None = None
+    # R3-A1: the image tag convention the exercised prompt used; required by an evidence revision
+    # whose family rule says so and absent from every earlier one, so historical evidence keeps
+    # its exact bytes.
     reference_tag_style: ReferenceTagStyle | None = None
     # Protocol-bound test-mode provenance (R2 B3): set only by the loopback test qualifier to
     # the security schema its sibling report binds. Every normal evidence file omits it, so
@@ -318,62 +302,60 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     def normalize_base_url(cls, value: str) -> str:
         return validate_base_url(value, allow_remote_endpoint=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_prompt_keys(cls, value: object) -> object:
+        # Recorded evidence may still spell the retired per-family contract keys.
+        return upgrade_legacy_prompt_contract_keys(value)
+
+    @field_validator("prompt_projection", "reference_prompt_projection")
+    @classmethod
+    def projection_is_registered(cls, value: str | None) -> str | None:
+        if value is not None and not projection_spec(value).route_selectable:
+            raise ValueError("this prompt projection is retired for Images Edit evidence")
+        return value
+
     @model_validator(mode="after")
     def validate_listener_budget(self) -> OpenAIImagesEditCapabilityEvidence:
-        if (self.evidence_revision == QWEN_IMAGES_EDIT_EVIDENCE_REVISION) != (
-            self.reference_tag_style is not None
+        family = family_for_variant(self.model_variant)
+        if family is not None and self.evidence_revision not in (
+            family.contractless_evidence_revisions
         ):
-            raise ValueError("only v7 Images Edit evidence names a reference tag style")
-        if self.evidence_revision == QWEN_IMAGES_EDIT_EVIDENCE_REVISION:
+            # The family row names the revisions it may carry, the projection each requires and
+            # whether the revision records the reference tag style.
+            rule = family.evidence_revisions.get(self.evidence_revision)
+            if rule is None:
+                raise ValueError("evidence_revision does not fit the model family")
+            contract = self.prompt_contract
             if (
-                self.model_variant != "qwen-image-2.1"
-                or self.prompt_projection != "qwen_image_indexed_v1"
-                or self.qwen_prompt_contract is None
-                or self.flux_prompt_contract is not None
+                contract is None
+                or contract.model_family != family.model_family
+                or self.prompt_projection is None
+                or (rule.projection is not None and self.prompt_projection != rule.projection)
             ):
-                raise ValueError("v7 evidence requires the exact Qwen indexed prompt contract")
-            require_supported_qwen_prompt_mapping(
-                self.model,
-                self.runtime_revision,
-                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
-                runtime_id=self.runtime_id,
-            )
+                raise ValueError("this evidence revision requires the exact family prompt contract")
+            if rule.tag_style != (self.reference_tag_style is not None):
+                raise ValueError(
+                    "only the evidence revisions that say so name a reference tag style"
+                )
+            if family.check_runtime is not None:
+                family.check_runtime(
+                    contract,
+                    self.model,
+                    self.runtime_revision,
+                    self.runtime_id,
+                    self.provider_id,
+                )
         elif self.evidence_revision == "openai_images_edit_probe_v5":
             if self.prompt_projection is None:
                 raise ValueError("v5 Images Edit evidence must name the exercised projection")
-            if (self.model_variant in FLUX_IMAGES_MODEL_VARIANTS) != (
-                self.flux_prompt_contract is not None
-            ):
-                raise ValueError("v5 FLUX evidence requires its exact prompt contract")
-            if self.qwen_prompt_contract is not None:
-                raise ValueError("v5 evidence cannot claim a Qwen prompt contract")
-        elif self.evidence_revision == "openai_images_edit_probe_v6":
-            if (
-                self.model_variant != "qwen-image-2.1"
-                or self.prompt_projection != "edit_instruction_v06"
-                or self.qwen_prompt_contract is None
-                or self.flux_prompt_contract is not None
-            ):
-                raise ValueError("v6 evidence requires the exact Qwen V06 prompt contract")
-            require_supported_condition_transport(
-                self.runtime_id,
-                self.provider_id,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
-            )
-            require_supported_qwen_prompt_mapping(
-                self.model,
-                self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy,
-                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
-                runtime_id=self.runtime_id,
-            )
+            if self.prompt_contract is not None or self.reference_tag_style is not None:
+                raise ValueError("this evidence cannot claim a tokenizer-bound prompt contract")
         elif (
-            self.prompt_projection is not None
-            or self.flux_prompt_contract is not None
-            or self.qwen_prompt_contract is not None
-            or self.model_variant == "qwen-image-2.1"
+            self.evidence_revision != "openai_images_edit_probe_v4"
+            or self.prompt_projection is not None
+            or self.prompt_contract is not None
+            or self.reference_tag_style is not None
         ):
             raise ValueError("v4 Images Edit evidence cannot claim the new prompt contract")
         prefix, separator, _ = self.runtime_revision.partition(":")
@@ -444,12 +426,19 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
         # Qwen reference evidence (V06 text) no longer parses and must be requalified.
         if self.max_reference_images == 0:
             expected_projection: str | None = None
-        elif self.model_variant in FLUX_IMAGES_MODEL_VARIANTS:
-            expected_projection = "flux_reference_compact_v2"
-        elif self.model_variant == "qwen-image-2.1":
-            expected_projection = "qwen_image_indexed_v1"
         else:
-            raise ValueError("this model variant has no indexed reference prompt projection")
+            expected_projection = self.prompt_projection
+            family = family_for_variant(self.model_variant)
+            if (
+                expected_projection is None
+                and family is not None
+                and self.evidence_revision in family.contractless_evidence_revisions
+            ):
+                # Historical evidence names only the reference projection it exercised.
+                expected_projection = self.reference_prompt_projection
+            spec = None if expected_projection is None else projection_spec(expected_projection)
+            if spec is None or spec.model_family is None or spec.references == "forbidden":
+                raise ValueError("this model variant has no indexed reference prompt projection")
         if self.reference_prompt_projection != expected_projection:
             raise ValueError("reference prompt projection does not fit the exercised endpoint")
         if CanvasMode.FIXED_SIZE in self.canvas_modes:
@@ -486,8 +475,7 @@ class OpenAIImagesEditConfig(BaseModel):
     extension_fields: frozenset[ExtensionField]
     # How the reviewed request becomes the ``prompt`` field (R2 WP12-A2).
     prompt_projection: PromptProjection
-    flux_prompt_contract: FluxPromptContract | None = None
-    qwen_prompt_contract: QwenPromptContract | None = None
+    prompt_contract: PromptContract | None = None
     # R3-A1: the Qwen route's image tag convention; required for Qwen, None otherwise.
     reference_tag_style: ReferenceTagStyle | None = None
     source_size_multiple: StrictInt
@@ -590,51 +578,18 @@ class OpenAIImagesEditConfig(BaseModel):
         flux_reference_route = (
             self.model_variant in FLUX_IMAGES_MODEL_VARIANTS and self.max_reference_images >= 1
         )
-        flux = self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-        qwen = self.model_variant == "qwen-image-2.1"
-        if flux != (self.flux_prompt_contract is not None):
-            raise ValueError("FLUX Images Edit route requires its prompt contract")
-        if qwen != (self.qwen_prompt_contract is not None):
-            raise ValueError("Qwen Images Edit route requires its prompt contract")
-        if qwen != (self.prompt_projection == "qwen_image_indexed_v1"):
-            raise ValueError("Qwen Images Edit route requires the indexed Qwen projection")
-        if qwen != (self.reference_tag_style is not None):
-            raise ValueError("a reference tag style is required by, and only valid for, Qwen")
-        if qwen:
-            require_supported_condition_transport(
-                self.runtime_id,
-                self.provider_id,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
-            )
-            assert self.qwen_prompt_contract is not None
-            require_supported_qwen_prompt_mapping(
-                self.model,
-                self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy,
-                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
-                runtime_id=self.runtime_id,
-            )
-            if self.source_size_multiple != 32:
-                raise ValueError("Qwen Images Edit source geometry requires multiple 32")
-        if (
-            flux
-            and not flux_reference_route
-            and self.prompt_projection != "flux_correction_compact_v1"
-        ):
-            raise ValueError("reference-free FLUX requires the compact correction projection")
-        if not flux and self.prompt_projection == "flux_correction_compact_v1":
-            raise ValueError("compact FLUX correction projection belongs only to FLUX")
-        if (self.prompt_projection == "flux_reference_compact_v2") != flux_reference_route:
-            raise ValueError("Images Edit prompt projection does not fit the model variant")
-        if self.max_reference_images >= 1 and self.prompt_projection not in {
-            "flux_reference_compact_v2",
-            "qwen_image_indexed_v1",
-        }:
-            # R3-A1: an editor that receives references must be told which input image
-            # is which; only the position-indexed projections can say so.
-            raise ValueError("a reference route requires a position-indexed prompt projection")
+        validate_route_prompt_binding(
+            model_variant=self.model_variant,
+            model=self.model,
+            provider_id=self.provider_id,
+            runtime_id=self.runtime_id,
+            runtime_revision=self.runtime_revision,
+            source_size_multiple=self.source_size_multiple,
+            max_reference_images=self.max_reference_images,
+            prompt_contract=self.prompt_contract,
+            prompt_projection=self.prompt_projection,
+            reference_tag_style=self.reference_tag_style,
+        )
         # Exactly a FLUX.2 Klein reference route carries a cap (WP12-B2c, QA P3-3), and
         # its raw-reference ceiling (decision 63) lies between that cap and the parser bound.
         if (self.reference_max_pixels is None) == flux_reference_route or (
@@ -693,19 +648,14 @@ class OpenAIImagesEditConfig(BaseModel):
         expected_projection = None if self.max_reference_images == 0 else self.prompt_projection
         if evidence.reference_prompt_projection != expected_projection:
             raise ValueError("configured prompt projection lacks capability evidence")
-        if flux and (
-            evidence.evidence_revision != OPENAI_IMAGES_EDIT_EVIDENCE_REVISION
+        family = family_for_variant(self.model_variant)
+        if family is not None and (
+            evidence.evidence_revision != family.current_evidence_revision
             or evidence.prompt_projection != self.prompt_projection
-            or evidence.flux_prompt_contract != self.flux_prompt_contract
-        ):
-            raise ValueError("FLUX prompt contract differs from listener capability evidence")
-        if qwen and (
-            evidence.evidence_revision != QWEN_IMAGES_EDIT_EVIDENCE_REVISION
-            or evidence.prompt_projection != self.prompt_projection
-            or evidence.qwen_prompt_contract != self.qwen_prompt_contract
+            or evidence.prompt_contract != self.prompt_contract
             or evidence.reference_tag_style != self.reference_tag_style
         ):
-            raise ValueError("Qwen prompt contract differs from listener capability evidence")
+            raise ValueError("prompt contract differs from listener capability evidence")
         if self.served_by_managed_flux_listener and (
             self.model_variant not in FLUX_IMAGES_MODEL_VARIANTS
             or self.runtime_id != PROJECT_EDITOR_RUNTIME_ID
@@ -718,10 +668,7 @@ class OpenAIImagesEditConfig(BaseModel):
     def requires_prompt_token_guard(self) -> bool:
         """Every FLUX route counts before transport, including managed listeners."""
 
-        return (
-            self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-            or self.model_variant == "qwen-image-2.1"
-        )
+        return family_for_variant(self.model_variant) is not None
 
 
 def compile_images_edit_instruction(
@@ -762,30 +709,18 @@ def compile_images_edit_instruction(
 
 
 def _validated_token_counter(
-    config: OpenAIImagesEditConfig, counter: FluxPromptTokenCounter | QwenPromptCounter | None
-) -> FluxPromptTokenCounter | QwenPromptCounter | None:
-    """Require exactly the route's approved FLUX token counter, or none (decision 64)."""
+    config: OpenAIImagesEditConfig, counter: PromptBudgetCounter | None
+) -> PromptBudgetCounter | None:
+    """Require exactly the route's approved token counter, or none (decision 64)."""
 
     if not config.requires_prompt_token_guard:
         if counter is not None:
             raise ValueError("this Images Edit route counts no prompt tokens")
         return None
-    if config.model_variant == "qwen-image-2.1":
-        if (
-            not isinstance(counter, QwenPromptCounter)
-            or counter.contract != config.qwen_prompt_contract
-        ):
-            raise ValueError("Qwen Images Edit route requires its approved prompt counter")
-        return counter
-    if not isinstance(counter, FluxPromptTokenCounter):
-        raise FluxPromptTokenizerError("this FLUX.2 Klein route requires its prompt token counter")
-    if counter.model_variant != config.model_variant:
-        raise FluxPromptTokenizerError("the prompt token counter belongs to another FLUX variant")
-    contract = config.flux_prompt_contract
-    if contract is None or (
-        counter.limit != contract.max_tokens or counter.manifest_sha256 != contract.manifest_sha256
-    ):
-        raise FluxPromptTokenizerError("the prompt token counter differs from route capability")
+    if not counter_matches(counter, config.prompt_contract, config.model_variant):
+        raise PromptCounterSetupError(
+            "this Images Edit route requires its approved prompt token counter"
+        )
     return counter
 
 
@@ -969,7 +904,7 @@ class AsyncOpenAIImagesEditorAdapter:
         credential_provider: CredentialProvider,
         *,
         transport: AsyncImagesEditTransport | None = None,
-        prompt_token_counter: FluxPromptTokenCounter | QwenPromptCounter | None = None,
+        prompt_token_counter: PromptBudgetCounter | None = None,
     ) -> None:
         if not isinstance(config, OpenAIImagesEditConfig):
             raise TypeError("config must be OpenAIImagesEditConfig")
@@ -1196,7 +1131,7 @@ class AsyncOpenAIImagesEditorAdapter:
         validate_edit_reference_plan(request.references, EDIT_REFERENCE_PLAN.get(), exact=True)
         evidence = self._config.capability_evidence
         capabilities = request.capabilities
-        contract = self._config.qwen_prompt_contract
+        contract = self._config.prompt_contract
         if contract is not None and contract.condition_size_policy != "runtime_default":
             try:
                 require_supported_condition_transport(
@@ -1285,45 +1220,28 @@ class AsyncOpenAIImagesEditorAdapter:
             return "openai_images_prompt_too_large"
         if self._config.requires_prompt_token_guard:
             counter = self._prompt_token_counter
-            try:
-                if isinstance(counter, QwenPromptCounter):
-                    sizes = [
-                        (source_size.width, source_size.height),
-                        *(
-                            (ref.image.descriptor.size.width, ref.image.descriptor.size.height)
-                            for ref in request.references
-                        ),
-                    ]
-                    counter.check(
-                        prompt,
-                        condition_sizes=sizes,
-                        target_size=sizes[0],
-                        max_prompt_characters=self._config.max_prompt_characters,
-                        sizing_plan=(
-                            prompt_sizing_plan(
-                                counter.contract,
-                                condition_sizes=sizes,
-                                target_size=sizes[0],
-                                max_side=self._config.max_input_pixels,
-                                max_pixels=self._config.max_input_pixels,
-                                max_reference_pixels=self._config.max_input_pixels
-                                * self._config.max_reference_images,
-                            )
-                            if counter.contract.condition_size_policy != "runtime_default"
-                            else None
-                        ),
-                    )
-                elif isinstance(counter, FluxPromptTokenCounter):
-                    if not counter.fits(prompt):
-                        return "openai_images_" + PROMPT_TOO_LONG_CODE
-                else:
-                    return "openai_images_prompt_tokenizer_setup_required"
-            except QwenPromptError as error:
-                return "openai_images_" + error.code
-            except QwenSizingError as error:
-                return error.code
-            except FluxPromptTokenizerError:
-                return "openai_images_" + PROMPT_TOKENIZER_SETUP_CODE
+            if counter is None:
+                return "openai_images_prompt_tokenizer_setup_required"
+            sizes = [
+                (source_size.width, source_size.height),
+                *(
+                    (ref.image.descriptor.size.width, ref.image.descriptor.size.height)
+                    for ref in request.references
+                ),
+            ]
+            finding = counter.check_sent(
+                prompt,
+                sizes=sizes,
+                max_prompt_characters=self._config.max_prompt_characters,
+                envelope=SentEnvelope(
+                    max_side=self._config.max_input_pixels,
+                    max_pixels=self._config.max_input_pixels,
+                    max_reference_pixels=self._config.max_input_pixels
+                    * self._config.max_reference_images,
+                ),
+            )
+            if finding is not None:
+                return ("openai_images_" if finding.namespaced else "") + finding.code
 
         input_images: list[ImagePayload | AutomaticReferenceImage] = [request.source]
         input_images.extend(reference.image for reference in request.references)
@@ -1483,7 +1401,7 @@ class AsyncOpenAIImagesEditorAdapter:
 
         digest = hashlib.sha256(candidate_bytes).hexdigest()
         geometry = None
-        contract = self._config.qwen_prompt_contract
+        contract = self._config.prompt_contract
         if contract is not None and contract.condition_size_policy != "runtime_default":
             try:
                 extension = validate_json_bounded(
@@ -1560,7 +1478,7 @@ class _OpenAIImagesValidationCore:
     """Share the exact async adapter validation/parser implementation with sync callers."""
 
     _config: OpenAIImagesEditConfig
-    _prompt_token_counter: FluxPromptTokenCounter | QwenPromptCounter | None
+    _prompt_token_counter: PromptBudgetCounter | None
 
     def _prepare_request(
         self,
@@ -1603,7 +1521,7 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
         credential_provider: CredentialProvider,
         *,
         transport: ImagesEditTransport | None = None,
-        prompt_token_counter: FluxPromptTokenCounter | QwenPromptCounter | None = None,
+        prompt_token_counter: PromptBudgetCounter | None = None,
     ) -> None:
         if not isinstance(config, OpenAIImagesEditConfig):
             raise TypeError("config must be OpenAIImagesEditConfig")
@@ -1817,11 +1735,10 @@ def openai_images_capabilities_from_config(config: OpenAIImagesEditConfig) -> Ed
         max_concurrent_requests=config.max_concurrent_requests,
         raw_candidate_output=True,
         reference_manifest_required=config.reference_manifest_required,
-        flux_prompt_contract=evidence.flux_prompt_contract,
-        qwen_prompt_contract=evidence.qwen_prompt_contract,
-        flux_prompt_projections=(
+        prompt_contract=evidence.prompt_contract,
+        prompt_projections=(
             ()
-            if evidence.flux_prompt_contract is None or evidence.prompt_projection is None
+            if evidence.prompt_contract is None or evidence.prompt_projection is None
             else (evidence.prompt_projection,)
         ),
         mask_execution_evidence=mask_evidence,

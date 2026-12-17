@@ -91,9 +91,7 @@ def evidence_payload(**overrides: Any) -> dict[str, Any]:
             else "edit_instruction_v06"
         ),
     )
-    payload.setdefault(
-        "flux_prompt_contract", fake_contract().model_dump(mode="json") if flux else None
-    )
+    payload.setdefault("prompt_contract", fake_contract().model_dump(mode="json") if flux else None)
     return payload
 
 
@@ -154,7 +152,7 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
     values.setdefault(
         "prompt_projection", "flux_correction_compact_v1" if flux else "edit_instruction_v06"
     )
-    values.setdefault("flux_prompt_contract", fake_contract() if flux else None)
+    values.setdefault("prompt_contract", fake_contract() if flux else None)
     return OpenAIImagesEditorSettings.model_validate(values)
 
 

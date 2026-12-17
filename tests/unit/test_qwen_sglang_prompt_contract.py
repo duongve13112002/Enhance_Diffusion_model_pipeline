@@ -21,7 +21,8 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings
-from image_correction.qwen21_artifacts import QWEN21_OFFICIAL_REPOSITORY, QWEN21_OFFICIAL_REVISION
+from image_correction.prompt_contract import PromptContract
+from image_correction.qwen21_artifacts import QWEN21_OFFICIAL_REVISION
 from image_correction.qwen_condition_size import (
     QwenSizingError,
     condition_dimensions,
@@ -29,8 +30,6 @@ from image_correction.qwen_condition_size import (
 )
 from image_correction.qwen_prompt_contract import (
     QWEN_PROCESSOR_FILES,
-    QWEN_PROCESSOR_FILES_SHA256,
-    QWEN_PROCESSOR_MANIFEST_SHA256,
     QWEN_PROMPT_ALGORITHM_REVISION,
     QWEN_PROMPT_MODEL_ID,
     QWEN_PROMPT_RUNTIME_REVISION,
@@ -38,7 +37,7 @@ from image_correction.qwen_prompt_contract import (
     QWEN_PROMPT_SGLANG_MODEL_ID,
     QWEN_PROMPT_SGLANG_RUNTIME_ID,
     QWEN_PROMPT_SGLANG_RUNTIME_REVISION,
-    QwenPromptContract,
+    qwen_prompt_contract,
     require_supported_qwen_prompt_mapping,
 )
 from image_correction.qwen_prompt_tokens import (
@@ -76,23 +75,19 @@ class SpecialTokenTokenizer:
         return self._id(token)
 
 
-def _contract(**changes: Any) -> QwenPromptContract:
+def _contract(**changes: Any) -> PromptContract:
     values: dict[str, Any] = {
-        "processor_repository": QWEN21_OFFICIAL_REPOSITORY,
-        "processor_revision": QWEN21_OFFICIAL_REVISION,
-        "processor_manifest_sha256": QWEN_PROCESSOR_MANIFEST_SHA256,
-        "processor_files_sha256": QWEN_PROCESSOR_FILES_SHA256,
-        "algorithm_revision": QWEN_PROMPT_SGLANG_ALGORITHM_REVISION,
+        "template_revision": QWEN_PROMPT_SGLANG_ALGORITHM_REVISION,
         "max_prompt_tokens": 2048,
         "condition_resolution": None,
     }
     values.update(changes)
-    return QwenPromptContract(**values)
+    return qwen_prompt_contract(**values)
 
 
-def _weellm_contract(**changes: Any) -> QwenPromptContract:
+def _weellm_contract(**changes: Any) -> PromptContract:
     values: dict[str, Any] = {
-        "algorithm_revision": QWEN_PROMPT_ALGORITHM_REVISION,
+        "template_revision": QWEN_PROMPT_ALGORITHM_REVISION,
         "condition_resolution": 1024,
     }
     values.update(changes)
@@ -171,7 +166,7 @@ def test_area_sizing_is_aligned_and_never_below_one_multiple(
 def test_the_sglang_contract_requires_a_null_scalar_and_the_default_policy() -> None:
     contract = _contract()
     assert contract.condition_resolution is None
-    assert contract.model_dump()["algorithm_revision"] == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION
+    assert contract.model_dump()["template_revision"] == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION
     with pytest.raises(ValueError, match="sizes conditions from the output area"):
         _contract(condition_resolution=1024)
     for policy in ("match_output", "match_condition"):
@@ -196,12 +191,10 @@ def test_the_weellm_dump_keeps_its_exact_historical_keys() -> None:
 
     dump = _weellm_contract().model_dump()
     assert list(dump) == [
-        "processor_repository",
-        "processor_revision",
-        "processor_manifest_sha256",
-        "processor_files_sha256",
-        "algorithm_revision",
+        "model_family",
         "max_prompt_tokens",
+        "tokenizer",
+        "template_revision",
         "condition_resolution",
     ]
     assert dump["condition_resolution"] == 1024
@@ -209,7 +202,7 @@ def test_the_weellm_dump_keeps_its_exact_historical_keys() -> None:
 
 def test_an_unknown_algorithm_revision_is_refused() -> None:
     with pytest.raises(ValidationError):
-        _contract(algorithm_revision="qwen21-raw-template-rope-v2")
+        _contract(template_revision="qwen21-raw-template-rope-v2")
 
 
 def test_the_mapping_allowlist_has_exactly_the_two_inspected_triples() -> None:
@@ -273,7 +266,7 @@ def test_a_nondefault_policy_is_never_qualified_for_the_sglang_mapping() -> None
 # --------------------------------------------------------------------------------------
 
 
-def _counter(contract: QwenPromptContract) -> QwenPromptCounter:
+def _counter(contract: PromptContract) -> QwenPromptCounter:
     return QwenPromptCounter(SpecialTokenTokenizer(), contract)  # type: ignore[arg-type]
 
 
@@ -420,8 +413,8 @@ def test_the_floor_square_never_has_more_frames_than_any_reference_of_equal_area
 def test_the_sglang_example_loads_with_the_derived_contract() -> None:
     settings = RuntimeSettings.model_validate(_raw())
     images = settings.editor.openai_images
-    assert images is not None and images.qwen_prompt_contract is not None
-    assert images.qwen_prompt_contract == _contract()
+    assert images is not None and images.prompt_contract is not None
+    assert images.prompt_contract == _contract()
     assert images.runtime_revision == QWEN_PROMPT_SGLANG_RUNTIME_REVISION
     assert (images.model, images.runtime_id) == (
         QWEN_PROMPT_SGLANG_MODEL_ID,
@@ -442,30 +435,30 @@ def _mutated(path: tuple[str, ...], value: object) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("path", "value", "message"),
     [
-        (("qwen_prompt_contract",), None, "requires its explicit prompt contract"),
+        (("prompt_contract",), None, "requires its prompt contract"),
         (("runtime_revision",), "main:f9c2791460b3", "unsupported for this model/runtime"),
         (("runtime_revision",), "sglang:0.5.20", "unsupported for this model/runtime"),
         (("runtime_revision",), QWEN_PROMPT_RUNTIME_REVISION, "differs|unsupported"),
         (("runtime_id",), "vllm-omni", "unsupported for this model/runtime"),
         (("runtime_id",), "editor-serve", "unsupported for this model/runtime"),
-        (("prompt_tokenizer_path",), None, "require a project-local prompt tokenizer"),
+        (("prompt_tokenizer_path",), None, "requires a project-local prompt tokenizer"),
         (("source_size_multiple",), 16, "multiple 32"),
         (
-            ("qwen_prompt_contract", "condition_resolution"),
+            ("prompt_contract", "condition_resolution"),
             1024,
             "sizes conditions from the output area",
         ),
         (
-            ("qwen_prompt_contract", "condition_size_policy"),
+            ("prompt_contract", "condition_size_policy"),
             "match_output",
             "sizes conditions from the output area|condition_size_policy_unqualified",
         ),
         (
-            ("qwen_prompt_contract", "algorithm_revision"),
+            ("prompt_contract", "template_revision"),
             QWEN_PROMPT_ALGORITHM_REVISION,
             "condition resolution|unsupported for this model/runtime",
         ),
-        (("qwen_prompt_contract", "processor_revision"), "0" * 40, "processor|literal"),
+        (("prompt_contract", "tokenizer", "revision"), "0" * 40, "tokenizer or template|literal"),
     ],
 )
 def test_each_sglang_identity_field_is_bound_by_validation(

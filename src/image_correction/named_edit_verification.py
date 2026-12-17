@@ -147,7 +147,7 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
         or not editor.enabled
         or editor.protocol != "openai_images_edit"
         or images is None
-        or images.flux_prompt_contract is None
+        or images.prompt_contract is None
         or planner.gemini_fallback.enabled
         or planner.audit_provider_id not in {"local", CLAUDE_PROVIDER_ID}
         or claude.roles.audit.enabled != (planner.audit_provider_id == CLAUDE_PROVIDER_ID)

@@ -994,6 +994,8 @@ SERVICE_IMPLEMENTATION_FILES = (
     "image_generation_client.py",
     "reference_generation.py",
     "reference_dispatch.py",
+    "prompt_contract.py",
+    "prompt_budget.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen_condition_size.py",

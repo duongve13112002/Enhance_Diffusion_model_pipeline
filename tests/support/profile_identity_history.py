@@ -7,6 +7,8 @@ from collections.abc import Callable
 from typing import Any
 
 from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
+from image_correction.flux_prompt_contract import FLUX_MODEL_FAMILY
+from image_correction.qwen_prompt_contract import QWEN_MODEL_FAMILY, QWEN_PROCESSOR_FILES_SHA256
 
 # Required profile keys whose historical rollback only depends on their presence.
 # Declarations with pinned values use an explicit rollback check below.
@@ -109,7 +111,10 @@ PRE_N5_EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
         "33b74f648a01cea2261a33c333f4c78f7ec5d0d2d382a001ca1968e0ed4701f2"
     ),
 }
-EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
+# n7gen1 (decision 994) renamed the prompt-contract keys of every listener and route; the
+# pins below predate that (``restore_pre_n7gen1_prompt_contract`` reproduces them exactly,
+# checked per profile).
+PRE_N7GEN1_EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "85f8e2fed0f8f465af617c90cf2e232679198eef0e5fc9dade2ac102c631266c"
     ),
@@ -127,6 +132,26 @@ EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
         "2b9a0696c3931cb5043bff34187e1699d742e9dd5a52cc6f5503fbee9dec6fea"
+    ),
+}
+EMBEDDING_LISTENER_RETIREMENT_DIGESTS = {
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "54002de2e775e0de942f192b6333a3a891c7aba6736f86f70ae613ca93c33d35"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "103365bdc271954c5fd6969add30650d18f481e5234d26f59ce43cbc980307d0"
+    ),
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "2d2cd2c2b0a82aa1e5dd68ba46e55cc3e1ea02b9c8ff8226c7daf96fbebe2869"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "4fb6615535e02dc588971e0a11c3491a1c5d1375702a876e322ae1ac5acf1727"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "da9e13a582d76f66a1128e8bc50548a9b8bc3d7121bbaed47e3fe0f1dcdd037b"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
+        "2955c98c58b2c2086904dc4ccf117e77a5022c7227d4a20afa0aa21d89954200"
     ),
 }
 
@@ -218,9 +243,168 @@ def restore_pre_676_attesters(payload: dict[str, Any]) -> None:
     verification["attesting_providers"] = ["local"]
 
 
+def _restore_pre_n7gen1_node(node: Any) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _restore_pre_n7gen1_node(item)
+        return
+    if not isinstance(node, dict):
+        return
+    if "prompt_contract" in node and ("prompt_projections" in node or "prompt_projection" in node):
+        # In place: the old fields sat at the generic fields' positions (dumps are order-keyed).
+        contract = node["prompt_contract"]
+        projections = node.get("prompt_projections")
+        family = None if contract is None else contract["model_family"]
+        flux_block = None
+        qwen_block = None
+        if family == FLUX_MODEL_FAMILY:
+            pin = contract["tokenizer"]
+            flux_block = {
+                "max_tokens": contract["max_prompt_tokens"],
+                "repository": pin["repository"],
+                "revision": pin["revision"],
+                "manifest_sha256": pin["manifest_sha256"],
+                "files": pin["files"],
+                "chat_template_revision": contract["template_revision"],
+            }
+        elif family == QWEN_MODEL_FAMILY:
+            pin = contract["tokenizer"]
+            assert contract["tokenizer"]["files"], "a Qwen contract records its processor files"
+            qwen_block = {
+                "processor_repository": pin["repository"],
+                "processor_revision": pin["revision"],
+                "processor_manifest_sha256": pin["manifest_sha256"],
+                "processor_files_sha256": QWEN_PROCESSOR_FILES_SHA256,
+                "algorithm_revision": contract["template_revision"],
+                "max_prompt_tokens": contract["max_prompt_tokens"],
+                "condition_resolution": contract.get("condition_resolution"),
+            }
+            if "condition_size_policy" in contract:
+                # The old dump omitted the default policy, exactly as the generic dump does.
+                qwen_block["condition_size_policy"] = contract["condition_size_policy"]
+            image = node.get("qwen_image")
+            if isinstance(image, dict):
+                image["max_prompt_tokens"] = contract["max_prompt_tokens"]
+        entries: list[tuple[str, Any]] = []
+        for key, value in node.items():
+            if key == "prompt_contract":
+                entries += [
+                    ("flux_prompt_contract", flux_block),
+                    ("qwen_prompt_contract", qwen_block),
+                ]
+            elif key == "prompt_projections":
+                # Only a FLUX listener advertised projections before n7gen1.
+                entries.append(
+                    ("flux_prompt_projections", projections if family == FLUX_MODEL_FAMILY else [])
+                )
+            else:
+                entries.append((key, value))
+        node.clear()
+        node.update(entries)
+    for value in list(node.values()):
+        _restore_pre_n7gen1_node(value)
+
+
+def restore_pre_n7gen1_prompt_contract(payload: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite the one generic ``prompt_contract`` back to the per-family keys of a dump.
+
+    n7gen1 (decision 994) replaced ``flux_prompt_contract``/``qwen_prompt_contract``/
+    ``flux_prompt_projections`` and ``qwen_image.max_prompt_tokens`` by ``prompt_contract`` and
+    ``prompt_projections``; pins that predate it hash the old shape, so every historical chain
+    starts here.
+    """
+    _restore_pre_n7gen1_node(payload)
+    return payload
+
+
+def pre_n7gen1_authorization(data: bytes) -> bytes:
+    """Canonical authorization bytes with the per-family prompt-contract keys of before n7gen1."""
+    import json
+
+    payload = restore_pre_n7gen1_prompt_contract(json.loads(data))
+    return json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode()
+
+
+def _old_prompt_contract_lines(contract: dict[str, Any], indent: str) -> list[str]:
+    """The pre-n7gen1 per-family block text for one generic contract (same key order)."""
+    pin = contract["tokenizer"]
+    if contract["model_family"] == FLUX_MODEL_FAMILY:
+        lines = [
+            f"{indent}flux_prompt_contract:",
+            f"{indent}  max_tokens: {contract['max_prompt_tokens']}",
+            f"{indent}  repository: {pin['repository']}",
+            f"{indent}  revision: {pin['revision']}",
+            f"{indent}  manifest_sha256: {pin['manifest_sha256']}",
+            f"{indent}  files:",
+        ]
+        lines += [f"{indent}    {name}: {digest}" for name, digest in pin["files"].items()]
+        lines.append(f"{indent}  chat_template_revision: {contract['template_revision']}")
+        return lines
+    assert contract["model_family"] == QWEN_MODEL_FAMILY
+    lines = [
+        f"{indent}qwen_prompt_contract:",
+        f"{indent}  processor_repository: {pin['repository']}",
+        f"{indent}  processor_revision: {pin['revision']}",
+        f"{indent}  processor_manifest_sha256: {pin['manifest_sha256']}",
+        f"{indent}  processor_files_sha256: {QWEN_PROCESSOR_FILES_SHA256}",
+        f"{indent}  algorithm_revision: {contract['template_revision']}",
+        f"{indent}  max_prompt_tokens: {contract['max_prompt_tokens']}",
+    ]
+    for key in ("condition_resolution", "condition_size_policy"):
+        if key in contract:
+            lines.append(f"{indent}  {key}: {contract[key]}")
+    return lines
+
+
+def pre_n7gen1_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse n7gen1's byte edit of a committed profile (generic ``prompt_contract`` block).
+
+    Every generic block becomes the per-family block it replaced, ``prompt_projections`` becomes
+    ``flux_prompt_projections`` (a Qwen listener's line is dropped) and the Qwen backend's own
+    ``max_prompt_tokens`` returns. Nothing else is touched, so any other byte change moves the pin.
+    """
+    import yaml
+
+    lines = data.decode("utf-8").split("\n")
+    out: list[str] = []
+    qwen_limit: int | None = None
+    index = 0
+    last_family: str | None = None
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.lstrip(" ")
+        indent = line[: len(line) - len(stripped)]
+        if stripped == "prompt_contract:":
+            end = index + 1
+            while end < len(lines) and (
+                lines[end].startswith(indent + " ") or not lines[end].strip()
+            ):
+                end += 1
+            body = "\n".join(lines[index + 1 : end])
+            contract = yaml.safe_load(body)
+            last_family = contract["model_family"]
+            if last_family == QWEN_MODEL_FAMILY:
+                qwen_limit = contract["max_prompt_tokens"]
+            out.extend(_old_prompt_contract_lines(contract, indent))
+            index = end
+            continue
+        if stripped.startswith("prompt_projections:"):
+            if last_family == FLUX_MODEL_FAMILY:
+                out.append(f"{indent}flux_{stripped}")
+            index += 1
+            continue
+        out.append(line)
+        if stripped == "use_kv_cache: false" and qwen_limit is not None:
+            out.append(f"{indent}max_prompt_tokens: {qwen_limit}")
+        index += 1
+    return "\n".join(out).encode("utf-8")
+
+
 def pre_candidate_check_profile_payload(settings: RuntimeSettings, profile: str) -> dict[str, Any]:
     """Project a standalone profile onto the identity before the candidate-check edit."""
-    payload = runtime_settings_identity_payload(settings)
+    payload = restore_pre_n7gen1_prompt_contract(runtime_settings_identity_payload(settings))
     _restore_pre_embedding_listener_retirement(payload, profile)
     restore_pre_929_930_count_leaves(payload)
     restore_pre_b1fix_capture_leaves(payload)

@@ -88,6 +88,7 @@ from tests.support.profile_identity_history import (
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
+    restore_pre_n7gen1_prompt_contract,
 )
 from tests.support.qualification_migration import (
     without_fixture_plan,
@@ -975,7 +976,11 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
     """Replay the candidate check and the effective changes of the Haiku arm overlay."""
     _, overlays = COMPOSITIONS[key]
     arm = "claude-haiku-primary-arm" in overlays
-    payload = restore_pre_755(restore_pre_760(runtime_settings_identity_payload(settings)))
+    payload = restore_pre_755(
+        restore_pre_760(
+            restore_pre_n7gen1_prompt_contract(runtime_settings_identity_payload(settings))
+        )
+    )
     generation_override = "route-a-generation" in overlays
     if arm and generation_override:
         # This later overlay already supplied 8 before decisions 672-674.

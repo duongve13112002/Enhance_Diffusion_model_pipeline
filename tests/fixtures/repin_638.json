@@ -73,7 +73,7 @@
     {"path": "support_request.capabilities.reference_manifest_required", "value": false, "commit": "cd343b60", "reason": "C3/C4: the provider-neutral reference manifest declaration became required per editor"}
   ],
   "authorizations": [
-    {"name": "relation-plain", "old": "d93ab48cca6e14aa57d65f12d76773f83212525544712fc76c44ada1421dc326", "new": "ed90c2307f58dfd258b859eb5bdc9a399c1aabf998e10fed9368da6a60aeb6a9"}
+    {"name": "relation-plain", "old": "d93ab48cca6e14aa57d65f12d76773f83212525544712fc76c44ada1421dc326", "pre_n7gen1": "ed90c2307f58dfd258b859eb5bdc9a399c1aabf998e10fed9368da6a60aeb6a9", "new": "efe4cd81ad84f7d9bd3cfae5136d4f6fdbc03c5f3579043e7a72aa18e1e8915b"}
   ],
   "stack_note": "Order-sensitive model_dump stacks (test_call_limit_null, test_attest_listing_paths) pinned on the A1 (eba0ce82) tree: strip as for the profile rows, then insert each stack_restore key right after its 'after' sibling (null: first). Reproduced byte for byte from an eba0ce82 scratch tree.",
   "stack_restore": [

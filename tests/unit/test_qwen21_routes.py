@@ -87,7 +87,7 @@ def test_dev_profile_keeps_qwen_defined_outside_the_flux_only_chain(
     assert local.qwen_image is not None
     assert local.qwen_image.use_kv_cache is False
     assert local.qwen_image.condition_resolution == 1024
-    assert local.qwen_image.max_prompt_tokens == 2048
+    assert local.prompt_contract.max_prompt_tokens == 2048
     assert local.worker_startup_timeout_seconds == 180.0
     # R2 WP12-B2: one two-request batch at 1536x1024 with margin (task record).
     assert local.request_deadline_seconds == 900.0
@@ -144,16 +144,15 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     local = payload["editor"]["local_services"]["qwen-image"]
     local["qwen_image"]["use_kv_cache"] = True
     local["qwen_image"]["condition_resolution"] = 768
-    local["qwen_image"]["max_prompt_tokens"] = 1024
-    local["qwen_prompt_contract"]["condition_resolution"] = 768
-    local["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
+    local["prompt_contract"]["condition_resolution"] = 768
+    local["prompt_contract"]["max_prompt_tokens"] = 1024
     route = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
-    route["qwen_prompt_contract"]["condition_resolution"] = 768
-    route["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
+    route["prompt_contract"]["condition_resolution"] = 768
+    route["prompt_contract"]["max_prompt_tokens"] = 1024
     # Every route on the shared listener must mirror the listener's prompt contract.
     base_route = payload["editor"]["openai_images_routes"]["qwen-image-base-images-edit"]
-    base_route["qwen_prompt_contract"]["condition_resolution"] = 768
-    base_route["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
+    base_route["prompt_contract"]["condition_resolution"] = 768
+    base_route["prompt_contract"]["max_prompt_tokens"] = 1024
     local["inference_steps"] = 12
     # Decision 369 (Q4): a non-default RAM cache choice reaches the worker config.
     local["weellm_cache_to_ram"] = True

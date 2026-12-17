@@ -18,6 +18,7 @@ from tests.support.profile_identity_history import (
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
     restore_pre_cqual_rate,
+    restore_pre_n7gen1_prompt_contract,
     restore_pre_plretry_fresh_leaf,
     restore_pre_retfix_pool_timeout,
     restore_pre_v16_planner_settings,
@@ -46,7 +47,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
         settings = STACKS[name]()
     else:
         settings = composition(name)
-    payload = runtime_settings_identity_payload(settings)
+    # n7gen1 merged the per-family prompt contract keys; these pins name the earlier spelling.
+    payload = restore_pre_n7gen1_prompt_contract(runtime_settings_identity_payload(settings))
     # This table predates trusted entity-span rows and the explicit planner revision and route.
     assert payload["generation_pipeline"]["retrieval"].pop("entity_span_rows") is True
     restore_pre_v16_planner_settings(payload)

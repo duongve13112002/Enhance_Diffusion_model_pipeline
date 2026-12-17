@@ -37,11 +37,46 @@ from image_correction.flux_prompt_tokens import (
     load_flux_prompt_token_counter,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.prompt_budget import PromptBudgetRoute
 from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.references import ReferenceRole
 from tests.unit.test_reference_prompt_compiler import build_request
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _route(
+    counter: Any,
+    projection: str,
+    mask_transport: MaskTransport,
+    max_characters: int,
+    route_id: str = "selected",
+) -> PromptBudgetRoute:
+    """One guarded route of the single budget map (n7gen1) over a test counter."""
+
+    return PromptBudgetRoute(
+        route_id=route_id,
+        model_family=counter.model_family,
+        counter=counter,
+        projection=projection,
+        mask_transport=mask_transport,
+        max_prompt_characters=max_characters,
+        max_reference_images=2,
+        size_multiple=1,
+        max_resolution=None,
+        reference_tag_style=None,
+    )
+
+
+def _route_fits(
+    plan: Any, route_id: str, context: Any, routes: dict[str, PromptBudgetRoute]
+) -> bool:
+    from image_correction.correction_production import _route_budget_finding
+
+    size = SimpleNamespace(width=64, height=64)
+    return _route_budget_finding(routes, route_id, plan, size, context) is None  # type: ignore[arg-type]
+
+
 TOKENIZER = ROOT / "models/editors/flux2-klein-native-mask/components/tokenizer"
 
 
@@ -339,10 +374,6 @@ def test_reference_projection_binds_each_validated_edit_to_its_requirement() -> 
 def test_reference_plan_uses_its_own_exact_compiler_and_budget() -> None:
     from prompt_token_fakes import fake_counter
 
-    from image_correction.correction_production import (
-        _flux_route_budget_fits,
-    )
-
     plan, context = _reference_plan_and_context()
     prompt = compile_flux_plan_prompt(
         plan,  # type: ignore[arg-type]
@@ -356,30 +387,28 @@ def test_reference_plan_uses_its_own_exact_compiler_and_budget() -> None:
         "take only its shirt color." in prompt
     )
     routes = {
-        "reference": (
+        "reference": _route(
             fake_counter(limit=512),
             "flux_reference_compact_v2",
             MaskTransport.NATIVE_MASK,
             16_384,
+            "reference",
         ),
-        "compact": (
+        "compact": _route(
             fake_counter(limit=512),
             "flux_correction_compact_v1",
             MaskTransport.NATIVE_MASK,
             16_384,
+            "compact",
         ),
     }
-    assert _flux_route_budget_fits(plan, "reference", context, routes)  # type: ignore[arg-type]
-    assert not _flux_route_budget_fits(plan, "compact", context, routes)  # type: ignore[arg-type]
+    assert _route_fits(plan, "reference", context, routes)
+    assert not _route_fits(plan, "compact", context, routes)
 
 
 @pytest.mark.parametrize("projection", ["flux_correction_compact_v1", "flux_reference_compact_v2"])
 def test_character_cap_is_checked_at_review_and_exact_boundary(projection: str) -> None:
     from prompt_token_fakes import fake_counter
-
-    from image_correction.correction_production import (
-        _flux_route_budget_fits,
-    )
 
     if projection == "flux_reference_compact_v2":
         plan, context = _two_edit_reference_plan()
@@ -396,15 +425,10 @@ def test_character_cap_is_checked_at_review_and_exact_boundary(projection: str) 
     )
     counter = fake_counter(limit=512)
     assert counter.fits(prompt)
-    at_limit = {"selected": (counter, projection, mask, len(prompt))}
-    below_limit = {"selected": (counter, projection, mask, len(prompt) - 1)}
-    assert _flux_route_budget_fits(plan, "selected", context, at_limit)  # type: ignore[arg-type]
-    assert not _flux_route_budget_fits(
-        plan,
-        "selected",
-        context,
-        below_limit,  # type: ignore[arg-type]
-    )
+    at_limit = {"selected": _route(counter, projection, mask, len(prompt))}
+    below_limit = {"selected": _route(counter, projection, mask, len(prompt) - 1)}
+    assert _route_fits(plan, "selected", context, at_limit)
+    assert not _route_fits(plan, "selected", context, below_limit)
 
 
 @pytest.mark.parametrize("projection", ["flux_correction_compact_v1", "flux_reference_compact_v2"])
@@ -448,7 +472,10 @@ def test_trusted_character_cap_refuses_registration_and_import(
 
     class Runtime:
         def load_request_assets(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(references=context)
+            return SimpleNamespace(
+                references=context,
+                request=SimpleNamespace(source_size=SimpleNamespace(width=64, height=64)),
+            )
 
     class Registry:
         def register(self, *_args: object, **_kwargs: object) -> None:
@@ -463,7 +490,7 @@ def test_trusted_character_cap_refuses_registration_and_import(
         registry=Registry(),  # type: ignore[arg-type]
         resolved=resolved,
         route_capability_ids={"selected": "capability-1"},
-        flux_budget_routes={"selected": (counter, projection, MaskTransport.NATIVE_MASK, 1)},
+        budget_routes={"selected": _route(counter, projection, MaskTransport.NATIVE_MASK, 1)},
     )
     now = datetime(2028, 1, 1, tzinfo=UTC)
     with pytest.raises(production.CorrectionProductionError, match="budget is unsupported"):
@@ -588,8 +615,6 @@ def test_reference_compile_failure_is_refused_at_check_a() -> None:
 
     from prompt_token_fakes import fake_counter
 
-    from image_correction.correction_production import _flux_route_budget_fits
-
     plan, context = _reference_plan_and_context()
     payload = plan.model_dump(mode="python")
     payload["edits"][0]["change_instruction"] = "Paint {{REPAIRS}} on the shirt"
@@ -611,36 +636,23 @@ def test_reference_compile_failure_is_refused_at_check_a() -> None:
             references=context,  # type: ignore[arg-type]
         )
     routes = {
-        "reference": (
+        "reference": _route(
             fake_counter(limit=512),
             "flux_reference_compact_v2",
             MaskTransport.NATIVE_MASK,
             16_384,
+            "reference",
         )
     }
-    assert _flux_route_budget_fits(
-        literal_plan,
-        "reference",
-        context,
-        routes,  # type: ignore[arg-type]
-    )
+    assert _route_fits(literal_plan, "reference", context, routes)
     from image_correction.reference_prompt_compiler import ReferencePromptError
 
     with pytest.raises(ReferencePromptError) as raised:
-        _flux_route_budget_fits(
-            indexed_plan,
-            "reference",
-            context,
-            routes,  # type: ignore[arg-type]
-        )
+        _route_fits(indexed_plan, "reference", context, routes)
     assert raised.value.code == "prompt_index_token_in_plan_text"
 
 
 def test_overlong_validated_reference_plan_is_refused_before_authorization() -> None:
-    from image_correction.correction_production import (
-        _flux_route_budget_fits,
-    )
-
     plan, context = _reference_plan_and_context()
     payload = plan.model_dump(mode="python")
     payload["edits"][0]["change_instruction"] = "Change the shirt " + " red" * 490
@@ -661,14 +673,11 @@ def test_overlong_validated_reference_plan_is_refused_before_authorization() -> 
     )
     assert counter.count(prompt) > counter.limit
     routes = {
-        "reference": (counter, "flux_reference_compact_v2", MaskTransport.NATIVE_MASK, 16_384)
+        "reference": _route(
+            counter, "flux_reference_compact_v2", MaskTransport.NATIVE_MASK, 16_384, "reference"
+        )
     }
-    assert not _flux_route_budget_fits(
-        long_plan,
-        "reference",
-        context,
-        routes,  # type: ignore[arg-type]
-    )
+    assert not _route_fits(long_plan, "reference", context, routes)
 
 
 def test_trusted_reference_registration_and_import_refuse_before_registry(
@@ -702,7 +711,11 @@ def test_trusted_reference_registration_and_import_refuse_before_registry(
         )
         > counter.limit
     )
-    routes = {"reference": (counter, "flux_reference_compact_v2", MaskTransport.NONE, 16_384)}
+    routes = {
+        "reference": _route(
+            counter, "flux_reference_compact_v2", MaskTransport.NONE, 16_384, "reference"
+        )
+    }
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             editor=SimpleNamespace(
@@ -714,7 +727,10 @@ def test_trusted_reference_registration_and_import_refuse_before_registry(
 
     class Runtime:
         def load_request_assets(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(references=context)
+            return SimpleNamespace(
+                references=context,
+                request=SimpleNamespace(source_size=SimpleNamespace(width=64, height=64)),
+            )
 
     class Registry:
         def register(self, *_args: object, **_kwargs: object) -> None:
@@ -729,7 +745,7 @@ def test_trusted_reference_registration_and_import_refuse_before_registry(
         registry=Registry(),  # type: ignore[arg-type]
         resolved=resolved,
         route_capability_ids={"reference": "capability-1"},
-        flux_budget_routes=routes,
+        budget_routes=routes,
     )
     now = datetime(2028, 1, 1, tzinfo=UTC)
     with pytest.raises(production.CorrectionProductionError, match="budget is unsupported"):
@@ -761,7 +777,7 @@ def test_job_f_plan_fits_the_real_project_local_tokenizer() -> None:
             tokenizer_path=TOKENIZER,
             limit=load_runtime_settings("configs/dev.yaml", ROOT)
             .settings.editor.openai_images_routes["flux2-klein-images-edit"]
-            .flux_prompt_contract.max_tokens,
+            .prompt_contract.max_prompt_tokens,
         )
     except FluxPromptTokenizerError as error:
         pytest.skip(f"approved project-local FLUX tokenizer is unavailable: {error}")
@@ -837,7 +853,7 @@ def test_character_cap_is_validated_in_both_flux_profile_forms(
 def test_non_default_budget_and_route_listener_identity_mismatch() -> None:
     payload = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     listener = payload["editor"]["local_services"]["flux2-klein"]
-    listener["flux_prompt_contract"]["max_tokens"] = 384
+    listener["prompt_contract"]["max_prompt_tokens"] = 384
     # Every route on this listener (the masked and the global FLUX route) binds its identity.
     served = [
         route
@@ -846,24 +862,24 @@ def test_non_default_budget_and_route_listener_identity_mismatch() -> None:
     ]
     assert len(served) == 2
     for route in served:
-        route["flux_prompt_contract"]["max_tokens"] = 384
+        route["prompt_contract"]["max_prompt_tokens"] = 384
     validated = RuntimeSettings.model_validate(payload)
-    assert validated.editor.local_services["flux2-klein"].flux_prompt_contract.max_tokens == 384
+    assert validated.editor.local_services["flux2-klein"].prompt_contract.max_prompt_tokens == 384
     mismatch = copy.deepcopy(payload)
-    mismatch["editor"]["openai_images_routes"]["flux2-klein-images-edit"]["flux_prompt_contract"][
-        "max_tokens"
+    mismatch["editor"]["openai_images_routes"]["flux2-klein-images-edit"]["prompt_contract"][
+        "max_prompt_tokens"
     ] = 383
     with pytest.raises(ValidationError, match="prompt identity differs"):
         RuntimeSettings.model_validate(mismatch)
     changed_template = copy.deepcopy(payload)
-    changed_template["editor"]["local_services"]["flux2-klein"]["flux_prompt_contract"]["files"][
-        "chat_template.jinja"
-    ] = "0" * 64
-    with pytest.raises(ValidationError, match="tokenizer or chat template differs"):
+    changed_template["editor"]["local_services"]["flux2-klein"]["prompt_contract"]["tokenizer"][
+        "files"
+    ]["chat_template.jinja"] = "0" * 64
+    with pytest.raises(ValidationError, match="tokenizer or template differs"):
         RuntimeSettings.model_validate(changed_template)
     above_model_limit = copy.deepcopy(payload)
-    above_model_limit["editor"]["local_services"]["flux2-klein"]["flux_prompt_contract"][
-        "max_tokens"
+    above_model_limit["editor"]["local_services"]["flux2-klein"]["prompt_contract"][
+        "max_prompt_tokens"
     ] = 513
     # cd343b60 removed the source ceiling on purpose (decision 315): a listener-only change is
     # refused as an identity mismatch, and a budget above 512 on listener and routes validates.
@@ -871,9 +887,9 @@ def test_non_default_budget_and_route_listener_identity_mismatch() -> None:
         RuntimeSettings.model_validate(above_model_limit)
     for route in above_model_limit["editor"]["openai_images_routes"].values():
         if route["base_url"] == listener["base_url"]:
-            route["flux_prompt_contract"]["max_tokens"] = 513
+            route["prompt_contract"]["max_prompt_tokens"] = 513
     accepted = RuntimeSettings.model_validate(above_model_limit)
-    assert accepted.editor.local_services["flux2-klein"].flux_prompt_contract.max_tokens == 513
+    assert accepted.editor.local_services["flux2-klein"].prompt_contract.max_prompt_tokens == 513
 
 
 def test_declared_tokenizer_files_equal_the_approved_component_manifest() -> None:

@@ -69,11 +69,7 @@ from image_correction.qwen21_editor import (
     QWEN21_REVISION,
     QWEN21_RUNTIME_REVISION,
 )
-from image_correction.qwen_prompt_contract import (
-    QWEN_PROCESSOR_FILES_SHA256,
-    QWEN_PROCESSOR_MANIFEST_SHA256,
-    QwenPromptContract,
-)
+from image_correction.qwen_prompt_contract import qwen_prompt_contract
 from image_correction.references import ReferenceRole
 from tests.config_factories import make_editor_service_config
 
@@ -219,15 +215,8 @@ def _qwen_capabilities(max_references: int = 2) -> EditorCapabilities:
         mask_execution_evidence=None,
         reference_support=ReferenceSupport.MULTIPLE,
         max_reference_images=max_references,
-        qwen_prompt_contract=QwenPromptContract(
-            processor_repository="Qwen/Qwen-Image-2.1",
-            processor_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
-            processor_manifest_sha256=QWEN_PROCESSOR_MANIFEST_SHA256,
-            processor_files_sha256=QWEN_PROCESSOR_FILES_SHA256,
-            algorithm_revision="qwen21-raw-template-rope-v1",
-            max_prompt_tokens=2048,
-            condition_resolution=1024,
-        ),
+        prompt_contract=qwen_prompt_contract(max_prompt_tokens=2048, condition_resolution=1024),
+        prompt_projections=("qwen_image_indexed_v1",),
     )
     return EditorCapabilities.model_validate(payload)
 

@@ -263,10 +263,10 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
         "package_id": route.model_id,
         "base_report_sha256": service.capability_evidence_sha256,
         "service_report_sha256": service.concurrency_evidence_sha256,
-        "flux_prompt_contract": (
-            None if local.flux_prompt_contract is None else local.flux_prompt_contract.model_dump()
+        "prompt_contract": (
+            None if local.prompt_contract is None else local.prompt_contract.model_dump()
         ),
-        "flux_prompt_projections": local.flux_prompt_projections,
+        "prompt_projections": local.prompt_projections,
     }
     if local.reference_evaluation_enabled:
         if local.max_pixels_per_reference is None:
@@ -325,8 +325,8 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
         max_concurrent_requests=2,
         raw_candidate_output=True,
         reference_manifest_required=local.reference_manifest_required,
-        flux_prompt_contract=local.flux_prompt_contract,
-        flux_prompt_projections=local.flux_prompt_projections,
+        prompt_contract=local.prompt_contract,
+        prompt_projections=local.prompt_projections,
         mask_execution_evidence=MaskExecutionEvidence(
             binding=mask_binding,
             convention=base.mask_convention,

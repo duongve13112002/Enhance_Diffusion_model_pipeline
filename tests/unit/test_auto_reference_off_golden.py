@@ -107,6 +107,7 @@ tasks/R3_KB_IMPORT_TASK.md).
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -128,9 +129,11 @@ from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.profile_identity_history import (
     EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     PRE_N5_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
+    PRE_N7GEN1_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     pre_candidate_check_profile_payload,
     restore_pre_n5_source_selector_scope,
+    restore_pre_n7gen1_prompt_contract,
     restore_pre_t19_count_reader_and_tie_break,
 )
 from tests.support.qualification_migration import (
@@ -880,9 +883,14 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_mismatch_edits is False
     if profile in EMBEDDING_LISTENER_RETIREMENT_DIGESTS:
         assert runtime_config_sha256(resolved) == EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
-        pre_n5 = restore_pre_n5_source_selector_scope(
+        pre_n7gen1 = restore_pre_n7gen1_prompt_contract(
             runtime_settings_identity_payload(resolved.settings)
         )
+        assert (
+            hashlib.sha256(_canonical_json(copy.deepcopy(pre_n7gen1))).hexdigest()
+            == PRE_N7GEN1_EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
+        )
+        pre_n5 = restore_pre_n5_source_selector_scope(pre_n7gen1)
         assert (
             hashlib.sha256(_canonical_json(pre_n5)).hexdigest()
             == PRE_N5_EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
@@ -1118,8 +1126,8 @@ def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() ->
     name = "configs/external-sglang-qwen-image-2-1.example.yaml"
     assert name not in EXPECTED_PROFILE_DIGESTS
     images = load_runtime_settings(name, ROOT).settings.editor.openai_images
-    assert images is not None and images.qwen_prompt_contract is not None
-    assert images.qwen_prompt_contract.algorithm_revision.endswith("sglang-v1")
+    assert images is not None and images.prompt_contract is not None
+    assert images.prompt_contract.template_revision.endswith("sglang-v1")
 
 
 @pytest.mark.asyncio

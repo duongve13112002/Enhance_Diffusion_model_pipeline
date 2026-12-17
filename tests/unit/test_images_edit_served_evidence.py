@@ -115,7 +115,17 @@ def _evidence_payload(binding: OpenAIImagesEditorSettings, listener: Any) -> dic
     masked = binding.mask_encoding != "none"
     capacity_one = listener.concurrency_mode == "capacity_one"
     served = _served_capabilities(listener)
+    family_fields: dict[str, Any] = {}
+    if binding.reference_tag_style is not None:
+        # A tag-styled (Qwen) route binds its family's current evidence revision and contract.
+        family_fields = {
+            "evidence_revision": "openai_images_edit_probe_v7",
+            "prompt_projection": binding.prompt_projection,
+            "reference_tag_style": binding.reference_tag_style,
+            "prompt_contract": binding.prompt_contract.model_dump(mode="json"),
+        }
     return weellm_payload(
+        **family_fields,
         backend_id=listener.backend,
         base_url=binding.base_url,
         model=binding.model,

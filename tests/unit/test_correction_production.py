@@ -15,6 +15,7 @@ import image_correction.correction_production as production_module
 import image_correction.managed_service_server as managed_server_module
 from image_correction.candidate_coordinator import CandidateRouteCallbacks
 from image_correction.config import MarkInventorySettings, SourceMarkSettings
+from image_correction.correction_gate import PromptPreflightEvidence
 from image_correction.correction_production import (
     EDITOR_BACKEND_ADAPTER_MISSING,
     EDITOR_BACKEND_ADAPTERS,
@@ -25,8 +26,7 @@ from image_correction.correction_production import (
     _import_reviewed_authorization,
     _load_route_capabilities,
     _planning_invocation,
-    _qwen_route_budget_fits,
-    _QwenRouteBudget,
+    _route_budget_finding,
     correction_production_from_settings,
     correction_retention_plan,
     serve_correction_jobs,
@@ -34,11 +34,81 @@ from image_correction.correction_production import (
 from image_correction.correction_runtime import CorrectionRuntimeError
 from image_correction.editor_contracts import MaskTransport
 from image_correction.paths import ProjectPaths
-from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION
+from image_correction.prompt_budget import PromptBudgetRoute
+from image_correction.qwen_prompt_contract import qwen_prompt_contract
+from image_correction.qwen_prompt_tokens import QwenPromptCounter
 from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 from tests.support.signal_doubles import signal_settings
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _qwen_double(check: object = None) -> QwenPromptCounter:
+    """The real Qwen adapter class without a tokenizer (labelled double; loads nothing)."""
+
+    counter = QwenPromptCounter.__new__(QwenPromptCounter)
+    counter.contract = qwen_prompt_contract(max_prompt_tokens=2048, condition_resolution=512)
+    if check is not None:
+        counter.check = check  # type: ignore[method-assign,assignment]
+    return counter
+
+
+def _budget_route(
+    counter: object,
+    *,
+    route_id: str = "selected",
+    projection: str = "qwen_image_indexed_v1",
+    max_characters: int = 16384,
+    max_references: int = 0,
+    size_multiple: int = 32,
+    tag_style: str | None = "qwen_angle",
+) -> PromptBudgetRoute:
+    return PromptBudgetRoute(
+        route_id=route_id,
+        model_family=counter.model_family,  # type: ignore[attr-defined]
+        counter=counter,  # type: ignore[arg-type]
+        projection=projection,
+        mask_transport=MaskTransport.NONE,
+        max_prompt_characters=max_characters,
+        max_reference_images=max_references,
+        size_multiple=size_multiple,
+        max_resolution=None,
+        reference_tag_style=tag_style,
+    )
+
+
+def _fits(
+    plan: object,
+    size: object,
+    route: PromptBudgetRoute,
+    references: object = None,
+    support_request: object = None,
+) -> bool:
+    finding = _route_budget_finding(
+        {route.route_id: route},
+        route.route_id,
+        plan,  # type: ignore[arg-type]
+        size,  # type: ignore[arg-type]
+        references,  # type: ignore[arg-type]
+        support_request,  # type: ignore[arg-type]
+    )
+    return finding is None
+
+
+def _reason(result: object) -> object:
+    """The public code of a pre-review result (a typed measurement carries its own)."""
+
+    return result.reason_code if isinstance(result, PromptPreflightEvidence) else result
+
+
+def _patch_compile(monkeypatch: pytest.MonkeyPatch, function: object) -> None:
+    """Replace the shared plan compiler both family counters read at call time."""
+
+    import image_correction.flux_prompt_preflight as preflight_module
+
+    monkeypatch.setattr(preflight_module, "compile_flux_plan_prompt", function)
+
+
 # Decision 840: the committed off state of the source-mark block (test-only literal).
 SOURCE_MARKS_OFF = SourceMarkSettings(
     mode="off", mark_inventory=MarkInventorySettings(enabled=False)
@@ -356,6 +426,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
                 candidate_policy=SimpleNamespace(
                     ordered_service_ids=("sdxl",), route_chain=("sdxl",)
                 ),
+                preservation={"sdxl": SimpleNamespace(max_resolution=None)},
             ),
             editor=SimpleNamespace(
                 services={"sdxl": selected},
@@ -451,7 +522,14 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     monkeypatch.setattr(
         production_module,
         "_openai_images_route_config",
-        lambda _r, _service_id: SimpleNamespace(prompt_projection="sdxl_clip_v1"),
+        lambda _r, _service_id: SimpleNamespace(
+            prompt_projection="sdxl_clip_v1",
+            mask_encoding="none",
+            max_prompt_characters=16384,
+            max_reference_images=0,
+            source_size_multiple=32,
+            reference_tag_style=None,
+        ),
     )
     monkeypatch.setattr(
         production_module,
@@ -459,7 +537,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         lambda _r, binding: ("credentials", binding),
     )
     # Decision 64: the route's prompt token counter comes from its own binding.
-    counter = object()
+    counter = _qwen_double()
     monkeypatch.setattr(
         production_module,
         "openai_images_prompt_token_counter",
@@ -490,6 +568,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     assert executor["config"].prompt_projection == "sdxl_clip_v1"
     assert executor["credential_provider"] == ("credentials", images)
     assert executor["prompt_token_counter"] is counter
+    assert composition.budget_routes["sdxl"].counter is counter
     # T-INTEG-1106 (test-ui D2): the profile digest reaches the jobs app, so service-info reports
     # it and the test UI's edit client does not refuse with ``server_profile_mismatch``.
     assert captured_app["config_sha256"] == "c" * 64
@@ -912,20 +991,14 @@ def test_qwen_budget_programming_error_propagates_but_input_errors_refuse(failur
     def check(*_args, **_kwargs):
         raise error
 
-    counter = SimpleNamespace(
-        contract=SimpleNamespace(
-            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
-        ),
-        check=check,
-    )
-    route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
+    route = _budget_route(_qwen_double(check))
     size = ImageSize(width=256, height=256)
     if failure == "programming":
         with pytest.raises(AttributeError) as raised:
-            _qwen_route_budget_fits(plan, size, route)
+            _fits(plan, size, route)
         assert raised.value is error
     else:
-        assert not _qwen_route_budget_fits(plan, size, route)
+        assert not _fits(plan, size, route)
 
 
 def test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence() -> None:
@@ -937,23 +1010,11 @@ def test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence()
     payload["edits"][0]["reference_ids"] = []
     plan = validate(payload)
     checked: list[dict[str, object]] = []
-    counter = SimpleNamespace(
-        contract=SimpleNamespace(
-            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
-        ),
-        check=lambda _prompt, **kwargs: checked.append(kwargs),
-    )
-    route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
+    route = _budget_route(_qwen_double(lambda _prompt, **kwargs: checked.append(kwargs)))
     # Registration and import pass the support request; without references it may carry
     # no evidence, which must not be read as a budget refusal.
     support_request = SimpleNamespace(evidence=None, max_image_pixels=1)
-    fits = _qwen_route_budget_fits(
-        plan,
-        ImageSize(width=256, height=256),
-        route,
-        None,
-        support_request,  # type: ignore[arg-type]
-    )
+    fits = _fits(plan, ImageSize(width=256, height=256), route, None, support_request)
     assert fits is True
     assert [item["condition_sizes"] for item in checked] == [((256, 256),)]
 
@@ -983,13 +1044,8 @@ def _pre_review_budget_check(
 
     from test_audit_plan import valid_plan, validate
 
-    from image_correction.qwen_prompt_tokens import QwenPromptCounter
-
     # Typed test double: construction must never load a tokenizer/model/provider.
-    counter = QwenPromptCounter.__new__(QwenPromptCounter)
-    counter.contract = SimpleNamespace(
-        condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
-    )
+    counter = _qwen_double()
     monkeypatch.setattr(counter, "check", counter_check)
     if family == "flux":
         from prompt_token_fakes import fake_counter
@@ -1144,7 +1200,6 @@ def test_each_route_carries_its_qualified_mask_transport(monkeypatch: pytest.Mon
 def test_pre_review_compiler_reason_survives_a_later_budget_refusal(
     monkeypatch: pytest.MonkeyPatch, family: str, code: str, later: str
 ) -> None:
-    import image_correction.correction_production as production
     from image_correction.contracts import ImageSize
     from image_correction.qwen_prompt_tokens import QwenPromptError
     from image_correction.reference_prompt_compiler import ReferencePromptError
@@ -1165,7 +1220,7 @@ def test_pre_review_compiler_reason_survives_a_later_budget_refusal(
             return False
         return True
 
-    monkeypatch.setattr(production, "compile_flux_plan_prompt", compile_double)
+    _patch_compile(monkeypatch, compile_double)
     check = _pre_review_budget_check(
         monkeypatch,
         route_ids=("first",) if later == "absent" else ("first", "second"),
@@ -1199,7 +1254,6 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
 
     import image_correction.correction_production as production
     from image_correction.contracts import ImageSize
-    from image_correction.qwen_prompt_tokens import QwenPromptCounter
     from image_correction.reference_prompt_compiler import ReferencePromptError
 
     payload = valid_plan()
@@ -1214,7 +1268,7 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
         def compiler_double(*_args, **_kwargs):
             raise ReferencePromptError(code, "private test-owned compiler payload")
 
-        monkeypatch.setattr(production, "compile_flux_plan_prompt", compiler_double)
+        _patch_compile(monkeypatch, compiler_double)
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("compiler refusal must precede counting and registry writes")
@@ -1251,21 +1305,16 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
         route_capability_ids={"selected": "capability-1"},
     )
     if family == "flux":
-        composition.flux_budget_routes["selected"] = (
+        composition.budget_routes["selected"] = _budget_route(
             fake_counter(limit=512),
-            "flux_reference_compact_v2",
-            MaskTransport.NONE,
-            16384,
+            projection="flux_reference_compact_v2",
+            size_multiple=16,
+            tag_style=None,
         )
     else:
-        counter = QwenPromptCounter.__new__(QwenPromptCounter)
-        counter.contract = SimpleNamespace(
-            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
-        )
+        counter = _qwen_double()
         monkeypatch.setattr(counter, "check", forbidden)
-        composition.qwen_budget_routes["selected"] = production._QwenRouteBudget(
-            counter, 16384, None, 32, 0, "qwen_angle"
-        )
+        composition.budget_routes["selected"] = _budget_route(counter)
     now = datetime.now(UTC)
     with pytest.raises(CorrectionProductionError) as raised:
         composition.register_reviewed_authorization(
@@ -1327,11 +1376,14 @@ def test_production_pre_review_budget_preserves_programming_error(
         with pytest.raises(type(error)) as raised:
             check()
         assert raised.value is error
+    elif failure == "refused":
+        assert check() == "correction_runtime_refused"
     else:
-        assert check() == (
-            "correction_runtime_refused"
-            if failure == "refused"
-            else "qwen_prompt_budget_unsupported"
+        # A raised tokenizer/setup error or an input error is its own outcome; a counter that
+        # cannot admit the plan is the generic budget-unsupported code (n7gen1).
+        setup_error = failure == "flux" or site == "assets"
+        assert _reason(check()) == (
+            "prompt_compile_failed" if setup_error else "prompt_budget_unsupported"
         )
 
 
@@ -1460,7 +1512,6 @@ def test_check_a_budget_routes_propagate_resolved_glossary(
     import image_correction.correction_production as production
     from image_correction.contracts import ImageSize
     from image_correction.editor_contracts import RewrittenIntent
-    from image_correction.qwen_prompt_tokens import QwenPromptCounter
 
     payload = valid_plan()
     payload["edits"][0]["reference_ids"] = []
@@ -1557,25 +1608,20 @@ def test_check_a_budget_routes_propagate_resolved_glossary(
                 "fits",
                 lambda prompt, *_a, **_kw: recorded_direct.append(prompt) is None,
             )
-            composition.flux_budget_routes["selected"] = (
+            composition.budget_routes["selected"] = _budget_route(
                 counter,
-                "flux_reference_compact_v2",
-                MaskTransport.NONE,
-                16384,
+                projection="flux_reference_compact_v2",
+                size_multiple=16,
+                tag_style=None,
             )
         else:
-            qwen_counter = QwenPromptCounter.__new__(QwenPromptCounter)
-            qwen_counter.contract = SimpleNamespace(
-                condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
-            )
+            qwen_counter = _qwen_double()
             monkeypatch.setattr(
                 qwen_counter,
                 "check",
                 lambda prompt, *_a, **_kw: recorded_direct.append(prompt),
             )
-            composition.qwen_budget_routes["selected"] = production._QwenRouteBudget(
-                qwen_counter, 16384, None, 32, 0, "qwen_angle"
-            )
+            composition.budget_routes["selected"] = _budget_route(qwen_counter)
 
         now = datetime.now(UTC)
         composition.register_reviewed_authorization(
@@ -1630,10 +1676,33 @@ def _flux_measure(
             raise fits_error
 
         monkeypatch.setattr(counter, "fits", broken_fits)
-    monkeypatch.setattr(production_module, "compile_flux_plan_prompt", compile_double)
-    routes = {"r": (counter, "flux_reference_compact_v2", MaskTransport.NONE, max_characters)}
-    measure = production_module._flux_route_budget_measure
-    return measure(object(), "r", None, routes)  # type: ignore[arg-type]
+    _patch_compile(monkeypatch, compile_double)
+    from image_correction.contracts import ImageSize
+
+    route = _budget_route(
+        counter,
+        route_id="r",
+        projection="flux_reference_compact_v2",
+        max_characters=max_characters,
+        size_multiple=16,
+        tag_style=None,
+    )
+    finding = _route_budget_finding(
+        {"r": route},
+        "r",
+        object(),
+        ImageSize(width=256, height=256),
+        None,  # type: ignore[arg-type]
+    )
+    if finding is None:
+        return None
+    return production_module.PromptPreflightEvidence.from_finding(
+        finding,
+        route_id="r",
+        model_family=route.model_family,
+        max_prompt_characters=max_characters,
+        max_tokens=route.counter.max_prompt_tokens,
+    )
 
 
 def test_flux_budget_measure_gives_each_outcome_its_own_evidence(
@@ -1647,13 +1716,13 @@ def test_flux_budget_measure_gives_each_outcome_its_own_evidence(
     assert _flux_measure(monkeypatch, "x" * 100, max_characters=100, limit=8) is None
 
     tokens = _flux_measure(monkeypatch, "a b c d e f g", limit=8)
-    assert tokens is not None and tokens.reason_code == "flux_prompt_tokens_exceeded"
+    assert tokens is not None and tokens.reason_code == "prompt_tokens_exceeded"
     assert (tokens.prompt_characters, tokens.max_prompt_characters) == (13, 100)
     assert (tokens.prompt_tokens, tokens.max_tokens, tokens.route_id) == (9, 8, "r")
     assert tokens.error_class is None
 
     characters = _flux_measure(monkeypatch, "x" * 101, max_characters=100, limit=8)
-    assert characters is not None and characters.reason_code == "flux_prompt_characters_exceeded"
+    assert characters is not None and characters.reason_code == "prompt_characters_exceeded"
     assert (characters.prompt_characters, characters.max_prompt_characters) == (101, 100)
     # Tokens are not counted for a prompt already over the character limit.
     assert (characters.prompt_tokens, characters.max_tokens) == (None, 8)
@@ -1661,14 +1730,14 @@ def test_flux_budget_measure_gives_each_outcome_its_own_evidence(
     for error in (TypeError("t"), ValueError("v"), FluxPromptTokenizerError("f")):
         compile_failed = _flux_measure(monkeypatch, error)
         assert compile_failed is not None
-        assert compile_failed.reason_code == "flux_prompt_compile_failed"
+        assert compile_failed.reason_code == "prompt_compile_failed"
         assert compile_failed.error_class == type(error).__name__
         assert compile_failed.prompt_characters is None
         assert (compile_failed.max_prompt_characters, compile_failed.max_tokens) == (100, 8)
 
     # A tokenizer error after a successful compile keeps the measured length.
     late = _flux_measure(monkeypatch, "a b c", fits_error=FluxPromptTokenizerError("late"))
-    assert late is not None and late.reason_code == "flux_prompt_compile_failed"
+    assert late is not None and late.reason_code == "prompt_compile_failed"
     assert (late.prompt_characters, late.error_class) == (5, "FluxPromptTokenizerError")
 
 
@@ -1687,9 +1756,7 @@ def test_production_pre_review_returns_flux_measurement_not_the_budget_code(
 ) -> None:
     from image_correction.contracts import ImageSize
 
-    monkeypatch.setattr(
-        production_module, "compile_flux_plan_prompt", lambda *_a, **_k: "test-owned prompt"
-    )
+    _patch_compile(monkeypatch, lambda *_a, **_k: "test-owned prompt")
     size = ImageSize(width=256, height=256)
 
     def load_request_assets(*_args, **_kwargs):
@@ -1709,9 +1776,9 @@ def test_production_pre_review_returns_flux_measurement_not_the_budget_code(
     assert isinstance(evidence, production_module.PromptPreflightEvidence)
     assert evidence.route_id == "first"
     if site == "counter":
-        assert evidence.reason_code == "flux_prompt_tokens_exceeded"
+        assert evidence.reason_code == "prompt_tokens_exceeded"
         assert (evidence.prompt_characters, evidence.max_prompt_characters) == (17, 16384)
         assert (evidence.prompt_tokens, evidence.max_tokens) == (513, 512)
     else:
-        assert evidence.reason_code == "flux_prompt_compile_failed"
+        assert evidence.reason_code == "prompt_compile_failed"
         assert evidence.error_class == "TypeError"

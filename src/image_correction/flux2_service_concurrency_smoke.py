@@ -704,6 +704,8 @@ SERVICE_IMPLEMENTATION_FILES = (
     "reference_generation.py",
     "reference_dispatch.py",
     "flux2_service_concurrency_smoke.py",
+    "prompt_contract.py",
+    "prompt_budget.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen_condition_size.py",

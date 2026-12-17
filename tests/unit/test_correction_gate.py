@@ -503,8 +503,9 @@ async def test_pre_review_budget_input_errors_refuse_and_programming_errors_prop
     else:
         outcome = await coordinator.run(_gate_invocation(tmp_path))
         assert outcome.status is PreEditorStatus.NEEDS_REVIEW
-        # n7fx3: a raised error is a compile failure, not a budget failure, and names its class.
-        assert outcome.reason_codes == ("flux_prompt_compile_failed",)
+        # n7gen1: a raised error is a compile failure, not a budget failure, names its class
+        # and shares the one model-neutral reason-code family.
+        assert outcome.reason_codes == ("prompt_compile_failed",)
         assert outcome.prompt_preflight is not None
         assert outcome.prompt_preflight.outcome == "compile_failed"
         assert outcome.prompt_preflight.error_class == type(error).__name__
@@ -516,7 +517,7 @@ async def test_pre_review_plain_false_keeps_the_generic_budget_code(tmp_path: Pa
     coordinator = _coordinator(ScriptedAuditor(mode="edit"))
     coordinator._pre_review_check = lambda _plan, _invocation: False
     outcome = await coordinator.run(_gate_invocation(tmp_path))
-    assert outcome.reason_codes == ("flux_prompt_budget_unsupported",)
+    assert outcome.reason_codes == ("prompt_budget_unsupported",)
     assert outcome.prompt_preflight is None
 
 
@@ -527,6 +528,7 @@ async def test_pre_review_plain_false_keeps_the_generic_budget_code(tmp_path: Pa
         PromptPreflightEvidence(
             outcome="characters_exceeded",
             route_id="route-a",
+            model_family="flux2-klein",
             prompt_characters=20000,
             max_prompt_characters=16384,
             max_tokens=512,
@@ -556,7 +558,7 @@ async def test_pre_review_refusal_persists_its_measurement_under_its_own_code(
     coordinator._pre_review_check = lambda _plan, _invocation: evidence
     outcome = await coordinator.run(_gate_invocation(tmp_path))
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW
-    assert outcome.reason_codes == (f"flux_prompt_{evidence.outcome}",)
+    assert outcome.reason_codes == (f"prompt_{evidence.outcome}",)
     assert outcome.prompt_preflight == evidence
     assert outcome.review_bundle is None
     # The measurement is part of the persisted outcome bytes (``outcome.model_dump_json``).
@@ -712,7 +714,7 @@ async def test_flux_prompt_budget_refuses_before_a_review_bundle_exists(
     )
     outcome = await coordinator.run(_gate_invocation(tmp_path))
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW
-    assert outcome.reason_codes == (compiler_code or "flux_prompt_budget_unsupported",)
+    assert outcome.reason_codes == (compiler_code or "prompt_budget_unsupported",)
     assert outcome.review_bundle is None
 
 

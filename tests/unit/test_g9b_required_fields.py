@@ -164,8 +164,9 @@ def test_every_committed_qwen_contract_declares_its_condition_size_policy() -> N
         if isinstance(node, dict):
             for key, value in node.items():
                 if (
-                    key == "qwen_prompt_contract"
+                    key == "prompt_contract"
                     and isinstance(value, dict)
+                    and value.get("model_family") == "qwen-image-2.1"
                     and "condition_size_policy" not in value
                 ):
                     missing.append(where)

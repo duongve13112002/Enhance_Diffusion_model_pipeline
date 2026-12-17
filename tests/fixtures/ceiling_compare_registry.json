@@ -581,7 +581,7 @@
           "64 <= self.max_prompt_tokens <= QWEN21_ROPE_POSITION_LIMIT"
         ],
         "image_correction/qwen_prompt_contract.py": [
-          "64 <= self.max_prompt_tokens <= _ROPE_POSITION_LIMIT"
+          "64 <= contract.max_prompt_tokens <= _ROPE_POSITION_LIMIT"
         ]
       }
     },
@@ -619,7 +619,7 @@
           "self.max_prompt_characters < 1024"
         ],
         "image_correction/qwen_prompt_contract.py": [
-          "self.condition_resolution < 256"
+          "contract.condition_resolution < 256"
         ],
         "image_correction/vast_host.py": [
           "number < 0.5"

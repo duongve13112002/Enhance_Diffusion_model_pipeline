@@ -899,7 +899,7 @@ def _backend_config(
     if any(value is None for value in values.values()) or not values["gpu_ids"]:
         raise Flux2QualificationError("managed FLUX settings are incomplete")
     resources = cast(Any, values["resources"])
-    prompt_contract = getattr(settings, "flux_prompt_contract", None)
+    prompt_contract = getattr(settings, "prompt_contract", None)
     if prompt_contract is None:
         raise Flux2QualificationError("FLUX prompt contract is unavailable")
     selection = getattr(settings, "safetensors_package", None)
@@ -915,7 +915,7 @@ def _backend_config(
         transformer = bundle.transformer_gguf
         text_encoder = bundle.text_encoder_gguf
     return Flux2BackendConfig(
-        prompt_max_tokens=prompt_contract.max_tokens,
+        prompt_max_tokens=prompt_contract.max_prompt_tokens,
         project_root=root,
         component_snapshot_path=snapshot,
         transformer_gguf_path=transformer,

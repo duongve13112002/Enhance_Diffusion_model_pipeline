@@ -89,6 +89,7 @@ from tests.support.profile_identity_history import (
     restore_pre_b1fix_capture_leaves,
     restore_pre_b1reader_role_formats,
     restore_pre_c13le_concept_repair,
+    restore_pre_n7gen1_prompt_contract,
     restore_pre_v1g8_source_marks,
 )
 from tests.support.repin_638 import pre_638_stack, stack_row
@@ -1413,6 +1414,8 @@ def restore_pinned_stack_payload(
     record_property: Callable[[str, str], None],
 ) -> dict[str, Any]:
     """Project an ordered stack dump onto the input pinned by the decision-638 witness."""
+    # n7gen1 (decision 994) renamed the per-family prompt-contract keys; the pins hash the old one.
+    restore_pre_n7gen1_prompt_contract(payload)
     # Decisions 929, 930 added three required leaves (values checked; pinned per stack below).
     restore_pre_929_930_count_leaves(payload)
     # b1fix added the opt-in verifier capture and prompt text record leaves (both off).

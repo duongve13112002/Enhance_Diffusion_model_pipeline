@@ -105,7 +105,6 @@ from image_correction.deliverable_label import (
 )
 from image_correction.editor_contracts import RewrittenIntent
 from image_correction.evaluation_replay import canonical_plan_sha256
-from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
 from image_correction.image_references import (
     ImageReading,
     ImageReadingEvidence,
@@ -143,6 +142,8 @@ from image_correction.planner_attribution import (
     EditProviderFailure,
     collect_edit_provider_failures,
 )
+from image_correction.prompt_budget import PromptBudgetFinding, PromptCounterSetupError
+from image_correction.prompt_contract import PROMPT_BUDGET_UNSUPPORTED
 from image_correction.reader_judges import ReaderIdentity, bound_reader_request_policy
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, EditReferencePlan
 from image_correction.region_replan import (
@@ -303,18 +304,24 @@ class CorrectionReviewBundle(GateModel):
 
 
 class PromptPreflightEvidence(GateModel):
-    """What the pre-review FLUX prompt check measured when it refused a plan (n7fx3).
+    """What the pre-review prompt check measured when it refused a plan (n7fx3, decision 994).
 
-    Three outcomes, three reason codes: the compiled text is too long in characters or in tokens,
-    or the compiler or tokenizer raised (not a budget failure). The measured values and the
-    profile limits (``max_prompt_characters``, ``flux_prompt_contract.max_tokens``) are kept, never
-    the prompt text, so the next occurrence can be replayed. A value never reached is ``None``:
-    tokens are not counted for a prompt already over the character limit, and a raised error
-    keeps the measurements taken before it.
+    One reason-code family for every tokenizer-bound route (``prompt_<outcome>``): the compiled
+    text is too long in characters or in tokens, the compiler or tokenizer raised (not a budget
+    failure), or the route's family could not admit it at all (``budget_unsupported``, no
+    measurement). The measured values and the profile limits (``max_prompt_characters``,
+    ``prompt_contract.max_prompt_tokens``) are kept, never the prompt text, so the next occurrence
+    can be replayed; ``model_family`` names the family the route's contract belongs to. A value
+    never reached is ``None``: tokens are not counted for a prompt already over the character
+    limit, and a raised error keeps the measurements taken before it. Stored records keep their
+    older ``flux_prompt_*`` reason codes; ``prompt_contract.stored_prompt_budget_code`` reads them.
     """
 
-    outcome: Literal["characters_exceeded", "tokens_exceeded", "compile_failed"]
+    outcome: Literal[
+        "characters_exceeded", "tokens_exceeded", "compile_failed", "budget_unsupported"
+    ]
     route_id: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
+    model_family: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
     prompt_characters: StrictInt | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )
@@ -331,11 +338,44 @@ class PromptPreflightEvidence(GateModel):
 
     @property
     def reason_code(self) -> str:
-        return f"flux_prompt_{self.outcome}"
+        return f"prompt_{self.outcome}"
+
+    @classmethod
+    def from_finding(
+        cls,
+        finding: PromptBudgetFinding,
+        *,
+        route_id: str,
+        model_family: str,
+        max_prompt_characters: int,
+        max_tokens: int,
+    ) -> PromptPreflightEvidence:
+        """Wrap one counter finding with the route's identity and its profile limits."""
+
+        if finding.outcome == "budget_unsupported":
+            return cls(outcome="budget_unsupported", route_id=route_id, model_family=model_family)
+        return cls(
+            outcome=finding.outcome,
+            route_id=route_id,
+            model_family=model_family,
+            prompt_characters=finding.prompt_characters,
+            max_prompt_characters=max_prompt_characters,
+            prompt_tokens=finding.prompt_tokens,
+            max_tokens=max_tokens,
+            error_class=finding.error_class,
+        )
 
     @model_validator(mode="after")
     def validate_measurements(self) -> PromptPreflightEvidence:
         chars, limit = self.prompt_characters, self.max_prompt_characters
+        if self.outcome == "budget_unsupported":
+            if (
+                self.error_class is not None
+                or self.prompt_tokens is not None
+                or self.prompt_characters is not None
+            ):
+                raise ValueError("an unsupported budget records no measurement")
+            return self
         if self.outcome == "compile_failed":
             if self.error_class is None or self.prompt_tokens is not None:
                 raise ValueError("a compile failure names its error class and counted no tokens")
@@ -1341,7 +1381,7 @@ class RequirementAuditCoordinator:
         if self._pre_review_check is not None:
             try:
                 fits = self._pre_review_check(execution.plan, invocation)
-            except (TypeError, ValueError, FluxPromptTokenizerError) as error:
+            except (TypeError, ValueError, PromptCounterSetupError) as error:
                 fits = _preflight_error_evidence(error)
             if fits is not True:
                 reason, preflight = _pre_review_refusal(fits)
@@ -1697,7 +1737,7 @@ class RequirementAuditCoordinator:
         elif self._pre_review_check is not None:
             try:
                 fits = self._pre_review_check(plan, invocation)
-            except (TypeError, ValueError, FluxPromptTokenizerError) as error:
+            except (TypeError, ValueError, PromptCounterSetupError) as error:
                 fits = _preflight_error_evidence(error)
             if fits is not True:
                 reason, preflight = _pre_review_refusal(fits)
@@ -2612,7 +2652,7 @@ def _pre_review_refusal(
     if isinstance(fits, PromptPreflightEvidence):
         return fits.reason_code, fits
     # A plain refusal keeps the generic budget code; a string is the check's own fixed code.
-    return (fits if type(fits) is str else "flux_prompt_budget_unsupported"), None
+    return (fits if type(fits) is str else PROMPT_BUDGET_UNSUPPORTED), None
 
 
 def _blocked(

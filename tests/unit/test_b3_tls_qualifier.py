@@ -182,13 +182,13 @@ def _bound_report(
     # The B3 qualifier marks the evidence it publishes with the security schema it binds.
     if marked:
         payload["loopback_test_security_schema"] = LOOPBACK_SERVED_SECURITY_SCHEMA
-    if binding.qwen_prompt_contract is not None:
+    if binding.reference_tag_style is not None:
         # R3-A1: a Qwen route binds v7 evidence, which also records the route's image
         # tag style; v6 now names only the V06 prompt contract.
         payload["evidence_revision"] = "openai_images_edit_probe_v7"
         payload["prompt_projection"] = binding.prompt_projection
         payload["reference_tag_style"] = binding.reference_tag_style
-        payload["qwen_prompt_contract"] = binding.qwen_prompt_contract.model_dump(mode="json")
+        payload["prompt_contract"] = binding.prompt_contract.model_dump(mode="json")
     kind = CAPACITY_ONE_REPORT_KIND if route_id == CAPACITY_ONE_ROUTE else MICRO_BATCH_REPORT_KIND
     report = _report(editor, payload, route_id=route_id, kind=kind, project_root=tmp_path)
     report.update(
@@ -1303,8 +1303,7 @@ _MANAGED_ONLY_FIELDS = [
     "strength",
     "qwen_image",
     "warm_pool",
-    "flux_prompt_contract",
-    "qwen_prompt_contract",
+    "prompt_contract",
 ]
 
 
@@ -1313,7 +1312,7 @@ def _as_external_listener(managed: dict[str, Any]) -> dict[str, Any]:
     for name in _MANAGED_ONLY_FIELDS:
         external[name] = None
     external.update(
-        flux_prompt_projections=[],
+        prompt_projections=[],
         reference_evaluation_enabled=False,
         reference_hard_limit=0,
         reference_soft_limit=0,

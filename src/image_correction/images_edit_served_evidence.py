@@ -214,6 +214,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "flux_reference_prompt.py",
     "flux_correction_prompt.py",
     "flux_prompt_preflight.py",
+    "prompt_contract.py",
+    "prompt_budget.py",
     "flux_prompt_contract.py",
     "edit_compiler.py",
     # R2 WP12-B2c: the capped FLUX reference listener (decision 59) this driver serves, and

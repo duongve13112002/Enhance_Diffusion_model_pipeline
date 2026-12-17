@@ -77,11 +77,12 @@ from .images_edit_served_evidence import (
     CAPACITY_ONE_REPORT_TEST,
 )
 from .openai_images_editor import (
-    QWEN_IMAGES_EDIT_EVIDENCE_REVISION,
     ManagedListenerBudget,
     OpenAIImagesEditCapabilityEvidence,
 )
+from .prompt_contract import family_for_variant
 from .qualification_settings import QualificationCriteria
+from .qwen_prompt_contract import QWEN_MODEL_FAMILY
 
 # The report identity and hash scope live in ``images_edit_served_evidence``, which
 # composition re-checks without importing this driver (R2 WP12-B2d).
@@ -321,10 +322,12 @@ def build_capacity_one_evidence(
 
     if capabilities.model_id != plan_binding.model:
         raise ImagesEditQualificationError("served model identity differs from the binding")
+    family = family_for_variant(plan_binding.model_variant)
     if (
-        plan_binding.model_variant != "qwen-image-2.1"
-        or plan_binding.qwen_prompt_contract is None
-        or capabilities.qwen_prompt_contract != plan_binding.qwen_prompt_contract
+        family is None
+        or family.model_family != QWEN_MODEL_FAMILY
+        or plan_binding.prompt_contract is None
+        or capabilities.prompt_contract != plan_binding.prompt_contract
     ):
         raise ImagesEditQualificationError("served Qwen prompt contract differs from the binding")
     if (
@@ -354,7 +357,7 @@ def build_capacity_one_evidence(
     try:
         return OpenAIImagesEditCapabilityEvidence(
             reference_manifest_required=plan_binding.reference_manifest_required,
-            evidence_revision=QWEN_IMAGES_EDIT_EVIDENCE_REVISION,
+            evidence_revision=family.current_evidence_revision,
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,
             protocol_revision=plan_binding.protocol_revision,
@@ -395,8 +398,7 @@ def build_capacity_one_evidence(
             capacity_rejection_observed=True,
             reference_prompt_projection=None,
             prompt_projection=plan_binding.prompt_projection,
-            flux_prompt_contract=None,
-            qwen_prompt_contract=plan_binding.qwen_prompt_contract,
+            prompt_contract=plan_binding.prompt_contract,
             reference_tag_style=plan_binding.reference_tag_style,
             managed_listener_budget=listener_budget,
         )

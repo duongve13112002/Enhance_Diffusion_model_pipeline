@@ -47,6 +47,7 @@ from tests.support.profile_identity_history import (
     pre_c13le_concept_repair_profile_bytes,
     pre_cqual_rate_profile_bytes,
     pre_n5_source_selector_scope_profile_bytes,
+    pre_n7gen1_base_profile_bytes,
     pre_plretry_fresh_profile_bytes,
     pre_reffix_base_profile_bytes,
     pre_retfix_base_profile_bytes,
@@ -130,7 +131,10 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
                 pre_b1fix_base_profile_bytes(
                     pre_929_930_base_profile_bytes(
                         pre_936_reread_profile_bytes(
-                            pre_plretry_fresh_profile_bytes(path.read_bytes())
+                            # n7gen1 (decision 994) is the newest change: reversed first.
+                            pre_plretry_fresh_profile_bytes(
+                                pre_n7gen1_base_profile_bytes(path.read_bytes())
+                            )
                         )
                     )
                 )

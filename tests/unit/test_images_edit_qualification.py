@@ -224,8 +224,8 @@ def _flux_capabilities(max_references: int = 2) -> EditorCapabilities:
         runtime_revision=FLUX2_RUNTIME_REVISION,
         reference_support=ReferenceSupport.MULTIPLE,
         max_reference_images=max_references,
-        flux_prompt_contract=fake_contract(),
-        flux_prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v2"),
+        prompt_contract=fake_contract(),
+        prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v2"),
     )
     return EditorCapabilities.model_validate(payload)
 
@@ -501,8 +501,7 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         mask_encoding=binding.mask_encoding,
         extension_fields=frozenset(binding.extension_fields),
         prompt_projection=binding.prompt_projection,
-        flux_prompt_contract=binding.flux_prompt_contract,
-        qwen_prompt_contract=binding.qwen_prompt_contract,
+        prompt_contract=binding.prompt_contract,
         reference_tag_style=binding.reference_tag_style,
         source_size_multiple=binding.source_size_multiple,
         production_qualification=binding.production_qualification,
@@ -646,7 +645,7 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
     config = _load_with_binding(tmp_path, binding, evidence)
     assert config.capability_evidence.managed_listener_budget == budget
     # The evidence names the projection its reference edit exercised, never another one.
-    with pytest.raises(ImagesEditQualificationError, match="Qwen prompt capability differs"):
+    with pytest.raises(ImagesEditQualificationError, match="listener prompt capability differs"):
         build_capability_evidence(
             binding.model_copy(update={"prompt_projection": "sdxl_clip_v1"}),
             capabilities,

@@ -495,7 +495,7 @@ async def test_review_mode_shows_the_final_plan_and_the_attempt_records(tmp_path
 
 @pytest.mark.parametrize(
     ("verdict", "reason"),
-    [(False, "flux_prompt_budget_unsupported"), ("route_prompt_too_long", "route_prompt_too_long")],
+    [(False, "prompt_budget_unsupported"), ("route_prompt_too_long", "route_prompt_too_long")],
 )
 async def test_a_refusal_of_an_accepted_replan_names_the_replanned_plan(
     tmp_path: Path, verdict: bool | str, reason: str

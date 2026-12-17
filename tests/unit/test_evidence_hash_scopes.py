@@ -842,7 +842,14 @@ def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_one() -
         "flux_reference_prompt": "import_error",
         "reference_downscale": "import_error",
     }
-    production = {control: "imported", **dict.fromkeys(omitted, "import_error")}
+    # Since n7gen1 the production composition reaches the FLUX counter only through the
+    # prompt-budget registry, which imports it lazily, so its absence no longer breaks the
+    # import (the hash scope still lists it: the registry loads it at run time).
+    production = {
+        control: "imported",
+        **dict.fromkeys(omitted, "import_error"),
+        "flux_prompt_tokens": "imported",
+    }
     assert results == {
         "flux2_private_http": qualification,
         "qwen21_qualification": qualification,

@@ -646,10 +646,12 @@ def generation_listener_digest(local: Any) -> str:
         if local.qwen_image is not None
         else None
     )
+    # One generic contract block for every tokenizer-bound listener (decision 994).
+    if local.prompt_contract is not None:
+        material["prompt_contract"] = values["prompt_contract"]
     if local.backend == "flux2_klein_native_mask":
         if local.safetensors_package is not None:
             material["safetensors_package"] = values["safetensors_package"]
-        material["flux_prompt_contract"] = values["flux_prompt_contract"]
         for name in (
             "text_encoder_artifact_repository",
             "text_encoder_artifact_revision",

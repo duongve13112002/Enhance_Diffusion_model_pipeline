@@ -53,6 +53,7 @@ from .config import (
     FLUX2_KLEIN_REPOSITORY,
     FLUX2_KLEIN_REVISION,
 )
+from .flux_prompt_contract import FLUX_MODEL_FAMILY
 from .model_artifacts import (
     ArtifactManifestError,
     ArtifactRole,
@@ -60,11 +61,19 @@ from .model_artifacts import (
     load_artifact_manifest,
 )
 from .paths import ProjectPathError, ProjectPaths
+from .prompt_budget import (
+    PROMPT_TOKENIZER_SETUP_CODE,
+    PROMPT_TOO_LONG_CODE,
+    CounterAdapter,
+    PromptBudgetFinding,
+    PromptBudgetRoute,
+    PromptCounterSetupError,
+    SentEnvelope,
+    register_counter_adapter,
+)
+from .prompt_contract import PromptContract
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 
-# Stable refusal and setup codes (protocol-bound).
-PROMPT_TOO_LONG_CODE: Final = "prompt_too_long"
-PROMPT_TOKENIZER_SETUP_CODE: Final = "prompt_tokenizer_setup_required"
 # Protocol-bound parser limit of one approved tokenizer file (the largest, tokenizer.json,
 # is 11.4 MB); the manifest's exact size is enforced as well.
 _MAX_TOKENIZER_FILE_BYTES: Final = 64 * 1024 * 1024
@@ -89,7 +98,7 @@ _SPECIAL_TOKEN_NAMES: Final = (
 )
 
 
-class FluxPromptTokenizerError(RuntimeError):
+class FluxPromptTokenizerError(PromptCounterSetupError):
     """The approved FLUX.2 Klein tokenizer is missing, changed or cannot count a prompt."""
 
     code = PROMPT_TOKENIZER_SETUP_CODE
@@ -181,6 +190,97 @@ class FluxPromptTokenCounter:
         """Return whether ``prompt`` reaches the text encoder without truncation."""
 
         return self.count(prompt) <= self.limit
+
+    # ``PromptBudgetCounter`` protocol (``prompt_budget``): this class is the FLUX adapter.
+    model_family = FLUX_MODEL_FAMILY
+
+    @property
+    def max_prompt_tokens(self) -> int:
+        return self.limit
+
+    def matches(self, contract: PromptContract, model_variant: str) -> bool:
+        return (
+            self.model_variant == model_variant
+            and self.limit == contract.max_prompt_tokens
+            and self.manifest_sha256 == contract.tokenizer.manifest_sha256
+        )
+
+    def check_sent(
+        self,
+        prompt: str,
+        *,
+        sizes: Sequence[tuple[int, int]],
+        max_prompt_characters: int,
+        envelope: SentEnvelope,
+    ) -> PromptBudgetFinding | None:
+        del sizes, envelope  # The FLUX encoder reads text only.
+        if len(prompt) > max_prompt_characters:
+            return PromptBudgetFinding("characters_exceeded", PROMPT_TOO_LONG_CODE)
+        try:
+            if self.fits(prompt):
+                return None
+        except FluxPromptTokenizerError:
+            return PromptBudgetFinding("compile_failed", PROMPT_TOKENIZER_SETUP_CODE)
+        return PromptBudgetFinding("tokens_exceeded", PROMPT_TOO_LONG_CODE)
+
+    def preflight(
+        self,
+        route: PromptBudgetRoute,
+        plan: Any,
+        *,
+        source_size: tuple[int, int],
+        references: Any,
+        support_request: Any,
+        rewritten_intent: Any,
+        glossary: Any,
+    ) -> PromptBudgetFinding | None:
+        """Measure the compiled prompt against the route's limits (``None``: it fits).
+
+        The finding names which of the three failures happened (too many characters, too many
+        tokens, a compiler or tokenizer error) with the measured values, so a refusal can be
+        replayed without the plan.
+        """
+
+        del source_size, support_request
+        from .flux_prompt_preflight import compile_flux_plan_prompt
+        from .reference_prompt_compiler import ReferencePromptError
+        from .requirement_planner import provider_failure_detail
+
+        characters: int | None = None
+        try:
+            prompt = compile_flux_plan_prompt(
+                plan,
+                projection=route.projection,
+                mask_transport=route.mask_transport,
+                references=references,
+                rewritten_intent=rewritten_intent,
+                glossary=glossary,
+            )
+            characters = len(prompt)
+            if characters > route.max_prompt_characters:
+                return PromptBudgetFinding(
+                    "characters_exceeded",
+                    PROMPT_TOO_LONG_CODE,
+                    prompt_characters=characters,
+                )
+            if self.fits(prompt):
+                return None
+            # ``fits`` decides; the count only measures the refusal for its evidence.
+            return PromptBudgetFinding(
+                "tokens_exceeded",
+                PROMPT_TOO_LONG_CODE,
+                prompt_characters=characters,
+                prompt_tokens=self.count(prompt),
+            )
+        except ReferencePromptError:
+            raise
+        except (TypeError, ValueError, FluxPromptTokenizerError) as error:
+            return PromptBudgetFinding(
+                "compile_failed",
+                PROMPT_TOKENIZER_SETUP_CODE,
+                prompt_characters=characters,
+                error_class=provider_failure_detail(error).partition(":")[0],
+            )
 
 
 class _PinnedChatTokenizer:
@@ -456,6 +556,38 @@ def _verify_tokenizer_files(
         verified[name] = data
     return verified
 
+
+def _load_flux_counter(
+    paths: ProjectPaths,
+    *,
+    contract: PromptContract,
+    model_variant: str,
+    tokenizer_path: str | Path,
+) -> FluxPromptTokenCounter:
+    try:
+        return load_flux_prompt_token_counter(
+            paths,
+            model_variant=model_variant,
+            tokenizer_path=tokenizer_path,
+            limit=contract.max_prompt_tokens,
+        )
+    except FluxPromptTokenizerUnapprovedError as error:
+        # QA P3-3: no file the operator installs can fix this, so none is suggested.
+        raise PromptCounterSetupError(
+            "the FLUX.2 Klein prompt tokenizer cannot be set up: no approved tokenizer "
+            f"manifest exists for model variant {model_variant}"
+        ) from error
+    except FluxPromptTokenizerError as error:
+        raise PromptCounterSetupError(
+            "the FLUX.2 Klein prompt tokenizer is not set up: install the approved "
+            "tokenizer files at the configured prompt_tokenizer_path"
+        ) from error
+
+
+# The merged VLM call names its edit target with this artifact-bound label.
+register_counter_adapter(
+    CounterAdapter(model_family=FLUX_MODEL_FAMILY, target_label="flux2", load=_load_flux_counter)
+)
 
 __all__ = [
     "PROMPT_TOKENIZER_SETUP_CODE",
