@@ -214,7 +214,7 @@ def test_contextual_prompt_aligns_preservation_rules_and_bumps_v16_revisions() -
     )
     assert v16_edit.prompt_revision == "REQUIREMENT_LEDGER_V50"
     assert v16_gen.prompt_revision == "REQUIREMENT_LEDGER_V51"
-    assert v15_edit.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V52"
+    assert v15_edit.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V53"
     for rendered in (v16_edit, v16_gen):
         assert "A preservation constraint is an unflagged negative." not in rendered.system_text
         assert "Cover all meaningful edit text" not in rendered.system_text

@@ -1825,3 +1825,89 @@ def test_a_local_arm_reader_call_never_sees_a_true_cloud_policy(
     run, seen = run_reader_with_policy_probe(monkeypatch, profile())
     assert seen == [(False, READER_CLOUD_NOT_ALLOWED)]
     assert run.reader_status == "failed"
+
+
+def run_planner_failure(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> m.RowRun:
+    """One row whose planner call raises ``error`` (labelled double: no live reply)."""
+
+    import image_correction.generation_planning as planning_module
+
+    async def planner_double(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(planning_module, "plan_generation_prompt", planner_double)
+    item, _ = correct_n01()
+    execute = m.live_executor(SimpleNamespace(planner=object(), second_reader=object()), profile())
+
+    async def once() -> m.RowRun:
+        return await execute(item)
+
+    return asyncio.run(once())
+
+
+def raised(make: Any) -> BaseException:
+    try:
+        make()
+    except BaseException as error:  # the test needs the live traceback
+        return error
+    raise AssertionError("the probe did not raise")
+
+
+def test_a_planner_key_error_records_class_key_shape_and_site(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """lmf691 row B05 stored only ``KeyError``: the record now names the key shape and site."""
+
+    failure = raised(lambda: {(29, 30): 1}[(29, 31)])
+    run = run_planner_failure(monkeypatch, failure)
+    assert run.planner_status == "error"
+    assert run.detail["error"] == "KeyError"
+    assert run.detail["error_message"] == "missing key (29, 31)"
+    site = str(run.detail["error_site"])
+    assert site.startswith("tests/unit/test_lmf691_negation.py:")
+    assert site.rsplit(":", 1)[1].isdigit()
+
+
+def test_a_failure_record_never_carries_reply_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "REPLY-TEXT-THAT-MUST-NOT-LEAK"
+    run = run_planner_failure(monkeypatch, raised(lambda: {}[secret]))
+    assert secret not in json.dumps(run.detail)
+    assert run.detail["error_message"] == f"missing key <str len {len(secret)}>"
+    invalid = raised(lambda: RequirementPlannerPayload.model_validate({"contract_version": secret}))
+    assert isinstance(invalid, ValidationError)
+    run = run_planner_failure(monkeypatch, invalid)
+    assert secret not in json.dumps(run.detail)
+    assert str(run.detail["error_message"]).startswith(f"{invalid.error_count()} validation errors")
+
+
+def test_a_long_failure_message_is_one_bounded_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = run_planner_failure(monkeypatch, OSError("lease\nlost " + "x" * 1000))
+    message = str(run.detail["error_message"])
+    assert "\n" not in message and len(message) == m.FAILURE_MESSAGE_CHARACTERS
+    assert run.detail["error"] == "OSError"
+
+
+def test_a_reader_exception_records_message_and_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    import image_correction.auto_reference_negation_judge as judge_module
+    import image_correction.generation_planning as planning_module
+
+    item, _ = correct_n01()
+    ledger = double_ledger(item, [("red car", "affirmative", 0), ("people", "negative", 0)])
+
+    async def planner_double(*_args: Any, **_kwargs: Any) -> RequirementLedger:
+        return ledger
+
+    def reader_raises(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("lease lost")
+
+    monkeypatch.setattr(planning_module, "plan_generation_prompt", planner_double)
+    monkeypatch.setattr(judge_module, "run_negation_judgement", reader_raises)
+    execute = m.live_executor(SimpleNamespace(planner=object(), second_reader=object()), profile())
+
+    async def once() -> m.RowRun:
+        return await execute(item)
+
+    run = asyncio.run(once())
+    assert run.detail["reader_error"] == "OSError"
+    assert run.detail["reader_error_message"] == "lease lost"
+    assert str(run.detail["reader_error_site"]).startswith("tests/unit/test_lmf691_negation.py:")

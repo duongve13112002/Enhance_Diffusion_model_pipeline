@@ -4070,6 +4070,11 @@ def negative_scope_baseline(
         ):
             participantless_spans.add((item.start, item.end))
             continue
+        if any(dep not in ids for dep in item.explicit_dependencies or ()) or (
+            isinstance(item.negative_target, tuple) and item.negative_target not in ids
+        ):
+            # A participant the binder refused has no durable identity: no baseline, no raise.
+            return None
         row = _bound_carrier_row(item, ids[_bound_key(item)], ids)
         metadata = (tuple(sorted(row.depends_on)), row.requested_edit, item.change_kind)
         if row.negative_target is None:
@@ -5131,6 +5136,19 @@ def _scope_issues(
     discharged: Sequence[BoundRequirement],
 ) -> tuple[PlannerIssue, ...]:
     ids = {key: _bound_requirement_id(original, item) for key, item in bound.items()}
+    # A model dependency or entity target that names a typed negative, or an item the binder
+    # already refused, has no carrier key here; the reply is refused as unbound, never read blind.
+    unbound = tuple(
+        PlannerIssue(
+            "binding_unbound", item.segment.index, "Model dependency is unbound.", first[key]
+        )
+        for key, item in bound.items()
+        if any(dep not in ids for dep in item.explicit_dependencies or ())
+        or any(carrier not in bound for carrier in item.explicit_carriers or ())
+        or (isinstance(item.negative_target, tuple) and item.negative_target not in ids)
+    )
+    if unbound:
+        return unbound
     # An order's covered removal establishes which participant is consumed. Leave all
     # other edges visible to the scope check, including dependencies of retained rows.
     covered_targets = {

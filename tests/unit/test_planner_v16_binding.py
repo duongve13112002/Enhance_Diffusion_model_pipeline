@@ -1161,7 +1161,7 @@ def test_v15_wire_and_claude_prompt_projection_pins() -> None:
             )
     assert (
         digest(canonical(rows))
-        == "1291bd13264553bd89e7076b807571bf833dc0236aade4496767947d575cc412"
+        == "15af57ce66931200cc1f882eb9b5e7a21e162cc737e5c91682a5e6ee2df3ee88"
     )
 
 
@@ -1333,7 +1333,7 @@ def test_v16_prompt_guidance_covers_count_boundary_negatives_and_quantifier_spli
         wire_revision="v15",
     )
     assert v16.prompt_revision == "REQUIREMENT_LEDGER_V51"
-    assert v15.prompt_revision == "REQUIREMENT_LEDGER_V52"
+    assert v15.prompt_revision == "REQUIREMENT_LEDGER_V53"
     assert "negative_target predicate" in v16.system_text
     assert "never use an integer negative_target unless that entity" in v16.system_text
     assert "Keep leading quantifiers and classifiers out of entity spans" in v16.system_text

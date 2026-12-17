@@ -44,10 +44,12 @@ import math
 import os
 import sys
 import time
+import traceback
 import unicodedata
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
@@ -789,6 +791,58 @@ def ledger_detail(ledger: Any) -> dict[str, Any]:
     }
 
 
+FAILURE_MESSAGE_CHARACTERS: Final = 200  # protocol-bound: one bounded line in a stored record
+_PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
+
+
+def _key_shape(key: object) -> str:
+    """A lookup key without model-derived text: numbers and enums stay, strings become lengths."""
+
+    if isinstance(key, str):
+        return f"<str len {len(key)}>"
+    if isinstance(key, tuple):
+        return "(" + ", ".join(_key_shape(item) for item in key) + ")"
+    if isinstance(key, (bool, int, float, Enum)) or key is None:
+        return repr(key)
+    return f"<{type(key).__name__}>"
+
+
+def _failure_message(error: BaseException) -> str:
+    if isinstance(error, ValidationError):
+        kinds = sorted({str(item["type"]) for item in error.errors(include_input=False)})
+        return f"{error.error_count()} validation errors: {', '.join(kinds)}"
+    if isinstance(error, KeyError) and error.args:
+        return f"missing key {_key_shape(error.args[0])}"
+    return " ".join(str(error).split())[:FAILURE_MESSAGE_CHARACTERS]
+
+
+def _failure_site(error: BaseException) -> str | None:
+    """The innermost frame inside this checkout (``path:line``), else the innermost frame."""
+
+    frames = traceback.extract_tb(error.__traceback__)
+    for frame in reversed(frames):
+        try:
+            relative = Path(frame.filename).resolve().relative_to(_PROJECT_ROOT)
+        except ValueError:
+            continue
+        return f"{relative.as_posix()}:{frame.lineno}"
+    return f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else None
+
+
+def failure_record(prefix: str, error: BaseException) -> dict[str, str | None]:
+    """The class name (the key older reports read), a bounded message and the failing site.
+
+    The message never carries reply text: a missing key is described by its shape and a
+    validation error by its count and codes (a bare ``KeyError`` hid lmf691 row B05's cause).
+    """
+
+    return {
+        prefix: type(error).__name__,
+        f"{prefix}_message": _failure_message(error),
+        f"{prefix}_site": _failure_site(error),
+    }
+
+
 def live_executor(runtime: Any, profile: Profile) -> RowExecutor:
     """The production planner and second reader of the composed runtime (GPU path)."""
 
@@ -818,7 +872,7 @@ def live_executor(runtime: Any, profile: Profile) -> RowExecutor:
                 "not_run",
                 profile.planner_attempts,
                 0,
-                {"error": type(error).__name__},
+                dict(failure_record("error", error)),
             )
         detail = ledger_detail(ledger)
         planner_calls = len(ledger.planner_attempts)
@@ -847,7 +901,7 @@ def live_executor(runtime: Any, profile: Profile) -> RowExecutor:
             # The reader is a synchronous leased client call; keep it off the event loop.
             judged = await asyncio.to_thread(read)
         except Exception as error:  # the row keeps its planner evidence; the run is incomplete
-            detail["reader_error"] = type(error).__name__
+            detail.update(failure_record("reader_error", error))
             detail["seconds"] = round(time.perf_counter() - started, 3)
             # A call may have been sent before the failure: count it against the cap.
             return RowRun(

@@ -34,14 +34,16 @@ GOLDENS = {
     # n7fix6 (V52, generation probe): the edit-only passages are replaced for a generation job,
     # the structure text and counted-noun illustrations are added; the generation schema no
     # longer offers object_remove/object_replace or a selector item.
+    # n7fix7 (V53): the structure text gains the shared-clause and relation-negative sentences
+    # (+149 bytes); the schema bytes are unchanged.
     False: (
-        2671,
-        "e4c234971976401379b40b9131660e828d94467d35dea9d365ffd84299365d28",
+        2820,
+        "8f2240786b9d92bee8bb83401ab7cb9df202b5d160178b98833dc528fee7a3c7",
         "7b30f7c42e7e06e2f054471285f0e92bfe2191853c6567bb573e11c6b74c28a2",
     ),
     True: (
-        4251,
-        "81989a7b00779ff48b507fa566f7d4957d0a7d045953594c1fdd2ab9594fc53d",
+        4400,
+        "4797fd645f0c95eae8700a1c4f534ed108a1271e121364ebc784bf151ed51d86",
         "55f44f6ed2ceda80605d7a3a5d4f72a37053c3c98203c89c72f24071d374f03a",
     ),
 }
@@ -118,14 +120,14 @@ def test_planner_prompt_and_v15_schema_goldens(required, record_property):
     )
     record_property("golden", actual)
     record_property("versioned_wire_sha256", versioned_hash)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V52"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V53"
     assert request["output_schema_revision"] == "requirement-planner-wire-v15"
     assert request["output_schema_sha256"] == versioned_hash
     assert (
         rendered.sha256
         == {
-            False: "f1f6c9e0643923b9d1c5e9e95e4c056f702906551d6c07155e50d070e76f0cb8",
-            True: "48c0a720b924128f338ec6f73aefde31b59cafcae032965f945aa71ec6313ae6",
+            False: "540a75d209a613eb12b253b78308c03434f62b841e97b499b0ca4f614a05df36",
+            True: "c24388a336ec60f1a8d04a6838bcdd57e7229578b9a5d7243ffc5b46d193f444",
         }[required]
     )
     assert actual == (size, prompt_hash, wire_hash)

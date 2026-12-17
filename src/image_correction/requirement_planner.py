@@ -159,7 +159,9 @@ from image_correction.vlm_provider_ids import (
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 # V52 (n7fix6) = V35 plus the v15 structure sentences, the count-noun illustrations and, for a
 # job that is not an edit, the generation sentence and the schema offer without removal/swap.
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V52"
+# V53 (n7fix7) adds two structure sentences: negatives sharing one clause use that whole clause,
+# and a relation negative uses predicate with both participants in depends_on.
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V53"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
 # Wire v16 generation (V47 before n7fix6) and the wire v16 retag repair (V48 before n7fix6).
 PLANNER_V16_GENERATION_REVISION: Final = "REQUIREMENT_LEDGER_V51"
@@ -3003,7 +3005,9 @@ _PLANNER_EDIT_REPLY_TEXT = (
 _PLANNER_V15_STRUCTURE_TEXT = (
     " A count excerpt holds its quantity and counted noun, never a bare quantifier. A"
     " negative_target index names an entity inside the negative's own excerpt; otherwise use"
-    " predicate and name the entity in depends_on."
+    " predicate and name the entity in depends_on (a negative about where or how something is"
+    " names both participants). Negatives sharing one negation clause all use that whole clause"
+    " as the excerpt."
 )
 # n7fix6: a generation job describes an image to create. The schema offer drops object_remove,
 # object_replace and any source selector for it (``offered_change_kinds``); this sentence says
@@ -3023,7 +3027,7 @@ _PLANNER_OPERATION_REPAIR_TEXT = (
     " Preserve all declared operation roles and their bindings, including the edit kind."
 )
 # Artifact-bound instructions for the first repair of an eligible operation.
-PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V54"
+PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V55"
 OPERATION_RETAG_REPAIR_TEXT: Final = (
     " Reread the original request independently. If it asks for an in-place property change, "
     "you may change only the indicated entity's change_kind from object_replace to attribute. "

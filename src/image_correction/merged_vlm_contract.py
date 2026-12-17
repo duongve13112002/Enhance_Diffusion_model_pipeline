@@ -73,9 +73,13 @@ if TYPE_CHECKING:
 # every ``language_fields`` mode).
 MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v22"
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v23"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v24"
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v25"
 _SELECTOR_TEMPLATE_DIGESTS: Final = {
+    # n7fix7 added two sentences to the planner structure text, so v22 and v23 keep the digests
+    # their stored evidence was written under.
+    "merged_vlm_v22": "9c964ed010d73307e87efbb171583f71bc921105fe08ae864da55a0f1b919607",
+    "merged_vlm_v23": "a5716fed086bf76d0d6520e7807c50b7ff4d8a45aab8daa50fc83239515469f1",
     # n7fix6 moved the planner illustrations and added the planner structure and generation text,
     # so v20 and v21 keep the digests their stored evidence was written under.
     "merged_vlm_v20": "f14464b7e7a1f11be4d2a28dc44d16f04ec0a0026e262d41cb337be74a13b21f",

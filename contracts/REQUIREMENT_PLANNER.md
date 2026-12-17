@@ -17,7 +17,7 @@ removed/replaced targets strictly to `source_selectors` + `retained_anchors` wit
 `negative` rows while reserving `kind="identity"` for proper named subjects rather than generic
 category descriptors on `object_add` replacements) for the standalone Claude, Gemini and local
 Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V53` (v15 uses
-`REQUIREMENT_LEDGER_RETAG_REPAIR_V54`) and covers two forms, each with the same bound (entities and
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V55`) and covers two forms, each with the same bound (entities and
 spans kept, only one tag changed, never more authority): an `object_replace` entity that should be an
 `attribute`, and (n7fix6) a removal `negative` whose `change_kind` is `object_remove` while its
 `object_replace` entity says swap, retagged to the entity's. The proof records its `form`
@@ -154,7 +154,7 @@ and existing consent, deadline and budget gates. See the
 
 ## Payload v5, wire v15 and shared graph rules
 
-v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V52` (n7fix6: the shared structure text, the illustrations with their counted noun inside the excerpt, and the generation offer; formerly `V35`)
+v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V53` (n7fix7: two more structural clauses on shared negation clauses and relation negatives; n7fix6: the shared structure text, the illustrations with their counted noun inside the excerpt, and the generation offer; formerly `V35`)
 in both language-field modes (`clearstate` updates the shared clarification instruction to name
 `clear`, `usable` and `none` while condensing `_PLANNER_SYSTEM_TEXT` to stay within the
 configured slot byte budget).

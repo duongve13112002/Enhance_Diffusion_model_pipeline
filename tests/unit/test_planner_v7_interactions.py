@@ -308,7 +308,7 @@ def test_the_current_prompt_carries_both_instructions_in_the_agreed_order() -> N
     )
     offsets = [text.index(instruction) for instruction in instructions]
     assert offsets == sorted(offsets)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V52"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V53"
     assert (
         json.loads(rendered.user_text)["output_schema_revision"] == "requirement-planner-wire-v15"
     )
