@@ -75,7 +75,11 @@ def _route_fits(
 
     size = SimpleNamespace(width=64, height=64)
     finding = _route_budget_finding(
-        routes, route_id, plan, size, context  # type: ignore[arg-type]
+        routes,
+        route_id,
+        plan,
+        size,
+        context,  # type: ignore[arg-type]
     )
     return finding is None
 
