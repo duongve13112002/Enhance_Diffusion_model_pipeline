@@ -74,7 +74,10 @@ def _route_fits(
     from image_correction.correction_production import _route_budget_finding
 
     size = SimpleNamespace(width=64, height=64)
-    return _route_budget_finding(routes, route_id, plan, size, context) is None  # type: ignore[arg-type]
+    finding = _route_budget_finding(
+        routes, route_id, plan, size, context  # type: ignore[arg-type]
+    )
+    return finding is None
 
 
 TOKENIZER = ROOT / "models/editors/flux2-klein-native-mask/components/tokenizer"

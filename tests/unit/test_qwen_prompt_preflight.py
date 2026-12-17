@@ -460,7 +460,9 @@ def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
 
     class RecordingCounter(_DoubleCounter):
         # R2 P4a: pre-review budgets read the pinned condition resolution for references.
-        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:  # type: ignore[override]
+        def check(  # type: ignore[override]
+            self, _prompt: str, *, condition_sizes: object, **_kwargs: object
+        ) -> None:
             recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
 
     double = RecordingCounter(counter.contract)
@@ -521,7 +523,9 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     class RecordingCounter(_DoubleCounter):
         """Test double: records the counted conditions and can refuse the budget."""
 
-        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:  # type: ignore[override]
+        def check(  # type: ignore[override]
+            self, _prompt: str, *, condition_sizes: object, **_kwargs: object
+        ) -> None:
             recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
             if refuse["over"]:
                 raise QwenPromptError(QWEN21_PROMPT_TOO_LONG, "test double: frames exceeded")
@@ -696,7 +700,9 @@ def test_registration_and_import_count_the_exact_reference_sizes(
 
         squares_only = False
 
-        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:  # type: ignore[override]
+        def check(  # type: ignore[override]
+            self, _prompt: str, *, condition_sizes: object, **_kwargs: object
+        ) -> None:
             sizes = tuple(condition_sizes)  # type: ignore[arg-type]
             recorded.append(sizes)
             if self.squares_only and any(width != height for width, height in sizes[1:]):

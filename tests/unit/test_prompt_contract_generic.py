@@ -59,7 +59,8 @@ def test_the_token_limit_is_an_editable_per_model_profile_value(limit: int) -> N
     assert PromptContract.model_validate(flux).max_prompt_tokens == limit
     local = _local("flux2-klein")
     local["prompt_contract"]["max_prompt_tokens"] = limit
-    assert LocalEditorSettings.model_validate(local).prompt_contract.max_prompt_tokens == limit  # type: ignore[union-attr]
+    contract = LocalEditorSettings.model_validate(local).prompt_contract
+    assert contract.max_prompt_tokens == limit  # type: ignore[union-attr]
     qwen = _qwen_contract()
     qwen["max_prompt_tokens"] = limit
     assert PromptContract.model_validate(qwen).max_prompt_tokens == limit
