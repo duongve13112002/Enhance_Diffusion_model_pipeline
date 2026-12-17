@@ -109,16 +109,20 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
         contract._PLANNER_SCHEMA_TOKEN,
         contract._MERGED_PLAN_SCHEMA_PATH,
         contract._PLANNER_EDIT_OPERATION_TEXT,
+        contract._PLANNER_V15_STRUCTURE_TEXT,
+        contract._PLANNER_GENERATION_TEXT,
+        contract._GENERATION_FLAGS_TEXT,
+        contract._GENERATION_SELECTORS_TEXT,
     ]
 
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    # clearstate: the shared planner text (V35) changed.
-    current = "f14464b7e7a1f11be4d2a28dc44d16f04ec0a0026e262d41cb337be74a13b21f"
+    # n7fix6: the illustrations and the planner structure and generation text changed (V52).
+    current = "9c964ed010d73307e87efbb171583f71bc921105fe08ae864da55a0f1b919607"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
-    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v20"
+    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v22"
 
 
 def test_the_repair_rule_block_forbids_loosening_and_names_no_deployment_choice() -> None:

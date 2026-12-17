@@ -237,6 +237,13 @@ OPERATION_ISSUE_CODES: frozenset[OperationIssueCode] = frozenset(
         "operation_attachment_conflict",
     }
 )
+# Protocol-bound names of the two bounded retag repairs (n7fix6).
+OperationRetagForm = Literal["entity_attribute", "removal_negative"]
+# The one refusal each form may repair, and nothing else.
+_RETAG_FORM_ISSUE: Final[Mapping[OperationRetagForm, OperationIssueCode]] = {
+    "entity_attribute": "operation_missing_destination",
+    "removal_negative": "operation_attachment_conflict",
+}
 OPERATION_REPAIR_CHANGED: Final = "operation_repair_changed_binding"
 OPERATION_RETAG_GRANT_REFUSED: Final = "operation_retag_grant_refused"
 
@@ -605,11 +612,21 @@ class OrderCheckEvidence(LedgerModel):
 
 
 class OperationRetagEvidence(LedgerModel):
-    """The accepted retag's source reply and stable application-owned entity identity."""
+    """The accepted retag's source reply and stable application-owned entity identity.
+
+    ``form`` names the one change the repair may make (n7fix6). ``entity_attribute``: the entity
+    ``first_item`` changes from ``object_replace`` to ``attribute``. ``removal_negative``:
+    ``entity_id`` is an ``object_replace`` entity and ``first_item`` its removal negative, whose
+    ``change_kind`` changes from ``object_remove`` to ``object_replace``. Neither form moves a
+    span, an edge or an entity; the default form keeps stored ledgers byte-identical.
+    """
 
     previous_reply_sha256: Sha256Digest
     entity_id: RegistryId
     first_item: StrictInt = Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)
+    form: OperationRetagForm = Field(
+        default="entity_attribute", exclude_if=lambda value: value == "entity_attribute"
+    )
 
 
 class PlannerAttemptEvidence(LedgerModel):
@@ -1718,13 +1735,16 @@ class RequirementLedger(LedgerModel):
             or first.detail is None
             or repair.detail is None
             or len(first.detail.issues) != 1
-            or first.detail.issues[0].code != "operation_missing_destination"
+            or first.detail.issues[0].code != _RETAG_FORM_ISSUE[proof.form]
             or first.detail.issues[0].item != proof.first_item
             or proof.first_item >= len(first.detail.items)
         ):
             raise ValueError("operation retag proof does not name the first refused operation")
         item = first.detail.items[proof.first_item]
         target = rows.get(proof.entity_id)
+        if proof.form == "removal_negative":
+            self._validate_removal_negative_retag(proof, item, target, first.detail, repair.detail)
+            return
         if (
             item.kind is not RequirementKind.ENTITY
             or item.change_kind is not ChangeKind.OBJECT_REPLACE
@@ -1741,6 +1761,49 @@ class RequirementLedger(LedgerModel):
             != 1
         ):
             raise ValueError("operation retag proof does not bind the repaired entity")
+
+    @staticmethod
+    def _validate_removal_negative_retag(
+        proof: OperationRetagEvidence,
+        item: PlannerDetailItem,
+        target: LedgerRequirement | None,
+        first: PlannerAttemptDetail,
+        repair: PlannerAttemptDetail,
+    ) -> None:
+        """The removal negative, and only it, moved from object_remove to its entity's kind."""
+
+        pointer = item.negative_target
+        entity = (
+            first.items[pointer]
+            if isinstance(pointer, int) and pointer < len(first.items)
+            else None
+        )
+        span = None if entity is None else (entity.start, entity.end)
+        if (
+            item.kind is not RequirementKind.NEGATIVE
+            or not item.requested_edit
+            or item.change_kind is not ChangeKind.OBJECT_REMOVE
+            or entity is None
+            or entity.kind is not RequirementKind.ENTITY
+            or entity.change_kind is not ChangeKind.OBJECT_REPLACE
+            or target is None
+            or target.kind is not RequirementKind.ENTITY
+            or target.change_kind is not ChangeKind.OBJECT_REPLACE
+            or (target.source.start, target.source.end) != span
+            or sum(
+                row.kind is RequirementKind.NEGATIVE
+                and row.requested_edit
+                and row.change_kind is ChangeKind.OBJECT_REPLACE
+                and (row.start, row.end) == (item.start, item.end)
+                and isinstance(row.negative_target, int)
+                and row.negative_target < len(repair.items)
+                and (repair.items[row.negative_target].start, repair.items[row.negative_target].end)
+                == span
+                for row in repair.items
+            )
+            != 1
+        ):
+            raise ValueError("operation retag proof does not bind the repaired removal negative")
 
     @property
     def operation_retag(self) -> OperationRetagEvidence | None:
@@ -3078,6 +3141,7 @@ def _planner_declarations_sha256(
     omit_removal_carriers_for: frozenset[Span] = frozenset(),
     participantless_predicate_spans: frozenset[Span] = frozenset(),
     include_non_visual: bool = True,
+    retagged_kind: ChangeKind = ChangeKind.ATTRIBUTE,
 ) -> str | None:
     if payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
         return _contextual_declarations_sha256(
@@ -3090,6 +3154,7 @@ def _planner_declarations_sha256(
             omit_removal_carriers_for,
             participantless_predicate_spans,
             include_non_visual,
+            retagged_kind,
         )
     keys = [(span, row.kind.value) for span, row in zip(spans, payload.requirements, strict=True)]
     declarations = []
@@ -3104,7 +3169,7 @@ def _planner_declarations_sha256(
             },
         )
         if index == retagged_item:
-            item["change_kind"] = ChangeKind.ATTRIBUTE.value
+            item["change_kind"] = retagged_kind.value
         for field, indexes in (("depends_on", row.depends_on), ("covered_by", row.covered_by)):
             if indexes is not None:
                 if any(index >= len(keys) for index in indexes):
@@ -3172,6 +3237,7 @@ def _contextual_declarations_sha256(
     omit_removal_carriers_for: frozenset[Span] = frozenset(),
     participantless_predicate_spans: frozenset[Span] = frozenset(),
     include_non_visual: bool = True,
+    retagged_kind: ChangeKind = ChangeKind.ATTRIBUTE,
 ) -> str | None:
     if any(span is None for span in spans):
         return None
@@ -3206,7 +3272,7 @@ def _contextual_declarations_sha256(
             continue
         item = row.model_dump(mode="json", include=set(CONTEXTUAL_DIGEST_SCALARS))
         if index == retagged_item:
-            item["change_kind"] = ChangeKind.ATTRIBUTE.value
+            item["change_kind"] = retagged_kind.value
         for name, indexes in (("depends_on", row.depends_on), ("covered_by", row.covered_by)):
             if indexes is not None:
                 if any(not 0 <= pointer < len(keys) for pointer in indexes):
@@ -3312,7 +3378,12 @@ def operation_retag_baseline(
     ledger: RequirementLedger,
     attempts: Sequence[PlannerAttemptEvidence],
 ) -> OperationRetagBaseline | None:
-    """Freeze one isolated missing destination before dispatching a configured repair."""
+    """Freeze one isolated refusal a bounded retag may repair, before dispatching the repair.
+
+    Two refusals qualify, each alone in its reply (``_RETAG_FORM_ISSUE``): a missing destination
+    of an in-place property change, and a removal negative that disagrees with the
+    ``object_replace`` entity it targets.
+    """
     first = analysis._admission
     if (
         not first.edit_instruction
@@ -3322,8 +3393,6 @@ def operation_retag_baseline(
         or len(first.issues) != 1
         or ledger.model_coverage_complete is not True
         or ledger.unbound_text_items
-        or tuple(item.code for item in ledger.diagnostics)
-        != ("planner_operation_missing_destination",)
         or any(row.atomic is not True for row in first.payload.requirements)
         or any(item is None for item in first.trace.item_spans)
         or any(item is not None for item in first.trace.duplicate_of)
@@ -3332,8 +3401,16 @@ def operation_retag_baseline(
     (issue,) = first.issues
     index = issue.item
     digest = attempts[-1].response_sha256
-    if issue.code != "operation_missing_destination" or index is None or digest is None:
+    form = next((name for name, code in _RETAG_FORM_ISSUE.items() if code == issue.code), None)
+    if (
+        form is None
+        or index is None
+        or digest is None
+        or tuple(item.code for item in ledger.diagnostics) != (f"planner_{issue.code}",)
+    ):
         return None
+    if form == "removal_negative":
+        return _removal_negative_baseline(first, ledger, index, digest)
     span = first.trace.item_spans[index]
     declared = first.payload.requirements[index]
     segment = planner_segments(first.original)[declared.segment]
@@ -3382,6 +3459,67 @@ def operation_retag_baseline(
     )
 
 
+def _removal_negative_baseline(
+    first: _PlannerAdmission, ledger: RequirementLedger, index: int, digest: str
+) -> OperationRetagBaseline | None:
+    """The removal negative of one ``object_replace`` entity tagged ``object_remove`` (n7fix6).
+
+    The entity, every span and every edge are already the declared ones; only the negative's
+    tag disagrees with its entity's, so the repair may move that tag and nothing else. The
+    entity is the one the negative targets, inside the negative's own excerpt, and no other
+    flagged negative targets it.
+    """
+    rows = first.payload.requirements
+    declared = rows[index]
+    pointer = declared.negative_target
+    if (
+        declared.kind is not RequirementKind.NEGATIVE
+        or not declared.requested_edit
+        or declared.change_kind is not ChangeKind.OBJECT_REMOVE
+        or not isinstance(pointer, int)
+        or isinstance(pointer, bool)
+        or not 0 <= pointer < len(rows)
+        or pointer == index
+        or pointer not in (declared.depends_on or ())
+        or rows[pointer].kind is not RequirementKind.ENTITY
+        or rows[pointer].change_kind is not ChangeKind.OBJECT_REPLACE
+        or sum(
+            row.kind is RequirementKind.NEGATIVE and row.negative_target == pointer for row in rows
+        )
+        != 1
+    ):
+        return None
+    negative_span = first.trace.item_spans[index]
+    entity_span = first.trace.item_spans[pointer]
+    if (
+        negative_span is None
+        or entity_span is None
+        or not negative_span[0] <= entity_span[0]
+        or not entity_span[1] <= negative_span[1]
+    ):
+        return None
+    target = next(
+        (
+            row
+            for row in ledger.requirements
+            if row.kind is RequirementKind.ENTITY
+            and (row.source.start, row.source.end) == entity_span
+        ),
+        None,
+    )
+    if target is None or target.change_kind is not ChangeKind.OBJECT_REPLACE:
+        return None
+    return OperationRetagBaseline(
+        first,
+        OperationRetagEvidence(
+            previous_reply_sha256=digest,
+            entity_id=target.id,
+            first_item=index,
+            form="removal_negative",
+        ),
+    )
+
+
 def admit_operation_retag(
     baseline: OperationRetagBaseline | None,
     analysis: PlannerReplyAnalysis,
@@ -3399,6 +3537,30 @@ def admit_operation_retag(
     ):
         return None
     before, proof = baseline.admission, baseline.proof
+    if proof.form == "removal_negative":
+        # The negative takes its entity's tag; the replaced entity keeps the one it declared.
+        if not _same_operation_declarations(
+            before,
+            after,
+            retagged_item=proof.first_item,
+            retagged_kind=ChangeKind.OBJECT_REPLACE,
+        ):
+            return None
+        carriers = [
+            row
+            for row in repaired.requirements
+            if row.kind is RequirementKind.NEGATIVE and row.negative_target == proof.entity_id
+        ]
+        entity = next((row for row in repaired.requirements if row.id == proof.entity_id), None)
+        if (
+            len(carriers) != 1
+            or carriers[0].change_kind is not ChangeKind.OBJECT_REPLACE
+            or not carriers[0].requested_edit
+            or entity is None
+            or entity.change_kind is not ChangeKind.OBJECT_REPLACE
+        ):
+            return None
+        return proof
     if not _same_operation_declarations(before, after, retagged_item=proof.first_item):
         return None
     if tuple(operation_facts(repaired).attribute_targets.values()).count(proof.entity_id) != 1:
@@ -3411,6 +3573,7 @@ def _same_operation_declarations(
     after: _PlannerAdmission,
     *,
     retagged_item: int | None = None,
+    retagged_kind: ChangeKind = ChangeKind.ATTRIBUTE,
 ) -> bool:
     excluded = {"requirements", "source_selectors"}
     if before.payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
@@ -3430,6 +3593,7 @@ def _same_operation_declarations(
         before.trace.item_spans,
         retagged_item=retagged_item,
         non_visual_spans=before.trace.non_visual_spans,
+        retagged_kind=retagged_kind,
     )
     return expected is not None and expected == _planner_declarations_sha256(
         after.payload, after.trace.item_spans, non_visual_spans=after.trace.non_visual_spans
@@ -4102,8 +4266,14 @@ def repair_supplied_negative_targets(
     requirements: Iterable[LedgerRequirement],
     *,
     uncarried_removals: frozenset[str] = frozenset(),
+    retag: OperationRetagEvidence | None = None,
 ) -> dict[str, tuple[int, ...]] | None:
-    """Match repaired negative rows to first-reply indices. Fresh rows have no prior indices."""
+    """Match repaired negative rows to first-reply indices. Fresh rows have no prior indices.
+
+    An admitted removal-negative retag changed one tag, the negative's change_kind, from
+    object_remove to object_replace (n7fix6); that one negative matches its first-reply scope
+    under the first reply's tag. Every other difference still fails the match.
+    """
     if baseline is None or baseline.state == "unsafe":
         return None
     if baseline.whole_reply_refused:
@@ -4124,7 +4294,15 @@ def repair_supplied_negative_targets(
         target = item.negative_target
         if target is None:
             return None
-        metadata = (tuple(sorted(item.depends_on)), item.requested_edit, item.change_kind)
+        kind = item.change_kind
+        if (
+            retag is not None
+            and retag.form == "removal_negative"
+            and target == retag.entity_id
+            and kind is ChangeKind.OBJECT_REPLACE
+        ):
+            kind = ChangeKind.OBJECT_REMOVE
+        metadata = (tuple(sorted(item.depends_on)), item.requested_edit, kind)
         binding = (item.id, target, *metadata)
         if binding in declared:
             declared.remove(binding)

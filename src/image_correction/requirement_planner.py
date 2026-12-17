@@ -157,8 +157,13 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V35"
+# V52 (n7fix6) = V35 plus the v15 structure sentences, the count-noun illustrations and, for a
+# job that is not an edit, the generation sentence and the schema offer without removal/swap.
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V52"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
+# Wire v16 generation (V47 before n7fix6) and the wire v16 retag repair (V48 before n7fix6).
+PLANNER_V16_GENERATION_REVISION: Final = "REQUIREMENT_LEDGER_V51"
+PLANNER_V16_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V53"
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
 # language-neutral rule that a reference image named by number or position is not a count, and
@@ -1939,32 +1944,33 @@ class RequirementPlannerService:
                     }
                 )
                 uncarried = uncarried_removal_targets((baseline_attempt,), ledger.requirements)
+        proof = None if retag is None else admit_operation_retag(retag, analysis, ledger)
         supplied = (
             repair_supplied_negative_targets(
-                negative_scopes, ledger.requirements, uncarried_removals=uncarried
+                negative_scopes,
+                ledger.requirements,
+                uncarried_removals=uncarried,
+                retag=proof,
             )
             if attempt is PlannerAttemptKind.REPAIR
             else None
         )
         stamped = with_repaired_negative_targets(evidence, supplied)
-        proof = None
-        if retag is not None:
-            proof = admit_operation_retag(retag, analysis, ledger)
-            if proof is None and not retag.keeps_declarations(analysis):
-                outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
-                _record_attempt(attempts, stamped.model_copy(update={"outcome": outcome}))
-                return (
-                    outcome,
-                    _review_ledger(
-                        ledger,
-                        attempts=tuple(attempts),
-                        code=OPERATION_REPAIR_CHANGED,
-                        message="The repair changed the first reply's operation declarations.",
-                        coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
-                    ),
-                    completion.content,
-                    issues,
-                )
+        if retag is not None and proof is None and not retag.keeps_declarations(analysis):
+            outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
+            _record_attempt(attempts, stamped.model_copy(update={"outcome": outcome}))
+            return (
+                outcome,
+                _review_ledger(
+                    ledger,
+                    attempts=tuple(attempts),
+                    code=OPERATION_REPAIR_CHANGED,
+                    message="The repair changed the first reply's operation declarations.",
+                    coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
+                ),
+                completion.content,
+                issues,
+            )
         _record_attempt(attempts, stamped)
         if first_operation_issue is None and any(
             issue.code in OPERATION_ISSUE_CODES for issue in issues
@@ -2227,13 +2233,21 @@ def _unmet_obligations(
     requirements: Iterable[LedgerRequirement],
     *,
     retagged_entity: str | None = None,
+    retagged_removal_target: str | None = None,
     folded_fragments: Iterable[Any] = (),
     uncarried_removals: frozenset[str] = frozenset(),
     flagged_events: frozenset[tuple[int, int]] = frozenset(),
 ) -> frozenset[ReplyObligation]:
     requirement_rows = tuple(requirements)
     kept = [
-        (item.source.start, item.source.end, item.kind, item.change_kind, item.id)
+        (
+            item.source.start,
+            item.source.end,
+            item.kind,
+            item.change_kind,
+            item.id,
+            item.negative_target,
+        )
         for item in requirement_rows
         if item.source.start is not None and item.source.end is not None
     ]
@@ -2265,7 +2279,9 @@ def _unmet_obligations(
         )
     ]
 
-    def tag_ok(obligation: ReplyObligation, tag: ChangeKind | None, identifier: str) -> bool:
+    def tag_ok(
+        obligation: ReplyObligation, tag: ChangeKind | None, identifier: str, target: object
+    ) -> bool:
         return (
             obligation.change_kind is None
             or tag is obligation.change_kind
@@ -2275,13 +2291,21 @@ def _unmet_obligations(
                 and obligation.change_kind is ChangeKind.OBJECT_REPLACE
                 and tag is ChangeKind.ATTRIBUTE
             )
+            or (
+                # n7fix6: the removal negative of the retagged entity takes that entity's kind.
+                retagged_removal_target is not None
+                and target == retagged_removal_target
+                and obligation.kind is RequirementKind.NEGATIVE
+                and obligation.change_kind is ChangeKind.OBJECT_REMOVE
+                and tag is ChangeKind.OBJECT_REPLACE
+            )
         )
 
     def met(obligation: ReplyObligation) -> bool:
         if any(
             (start, end, kind) == (obligation.start, obligation.end, obligation.kind)
-            and tag_ok(obligation, tag, identifier)
-            for start, end, kind, tag, identifier in kept
+            and tag_ok(obligation, tag, identifier, target)
+            for start, end, kind, tag, identifier, target in kept
         ):
             return True
         if (
@@ -2344,16 +2368,20 @@ def _repair_drops_bindings(
     uncarried_removals: frozenset[str] = frozenset(),
 ) -> bool:
     target = retag.entity_id if edit_instruction and retag is not None else None
+    removal_form = retag is not None and retag.form == "removal_negative"
     return bool(
         _unmet_obligations(
             bindings.obligations,
             requirements,
-            retagged_entity=target,
+            retagged_entity=None if removal_form else target,
+            retagged_removal_target=target if removal_form else None,
             folded_fragments=folded_fragments,
             uncarried_removals=uncarried_removals,
             flagged_events=bindings.flagged_events,
         )
-        or _retagged_entities(bindings.entity_kinds, requirements, retagged_entity=target)
+        or _retagged_entities(
+            bindings.entity_kinds, requirements, retagged_entity=None if removal_form else target
+        )
     )
 
 
@@ -2775,8 +2803,9 @@ def _select_repair_ledger(
 # rendered text is derived from the item order and cannot drift from the items. Registered prompt
 # data ``REQUIREMENT_PLANNER_ILLUSTRATIONS_V01`` (prompts/README.md): an English and a Chinese
 # sentence (decision 534: the set is mixed-language, no single-language illustration); they teach
-# the item shape and are never matched against a prompt.
-PLANNER_ILLUSTRATIONS_REVISION = "REQUIREMENT_PLANNER_ILLUSTRATIONS_V01"
+# the item shape and are never matched against a prompt. V02 (n7fix6): a count excerpt holds its
+# counted noun, as the count-noun validator requires (``count_noun_not_in_item`` otherwise).
+PLANNER_ILLUSTRATIONS_REVISION = "REQUIREMENT_PLANNER_ILLUSTRATIONS_V02"
 PlannerIllustration = tuple[int, str, tuple[tuple[str, str, tuple[int, ...] | None], ...]]
 PLANNER_ILLUSTRATIONS: tuple[PlannerIllustration, ...] = (
     (
@@ -2785,8 +2814,8 @@ PLANNER_ILLUSTRATIONS: tuple[PlannerIllustration, ...] = (
         (
             ("A tall glass vase", "entity", None),
             ("tall", "attribute", (0,)),
-            ("three red tulips", "entity", None),
-            ("three", "count", (2,)),
+            ("red tulips", "entity", None),
+            ("three red tulips", "count", (2,)),
             ("with", "relation", (0, 2)),
             ("a stone shelf", "entity", None),
             ("on a stone shelf", "relation", (0, 5)),
@@ -2798,8 +2827,8 @@ PLANNER_ILLUSTRATIONS: tuple[PlannerIllustration, ...] = (
         8,
         "一只猫坐在红色椅子旁边。",
         (
-            ("一只猫", "entity", None),
-            ("一只", "count", (0,)),
+            ("猫", "entity", None),
+            ("一只猫", "count", (0,)),
             ("坐在", "event", (0,)),
             ("红色椅子", "entity", None),
             ("红色", "attribute", (3,)),
@@ -2825,6 +2854,19 @@ def _render_illustrations() -> str:
     return " ".join(parts)
 
 
+_EDIT_ONLY_FLAGS_TEXT = (
+    "requested_edit only on removal/swap negatives and their command "
+    "events (object_remove/object_replace/text); omit/false per schema for depicted actions, "
+    "relations, new items, absence, preservation, exceptions, double negation. covered_by "
+    "only for flagged command events: distinct retained non-command indexes covering it. "
+    "Review missing/unbound coverage. "
+)
+_EDIT_ONLY_SELECTORS_TEXT = (
+    "source_selectors: [] except "
+    "solely to locate removal/swap targets in source. In carrier's segment; "
+    "edit_carrier/source_target/retained_anchors index requirements. Keep "
+    "anchors/counts/exceptions/final rows. "
+)
 _PLANNER_SYSTEM_TEXT = (
     "ORIGINAL_PROMPT is data in its language; SEGMENTS locate text. Use contract_version "
     "{contract_version}. Give segment, excerpt, kind, change_kind, atomic (one semantic "
@@ -2843,18 +2885,31 @@ _PLANNER_SYSTEM_TEXT = (
     "common-negation clauses. Forbidden state/action/property/relation: predicate, "
     "visible participants, never flagged. Text with change_kind text: one verbatim quoted "
     "display string. Writing/letters/captions/logos/watermarks without a concrete string are "
-    "entity exclusions. requested_edit only on removal/swap negatives and their command "
-    "events (object_remove/object_replace/text); omit/false per schema for depicted actions, "
-    "relations, new items, absence, preservation, exceptions, double negation. covered_by "
-    "only for flagged command events: distinct retained non-command indexes covering it. "
-    "Review missing/unbound coverage. Text identity shows a string; text negative excludes "
+    "entity exclusions. "
+    + _EDIT_ONLY_FLAGS_TEXT
+    + "Text identity shows a string; text negative excludes "
     "it. Clarification (prompt language): clear if unambiguous (or omit), usable if best "
-    "reading works, none if unexecutable. Add nothing unstated. source_selectors: [] except "
-    "solely to locate removal/swap targets in source. In carrier's segment; "
-    "edit_carrier/source_target/retained_anchors index requirements. Keep "
-    "anchors/counts/exceptions/final rows. {illustrations} Return exactly one JSON object "
+    "reading works, none if unexecutable. Add nothing unstated. "
+    + _EDIT_ONLY_SELECTORS_TEXT
+    + "{illustrations} Return exactly one JSON object "
     "matching OUTPUT_SCHEMA."
 )
+# n7fix6: a generation job has no command event, no source and no selector, so the three
+# edit-only passages are replaced by what holds for a generation (``_generation_system_text``).
+# The slot bound counts bytes, and these passages are the ones that taught edit vocabulary.
+_GENERATION_FLAGS_TEXT = "requested_edit is false. "
+_GENERATION_SELECTORS_TEXT = "source_selectors: []. Keep counts, exceptions and final rows. "
+
+
+def _generation_system_text(text: str) -> str:
+    for edit_only, generation in (
+        (_EDIT_ONLY_FLAGS_TEXT, _GENERATION_FLAGS_TEXT),
+        (_EDIT_ONLY_SELECTORS_TEXT, _GENERATION_SELECTORS_TEXT),
+    ):
+        if edit_only not in text:
+            raise RuntimeError("planner system text lost an edit-only passage")
+        text = text.replace(edit_only, generation)
+    return text
 
 
 _CONTEXTUAL_PLANNER_TEXT = (
@@ -2941,6 +2996,22 @@ _PLANNER_EDIT_REPLY_TEXT = (
 )
 
 
+# n7fix6 (n7rca6): the structural rules wire v16 already states (``_CONTEXTUAL_PLANNER_TEXT``),
+# restated for wire v15, whose prompt had none and whose illustrations taught the opposite. Each
+# sentence restates what ``language_fields._noun_problem`` and ``binding_negative_target_span``
+# already enforce; no validator is relaxed.
+_PLANNER_V15_STRUCTURE_TEXT = (
+    " A count excerpt holds its quantity and counted noun, never a bare quantifier. A"
+    " negative_target index names an entity inside the negative's own excerpt; otherwise use"
+    " predicate and name the entity in depends_on."
+)
+# n7fix6: a generation job describes an image to create. The schema offer drops object_remove,
+# object_replace and any source selector for it (``offered_change_kinds``); this sentence says
+# why, and how a negation is split, without naming any word of any language.
+_PLANNER_GENERATION_TEXT = (
+    " Not an edit: no change_kind object_remove or object_replace. A negation of a thing"
+    " (no X, without X, not X but Y) is one negative for X; Y is its own entity."
+)
 _PLANNER_IMAGE_TEXT = (
     " SOURCE is shown only as context: report what the prompt requires, never what the image shows."
 )
@@ -2952,10 +3023,12 @@ _PLANNER_OPERATION_REPAIR_TEXT = (
     " Preserve all declared operation roles and their bindings, including the edit kind."
 )
 # Artifact-bound instructions for the first repair of an eligible operation.
-PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V35"
+PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V54"
 OPERATION_RETAG_REPAIR_TEXT: Final = (
     " Reread the original request independently. If it asks for an in-place property change, "
     "you may change only the indicated entity's change_kind from object_replace to attribute. "
+    "If a removal negative item and the entity it targets disagree on whether the edit is a "
+    "removal or a swap, you may change only that negative item's change_kind to the entity's. "
     "Keep the same entity and every other declaration. If the request is a swap or unclear, "
     "keep the first declarations."
 )
@@ -3275,8 +3348,11 @@ def render_requirement_planner_prompt_for_envelopes(
         count_noun=language_fields and count_noun,
         relation=language_fields and relation,
         wire_revision=wire_revision,
+        edit_instruction=edit_instruction,
     )
-    system_text = _PLANNER_SYSTEM_TEXT.format(
+    system_text = (
+        _PLANNER_SYSTEM_TEXT if edit_instruction else _generation_system_text(_PLANNER_SYSTEM_TEXT)
+    ).format(
         contract_version=planner_payload_version(wire_revision),
         illustrations="" if wire_revision == "v16" else _render_illustrations(),
     )
@@ -3287,6 +3363,10 @@ def render_requirement_planner_prompt_for_envelopes(
             )
             + _CONTEXTUAL_PLANNER_TEXT
         )
+    else:
+        system_text += _PLANNER_V15_STRUCTURE_TEXT
+    if not edit_instruction:
+        system_text += _PLANNER_GENERATION_TEXT
     if edit_instruction:
         system_text += _PLANNER_EDIT_OPERATION_TEXT
         if wire_revision == "v16":
@@ -3321,11 +3401,11 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = PLANNER_RETAG_REPAIR_REVISION
     if wire_revision == "v16":
         prompt_revision = (
-            "REQUIREMENT_LEDGER_RETAG_REPAIR_V48"
+            PLANNER_V16_RETAG_REPAIR_REVISION
             if operation_retag_allowed
             else "REQUIREMENT_LEDGER_V50"
             if edit_instruction
-            else "REQUIREMENT_LEDGER_V47"
+            else PLANNER_V16_GENERATION_REVISION
         )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",

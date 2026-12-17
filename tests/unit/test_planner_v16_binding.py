@@ -1161,7 +1161,7 @@ def test_v15_wire_and_claude_prompt_projection_pins() -> None:
             )
     assert (
         digest(canonical(rows))
-        == "4f10909a73f78607217a8c3cea5163b9de6a56df0ab3be9a084c37814fcf978c"
+        == "1291bd13264553bd89e7076b807571bf833dc0236aade4496767947d575cc412"
     )
 
 
@@ -1332,8 +1332,8 @@ def test_v16_prompt_guidance_covers_count_boundary_negatives_and_quantifier_spli
         relation=True,
         wire_revision="v15",
     )
-    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V47"
-    assert v15.prompt_revision == "REQUIREMENT_LEDGER_V35"
+    assert v16.prompt_revision == "REQUIREMENT_LEDGER_V51"
+    assert v15.prompt_revision == "REQUIREMENT_LEDGER_V52"
     assert "negative_target predicate" in v16.system_text
     assert "never use an integer negative_target unless that entity" in v16.system_text
     assert "Keep leading quantifiers and classifiers out of entity spans" in v16.system_text
@@ -2558,7 +2558,7 @@ def test_v49_edit_prompt_active_with_structural_rules() -> None:
         wire_revision="v16",
     )
     assert edit_prompt.prompt_revision == "REQUIREMENT_LEDGER_V50"
-    assert gen_prompt.prompt_revision == "REQUIREMENT_LEDGER_V47"
+    assert gen_prompt.prompt_revision == "REQUIREMENT_LEDGER_V51"
     assert "object_remove or object_replace entity" in edit_prompt.system_text
     assert "put that locating phrase only in source_selectors" in edit_prompt.system_text
     assert "entity row with role retained listed in retained_anchors" in edit_prompt.system_text

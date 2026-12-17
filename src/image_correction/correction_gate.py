@@ -2099,14 +2099,15 @@ def _validate_planning_identity(
 
 
 def _retag_granted(invocation: CorrectionGateInvocation, ledger: RequirementLedger) -> bool:
-    if ledger.operation_retag is None:
+    retag = ledger.operation_retag
+    if retag is None:
         return True
     # A repair may resolve an ambiguous declaration. It cannot create permission to
-    # reinterpret a kind that the request or deployment already refused.
-    required = {
-        (ChangeKind.ATTRIBUTE, ChangeScope.TARGET),
-        (ChangeKind.OBJECT_REPLACE, ChangeScope.TARGET),
-    }
+    # reinterpret a kind that the request or deployment already refused. The removal-negative
+    # form only makes a tag agree with its entity's object_replace, so it needs no more than that.
+    required = {(ChangeKind.OBJECT_REPLACE, ChangeScope.TARGET)}
+    if retag.form == "entity_attribute":
+        required.add((ChangeKind.ATTRIBUTE, ChangeScope.TARGET))
     ceiling = invocation.audit.change_kind_ceiling
     return (
         invocation.planning.edit_instruction

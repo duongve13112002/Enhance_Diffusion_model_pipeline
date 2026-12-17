@@ -399,8 +399,15 @@ def pending_ids_from_rows(
 def reconcile_qwen_observations(
     ledger: RequirementLedger,
     payload: object,
+    *,
+    stage_reasons: tuple[str, ...] = (),
 ) -> ObservationReconciliation:
-    """Fail to review on schema, identity, coverage, conflict, or invention problems."""
+    """Fail to review on schema, identity, coverage, conflict, or invention problems.
+
+    ``stage_reasons`` are the application-owned reasons the audit plan already carries
+    (``audit_plan_stage_reasons``). They only rename the reason of a recommendation that
+    disagrees with the observations; the outcome never depends on them.
+    """
 
     if (
         ledger.status is not LedgerStatus.COMPLETE
@@ -483,7 +490,9 @@ def reconcile_qwen_observations(
     if violated:
         if report.recommendation is not Recommendation.EDIT:
             return _review(
-                ("observation_recommendation_conflict",), covered=expected, report=report
+                _recommendation_conflict_reasons(report, stage_reasons, violated=True),
+                covered=expected,
+                report=report,
             )
         if edit_ids != violated:
             return _review(
@@ -497,7 +506,11 @@ def reconcile_qwen_observations(
             report=report,
         )
     if report.recommendation is not Recommendation.UNCHANGED or edit_ids:
-        return _review(("observation_recommendation_conflict",), covered=expected, report=report)
+        return _review(
+            _recommendation_conflict_reasons(report, stage_reasons, violated=False),
+            covered=expected,
+            report=report,
+        )
     return ObservationReconciliation(
         outcome=ReconciliationOutcome.NO_OP,
         reason_codes=("all_mandatory_requirements_satisfied",),
@@ -505,6 +518,51 @@ def reconcile_qwen_observations(
         edit_authorized=False,
         report=report,
     )
+
+
+RECOMMENDATION_CONFLICT_REASON = "observation_recommendation_conflict"
+# Protocol-bound diagnostic labels of a recommendation that disagrees with the observations.
+PLAN_OPEN_QUESTIONS_REASON = "audit_plan_open_questions"
+PLAN_RETRIEVAL_PENDING_REASON = "audit_plan_retrieval_requested"
+VIOLATION_WITHOUT_EDIT_REASON = "observation_violation_recommends_no_edit"
+EDIT_WITHOUT_VIOLATION_REASON = "observation_edit_without_violation"
+
+
+def audit_plan_stage_reasons(plan: AuditPlan) -> tuple[str, ...]:
+    """The reasons an audit plan itself states for not editing, most specific first (n7fix6).
+
+    Only application-owned codes and the plan's own structure are read: an open question that is
+    exactly ``EDIT_COUNT_VERDICT_REQUIRED`` keeps that code, any other open question is reported
+    as pending questions without its model-written text, and a retrieval request is reported as
+    pending. An empty result means the plan states nothing more specific.
+    """
+
+    reasons: list[str] = []
+    if EDIT_COUNT_VERDICT_REQUIRED in plan.open_questions:
+        reasons.append(EDIT_COUNT_VERDICT_REQUIRED)
+    if any(question != EDIT_COUNT_VERDICT_REQUIRED for question in plan.open_questions):
+        reasons.append(PLAN_OPEN_QUESTIONS_REASON)
+    if plan.retrieval_requests:
+        reasons.append(PLAN_RETRIEVAL_PENDING_REASON)
+    return tuple(reasons)
+
+
+def _recommendation_conflict_reasons(
+    report: QwenObservationReport, stage_reasons: tuple[str, ...], *, violated: bool
+) -> tuple[str, ...]:
+    """The most specific reason a recommendation disagrees with the observations.
+
+    Only the label changes; the caller's outcome is fixed. The catch-all stays when the plan states
+    nothing more specific and the disagreement has no clearer name.
+    """
+
+    if stage_reasons:
+        return stage_reasons
+    if violated:
+        return (VIOLATION_WITHOUT_EDIT_REASON,)
+    if report.recommendation is Recommendation.EDIT:
+        return (EDIT_WITHOUT_VIOLATION_REASON,)
+    return (RECOMMENDATION_CONFLICT_REASON,)
 
 
 def predicate_only_participants(ledger: RequirementLedger) -> frozenset[str]:
@@ -683,7 +741,9 @@ def reconcile_audit_plan(
         "edit_requirement_ids": edit_requirement_ids,
         "coverage_notes": plan.coverage_notes,
     }
-    return reconcile_qwen_observations(ledger, payload)
+    return reconcile_qwen_observations(
+        ledger, payload, stage_reasons=audit_plan_stage_reasons(plan)
+    )
 
 
 def _kind_status_semantics_are_valid(

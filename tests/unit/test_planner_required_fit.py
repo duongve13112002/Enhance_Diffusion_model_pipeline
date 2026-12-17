@@ -31,15 +31,18 @@ from tests.unit.test_requirement_planner import invocation
 GOLDENS = {
     # clearstate (V35): clarification adds explicit "clear" enum value and three-state prompt
     # wording; condensed system text keeps byte budget below slot ceiling.
+    # n7fix6 (V52, generation probe): the edit-only passages are replaced for a generation job,
+    # the structure text and counted-noun illustrations are added; the generation schema no
+    # longer offers object_remove/object_replace or a selector item.
     False: (
-        2772,
-        "0e4c710d69133ff806fdaa10fcf1b30823cf654a4d2137a0270adf65dc02a1fb",
-        "c2e875641433befaa07823522734eff12590868c5c736e6c2a69110786752256",
+        2671,
+        "e4c234971976401379b40b9131660e828d94467d35dea9d365ffd84299365d28",
+        "7b30f7c42e7e06e2f054471285f0e92bfe2191853c6567bb573e11c6b74c28a2",
     ),
     True: (
-        4352,
-        "a6cb2a861354181f0237486ecbeb277b73af3ba0163e2c80e56f8ac5363cb4af",
-        "ce6f1f4a70ccd708bf74230d90be83a968e2db8526b8ff575f313f84d0e51dd1",
+        4251,
+        "81989a7b00779ff48b507fa566f7d4957d0a7d045953594c1fdd2ab9594fc53d",
+        "55f44f6ed2ceda80605d7a3a5d4f72a37053c3c98203c89c72f24071d374f03a",
     ),
 }
 PROBES = ("red cup plate", "蓝色杯子", "cốc xanh")
@@ -115,22 +118,22 @@ def test_planner_prompt_and_v15_schema_goldens(required, record_property):
     )
     record_property("golden", actual)
     record_property("versioned_wire_sha256", versioned_hash)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V35"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V52"
     assert request["output_schema_revision"] == "requirement-planner-wire-v15"
     assert request["output_schema_sha256"] == versioned_hash
     assert (
         rendered.sha256
         == {
-            False: "4591ef93a93dc25b15bafe95c04c5763544dc13a5d4c842de6f318f02e05f9f7",
-            True: "088d59c196cc0c55e35f5a97babbc012f789ab82943c9cc63431484b75bb524e",
+            False: "f1f6c9e0643923b9d1c5e9e95e4c056f702906551d6c07155e50d070e76f0cb8",
+            True: "48c0a720b924128f338ec6f73aefde31b59cafcae032965f945aa71ec6313ae6",
         }[required]
     )
     assert actual == (size, prompt_hash, wire_hash)
     assert (
         versioned_hash
         == {
-            False: "bf4b7fa6600388d2a665c52385a618b39218188982b64106546bdff4796b247e",
-            True: "504f6df38be37f8ae84eecb0de63c642e7488504996742c2ca40ea464bdd6463",
+            False: "3e0911d001bb9f8e8f34a2916ebf740eb9a865d1845a75b5c8b389ef7cf615d8",
+            True: "c89b11c0b27e66432756f7f02eae5ddbbf003b97982c10db84726db9989429e1",
         }[required]
     )
 
@@ -185,15 +188,24 @@ def test_v15_keeps_v14_rules_on_shared_and_repair_surfaces(required, mode):
         "Text with change_kind text: one verbatim quoted display string.",
         "Writing/letters/captions/logos/watermarks without a concrete string "
         "are entity exclusions.",
+        "Text identity shows a string; text negative excludes it.",
+    )
+    # n7fix6: a standalone generation job carries the generation wording for these passages
+    # (no command event, no source selector); an edit keeps the text, merged included.
+    edit_only = (
         "requested_edit only on removal/swap negatives and their command events "
         "(object_remove/object_replace/text); omit/false per schema for depicted actions, "
         "relations, new items, absence, preservation, exceptions, double negation.",
         "distinct retained non-command indexes",
-        "Text identity shows a string; text negative excludes it.",
         "source_selectors: [] except solely to locate removal/swap targets in source.",
     )
     for system_text in (standalone, standalone_repair, base.system_text, merged_repair):
         assert all(fragment in system_text for fragment in fragments)
+        assert all((fragment in system_text) == (mode == "edit") for fragment in edit_only)
+        if mode != "edit":
+            assert "requested_edit is false." in system_text
+            assert "source_selectors: []." in system_text
+    for system_text in (standalone, standalone_repair, base.system_text, merged_repair):
         assert ("negation_quote" in system_text) is required
         assert ("An in-place attribute binds one retained entity" in system_text) == (
             mode == "edit"

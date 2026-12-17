@@ -50,11 +50,15 @@ from image_correction.requirement_ledger import (
     untyped_planner_segments,
 )
 from image_correction.requirement_planner import (
+    _GENERATION_FLAGS_TEXT,
+    _GENERATION_SELECTORS_TEXT,
     _PLANNER_COUNT_NOUN_TEXT,
     _PLANNER_EDIT_OPERATION_TEXT,
     _PLANNER_FIELDS_TEXT,
+    _PLANNER_GENERATION_TEXT,
     _PLANNER_RELATION_TEXT,
     _PLANNER_SYSTEM_TEXT,
+    _PLANNER_V15_STRUCTURE_TEXT,
     PlannerImage,
     _render_illustrations,
     render_requirement_planner_prompt_for_envelopes,
@@ -69,9 +73,13 @@ if TYPE_CHECKING:
 # every ``language_fields`` mode).
 MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v20"
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v21"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v22"
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v23"
 _SELECTOR_TEMPLATE_DIGESTS: Final = {
+    # n7fix6 moved the planner illustrations and added the planner structure and generation text,
+    # so v20 and v21 keep the digests their stored evidence was written under.
+    "merged_vlm_v20": "f14464b7e7a1f11be4d2a28dc44d16f04ec0a0026e262d41cb337be74a13b21f",
+    "merged_vlm_v21": "086a86ae6a93f75702e2f147dec1bfe3c668839db09e18ed94b665d7ae97bf53",
     "merged_vlm_v15": "7b8e84f8f045385a8f73abcc36fbf80e05d9182b944cebc865349a285e566cbd",
     "merged_vlm_v17": "7d6a39f6bd649e0febc3acd10e3e59ae4e3b58d7d5497a2e0bcf3cf4c10dbac0",
     "merged_vlm_v18": "ed75d3a91e1fedd73c3a1b96b5b10dac7f422484ea40afaf33b6e991339a2c37",
@@ -261,7 +269,13 @@ def _template_fingerprint(template_id: str, language_fields: bool) -> str:
     )
     if language_fields:
         parts += (_PLANNER_FIELDS_TEXT, _PLANNER_COUNT_NOUN_TEXT, _PLANNER_RELATION_TEXT)
-    parts += (_PLANNER_EDIT_OPERATION_TEXT,)
+    parts += (
+        _PLANNER_EDIT_OPERATION_TEXT,
+        _PLANNER_V15_STRUCTURE_TEXT,
+        _PLANNER_GENERATION_TEXT,
+        _GENERATION_FLAGS_TEXT,
+        _GENERATION_SELECTORS_TEXT,
+    )
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 

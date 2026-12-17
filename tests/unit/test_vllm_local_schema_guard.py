@@ -719,10 +719,12 @@ PINNED_DIGESTS: dict[str, str] = {
     "observation-verdicts": "a527a701e3daf4350f5b26e531818382daffd25924951b07386f8adbf5c74cc8",
     "placement-batch": "67d7c6131c5aa3e6634a9c08ee3f1d4f6fe955e63ad846fc2d75ddc1a48b0c0f",
     "planner-all-fields": "7d09d77294f5e3946f08de641856dc6c2e357fae28fe851b55ebb15193d23aaf",
+    # n7fix6: the candidate (generation) schema no longer offers object_remove/object_replace or
+    # a selector item.
     "planner-candidate-language": (
-        "ce6f1f4a70ccd708bf74230d90be83a968e2db8526b8ff575f313f84d0e51dd1"
+        "55f44f6ed2ceda80605d7a3a5d4f72a37053c3c98203c89c72f24071d374f03a"
     ),
-    "planner-candidate-plain": "c2e875641433befaa07823522734eff12590868c5c736e6c2a69110786752256",
+    "planner-candidate-plain": "7b30f7c42e7e06e2f054471285f0e92bfe2191853c6567bb573e11c6b74c28a2",
     "planner-count-noun": "df4b9954fd27e14efc336f80e3efbb7b8c0187d157ec198ed5036edc14bab70e",
     "planner-language": "6fa41600cc082dea9bd1c1523eb9e6e766975254be5bc4b5c662544a6c497187",
     "planner-plain": "cb829e62f226974712e3f8b48ae3817f9c5ff931c38bf624595686eeacde1384",

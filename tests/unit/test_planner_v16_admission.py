@@ -28,6 +28,7 @@ from image_correction.editor_contracts import MaskTransport
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.gemini_flash_lite_planner import GeminiFlashLitePlannerProvider
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
+from image_correction.planner_wire_schema import offered_change_kinds
 from image_correction.qwen_client import OwnedRawResponse
 from image_correction.requirement_ledger import CoverageVerdict, contextual_role_branches
 from image_correction.requirement_planner import (
@@ -86,9 +87,15 @@ def _assert_v16_schema(schema: dict[str, Any], *, compact: bool = False) -> None
     else:
         assert contract.get("const") == "6" or contract.get("enum") == ["6"]
         branches = row["anyOf"]
-        # Wire v16.1: one branch per cell of the role rule (3 independent, 8 dependent).
+        # Wire v16.1: one branch per cell of the role rule (3 independent, 8 dependent). A
+        # generation job (every call here) is offered no source-edit change kind (n7fix6), so a
+        # cell that only an edit can fill (a counted removal, a swap) is not offered.
+        offered = set(offered_change_kinds(edit_instruction=False))
         assert len(branches) == sum(
-            len(contextual_role_branches(dependent=dependent)) for dependent in (False, True)
+            1
+            for dependent in (False, True)
+            for cell in contextual_role_branches(dependent=dependent)
+            if offered & set(cell.change_kinds)
         )
     assert all(branch["additionalProperties"] is False for branch in branches)
     assert all(
@@ -215,8 +222,11 @@ async def test_qwen_v15_inline_request_preserves_the_v15_wire_bytes() -> None:
         separators=(",", ":"),
         ensure_ascii=False,
     ).encode()
+    # n7fix6 moved these bytes on purpose: a generation job is no longer offered object_remove,
+    # object_replace or a selector item. The v15 edit schema bytes are unchanged (see
+    # ``test_n7fix6_planner_agreement``).
     assert hashlib.sha256(wire_bytes).hexdigest() == (
-        "c2e875641433befaa07823522734eff12590868c5c736e6c2a69110786752256"
+        "7b30f7c42e7e06e2f054471285f0e92bfe2191853c6567bb573e11c6b74c28a2"
     )
 
 

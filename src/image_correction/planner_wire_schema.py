@@ -13,7 +13,7 @@ import copy
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any, get_args
+from typing import Any, Final, get_args
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
@@ -155,6 +155,20 @@ def _language_field_properties(
     return properties
 
 
+# n7fix6: a generation job has no source image, so nothing can be removed or replaced and no source
+# selector can locate anything. The offer for such a job drops these two change kinds; the
+# validator is unchanged and stays the authority on a reply that names one anyway.
+SOURCE_EDIT_CHANGE_KINDS: Final = frozenset({ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE})
+
+
+def offered_change_kinds(*, edit_instruction: bool) -> tuple[ChangeKind, ...]:
+    """The change kinds a request's wire schema offers (every kind for an edit job)."""
+
+    return tuple(
+        kind for kind in ChangeKind if edit_instruction or kind not in SOURCE_EDIT_CHANGE_KINDS
+    )
+
+
 def project_planner_requirement_item_schema(
     segment: dict[str, Any],
     excerpt: dict[str, Any],
@@ -162,6 +176,7 @@ def project_planner_requirement_item_schema(
     language_fields: bool = False,
     count_noun: bool = False,
     relation: bool = False,
+    edit_instruction: bool = True,
 ) -> dict[str, Any]:
     """Project the existing binding-kind invariant into disjoint grammar branches.
 
@@ -193,7 +208,12 @@ def project_planner_requirement_item_schema(
             },
             # R-259: the change a repair of this excerpt would make, a closed enum so a small
             # model cannot invent a kind; the local ledger stays the authority on its use.
-            "change_kind": {"type": "string", "enum": [kind.value for kind in ChangeKind]},
+            "change_kind": {
+                "type": "string",
+                "enum": [
+                    kind.value for kind in offered_change_kinds(edit_instruction=edit_instruction)
+                ],
+            },
         }
         required = ["segment", "excerpt", "kind", "change_kind", "atomic"]
         if dependent:
@@ -256,11 +276,14 @@ def project_requirement_planner_wire_schema(
     count_noun: bool = False,
     relation: bool = False,
     wire_revision: PlannerWireRevision = "v15",
+    edit_instruction: bool = True,
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
     Wire v15 carries coverage, atomicity, typed negation and source selectors in every mode.
-    The configured language-field mode controls additional semantic fields.
+    The configured language-field mode controls additional semantic fields. A job that is not an
+    edit (``edit_instruction`` false: no source image) is offered neither the source-edit change
+    kinds nor a source selector (``source_selectors`` stays a required, empty array).
     """
 
     if not isinstance(excerpt_pattern, str) or not excerpt_pattern:
@@ -303,6 +326,7 @@ def project_requirement_planner_wire_schema(
                     language_fields=language_fields,
                     count_noun=count_noun,
                     relation=relation,
+                    edit_instruction=edit_instruction,
                 ),
             },
             "non_visual": {
@@ -315,7 +339,9 @@ def project_requirement_planner_wire_schema(
                     "properties": {"segment": segment, "excerpt": excerpt},
                 },
             },
-            "source_selectors": project_source_selectors_schema(segment, excerpt),
+            "source_selectors": project_source_selectors_schema(
+                segment, excerpt, edit_instruction=edit_instruction
+            ),
             "clarification": {
                 "type": "object",
                 "additionalProperties": False,
@@ -347,7 +373,7 @@ def project_requirement_planner_wire_schema(
         for array in ("requirements", "non_visual", "source_selectors"):
             items = properties[array]["items"]
             if array == "requirements":
-                items["anyOf"] = _role_branches(items["anyOf"])
+                items["anyOf"] = _role_branches(items["anyOf"], edit_instruction=edit_instruction)
             for branch in items.get("anyOf", (items,)):
                 _add_context_properties(branch)
                 if array == "requirements":
@@ -366,14 +392,19 @@ def project_requirement_planner_wire_schema(
     return schema
 
 
-def _role_branches(branches: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def _role_branches(
+    branches: Sequence[dict[str, Any]], *, edit_instruction: bool = True
+) -> list[dict[str, Any]]:
     """Split each family branch into the cells of the one role rule (wire v16.1).
 
     Each cell narrows ``kind``, ``change_kind`` and ``role`` to the values the validator accepts
     together, so a model that reads the schema cannot offer ``negative`` on an entity row or
     ``retained`` on an ``object_add`` entity. The rule is ``role_rule``; the cells are its
     partition, never a second table. The local validator stays the authority on every value.
+    A job that is not an edit keeps only the change kinds it is offered; a cell left with none
+    (a counted removal, a swap) is not offered.
     """
+    offered = set(offered_change_kinds(edit_instruction=edit_instruction))
     cells: list[dict[str, Any]] = []
     for branch in branches:
         dependent = "depends_on" in branch["properties"]
@@ -383,10 +414,13 @@ def _role_branches(branches: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         ):
             raise ValueError("planner role cells must cover exactly the branch kinds")
         for cell in planned:
+            change_kinds = [kind for kind in cell.change_kinds if kind in offered]
+            if not change_kinds:
+                continue
             narrowed = copy.deepcopy(branch)
             properties = narrowed["properties"]
             properties["kind"]["enum"] = [kind.value for kind in cell.kinds]
-            properties["change_kind"]["enum"] = [kind.value for kind in cell.change_kinds]
+            properties["change_kind"]["enum"] = [kind.value for kind in change_kinds]
             properties["role"] = {"type": "string", "enum": list(cell.roles)}
             cells.append(narrowed)
     return cells
@@ -399,9 +433,12 @@ def _add_context_properties(row: dict[str, Any]) -> None:
 
 
 def project_source_selectors_schema(
-    segment: dict[str, Any], excerpt: dict[str, Any]
+    segment: dict[str, Any], excerpt: dict[str, Any], *, edit_instruction: bool = True
 ) -> dict[str, Any]:
-    """A required array with closed, all-required rows keeps the hosted optional budget."""
+    """A required array with closed, all-required rows keeps the hosted optional budget.
+
+    A job without a source image has nothing to locate: its array holds no row (``maxItems`` 0).
+    """
     index = {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_REQUIREMENTS - 1}
     properties = {
         "segment": segment,
@@ -412,7 +449,7 @@ def project_source_selectors_schema(
     }
     return {
         "type": "array",
-        "maxItems": MAX_LEDGER_REQUIREMENTS,
+        "maxItems": MAX_LEDGER_REQUIREMENTS if edit_instruction else 0,
         "items": {
             "type": "object",
             "additionalProperties": False,

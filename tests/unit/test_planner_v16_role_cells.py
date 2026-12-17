@@ -392,7 +392,9 @@ def test_the_rendered_planner_prompt_carries_the_cells_and_the_new_label() -> No
     assert payload["output_schema_revision"] == CONTEXTUAL_PLANNER_WIRE_SCHEMA_REVISION
     embedded = branches_of(payload["output_schema"])
     assert embedded == branches_of(rendered.response_schema)
-    assert offered_roles(embedded, "entity", "object_remove") == {"final"}
+    # n7fix6: this is a generation job, which is offered no source-edit change kind.
+    assert cells_for(embedded, "entity", "object_remove") == []
+    assert offered_roles(embedded, "entity", "object_add") == {"final"}
 
 
 def test_prompt_only_sends_the_cells_as_the_reply_schema_text(tmp_path: Path) -> None:
@@ -408,8 +410,10 @@ def test_prompt_only_sends_the_cells_as_the_reply_schema_text(tmp_path: Path) ->
     schema = json.loads(body)
     assert schema == deep_thaw(stage.schema)
     reaching = branches_of(schema)
-    assert offered_roles(reaching, "entity", "object_remove") == {"final"}
-    assert offered_roles(reaching, "negative", "object_remove") == {"negative", "preservation"}
+    assert cells_for(reaching, "entity", "object_remove") == []
+    assert offered_roles(reaching, "entity", "object_add") == {"final"}
+    assert cells_for(reaching, "negative", "object_remove") == []
+    assert offered_roles(reaching, "negative", "object_add") == {"negative", "preservation"}
     assert receipt["schema_sha256"] != ""
 
 

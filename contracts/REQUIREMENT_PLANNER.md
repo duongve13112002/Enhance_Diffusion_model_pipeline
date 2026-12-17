@@ -6,7 +6,9 @@
 (v16.1: the row `anyOf` is split into the cells of the one role rule, each narrowing `kind`,
 `change_kind` and `role`, so a schema reader never sees `negative` on an entity row; the
 validator and the config value `v16` are unchanged, and reports labelled `-v16` carry the
-full seven-role enum) and `REQUIREMENT_LEDGER_V47` (generation; supersedes `V45`) /
+full seven-role enum) and `REQUIREMENT_LEDGER_V51` (generation; supersedes `V47`: n7fix6 gives the
+generation job its own offer, which has no `object_remove`/`object_replace` change kind and an empty
+`source_selectors`, and a sentence saying the request is not an edit) /
 `REQUIREMENT_LEDGER_V50` (edit; supersedes `V49`, adding that a quantity on a replace destination is
 a `count` row depending only on that destination, bound to its source like the typed `count` form; V49
 aligns spatial/positional locators on
@@ -14,8 +16,13 @@ removed/replaced targets strictly to `source_selectors` + `retained_anchors` wit
 `relation`, and requires `change_kind="object_replace"` on `object_replace` removal
 `negative` rows while reserving `kind="identity"` for proper named subjects rather than generic
 category descriptors on `object_add` replacements) for the standalone Claude, Gemini and local
-Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V48` (v15 uses
-`REQUIREMENT_LEDGER_RETAG_REPAIR_V35`). V47/V48 resolve the `_CONTEXTUAL_PLANNER_TEXT`
+Qwen planner. Operation-retag repair uses `REQUIREMENT_LEDGER_RETAG_REPAIR_V53` (v15 uses
+`REQUIREMENT_LEDGER_RETAG_REPAIR_V54`) and covers two forms, each with the same bound (entities and
+spans kept, only one tag changed, never more authority): an `object_replace` entity that should be an
+`attribute`, and (n7fix6) a removal `negative` whose `change_kind` is `object_remove` while its
+`object_replace` entity says swap, retagged to the entity's. The proof records its `form`
+(`entity_attribute` is the default and is not serialized, so stored ledgers keep their bytes; the
+merged hosted repair does not take the removal form). V47/V48 resolve the `_CONTEXTUAL_PLANNER_TEXT`
 contradiction (`negplan`): an entity-anchored preservation constraint is an unflagged `negative`
 (`depends_on` naming that entity, `negative_target: "predicate"`), whereas a participantless
 preservation clause naming no entity goes in `non_visual` and never `negative`. V45/V46 update `_PLANNER_SYSTEM_TEXT` so
@@ -147,7 +154,7 @@ and existing consent, deadline and budget gates. See the
 
 ## Payload v5, wire v15 and shared graph rules
 
-v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V35`
+v15 requests use `requirement-planner-wire-v15` and `REQUIREMENT_LEDGER_V52` (n7fix6: the shared structure text, the illustrations with their counted noun inside the excerpt, and the generation offer; formerly `V35`)
 in both language-field modes (`clearstate` updates the shared clarification instruction to name
 `clear`, `usable` and `none` while condensing `_PLANNER_SYSTEM_TEXT` to stay within the
 configured slot byte budget).
