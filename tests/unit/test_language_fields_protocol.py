@@ -151,7 +151,7 @@ def block(**overrides: Any) -> dict[str, Any]:
 def test_mode_off_matches_the_default_v30_render_byte_for_byte() -> None:
     default, off = render(), render(language_fields=False)
     assert default == off
-    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V53"
+    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V54"
     payload = json.loads(off.user_text)
     assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION
     assert "polarity" not in json.dumps(off.response_schema)
@@ -160,7 +160,7 @@ def test_mode_off_matches_the_default_v30_render_byte_for_byte() -> None:
 
 def test_mode_required_renders_v31_and_wire_v14() -> None:
     rendered = render(language_fields=True)
-    assert rendered.prompt_revision == PLANNER_REQUIRED_PROMPT_REVISION == "REQUIREMENT_LEDGER_V53"
+    assert rendered.prompt_revision == PLANNER_REQUIRED_PROMPT_REVISION == "REQUIREMENT_LEDGER_V54"
     payload = json.loads(rendered.user_text)
     assert payload["output_schema_revision"] == "requirement-planner-wire-v15"
     assert payload["output_schema_sha256"] != json.loads(render().user_text)["output_schema_sha256"]
@@ -223,8 +223,8 @@ def merged(**kwargs: Any) -> Any:
 
 def test_merged_template_is_v15_under_off_and_v17_under_required() -> None:
     off, on = render_merged_request(merged()), render_merged_request(merged(language_fields=True))
-    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v24"
-    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v25"
+    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v26"
+    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v27"
     assert "requirement-planner-wire-v15" in off.system_text
     assert "requirement-planner-wire-v15" in on.system_text
     assert "relation_anchor" in on.system_text and "relation_anchor" not in off.system_text

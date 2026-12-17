@@ -118,11 +118,11 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    # n7fix7: the planner structure text gained two sentences (V53).
-    current = "4ae57165aa77668dd16d6ad6521943953bec7300419d39c542d328de37417dbb"
+    # n7fix8: the planner structure text's relation-negative clause was replaced (V54).
+    current = "916045045244172d95591b73b41517f85ec7d40c666d6cca222a013b5ed67abc"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
-    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v24"
+    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v26"
 
 
 def test_the_repair_rule_block_forbids_loosening_and_names_no_deployment_choice() -> None:
