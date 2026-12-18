@@ -15,11 +15,11 @@ S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S <= 480 mi
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop 2B = VRAM stopgap (2B not OK = Haiku) | dec. 218, 408, 222, 236 | remembered only
 S12 | Push to `r3-batch-20261011`; repo public only during Actions, no push during a run; main per batch after green CI; "merge" = into the batch | dec. 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX the same session, `applied:` marker | mem. stay-on-flow | `decisions_applied.py check`
-S14 | Follow `.agents/ORCHESTRATION.md`; 5 busy/project; workers = interactive consoles (`docs/note/R3-interactive-cli-workers.md`); print mode only on user request | 500, 613, 907 | remembered only
+S14 | Follow `.agents/ORCHESTRATION.md`; 5 busy/project; workers = interactive consoles (`docs/note/R3-interactive-cli-workers.md`) | 613, 907 | remembered only
 S15 | Reuse warm agents; LARGE build = fresh worker if warm > ~200K; retire > ~250K or area change | 10-28/29, 716 (archive) | remembered only
 S16 | Every brief: Step 0 STOP only if large (878), footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | dec. 183, 336 | `brief_lint.py`
 S17 | Effort: high for builds, P2+, high-risk reviews; medium for lint, merge, pins, P3 | dec. 513 | remembered only
-S18 | Reviews: Gemini first, else Sonnet; Haiku reviews only Haiku work (Gemini out: Haiku notes, extra passes); one reviewer/task, no pre-mortem agent; result first, no new rules/gates, timeboxed side tracks | dec. 377, 130, 583, 878 | remembered only
+S18 | Reviews: one fresh Claude Sonnet reviewer per task (decision 1008); Opus only when truly needed; no pre-mortem agent; result first, no new rules/gates, timeboxed side tracks | dec. 1008, 130, 878 | remembered only
 S19 | Relay every worker finding in full, decision conflicts first; check a cited decision verbatim before relaying a question | mem. relay-all-findings | remembered only
 S20 | Each own mistake: one line + prevention rule or gate | 10-17 (archive) | mem. pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 10-28/30 (archive) | `audit_brief.md`

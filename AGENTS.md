@@ -108,7 +108,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 
 ## 13. Project management and multi-agent policy
 
-Dispatch details are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md); follow its tier/attempt budgets and review rules (one fresh reviewer per task, decision 878, routed per decision 377: Gemini first, Sonnet when Gemini is out, Haiku reviews only Haiku work, Opus only when truly needed). Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
+Dispatch details are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md); follow its tier/attempt budgets and review rules (one fresh Claude Sonnet reviewer per task (decision 1008); Opus only when truly needed). Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
 
 ### Role and state
 
@@ -131,12 +131,12 @@ Bind every implementer, reviewer and the PM.
 <!-- ORCHESTRATION:START -->
 ### Agent orchestration (orchestrator only; if you are an assigned agent, skip this block)
 - CURRENT MODE: DELEGATE
-  - DELEGATE (default): delegate to Claude/Codex/Antigravity agents following `.agents/ORCHESTRATION.md`.
+  - DELEGATE (default): delegate to Claude/Antigravity agents following `.agents/ORCHESTRATION.md`.
   - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
   - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
 - In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
 - WORKER LAUNCH (decision 907): workers are interactive CLI sessions in their own consoles per [docs/note/R3-interactive-cli-workers.md](docs/note/R3-interactive-cli-workers.md) (Antigravity and Claude Code; Codex only with a user go). The old print-mode route (`cli_worker.py`, `claude -p`, `agy -p`, `codex exec`) returns only when the user asks.
-- Agent state: `.agents/registry.json`. Log: `.agents/log.md`.
+- Agent state: `.tmp/pm-state/task-tracker.md` and the continuation note.
 <!-- ORCHESTRATION:END -->
 
 <!-- AGENT-WORKER:START -->

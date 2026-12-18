@@ -1,4 +1,4 @@
-Updated: 2026-10-28. Source: the user's agent-reuse rules (pasted 2026-10-28), translated to English (decision 500: documents stay English). Project bindings from decision 500 are in section 13.
+Updated: 2026-12-18 (stale rules pruned, decision 1008). Source: the user's agent-reuse rules (pasted 2026-10-28), translated to English (decision 500: documents stay English). Project bindings are in section 13.
 
 # Agent orchestration and reuse rules (apply now, to every task from here on)
 
@@ -16,16 +16,16 @@ Each time an old agent is dropped and a new one is created, the new agent reload
 Goal: **prefer giving tasks to agents whose cache is still within its TTL**, create a new agent only when really needed, and clean up expired agents so they cost no context.
 
 Scope:
-- Every agent the orchestrator coordinates: Claude, Codex (CLI `codex`), Antigravity (CLI `agy`), any model.
+- Every agent the orchestrator coordinates: Claude, Antigravity (CLI `agy`), any model.
 - Dev agents and QA agents.
-- At most **5 running agents at once** per project (all three platforms together; decision 613, peer rules, replaces 500's 8). Idle agents waiting for work do not count. The total number of agents is unlimited.
+- At most **5 busy agents at once** per project (decision 613). Idle agents waiting for work do not count. The total number of agents is unlimited.
 
 ## 1. Working mode
 
 The current mode is the `CURRENT MODE` line in the `ORCHESTRATION` block of CLAUDE.md and AGENTS.md (section 12). If it is missing, the default is **DELEGATE**.
 
 - **DELEGATE (default):** delegating to agents is allowed; every rule in this file applies.
-- **SOLO:** the orchestrator does every task itself, creates no agent and delegates nothing. A running agent may finish its current work; it gets nothing more and is cleaned up per section 4 when it expires.
+- **SOLO:** the orchestrator does every task itself, creates no agent and delegates nothing. A running agent may finish its current work; it gets nothing more and is retired per section 4 when it is no longer used.
 
 Changing the mode:
 - **Permanent:** only when the user says so clearly (for example "switch to SOLO", "do everything yourself from now on", "delegate to agents again", "back to DELEGATE"). Confirm in one sentence, update the `CURRENT MODE` line in **both CLAUDE.md and AGENTS.md**, tell the user. It applies at once in the current session.
@@ -39,93 +39,40 @@ Changing the mode:
 
 Run real commands; never guess:
 - Claude: `claude --version`. Look in `.claude/settings.json`, `~/.claude/settings.json` and the frontmatter of `.claude/agents/` for `subagentPromptCacheTtl`, `promptCacheTtl`, `experimental.cacheTtl`.
-- Codex: `codex --version`, `codex --help`, `codex exec --help`, `codex exec resume --help`. Look at `~/.codex/config.toml`.
 - Antigravity: `agy --version`, `agy --help`. Look at `~/.gemini/antigravity-cli/settings.json` (see section 13 for this project).
 - Filter output with `| grep -i -E "cache|ttl|retention|delete|remove|session|conversation"` to save tokens.
 
 Rules:
-- **If the CLI has a real cache-TTL option** (in `--help` output or official docs): set **dev = 1 hour, QA = 5 minutes**, like Claude.
-- **If not:** set nothing. Use the **convention dev = 1 hour, QA = 5 minutes** and track it in the registry.
+- **If the CLI has a real cache-TTL option** (in `--help` output or official docs): set it from the worker profile; no fixed dev/QA TTL number exists. Reuse and retirement follow context size (user rule S15).
+- **If not:** set nothing.
 - **Never invent a setting or flag name.** If unsure, treat it as absent.
-- Claude: keep the current configuration (dev 1h, QA 5 min). If the subscription is known to be on usage credits (over the plan limit), treat the Claude dev TTL as **5 minutes**, because the 1h frontmatter setting is then ignored.
 
-### 2.2 Check the resume commands (to give a task to an old agent)
+### 2.2 Resume
 
-Confirm with `--help` that these still work:
-- Claude subagent: `SendMessage` to the agent ID. Claude through the CLI: `claude -p --output-format json` to get `session_id`, then `claude -p --resume <session_id> "..."`.
-- Codex: `codex exec --json "..."` to get the session/thread ID, then `codex exec resume <SESSION_ID> "..."`.
-- Antigravity: `agy -p "..."` to get the conversation ID, then `agy -p "..." --conversation <ID>`.
+Workers start and resume as interactive CLI sessions per `docs/note/R3-interactive-cli-workers.md` (decision 907).
 - **Always resume by a specific ID.** Never `--last` or `--continue`; they can resume the wrong conversation.
-- A platform that cannot resume has TTL = 0 (always a new agent there); note it.
+- A platform that cannot resume always gets a new agent; note it.
 
 ### 2.3 Check how each CLI deletes a conversation or session
 
-Look in `--help` for an official command that deletes a session or conversation by ID. If it exists, record it for section 4; otherwise use the path-based deletion in section 4.
+Look in `--help` for an official command that deletes a session or conversation by ID. If it exists, use it in section 4; otherwise use the path-based deletion in section 4.
 
-### 2.4 Record the results in the registry
+### 2.4 Clean up what the previous session left
 
-Write `platform_check` in the registry (section 3): version, whether a TTL setting exists, what was set, the resume command, the cleanup method, the check time. No re-check within the same session; a new session checks again in case a CLI was updated.
+Read the tracker and continuation note. Retire unused agents at once per section 4. Delete every `pending_cleanup` entry that is now eligible.
 
-### 2.5 Clean up what the previous session left
+## 3. Agent state
 
-Read the registry. Clean up expired agents at once per section 4. Delete every `pending_cleanup` entry that is now eligible.
+Live agents and tasks are tracked in `.tmp/pm-state/task-tracker.md` and the continuation note; `.agents/registry.json` and `.agents/log.md` are no longer kept (decision 1008). Per agent track: name, platform, role, model, handle (agent, session or conversation ID), worktree, branch, status (`busy | waiting_qa | ready`), current task, code area. Per task: id, type, status (`queued | in_progress | waiting_qa | qa_pass | qa_fail | done`), dev, QA, QA rounds. Unmerged worktrees and branches wait in `pending_cleanup` with a reason. Remove a task once it is `done` and its worktree is cleaned up. Get the current time with `date +%s`; never estimate it.
 
-## 3. Registry: `.agents/registry.json`
+## 4. Retiring agents (remove from the tracker and delete leftovers)
 
-Create it if missing. Add `.agents/registry.json` and `.agents/log.md` to `.gitignore`. Do **not** ignore the whole `.agents/` folder, because `ORCHESTRATION.md` lives there. Only the orchestrator reads and writes the registry.
-
-**The registry holds only live agents.** An expired agent is removed from the file completely (section 4); no list of retired agents is kept.
-
-```json
-{
-  "platform_check": {
-    "claude":      {"checked_at": 0, "version": "", "ttl_setting": "", "applied": {"dev": "1h", "qa": "5m"}, "resume": "SendMessage", "cleanup": "", "note": ""},
-    "codex":       {"checked_at": 0, "version": "", "ttl_setting": null, "applied": "convention", "resume": "codex exec resume <id>", "cleanup": "", "note": ""},
-    "antigravity": {"checked_at": 0, "version": "", "ttl_setting": null, "applied": "convention", "resume": "agy -p --conversation <id>", "cleanup": "", "note": ""}
-  },
-  "agents": [
-    {
-      "name": "dev-codex-01",
-      "platform": "codex",
-      "role": "dev",
-      "model": "",
-      "handle": "<agentId | session_id | conversation_id>",
-      "kind": "subagent | cli",
-      "worktree": "<worktree path or null>",
-      "branch": "<branch or null>",
-      "status": "busy | waiting_qa | ready",
-      "ttl_sec": 3600,
-      "last_active_at": 0,
-      "current_task": "T-12",
-      "area": "backend/auth"
-    }
-  ],
-  "tasks": [
-    {"id": "T-12", "type": "feature | bugfix | eval", "status": "queued | in_progress | waiting_qa | qa_pass | qa_fail | done", "dev": "dev-codex-01", "qa": "qa-claude-01", "qa_rounds": 0, "worktree": "", "branch": ""}
-  ],
-  "pending_cleanup": [
-    {"worktree": "", "branch": "", "reason": "T-12 not merged", "since": 0}
-  ]
-}
-```
-
-Time rules:
-- **Get the current time with `date +%s`.** Never estimate or guess it.
-- `last_active_at` = the moment the agent **last returned a result**. Update it every time the agent finishes a turn (task, fix, evaluation). Each activity refreshes the cache, so expiry counts from the last activity, not from creation.
-- `elapsed = now - last_active_at`.
-- **Safety margin:** a dev agent is expired when `elapsed > ttl_sec - 60`; a QA agent when `elapsed > ttl_sec - 30`.
-- Remove a task from `tasks` once it is `done` and its worktree is cleaned up, so the registry stays small.
-- Log each decision as one line in `.agents/log.md`, for example `1730000000 ASSIGN T-13 -> dev-codex-01 (reuse, qa_pass, 900/3600s)`. Keep the last 300 lines. Read the log only when investigating.
-- Read the registry only when a decision needs it.
-
-## 4. Cleaning up expired agents (remove from the registry and delete leftovers)
-
-Applies to expired agents (with the section 3 margins) and to agents retired because their context is nearly full (section 9). **Never clean up a `busy` agent.**
+Applies to agents retired because their context is large or the area changed (user rule S15, section 9) or because they are no longer used. **Never clean up a `busy` agent.**
 
 In order:
 
-**Step 1: remove from the registry.**
-- Delete the agent from `agents` and log `<time> CLEANUP <name> (<reason>)`.
+**Step 1: remove from the tracker.**
+- Delete the agent from the live list.
 - Never call that agent again.
 - If the agent has a `waiting_qa` or `qa_fail` task, the task stays in `tasks`. A later fix follows section 5 with a full handoff.
 
@@ -142,65 +89,61 @@ In order:
 **Step 3: local conversation or session data of the CLI.**
 - With an official delete command (section 2.3): use it with the exact ID.
 - Without one:
-  - Codex: delete exactly the session file containing `SESSION_ID` under `~/.codex/sessions/`.
   - Antigravity: delete exactly `~/.gemini/antigravity-cli/brain/<conversation-id>/`.
-  - Claude through the CLI (`claude -p`, its own session): delete exactly `<session_id>.jsonl` in the matching project folder under `~/.claude/projects/`.
+  - Claude CLI worker (its own session): delete exactly `<session_id>.jsonl` in the matching project folder under `~/.claude/projects/`.
   - Claude subagent (Agent tool, part of the orchestrator's session): **never delete by hand**; the transcript belongs to the running orchestrator session and Claude Code cleans it up by its retention period.
 - Safe deletion:
-  - find the path first, for example `find ~/.codex/sessions -name "*<ID>*"`;
+  - find the path first, for example `find ~/.gemini/antigravity-cli/brain -name "*<ID>*"`;
   - delete only when the ID is non-empty and the path contains the **full** ID;
   - never use a wildcard wider than the ID;
   - never delete the orchestrator's own session.
 
 **Step 4: server-side prompt cache.** It cannot and need not be deleted; it expires by itself. Do not try.
 
-**Step 5:** log the cleanup result (what was deleted, what was kept and why).
+**Step 5:** note the cleanup result in the tracker (what was deleted, what was kept and why).
 
 When to clean up:
 - At step 1 of every assignment (sections 5 and 7).
-- At session start (section 2.5).
+- At session start (section 2.4).
 - Whenever a task becomes `done` (check `pending_cleanup`).
 
 ## 5. Assigning a task to a DEV (every new task or bug-fix task)
 
-**Step 1: clean up expired agents** per section 4.
+**Step 1: retire unused agents** per section 4.
 
-**Step 2: filter dev candidates.** A candidate is within its TTL and meets **one** of:
-- (A) `status = ready`: QA confirmed PASS on its previous task. Assign at once.
-- (B) `status = waiting_qa` **and** `elapsed >= 2/3 x ttl_sec` (dev 1h: >= 2400 s): QA is not done but the agent has waited over 2/3 of its TTL. Give it a new task to keep the cache warm.
-- A `waiting_qa` agent with `elapsed < 2/3 x ttl_sec` is **kept**, with no new task, so it is ready to fix bugs if QA finds any.
+**Step 2: filter dev candidates.** A candidate is warm (context within the S15 limits) and has `status = ready`: QA confirmed PASS on its previous task. Assign at once. A `waiting_qa` agent is **kept**, with no new task, so it is ready to fix bugs if QA finds any.
 
 **Step 3: fit.** The task's difficulty and code area must suit the agent (model, area it holds). Use the difficulty/model criteria already agreed with the user; never change them. Drop unsuitable candidates.
 
 **Step 4: choose among the remaining candidates**, in priority order:
 1. The agent holding the same code area or one directly related to the task (least re-reading).
-2. The agent with the larger `elapsed` (closer to expiry), to use its cache before it is lost; a newer agent stays usable later.
+2. The agent idle longest, to use its warm cache first; a newer agent stays usable later.
 
 **Step 5: no candidate:**
-- Fewer than 8 `busy` agents: create a new agent.
-- 8 `busy` agents: queue the task (`queued`). Rerun this procedure whenever an agent finishes.
+- Fewer than 5 `busy` agents: create a new agent.
+- 5 `busy` agents: queue the task (`queued`). Rerun this procedure whenever an agent finishes.
 
-**Step 6: assign** with the template in section 8. Update the registry: agent `busy`, task `in_progress`.
+**Step 6: assign** with the template in section 8. Update the tracker: agent `busy`, task `in_progress`.
 
 ## 6. Handling QA results
 
 **QA PASS:** the task becomes `done`. A dev agent in `waiting_qa` becomes `ready`. Check `pending_cleanup` (section 4).
 
 **QA FAIL:** create a bug-fix task (`type = bugfix`) with QA's finding list verbatim.
-- The original dev is `waiting_qa` and within its TTL: **send the feedback to that same dev at once** (template 8.2).
-- The original dev is `busy` with another task: **do not interrupt**. Queue the bug fix; when that dev finishes and is still within its TTL, give it the fix first, because it still holds the context.
-- The original dev was cleaned up (expired): the bug fix follows section 5 like a normal task, with a **full handoff**: the original task description, the worktree/branch and changed files (or the diff), and the QA report.
+- The original dev is `waiting_qa` and still warm: **send the feedback to that same dev at once** (template 8.2).
+- The original dev is `busy` with another task: **do not interrupt**. Queue the bug fix; when that dev finishes and is still warm, give it the fix first, because it still holds the context.
+- The original dev was retired: the bug fix follows section 5 like a normal task, with a **full handoff**: the original task description, the worktree/branch and changed files (or the diff), and the QA report.
 
 ## 7. Assigning work to QA
 
-QA agents are reused like dev agents, with a 5-minute TTL.
+QA agents are reused like dev agents (same S15 rules).
 
 When there is something to evaluate (a task just finished, or a retest after a fix):
-1. Clean up expired QA agents per section 4 (30-second margin).
-2. Find a QA agent that is `ready` and within its TTL (just finished an evaluation, or idle within its TTL).
+1. Retire unused QA agents per section 4.
+2. Find a QA agent that is `ready` and warm (just finished an evaluation).
 3. Prefer giving a **retest to the QA agent that reviewed that task before**; then the oldest item in the queue.
 4. No suitable QA agent: create one if fewer than 5 agents are `busy`, otherwise queue.
-5. When a QA agent finishes and the evaluation queue still has work, give it the next item at once, before it expires.
+5. When a QA agent finishes and the evaluation queue still has work, give it the next item at once.
 
 ## 8. Assignment message templates (always say clearly to the agent)
 
@@ -253,18 +196,16 @@ Risks / notes for QA: ...
 - Send only **what is new** (new task, new feedback). Never re-paste context the agent already has.
 - An agent that reports a nearly full context, or that has been compacted several times, is retired after its current work (section 4); the next task goes to another agent.
 - **Related tasks go to one agent (decisions 481, 550).** Tasks in the same code area (same files, modules or feature) go to one dev agent as one batch, with one Step 0, instead of one agent each: it keeps the warm cache and keeps the parts consistent. Limits: the review is always done by a different, fresh agent; split the batch when the agent's context would pass about 150K tokens or the tasks touch unrelated code; a high-risk part gets its own commit inside the batch; independent batches still run in parallel within the busy-worker limit.
-- Antigravity: `-p` mode may have a wait limit. Check `--help`; for long tasks raise the timeout so the agent is not cut off mid-task.
 
 ## 10. Checklist before every assignment (self-check, not printed)
 
 - [ ] DELEGATE mode (or the user allowed delegation for this task)?
-- [ ] Time taken with `date +%s` and `elapsed` computed for every relevant agent?
-- [ ] Expired agents cleaned up per section 4 (registry, worktree, local session)?
-- [ ] Old agents within their TTL preferred over a new agent?
-- [ ] A `waiting_qa` agent under 2/3 of its TTL kept, with no new task?
-- [ ] At most 5 running agents?
+- [ ] Unused agents retired per section 4 (tracker, worktree, local session)?
+- [ ] Warm old agents preferred over a new agent?
+- [ ] A `waiting_qa` agent kept, with no new task?
+- [ ] At most 5 busy agents?
 - [ ] The message says clearly "new task / feedback / retest" and the state of the previous work?
-- [ ] Registry updated and one line written to `.agents/log.md`?
+- [ ] Tracker updated?
 
 ## 11. Reporting to the user
 
@@ -272,7 +213,7 @@ After each round of assignments, report in 1-3 lines:
 - which task went to which agent;
 - **reused or new** (with the reason);
 - the number of running agents out of 5;
-- which agents were cleaned up, and the reason for any worktree kept.
+- which agents were retired, and the reason for any worktree kept.
 
 No long explanations.
 
@@ -300,25 +241,25 @@ Block 1 (orchestrator, carries the mode line) and Block 2 (worker agents) are th
 ### 12.4 Report to the user after writing
 
 - Files written or changed.
-- The section 2 CLI results: which platform can set a TTL, which uses the convention, which resume and session-cleanup commands work.
+- The section 2 CLI results: which platform can set a TTL, which resume and session-cleanup commands work.
 - The current mode (default DELEGATE) and how to change it ("switch to SOLO" / "back to DELEGATE").
 - Note: a CLAUDE.md change takes effect after `/clear`, `/compact` or a Claude Code restart; in the current session the rules apply at once.
 
 ## 13. Project bindings (decision 500 and earlier standing rules)
 
-- **Claude workers** are CLI sessions started and resumed through `tools/agent-workflow/cli_worker.py` (`start`, `send --name`, `status`, `retire`); the registry `handle` is the worker name. Never the Agent tool (decisions 232/233).
+- **Claude workers** are interactive CLI sessions per `docs/note/R3-interactive-cli-workers.md` (decision 907), never the Agent tool (decisions 232/233).
 - **Antigravity (500.1):** the orchestrator never reads `C:\Users\agy-runner\` and never edits `~/.gemini`; version checks and conversation cleanup run only through the existing runner scripts (`tools/agent-workflow/gemini-launch.ps1`, `scripts/agy-runner/*`). One `AgyRunner` job at a time; read-only jobs run through agy-runner (**Gemini 4**, next bullet), not the suspended user-account `gemini-review.ps1`.
-- **Gemini 4 through agy-runner (708-710, user 2026-11-24):** the target is a full peer of Codex and Claude (build included). The `cli_worker --backend agy` code exists ([R3-agy-parity](../docs/note/R3-agy-parity.md), decisions 606/618) but is not accepted, is not requalified for Gemini 4, and shell commands under agy-runner fail with 0xC0000142. Gemini builds only after that acceptance and a bake-off against a Claude build (708 stays pending). Meanwhile Gemini 4 reviews, scouts, checks documents and writes approach notes (and the pre-mortem) now: `scripts/agy-runner/invoke-job.ps1 -Model gemini-4-neon-high` (the default). Roles: Neon is first reviewer, scout and docs checker; Carbon is second reviewer on high-risk work; Hydrogen does diff retests. It is never the only review on high-risk work. Limits: at most 3 concurrent agy jobs per PM (decision 765) and 6 machine-wide across the three sessions; no spam. `AgyRunner` itself runs one job at a time per project (`invoke-job.ps1` refuses a second while one runs, measured 2026-11-24), so through agy-runner the effective limit is 1. The PM grep-verifies every quoted line of a report. On a warning or HTTP 403 stop agy and ask the user. `gemini-review.ps1` (user account) stays suspended until a fail-closed PreToolUse hook passes review. Prompt-file rule (no double quotes): [README](../tools/agent-workflow/README.md) agy section. Dispatch: [PM_POLICY](../tasks/PM_POLICY.md).
-- **Approach scout (582):** before each non-trivial implementation a read-only Gemini job turns the requirement and a code snapshot into a short approach note (order, smallest change, reuse, risks, ambitious option first); the PM filters it and attaches it to the brief as advice the implementer verifies, never a decision or evidence; `brief_lint` refuses a feature or code brief without `Approach note:` (a path or `none: <reason>`). Gemini out (583): a Haiku 5.5 CLI worker (`cli_worker.py`, never the paid API key route, whose calls count against pipeline budgets) writes the note or adds an extra non-gate review pass; gate reviews stay Sonnet. Haiku and Gemini only advise; the implementer may change anything it finds wrong. Haiku spends the Claude weekly limit: keep it short.
+- **Gemini 4 through agy-runner (708-710, user 2026-11-24):** the target is a full peer of Claude (build included). The `cli_worker --backend agy` code exists ([R3-agy-parity](../docs/note/R3-agy-parity.md), decisions 606/618) but is not accepted, is not requalified for Gemini 4, and shell commands under agy-runner fail with 0xC0000142. Gemini builds only after that acceptance and a bake-off against a Claude build (708 stays pending). Meanwhile Gemini 4 scouts, checks documents and writes approach notes now: `scripts/agy-runner/invoke-job.ps1 -Model gemini-4-neon-high` (the default). Reviews follow decision 1008 (model tiers bullet below). Limits: at most 3 concurrent agy jobs per PM (decision 765) and 6 machine-wide across the three sessions; no spam. `AgyRunner` itself runs one job at a time per project (`invoke-job.ps1` refuses a second while one runs, measured 2026-11-24), so through agy-runner the effective limit is 1. The PM grep-verifies every quoted line of a report. On a warning or HTTP 403 stop agy and ask the user. `gemini-review.ps1` (user account) stays suspended until a fail-closed PreToolUse hook passes review. Prompt-file rule (no double quotes): [README](../tools/agent-workflow/README.md) agy section. Dispatch: [PM_POLICY](../tasks/PM_POLICY.md).
+- **Approach scout (582):** before each non-trivial implementation a read-only Gemini job turns the requirement and a code snapshot into a short approach note (order, smallest change, reuse, risks, ambitious option first); the PM filters it and attaches it to the brief as advice the implementer verifies, never a decision or evidence; `brief_lint` refuses a feature or code brief without `Approach note:` (a path or `none: <reason>`). Haiku and Gemini only advise; the implementer may change anything it finds wrong.
 - **Claude transcripts (500.2, 501):** delete a worker's `<session_id>.jsonl`, its `<session_id>/` directory and its emptied project folder (never the main project folder; links never followed) with `cli_worker.py retire --name <worker> --purge-transcript` (exact canonical UUID only), as soon as the worker is no longer used (user 2026-10-31); its turn logs in `.tmp/cli-jobs` (the `cache_check.py` input) stay.
 - **Files outside `.tmp` (501):** delete only after asking the user, or after a written analysis that the file is garbage (owner, purpose, no reference, not evidence); never `models/`, `.venv*/`, `.secrets/`, `runs/` evidence, ledgers or app data.
-- **Platforms:** Gemini (agy) and Codex follow these rules now (reuse a conversation or thread by id inside its TTL; Codex back by decision 596).
-- **Antigravity = Claude workers (581, user 2026-11-06):** every rule for calling a Claude worker binds an agy job too: read this file first; a brief with `Kind:`, R-IDs, the user's words, task file and footer, linted before launch (`gemini-launch.ps1`, or its `-LintWaive <reason>`); Step 0 for file-changing jobs; `Root cause:` and `Class sweep:` in fix briefs; explicit scope and a short report; decision 112 findings format; related work batched; reuse before new; one `.agents/log.md` line; it counts in the 8; model and effort stated; no Git writes (the PM records the work); finished conversations cleaned up. Differences: reviews, pre-mortems and digests run read-only through the single `AgyRunner` (`invoke-job.ps1`, one job at a time, limits in the Gemini 4 bullet; the 2026-11-06 `gemini-review.ps1` user-account route is suspended); jobs that write files or run commands also use it (`gemini-launch.ps1`, shell reads, file-view tool denied); workspace from `gemini-ws.ps1` (`-Sanitize`), never hand-built; one-line prompt without double quotes; no network, GPU or paid calls; implements only work that is not high-risk.
-- **Codex (596, 597):** a full worker through `cli_worker.py start --backend codex` with a `codex-*` profile; facts, limits and update rules: `docs/note/R3-codex-worker-parity.md`. Codex stops at Step 0 unless the brief says plan approved, no Step 0 stop. No new Codex job until the hooks close the tool gap (exceptions so far: user-requested checks, security probes). Claude weekly use from 90%: no new Claude worker; from 95%: PM only. Never delete Codex app data (163); finished project `codex exec` sessions may be deleted by exact ID (127).
-- **Limit (613, replaces 500.3's 8):** at most 5 running agents per project; every test still runs through `tools/agent-workflow/test_slot.py`. 5 is a ceiling, not a target.
-- **Model tiers and review routing:** `tasks/PM_POLICY.md` (Haiku easy, Sonnet medium/moderately hard, Opus hard and whenever needed (592); Fable 5.1 if and only if Opus 5.5 cannot do it (593); reviews Gemini first, Sonnet when Gemini is out; a reviewer never reviews its own work; two reviewers for high-risk work).
+- **Platforms:** Gemini (agy) follows these rules (reuse a conversation by id).
+- **Antigravity = Claude workers (581, user 2026-11-06):** every rule for calling a Claude worker binds an agy job too: read this file first; a brief with `Kind:`, R-IDs, the user's words, task file and footer, linted before launch (`gemini-launch.ps1`, or its `-LintWaive <reason>`); Step 0 for file-changing jobs; `Root cause:` and `Class sweep:` in fix briefs; explicit scope and a short report; decision 112 findings format; related work batched; reuse before new; it counts in the 5 busy; model and effort stated; no Git writes (the PM records the work); finished conversations cleaned up. Differences: scouts and digests run read-only through the single `AgyRunner` (`invoke-job.ps1`, one job at a time, limits in the Gemini 4 bullet; the 2026-11-06 `gemini-review.ps1` user-account route is suspended); jobs that write files or run commands also use it (`gemini-launch.ps1`, shell reads, file-view tool denied); workspace from `gemini-ws.ps1` (`-Sanitize`), never hand-built; one-line prompt without double quotes; no network, GPU or paid calls; implements only work that is not high-risk.
+- **Claude weekly use:** from 90% no new Claude worker; from 95% PM only.
+- **Limit (613):** at most 5 busy agents per project; tests run through `tools/agent-workflow/test_slot.py`. 5 is a ceiling, not a target.
+- **Model tiers and review routing:** `tasks/PM_POLICY.md` (Haiku easy, Sonnet medium/moderately hard, Opus hard and whenever needed (592); Fable 5.2 if and only if Opus 5.5 cannot do it (593)). Reviews: one fresh Claude Sonnet reviewer per task (decision 1008); Opus only when truly needed; a reviewer never reviews its own work.
 - **Workers never commit;** the PM commits and merges. Flow overview for developers: [docs/agent-workflow.md](../docs/agent-workflow.md).
-- **PID identity and reboot:** a recorded worker PID counts as alive only with the same process creation time (`cli_worker.py status`; after a manual check, `retire --force`, then start again; a `tree_unverified` row: `recover-tree --name X` (refuses unless launcher and worker are gone and the receipt binds them), then `retire`. A Codex or Agy row also needs its retained worktree lease to name the recorded launcher and releases the worktree only after the post-turn ACL check and scratch cleanup pass; when that is refused the user fixes the named folder's permissions and `recover-tree --name X --worktree-only` finishes it; a native row whose lease is gone is not recoverable by the tool). After a reboot: CI visibility, supervisor, `status`/`send`, then relaunch Gemini jobs.
+- **PID identity and reboot:** a recorded worker PID counts as alive only with the same process creation time (`cli_worker.py status`; after a manual check, `retire --force`, then start again; a `tree_unverified` row: `recover-tree --name X` (refuses unless launcher and worker are gone and the receipt binds them), then `retire`. An Agy row also needs its retained worktree lease to name the recorded launcher and releases the worktree only after the post-turn ACL check and scratch cleanup pass; when that is refused the user fixes the named folder's permissions and `recover-tree --name X --worktree-only` finishes it; a native row whose lease is gone is not recoverable by the tool). After a reboot: CI visibility, supervisor, `status`/`send`, then relaunch Gemini jobs.
 - **Push marker:** the PM push guard blocks `git push` unless `prepush_mark.py` wrote a marker for HEAD, which only a clean `prepush_lint` run does (decision 503).
 - **Gemini workspace:** `tools/agent-workflow/gemini-ws.ps1` builds `.tmp/agy-work/<ws>` from a frozen commit; `-Sanitize` runs `agy_sanitize.py` over `notes/*.md` so the runner path lint passes.
 - **GPU peers:** other Claude sessions share this machine's GPU: check `nvidia-smi`, post a start and a free message, never kill another session's job.
