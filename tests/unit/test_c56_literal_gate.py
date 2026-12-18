@@ -18,18 +18,12 @@ def test_a_raised_allowance_with_no_defects_is_still_refused() -> None:
 
 
 def test_a_class_label_cannot_approve_changed_source_values() -> None:
-    import hashlib
-
     from tests.support import literal_table_scan as scan
 
     patterns = scan.load()["patterns"]
     old_source = 'CHOICES = {"gemini": "a"}'
     old = scan.scan_modules([("scripts/example.py", old_source)], **patterns)
-    row = {
-        "key": old[0].key,
-        "class": "protocol-bound",
-        "source_sha256": hashlib.sha256(old_source.encode()).hexdigest(),
-    }
+    row = {"key": old[0].key, "class": "protocol-bound", "source_sha256": old[0].source_sha256}
     assert scan.compare(old, [row]) == ([], [])
     new = scan.scan_modules([("scripts/example.py", 'CHOICES = {"gemini": "b"}')], **patterns)
     assert new[0].key == old[0].key

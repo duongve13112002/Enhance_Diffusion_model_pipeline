@@ -150,6 +150,31 @@ def _mentioned_names(node: ast.expr) -> Iterable[str]:
         yield from _mentioned_names(node.operand)
 
 
+def scoped_expressions(
+    text: str, filename: str = "<module>"
+) -> dict[tuple[str, str], list[ast.Compare | ast.Call]]:
+    """Every comparison and call of a module under ``(qualified scope, unparsed text)``.
+
+    The scope is the dotted chain of enclosing classes and functions (``<module>`` at top level).
+    A reviewed row binds to this pair, never to a line or column, so an edit elsewhere in the file
+    moves nothing; a statement moved to another scope or changed in its text needs a new review.
+    """
+
+    found: dict[tuple[str, str], list[ast.Compare | ast.Call]] = {}
+    stack: list[tuple[ast.AST, tuple[str, ...]]] = [(ast.parse(text, filename=filename), ())]
+    while stack:
+        parent, scope = stack.pop()
+        for child in ast.iter_child_nodes(parent):
+            inner = scope
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                inner = (*scope, child.name)
+            if isinstance(child, ast.Compare | ast.Call):
+                key = (".".join(scope) or "<module>", ast.unparse(child))
+                found.setdefault(key, []).append(child)
+            stack.append((child, inner))
+    return found
+
+
 def named_site(name: str, values: frozenset[int | float]) -> str:
     """``NAME=value`` (``NAME=a|b`` when the package defines it with two values), sorted."""
 

@@ -3,7 +3,8 @@
 ``test_le_cap_ratchet`` covers ``le=`` in field declarations. This gate covers the other spelling of
 a ceiling: a comparison with a chosen literal (``if value > 600``, ``2 <= slots <= 16``,
 ``len(images) > 66``). Each occurrence in the scanner scope needs a reviewed row. The supplement
-pins the expression's source coordinates and permits ``test-only`` for fixture and test machinery.
+binds each row to its statements (enclosing scope plus expression text, never a line or column)
+and permits ``test-only`` for fixture and test machinery.
 Limits on user or deployment values require validated profile fields (decision 315).
 """
 
@@ -115,13 +116,8 @@ def test_a_site_has_one_class(document: dict[str, Any], review: list[dict[str, A
 
 
 @cache
-def _source_expressions(path: Path) -> dict[tuple[int, int, str], ast.Compare | ast.Call]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    return {
-        (node.lineno, node.col_offset, ast.unparse(node)): node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Compare | ast.Call)
-    }
+def _source_expressions(path: Path) -> dict[tuple[str, str], list[ast.Compare | ast.Call]]:
+    return scan.scoped_expressions(path.read_text(encoding="utf-8"), str(path))
 
 
 def _matches_named_operand(node: ast.Compare | ast.Call, name: str) -> bool:
@@ -146,16 +142,87 @@ def test_review_rows_bind_their_source_expressions(review: list[dict[str, Any]])
             ), key
         assert len(row["reason"]) >= MIN_REASON_LENGTH, key
         assert type(row["count"]) is int and row["count"] > 0, key
-        anchors = row["anchors"]
-        assert anchors and len(anchors) == len({tuple(anchor) for anchor in anchors}), key
-        name, separator, value = row["site"].partition("=")
-        named = bool(separator and name.isidentifier() and scan.is_constant_name(name) and value)
-        assert row["count"] == (1 if named else len(anchors)), key
-        expressions = _source_expressions(files[row["file"]])
-        for line, column, expression in anchors:
-            node = expressions.get((line, column, expression))
-            assert node is not None, (key, line, column)
-            assert _matches_named_operand(node, name) if named else row["site"] == expression, key
+        failures = anchor_failures(row, _source_expressions(files[row["file"]]))
+        assert not failures, (key, failures)
+
+
+def anchor_failures(
+    row: dict[str, Any], expressions: dict[tuple[str, str], list[ast.Compare | ast.Call]]
+) -> list[str]:
+    """Why a review row no longer binds its statements; empty while every anchor still matches.
+
+    An anchor is ``[enclosing scope, expression text]``: the statement itself, never a line or a
+    column, so an edit elsewhere in the file keeps the row valid, while a changed expression or one
+    moved to another scope fails until a reviewer re-reads it.
+    """
+
+    anchors = [tuple(anchor) for anchor in row["anchors"]]
+    if not anchors or not all(len(anchor) == 2 for anchor in anchors):
+        return ["anchors must be [scope, expression] pairs"]
+    name, separator, value = row["site"].partition("=")
+    named = bool(separator and name.isidentifier() and scan.is_constant_name(name) and value)
+    failures = []
+    if row["count"] != (1 if named else len(anchors)):
+        failures.append("count differs from the anchors")
+    for anchor, wanted in Counter(anchors).items():
+        nodes = expressions.get(anchor, [])
+        if len(nodes) < wanted:
+            failures.append(f"anchor {anchor} found {len(nodes)} time(s), reviewed {wanted}")
+        elif named:
+            if not any(_matches_named_operand(node, name) for node in nodes):
+                failures.append(f"anchor {anchor} no longer mentions {name}")
+        elif row["site"] != anchor[1]:
+            failures.append(f"anchor {anchor} is not the reviewed site")
+    return failures
+
+
+LIMIT_SOURCE = "def f(n):\n    return n > 600\n"
+LIMIT_FILE = "image_correction/m.py"
+
+
+def _limit_row() -> dict[str, Any]:
+    return {
+        "file": LIMIT_FILE,
+        "site": "n > 600",
+        "class": "protocol-bound",
+        "reason": "A synthetic limit that proves the row binding, over forty characters long.",
+        "count": 1,
+        "anchors": [["f", "n > 600"]],
+    }
+
+
+def _limit_state(text: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
+    """Unregistered sites, stale sites and anchor failures of the synthetic row against ``text``."""
+
+    found = scan.scan_modules([(LIMIT_FILE, text)])
+    row = _limit_row()
+    sites = registered({"groups": []}, [row])
+    return (
+        sorted((found - sites).elements()),
+        sorted((sites - found).elements()),
+        anchor_failures(row, scan.scoped_expressions(text)),
+    )
+
+
+def test_a_reviewed_limit_survives_edits_that_move_its_lines() -> None:
+    assert _limit_state(LIMIT_SOURCE) == ([], [], [])
+    shifted = "# unrelated line\n" * 63 + LIMIT_SOURCE + "\nOTHER = 5\n"
+    assert _limit_state(shifted) == ([], [], [])
+
+
+def test_a_changed_or_moved_limit_statement_needs_a_new_review() -> None:
+    changed = _limit_state(LIMIT_SOURCE.replace("600", "601"))
+    assert changed[0] == [(LIMIT_FILE, "n > 601")]
+    assert changed[1] == [(LIMIT_FILE, "n > 600")]
+    assert changed[2]
+    # The same text under another function is a moved statement: the counts agree, the anchor not.
+    moved = _limit_state(LIMIT_SOURCE.replace("def f", "def g"))
+    assert moved[:2] == ([], []) and moved[2]
+
+
+def test_a_new_literal_limit_beside_a_reviewed_one_is_unregistered() -> None:
+    added = _limit_state(LIMIT_SOURCE + "\n\ndef h(n):\n    return n < 77\n")
+    assert added == ([(LIMIT_FILE, "n < 77")], [], [])
 
 
 def test_the_defect_count_only_falls(

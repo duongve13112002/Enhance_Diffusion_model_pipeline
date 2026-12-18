@@ -1,7 +1,10 @@
 """Syntactic candidates across runtime, operator, test, tool and configuration areas.
 
 Single decision/name/ordinary string collections, literal mappings, regex API calls and complete
-JSON/YAML documents require content-bound review. Labels do not approve changed source bytes.
+JSON/YAML documents require content-bound review. A code table is bound to its own statement
+(``statement_digest``: the table plus the statement that holds it, without positions), so a row
+survives edits elsewhere in the file and moves with its statement, while a changed statement needs
+a new review. A whole data or format document is its own statement and is bound whole.
 The scanner inventories syntax; it cannot prove semantic compliance or independent review.
 Nonliteral dynamic tables still need the manual class sweep required by R-261.
 
@@ -97,16 +100,52 @@ def _strings(nodes: Iterable[ast.expr | None]) -> list[str]:
     return [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
+def statement_digest(table: ast.AST, statement: ast.AST | None) -> str:
+    """Digest of one table and the statement that holds it, never of the file or a line.
+
+    Position attributes stay out of ``ast.dump``, so an edit elsewhere in the file moves nothing.
+    A simple statement is bound whole (its target name and operators included); a compound one
+    (``if``, ``for``, ``def``) is bound by its header, without the nested statement bodies, which
+    their own tables bind. A changed table or a changed holding statement changes the digest.
+    """
+
+    parts = [ast.dump(table)]
+    if statement is not None:
+        parts.append(type(statement).__name__)
+        for name in statement._fields:
+            value = getattr(statement, name, None)
+            items = value if isinstance(value, list) else [value]
+            for item in items:
+                if isinstance(item, ast.stmt | ast.excepthandler | ast.match_case):
+                    continue  # a nested body binds through its own tables
+                parts.append(f"{name}={ast.dump(item) if isinstance(item, ast.AST) else item!r}")
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
 class _Collector:
     def __init__(self, decision_key: re.Pattern[str], name_key: re.Pattern[str]) -> None:
         self.decision_key = decision_key
         self.name_key = name_key
-        self.rows: list[tuple[str, str, str, int]] = []
+        self.rows: list[tuple[str, str, str, int, str]] = []
         self.claimed: set[int] = set()
         self.regex_modules = {"re"}
         self.regex_functions: set[str] = set()
+        self.statement: ast.stmt | None = None
+
+    def add(self, scope: str, kind: str, keys: str, node: ast.AST) -> None:
+        line = getattr(node, "lineno", 1)
+        self.rows.append((scope, kind, keys, line, statement_digest(node, self.statement)))
 
     def walk(self, node: ast.AST, scopes: tuple[str, ...], in_function: bool) -> None:
+        outer = self.statement
+        if isinstance(node, ast.stmt):
+            self.statement = node
+        try:
+            self._walk(node, scopes, in_function)
+        finally:
+            self.statement = outer
+
+    def _walk(self, node: ast.AST, scopes: tuple[str, ...], in_function: bool) -> None:
         if isinstance(node, ast.Module):
             for imported in ast.walk(node):
                 if isinstance(imported, ast.Import):
@@ -147,14 +186,7 @@ class _Collector:
                     if child.args
                     else next(k.value for k in child.keywords if k.arg == "pattern")
                 )
-                self.rows.append(
-                    (
-                        ".".join(scopes),
-                        KIND_REGEX,
-                        ast.unparse(pattern)[:KEY_PREVIEW],
-                        child.lineno,
-                    )
-                )
+                self.add(".".join(scopes), KIND_REGEX, ast.unparse(pattern)[:KEY_PREVIEW], child)
             self.walk(child, scopes, in_function)
 
     def _comprehension(
@@ -171,27 +203,18 @@ class _Collector:
             ids = [k for k in _strings(source.elts) if self.decision_key.fullmatch(k)]
             if ids:
                 self.claimed.add(id(source))
-                self.rows.append(
-                    (
-                        ".".join(scopes),
-                        KIND_DECISION_SET,
-                        ",".join(ids)[:KEY_PREVIEW],
-                        source.lineno,
-                    )
-                )
+                self.add(".".join(scopes), KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW], source)
 
     def _dict(self, node: ast.Dict, scopes: tuple[str, ...], in_function: bool) -> None:
         keys = _strings(node.keys)
         scope = ".".join(scopes)
         decisions = [k for k in keys if self.decision_key.fullmatch(k)]
         if decisions:
-            self.rows.append(
-                (scope, KIND_DECISION_TABLE, ",".join(decisions)[:KEY_PREVIEW], node.lineno)
-            )
+            self.add(scope, KIND_DECISION_TABLE, ",".join(decisions)[:KEY_PREVIEW], node)
             return
         names = [k for k in keys if self.name_key.fullmatch(k)]
         if names and not in_function:
-            self.rows.append((scope, KIND_NAME_TABLE, ",".join(names)[:KEY_PREVIEW], node.lineno))
+            self.add(scope, KIND_NAME_TABLE, ",".join(names)[:KEY_PREVIEW], node)
         elif keys and (
             not in_function
             or all(
@@ -199,7 +222,7 @@ class _Collector:
                 for value in node.values
             )
         ):
-            self.rows.append((scope, KIND_STRING_TABLE, ",".join(keys)[:KEY_PREVIEW], node.lineno))
+            self.add(scope, KIND_STRING_TABLE, ",".join(keys)[:KEY_PREVIEW], node)
 
     def _sequence(self, node: ast.Set | ast.Tuple | ast.List, scopes: tuple[str, ...]) -> None:
         if id(node) in self.claimed:
@@ -207,16 +230,14 @@ class _Collector:
         scope = ".".join(scopes)
         ids = [k for k in _strings(node.elts) if self.decision_key.fullmatch(k)]
         if ids:
-            self.rows.append((scope, KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW], node.lineno))
+            self.add(scope, KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW], node)
         else:
             values = _strings(node.elts)
             names = [value for value in values if self.name_key.fullmatch(value)]
             if names:
-                self.rows.append((scope, KIND_NAME_SET, ",".join(names)[:KEY_PREVIEW], node.lineno))
+                self.add(scope, KIND_NAME_SET, ",".join(names)[:KEY_PREVIEW], node)
             elif values:
-                self.rows.append(
-                    (scope, KIND_STRING_SET, ",".join(values)[:KEY_PREVIEW], node.lineno)
-                )
+                self.add(scope, KIND_STRING_SET, ",".join(values)[:KEY_PREVIEW], node)
         # A table written as pairs, ``(("412", grants), ("429", grants))``, feeds ``dict(...)``.
         pairs = [
             first
@@ -226,9 +247,7 @@ class _Collector:
             if self.decision_key.fullmatch(first)
         ]
         if pairs:
-            self.rows.append(
-                (scope, KIND_DECISION_PAIRS, ",".join(pairs)[:KEY_PREVIEW], node.lineno)
-            )
+            self.add(scope, KIND_DECISION_PAIRS, ",".join(pairs)[:KEY_PREVIEW], node)
 
 
 def scan_modules(
@@ -256,7 +275,7 @@ def scan_modules(
             )
             continue
         collector.walk(tree, (), False)
-        for scope, kind, keys, line in collector.rows:
+        for scope, kind, keys, line, digest in collector.rows:
             base = f"{relative}::{scope or '<module>'}::{kind}::{keys}"
             seen[base] += 1
             key = base if seen[base] == 1 else f"{base}#{seen[base]}"
@@ -268,7 +287,7 @@ def scan_modules(
                     kind,
                     keys,
                     line,
-                    hashlib.sha256(text.encode()).hexdigest(),
+                    digest,
                 )
             )
     return tables

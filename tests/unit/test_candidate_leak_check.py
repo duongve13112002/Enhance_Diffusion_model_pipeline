@@ -312,7 +312,6 @@ def test_visual_composition_wires_watermark_check_for_local_and_claude() -> None
     class _Ctrl:
         model_id = "claude-haiku-5-5"
 
-    # Keep line count aligned with ceiling_compare_review anchor at line 784.
     ctrl = _Ctrl()
     settings = claude_verifier_settings_from_runtime(resolved, ctrl)  # type: ignore[arg-type]
     assert settings.watermark_check == "vlm_prompt"

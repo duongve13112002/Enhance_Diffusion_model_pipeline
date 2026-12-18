@@ -176,6 +176,43 @@ def test_the_key_does_not_depend_on_line_numbers() -> None:
     assert keys(GRANTS_SOURCE) == keys("\n\n\n" + GRANTS_SOURCE)
 
 
+def test_a_reviewed_table_survives_edits_elsewhere_in_its_file(tmp_path: Path) -> None:
+    # Self-verification overhead (decision 1012): a row binds its own statement, not the file, so
+    # lines inserted above it and unrelated code added around it keep it reviewed.
+    before = scan.scan(tree(tmp_path / "before", GRANTS_SOURCE), PATTERNS)
+    rows = [{"key": table.key, "source_sha256": table.source_sha256} for table in before]
+    edited = "# note\n" * 63 + "OTHER = 7\n" + GRANTS_SOURCE + "\n\ndef helper():\n    return 3\n"
+    after = scan.scan(tree(tmp_path / "after", edited), PATTERNS)
+    assert [t.key for t in after] == [t.key for t in before]
+    assert scan.compare(after, rows) == ([], [])
+
+
+def test_a_changed_table_statement_needs_a_new_review_even_with_the_same_keys(
+    tmp_path: Path,
+) -> None:
+    source = 'PROVIDERS = {"claude": 1}\n'
+    before = scan.scan(tree(tmp_path / "before", source), PATTERNS)
+    rows = [{"key": table.key, "source_sha256": table.source_sha256} for table in before]
+    edits = (source.replace("1", "2"), source.replace("PROVIDERS", "RENAMED"))
+    for number, changed in enumerate(edits):
+        after = scan.scan(tree(tmp_path / f"after-{number}", changed), PATTERNS)
+        assert [t.key for t in after] == [t.key for t in before]
+        keys = [t.key for t in before]
+        assert scan.compare(after, rows) == (keys, keys)
+
+
+def test_a_new_table_beside_reviewed_ones_is_unclassified_after_a_line_shift(
+    tmp_path: Path,
+) -> None:
+    before = scan.scan(tree(tmp_path / "before", GRANTS_SOURCE), PATTERNS)
+    rows = [{"key": table.key, "source_sha256": table.source_sha256} for table in before]
+    edited = "# note\n" * 10 + GRANTS_SOURCE + '\nEXTRA = {"gemini": 1}\n'
+    after = scan.scan(tree(tmp_path / "after", edited), PATTERNS)
+    unclassified, stale = scan.compare(after, rows)
+    assert unclassified == ["image_correction/claude_settings.py::<module>::name-table::gemini"]
+    assert stale == []
+
+
 def test_a_planted_window_table_in_the_real_claude_settings_is_unreviewed() -> None:
     real = (source_root() / "image_correction" / "claude_settings.py").read_text(encoding="utf-8")
     planted = real + '\nNEW_WINDOW_GRANTS = {"601": ("merged_vlm_primary",)}\n'
