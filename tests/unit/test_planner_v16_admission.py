@@ -117,7 +117,8 @@ async def test_claude_adapter_sends_v16_and_refuses_downgraded_reply(
     assert "Use contract_version 6." in sent["system"]
     # Claude's compact grammar leaves literal domains and branch checks to local validation.
     properties = sent["output_config"]["format"]["schema"]["properties"]
-    assert properties["contract_version"] == {"type": "string"}
+    # Edf1008: the one root literal the wire keeps is the pipeline-owned contract version.
+    assert properties["contract_version"] == {"type": "string", "const": "6"}
     items = properties["requirements"]["items"]
     assert items["type"] == "object"
     assert items["additionalProperties"] is False

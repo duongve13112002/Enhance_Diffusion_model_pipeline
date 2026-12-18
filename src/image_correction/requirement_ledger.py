@@ -23,7 +23,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_core import PydanticCustomError
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED, PromptCountVerdict
 from image_correction.audit_plan import RequirementKind
@@ -2223,8 +2223,60 @@ class RequirementPlannerPayload(LedgerModel):
         | None
     ) = Field(default=None, exclude_if=lambda value: value is None)
 
+    def _absent_wire_fields(self) -> list[InitErrorDetails]:
+        """Required wire fields of a v5/v6 reply that the reply left out, each at its own location.
+
+        An absent field is a field fault (``field_missing``: repairable, and the repair feedback
+        names it), never a version mismatch: the contract version is already right when this runs.
+        """
+
+        present = self.model_fields_set
+        found: list[InitErrorDetails] = []
+
+        def add(error_type: str, *location: str | int, ctx: dict[str, Any] | None = None) -> None:
+            detail: InitErrorDetails = {"type": error_type, "loc": location, "input": None}
+            if ctx is not None:
+                detail["ctx"] = ctx
+            found.append(detail)
+
+        if self.contract_version in SELECTOR_PAYLOAD_VERSIONS:
+            if "source_selectors" not in present:
+                add("missing", "source_selectors")
+            elif self.source_selectors is None:
+                add("tuple_type", "source_selectors")
+        if self.contract_version != CONTEXTUAL_PLANNER_PAYLOAD_VERSION:
+            return found
+        for name in ("stage", "non_visual", "coverage_complete"):
+            if name not in present:
+                add("missing", name)
+        if "coverage_complete" in present and self.coverage_complete is None:
+            add("bool_type", "coverage_complete")
+        if not self.requirements:
+            add(
+                "too_short",
+                "requirements",
+                ctx={"field_type": "Tuple", "min_length": 1, "actual_length": 0},
+            )
+        for group, rows in (
+            ("requirements", self.requirements),
+            ("non_visual", self.non_visual),
+            ("source_selectors", self.source_selectors or ()),
+        ):
+            for index, row in enumerate(rows):
+                for side in ("left_context", "right_context"):
+                    if getattr(row, side) is None:
+                        add("missing", group, index, side)
+        for index, item in enumerate(self.requirements):
+            for name in ("atomic", "change_kind"):
+                if getattr(item, name) is None:
+                    add("missing", "requirements", index, name)
+        return found
+
     @model_validator(mode="after")
     def validate_bindings(self, info: ValidationInfo) -> Self:
+        absent = self._absent_wire_fields()
+        if absent:
+            raise ValidationError.from_exception_data(type(self).__name__, absent)
         if (self.contract_version in SELECTOR_PAYLOAD_VERSIONS) != (
             "source_selectors" in self.model_fields_set
         ) or ("source_selectors" in self.model_fields_set and self.source_selectors is None):
@@ -2289,15 +2341,7 @@ class RequirementPlannerPayload(LedgerModel):
                     "planner_binding_version", "context and role fields require payload v6"
                 )
             return
-        if any(row.source_context is None for row in rows):
-            raise PydanticCustomError("planner_binding_version", "v6 requires both context fields")
-        if (
-            not {"stage", "non_visual", "coverage_complete"} <= self.model_fields_set
-            or self.coverage_complete is None
-            or not self.requirements
-            or any(row.atomic is None or row.change_kind is None for row in self.requirements)
-        ):
-            raise PydanticCustomError("planner_binding_version", "v6 requires explicit wire fields")
+        # Presence of every explicit v6 wire field was checked by ``_absent_wire_fields``.
         for position in contextual_role_conflicts(self.requirements):
             if not (
                 tolerate_row_role_conflicts
@@ -2313,9 +2357,28 @@ class RequirementPlannerPayload(LedgerModel):
 def decode_planner_reply(
     raw: object, wire_revision: PlannerWireRevision
 ) -> RequirementPlannerPayload:
-    """Decode an active reply under the revision in the request, including repairs."""
+    """Decode an active reply under the revision in the request, including repairs.
+
+    Both active revisions need payload v5 or later, so a reply without ``contract_version`` is an
+    absent required key (``field_missing``, repairable), not a version mismatch: the model default
+    would otherwise fill in "2" and hide the absence behind a final ``binding_version``.
+    """
+    expected = planner_payload_version(wire_revision)
+    if isinstance(raw, dict) and "contract_version" not in raw:
+        absent: list[InitErrorDetails] = [
+            {"type": "missing", "loc": ("contract_version",), "input": None}
+        ]
+        try:
+            # The requested version stands in so every other fault keeps its own label.
+            RequirementPlannerPayload.model_validate({**raw, "contract_version": expected})
+        except ValidationError as error:
+            lines = error.errors(include_input=False)
+            if any(line["type"] != "missing" for line in lines):
+                raise
+            absent.extend({"type": "missing", "loc": line["loc"], "input": None} for line in lines)
+        raise ValidationError.from_exception_data(RequirementPlannerPayload.__name__, absent)
     payload = RequirementPlannerPayload.model_validate(raw)
-    if payload.contract_version != planner_payload_version(wire_revision):
+    if payload.contract_version != expected:
         raise ValidationError.from_exception_data(
             RequirementPlannerPayload.__name__,
             [

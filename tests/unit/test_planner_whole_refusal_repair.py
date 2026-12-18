@@ -154,8 +154,9 @@ def clarification_multiline(body: dict[str, Any]) -> None:
     body["clarification"] = {"interpretation": "usable", "question": "a\nb"}
 
 
-@final
+@repairable
 def stage_missing(body: dict[str, Any]) -> None:
+    # An absent required key is a field fault (diagresp1218): repairable, named in the repair.
     del body["stage"]
 
 
@@ -260,23 +261,21 @@ def test_every_repairable_family_reaches_exactly_one_repair(name: str, local: bo
 @pytest.mark.parametrize("name", sorted(FINAL_FAULTS))
 @pytest.mark.parametrize("local", [False, True], ids=["claude", "local"])
 def test_a_final_code_stops_alone_and_beside_a_repairable_one(name: str, local: bool) -> None:
-    # A missing ``stage`` is a root-validator fault the payload model reports only when no item
-    # fails, so beside an item fault it is hidden and only the repairable label is seen.
-    beside = ("flag_on_count",) if name == "lone_surrogate" else ()
-    for names in ((name,), (name, *beside)):
+    for names in ((name,), (name, "flag_on_count")):
         provider, result = repair_calls(faulted(*names), local=local)
         assert provider.calls == [PlannerAttemptKind.NORMAL], names
         assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
 
 
-def test_the_capture_with_a_missing_stage_alone_is_final() -> None:
-    """The capture's hidden second fault: once the flag is fixed, ``stage`` alone stops it."""
+def test_the_capture_with_a_missing_stage_alone_gets_its_repair() -> None:
+    """The capture's hidden second fault: once the flag is fixed, ``stage`` alone is a field
+    fault, so it reaches the one repair (diagresp1218; it was a final ``binding_version``)."""
 
     body = captured()
     del body["requirements"][2]["requested_edit"]
-    assert codes_of(json.dumps(body)) == ("binding_version",)
+    assert codes_of(json.dumps(body)) == ("field_missing",)
     provider, _ = repair_calls(json.dumps(body))
-    assert provider.calls == [PlannerAttemptKind.NORMAL]
+    assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
 
 
 @settings(deadline=None, max_examples=40)

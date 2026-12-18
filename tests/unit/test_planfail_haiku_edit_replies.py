@@ -160,7 +160,11 @@ def test_the_reply_with_only_the_schema_keys_validates() -> None:
         row.pop("left_context_note")
         row.pop("right_context_note")
     stageless = copy.deepcopy(body)
-    assert [e["type"] for e in _refusal(stageless).errors()] == ["planner_binding_version"]
+    refusal = _refusal(stageless)
+    assert [(e["type"], e["loc"]) for e in refusal.errors()] == [("missing", ("stage",))]
+    assert planner_refusal_repairable(
+        "payload_validation", classify_planner_validation_error(refusal).codes
+    )
     body["stage"] = "requirement_planning"
     assert _outcome(body, prompt).outcome is PlannerAttemptOutcome.SUCCEEDED
 

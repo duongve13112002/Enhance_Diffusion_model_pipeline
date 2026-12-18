@@ -183,8 +183,11 @@ và rule base nha"): the same whole-refusal path now serves every first reply re
 repairable labels (`planner_refusal_repairable`), not `field_extra` alone; no code list was added.
 Trigger: lr779-edit-cnt-02-r10 (capture `25350c29`, Haiku) refused `requested_edit_not_negative`
 (flag on a count row; `stage` also absent, hidden because the root validator is skipped while an
-item fails) and skipped its repair at the selector baseline gate. A final label (e.g. `stage`
-missing alone, `binding_version`) still stops. Tests: `test_planner_whole_refusal_repair.py`
+item fails) and skipped its repair at the selector baseline gate. A final label (e.g. a wrong
+`contract_version` value, `binding_version`) still stops. Since diagresp1218 an absent required wire
+key (`stage`, `contract_version`, `non_visual`, `coverage_complete`, `source_selectors`, row
+`atomic`/`change_kind`/`left_context`/`right_context`) is a repairable `field_missing`, not a final
+`binding_version`; beside a row fault it stays hidden until that fault is repaired. Tests: `test_planner_whole_refusal_repair.py`
 (replay, per-family sweep on both routes, Hypothesis invariant); `test_planner_v16_binding.py` and
 `test_planner_v16_selector_repair_regressions.py` expectations of "no repair" for payload-refused
 selector/carrier replies now expect the one repair. Live effect unmeasured (needs paid calls).

@@ -386,6 +386,11 @@ def _raised_types(function: Any) -> tuple[set[str], list[str]]:
             continue
         callee = node.exc.func
         name = callee.id if isinstance(callee, ast.Name) else getattr(callee, "attr", "")
+        if name == "from_exception_data":
+            # Line errors of pydantic's own types (``missing``, ``too_short``, ...): the standard
+            # mapping of ``_fixed_error_code`` labels them, pinned by test_diagresp1218_planner_
+            # reply_repair (every absent required key is ``field_missing``, never final).
+            continue
         if name == "PydanticCustomError":
             first = node.exc.args[0]
             if isinstance(first, ast.Name) and first.id == "error_type":

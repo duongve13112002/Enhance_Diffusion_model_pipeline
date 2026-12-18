@@ -57,8 +57,10 @@ reply holding an escaped credential is never shown back. Such a reply is refused
 has no baseline: no selector or flag is read back from it (`WHOLE_REFUSAL_SCOPE`), and the repaired
 reply is validated exactly as a fresh reply. A reply holding any final label
 (`string_not_unicode`, wrong shapes, `binding_version`, `other_validation`, the historical labels)
-stays final; a `stage` missing beside an item fault is not reported with it, so the repaired reply
-is checked in full.
+stays final (a wrong `contract_version` value is `binding_version`). An absent required wire key
+(`stage`, `contract_version`, `non_visual`, `coverage_complete`, `source_selectors`, row `atomic`,
+`change_kind`, `left_context`, `right_context`) is a repairable `field_missing` named in the repair;
+beside an item fault it is not reported with it, so the repaired reply is checked in full.
 An edit job now takes `REQUIREMENT_LEDGER_V44` (removefix): V43 plus the removal-carrier rule
 requiring every `object_remove` edit to emit either a `negative` row (`role: "negative"`,
 `change_kind: "object_remove"`, `requested_edit: true`, `negative_target` and `depends_on`

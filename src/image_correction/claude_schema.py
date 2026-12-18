@@ -6,8 +6,14 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from pydantic import ValidationError
+from pydantic_core import InitErrorDetails
+
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+
+# Protocol-bound: the title of the refusal ``validate_claude_planner_branches`` raises.
+_BRANCH_SHAPE_TITLE = "Claude v16 reply violates requirement branch shape"
 
 # Protocol-bound: Anthropic structured-output limits (N069 Q3).
 CLAUDE_MAX_OPTIONAL_PARAMETERS = 24
@@ -221,9 +227,29 @@ def validate_claude_planner_branches(schema: Mapping[str, Any], payload: Mapping
         for branch in _planner_branches(schema)
         for kind in branch["properties"]["kind"]["enum"]
     }
-    for row in payload["requirements"]:
+    faults: list[InitErrorDetails] = []
+    for index, row in enumerate(payload["requirements"]):
+        where = ("requirements", index)
         branch = branches_by_kind.get(row["kind"])
-        if branch is None or not (
-            set(branch["required"]) <= row.keys() <= branch["properties"].keys()
-        ):
-            raise ValueError("Claude v16 reply violates requirement branch shape")
+        if branch is None:
+            expected = ", ".join(repr(kind) for kind in sorted(branches_by_kind))
+            faults.append(
+                {
+                    "type": "literal_error",
+                    "loc": (*where, "kind"),
+                    "input": None,
+                    "ctx": {"expected": expected},
+                }
+            )
+            continue
+        # Field-level faults, so the refusal carries the repairable labels of any other bad row.
+        faults.extend(
+            {"type": "missing", "loc": (*where, name), "input": None}
+            for name in sorted(set(branch["required"]) - row.keys())
+        )
+        faults.extend(
+            {"type": "extra_forbidden", "loc": (*where, name), "input": None}
+            for name in sorted(row.keys() - branch["properties"].keys())
+        )
+    if faults:
+        raise ValidationError.from_exception_data(_BRANCH_SHAPE_TITLE, faults)
