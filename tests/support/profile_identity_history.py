@@ -454,6 +454,54 @@ def _replace_overlay_bytes(data: bytes, current: bytes, historical: bytes) -> by
     return data.replace(current, historical)
 
 
+# fix1007b (audit 1006/1007, decision 589) added this required table under top-level
+# ``correction:``; the identity projection omits it, a full ``model_dump`` carries it.
+DECLARED_KIND_KEYS_1007 = {
+    "entity": "entity",
+    "object": "entity",
+    "subject": "entity",
+    "attribute": "attribute",
+    "detail": "attribute",
+    "count": "count",
+    "identity": "identity",
+    "relation": "relation",
+    "event": "event",
+    "action": "event",
+    "global": "global",
+    "scene": "global",
+    "context": "global",
+    "negative": "negative",
+    "negation": "negative",
+    "forbidden": "negative",
+}
+_DECLARED_KIND_KEYS_BYTES = (
+    b"  # Decision 589: structural key names that declare a requirement kind in tag, JSON and XML\n"
+    b"  # prompts (case-folded name -> requirement kind). Required; bound for prompt "
+    b"segmentation.\n"
+    b"  declared_kind_keys:\n"
+    + b"".join(f"    {key}: {kind}\n".encode() for key, kind in DECLARED_KIND_KEYS_1007.items())
+)
+_TRANSPORT_RETRIES_BYTES = (
+    b"  # Edf1008: further attempts after an unclassified transport failure.\n"
+    b"  transport_error_retries: 1\n"
+)
+
+
+def restore_pre_1007_declared_kind_keys(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the required ``correction.declared_kind_keys`` table fix1007b added to a full dump."""
+    assert payload["correction"].pop("declared_kind_keys") == DECLARED_KIND_KEYS_1007
+    return payload
+
+
+def pre_1007_1008_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse the two byte blocks fix1007b and edf1008 added to a base profile (once each).
+
+    The newest changes of the 8 GB base chain: reverse them before every older reversal.
+    """
+    data = _replace_overlay_bytes(data, _DECLARED_KIND_KEYS_BYTES, b"")
+    return _replace_overlay_bytes(data, _TRANSPORT_RETRIES_BYTES, b"")
+
+
 AUD009_MARK_INVENTORY_LINES = (
     b'    mode: "off"\n'
     b"    # Decision 840: the non-text mark inventory, off by default.\n"

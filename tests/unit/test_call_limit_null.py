@@ -84,6 +84,7 @@ from tests.support.profile_identity_history import (
     restore_pre_760,
     restore_pre_929_930_count_leaves,
     restore_pre_945_second_look,
+    restore_pre_1007_declared_kind_keys,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_aud009_mark_inventory,
     restore_pre_b1fix_capture_leaves,
@@ -1414,6 +1415,8 @@ def restore_pinned_stack_payload(
     record_property: Callable[[str, str], None],
 ) -> dict[str, Any]:
     """Project an ordered stack dump onto the input pinned by the decision-638 witness."""
+    # fix1007b added the required ``correction.declared_kind_keys`` table to this full dump.
+    restore_pre_1007_declared_kind_keys(payload)
     # n7gen1 (decision 994) renamed the per-family prompt-contract keys; the pins hash the old one.
     restore_pre_n7gen1_prompt_contract(payload)
     # Decisions 929, 930 added three required leaves (values checked; pinned per stack below).

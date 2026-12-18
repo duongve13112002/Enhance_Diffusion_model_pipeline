@@ -121,10 +121,7 @@ from image_correction.config import (
     load_runtime_settings,
     runtime_settings_identity_payload,
 )
-from image_correction.reviewed_authorizations import (
-    _canonical_json,
-    runtime_config_sha256,
-)
+from image_correction.reviewed_authorizations import _canonical_json
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.profile_identity_history import (
     EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
@@ -882,10 +879,17 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
     if profile in EMBEDDING_LISTENER_RETIREMENT_DIGESTS:
-        assert runtime_config_sha256(resolved) == EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
-        pre_n7gen1 = restore_pre_n7gen1_prompt_contract(
-            runtime_settings_identity_payload(resolved.settings)
+        # Edf1008 added the required ``verification.transport_error_retries`` (committed 1), which
+        # moved the runtime digest of these profiles; every pin below predates it, so the leaf is
+        # removed (value checked) before the identity is compared with them. The declared kind
+        # table of fix1007b is already omitted from the identity projection.
+        identity = runtime_settings_identity_payload(resolved.settings)
+        assert identity["verification"].pop("transport_error_retries") == 1
+        assert (
+            hashlib.sha256(_canonical_json(copy.deepcopy(identity))).hexdigest()
+            == EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
         )
+        pre_n7gen1 = restore_pre_n7gen1_prompt_contract(identity)
         assert (
             hashlib.sha256(_canonical_json(copy.deepcopy(pre_n7gen1))).hexdigest()
             == PRE_N7GEN1_EMBEDDING_LISTENER_RETIREMENT_DIGESTS[profile]
