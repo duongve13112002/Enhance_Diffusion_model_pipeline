@@ -191,7 +191,8 @@ def test_an_unregistered_gemini_job_refuses_before_the_edit() -> None:
 
 
 def test_an_unregistered_arm_job_refuses_before_the_edit() -> None:
-    assert UnregisteredEditTransport(None).verification_slot_refusal() == "arm_job_not_registered"  # type: ignore[arg-type]
+    transport = UnregisteredEditTransport(None)  # type: ignore[arg-type]
+    assert transport.verification_slot_refusal() == "arm_job_not_registered"
 
 
 class _Ledger:
