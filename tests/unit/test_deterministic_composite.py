@@ -1106,7 +1106,8 @@ def test_operation_list_scope_dilates_exactly_when_every_edit_is_listed(
         mask_dilation_scope=tuple(sorted(scope)),  # type: ignore[type-var]
     )
     expected = 16 if all(operation in scope for operation in operations) else 0
-    assert effective_mask_dilation_px(strategy, _scope_plan(tuple(operations))) == expected  # type: ignore[arg-type]
+    plan = _scope_plan(tuple(operations))  # type: ignore[arg-type]
+    assert effective_mask_dilation_px(strategy, plan) == expected
 
 
 def test_dilated_support_leaves_no_source_edge_in_the_old_object_and_keeps_outside_exact() -> None:
@@ -1129,7 +1130,9 @@ def test_dilated_support_leaves_no_source_edge_in_the_old_object_and_keeps_outsi
         mask_dilation_scope=(Op.REPLACE, Op.ATTRIBUTE),
     )
 
-    def run(strategy: PreservationStrategy, mask_png: bytes, reviewed_png: bytes | None):  # type: ignore[no-untyped-def]
+    def run(  # type: ignore[no-untyped-def]
+        strategy: PreservationStrategy, mask_png: bytes, reviewed_png: bytes | None
+    ):
         inputs = CompositeInputs(
             source_bytes=source,
             raw_candidate_bytes=candidate,
