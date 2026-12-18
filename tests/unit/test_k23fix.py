@@ -32,6 +32,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import _reply_negative_scopes
 from scripts import lmf691_negation as m
 from tests.support.planner_payload import current_planner_reply
+from tests.unit.test_lmf691_negation import correct_n01, profile
 from tests.unit.test_planner_contract_v3 import Item, wire
 
 K02_TEXT = "A girl in a red kimono, not wearing a straw hat."
@@ -205,7 +206,6 @@ def test_f1_an_unbound_row_alone_is_still_one_blocking_refusal() -> None:
 
 def _failure_detail(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> dict[str, Any]:
     import image_correction.generation_planning as planning_module
-    from tests.unit.test_lmf691_negation import correct_n01, profile
 
     async def planner_double(*_args: Any, **_kwargs: Any) -> Any:
         raise error
